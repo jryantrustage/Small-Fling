@@ -1,0 +1,2572 @@
+{
+"sourceFile": "C:\\DevAnalysis\l\internal-open-sourcel\Matrixllinputllstate Requirements forFICUS eApp.xlsx",
+  "generatedAt": "2026-11-18T18:18:43.280Z",
+  "worksheets": [
+    {
+      "name": "Test Scenarios",
+      "rows": [
+        {
+          "row": 1,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A1",
+              "value": "Product"
+            },
+            {
+              "column": 2,
+              "address": "B1",
+              "value": "Channel"
+            },
+            {
+              "column": 3,
+              "address": "C1",
+              "value": "State"
+            },
+            {
+              "column": 4,
+              "address": "D1",
+              "value": "Age"
+            },
+            {
+              "column": 5,
+              "address": "E1",
+              "value": "Scenario"
+            }
+          ]
+        },
+        {
+          "row": 2,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A2",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B2",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C2",
+              "value": "CT, NY"
+            },
+            {
+              "column": 4,
+              "address": "D2",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E2",
+              "value": "Voice signature is not avialable"
+            }
+          ]
+        },
+        {
+          "row": 3,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A3",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B3",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C3",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D3",
+              "value": "18-70"
+            },
+            {
+              "column": 5,
+              "address": "E3",
+              "value": "Coverage amounts are available from $5,000 - $100,000"
+            }
+          ]
+        },
+        {
+          "row": 4,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A4",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B4",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C4",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D4",
+              "value": "71-75"
+            },
+            {
+              "column": 5,
+              "address": "E4",
+              "value": "Coverage amounts are available from $5,000 - $50,000"
+            }
+          ]
+        },
+        {
+          "row": 5,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A5",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B5",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C5",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D5",
+              "value": "76-85"
+            },
+            {
+              "column": 5,
+              "address": "E5",
+              "value": "Coverage amounts are available from $5,000 - $25,000"
+            }
+          ]
+        },
+        {
+          "row": 6,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A6",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B6",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C6",
+              "value": "CA, FL, ID, IL, ME, MT, RI, UT, VT, WA"
+            },
+            {
+              "column": 4,
+              "address": "D6",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E6",
+              "value": "Secondary addressee option is displayed"
+            }
+          ]
+        },
+        {
+          "row": 7,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A7",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B7",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C7",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D7",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E7",
+"value": "when the agent clicks \"Cancel Applicationl", a modal is displayed with two buttons, one for \"No, Continue Applicationl" and one for \"Yes, Cancel Applicationl".Clicking \"No, Continue Application\" allows the application to proceed while clicking \"Yes,Cancel Applicationl" cancels the application"
+            }
+          ]
+        },
+        {
+          "row": 8,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A8",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B8",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C8",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D8",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E8",
+"value": "when the agent clicks \"Save & Closel", a modal is displayed with two buttons, one for \"Cancel\" and one for "Save & Closel". Clicking \"Cancell" allows theapplication to proceed while clicking \"Save & Closel" saves and closes the application and the\"Save & Close - mid application successful closing\" screen is displayed"
+            }
+          ]
+        },
+        {
+          "row": 9,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A9",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B9",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C9",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D9",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E9",
+"value": "If recording has not started, clicking "Save & Continue\" displays an error message"
+            }
+          ]
+        },
+        {
+          "row": 10,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A10",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B10",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C10",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D10",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E10",
+"value": "The agent is presented the Access Number and Access Code via the Voice Signature API"
+            }
+          ]
+        },
+        {
+          "row": 11,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A11",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B11",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C11",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D11",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E11",
+"value": "when the voice signature API fails, the agent is informed to read the authorization language and the Access Number and Access Code are not available"
+            }
+          ]
+        },
+        {
+          "row": 12,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A12",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B12",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C12",
+              "value": "All except CA"
+            },
+            {
+              "column": 4,
+              "address": "D12",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E12",
+"value": "Applicant is presented the following authorization language:\r\nI authorize any health care providers, pharmacy benefit manager/ pharmaceutical firm, insurancecompanies, consumer reporting agency, the Department of Motor Vehicles, financial institution,or employer with information about my physical or mental health condition, substance or alcoholuse, sTD's, diagnosis or treatment of Human Immunodeficiency Virus (HIV), prescription drugrecords, financial status, employment status, or other relevant information about me, to giveall information (except psychiatric treatment notes) to MEMBERs Life Insurance Company or itsreinsurers to determine eligibility for insurance or benefits. Such information will bereleased only to reinsurers, persons performing business duties as delegated or contracted forby the Company related to my application and insurance-related functions, as permitted orrequired by law, or as I further authorize. Health information shared for these purposes is notsubject to federal health information privacy laws; however, state privacy laws do apply.rlnlrlnI agree this authorization is valid for 24 months or such time limit as permittedin the state where the policy is delivered, a copy is as valid as the original, and I or myauthorized representative can receive a copy upon Authorized Request. For purposes of collecting information in connection with a claim for benefits, this Authorization is valid forthe duration of the claim.IrlnlrlnI understand that: (1) I can revoke this authorization at anytime by Authorized Request to the Company; (2) revocation of this authorization will not affectany prior action taken by the Company in reliance upon this authorization, and (3) failure tosign, or revocation of this authorization may impair the Company's ability to evaluate claimsor process applications and may be a basis for denying this application or a claim forbenefits. "
+            }
+          ]
+        },
+        {
+          "row": 13,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A13",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B13",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C13",
+              "value": "CA"
+            },
+            {
+              "column": 4,
+              "address": "D13",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E13",
+"value": "Applicant is presented the following authorization language:\r\nI authorize any health care providers, pharmacy benefit manager/ pharmaceutical firm, insurancecompanies, consumer reporting agency, the Department of Motor Vehicles, financial institution,or employer with information about my physical or mental health condition, substance or alcoholuse, sTD's (not including HIV), diagnosis or treatment of AIDs or ARC, prescription drugrecords, financial status, employment status, or other relevant information about me, to giveall information (except psychiatric treatment notes) to MEMBERs Life Insurance Company or itsreinsurers to determine eligibility for insurance or benefits. Such information will bereleased only to reinsurers, persons performing business duties as delegated or contracted forby the Company related to my application and insurance-related functions, as permitted orrequired by law, or as I further authorize. Health information shared for these purposes is notsubiect to federal health information privacy laws: however, state priyacy laws do appiy.IrlnlrlnI agree this authorization is yalid for 24 months or such time limit as permittedin the state where the policy is delivered. a copy is as yalid as the original. and I or myauthorized representative can receive a copy upon Authorized Reguest. For purposes of .collecting information in connection with a claim for benefits, this Authorization is yalid forthe duration of the claim.rlnlrlnI understand that: (1) I can revoke this authorization at anytime by Authorized Reguest to the Company: (2) revocation of this authorization will not affectany prior action taken by the Company in reliance upon this authorization. and (3) failure tosign, or revocation of this authorization may impair the Company's ability to evaluate claimsor process applications and may be a basis for denying this application or a claim forbenefits. "
+            }
+          ]
+        }, `
+        {
+          "row": 14,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A14",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B14",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C14",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D14",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E14",
+"value": "A Yes response to this health question results in the applicant being declined: Do you require assistance or supervision with activities of daily living such asdressing, bathing, cooking, cleaning, or shopping?"
+            }
+          ]
+        },
+        {
+          "row": 15,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A15",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B15",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C15",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D15",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E15",
+"value": "A Yes response to this health question results in the applicant being declined: Have you been advised by a medical professional to use, or do you require the use of,
+            }
+          ]
+        },
+        {
+          "row": 16,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A16",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B16",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C16",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D16",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E16",
+"value": "A Yes response to this health question results in the applicant being declined: Have you been advised by a medical professional to use, or do you require permanentuse of, a wheelchair or mobility scooter?"
+            }
+          ]
+        },
+        {
+          "row": 17,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A17",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B17",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C17",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D17",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E17",
+"value": "A Yes response to this health question results in the applicant being declined: Are you currently, or within the past 3 months have you been advised by a medicalprofessional to be confined in a hospital, nursing facility, or receive hospice care?"
+            }
+          ]
+        },
+        {
+          "row": 18,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A18",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B18",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C18",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D18",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E18",
+"value": "A Yes response to this health question results in the applicant being declined: Are you currently receiving dialysis?"
+            }
+          ]
+        },
+        {
+          "row": 19,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A19",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B19",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C19",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D19",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E19",
+"value": "A Yes response to this health question results in the applicant being declined: within the past 6 months, have you been advised by a medical professional to havesurgery, diagnostic testing (other than for HIv), or any procedure which you have not completed, or the results are unknown?"
+            }
+          ]
+        },
+        {
+          "row": 20,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A20",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B20",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C20",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D20",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E20",
+"value": "A Yes response to this health question results in the applicant being declined: within the past 5 years, has a medical professional diagnosed you with, treated youfor, recommended treatment or medication, or have you been hospitalized for any of thefollowing (if yes, check all that apply):"
+            }
+          ]
+        },
+        {
+          "row": 21,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A21",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B21",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C21",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D21",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E21",
+"value": "Checking this box results in the applicant being declined upon clicking\"Save ＆ Continue\" upon clicking \"Save & Continue\": ALs (Lou Gehrig's) "
+            }
+          ]
+        },
+        {
+          "row": 22,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A22",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B22",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C22",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D22",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E22",
+"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Alzheimer's Disease"
+            }
+          ]
+        },
+        {
+          "row": 23,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A23",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B23",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C23",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D23",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E23",
+"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continuel": Dementia or Memory Loss "
+            }
+          ]
+        },
+        {
+          "row": 24,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A24",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B24",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C24",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D24",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E24",
+"value": "Checking this box results in the applicant being declined upon clicking I"Save & Continuel": Cancer (excluding Basal or Squamous Cell Skin Cancer)"
+            }
+          ]
+        },
+        {
+          "row": 25,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A25",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B25",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C25",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D25",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E25",
+"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continuel": Cirrhosis of the Liver "
+            }
+          ]
+        },
+        {
+          "row": 26,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A26",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B26",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C26",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D26",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E26",
+"value": "Checking this box results in the applicant being declined upon clicking I"Save & Continuel": Drug or Alcohol Abuse, including having been advised by a medicalprofessional to seek treatment or counseling which may or may not have been completed"
+            }
+          ]
+        },
+        {
+          "row": 27,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A27",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B27",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C27",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D27",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E27",
+"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continuel": Muscular Dystrophy"
+            }
+          ]
+        },
+        {
+          "row": 28,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A28",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B28",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C28",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D28",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E28",
+"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Schizophrenia"
+            }
+          ]
+        },
+        {
+          "row": 29,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A29",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B29",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C29",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D29",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E29",
+              "value": "Checking this box results in the applicant being declined upon clicking \"Save & Continue\": Suicide Attempt"
+            }
+          ]
+        },
+        {
+          "row": 30,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A30",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B30",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C30",
+              "value": "FL"
+            },
+            {
+              "column": 4,
+              "address": "D30",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E30",
+"value": "\"HIV or AIDsl" is not displayed as Health question 17 and the following Health question is displayed as Health question 1o: Have you tested positive forexposure to the HIV infection or been diagnosed as having ARC or AIDs caused by the HIVinfection or other sickness or condition derived from such infection?"
+            }
+          ]
+        },
+        {
+          "row": 31,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A31",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B31",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C31",
+              "value": "CA"
+            },
+            {
+              "column": 4,
+              "address": "D31",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E31",
+"value": "Health question 17 is displayed as \"AIDS or ARC\" instead of \"HIV or AIDS\""
+            }
+          ]
+        },
+        {
+          "row": 32,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A32",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B32",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C32",
+              "value": "All except CA and FL"
+            },
+            {
+              "column": 4,
+              "address": "D32",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E32",
+              "value": "Health question 17 is displayed as \"HIV or AIDS\""
+            }
+          ]
+        },
+        {
+          "row": 33,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A33",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B33",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C33",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D33",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E33",
+"value": "If \"Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)l" is answered Yes, the following conditions are displayed andone or more must be checked in order to continue: Heart Attack, Heart Blockage, Bypass Graft,or Stent Placement; Heart Valve Replacement; Cardiomyopathy or Congestive Heart Failure (CHF):Pulmonary Hypertension; Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia,Bradycardia); Other (please specify)"
+            }
+          ]
+        },
+        {
+          "row": 34,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A34",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B34",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C34",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D34",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E34",
+"value": "If \"Diabetes (if yes, check all that apply)l" is answered Yes, the following conditions are displayed and one or more must be checked in order to continue: Dietor Exercise Control (no medication); Oral Medication (non-insulin) Insulin (oral and/orinjectable)"
+            }
+          ]
+        },
+        {
+          "row": 35,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A35",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B35",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C35",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D35",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E35",
+"value": "If \"Disorder of the Brain or Spinal Nerves (if yes, check all that apply)l" is answered Yes, the following conditions are displayed and one or more must bechecked in order to continue: Epilepsy or other Seizure Disorder; Transient Ischemic Attack(TIA or Ministroke); Stroke; Multiple Sclerosis; Parkinson's Disease; Aneurysm or Tumor; Other(please specify)"
+            }
+          ]
+        },
+        {
+          "row": 36,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A36",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B36",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C36",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D36",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E36",
+"value": "If \"Lung or Breathing Disorder (if yes, check all that apply):\" is answered Yes, the following conditions are displayed and one or more must be checked in orderto continue: Asthma requiring daily treatment; copD or Emphysema; Sarcoidosis or Fibrosis;Other (please specify)"
+            }
+          ]
+        },
+        {
+          "row": 37,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A37",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B37",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C37",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D37",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E37",
+"value": "If \"Mental Health Condition (if yes, check all that apply)\" is answered Yes, the following conditions are displayed and one or more must be checked in orderto continue: Depression or Anxiety; Bipolar Disorder; Other (please specify)"
+            }
+          ]
+        },
+        {
+          "row": 38,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A38",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B38",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C38",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D38",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E38",
+"value": "If \"Liver Disease (if yes, check all that apply)\" is answered Yes, the following conditions are displayed and one or more must be checked in order to continue:Hepatitis; Hemochromatosis"
+            }
+          ]
+        },
+        {
+          "row": 39,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A39",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B39",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C39",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D39",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E39",
+              "value": "Chronic Kidney Disease "
+            }
+          ]
+        },
+        {
+          "row": 40,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A40",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B40",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C40",
+"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+            },
+            {
+              "column": 4,
+              "address": "D40",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E40",
+"value": "Existing insurance question I"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\" is displayed"
+            }
+          ]
+        },
+        {
+          "row": 41,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A41",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B41",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C41",
+"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+            },
+            {
+              "column": 4,
+              "address": "D41",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E41",
+"value": "when applicant answers Yes to \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", I"Because you haveexisting coverage, insurance law requires me to offer you the option to have me read a 4-minutenotice of consideration related to replacement of life insurance or send you a written copyalong with your policy. Do you want me to read it aloud?\" is displayed."
+            }
+          ]
+        },
+        {
+          "row": 42,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A42",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B42",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C42",
+"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+            },
+            {
+              "column": 4,
+              "address": "D42",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E42",
+"value": "when applicant answers Yes to I"Because you have existing coverage, insurance law requires me to offer you the option to have me read a 4-minute notice ofconsideration related to replacement of life insurance or send you a written copy along withyour policy. Do you want me to read it aloud?\", \"Agent: please read the notice of considerations to the customerl" text and link is displayed"
+            }
+          ]
+        },
+        {
+          "row": 43,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A43",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B43",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C43",
+"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+            },
+            {
+              "column": 4,
+              "address": "D43",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E43",
+"value": "when applicant answers Yes to I"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", I"Are you consideringdiscontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, orotherwise terminating your existing policy or contract?\" is displayed."
+            }
+          ]
+        },
+        {
+          "row": 44,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A44",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B44",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C44",
+"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+            },
+            {
+              "column": 4,
+              "address": "D44",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E44",
+"value": "when applicant answers Yes to I"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", I"Are you consideringusing funds from your existing policies or contracts to pay premiums due on the new policy orcontract?\" is displayed."
+            }
+          ]
+        },
+        {
+          "row": 45,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A45",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B45",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C45",
+"Value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+            },
+            {
+              "column": 4,
+              "address": "D45",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E45",
+"value": "when applicant answers Yes to I"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?l", I"Reasonfor replacement\", I"Insurer Name\", \"Replacement Type\", \"Contract or Policy Number\",\"Insured or Annuitantl", \"Type of Coverage\", I"Amount of Coveragel", and \"Replaced orFinancing\" fields are displayed."
+            }
+          ]
+        },
+        {
+          "row": 46,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A46",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B46",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C46",
+              "value": "CA, DC, DE, FL, GA, ID, IL, IN, KS, MA, MI, MN, ND, NV, OK, PA, TN, WA, WY"
+            },
+            {
+              "column": 4,
+              "address": "D46",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E46",
+"value": "Existing insurance question \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?l" is NoT displayed"
+            }
+          ]
+        },
+        {
+          "row": 47,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A47",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B47",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C47",
+              "value": "AR, FL, OK, WA"
+            },
+            {
+              "column": 4,
+              "address": "D47",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E47",
+"value": "when applicant answers Yes to \"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?l", theapplication is closed because a replacement is occuring."
+            }
+          ]
+        },
+        {
+          "row": 48,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A48",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B48",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C48",
+              "value": "CA, RI"
+            },
+            {
+              "column": 4,
+              "address": "D48",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E48",
+"value": "when applicant answers Yes to \"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?l" and theI"Replacement typel" is External, the application is closed because a replacement is occuring."
+            }
+          ]
+        },
+        {
+          "row": 49,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A49",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B49",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C49",
+              "value": "WY"
+            },
+            {
+              "column": 4,
+              "address": "D49",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E49",
+"value": "when applicant answers Yes to I"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?l" and theI"Replacement typel" is Internal, the application is closed because a replacement is occuring."
+            }
+          ]
+        },
+        {
+          "row": 50,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A50",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B50",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C50",
+              "value": "CA"
+            },
+            {
+              "column": 4,
+              "address": "D50",
+              "value": "65-85"
+            },
+            {
+              "column": 5,
+              "address": "E50",
+"value": "when applicant answers Yes to I"Would you agree to accessing that notice on the internet?l", text including the link is displayed"
+            }
+          ]
+        },
+        {
+          "row": 51,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A51",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B51",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C51",
+              "value": "CA"
+            },
+            {
+              "column": 4,
+              "address": "D51",
+              "value": "65-85"
+            },
+            {
+              "column": 5,
+              "address": "E51",
+"value": "when applicant answers No to I"Would you agree to accessing that notice on the internet?l", text including the \"Application cannot be completed" error is displayed"
+            }
+          ]
+        },
+        {
+          "row": 52,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A52",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B52",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C52",
+              "value": "GA, IL, WA, WI"
+            },
+            {
+              "column": 4,
+              "address": "D52",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E52",
+"value": "when applicant answers Yes to I"Would you agree to accessing the Life Insurance Buyer's Guide on the internet?l", text including the link is displayed"
+            }
+          ]
+        },
+        {
+          "row": 53,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A53",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B53",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C53",
+              "value": "GA, IL, WA, WI"
+            },
+            {
+              "column": 4,
+              "address": "D53",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E53",
+"value": "when applicant answers No to I"Would you agree to accessing the Life Insurance Buyer's Guide on the internet?l", text including the \"Application cannot becompletedl" error is displayed"
+            }
+          ]
+        },
+        {
+          "row": 54,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A54",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B54",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C54",
+              "value": "ME"
+            },
+            {
+              "column": 4,
+              "address": "D54",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E54",
+"value": "when applicant answers Yes to I"Would you agree to email delivery of these documents?l", text including the email address is displayed"
+            }
+          ]
+        },
+        {
+          "row": 55,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A55",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B55",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C55",
+              "value": "ME"
+            },
+            {
+              "column": 4,
+              "address": "D55",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E55",
+"value": "when applicant answers No to I"Would you agree to email delivery of these documents?l", text including the \"Application cannot be completed" error is displayed"
+            }
+          ]
+        },
+        {
+          "row": 56,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A56",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B56",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C56",
+              "value": "PA"
+            },
+            {
+              "column": 4,
+              "address": "D56",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E56",
+              "value": "when applicant answers Yes to I"Would you agree to email delivery of
+            }
+          ]
+        },
+        {
+          "row": 57,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A57",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B57",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C57",
+              "value": "PA"
+            },
+            {
+              "column": 4,
+              "address": "D57",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E57",
+"value": "when applicant answers No to \"Would you agree to email delivery of the disclosure statement?\", text including the \"Application cannot be completed\" error isdisplayed"
+            }
+          ]
+        },
+        {
+          "row": 58,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A58",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B58",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C58",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D58",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E58",
+"value": "when applicant answers Yes to \"Would you agree to email delivery of the Accelerated Death Benefit Disclosure?l", text including the email address is displayed"
+            }
+          ]
+        },
+        {
+          "row": 59,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A59",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B59",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C59",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D59",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E59",
+"value": "when applicant answers No to \"Would you agree to email delivery of the Accelerated Death Benefit Disclosure?\", text including the \"Application cannot be completed\"error is displayed"
+            }
+          ]
+        },
+        {
+          "row": 60,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A60",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B60",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C60",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D60",
+              "value": "18-70"
+            },
+            {
+              "column": 5,
+              "address": "E60",
+              "value": "The Accidental Death Benefit Rider is available to be added"
+            }
+          ]
+        },
+        {
+          "row": 61,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A61",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B61",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C61",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D61",
+              "value": "18-70"
+            },
+            {
+              "column": 5,
+              "address": "E61",
+"value": "when applicant elects to include Accidental Death Benefit Rider, the amount of the rider is limited to 3x the whole Life Coverage and can also be removed"
+            }
+          ]
+        },
+        {
+          "row": 62,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A62",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B62",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C62",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D62",
+              "value": "71-85"
+            },
+            {
+              "column": 5,
+              "address": "E62",
+              "value": "The Accidental Death Benefit Rider is not available to be added"
+            }
+          ]
+        },
+        {
+          "row": 63,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A63",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B63",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C63",
+              "value": "OH"
+            },
+            {
+              "column": 4,
+              "address": "D63",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E63",
+"value": "when the applicant has elected more than $50,0o0, the following questions are displayed:lrln1. Has anyone offered or provided to the proposed primary insuredor owner any inducement, fee or compensation as an incentive to purchase, convert or changethis life insurance policy?lrln2. Has the proposed primary insured or owner entered into ormade plans to enter into any agreement or contract to sell or assign the ownership of, or abeneficial interest in, this life insurance policy?\r\n3. Is all or any part of the initial orfuture premium payments for this life insurance policy directly or indirectly being financed byor borrowed from an unrelated third party (individual or entity)? IrlnA Yes response to any ofthese questions results in the application being stopped and the following message is displayed: I"Based on your answers on the questionnaire, we are unable to complete thisrequest. For the insured's protection, insurance regulations restrict who can own lifeinsurance on another person's life. The details you provided point to an arrangement whereothers may profit from your death. Insured are best protected when others participatingdirectly or indirectly in the transaction are better off with the insured alive.I""
+            }
+          ]
+        },
+        {
+          "row": 64,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A64",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B64",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C64",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D64",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E64",
+"value": "The applicant can choose Checking account, Savings account, Credit Card, or Direct bill as their method of payment"
+            }
+          ]
+        },
+        {
+          "row": 65,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A65",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B65",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C65",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D65",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E65",
+"value": "when the applicant has been approved, they can choose Today or a future date as the date of their first payment"
+            }
+          ]
+        },
+        {
+          "row": 66,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A66",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B66",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C66",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D66",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E66",
+"value": "when the applicant has not yet received an underwriting decision, they are not able to choose a date for their first payment"
+            }
+          ]
+        },
+        {
+          "row": 67,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A67",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B67",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C67",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D67",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E67",
+              "value": "When the applicant has elected Checking account or Savings account, the routing number is validated and only a valid routing number is accepted"
+            }
+          ]
+        },
+        {
+          "row": 68,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A68",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B68",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C68",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D68",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E68",
+"value": "when the applicant has elected Credit card, the card number is validated and only a valid card number is accepted"
+            }
+          ]
+        },
+        {
+          "row": 69,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A69",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B69",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C69",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D69",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E69",
+"value": "when the applicant has elected Credit card, the expiration date is only accepted if the date is in the future"
+            }
+          ]
+        },
+        {
+          "row": 70,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A70",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B70",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C70",
+              "value": "ME"
+            },
+            {
+              "column": 4,
+              "address": "D70",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E70",
+"value": "when the applicant has elected Credit cart, they are not able to choose Annual as a payment frequency"
+            }
+          ]
+        },
+        {
+          "row": 71,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A71",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B71",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C71",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D71",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E71",
+"value": "when the applicant has elected Direct bill, the applicant's address is displayed"
+            }
+          ]
+        },
+        {
+          "row": 72,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A72",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B72",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C72",
+              "value": "TX"
+            },
+            {
+              "column": 4,
+              "address": "D72",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E72",
+              "value": "when the applicant answers Yes to \"Do you agree to email delivery of
+            }
+          ]
+        },
+        {
+          "row": 73,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A73",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B73",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C73",
+              "value": "TX"
+            },
+            {
+              "column": 4,
+              "address": "D73",
+              "value": "When the agent dials 9 on their phone, the recording is saved+D74"
+            },
+            {
+              "column": 5,
+              "address": "E73",
+"value": "when the applicant answers No to \"Do you agree to email delivery of the application?\", text including \"his selection will cancel and discard this application\"is displayed and clicking I"Save & Continue\"  pops up a modal with two buttons, one for \"NoContinue Application \" and one for \"Yes, Discard Application\"."
+            }
+          ]
+        },
+        {
+          "row": 74,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A74",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B74",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C74",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D74",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E74",
+"value": "when all screens leading up to the Voice Signature page have been successfully completed, the Voice Signature page is presented and the application is able to becompleted"
+            }
+          ]
+        },
+        {
+          "row": 75,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A75",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B75",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C75",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D75",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E75",
+              "value": "When the agent dials 9 on their phone, the recording is saved"
+            }
+          ]
+        },
+        {
+          "row": 76,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A76",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B76",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C76",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D76",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E76",
+              "value": "When the agent dials 4 on their phone, the recording is discarded"
+            }
+          ]
+        },
+        {
+          "row": 77,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A77",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B77",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C77",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D77",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E77",
+              "value": "When the agent dials 3 on their phone, the recording is restarted"
+            }
+          ]
+        },
+        {
+          "row": 78,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A78",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B78",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C78",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D78",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E78",
+"value": "when the agent clicks "Submitl" on the Voice Signature page, they are instructed to dial 9 if the recording is still active"
+            }
+          ]
+        },
+        {
+          "row": 79,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A79",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B79",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C79",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D79",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E79",
+"value": "when the agent clicks "Submitl" on the Voice Signature page, and the recording has been saved, the End Page is displayed stating I"This application has beensuccessfully completed\""
+            }
+          ]
+        },
+        {
+          "row": 80,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A80",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B80",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C80",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D80",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E80",
+"value": "when the applicant has been found to be on the Bad Actor list, the\"Bad Actor Ending Statel" screen is displayed"
+            }
+          ]
+        },
+        {
+          "row": 81,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A81",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B81",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C81",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D81",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E81",
+"value": "when the applicant has been found to already have the maximum coverage allowed for the product, the \"Coverage maximum\" screen is displayed"
+            }
+          ]
+        },
+        {
+          "row": 82,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A82",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B82",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C82",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D82",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E82",
+"value": "when the applicant's underwriting decision is still pending upon application completion, the \"Pending page\" screen is displayed"
+            }
+          ]
+        },
+        {
+          "row": 83,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A83",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B83",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C83",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D83",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E83",
+"value": "when the applicant has been found to have previously applied for the coverage and has been declined, the \"Prior decline\" screen is displayed"
+            }
+          ]
+        },
+        {
+          "row": 84,
+          "cells": [
+            {
+              "column": 1,
+              "address": "A84",
+              "value": "TAWL 2.0"
+            },
+            {
+              "column": 2,
+              "address": "B84",
+              "value": "Agent Voice Signature"
+            },
+            {
+              "column": 3,
+              "address": "C84",
+              "value": "All"
+            },
+            {
+              "column": 4,
+              "address": "D84",
+              "value": "18-85"
+            },
+            {
+              "column": 5,
+              "address": "E84",
+"value": "when something unknown goes wrong, the \"Generic ending screenl" is displayed"
+            }
+          ]
+        }
+      ],
+      "metadata": {
+        "columns": [
+          {
+            "column": 1,
+            "label": "Product",
+            "types": [
+              "string"
+            ]
+          },
+          {
+            "column": 2,
+            "label": "Channel",
+            "types": [
+              "string"
+            ]
+          },
+          {
+            "column": 3,
+            "label": "State",
+            "types": [
+              "string"
+            ]
+          },
+          {
+            "column": 4,
+            "label": "Age",
+            "types": [
+              "string"
+            ]
+          },
+          {
+            "column": 5,
+            "label": "Scenario",
+            "types": [
+              "string"
+            ]
+          }
+        ],
+        "headerRow": 1,
+        "rowCount": 84
+      }
+    }
+  ]
+}
