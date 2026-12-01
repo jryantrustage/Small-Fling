@@ -14,7 +14,7 @@ export interface FigmaLink {
 }
 
 export function extractFigmaLinks(items: FigmaWorkItem[]): FigmaLink[] {
-const links = new Map<string, { url: string; work_items: Map<number, { title: string; url:string }>; occurrence_count: number }>();
+  const links = new Map<string, { url: string; work_items: Map<number, { title: string; url: string }>; occurrence_count: number }>();
   for (const item of items) {
     const description = (item.description_html ?? '').replace(/&amp;/gi, '&');
     for (const rawUrl of description.match(/https?:\/\/[^\s"'<>]+/gi) ?? []) {
@@ -22,7 +22,7 @@ const links = new Map<string, { url: string; work_items: Map<number, { title: st
       let hostname: string;
       try { hostname = new URL(url).hostname; } catch { continue; }
       if (!/(^|\.)figma\.com$/i.test(hostname)) continue;
-const entry = links.get(url) ?? { url, work_items: new Map<number, { title: string; url:string }>(), occurrence_count: 0 ;
+      const entry = links.get(url) ?? { url, work_items: new Map<number, { title: string; url: string }>(), occurrence_count: 0 };
       entry.work_items.set(item.id, { title: item.title, url: item.url ?? '' });
       entry.occurrence_count += 1;
       links.set(url, entry);

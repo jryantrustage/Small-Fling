@@ -1,12 +1,12 @@
-import { createCipheriv, createDecipheriv, createHash, hkdfsync, randomBytes } from'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from 'node:crypto';
 import { mkdir, chmod } from 'node:fs/promises';
 import path from 'node:path';
 import { WorkflowDatabase } from './database.js';
 import { loadFigmaConfig, type FigmaConfig } from './config.js';
 import { validateSupplemental, type SupplementalSchema } from './workflow-model.js';
 import { envelope, persistJson, revision, saveArtifact } from './workflow-store.js';
-import { FigmaError, validateFigmaAnnotations, type FigmaAnnotation, type FigmaAnnotationsfrom './figma-model.js';
-export { FigmaError, validateFigmaAnnotations, type FigmaAnnotation, type FigmaAnnotationsfrom './figma-model.js';
+import { FigmaError, validateFigmaAnnotations, type FigmaAnnotation, type FigmaAnnotations } from './figma-model.js';
+export { FigmaError, validateFigmaAnnotations, type FigmaAnnotation, type FigmaAnnotations } from './figma-model.js';
 
 const TOKEN_KEY = 'figma.oauth.encrypted.v1';
 const SCOPES = ['file_content:read', 'current_user:read'];
@@ -50,7 +50,7 @@ export interface FigmaField extends FigmaElement {
   options: string[];
 }
 export interface FigmaSection extends FigmaElement { fields: FigmaField[] }
-export interface FigmaStep extends FigmaElement { sections: FigmaSection[l; fields: FigmaField[]}
+export interface FigmaStep extends FigmaElement { sections: FigmaSection[]; fields: FigmaField[] }
 export interface FigmaAst {
   metadata: { raw: FigmaNode; components: Record<string, unknown> };
   steps: FigmaStep[];
@@ -78,63 +78,63 @@ export interface FigmaExtractInput {
   supplementalSchema?: SupplementalSchema;
 }
 
-export function parseFigmaInput(input: string | FigmaExtractInput): { fileKey: string; nodeId?:string
-const options = typeof input === 'string' ? (/ahttps?:/i.test(input) ? { url: input } : {fileKey: input ) : input;
+export function parseFigmaInput(input: string | FigmaExtractInput): { fileKey: string; nodeId?: string } {
+  const options = typeof input === 'string' ? (/^https?:/i.test(input) ? { url: input } : { fileKey: input }) : input;
   let fileKey = options.fileKey;
   let nodeId = options.nodeId;
   if (options.url) {
     let url: URL;
     try { url = new URL(options.url); } catch { throw new FigmaError('Invalid Figma URL.'); }
     if (url.protocol !== 'https:' || !['figma.com', 'www.figma.com'].includes(url.hostname) ||
-url.username ll url.password ll url.port) throw new FigmaError('Use an official https://www.figma.com file URL.');
+      url.username || url.password || url.port) throw new FigmaError('Use an official https://www.figma.com file URL.');
     const match = /^\/(?:file|design|proto|board)\/([a-zA-Z0-9]+)(?:\/|$)/.exec(url.pathname);
     if (!match) throw new FigmaError('The Figma URL must identify a file.');
-if (fileKey && fileKey !== match[1j) throw new FigmaError('fileKey does not match the URL.):'
+    if (fileKey && fileKey !== match[1]) throw new FigmaError('fileKey does not match the URL.');
     fileKey = match[1];
     nodeId ??= url.searchParams.get('node-id') ?? undefined;
   }
-if (!fileKey I !/^[a-zA-Z0-9]{1,128}$/.test(fileKey)) throw new FigmaError('Invalid Figmafile key.');
+  if (!fileKey || !/^[a-zA-Z0-9]{1,128}$/.test(fileKey)) throw new FigmaError('Invalid Figma file key.');
   if (nodeId !== undefined) {
-if (!NoDE_ID.test(nodeId)) throw new FigmaError('Invalid Figma node ID; use 12:34 or 12-34.');
+    if (!NODE_ID.test(nodeId)) throw new FigmaError('Invalid Figma node ID; use 12:34 or 12-34.');
     nodeId = nodeId.replace(/-/g, ':');
   }
   return { fileKey, nodeId };
 }
 
-export function compileFigmaAst(document: FigmaNode, annotations: FigmaAnnotations = {,components: Record<string, unknown> = {}): FigmaAst {
+export function compileFigmaAst(document: FigmaNode, annotations: FigmaAnnotations = {}, components: Record<string, unknown> = {}): FigmaAst {
   validateFigmaAnnotations(annotations);
   const pending: { node: FigmaNode; depth: number }[] = [{ node: document, depth: 0 }];
   let count = 0;
   while (pending.length) {
     const { node, depth } = pending.pop()!;
-if (!node  typeof node.id !== 'string' ll typeof node.name !== 'string' ll typeof node.type !== 'string' |l
+    if (!node || typeof node.id !== 'string' || typeof node.name !== 'string' || typeof node.type !== 'string' ||
         (node.children !== undefined && !Array.isArray(node.children))) {
       throw new FigmaError('Figma returned an invalid document tree.', 502);
     }
-if (++count > 100_000 ll depth > 256) throw new FigmaError('Figma document is too large.Extract a smaller node subtree.', 413);
+    if (++count > 100_000 || depth > 256) throw new FigmaError('Figma document is too large. Extract a smaller node subtree.', 413);
     for (const child of node.children ?? []) pending.push({ node: child, depth: depth + 1 });
   }
-const ast: FigmaAst = { metadata: { raw: document, components }, steps: [], sections: [],fields: [], diagnostics: [] };
+  const ast: FigmaAst = { metadata: { raw: document, components }, steps: [], sections: [], fields: [], diagnostics: [] };
   const seen = new Set<string>();
-const diagnose = (nodeId: string, code: string, message: string) => ast.diagnostics.push(nodeId, code, message });
-const kindof = (node: FigmaNode) => annotations[node.idj?.kind ??/^(Step|Section|Field)\s*:/i.exec(node.name)?.[1].toLowerCase();
+  const diagnose = (nodeId: string, code: string, message: string) => ast.diagnostics.push({ nodeId, code, message });
+  const kindOf = (node: FigmaNode) => annotations[node.id]?.kind ?? /^(Step|Section|Field)\s*:/i.exec(node.name)?.[1].toLowerCase();
   const textOptions = (node: FigmaNode): string[] => (node.children ?? []).flatMap(child => {
     if (kindOf(child)) return [];
-return child.type === 'TExT' ? [child.characters?.trim() ?? -'].filter(Boolean) : textoptions(child);
-  }};
+    return child.type === 'TEXT' ? [child.characters?.trim() ?? ''].filter(Boolean) : textOptions(child);
+  });
   const visit = (node: FigmaNode, step?: FigmaStep, section?: FigmaSection): void => {
     seen.add(node.id);
     const annotation = annotations[node.id];
     const kind = kindOf(node);
     if (kind === 'ignore') return;
     const element: FigmaElement = {
-nodeId: node.id, label: annotation?.label ?? node.name.replace(/^(Step|Section|Field)\s*:\s*/i, -').trim('),
+      nodeId: node.id, label: annotation?.label ?? node.name.replace(/^(Step|Section|Field)\s*:\s*/i, '').trim(),
       metadata: {
         name: node.name, type: node.type, boundingBox: node.absoluteBoundingBox,
-componentId: node.componentId, component: node.componentId ? components[node.componentId] : undefined,
+        componentId: node.componentId, component: node.componentId ? components[node.componentId] : undefined,
         componentProperties: node.componentProperties, annotation, raw: node,
-cornerRadius: typeof node.cornerRadius === 'number' ? node.cornerRadius : Array.isArray(node.rectangleCornerRadii) && node.rectangleCornerRadii.every((radius) => typeofradius === 'number') ? node.rectangleCornerRadii : undefined,
-layout: { mode: typeof node.layoutMode === 'string' ? node.layoutMode : undefined, columns: annotation?.layoutColumns ?? (typeof node.gridColumnCount === 'number' ? node.gridColumnCount : undefined) },
+        cornerRadius: typeof node.cornerRadius === 'number' ? node.cornerRadius : Array.isArray(node.rectangleCornerRadii) && node.rectangleCornerRadii.every((radius) => typeof radius === 'number') ? node.rectangleCornerRadii : undefined,
+        layout: { mode: typeof node.layoutMode === 'string' ? node.layoutMode : undefined, columns: annotation?.layoutColumns ?? (typeof node.gridColumnCount === 'number' ? node.gridColumnCount : undefined) },
       },
     };
     if (kind === 'step') {
@@ -145,15 +145,15 @@ layout: { mode: typeof node.layoutMode === 'string' ? node.layoutMode : undefine
       section = { ...element, fields: [] };
       (step?.sections ?? ast.sections).push(section);
       if (!step) diagnose(node.id, 'ORPHAN_SECTION', 'Section has no Step ancestor.');
-if (element.metadata.layout?.columns === undefined) diagnose(node.id, 'UNKNOwN_LAYoUT_COLUMNs', 'No explicit layout column count; supply a layoutColumns annotationif needed.');
+      if (element.metadata.layout?.columns === undefined) diagnose(node.id, 'UNKNOWN_LAYOUT_COLUMNS', 'No explicit layout column count; supply a layoutColumns annotation if needed.');
     } else if (kind === 'field') {
-const requiredMarker = /(?:\[\s*required\s*\]l\(\s*required\s*\)\*\s*$)/i.test(node.name);
+      const requiredMarker = /(?:\[\s*required\s*\]|\(\s*required\s*\)|\*\s*$)/i.test(node.name);
       const optionalMarker = /(?:\[\s*optional\s*\]|\(\s*optional\s*\))/i.test(node.name);
       const typeMarker = /\[type:\s*([^\]]+)\]/i.exec(node.name);
       const namedField = /^Field\s*:\s*(.+?)\s+-\s+(.+)$/i.exec(node.name);
       const field: FigmaField = {
         ...element,
-label: annotation?.label ?? (namedField?.[2] ?? element.label).replace(/\[(?:required|optional|type:[^\]]+)\]|\((?:required|optional)\)\*\s*$/gi, ').trim('),
+        label: annotation?.label ?? (namedField?.[2] ?? element.label).replace(/\[(?:required|optional|type:[^\]]+)\]|\((?:required|optional)\)|\*\s*$/gi, '').trim(),
         fieldType: annotation?.fieldType ?? namedField?.[1].trim() ?? typeMarker?.[1].trim(),
         options: annotation?.options ?? [...new Set(textOptions(node))],
       };
@@ -166,19 +166,19 @@ label: annotation?.label ?? (namedField?.[2] ?? element.label).replace(/\[(?:req
       } else if (requiredMarker && optionalMarker) {
         diagnose(node.id, 'CONFLICTING_REQUIRED', 'Required and optional markers conflict; annotate this node.');
       }
-if (field.required === undefined) diagnose(node.id, 'UNKNOwN_REQUIRED', 'No unambiguousrequired/optional evidence.');
-if (!field.fieldType) diagnose(node.id, 'UNKNOwN_FIELD_TYPE', 'Field type is ambiguous;supply a node annotation.');
-if (field.options.length && !annotation?.options) diagnose(node.id, 'TExT_oPTIoNs', 'Child TExT values are option candidates, not inferred control semantics.');
+      if (field.required === undefined) diagnose(node.id, 'UNKNOWN_REQUIRED', 'No unambiguous required/optional evidence.');
+      if (!field.fieldType) diagnose(node.id, 'UNKNOWN_FIELD_TYPE', 'Field type is ambiguous; supply a node annotation.');
+      if (field.options.length && !annotation?.options) diagnose(node.id, 'TEXT_OPTIONS', 'Child TEXT values are option candidates, not inferred control semantics.');
       (section?.fields ?? step?.fields ?? ast.fields).push(field);
-if (!step && !section) diagnose(node.id, 'ORPHAN_FIELD', 'Field has no Step or Sectionancestor.');
+      if (!step && !section) diagnose(node.id, 'ORPHAN_FIELD', 'Field has no Step or Section ancestor.');
     }
     for (const child of node.children ?? []) visit(child, step, section);
   };
   visit(document);
   for (const id of Object.keys(annotations)) {
-if (!seen.has(id)) diagnose(id, 'UNUSED_ANNoTATION', 'Annotation node was not present inthe extracted subtree.');
+    if (!seen.has(id)) diagnose(id, 'UNUSED_ANNOTATION', 'Annotation node was not present in the extracted subtree.');
   }
-if (!ast.steps.length) diagnose(document.id, 'No_sTEPs', 'No Step: nodes were identified;preserve raw metadata and add annotations.');
+  if (!ast.steps.length) diagnose(document.id, 'NO_STEPS', 'No Step: nodes were identified; preserve raw metadata and add annotations.');
   return ast;
 }
 
@@ -189,7 +189,7 @@ interface TokenState {
   scopes: string[];
 }
 interface StateEntry { binding: string; expiresAt: number }
-interface FigmaAuthorization { headers: Record<string, string>; source: 'oauth' I 'pat';scopes: stringl] }
+interface FigmaAuthorization { headers: Record<string, string>; source: 'oauth' | 'pat'; scopes: string[] }
 interface FigmaFile {
   name?: string;
   version?: string;
@@ -215,18 +215,18 @@ export class FigmaService {
   private readonly config: () => FigmaConfig;
   private readonly now: () => number;
 
-constructor(readonly databasePath: string, options: { fetch?: typeof fetch; config?: () =>FigmaConfig; now?:() => number  = {}) {
+  constructor(readonly databasePath: string, options: { fetch?: typeof fetch; config?: () => FigmaConfig; now?: () => number } = {}) {
     this.fetcher = options.fetch ?? ((...args) => fetch(...args));
     this.config = options.config ?? loadFigmaConfig;
     this.now = options.now ?? Date.now;
   }
 
   private async database<T>(action: (db: WorkflowDatabase) => Promise<T>): Promise<T> {
-    if (this.databasePath !== ':memory:') await
+    if (this.databasePath !== ':memory:') await mkdir(path.dirname(this.databasePath), { recursive: true });
     const db = await WorkflowDatabase.open(this.databasePath);
     try {
-// OAuth state is additionally encrypted with the client secret: SQLite/wAL/backups contain no plaintext tokens.
-if (this.databasePath !== ':memory:' && process.platform !== 'win32') await chmod(this.databasePath, 0o600);
+      // OAuth state is additionally encrypted with the client secret: SQLite/WAL/backups contain no plaintext tokens.
+      if (this.databasePath !== ':memory:' && process.platform !== 'win32') await chmod(this.databasePath, 0o600);
       return await action(db);
     } finally { await db.close(); }
   }
@@ -239,19 +239,19 @@ if (this.databasePath !== ':memory:' && process.platform !== 'win32') await chmo
     try { return await action(); } finally { release(); }
   }
 
-private oauthConfig(): FigmaConfig & { clientId: string; clientSecret: string; redirectUri:string
+  private oauthConfig(): FigmaConfig & { clientId: string; clientSecret: string; redirectUri: string } {
     const config = this.config();
     if (!config.clientId || !config.clientSecret || !config.redirectUri) throw new FigmaError('Figma OAuth is not configured.', 503);
-return config as FigmaConfig & { clientId: string: clientSecret: string; redirectUri: string };
+    return config as FigmaConfig & { clientId: string; clientSecret: string; redirectUri: string };
   }
 
   beginLogin(): { url: string; state: string; binding: string } {
     const config = this.oauthConfig();
-for (const [state, entry] of this.states) if (entry.expiresAt <= this.now()) this.states.delete(state);
-if (this.states.size >= MAx_STATEs) throw new FigmaError('Too many pending sign-ins. Tryagain later.', 429);
+    for (const [state, entry] of this.states) if (entry.expiresAt <= this.now()) this.states.delete(state);
+    if (this.states.size >= MAX_STATES) throw new FigmaError('Too many pending sign-ins. Try again later.', 429);
     const state = randomBytes(32).toString('base64url');
     const binding = randomBytes(32).toString('base64url');
-this.states.set(state, { binding: createHash('sha256').update(binding).digest('hex'), expiresAt: this.now() + STATE_TTL_MS });
+    this.states.set(state, { binding: createHash('sha256').update(binding).digest('hex'), expiresAt: this.now() + STATE_TTL_MS });
     const url = new URL('https://www.figma.com/oauth');
     url.search = new URLSearchParams({
       client_id: config.clientId, redirect_uri: config.redirectUri,
@@ -267,15 +267,15 @@ this.states.set(state, { binding: createHash('sha256').update(binding).digest('h
         entry.binding !== createHash('sha256').update(binding).digest('hex')) {
       throw new FigmaError('Invalid or expired Figma sign-in state.');
     }
-if (!code ll code.length > 4o96) throw new FigmaError('Figma sign-in was denied or returnedno authorization code.'):
+    if (!code || code.length > 4096) throw new FigmaError('Figma sign-in was denied or returned no authorization code.');
     await this.serialized(async () => {
       const config = this.oauthConfig();
-const body = await this.tokenRequest('token', { code, grant_type: 'authorization_code',redirect_uri: config.redirecturi });
+      const body = await this.tokenRequest('token', { code, grant_type: 'authorization_code', redirect_uri: config.redirectUri });
       await this.saveTokens(this.parseTokens(body));
-    }};
+    });
   }
 
-private async request(url: string, init: RequestInit, tokenRequest = false): Promise<Record<string, unknown>> {
+  private async request(url: string, init: RequestInit, tokenRequest = false): Promise<Record<string, unknown>> {
     let response: Response;
     try {
       response = await this.fetcher(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
@@ -286,11 +286,11 @@ private async request(url: string, init: RequestInit, tokenRequest = false): Pro
       // Do not propagate upstream bodies: OAuth errors may echo credentials.
       if (response.status === 429) {
         const retry = response.headers.get('retry-after');
-throw new FigmaError('Figma rate limit reached. Retry later.', 429, retry &&/^ld(1,8}$/.test(retry) ? retry : undefined);
+        throw new FigmaError('Figma rate limit reached. Retry later.', 429, retry && /^\d{1,8}$/.test(retry) ? retry : undefined);
       }
-if ([401, 403].includes(response.status)) throw new FigmaError('Figma authorization failed. Check scopes or sign in again.', response.status);
-if (tokenRequest && response.status === 4oo) throw new FigmaError('Figma authorizationexpired or was denied. Sign in again.', 4o1);
-if (response.status === 4o4) throw new FigmaError('Figma file or node was not found or isnot accessible.', 404);
+      if ([401, 403].includes(response.status)) throw new FigmaError('Figma authorization failed. Check scopes or sign in again.', response.status);
+      if (tokenRequest && response.status === 400) throw new FigmaError('Figma authorization expired or was denied. Sign in again.', 401);
+      if (response.status === 404) throw new FigmaError('Figma file or node was not found or is not accessible.', 404);
       throw new FigmaError('Figma returned an unsuccessful response.', 502);
     }
     try {
@@ -300,12 +300,12 @@ if (response.status === 4o4) throw new FigmaError('Figma file or node was not fo
     } catch { throw new FigmaError('Figma returned an invalid JSON response.', 502); }
   }
 
-private async tokenRequest(endpoint: 'token' I 'refresh', parameters: Record<string, string>): Promise<Record<string, unknown>> {
+  private async tokenRequest(endpoint: 'token' | 'refresh', parameters: Record<string, string>): Promise<Record<string, unknown>> {
     const config = this.oauthConfig();
-    return this.request(`${config.apiBaseUrl)/oauth/${endpoint}`, {
+    return this.request(`${config.apiBaseUrl}/oauth/${endpoint}`, {
       method: 'POST',
       headers: {
-Authorization: 'Basic${Buffer.from('${config.clientId}:${config.clientSecret}').tostring('base64')}',
+        Authorization: `Basic ${Buffer.from(`${config.clientId}:${config.clientSecret}`).toString('base64')}`,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: new URLSearchParams(parameters).toString(),
@@ -317,10 +317,10 @@ Authorization: 'Basic${Buffer.from('${config.clientId}:${config.clientSecret}').
     const refreshToken = body.refresh_token ?? previous?.refreshToken;
     const expires = body.expires_in;
     if (typeof accessToken !== 'string' || !accessToken || typeof refreshToken !== 'string' || !refreshToken ||
-typeof expires !== 'number' ll !Number.isFinite(expires) ll expires <= 0 ll expires > 365 ＊ 86400){
+      typeof expires !== 'number' || !Number.isFinite(expires) || expires <= 0 || expires > 365 * 86400) {
       throw new FigmaError('Figma returned an invalid token response.', 502);
     }
-const scopes = typeof body.scope === 'string' ? body.scope.split(/[ ,]+/).filter(Boolean) :previous?.scopes ?? ScoPES:
+    const scopes = typeof body.scope === 'string' ? body.scope.split(/[ ,]+/).filter(Boolean) : previous?.scopes ?? SCOPES;
     return { accessToken, refreshToken, expiresAt: this.now() + expires * 1000, scopes };
   }
 
@@ -328,10 +328,10 @@ const scopes = typeof body.scope === 'string' ? body.scope.split(/[ ,]+/).filter
     const config = this.oauthConfig();
     const salt = randomBytes(32);
     const iv = randomBytes(12);
-const key = Buffer.from(hkdfsync('sha256', config.clientSecret, salt, 'matrix-figma-tokens-v', 32));
+    const key = Buffer.from(hkdfSync('sha256', config.clientSecret, salt, 'matrix-figma-tokens-v1', 32));
     const cipher = createCipheriv('aes-256-gcm', key, iv);
     const data = Buffer.concat([cipher.update(JSON.stringify(tokens), 'utf8'), cipher.final()]);
-const encrypted = [salt, iv, cipher.getAuthTag(), data].map(part => part.tostring('base64')).join('.');
+    const encrypted = [salt, iv, cipher.getAuthTag(), data].map(part => part.toString('base64')).join('.');
     await this.database(db => db.setSyncState(TOKEN_KEY, encrypted));
   }
 
@@ -341,13 +341,13 @@ const encrypted = [salt, iv, cipher.getAuthTag(), data].map(part => part.tostrin
     if (!value) return undefined;
     try {
       const [salt, iv, tag, data] = value.split('.').map(part => Buffer.from(part, 'base64'));
-const key = Buffer.from(hkdfsync('sha256', this.oauthConfig().clientSecret, salt, 'matrix-figma-tokens-v1', 32));
+      const key = Buffer.from(hkdfSync('sha256', this.oauthConfig().clientSecret, salt, 'matrix-figma-tokens-v1', 32));
       const decipher = createDecipheriv('aes-256-gcm', key, iv);
       decipher.setAuthTag(tag);
-const tokens = JsoN.parse(Buffer.concat([decipher.update(data), decipher.final()J).tostring('utf8')) as Tokenstate;
-if (!tokens.accessToken II !tokens.refreshToken Il !Number.isFinite(tokens.expiresAt) Il!Array.isArray(tokens.scopes)) throw new Error();
+      const tokens = JSON.parse(Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8')) as TokenState;
+      if (!tokens.accessToken || !tokens.refreshToken || !Number.isFinite(tokens.expiresAt) || !Array.isArray(tokens.scopes)) throw new Error();
       return tokens;
-} catch { throw new FigmaError('Stored Figma sign-in cannot be read. Disconnect and sign inagain.',401);}
+    } catch { throw new FigmaError('Stored Figma sign-in cannot be read. Disconnect and sign in again.', 401); }
   }
 
   private async authorization(): Promise<FigmaAuthorization> {
@@ -356,19 +356,19 @@ if (!tokens.accessToken II !tokens.refreshToken Il !Number.isFinite(tokens.expir
       if (tokens) {
         if (tokens.expiresAt <= this.now() + 60_000) {
           try {
-tokens = this.parseTokens(await this.tokenRequest('refresh', { refresh_token: tokens.refreshToken ), tokens);
+            tokens = this.parseTokens(await this.tokenRequest('refresh', { refresh_token: tokens.refreshToken }), tokens);
             await this.saveTokens(tokens);
           } catch (error) {
-if (error instanceof FigmaError && [400, 4o1, 403].includes(error.status)) await this.deleteTokens();
+            if (error instanceof FigmaError && [400, 401, 403].includes(error.status)) await this.deleteTokens();
             throw error;
           }
         }
-return { headers: { Authorization: 'Bearer ${tokens.accessToken}' }, source: 'oauth', scopes: tokens.scopes ;
+        return { headers: { Authorization: `Bearer ${tokens.accessToken}` }, source: 'oauth', scopes: tokens.scopes };
       }
       const pat = this.config().personalAccessToken;
       if (pat) return { headers: { 'X-Figma-Token': pat }, source: 'pat', scopes: [] };
-throw new FigmaError('Connect Figma or configure a server-side FIGMA_PERSONAL_ACCESS_TOKEN.', 401);
-    }};
+      throw new FigmaError('Connect Figma or configure a server-side FIGMA_PERSONAL_ACCESS_TOKEN.', 401);
+    });
   }
 
   private async deleteTokens(): Promise<void> {
@@ -382,14 +382,14 @@ throw new FigmaError('Connect Figma or configure a server-side FIGMA_PERSONAL_AC
   async status(): Promise<FigmaStatus> {
     const config = this.config();
     const base: FigmaStatus = {
-configured: Boolean(config.clientId Il config.personalAccessToken), oauthConfigured: Boolean(config.clientId),
+      configured: Boolean(config.clientId || config.personalAccessToken), oauthConfigured: Boolean(config.clientId),
       authenticated: false, source: null, scopes: [],
     };
     if (!config.clientSecret && !config.personalAccessToken) return base;
     let auth: Awaited<ReturnType<FigmaService['authorization']>>;
     try { auth = await this.authorization(); }
     catch (error) {
-if (error instanceof FigmaError && error.status === 4o1) return { ...base, error: error.message ;
+      if (error instanceof FigmaError && error.status === 401) return { ...base, error: error.message };
       throw error;
     }
     let user: Record<string, unknown>;
@@ -400,7 +400,7 @@ if (error instanceof FigmaError && error.status === 4o1) return { ...base, error
       }
       throw error;
     }
-if (typeof user.id !== 'string') throw new FigmaError('Figma returned an invalid user.',502);
+    if (typeof user.id !== 'string') throw new FigmaError('Figma returned an invalid user.', 502);
     return {
       ...base, authenticated: true, source: auth.source, scopes: auth.scopes,
       user: {
@@ -415,41 +415,41 @@ if (typeof user.id !== 'string') throw new FigmaError('Figma returned an invalid
     const { fileKey, nodeId } = parseFigmaInput(input);
     validateFigmaAnnotations(annotations);
     const runId = typeof input === 'object' ? input.runId : undefined;
-const workflowNodeId = typeof input === 'object' ? input.workflowNodeId ?? 'figma-extract': 'figma-extract';
+    const workflowNodeId = typeof input === 'object' ? input.workflowNodeId ?? 'figma-extract' : 'figma-extract';
     const supplemental = typeof input === 'object' ? input.supplementalSchema ?? {} : {};
-if (typeof workflowNodeId !== 'string' ll !/^[a-zA-Z0-9_.:-]{1,128}$/.test(workflowNodeId))throw new FigmaError('Invalid workflowNodeId.');
+    if (typeof workflowNodeId !== 'string' || !/^[a-zA-Z0-9_.:-]{1,128}$/.test(workflowNodeId)) throw new FigmaError('Invalid workflowNodeId.');
     try { validateSupplemental(supplemental); }
-catch (error)  throw new FigmaError(error instanceof Error ? error.message : 'Invalid supplemental schema.'); }
-if (runId !== undefined && ((!Number.isSafeInteger(runId) ll runId <= O)) throw new FigmaError('runId must be a positive integer.');
+    catch (error) { throw new FigmaError(error instanceof Error ? error.message : 'Invalid supplemental schema.'); }
+    if (runId !== undefined && (!Number.isSafeInteger(runId) || runId <= 0)) throw new FigmaError('runId must be a positive integer.');
     const auth = await this.authorization();
-const endpoint = '${this.config().apiBaseUrl}/files/${fileKey}${nodeId ? '/nodes? ids=${encodeURIComponent(nodeId)}' : -'}'';
+    const endpoint = `${this.config().apiBaseUrl}/files/${fileKey}${nodeId ? `/nodes?ids=${encodeURIComponent(nodeId)}` : ''}`;
     const file = await this.request(endpoint, { headers: auth.headers }) as FigmaFile;
     const nodeResult = nodeId ? file.nodes?.[nodeId] : undefined;
     const document = nodeId ? nodeResult?.document : file.document;
     if (!document) throw new FigmaError('Figma node was not found in the response.', 404);
-const ast = compileFigmaAst(document, annotations, nodeResult?.components ?? file.components);
+    const ast = compileFigmaAst(document, annotations, nodeResult?.components ?? file.components);
     const result = {
       ...ast, fileKey, nodeId, name: file.name ?? fileKey, version: file.version,
       extractedAt: new Date(this.now()).toISOString(),
     };
     return this.database(async db => {
-if (runId !== undefined && !await db.get('SELECT id FROM workflow_runs WHERE id = ?', [runIdj)】{
+      if (runId !== undefined && !await db.get('SELECT id FROM workflow_runs WHERE id = ?', [runId])) {
         throw new FigmaError('Workflow run was not found.', 404);
       }
-const actualRunId = runId ?? await db.createRun('figma:${fileKey}${nodeId ? '#${nodeId}':);
+      const actualRunId = runId ?? await db.createRun(`figma:${fileKey}${nodeId ? `#${nodeId}` : ''}`);
       // Normalize optional properties into actual JSON before generic schema/value persistence.
       const data = JSON.parse(JSON.stringify(result)) as typeof result;
       let artifactId: number;
-try { artifactId = await persistJson(db, actualRunId, workflowNodeId, data, supplemental);
+      try { artifactId = await persistJson(db, actualRunId, workflowNodeId, data, supplemental); }
       catch (error) {
-if (error instanceof Error && !('code' in error)) throw new FigmaError(error.message, 422);
+        if (error instanceof Error && !('code' in error)) throw new FigmaError(error.message, 422);
         throw error;
       }
       const extraction = { ...data, runId: actualRunId, artifactId };
       await saveArtifact(db, actualRunId, envelope(workflowNodeId, extraction, supplemental),
         revision({ fileKey, nodeId, annotations, supplementalSchema: supplemental }));
       return extraction;
-    }};
+    });
   }
 }
 
@@ -469,6 +469,6 @@ export function configureFigmaService(databasePath: string): FigmaService {
   return getFigmaService(defaultDatabasePath);
 }
 
-export async function extractFigma(input: string I FigmaExtractInput, annotations?: FigmaAnnotations): Promise<FigmaExtraction> {
-return getFigmaService(typeof input === 'object' ? input.databasePath : undefined).extract(input, annotations);
+export async function extractFigma(input: string | FigmaExtractInput, annotations?: FigmaAnnotations): Promise<FigmaExtraction> {
+  return getFigmaService(typeof input === 'object' ? input.databasePath : undefined).extract(input, annotations);
 }
