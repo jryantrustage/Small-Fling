@@ -303,7 +303,7 @@ export function registerWorkflowRoutes(app: Express, databasePath: string, input
   });
   app.post('/api/workflow/history/:direction', requireLocalRequest, async (req, res, next) => {
     if (isRunning()) { res.status(409).json({ error: 'Wait for the workflow run before undoing or redoing edits.' }); return; }
-    if (req.params.direction !== 'undo' && req.params.direction !== 'redo') { res.status(400).json({ error: 'Expected undo or redo.' }); return; }
+    if (req.params.direction !== 'undo' && req.params.direction !== 'redo') { res.status(400).json({ error: 'Invalid history direction.' }); return; }
     try {
       const database = await WorkflowDatabase.open(databasePath);
       try {

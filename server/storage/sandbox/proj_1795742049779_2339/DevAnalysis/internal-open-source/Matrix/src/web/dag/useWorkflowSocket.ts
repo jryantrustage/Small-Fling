@@ -11,7 +11,7 @@ const MAX_TRACE_EVENTS = 100;
 const MAX_PROCESS_TRACE_EVENTS = 500;
 const RECONNECT_DELAY_MS = 3000;
 
-/** Connects to the loopback WebSocket the results server exposes at /ws and tracks live DAG node
+/** Connects to the loopback websocket the results server exposes at /ws and tracks live DAG node
  * status + WIQL "test query" counts pushed while the workflow is actually running. Reconnects with a
  * fixed backoff on drop/failure so the "Live"/"Offline" indicator recovers once the backend comes back,
  * instead of staying stuck offline for the rest of the page's life after a single disconnect. */

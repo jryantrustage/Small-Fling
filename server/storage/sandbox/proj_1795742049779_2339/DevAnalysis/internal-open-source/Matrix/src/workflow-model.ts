@@ -227,7 +227,9 @@ export function schemaPaths(schema: DataSchema, path = ''): string[] {
   return [path || '/', ...Object.entries(schema.properties ?? {}).flatMap(([key, value]) => schemaPaths(value, `${path}/${pointerEscape(key)}`)), ...(schema.items ? schemaPaths(schema.items, `${path}/*`) : [])];
 }
 export function schemaOptions(schema: DataSchema, path = ''): Array<{ path: string; label: string }> {
-  return [{ path: path || '/', label: `${schema.annotation?.label ?? (path || '/')} [${schema.types.join(' | ')}]${schema.annotation?.required ? ' *' : ''}` },
+  return [
+    { path: path || '/', label: `${schema.annotation?.label ?? (path || '/')} [${schema.types.join(' | ')}]${schema.annotation?.required ? ' *' : ''}` },
     ...Object.entries(schema.properties ?? {}).flatMap(([key, child]) => schemaOptions(child, `${path}/${pointerEscape(key)}`)),
-    ...(schema.items ? schemaOptions(schema.items, `${path}/*`) : [])];
+    ...(schema.items ? schemaOptions(schema.items, `${path}/*`) : []),
+  ];
 }

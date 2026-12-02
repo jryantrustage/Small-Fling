@@ -96,7 +96,7 @@ export const SearchStoredWorkItemsPanel: React.FC<SearchStoredWorkItemsPanelProp
   const distinctItems = useMemo(() => new Set(active.map((match) => match.id)).size, [active]);
   const selectedCount = selectedMatchKeys === undefined ? rows.length : selectedMatchKeys.length;
 
-  if (loading) return <ProgressBar label="Loading saved matches and cache status…" elapsedMs={loadElapsed} />;
+  if (loading) return <ProgressBar label="Loading saved matches and cache status..." elapsedMs={loadElapsed} />;
 
   return (
     <div className="search-stored-work-items-panel">
@@ -124,7 +124,7 @@ export const SearchStoredWorkItemsPanel: React.FC<SearchStoredWorkItemsPanelProp
           progress.stage === 'phrases'
             ? <ProgressBar label="Step 1 of 2: Resolving connected phrases" elapsedMs={searchElapsed} />
             : <ProgressBar label="Step 2 of 2: Matching phrases against cached work items" done={progress.done} total={progress.total} elapsedMs={searchElapsed}
-                detail={`${(progress.matches ?? 0).toLocaleString()} match(es) so far across ${(progress.workItems ?? 0).toLocaleString()} work item(s)`} />
+              detail={`${(progress.matches ?? 0).toLocaleString()} match(es) so far across ${(progress.workItems ?? 0).toLocaleString()} work item(s)`} />
         )}
         {!searching && saved?.stale && !preview && <div className="modal-warning">The saved matches were produced from different phrases or settings. Preview the search to see current results; run the workflow to persist them downstream.</div>}
       </ConfigStep>
