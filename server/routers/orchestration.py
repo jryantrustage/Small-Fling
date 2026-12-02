@@ -663,6 +663,9 @@ async def api_predetermine_multipart_folder(payload: Optional[Dict[str, Any]] = 
 async def api_activate_multipart_part(payload: Optional[Dict[str, Any]] = None):
     payload = payload or {}
     part_num = int(payload.get("part_number") or 1)
+    ref = payload.get("bundle_name") or payload.get("bundle_id") or payload.get("file_name")
+    if ref:
+        state.clear_deleted_bundle_suppression(ref, part_number=part_num)
     return await state.activate_or_create_bundle_part_project(
         part_number=part_num,
         file_name=payload.get("file_name"),

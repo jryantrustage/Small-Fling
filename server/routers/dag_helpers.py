@@ -2914,6 +2914,7 @@ async def transition_to_next_multipart_project(
     state.headless_telemetry_session["target_total_lines"] = 0
     state.headless_telemetry_session["total_lines_reached"] = False
     state.orchestration_state["offline_overlay_detected"] = False
+    state.clear_deleted_bundle_suppression(eff_bundle_name or eff_bundle_id or opened_file, part_number=int(next_part_num or 0) or None)
 
     new_proj = await create_project(
         ProjectCreateRequest(

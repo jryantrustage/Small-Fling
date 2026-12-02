@@ -371,6 +371,8 @@ async def create_project(req: ProjectCreateRequest):
         part_file_name=req.part_file_name or ""
     )
     new_proj_ref = req.bundle_name or req.bundle_id or req.part_file_name or req.name or ""
+    if new_proj_ref:
+        state.clear_deleted_bundle_suppression(new_proj_ref, part_number=req.part_number or None)
     existing_mp_ref = (
         state.multipart_bundle_state.get("base_prefix")
         or state.multipart_bundle_state.get("folder_name")
@@ -805,6 +807,7 @@ async def delete_project_bundle(bundle_id: str):
         str(p.get("bundle_name") or p.get("part_file_name") or p.get("name") or "")
         for p in parts
     } | {str(bundle_id)}
+    state.mark_bundle_deleted(bundle_names_deleted)
     if state.get_current_project_id() in part_ids and getattr(state, "capture_loop_running", False):
         state.capture_loop_running = False
 
@@ -923,6 +926,9 @@ async def delete_project(project_id: str):
         or deleted_proj_info.get("name")
         or ""
     )
+    deleted_part_num = int(deleted_proj_info.get("part_number") or 0)
+    if deleted_bundle_ref and deleted_part_num > 0:
+        state.mark_bundle_part_deleted(deleted_bundle_ref, deleted_part_num)
     if was_current and getattr(state, "capture_loop_running", False):
         state.capture_loop_running = False
 
@@ -947,6 +953,8 @@ async def delete_project(project_id: str):
                 pass
 
     remaining_in_bundle = db.get_bundle_projects(deleted_bundle_id) if deleted_bundle_id else []
+    if not remaining_in_bundle and (deleted_bundle_ref or deleted_bundle_id):
+        state.mark_bundle_deleted([deleted_bundle_ref, deleted_bundle_id])
     mp_ref_now = (
         state.multipart_bundle_state.get("bundle_id")
         or state.multipart_bundle_state.get("base_prefix")
@@ -1541,6 +1549,10 @@ async def import_project_zip(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="No valid projects found in archive")
 
     active_imported = imported_projects[0]
+    for imp_p in imported_projects:
+        imp_ref = imp_p.get("bundle_name") or imp_p.get("bundle_id") or imp_p.get("part_file_name") or imp_p.get("name") or ""
+        if imp_ref:
+            state.clear_deleted_bundle_suppression(imp_ref, part_number=int(imp_p.get("part_number") or 0) or None)
     new_pid = active_imported["id"]
     db.activate_project(new_pid)
     state.load_persisted_state()

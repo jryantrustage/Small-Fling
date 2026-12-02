@@ -216,7 +216,7 @@ export class FigmaService {
   private readonly now: () => number;
 
   constructor(readonly databasePath: string, options: { fetch?: typeof fetch; config?: () => FigmaConfig; now?: () => number } = {}) {
-    this.fetcher = options.fetch ?? ((...args) => fetch(...args));
+    this.fetcher = options.fetch ?? ((...args: Parameters<typeof fetch>) => fetch(...args));
     this.config = options.config ?? loadFigmaConfig;
     this.now = options.now ?? Date.now;
   }

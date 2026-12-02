@@ -1299,6 +1299,7 @@ async def predetermine_bundle_from_folder_screenshot(
             (p.get("file_name") for p in predetermined_parts if int(p.get("part_number") or 0) == part_to_open),
             f"{eff_prefix}_part{part_to_open}.md",
         )
+        state.clear_deleted_bundle_suppression(eff_prefix or bundle_id)
         state.multipart_bundle_state.update({
             "is_multipart": len(predetermined_parts) > 1 or bool(available_parts),
             "bundle_id": bundle_id,

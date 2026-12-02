@@ -1,5 +1,5 @@
 {
-"sourceFile": "C:\\DevAnalysis\l\internal-open-sourcel\Matrixllinputllstate Requirements forFICUS eApp.xlsx",
+  "sourceFile": "C:\\DevAnalysis\\internal-open-source\\Matrix\\input\\State Requirements for FICUS eApp.xlsx",
   "generatedAt": "2026-11-18T18:18:43.280Z",
   "worksheets": [
     {
@@ -211,7 +211,7 @@
             {
               "column": 5,
               "address": "E7",
-"value": "when the agent clicks I"Cancel Application\", a modal is displayed with two buttons, one for I"No, Continue Application\" and one for \"Yes, Cancel Application\".Clicking \"No, Continue Application\" allows the application to proceed while clicking \"Yes,Cancel Application\" cancels the application"
+              "value": "when the agent clicks \"Cancel Application\", a modal is displayed with two buttons, one for \"No, Continue Application\" and one for \"Yes, Cancel Application\".Clicking \"No, Continue Application\" allows the application to proceed while clicking \"Yes,Cancel Application\" cancels the application"
             }
           ]
         },
@@ -241,7 +241,7 @@
             {
               "column": 5,
               "address": "E8",
-"value": "when the agent clicks I"Save & Closel", a modal is displayed with two buttons, one for \"Cancel\" and one for \"Save & Close\". Clicking \"Cancel\" allows theapplication to proceed while clicking I"Save & Closel" saves and closes the application and theI"Save & Close - mid application successful closing\" screen is displayed"
+              "value": "when the agent clicks \"Save & Close\", a modal is displayed with two buttons, one for \"Cancel\" and one for \"Save & Close\". Clicking \"Cancel\" allows theapplication to proceed while clicking \"Save & Close\" saves and closes the application and the\"Save & Close - mid application successful closing\" screen is displayed"
             }
           ]
         },
@@ -271,7 +271,7 @@
             {
               "column": 5,
               "address": "E9",
-"value": "If recording has not started, clicking "Save & Continue\" displays an error message"
+              "value": "If recording has not started, clicking \"Save & Continue\" displays an error message"
             }
           ]
         },
@@ -301,7 +301,7 @@
             {
               "column": 5,
               "address": "E10",
-"value": "The agent is presented the Access Number and Access Code via the Voice Signature API"
+              "value": "The agent is presented the Access Number and Access Code via the Voice Signature API"
             }
           ]
         },
@@ -331,7 +331,7 @@
             {
               "column": 5,
               "address": "E11",
-"value": "when the voice signature API fails, the agent is informed to read the authorization language and the Access Number and Access Code are not available"
+              "value": "when the voice signature API fails, the agent is informed to read the authorization language and the Access Number and Access Code are not available"
             }
           ]
         },
@@ -361,7 +361,7 @@
             {
               "column": 5,
               "address": "E12",
-"value": "Applicant is presented the following authorization language:\r\nI authorize any health care providers, pharmacy benefit manager/ pharmaceutical firm, insurancecompanies, consumer reporting agency, the Department of Motor Vehicles, financial institution,or employer with information about my physical or mental health condition, substance or alcoholuse, sTD's, diagnosis or treatment of Human Immunodeficiency Virus (HIV), prescription drugrecords, financial status, employment status, or other relevant information about me, to giveall information (except psychiatric treatment notes) to MEMBERs Life Insurance Company or itsreinsurers to determine eligibility for insurance or benefits. Such information will bereleased only to reinsurers, persons performing business duties as delegated or contracted forby the Company related to my application and insurance-related functions, as permitted orrequired by law, or as I further authorize. Health information shared for these purposes is notsubject to federal health information privacy laws; however, state privacy laws do apply.rlnlrlnI agree this authorization is valid for 24 months or such time limit as permittedin the state where the policy is delivered, a copy is as valid as the original, and I or myauthorized representative can receive a copy upon Authorized Request. For purposes of collecting information in connection with a claim for benefits, this Authorization is valid forthe duration of the claim.IrlnlrlnI understand that: (1) I can revoke this authorization at anytime by Authorized Request to the Company; (2) revocation of this authorization will not affectany prior action taken by the Company in reliance upon this authorization, and (3) failure tosign, or revocation of this authorization may impair the Company's ability to evaluate claimsor process applications and may be a basis for denying this application or a claim forbenefits. "
+              "value": "Applicant is presented the following authorization language:\r\nI authorize any health care providers, pharmacy benefit manager/ pharmaceutical firm, insurancecompanies, consumer reporting agency, the Department of Motor Vehicles, financial institution,or employer with information about my physical or mental health condition, substance or alcoholuse, sTD's, diagnosis or treatment of Human Immunodeficiency Virus (HIV), prescription drugrecords, financial status, employment status, or other relevant information about me, to giveall information (except psychiatric treatment notes) to MEMBERs Life Insurance Company or itsreinsurers to determine eligibility for insurance or benefits. Such information will bereleased only to reinsurers, persons performing business duties as delegated or contracted forby the Company related to my application and insurance-related functions, as permitted orrequired by law, or as I further authorize. Health information shared for these purposes is notsubject to federal health information privacy laws; however, state privacy laws do apply.\r\n\r\nI agree this authorization is valid for 24 months or such time limit as permittedin the state where the policy is delivered, a copy is as valid as the original, and I or myauthorized representative can receive a copy upon Authorized Request. For purposes of collecting information in connection with a claim for benefits, this Authorization is valid forthe duration of the claim.\r\n\r\nI understand that: (1) I can revoke this authorization at anytime by Authorized Request to the Company; (2) revocation of this authorization will not affectany prior action taken by the Company in reliance upon this authorization, and (3) failure tosign, or revocation of this authorization may impair the Company's ability to evaluate claimsor process applications and may be a basis for denying this application or a claim forbenefits. "
             }
           ]
         },
@@ -391,10 +391,10 @@
             {
               "column": 5,
               "address": "E13",
-"value": "Applicant is presented the following authorization language:\r\nI authorize any health care providers, pharmacy benefit manager/ pharmaceutical firm, insurancecompanies, consumer reporting agency, the Department of Motor Vehicles, financial institution,or employer with information about my physical or mental health condition, substance or alcoholuse, sTD's (not including HIV), diagnosis or treatment of AIDs or ARC, prescription drugrecords, financial status, employment status, or other relevant information about me, to giveall information (except psychiatric treatment notes) to MEMBERs Life Insurance Company or itsreinsurers to determine eligibility for insurance or benefits. Such information will bereleased only to reinsurers, persons performing business duties as delegated or contracted forby the Company related to my application and insurance-related functions, as permitted orrequired by law, or as I further authorize. Health information shared for these purposes is notsubiect to federal health information privacy laws: however, state priyacy laws do appiy.IrlnlrlnI agree this authorization is yalid for 24 months or such time limit as permittedin the state where the policy is delivered. a copy is as yalid as the original. and I or myauthorized representative can receive a copy upon Authorized Reguest. For purposes of .collecting information in connection with a claim for benefits, this Authorization is yalid forthe duration of the claim.rlnlrlnI understand that: (1) I can revoke this authorization at anytime by Authorized Reguest to the Company: (2) revocation of this authorization will not affectany prior action taken by the Company in reliance upon this authorization. and (3) failure tosign, or revocation of this authorization may impair the Company's ability to evaluate claimsor process applications and may be a basis for denying this application or a claim forbenefits. "
+              "value": "Applicant is presented the following authorization language:\r\nI authorize any health care providers, pharmacy benefit manager/ pharmaceutical firm, insurancecompanies, consumer reporting agency, the Department of Motor Vehicles, financial institution,or employer with information about my physical or mental health condition, substance or alcoholuse, sTD's (not including HIV), diagnosis or treatment of AIDs or ARC, prescription drugrecords, financial status, employment status, or other relevant information about me, to giveall information (except psychiatric treatment notes) to MEMBERs Life Insurance Company or itsreinsurers to determine eligibility for insurance or benefits. Such information will bereleased only to reinsurers, persons performing business duties as delegated or contracted forby the Company related to my application and insurance-related functions, as permitted orrequired by law, or as I further authorize. Health information shared for these purposes is notsubiect to federal health information privacy laws: however, state priyacy laws do appiy.\r\n\r\nI agree this authorization is yalid for 24 months or such time limit as permittedin the state where the policy is delivered. a copy is as yalid as the original. and I or myauthorized representative can receive a copy upon Authorized Reguest. For purposes of .collecting information in connection with a claim for benefits, this Authorization is yalid forthe duration of the claim.\r\n\r\nI understand that: (1) I can revoke this authorization at anytime by Authorized Reguest to the Company: (2) revocation of this authorization will not affectany prior action taken by the Company in reliance upon this authorization. and (3) failure tosign, or revocation of this authorization may impair the Company's ability to evaluate claimsor process applications and may be a basis for denying this application or a claim forbenefits. "
             }
           ]
-        }, `
+        },
         {
           "row": 14,
           "cells": [
@@ -421,7 +421,7 @@
             {
               "column": 5,
               "address": "E14",
-"value": "A Yes response to this health question results in the applicant being declined: Do you require assistance or supervision with activities of daily living such asdressing, bathing, cooking, cleaning, or shopping?"
+              "value": "A Yes response to this health question results in the applicant being declined: Do you require assistance or supervision with activities of daily living such asdressing, bathing, cooking, cleaning, or shopping?"
             }
           ]
         },
@@ -451,7 +451,7 @@
             {
               "column": 5,
               "address": "E15",
-"value": "A Yes response to this health question results in the applicant being declined: Have you been advised by a medical professional to use, or do you require the use of,
+              "value": "A Yes response to this health question results in the applicant being declined: Have you been advised by a medical professional to use, or do you require the use of, supplemental oxygen?"
             }
           ]
         },
@@ -481,7 +481,7 @@
             {
               "column": 5,
               "address": "E16",
-"value": "A Yes response to this health question results in the applicant being declined: Have you been advised by a medical professional to use, or do you require permanentuse of, a wheelchair or mobility scooter?"
+              "value": "A Yes response to this health question results in the applicant being declined: Have you been advised by a medical professional to use, or do you require permanentuse of, a wheelchair or mobility scooter?"
             }
           ]
         },
@@ -511,7 +511,7 @@
             {
               "column": 5,
               "address": "E17",
-"value": "A Yes response to this health question results in the applicant being declined: Are you currently, or within the past 3 months have you been advised by a medicalprofessional to be confined in a hospital, nursing facility, or receive hospice care?"
+              "value": "A Yes response to this health question results in the applicant being declined: Are you currently, or within the past 3 months have you been advised by a medicalprofessional to be confined in a hospital, nursing facility, or receive hospice care?"
             }
           ]
         },
@@ -541,7 +541,7 @@
             {
               "column": 5,
               "address": "E18",
-"value": "A Yes response to this health question results in the applicant being declined: Are you currently receiving dialysis?"
+              "value": "A Yes response to this health question results in the applicant being declined: Are you currently receiving dialysis?"
             }
           ]
         },
@@ -571,7 +571,7 @@
             {
               "column": 5,
               "address": "E19",
-"value": "A Yes response to this health question results in the applicant being declined: within the past 6 months, have you been advised by a medical professional to havesurgery, diagnostic testing (other than for HIv), or any procedure which you have not completed, or the results are unknown?"
+              "value": "A Yes response to this health question results in the applicant being declined: within the past 6 months, have you been advised by a medical professional to havesurgery, diagnostic testing (other than for HIv), or any procedure which you have not completed, or the results are unknown?"
             }
           ]
         },
@@ -601,7 +601,7 @@
             {
               "column": 5,
               "address": "E20",
-"value": "A Yes response to this health question results in the applicant being declined: within the past 5 years, has a medical professional diagnosed you with, treated youfor, recommended treatment or medication, or have you been hospitalized for any of thefollowing (if yes, check all that apply):"
+              "value": "A Yes response to this health question results in the applicant being declined: within the past 5 years, has a medical professional diagnosed you with, treated youfor, recommended treatment or medication, or have you been hospitalized for any of thefollowing (if yes, check all that apply):"
             }
           ]
         },
@@ -631,7 +631,7 @@
             {
               "column": 5,
               "address": "E21",
-"value": "Checking this box results in the applicant being declined upon clicking\"Save ＆ Continue\" upon clicking \"Save & Continue\": ALs (Lou Gehrig's) "
+              "value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\" upon clicking \"Save & Continue\": ALs (Lou Gehrig's) "
             }
           ]
         },
@@ -661,7 +661,7 @@
             {
               "column": 5,
               "address": "E22",
-"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Alzheimer's Disease"
+              "value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Alzheimer's Disease"
             }
           ]
         },
@@ -691,7 +691,7 @@
             {
               "column": 5,
               "address": "E23",
-"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continuel": Dementia or Memory Loss "
+              "value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Dementia or Memory Loss "
             }
           ]
         },
@@ -721,7 +721,7 @@
             {
               "column": 5,
               "address": "E24",
-"value": "Checking this box results in the applicant being declined upon clicking I"Save & Continuel": Cancer (excluding Basal or Squamous Cell Skin Cancer)"
+              "value": "Checking this box results in the applicant being declined upon clicking \"Save & Continue\": Cancer (excluding Basal or Squamous Cell Skin Cancer)"
             }
           ]
         },
@@ -751,7 +751,7 @@
             {
               "column": 5,
               "address": "E25",
-"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continuel": Cirrhosis of the Liver "
+              "value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Cirrhosis of the Liver "
             }
           ]
         },
@@ -781,7 +781,7 @@
             {
               "column": 5,
               "address": "E26",
-"value": "Checking this box results in the applicant being declined upon clicking I"Save & Continuel": Drug or Alcohol Abuse, including having been advised by a medicalprofessional to seek treatment or counseling which may or may not have been completed"
+              "value": "Checking this box results in the applicant being declined upon clicking \"Save & Continue\": Drug or Alcohol Abuse, including having been advised by a medicalprofessional to seek treatment or counseling which may or may not have been completed"
             }
           ]
         },
@@ -811,7 +811,7 @@
             {
               "column": 5,
               "address": "E27",
-"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continuel": Muscular Dystrophy"
+              "value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Muscular Dystrophy"
             }
           ]
         },
@@ -841,7 +841,7 @@
             {
               "column": 5,
               "address": "E28",
-"value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Schizophrenia"
+              "value": "Checking this box results in the applicant being declined upon clicking\"Save & Continue\": Schizophrenia"
             }
           ]
         },
@@ -901,7 +901,7 @@
             {
               "column": 5,
               "address": "E30",
-"value": "\"HIV or AIDsl" is not displayed as Health question 17 and the following Health question is displayed as Health question 1o: Have you tested positive forexposure to the HIV infection or been diagnosed as having ARC or AIDs caused by the HIVinfection or other sickness or condition derived from such infection?"
+              "value": "\"HIV or AIDs\" is not displayed as Health question 17 and the following Health question is displayed as Health question 10: Have you tested positive forexposure to the HIV infection or been diagnosed as having ARC or AIDs caused by the HIVinfection or other sickness or condition derived from such infection?"
             }
           ]
         },
@@ -931,7 +931,7 @@
             {
               "column": 5,
               "address": "E31",
-"value": "Health question 17 is displayed as \"AIDS or ARC\" instead of \"HIV or AIDS\""
+              "value": "Health question 17 is displayed as \"AIDS or ARC\" instead of \"HIV or AIDS\""
             }
           ]
         },
@@ -991,7 +991,7 @@
             {
               "column": 5,
               "address": "E33",
-"value": "If \"Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)l" is answered Yes, the following conditions are displayed andone or more must be checked in order to continue: Heart Attack, Heart Blockage, Bypass Graft,or Stent Placement; Heart Valve Replacement; Cardiomyopathy or Congestive Heart Failure (CHF):Pulmonary Hypertension; Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia,Bradycardia); Other (please specify)"
+              "value": "If \"Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)\" is answered Yes, the following conditions are displayed andone or more must be checked in order to continue: Heart Attack, Heart Blockage, Bypass Graft,or Stent Placement; Heart Valve Replacement; Cardiomyopathy or Congestive Heart Failure (CHF):Pulmonary Hypertension; Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia,Bradycardia); Other (please specify)"
             }
           ]
         },
@@ -1021,7 +1021,7 @@
             {
               "column": 5,
               "address": "E34",
-"value": "If \"Diabetes (if yes, check all that apply)l" is answered Yes, the following conditions are displayed and one or more must be checked in order to continue: Dietor Exercise Control (no medication); Oral Medication (non-insulin) Insulin (oral and/orinjectable)"
+              "value": "If \"Diabetes (if yes, check all that apply)\" is answered Yes, the following conditions are displayed and one or more must be checked in order to continue: Dietor Exercise Control (no medication); Oral Medication (non-insulin) Insulin (oral and/orinjectable)"
             }
           ]
         },
@@ -1051,7 +1051,7 @@
             {
               "column": 5,
               "address": "E35",
-"value": "If \"Disorder of the Brain or Spinal Nerves (if yes, check all that apply)l" is answered Yes, the following conditions are displayed and one or more must bechecked in order to continue: Epilepsy or other Seizure Disorder; Transient Ischemic Attack(TIA or Ministroke); Stroke; Multiple Sclerosis; Parkinson's Disease; Aneurysm or Tumor; Other(please specify)"
+              "value": "If \"Disorder of the Brain or Spinal Nerves (if yes, check all that apply)\" is answered Yes, the following conditions are displayed and one or more must bechecked in order to continue: Epilepsy or other Seizure Disorder; Transient Ischemic Attack(TIA or Ministroke); Stroke; Multiple Sclerosis; Parkinson's Disease; Aneurysm or Tumor; Other(please specify)"
             }
           ]
         },
@@ -1081,7 +1081,7 @@
             {
               "column": 5,
               "address": "E36",
-"value": "If \"Lung or Breathing Disorder (if yes, check all that apply):\" is answered Yes, the following conditions are displayed and one or more must be checked in orderto continue: Asthma requiring daily treatment; copD or Emphysema; Sarcoidosis or Fibrosis;Other (please specify)"
+              "value": "If \"Lung or Breathing Disorder (if yes, check all that apply):\" is answered Yes, the following conditions are displayed and one or more must be checked in orderto continue: Asthma requiring daily treatment; copD or Emphysema; Sarcoidosis or Fibrosis;Other (please specify)"
             }
           ]
         },
@@ -1111,7 +1111,7 @@
             {
               "column": 5,
               "address": "E37",
-"value": "If \"Mental Health Condition (if yes, check all that apply)\" is answered Yes, the following conditions are displayed and one or more must be checked in orderto continue: Depression or Anxiety; Bipolar Disorder; Other (please specify)"
+              "value": "If \"Mental Health Condition (if yes, check all that apply)\" is answered Yes, the following conditions are displayed and one or more must be checked in orderto continue: Depression or Anxiety; Bipolar Disorder; Other (please specify)"
             }
           ]
         },
@@ -1141,7 +1141,7 @@
             {
               "column": 5,
               "address": "E38",
-"value": "If \"Liver Disease (if yes, check all that apply)\" is answered Yes, the following conditions are displayed and one or more must be checked in order to continue:Hepatitis; Hemochromatosis"
+              "value": "If \"Liver Disease (if yes, check all that apply)\" is answered Yes, the following conditions are displayed and one or more must be checked in order to continue:Hepatitis; Hemochromatosis"
             }
           ]
         },
@@ -1191,7 +1191,7 @@
             {
               "column": 3,
               "address": "C40",
-"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+              "value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
             },
             {
               "column": 4,
@@ -1201,7 +1201,7 @@
             {
               "column": 5,
               "address": "E40",
-"value": "Existing insurance question I"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\" is displayed"
+              "value": "Existing insurance question \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\" is displayed"
             }
           ]
         },
@@ -1221,7 +1221,7 @@
             {
               "column": 3,
               "address": "C41",
-"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+              "value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
             },
             {
               "column": 4,
@@ -1231,7 +1231,7 @@
             {
               "column": 5,
               "address": "E41",
-"value": "when applicant answers Yes to \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", I"Because you haveexisting coverage, insurance law requires me to offer you the option to have me read a 4-minutenotice of consideration related to replacement of life insurance or send you a written copyalong with your policy. Do you want me to read it aloud?\" is displayed."
+              "value": "when applicant answers Yes to \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", \"Because you haveexisting coverage, insurance law requires me to offer you the option to have me read a 4-minutenotice of consideration related to replacement of life insurance or send you a written copyalong with your policy. Do you want me to read it aloud?\" is displayed."
             }
           ]
         },
@@ -1251,7 +1251,7 @@
             {
               "column": 3,
               "address": "C42",
-"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+              "value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
             },
             {
               "column": 4,
@@ -1261,7 +1261,7 @@
             {
               "column": 5,
               "address": "E42",
-"value": "when applicant answers Yes to I"Because you have existing coverage, insurance law requires me to offer you the option to have me read a 4-minute notice ofconsideration related to replacement of life insurance or send you a written copy along withyour policy. Do you want me to read it aloud?\", \"Agent: please read the notice of considerations to the customerl" text and link is displayed"
+              "value": "when applicant answers Yes to \"Because you have existing coverage, insurance law requires me to offer you the option to have me read a 4-minute notice ofconsideration related to replacement of life insurance or send you a written copy along withyour policy. Do you want me to read it aloud?\", \"Agent: please read the notice of considerations to the customer\" text and link is displayed"
             }
           ]
         },
@@ -1281,7 +1281,7 @@
             {
               "column": 3,
               "address": "C43",
-"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+              "value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
             },
             {
               "column": 4,
@@ -1291,7 +1291,7 @@
             {
               "column": 5,
               "address": "E43",
-"value": "when applicant answers Yes to I"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", I"Are you consideringdiscontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, orotherwise terminating your existing policy or contract?\" is displayed."
+              "value": "when applicant answers Yes to \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", \"Are you consideringdiscontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, orotherwise terminating your existing policy or contract?\" is displayed."
             }
           ]
         },
@@ -1311,7 +1311,7 @@
             {
               "column": 3,
               "address": "C44",
-"value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+              "value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
             },
             {
               "column": 4,
@@ -1321,7 +1321,7 @@
             {
               "column": 5,
               "address": "E44",
-"value": "when applicant answers Yes to I"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", I"Are you consideringusing funds from your existing policies or contracts to pay premiums due on the new policy orcontract?\" is displayed."
+              "value": "when applicant answers Yes to \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\", \"Are you consideringusing funds from your existing policies or contracts to pay premiums due on the new policy orcontract?\" is displayed."
             }
           ]
         },
@@ -1341,7 +1341,7 @@
             {
               "column": 3,
               "address": "C45",
-"Value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
+              "value": "AL, AK, AZ, AR, CO, HI, IA, KY, LA, ME, MD, MS, MO, MT, NE, NH, NJ, NM, NC, OH, OR, RI, SC, SD, TX, UT, VT, VA, WV, WI"
             },
             {
               "column": 4,
@@ -1351,7 +1351,7 @@
             {
               "column": 5,
               "address": "E45",
-"value": "when applicant answers Yes to I"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?l", I"Reasonfor replacement\", I"Insurer Name\", \"Replacement Type\", \"Contract or Policy Number\",\"Insured or Annuitantl", \"Type of Coverage\", I"Amount of Coveragel", and \"Replaced orFinancing\" fields are displayed."
+              "value": "when applicant answers Yes to \"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?\", \"Reasonfor replacement\", \"Insurer Name\", \"Replacement Type\", \"Contract or Policy Number\",\"Insured or Annuitant\", \"Type of Coverage\", \"Amount of Coverage\", and \"Replaced orFinancing\" fields are displayed."
             }
           ]
         },
@@ -1381,7 +1381,7 @@
             {
               "column": 5,
               "address": "E46",
-"value": "Existing insurance question \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?l" is NoT displayed"
+              "value": "Existing insurance question \"Do you have any existing life insurance policies or annuity contracts with our company or any other company?\" is NoT displayed"
             }
           ]
         },
@@ -1411,7 +1411,7 @@
             {
               "column": 5,
               "address": "E47",
-"value": "when applicant answers Yes to \"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?l", theapplication is closed because a replacement is occuring."
+              "value": "when applicant answers Yes to \"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?\", theapplication is closed because a replacement is occuring."
             }
           ]
         },
@@ -1441,7 +1441,7 @@
             {
               "column": 5,
               "address": "E48",
-"value": "when applicant answers Yes to \"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?l" and theI"Replacement typel" is External, the application is closed because a replacement is occuring."
+              "value": "when applicant answers Yes to \"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?\" and the\"Replacement type\" is Exte\r\nal, the application is closed because a replacement is occuring."
             }
           ]
         },
@@ -1471,7 +1471,7 @@
             {
               "column": 5,
               "address": "E49",
-"value": "when applicant answers Yes to I"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?l" and theI"Replacement typel" is Internal, the application is closed because a replacement is occuring."
+              "value": "when applicant answers Yes to \"Are you considering discontinuing making premium payments, surrendering, forfeiting, assigning to the insurer, or otherwiseterminating your existing policy or contract?\" or \"Are you considering using funds from yourexisting policies or contracts to pay premiums due on the new policy or contract?\" and the\"Replacement type\" is Inte\r\nal, the application is closed because a replacement is occuring."
             }
           ]
         },
@@ -1501,7 +1501,7 @@
             {
               "column": 5,
               "address": "E50",
-"value": "when applicant answers Yes to I"Would you agree to accessing that notice on the internet?l", text including the link is displayed"
+              "value": "when applicant answers Yes to \"Would you agree to accessing that notice on the inte\r\net?\", text including the link is displayed"
             }
           ]
         },
@@ -1531,7 +1531,7 @@
             {
               "column": 5,
               "address": "E51",
-"value": "when applicant answers No to I"Would you agree to accessing that notice on the internet?l", text including the \"Application cannot be completed" error is displayed"
+              "value": "when applicant answers No to \"Would you agree to accessing that notice on the inte\r\net?\", text including the \"Application cannot be completed\" error is displayed"
             }
           ]
         },
@@ -1561,7 +1561,7 @@
             {
               "column": 5,
               "address": "E52",
-"value": "when applicant answers Yes to I"Would you agree to accessing the Life Insurance Buyer's Guide on the internet?l", text including the link is displayed"
+              "value": "when applicant answers Yes to \"Would you agree to accessing the Life Insurance Buyer's Guide on the inte\r\net?\", text including the link is displayed"
             }
           ]
         },
@@ -1591,7 +1591,7 @@
             {
               "column": 5,
               "address": "E53",
-"value": "when applicant answers No to I"Would you agree to accessing the Life Insurance Buyer's Guide on the internet?l", text including the \"Application cannot becompletedl" error is displayed"
+              "value": "when applicant answers No to \"Would you agree to accessing the Life Insurance Buyer's Guide on the inte\r\net?\", text including the \"Application cannot becompleted\" error is displayed"
             }
           ]
         },
@@ -1621,7 +1621,7 @@
             {
               "column": 5,
               "address": "E54",
-"value": "when applicant answers Yes to I"Would you agree to email delivery of these documents?l", text including the email address is displayed"
+              "value": "when applicant answers Yes to \"Would you agree to email delivery of these documents?\", text including the email address is displayed"
             }
           ]
         },
@@ -1651,7 +1651,7 @@
             {
               "column": 5,
               "address": "E55",
-"value": "when applicant answers No to I"Would you agree to email delivery of these documents?l", text including the \"Application cannot be completed" error is displayed"
+              "value": "when applicant answers No to \"Would you agree to email delivery of these documents?\", text including the \"Application cannot be completed\" error is displayed"
             }
           ]
         },
@@ -1681,7 +1681,7 @@
             {
               "column": 5,
               "address": "E56",
-              "value": "when applicant answers Yes to I"Would you agree to email delivery of
+              "value": "when applicant answers Yes to \"Would you agree to email delivery of"
             }
           ]
         },
@@ -1711,7 +1711,7 @@
             {
               "column": 5,
               "address": "E57",
-"value": "when applicant answers No to \"Would you agree to email delivery of the disclosure statement?\", text including the \"Application cannot be completed\" error isdisplayed"
+              "value": "when applicant answers No to \"Would you agree to email delivery of the disclosure statement?\", text including the \"Application cannot be completed\" error isdisplayed"
             }
           ]
         },
@@ -1741,7 +1741,7 @@
             {
               "column": 5,
               "address": "E58",
-"value": "when applicant answers Yes to \"Would you agree to email delivery of the Accelerated Death Benefit Disclosure?l", text including the email address is displayed"
+              "value": "when applicant answers Yes to \"Would you agree to email delivery of the Accelerated Death Benefit Disclosure?\", text including the email address is displayed"
             }
           ]
         },
@@ -1771,7 +1771,7 @@
             {
               "column": 5,
               "address": "E59",
-"value": "when applicant answers No to \"Would you agree to email delivery of the Accelerated Death Benefit Disclosure?\", text including the \"Application cannot be completed\"error is displayed"
+              "value": "when applicant answers No to \"Would you agree to email delivery of the Accelerated Death Benefit Disclosure?\", text including the \"Application cannot be completed\"error is displayed"
             }
           ]
         },
@@ -1831,7 +1831,7 @@
             {
               "column": 5,
               "address": "E61",
-"value": "when applicant elects to include Accidental Death Benefit Rider, the amount of the rider is limited to 3x the whole Life Coverage and can also be removed"
+              "value": "when applicant elects to include Accidental Death Benefit Rider, the amount of the rider is limited to 3x the whole Life Coverage and can also be removed"
             }
           ]
         },
@@ -1891,7 +1891,7 @@
             {
               "column": 5,
               "address": "E63",
-"value": "when the applicant has elected more than $50,0o0, the following questions are displayed:lrln1. Has anyone offered or provided to the proposed primary insuredor owner any inducement, fee or compensation as an incentive to purchase, convert or changethis life insurance policy?lrln2. Has the proposed primary insured or owner entered into ormade plans to enter into any agreement or contract to sell or assign the ownership of, or abeneficial interest in, this life insurance policy?\r\n3. Is all or any part of the initial orfuture premium payments for this life insurance policy directly or indirectly being financed byor borrowed from an unrelated third party (individual or entity)? IrlnA Yes response to any ofthese questions results in the application being stopped and the following message is displayed: I"Based on your answers on the questionnaire, we are unable to complete thisrequest. For the insured's protection, insurance regulations restrict who can own lifeinsurance on another person's life. The details you provided point to an arrangement whereothers may profit from your death. Insured are best protected when others participatingdirectly or indirectly in the transaction are better off with the insured alive.I""
+              "value": "when the applicant has elected more than $50,000, the following questions are displayed:\r\n1. Has anyone offered or provided to the proposed primary insuredor owner any inducement, fee or compensation as an incentive to purchase, convert or changethis life insurance policy?\r\n2. Has the proposed primary insured or owner entered into ormade plans to enter into any agreement or contract to sell or assign the ownership of, or abeneficial interest in, this life insurance policy?\r\n3. Is all or any part of the initial orfuture premium payments for this life insurance policy directly or indirectly being financed byor borrowed from an unrelated third party (individual or entity)? \r\nA Yes response to any ofthese questions results in the application being stopped and the following message is displayed: \"Based on your answers on the questionnaire, we are unable to complete thisrequest. For the insured's protection, insurance regulations restrict who can own lifeinsurance on another person's life. The details you provided point to an arrangement whereothers may profit from your death. Insured are best protected when others participatingdirectly or indirectly in the transaction are better off with the insured alive.\""
             }
           ]
         },
@@ -1921,7 +1921,7 @@
             {
               "column": 5,
               "address": "E64",
-"value": "The applicant can choose Checking account, Savings account, Credit Card, or Direct bill as their method of payment"
+              "value": "The applicant can choose Checking account, Savings account, Credit Card, or Direct bill as their method of payment"
             }
           ]
         },
@@ -1951,7 +1951,7 @@
             {
               "column": 5,
               "address": "E65",
-"value": "when the applicant has been approved, they can choose Today or a future date as the date of their first payment"
+              "value": "when the applicant has been approved, they can choose Today or a future date as the date of their first payment"
             }
           ]
         },
@@ -1981,7 +1981,7 @@
             {
               "column": 5,
               "address": "E66",
-"value": "when the applicant has not yet received an underwriting decision, they are not able to choose a date for their first payment"
+              "value": "when the applicant has not yet received an underwriting decision, they are not able to choose a date for their first payment"
             }
           ]
         },
@@ -2041,7 +2041,7 @@
             {
               "column": 5,
               "address": "E68",
-"value": "when the applicant has elected Credit card, the card number is validated and only a valid card number is accepted"
+              "value": "when the applicant has elected Credit card, the card number is validated and only a valid card number is accepted"
             }
           ]
         },
@@ -2071,7 +2071,7 @@
             {
               "column": 5,
               "address": "E69",
-"value": "when the applicant has elected Credit card, the expiration date is only accepted if the date is in the future"
+              "value": "when the applicant has elected Credit card, the expiration date is only accepted if the date is in the future"
             }
           ]
         },
@@ -2101,7 +2101,7 @@
             {
               "column": 5,
               "address": "E70",
-"value": "when the applicant has elected Credit cart, they are not able to choose Annual as a payment frequency"
+              "value": "when the applicant has elected Credit cart, they are not able to choose Annual as a payment frequency"
             }
           ]
         },
@@ -2131,7 +2131,7 @@
             {
               "column": 5,
               "address": "E71",
-"value": "when the applicant has elected Direct bill, the applicant's address is displayed"
+              "value": "when the applicant has elected Direct bill, the applicant's address is displayed"
             }
           ]
         },
@@ -2161,7 +2161,7 @@
             {
               "column": 5,
               "address": "E72",
-              "value": "when the applicant answers Yes to \"Do you agree to email delivery of
+              "value": "when the applicant answers Yes to \"Do you agree to email delivery of"
             }
           ]
         },
@@ -2191,7 +2191,7 @@
             {
               "column": 5,
               "address": "E73",
-"value": "when the applicant answers No to \"Do you agree to email delivery of the application?\", text including \"his selection will cancel and discard this application\"is displayed and clicking I"Save & Continue\"  pops up a modal with two buttons, one for \"NoContinue Application \" and one for \"Yes, Discard Application\"."
+              "value": "when the applicant answers No to \"Do you agree to email delivery of the application?\", text including \"his selection will cancel and discard this application\"is displayed and clicking \"Save & Continue\"  pops up a modal with two buttons, one for \"NoContinue Application \" and one for \"Yes, Discard Application\"."
             }
           ]
         },
@@ -2221,7 +2221,7 @@
             {
               "column": 5,
               "address": "E74",
-"value": "when all screens leading up to the Voice Signature page have been successfully completed, the Voice Signature page is presented and the application is able to becompleted"
+              "value": "when all screens leading up to the Voice Signature page have been successfully completed, the Voice Signature page is presented and the application is able to becompleted"
             }
           ]
         },
@@ -2341,7 +2341,7 @@
             {
               "column": 5,
               "address": "E78",
-"value": "when the agent clicks "Submitl" on the Voice Signature page, they are instructed to dial 9 if the recording is still active"
+              "value": "when the agent clicks \"Submit\" on the Voice Signature page, they are instructed to dial 9 if the recording is still active"
             }
           ]
         },
@@ -2371,7 +2371,7 @@
             {
               "column": 5,
               "address": "E79",
-"value": "when the agent clicks "Submitl" on the Voice Signature page, and the recording has been saved, the End Page is displayed stating I"This application has beensuccessfully completed\""
+              "value": "when the agent clicks \"Submit\" on the Voice Signature page, and the recording has been saved, the End Page is displayed stating \"This application has beensuccessfully completed\""
             }
           ]
         },
@@ -2401,7 +2401,7 @@
             {
               "column": 5,
               "address": "E80",
-"value": "when the applicant has been found to be on the Bad Actor list, the\"Bad Actor Ending Statel" screen is displayed"
+              "value": "when the applicant has been found to be on the Bad Actor list, the\"Bad Actor Ending State\" screen is displayed"
             }
           ]
         },
@@ -2431,7 +2431,7 @@
             {
               "column": 5,
               "address": "E81",
-"value": "when the applicant has been found to already have the maximum coverage allowed for the product, the \"Coverage maximum\" screen is displayed"
+              "value": "when the applicant has been found to already have the maximum coverage allowed for the product, the \"Coverage maximum\" screen is displayed"
             }
           ]
         },
@@ -2461,7 +2461,7 @@
             {
               "column": 5,
               "address": "E82",
-"value": "when the applicant's underwriting decision is still pending upon application completion, the \"Pending page\" screen is displayed"
+              "value": "when the applicant's underwriting decision is still pending upon application completion, the \"Pending page\" screen is displayed"
             }
           ]
         },
@@ -2491,7 +2491,7 @@
             {
               "column": 5,
               "address": "E83",
-"value": "when the applicant has been found to have previously applied for the coverage and has been declined, the \"Prior decline\" screen is displayed"
+              "value": "when the applicant has been found to have previously applied for the coverage and has been declined, the \"Prior decline\" screen is displayed"
             }
           ]
         },
@@ -2521,7 +2521,7 @@
             {
               "column": 5,
               "address": "E84",
-"value": "when something unknown goes wrong, the \"Generic ending screenl" is displayed"
+              "value": "when something unknown goes wrong, the \"Generic ending screen\" is displayed"
             }
           ]
         }

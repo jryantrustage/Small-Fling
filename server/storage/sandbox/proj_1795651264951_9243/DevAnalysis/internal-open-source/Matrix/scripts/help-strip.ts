@@ -8,9 +8,9 @@ const HELP_COMPONENTS = new Set([
   'InteractiveGuideMount',
   'CopilotOverlay',
   'CopilotStudioDrawer',
-]};
+]);
 
-export function stripHelpFromSource(source: string): { strippedSource: string; modified:boolean {
+export function stripHelpFromSource(source: string): { strippedSource: string; modified: boolean } {
   const j = jscodeshift.withParser('tsx');
   const root = j(source);
   let modified = false;
@@ -20,7 +20,7 @@ export function stripHelpFromSource(source: string): { strippedSource: string; m
     if (attrPath.node.name.type !== 'JSXIdentifier') return false;
     const name = attrPath.node.name.name;
     return name === 'data-tour-id' || name.startsWith('data-copilot-');
-  }};
+  });
 
   if (tourAttrs.size() > 0) {
     tourAttrs.remove();
@@ -31,7 +31,7 @@ export function stripHelpFromSource(source: string): { strippedSource: string; m
   const helpElements = root.find(j.JSXElement).filter((elPath: ASTPath<JSXElement>) => {
     const nameNode = elPath.node.openingElement.name;
     return nameNode.type === 'JSXIdentifier' && HELP_COMPONENTS.has(nameNode.name);
-  }};
+  });
 
   if (helpElements.size() > 0) {
     helpElements.remove();
@@ -42,7 +42,7 @@ export function stripHelpFromSource(source: string): { strippedSource: string; m
   const helpImports = root.find(j.ImportDeclaration).filter((impPath) => {
     const val = String(impPath.node.source.value);
     return val.includes('InteractiveGuideMount') || val.includes('features/copilot-guide');
-  }};
+  });
 
   if (helpImports.size() > 0) {
     helpImports.remove();
@@ -60,7 +60,7 @@ export function stripHelpFromSource(source: string): { strippedSource: string; m
     tabWidth: 2,
     wrapColumn: 10000,
     lineTerminator: eol,
-  }};
+  });
   strippedSource = strippedSource
     .replace(/\r?\n[ \t]*\r?\n([ \t]*<AuthBar\s*\/>)/g, `${eol}$1`)
     .replace(/(<\/main>)\r?\n[ \t]*\r?\n([ \t]*<\/div>)/g, `$1${eol}$2`);
@@ -71,7 +71,7 @@ export function stripHelpFromSource(source: string): { strippedSource: string; m
 async function main() {
   const projectRoot = process.cwd();
   const files = (await glob('src/web/**/*.tsx', { cwd: projectRoot })).sort();
-console.log(' [jscodeshift + recast] Stripping interactive help instrumentation from${files.length} files in src/web/...');
+  console.log(`🧹 [jscodeshift + recast] Stripping interactive help instrumentation from ${files.length} files in src/web/...`);
 
   let modifiedCount = 0;
   for (const file of files) {
@@ -90,4 +90,4 @@ console.log(' [jscodeshift + recast] Stripping interactive help instrumentation 
 main().catch((error) => {
   console.error('Fatal error during help:strip:', error);
   process.exit(1);
-}};
+});

@@ -759,6 +759,65 @@ def _identifiers_match_same_bundle(a: Any, b: Any) -> bool:
     return False
 
 
+_deleted_bundle_stems: set = set()
+_deleted_bundle_parts: set = set()
+
+
+def mark_bundle_deleted(identifiers: Any) -> None:
+    """Marks one or more bundle identifiers as explicitly deleted so passive monitor polling cannot resurrect them."""
+    if isinstance(identifiers, (str, bytes)):
+        items = [identifiers]
+    else:
+        items = list(identifiers or [])
+    for ident in items:
+        stem = _canonical_bundle_stem(ident)
+        if stem:
+            _deleted_bundle_stems.add(stem)
+
+
+def mark_bundle_part_deleted(bundle_ref: Any, part_number: Optional[int]) -> None:
+    """Marks a specific (bundle, part_number) as explicitly deleted so passive polling cannot recreate that part."""
+    stem = _canonical_bundle_stem(bundle_ref)
+    pnum = int(part_number or 0)
+    if stem and pnum > 0:
+        _deleted_bundle_parts.add((stem, pnum))
+
+
+def clear_deleted_bundle_suppression(bundle_ref: Any = None, part_number: Optional[int] = None) -> None:
+    """Clears deleted-bundle suppression on explicit user action (create, import, Bundle Detect, activate-part)."""
+    if bundle_ref is None:
+        _deleted_bundle_stems.clear()
+        _deleted_bundle_parts.clear()
+        return
+    stem = _canonical_bundle_stem(bundle_ref)
+    if not stem:
+        return
+    for existing in list(_deleted_bundle_stems):
+        if existing == stem or _identifiers_match_same_bundle(existing, stem):
+            _deleted_bundle_stems.discard(existing)
+    pnum = int(part_number or 0)
+    for existing_stem, existing_part in list(_deleted_bundle_parts):
+        if existing_stem == stem or _identifiers_match_same_bundle(existing_stem, stem):
+            if pnum <= 0 or existing_part == pnum:
+                _deleted_bundle_parts.discard((existing_stem, existing_part))
+
+
+def is_bundle_deleted_suppressed(bundle_ref: Any, part_number: Optional[int] = None) -> bool:
+    """Returns True if the bundle (or the specific bundle part) was explicitly deleted by the user."""
+    stem = _canonical_bundle_stem(bundle_ref)
+    if not stem:
+        return False
+    for del_stem in _deleted_bundle_stems:
+        if del_stem == stem or _identifiers_match_same_bundle(del_stem, stem):
+            return True
+    pnum = int(part_number or 0)
+    if pnum > 0:
+        for del_stem, del_part in _deleted_bundle_parts:
+            if del_part == pnum and (del_stem == stem or _identifiers_match_same_bundle(del_stem, stem)):
+                return True
+    return False
+
+
 def reset_multipart_and_codescan_state(
     preserve_auto_chain: bool = True,
     clear_alignment_filename: bool = True,
@@ -4032,6 +4091,15 @@ def sync_multipart_state_from_alignment(
     has_explicit_align = bool(alignment_status is not None and not prefer_active_project)
     use_proj_over_align = bool(prefer_active_project or (proj_part_num and not has_explicit_align))
     align = (alignment_status or {}) if prefer_active_project else (alignment_status or latest_alignment_status or {})
+    if not proj and alignment_status is None:
+        passive_ref = str(
+            align.get("base_prefix")
+            or align.get("folder_name")
+            or align.get("file_name")
+            or ""
+        ).strip()
+        if passive_ref and is_bundle_deleted_suppressed(passive_ref):
+            return multipart_bundle_state
     align_fn = "" if use_proj_over_align else (align.get("file_name") or "")
     canonical_fn = (align_fn if has_explicit_align else "") or proj_part_fn or _extract_canonical_filename_from_project_or_lines(proj, document_lines)
     candidate_name = canonical_fn or align_fn or proj.get("name") or ""
@@ -4586,6 +4654,13 @@ def sync_folder_view_bundle_manifest(alignment_status: Dict[str, Any]) -> Dict[s
 
     folder_nm = str(alignment_status.get("folder_name") or alignment_status.get("base_prefix") or "").strip()
     base_pfx = str(alignment_status.get("base_prefix") or folder_nm or "").strip()
+    if (base_pfx or folder_nm) and is_bundle_deleted_suppressed(base_pfx or folder_nm):
+        has_matching_db_proj = any(
+            _identifiers_match_same_bundle(base_pfx or folder_nm, p_row.get("bundle_name") or p_row.get("bundle_id") or p_row.get("name"))
+            for p_row in db.get_projects()
+        )
+        if not has_matching_db_proj:
+            return {"multipart_state": multipart_bundle_state, "upgraded_projects": False}
     avail = sorted({int(p["part_number"]) for p in pred_incoming if p.get("part_number") is not None})
     tot_parts = max(int(alignment_status.get("total_parts") or 0), len(pred_incoming), max(avail) if avail else 1)
 
@@ -4704,9 +4779,26 @@ async def auto_switch_project_if_open_part_changed(alignment_status: Optional[Di
 
     detected_part = int(mp["part_number"])
     detected_prefix = str(mp.get("base_prefix") or "").strip()
-    active_proj = db.get_active_project() or {}
+    active_proj = db.get_active_project()
+    if not active_proj or not active_proj.get("id"):
+        # Never auto-create a brand-new SQLite project from passive Live Desktop polling
+        # when there is no active project (e.g., right after the user deleted a bundle/project).
+        _last_auto_switched_desktop_part = detected_part
+        return None
+
     active_part = int(active_proj.get("part_number") or 0)
     active_prefix = str(active_proj.get("bundle_name") or "").strip()
+    active_bundle_ref = str(active_proj.get("bundle_name") or active_proj.get("bundle_id") or "").strip()
+    if not active_bundle_ref:
+        # Active project is a standalone non-bundle project; do not hijack or spawn an unrelated bundle.
+        _last_auto_switched_desktop_part = detected_part
+        return None
+    if detected_prefix and not _identifiers_match_same_bundle(active_bundle_ref, detected_prefix):
+        _last_auto_switched_desktop_part = detected_part
+        return None
+    if is_bundle_deleted_suppressed(detected_prefix or align_fn, detected_part):
+        _last_auto_switched_desktop_part = detected_part
+        return None
 
     if _last_auto_switched_desktop_part is None:
         _last_auto_switched_desktop_part = detected_part

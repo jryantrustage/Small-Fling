@@ -667,7 +667,7 @@ function evaluateExpression(expression: string, type: string, item: unknown, ite
 }
 
 function sumArray(items: unknown[]): number {
-  return items.reduce((sum: number, item) => {
+  return items.reduce<number>((sum, item) => {
     if (typeof item === 'number') return sum + item;
     if (typeof item === 'object' && item !== null && 'value' in item) return sum + Number((item as { value?: unknown }).value);
     return sum;

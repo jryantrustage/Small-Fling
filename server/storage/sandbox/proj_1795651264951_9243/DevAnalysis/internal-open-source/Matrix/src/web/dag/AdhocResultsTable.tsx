@@ -47,9 +47,9 @@ const compare = (left: unknown, right: unknown): number => {
   if (right == null) return 1;
   if (
     typeof left === 'number' &&
-    (typeof right === 'number' ll
+    (typeof right === 'number' ||
       (typeof right === 'string' && right.trim() && Number.isFinite(Number(right))))
-  ] {
+  ) {
     return left - Number(right);
   }
   if (
@@ -57,7 +57,7 @@ const compare = (left: unknown, right: unknown): number => {
     typeof left === 'string' &&
     left.trim() &&
     Number.isFinite(Number(left))
-  ] {
+  ) {
     return Number(left) - right;
   }
   return String(left).localeCompare(String(right), undefined, { numeric: true });
@@ -77,16 +77,16 @@ export const AdhocResultsTable: React.FC<AdhocResultsTableProps> = ({
   onSelectedKeysChange,
   controlsTargetId,
   onConfigChange,
-) = (
+}) => {
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
   const [pageSize, setPageSize] = useState<number>(PAGE_SIZES[0]);
   const [groupFields, setGroupFields] = useState<string[]>(view.config.groupBy ?? []);
-const [sortFields, setSortFields] = usestate<Array<{ column: string: direction: SortDirection}>>(
+  const [sortFields, setSortFields] = useState<Array<{ column: string; direction: SortDirection }>>(
     view.config.sortBy ?? []
-  ];
+  );
   const [multiColumnFilters, setMultiColumnFilters] = useState<Record<string, string[]>>({});
-const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unchecked'>('all');
+  const [selectionFilter, setSelectionFilter] = useState<'all' | 'checked' | 'unchecked'>('all');
   const [controlsTarget, setControlsTarget] = useState<HTMLElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -122,13 +122,13 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
 
   const table = view.table;
   const headers = useMemo(
-    [} =>
+    () =>
       table
         ? view.config.headers ??
           table.columns.map((column) => ({ column: column.name, header: column.name }))
         : [],
     [table, view.config.headers]
-  ];
+  );
 
   const filterableColumns = useMemo(() => {
     if (!table || !table.rows.length) return [];
@@ -142,9 +142,9 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
       const isTextLike = !colMeta?.type || /TEXT|CHAR|CLOB|VARCHAR/i.test(colMeta.type);
       if (!isTextLike) continue;
       if (
-/htmlljson|urltext|description|summaryluid|markdown|scenario|reference/i.test(h.column) &&
-!/type|state|worksheet Iphrase|assigned|updatedlproduct|folder|file|basis|channel|age/i.test(h.column)
-      ] {
+        /html|json|url|text|description|summary|uid|markdown|scenario|reference/i.test(h.column) &&
+        !/type|state|worksheet|phrase|assigned|updated|product|folder|file|basis|channel|age/i.test(h.column)
+      ) {
         continue;
       }
       const counts = new Map<string, number>();
@@ -168,7 +168,7 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
             .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
             .slice(0, 14)
             .map(([value, count]) => ({ value, count })),
-        }];
+        });
       }
       if (candidates.length >= 4) break;
     }
@@ -178,16 +178,16 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
   const selectedSet = useMemo(
     () => new Set(selectedKeys ?? []),
     [selectedKeys]
-  ];
+  );
 
   const baseFilteredRows = useMemo(() => {
     if (!table) return [];
     return table.rows.filter((row) => {
       const matchesSearch =
-        !query Il
+        !query ||
         headers.some((header) =>
           text(row[header.column]).toLowerCase().includes(query.toLowerCase())
-        };
+        );
       if (!matchesSearch) return false;
       for (const [col, selectedVals] of Object.entries(multiColumnFilters)) {
         if (selectedVals && selectedVals.length > 0) {
@@ -196,7 +196,7 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
         }
       }
       return true;
-    }};
+    });
   }, [table, headers, query, multiColumnFilters]);
 
   const sortedBaseRows = useMemo(() => {
@@ -212,19 +212,19 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
         if (order) return item.direction === 'desc' ? -order : order;
       }
       return 0;
-    }};
+    });
     return rows;
   }, [baseFilteredRows, groupFields, sortFields]);
 
   const baseRowEntries = useMemo(
     () => sortedBaseRows.map((row, idx) => ({ row, key: dynamicRowKey(row, idx) })),
     [sortedBaseRows]
-  ];
+  );
 
   const checkedCount = useMemo(
     () => baseRowEntries.filter((e) => selectedSet.has(e.key)).length,
     [baseRowEntries, selectedSet]
-  ];
+  );
   const uncheckedCount = Math.max(0, baseRowEntries.length - checkedCount);
 
   const sortedRows = useMemo(() => {
@@ -240,7 +240,7 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
   const visibleRowKeys = useMemo(
     () => sortedRows.map((r, i) => dynamicRowKey(r, i)),
     [sortedRows]
-  ];
+  );
 
   const allVisibleSelected =
     visibleRowKeys.length > 0 && visibleRowKeys.every((key) => selectedSet.has(key));
@@ -250,7 +250,7 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
     const keys = [...nextSet];
     const selectedRows = sortedBaseRows.filter((row, idx) =>
       nextSet.has(dynamicRowKey(row, idx))
-    ];
+    );
     onSelectedKeysChange(keys, selectedRows);
   };
 
@@ -280,12 +280,12 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
   };
 
   const toggleGroupChip = (column: string) => {
-    let next: stringll;
+    let next: string[];
     if (groupFields.includes(column)) {
       next = groupFields.filter((c) => c !== column);
     } else if (groupFields.length < 3) {
       next = [...groupFields, column];
-     felse
+    } else {
       next = [...groupFields.slice(0, 2), column];
     }
     setGroupFields(next);
@@ -326,13 +326,13 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
       if (nextVals.length === 0) delete next[column];
       else next[column] = nextVals;
       return next;
-    }};
+    });
   };
 
   const activeFilterChipCount = Object.values(multiColumnFilters).reduce(
     (sum, arr) => sum + arr.length,
     0
-  ];
+  );
 
   if (view.error) return <div className="panel-empty" role="alert">{view.error}</div>;
   if (!table) return <div className="panel-empty">No Results output is available.</div>;
@@ -362,18 +362,18 @@ const [selectionFilter, setSelectionFilter] = usestate<'all' | 'checked' | 'unch
         <div className="data-chip-group">
           <button
             type="button"
-className={'data-chip data-chip-stat ${selectionFilter === 'checked' ? 'is-selected' : -'}'}
+            className={`data-chip data-chip-stat ${selectionFilter === 'checked' ? 'is-selected' : ''}`}
             title="Click to filter to checked rows only"
-onclick={() => setSelectionFilter((prev) => (prev === 'checked' ?? 'all' : 'checked'))}
+            onClick={() => setSelectionFilter((prev) => (prev === 'checked' ? 'all' : 'checked'))}
           >
             <span>✓ Checked</span>
             <strong>{checkedCount.toLocaleString()}</strong>
           </button>
           <button
             type="button"
-className={'data-chip data-chip-stat ${selectionFilter === 'unchecked' ? 'is-selected' : -'}'}
+            className={`data-chip data-chip-stat ${selectionFilter === 'unchecked' ? 'is-selected' : ''}`}
             title="Click to filter to unchecked rows only"
-onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unchecked'))}
+            onClick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unchecked'))}
           >
             <span>☐ Unchecked</span>
             <strong>{uncheckedCount.toLocaleString()}</strong>
@@ -385,9 +385,9 @@ onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unc
               onClick={toggleAllVisible}
               data-tour-id='AdhocResultsTable:AdhocResultsTable:input:select-all-filtered'
             >
-{allVisibleSelected ? 'Uncheck All' : 'Check All(${visibleRowKeys.length.toLocaleString()})'}
+              {allVisibleSelected ? 'Uncheck All' : `Check All (${visibleRowKeys.length.toLocaleString()})`}
             </button>
-          }}
+          )}
         </div>
       </div>
 
@@ -400,7 +400,7 @@ onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unc
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           data-tour-id='AdhocResultsTable:AdhocResultsTable:input:filter'
-        [>
+        />
       </div>
 
       {/* 3. Multi-Select Group By Column Chips */}
@@ -418,7 +418,7 @@ onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unc
             >
               Clear ({groupFields.length})
             </button>
-          }}
+          )}
         </div>
         <div className="data-chip-group">
           {headers.slice(0, 10).map((h) => {
@@ -435,8 +435,8 @@ onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unc
                 {active && <span className="data-chip-order">{idx + 1}</span>}
                 <span>{h.header}</span>
               </button>
-            };
-          }]}
+            );
+          })}
         </div>
       </div>
 
@@ -455,7 +455,7 @@ onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unc
             >
               Clear ({sortFields.length})
             </button>
-          }}
+          )}
         </div>
         <div className="data-chip-group">
           {headers.slice(0, 10).map((h) => {
@@ -474,11 +474,11 @@ onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unc
                     {idx + 1}
                     {dir === 'asc' ? '↑' : '↓'}
                   </span>
-                }}
+                )}
                 <span>{h.header}</span>
               </button>
-            };
-          }]}
+            );
+          })}
         </div>
       </div>
 
@@ -495,7 +495,7 @@ onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unc
               >
                 Clear ({activeFilterChipCount})
               </button>
-            }}
+            )}
           </div>
           {filterableColumns.map((fc) => {
             const selectedForCol = multiColumnFilters[fc.column] ?? [];
@@ -516,40 +516,40 @@ onclick={() => setSelectionFilter((prev) => (prev === 'unchecked' ? 'all' : 'unc
                         <span>{item.value}</span>
                         <small>{item.count}</small>
                       </button>
-                    ];
-                  }}}
+                    );
+                  })}
                 </div>
               </div>
-            };
-          }]}
+            );
+          })}
         </div>
-      ]}
+      )}
     </div>
-  ];
+  );
 
-const renderCellValue = (columnName: string, rawVal: unknown, row: Record<string, unknown>)
+  const renderCellValue = (columnName: string, rawVal: unknown, row: Record<string, unknown>) => {
     const strVal = text(rawVal);
     if (
       (columnName === 'url' || columnName.endsWith('_url')) &&
       typeof rawVal === 'string' &&
       /^https?:\/\//i.test(rawVal)
-    ] {
+    ) {
       return (
-<a href={rawVal} target="_blank" rel="noreferrer" data-tour-id='AdhocResultsTable:AdhocResultsTable:a:a'>
+        <a href={rawVal} target="_blank" rel="noreferrer" data-tour-id='AdhocResultsTable:AdhocResultsTable:a:a'>
           {rawVal}
-        >[>>
-      ];
+        </a>
+      );
     }
     if (
       columnName === 'work_item_id' &&
       typeof row.url === 'string' &&
       /^https?:\/\//i.test(row.url)
-    ] {
+    ) {
       return (
-<a href={row.url} target="_blank" rel="noreferrer" data-tour-id='AdhocResultsTable:AdhocResultsTable:a:a-2'>
+        <a href={row.url} target="_blank" rel="noreferrer" data-tour-id='AdhocResultsTable:AdhocResultsTable:a:a-2'>
           {strVal}
-        >[>>
-      ];
+        </a>
+      );
     }
     if (columnName === 'story_markdown' && strVal.length > 140) {
       return `${strVal.replace(/\r?\n+/g, ' ').slice(0, 140)}…`;
@@ -562,7 +562,7 @@ const renderCellValue = (columnName: string, rawVal: unknown, row: Record<string
       {controlsTarget ? createPortal(controls, controlsTarget) : null}
       <div className="adhoc-results-toolbar">
         {view.availableTables && view.availableTables.length > 1 && (
-<label className="adhoc-results-table-picker" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <label className="adhoc-results-table-picker" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
             <span>Table:</span>
             <select
               aria-label="Select result source table"
@@ -575,7 +575,7 @@ const renderCellValue = (columnName: string, rawVal: unknown, row: Record<string
                   groupBy: [],
                   sortBy: [],
                   filters: [],
-                }}
+                })
               }
               data-tour-id='AdhocResultsTable:AdhocResultsTable:select:source-table'
             >
@@ -583,15 +583,28 @@ const renderCellValue = (columnName: string, rawVal: unknown, row: Record<string
                 <option key={tbl.name} value={tbl.name}>
                   {tbl.name} ({tbl.rowCount.toLocaleString()} rows)
                 </option>
-              }]}
+              ))}
             </select>
           </label>
-        }}
-<input type="search" aria-label={'Filter ${view.name}'} placeholder="Filter rows" value={query} onChange={(event) => setQuery(event.target.value)} data-tour-id='AdhocResultsTable:AdhocResultsTable:input:filter-2' />
+        )}
+        <input
+          type="search"
+          aria-label={`Filter ${view.name}`}
+          placeholder="Filter rows"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          data-tour-id='AdhocResultsTable:AdhocResultsTable:input:filter-2'
+        />
         <div className="adhoc-results-inline-groups">
           <span>Group:</span>
           {[0, 1].map((index) => (
-<select key={index} aria-label={'Inline group level ${index + 1}'} value={groupFields[index] ?? ''} onChange={(event) => setGroupLevel(index, event.target.value)} data-tour-id='AdhocResultsTable:AdhocResultsTable:select :inline-group-level'>
+            <select
+              key={index}
+              aria-label={`Inline group level ${index + 1}`}
+              value={groupFields[index] ?? ''}
+              onChange={(event) => setGroupLevel(index, event.target.value)}
+              data-tour-id='AdhocResultsTable:AdhocResultsTable:select:inline-group-level'
+            >
               <option value="">None</option>
               {headers
                 .filter((h) => !groupFields.slice(0, index).includes(h.column))
@@ -599,18 +612,23 @@ const renderCellValue = (columnName: string, rawVal: unknown, row: Record<string
                   <option key={h.column} value={h.column}>
                     {h.header}
                   </option>
-                }}}
+                ))}
             </select>
-          }]}
+          ))}
         </div>
         {onSelectedKeysChange && (
           <label className="match-grid-check-all">
-<input type="checkbox" checked={allVisibleSelected} onChange={toggleAllVisible} data-tour-id='AdhocResultsTable:AdhocResultsTable:input:select-all' />
+            <input
+              type="checkbox"
+              checked={allVisibleSelected}
+              onChange={toggleAllVisible}
+              data-tour-id='AdhocResultsTable:AdhocResultsTable:input:select-all'
+            />
             Select all ({sortedRows.length.toLocaleString()})
           </label>
-        }}
+        )}
         <span>
-{sortedRows.length.toLocalestring()} rows{table.truncated ? ' (source truncated)' :
+          {sortedRows.length.toLocaleString()} rows{table.truncated ? ' (source truncated)' : ''}
         </span>
       </div>
 
@@ -620,29 +638,41 @@ const renderCellValue = (columnName: string, rawVal: unknown, row: Record<string
             <tr>
               {onSelectedKeysChange && (
                 <th style={{ width: 32 }}>
-<input type="checkbox" aria-label="Select all visible rows" checked={allVisibleSelected} onChange={toggleAllVisible} data-tour-id='AdhocResultsTable:AdhocResultsTable:input:select-all-visible-rows' />
+                  <input
+                    type="checkbox"
+                    aria-label="Select all visible rows"
+                    checked={allVisibleSelected}
+                    onChange={toggleAllVisible}
+                    data-tour-id='AdhocResultsTable:AdhocResultsTable:input:select-all-visible-rows'
+                  />
                 </th>
-              }}
+              )}
               {headers.map((header) => {
                 const sortState = sortFields.find((s) => s.column === header.column);
                 const colMeta = table.columns.find((c) => c.name === header.column);
                 return (
-<th key={header.column} onClick={() => toggleColumnSort(header.column)} style={{ cursor: 'pointer', userSelect: 'none' }} title={'Sort by ${header.header}${colMeta?.type ? '(${colMeta.type})' : '}'} data-tour-id='AdhocResultsTable:AdhocResultsTable:th:sort-by'>
+                  <th
+                    key={header.column}
+                    onClick={() => toggleColumnSort(header.column)}
+                    style={{ cursor: 'pointer', userSelect: 'none' }}
+                    title={`Sort by ${header.header}${colMeta?.type ? ` (${colMeta.type})` : ''}`}
+                    data-tour-id='AdhocResultsTable:AdhocResultsTable:th:sort-by'
+                  >
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                       <span>{header.header}</span>
                       {sortState ? (
                         sortState.direction === 'asc' ? (
                           <ArrowUp size={12} />
-                        ] ; [
+                        ) : (
                           <ArrowDown size={12} />
-                        ]
-                      ] ; [
+                        )
+                      ) : (
                         <ArrowUpDown size={11} style={{ opacity: 0.45 }} />
-                      ]}
+                      )}
                     </span>
                   </th>
-                };
-              }]}
+                );
+              })}
             </tr>
           </thead>
           <tbody>
@@ -662,58 +692,85 @@ const renderCellValue = (columnName: string, rawVal: unknown, row: Record<string
                             .join(' / ')}
                         </th>
                       </tr>
-                    ]}
+                    )}
                   <tr className={isChecked ? 'is-selected-row' : ''}>
                     {onSelectedKeysChange && (
                       <td>
-<input type="checkbox" aria-label={'Select row ${absoluteIdx + 1}'} checked={isChecked} onChange={() => toggleRow(row, absoluteIdx)} data-tour-id='AdhocResultsTable:AdhocResultsTable:input:select-row' />
+                        <input
+                          type="checkbox"
+                          aria-label={`Select row ${absoluteIdx + 1}`}
+                          checked={isChecked}
+                          onChange={() => toggleRow(row, absoluteIdx)}
+                          data-tour-id='AdhocResultsTable:AdhocResultsTable:input:select-row'
+                        />
                       </td>
-                    ]}
+                    )}
                     {headers.map((header) => (
                       <td key={header.column} title={text(row[header.column])}>
                         {renderCellValue(header.column, row[header.column], row)}
                       </td>
-                    ]}}
+                    ))}
                   </tr>
                 </React.Fragment>
-              };
-            }]}
+              );
+            })}
           </tbody>
         </table>
         {!sortedRows.length && <div className="panel-empty">No rows match this view.</div>}
       </div>
 
-<nav className="adhoc-results-pagination match-grid-pagination" aria-label="Result tablepages">
+      <nav className="adhoc-results-pagination match-grid-pagination" aria-label="Result table pages">
         <span className="match-grid-pagination-summary">
           {sortedRows.length === 0
             ? 'No rows'
-            : `Rows ${(pageStart + 1).toLocaleString()}–${Math.min(`
+            : `Rows ${(pageStart + 1).toLocaleString()}–${Math.min(
                 pageStart + pageSize,
                 sortedRows.length
-).toLocalestring()} of ${sortedRows.length.toLocalestring()}'}
+              ).toLocaleString()} of ${sortedRows.length.toLocaleString()}`}
         </span>
         <div className="match-grid-pagination-controls">
-<button type="button" className="workflow-icon-button" title="Previous page" aria-label="Previous query page" disabled={!currentPage} onclick={() => goToPage(currentPage - 1)}data-tour-id='AdhocResultsTable:AdhocResultsTable:button:previous-query-page'>
+          <button
+            type="button"
+            className="workflow-icon-button"
+            title="Previous page"
+            aria-label="Previous query page"
+            disabled={!currentPage}
+            onClick={() => goToPage(currentPage - 1)}
+            data-tour-id='AdhocResultsTable:AdhocResultsTable:button:previous-query-page'
+          >
             <ChevronLeft size={14} />
           </button>
           <span>
             {currentPage + 1} / {pageCount}
           </span>
-<button type="button" className="workflow-icon-button" title="Next page" aria-label="Next query page" disabled={currentPage + 1 >= pageCount} onclick={() => goToPage(currentPage + 1)} data-tour-id='AdhocResultsTable:AdhocResultsTable:button:next-query-page'>
+          <button
+            type="button"
+            className="workflow-icon-button"
+            title="Next page"
+            aria-label="Next query page"
+            disabled={currentPage + 1 >= pageCount}
+            onClick={() => goToPage(currentPage + 1)}
+            data-tour-id='AdhocResultsTable:AdhocResultsTable:button:next-query-page'
+          >
             <ChevronRight size={14} />
           </button>
         </div>
         <label className="match-grid-pagination-size">
           Rows per page
-<select aria-label="Rows per page" value=(pagesize} onChange={(e) => setPagesize(Number(e.target.value))} data-tour-id='AdhocResultsTable:AdhocResultsTable:select:rows-per-page'>
+          <select
+            aria-label="Rows per page"
+            value={pageSize}
+            onChange={(e) => setPageSize(Number(e.target.value))}
+            data-tour-id='AdhocResultsTable:AdhocResultsTable:select:rows-per-page'
+          >
             {PAGE_SIZES.map((size) => (
               <option key={size} value={size}>
                 {size.toLocaleString()}
               </option>
-            }]}
+            ))}
           </select>
         </label>
       </nav>
     </div>
-  ];
+  );
 };

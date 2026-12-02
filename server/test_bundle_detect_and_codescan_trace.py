@@ -992,3 +992,158 @@ def test_markdown_file_change_node_execute_core_returns_valid_node_execution_res
     assert out_dict["total_project_files"] == 174
 
 
+def test_deleted_bundle_never_reappears_from_live_desktop_polling(isolated_trace_and_multipart, monkeypatch):
+    """
+    Regression test:
+    When the user deletes a multi-part bundle (or deletes a single part like MD 3/3) while that
+    markdown file is STILL open on the Pixel 8 Live Desktop display, passive background polling
+    (`check_and_update_alignment` -> `auto_switch_project_if_open_part_changed` /
+    `sync_multipart_state_from_alignment` / `sync_folder_view_bundle_manifest`) MUST NOT
+    recreate the deleted project in SQLite or repopulate `multipart_bundle_state`.
+    """
+    from routers import projects as projects_router
+    from routers import orchestration as orchestration_router
+    from services import adb_service
+
+    # 1. Seed a 3-part bundle (reproducing Matrix_main_26-11-25-3-52pm)
+    bundle_id = "bundle_matrix_main_26_11_25_3_52pm"
+    bundle_name = "Matrix_main_26-11-25-3-52pm"
+    p1 = db.create_project(
+        name=f"{bundle_name}_part1",
+        bundle_id=bundle_id,
+        bundle_name=bundle_name,
+        part_number=1,
+        total_parts=3,
+        part_file_name=f"{bundle_name}_part1.md",
+    )
+    p2 = db.create_project(
+        name=f"{bundle_name}_part2",
+        bundle_id=bundle_id,
+        bundle_name=bundle_name,
+        part_number=2,
+        total_parts=3,
+        part_file_name=f"{bundle_name}_part2.md",
+    )
+    p3 = db.create_project(
+        name=f"{bundle_name}_part3",
+        bundle_id=bundle_id,
+        bundle_name=bundle_name,
+        part_number=3,
+        total_parts=3,
+        part_file_name=f"{bundle_name}_part3.md",
+    )
+    assert len(db.get_bundle_projects(bundle_id)) == 3
+
+    # 2. Delete ONLY Part 3 while part3.md is still open on the desktop display
+    del_p3 = asyncio.run(projects_router.delete_project(p3["id"]))
+    assert del_p3["status"] == "success"
+    assert len(db.get_bundle_projects(bundle_id)) == 2
+    assert state.is_bundle_deleted_suppressed(bundle_name, 3) is True
+
+    # Simulate background alignment tick seeing part3.md still open (even with _last_auto_switched_desktop_part=None)
+    state._last_auto_switched_desktop_part = None
+    sw_p3 = asyncio.run(state.auto_switch_project_if_open_part_changed({
+        "file_name": f"{bundle_name}_part3.md",
+        "is_multipart": True,
+        "part_number": 3,
+        "total_parts": 3,
+    }))
+    assert sw_p3 is None
+    assert len(db.get_bundle_projects(bundle_id)) == 2
+
+    # 3. Delete the ENTIRE remaining bundle
+    del_bundle = asyncio.run(projects_router.delete_project_bundle(bundle_id))
+    assert del_bundle["status"] == "success"
+    assert db.get_projects() == []
+    assert db.get_active_project() is None
+    assert state.is_bundle_deleted_suppressed(bundle_name) is True
+
+    # 4. Run full check_and_update_alignment against a mocked desktop still showing part3.md
+    dummy_img = np.zeros((1024, 1280, 3), dtype=np.uint8)
+    _, enc = cv2.imencode(".png", dummy_img)
+    dummy_png = enc.tobytes()
+
+    async def fake_get_serial(serial=None, force_refresh=False):
+        return "TEST_SERIAL_PIXEL8"
+
+    async def fake_capture(serial=None, **kwargs):
+        return dummy_png
+
+    async def fake_dpi(serial=None):
+        return (1.0, 220)
+
+    def fake_detect_open_part3(img_bytes, prev=None, dpi_factor=1.0):
+        return {
+            "status": "aligned",
+            "is_aligned": True,
+            "is_folder_view": False,
+            "is_multipart": True,
+            "file_name": f"{bundle_name}_part3.md",
+            "base_prefix": bundle_name,
+            "part_number": 3,
+            "total_parts": 3,
+            "first_line_number": 1,
+            "last_line_number": 50,
+        }
+
+    monkeypatch.setattr(adb_service, "get_active_adb_serial", fake_get_serial)
+    monkeypatch.setattr(adb_service, "capture_external_screenshot", fake_capture)
+    monkeypatch.setattr(adb_service, "fetch_current_display_dpi_factor", fake_dpi)
+    monkeypatch.setattr(adb_service, "detect_teams_markdown_alignment", fake_detect_open_part3)
+
+    asyncio.run(adb_service.check_and_update_alignment("TEST_SERIAL_PIXEL8", skip_classifiers=True))
+    assert db.get_projects() == []
+    assert db.get_active_project() is None
+    assert state.multipart_bundle_state.get("predetermined_parts") == []
+    assert state.multipart_bundle_state.get("is_multipart") is False
+
+    # 5. Also verify Teams Folder View showing the deleted bundle does NOT resurrect it
+    def fake_detect_folder_view(img_bytes, prev=None, dpi_factor=1.0):
+        return {
+            "status": "folder_view",
+            "is_aligned": False,
+            "is_folder_view": True,
+            "folder_name": bundle_name,
+            "base_prefix": bundle_name,
+            "total_parts": 3,
+            "available_parts": [1, 2, 3],
+            "predetermined_parts": [
+                {"part_number": i, "total_parts": 3, "file_name": f"{bundle_name}_part{i}.md", "base_prefix": bundle_name}
+                for i in range(1, 4)
+            ],
+        }
+
+    monkeypatch.setattr(adb_service, "detect_teams_markdown_alignment", fake_detect_folder_view)
+    asyncio.run(adb_service.check_and_update_alignment("TEST_SERIAL_PIXEL8", skip_classifiers=True))
+    assert db.get_projects() == []
+    assert state.multipart_bundle_state.get("predetermined_parts") == []
+
+    # 6. Even after clearing in-memory suppression (simulating server restart with 0 projects in SQLite),
+    # passive auto_switch_project_if_open_part_changed must NOT conjure a project out of thin air
+    state.clear_deleted_bundle_suppression()
+    state._last_auto_switched_desktop_part = None
+    sw_after_restart = asyncio.run(state.auto_switch_project_if_open_part_changed({
+        "file_name": f"{bundle_name}_part3.md",
+        "is_multipart": True,
+        "part_number": 3,
+        "total_parts": 3,
+    }))
+    assert sw_after_restart is None
+    assert db.get_projects() == []
+
+    # 7. Explicit user action (api_activate_multipart_part) clears suppression and legitimately creates the part
+    state.mark_bundle_deleted([bundle_name, bundle_id])
+    assert state.is_bundle_deleted_suppressed(bundle_name, 1) is True
+    act_res = asyncio.run(orchestration_router.api_activate_multipart_part({
+        "part_number": 1,
+        "file_name": f"{bundle_name}_part1.md",
+        "bundle_id": bundle_id,
+        "bundle_name": bundle_name,
+        "total_parts": 3,
+    }))
+    assert act_res["status"] == "success"
+    assert state.is_bundle_deleted_suppressed(bundle_name, 1) is False
+    assert len(db.get_bundle_projects(bundle_id)) == 1
+
+
+
