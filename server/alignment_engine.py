@@ -231,7 +231,24 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
         )
         and not has_editor_toolbar_tok
     )
-    if has_folder_subtitle or has_folder_hdr_above_md_row:
+    has_floating_window_overlay = False
+    try:
+        gray_fw = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+        y_m1, y_m2 = int(h * 0.28), int(h * 0.78)
+        left_m = gray_fw[y_m1:y_m2, :max(10, int(w * 0.14))]
+        right_m = gray_fw[y_m1:y_m2, max(0, int(w * 0.86)):]
+        center_m = gray_fw[y_m1:y_m2, int(w * 0.22):int(w * 0.78)]
+        if left_m.size > 0 and right_m.size > 0 and center_m.size > 0:
+            if (
+                float(np.mean(left_m)) < 55.0
+                and float(np.mean(right_m)) < 55.0
+                and (float(np.mean(center_m)) > 125.0 or float(np.mean(center_m > 180)) > 0.25)
+            ):
+                has_floating_window_overlay = True
+    except Exception:
+        pass
+
+    if (has_folder_subtitle or has_folder_hdr_above_md_row) and not has_floating_window_overlay:
         try:
             from services.ui_automator_service import scan_folder_markdown_files_cv
             folder_scan = scan_folder_markdown_files_cv(img)
@@ -239,8 +256,8 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
             folder_scan = {"is_folder_view": False}
         if folder_scan.get("is_folder_view") and folder_scan.get("predetermined_parts"):
             pred_parts = list(folder_scan.get("predetermined_parts") or [])
-            avail_parts = list(folder_scan.get("available_parts") or [])
-            tot_parts_f = int(folder_scan.get("total_parts") or len(pred_parts) or 1)
+            avail_parts = sorted({int(p["part_number"]) for p in pred_parts if p.get("part_number") is not None})
+            tot_parts_f = max(avail_parts) if avail_parts else int(folder_scan.get("total_parts") or len(pred_parts) or 1)
             first_part_no = min(avail_parts) if avail_parts else 1
             folder_nm = str(folder_scan.get("folder_name") or folder_scan.get("base_prefix") or "")
             base_pfx = str(folder_scan.get("base_prefix") or folder_nm)

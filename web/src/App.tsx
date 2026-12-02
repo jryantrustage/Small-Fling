@@ -3230,6 +3230,17 @@ function AppContent() {
     return s;
   }, []);
 
+  const bundleStemsMatchUI = useCallback((stemA: string, stemB: string): boolean => {
+    if (!stemA || !stemB) return true;
+    if (stemA === stemB) return true;
+    const tsRe = /(\d{2}_\d{2}_\d{2}(?:_\d{1,2}_\d{2}(?:am|pm)?)?)/i;
+    const tsA = stemA.match(tsRe)?.[1]?.toLowerCase() || '';
+    const tsB = stemB.match(tsRe)?.[1]?.toLowerCase() || '';
+    if (tsA && tsB && tsA !== tsB) return false;
+    const minLen = Math.min(stemA.length, stemB.length);
+    return minLen >= 8 && (stemA.startsWith(stemB) || stemB.startsWith(stemA));
+  }, []);
+
   const doesMultipartMatchBundleUI = useCallback((bundleName?: string | null, bundleId?: string | null): boolean => {
     const targetStem = normalizeBundleStemUI(bundleName || bundleId);
     if (!targetStem) return true;
@@ -3241,10 +3252,8 @@ function AppContent() {
       ''
     );
     if (!mpStem) return true;
-    if (targetStem === mpStem) return true;
-    const minLen = Math.min(targetStem.length, mpStem.length);
-    return minLen >= 8 && (targetStem.startsWith(mpStem.slice(0, 10)) || mpStem.startsWith(targetStem.slice(0, 10)));
-  }, [multipartState.base_prefix, multipartState.folder_name, multipartState.predetermined_parts, normalizeBundleStemUI]);
+    return bundleStemsMatchUI(targetStem, mpStem);
+  }, [multipartState.base_prefix, multipartState.folder_name, multipartState.predetermined_parts, normalizeBundleStemUI, bundleStemsMatchUI]);
 
   const projectGroups = useMemo<ProjectBundleGroup[]>(() => {
     const groups: ProjectBundleGroup[] = [];
@@ -3297,15 +3306,17 @@ function AppContent() {
         const mdDl = sortedParts.reduce((acc, pt) => Math.max(acc, pt.markdown_download_count ?? 0), 0);
         const maxPartTotal = sortedParts.reduce((acc, pt) => Math.max(acc, pt.total_parts ?? 0, pt.part_number ?? 0), 0);
         const mpMatchesGroup = doesMultipartMatchBundleUI(bName, p.bundle_id || bid);
-        const matchingPredLen = mpMatchesGroup
+        const matchingPredParts = mpMatchesGroup
           ? (multipartState.predetermined_parts || []).filter(pt => {
               const ptStem = normalizeBundleStemUI(pt.base_prefix || pt.file_name);
               const grpStem = normalizeBundleStemUI(bName || bid);
-              return !ptStem || !grpStem || ptStem === grpStem || (Math.min(ptStem.length, grpStem.length) >= 8 && (ptStem.startsWith(grpStem.slice(0, 10)) || grpStem.startsWith(ptStem.slice(0, 10))));
-            }).length
-          : 0;
+              return bundleStemsMatchUI(ptStem, grpStem);
+            })
+          : [];
+        const uniquePredNums = new Set(matchingPredParts.map(pt => pt.part_number).filter((n): n is number => Boolean(n && n > 0)));
+        const matchingPredMax = uniquePredNums.size > 0 ? Math.max(...Array.from(uniquePredNums)) : 0;
         const expectedTotal = (isActive && mpMatchesGroup)
-          ? Math.max(sortedParts.length, maxPartTotal, multipartState.total_parts || 0, matchingPredLen)
+          ? Math.max(sortedParts.length, maxPartTotal, multipartState.total_parts || 0, matchingPredMax)
           : Math.max(sortedParts.length, maxPartTotal);
 
         groups.push({
@@ -3343,7 +3354,7 @@ function AppContent() {
       }
     }
     return groups;
-  }, [projects, activeProject?.id, multipartState.total_parts, multipartState.predetermined_parts, doesMultipartMatchBundleUI, normalizeBundleStemUI]);
+  }, [projects, activeProject?.id, multipartState.total_parts, multipartState.predetermined_parts, doesMultipartMatchBundleUI, normalizeBundleStemUI, bundleStemsMatchUI]);
 
   // Automatically expand the active bundle card when folder scan populates predetermined_parts
   useEffect(() => {
@@ -3742,7 +3753,20 @@ function AppContent() {
 
               {Array.isArray(multipartState.predetermined_parts) &&
                 multipartState.predetermined_parts.length > 0 &&
-                (!activeProject || doesMultipartMatchBundleUI(activeProject.bundle_name || activeProject.part_file_name || activeProject.name, activeProject.bundle_id)) && (
+                (!activeProject || doesMultipartMatchBundleUI(activeProject.bundle_name || activeProject.part_file_name || activeProject.name, activeProject.bundle_id)) && (() => {
+                const uniqueStripParts = Array.from(
+                  multipartState.predetermined_parts.reduce((acc, pt) => {
+                    const pno = Number(pt.part_number || 0);
+                    if (pno <= 0) return acc;
+                    const prev = acc.get(pno);
+                    if (!prev || (pt.header_verified && !prev.header_verified) || ((pt.files_in_part || 0) > (prev.files_in_part || 0))) {
+                      acc.set(pno, pt);
+                    }
+                    return acc;
+                  }, new Map<number, typeof multipartState.predetermined_parts[number]>()).values()
+                ).sort((a, b) => (a.part_number || 0) - (b.part_number || 0));
+                if (uniqueStripParts.length === 0) return null;
+                return (
                 <div
                   data-testid="predetermined-parts-strip"
                   style={{
@@ -3751,9 +3775,9 @@ function AppContent() {
                   }}
                 >
                   <span style={{ fontSize: '9.5px', color: '#a371f7', fontWeight: 700, marginRight: '2px' }}>
-                    Parts ({multipartState.predetermined_parts.length}):
+                    Parts ({uniqueStripParts.length}):
                   </span>
-                  {multipartState.predetermined_parts.map(pt => {
+                  {uniqueStripParts.map(pt => {
                     const selectedPartNum = activeProject?.part_number || multipartState.current_part || alignmentData.part_number || 1;
                     const st = pt.status || 'pending';
                     const isScan = pt.part_number === selectedPartNum || st === 'scanning';
@@ -3765,7 +3789,7 @@ function AppContent() {
                     return (
                       <span
                         key={pt.part_number}
-                        onClick={() => handleActivateBundlePart(pt.part_number, pt.file_name, activeProject?.bundle_id, activeProject?.bundle_name, multipartState.total_parts || multipartState.predetermined_parts?.length)}
+                        onClick={() => handleActivateBundlePart(pt.part_number, pt.file_name, activeProject?.bundle_id, activeProject?.bundle_name, multipartState.total_parts || uniqueStripParts.length)}
                         title={`${pt.file_name} • Status: ${isScan ? 'ACTIVE' : isDone ? 'DONE' : isPaused ? 'PAUSED' : st.toUpperCase()}${ptDetailTooltip}${pt.visual_row_index ? ` (Folder Row ${pt.visual_row_index})` : ''} (Click to activate)`}
                         style={{
                           fontSize: '9px',
@@ -3784,7 +3808,8 @@ function AppContent() {
                     );
                   })}
                 </div>
-              )}
+                );
+              })()}
             </div>
 
             {/* Scrollable Project & Bundle Cards */}
@@ -3794,11 +3819,24 @@ function AppContent() {
                   const isExpanded = expandedBundleIds.has(group.bundle_id);
                   const expectedTotal = Math.max(group.total_parts_count, group.expected_total_parts || group.total_parts_count);
                   const predeterminedList = (group.is_active && Array.isArray(multipartState.predetermined_parts) && doesMultipartMatchBundleUI(group.bundle_name, group.bundle_id))
-                    ? multipartState.predetermined_parts.filter(pt => {
-                        const ptStem = normalizeBundleStemUI(pt.base_prefix || pt.file_name);
-                        const grpStem = normalizeBundleStemUI(group.bundle_name || group.bundle_id);
-                        return !ptStem || !grpStem || ptStem === grpStem || (Math.min(ptStem.length, grpStem.length) >= 8 && (ptStem.startsWith(grpStem.slice(0, 10)) || grpStem.startsWith(ptStem.slice(0, 10))));
-                      })
+                    ? Array.from(
+                        multipartState.predetermined_parts
+                          .filter(pt => {
+                            const ptStem = normalizeBundleStemUI(pt.base_prefix || pt.file_name);
+                            const grpStem = normalizeBundleStemUI(group.bundle_name || group.bundle_id);
+                            return bundleStemsMatchUI(ptStem, grpStem);
+                          })
+                          .reduce((acc, pt) => {
+                            const pno = Number(pt.part_number || 0);
+                            if (pno <= 0) return acc;
+                            const prev = acc.get(pno);
+                            if (!prev || (pt.header_verified && !prev.header_verified) || ((pt.files_in_part || 0) > (prev.files_in_part || 0))) {
+                              acc.set(pno, pt);
+                            }
+                            return acc;
+                          }, new Map<number, typeof multipartState.predetermined_parts[number]>())
+                          .values()
+                      ).sort((a, b) => (a.part_number || 0) - (b.part_number || 0))
                     : [];
 
                   // Resolve the markdown part currently selected or open on the Live Desktop

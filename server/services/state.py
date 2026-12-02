@@ -745,6 +745,14 @@ def _canonical_bundle_stem(raw: Any) -> str:
     return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
 
 
+def _extract_bundle_timestamp_token(stem: str) -> str:
+    """Extracts a bundle timestamp signature like '26_12_02_9_14am' or '26_11_25_3_52pm' if present."""
+    if not stem:
+        return ""
+    m = re.search(r"(\d{2}_\d{2}_\d{2}(?:_\d{1,2}_\d{2}(?:am|pm)?)?)", stem, re.IGNORECASE)
+    return m.group(1).lower() if m else ""
+
+
 def _identifiers_match_same_bundle(a: Any, b: Any) -> bool:
     """Returns True only when two non-empty bundle/project/file identifiers refer to the same bundle."""
     sa = _canonical_bundle_stem(a)
@@ -753,10 +761,19 @@ def _identifiers_match_same_bundle(a: Any, b: Any) -> bool:
         return False
     if sa == sb:
         return True
+    # Two timestamped bundles with different date/time stamps (e.g. Matrix_main_26-11-25-3-52pm vs
+    # Matrix_main_26-12-02-9-14am) are ALWAYS distinct bundles even if they share a project prefix!
+    ts_a = _extract_bundle_timestamp_token(sa)
+    ts_b = _extract_bundle_timestamp_token(sb)
+    if ts_a and ts_b and ts_a != ts_b:
+        return False
     min_len = min(len(sa), len(sb))
-    if min_len >= 8 and (sa.startswith(sb[:10]) or sb.startswith(sa[:10])):
+    if min_len >= 8 and (sa.startswith(sb) or sb.startswith(sa)):
         return True
     return False
+
+
+bundle_detect_running: bool = False
 
 
 _deleted_bundle_stems: set = set()
@@ -4661,8 +4678,40 @@ def sync_folder_view_bundle_manifest(alignment_status: Dict[str, Any]) -> Dict[s
         )
         if not has_matching_db_proj:
             return {"multipart_state": multipart_bundle_state, "upgraded_projects": False}
-    avail = sorted({int(p["part_number"]) for p in pred_incoming if p.get("part_number") is not None})
-    tot_parts = max(int(alignment_status.get("total_parts") or 0), len(pred_incoming), max(avail) if avail else 1)
+
+    # Deduplicate incoming parts by part_number so duplicate OCR rows can never inflate total_parts or queue entries
+    dedup_incoming: Dict[int, Dict[str, Any]] = {}
+    for pt in pred_incoming:
+        pno = int(pt.get("part_number") or 0)
+        if pno <= 0:
+            continue
+        prev = dedup_incoming.get(pno)
+        if prev is None or float(pt.get("part_size_kb") or 0) > float(prev.get("part_size_kb") or 0):
+            dedup_incoming[pno] = dict(pt)
+    if not dedup_incoming:
+        return {"multipart_state": multipart_bundle_state, "upgraded_projects": False}
+
+    avail = sorted(dedup_incoming.keys())
+    unique_incoming = [dedup_incoming[k] for k in avail]
+    tot_parts = max(avail) if avail else max(int(alignment_status.get("total_parts") or 0), 1)
+
+    # Never inflate tot_parts above an already header-verified total_parts from a matching SQLite part row
+    verified_db_totals = []
+    try:
+        for p_row in db.get_projects():
+            p_bname = str(p_row.get("bundle_name") or p_row.get("bundle_id") or p_row.get("name") or "")
+            if _identifiers_match_same_bundle(base_pfx or folder_nm, p_bname):
+                ph = p_row.get("part_header") or {}
+                if isinstance(ph, dict) and ph.get("header_verified") and int(ph.get("total_parts") or 0) > 0:
+                    verified_db_totals.append(int(ph["total_parts"]))
+    except Exception:
+        pass
+    if verified_db_totals:
+        verified_cap = max(verified_db_totals)
+        if tot_parts > verified_cap:
+            tot_parts = verified_cap
+            unique_incoming = [pt for pt in unique_incoming if int(pt.get("part_number") or 0) <= verified_cap]
+            avail = sorted(int(pt["part_number"]) for pt in unique_incoming)
 
     existing_ref = (
         multipart_bundle_state.get("base_prefix")
@@ -4686,7 +4735,7 @@ def sync_folder_view_bundle_manifest(alignment_status: Dict[str, Any]) -> Dict[s
         )
 
     merged_parts: List[Dict[str, Any]] = []
-    for pt in pred_incoming:
+    for pt in unique_incoming:
         pno = int(pt.get("part_number") or 0)
         m_pt = dict(pt)
         m_pt["total_parts"] = tot_parts

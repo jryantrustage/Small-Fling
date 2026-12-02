@@ -1146,4 +1146,152 @@ def test_deleted_bundle_never_reappears_from_live_desktop_polling(isolated_trace
     assert len(db.get_bundle_projects(bundle_id)) == 1
 
 
+def test_2part_bundle_floating_window_and_duplicate_manifest_never_inflate_parts(isolated_trace_and_multipart, monkeypatch):
+    """
+    Regression test:
+    1) A Teams folder view with ONLY 2 parts (Matrix_main_26-12-02-9-14am_part1.md & part2.md)
+       must detect total_parts == 2 (never 4 or 5).
+    2) When a white floating editor window overlays that dark folder view (showing the open
+       markdown header `# Matrix_main_26-12-02-9-14am (Part 1 of 2)` while folder rows peek out
+       on the left), BOTH `scan_folder_markdown_files_cv` and `detect_teams_markdown_alignment`
+       must reject it as `is_folder_view == False` instead of merging background + editor text
+       into duplicate/phantom parts.
+    3) `sync_folder_view_bundle_manifest` must deduplicate incoming parts by `part_number`, never
+       inflate `total_parts` from duplicate list length, and never exceed a header-verified `total_parts`.
+    4) While `state.bundle_detect_running` is True, `check_and_update_alignment` must not mutate
+       `multipart_bundle_state` or SQLite `total_parts`.
+    5) Two timestamp-distinct `Matrix_main_*` bundles must NOT match as the same bundle.
+    """
+    from alignment_engine import detect_teams_markdown_alignment
+    from services import adb_service
+
+    # 5. Timestamp-distinct bundles must NEVER conflate via 10-char prefix ('matrix_mai')
+    assert state._identifiers_match_same_bundle(
+        "Matrix_main_26-11-25-3-52pm",
+        "Matrix_main_26-12-02-9-14am",
+    ) is False
+    assert state._identifiers_match_same_bundle(
+        "Matrix_main_26-12-02-9-14am",
+        "Matrix_main_26-12-02-9-14am_part2.md",
+    ) is True
+
+    # 1. Clean 2-part dark Teams folder view
+    bundle_name = "Matrix_main_26-12-02-9-14am"
+    bundle_id = "bundle_matrix_main_26_12_02_9_14am"
+    img = np.full((1080, 1920, 3), 12, dtype=np.uint8)
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    cv2.putText(img, "Teams", (65, 36), font, 0.72, (235, 238, 245), 2, cv2.LINE_AA)
+    cv2.putText(img, bundle_name, (100, 118), font, 0.78, (245, 247, 250), 2, cv2.LINE_AA)
+    cv2.putText(img, f"{bundle_name}_part1.md", (85, 230), font, 0.72, (235, 238, 245), 2, cv2.LINE_AA)
+    cv2.putText(img, "967.07 KB, Modified by Ryan, Joseph on 12/2/26", (85, 260), font, 0.50, (165, 172, 182), 1, cv2.LINE_AA)
+    cv2.putText(img, f"{bundle_name}_part2.md", (85, 320), font, 0.72, (235, 238, 245), 2, cv2.LINE_AA)
+    cv2.putText(img, "932.94 KB, Modified by Ryan, Joseph on 12/2/26", (85, 350), font, 0.50, (165, 172, 182), 1, cv2.LINE_AA)
+
+    clean_scan = ui_automator_service.scan_folder_markdown_files_cv(img)
+    assert clean_scan["is_folder_view"] is True
+    assert clean_scan["total_parts"] == 2
+    assert clean_scan["available_parts"] == [1, 2]
+    assert len(clean_scan["predetermined_parts"]) == 2
+
+    # 2. Overlay a bright white floating editor window over the dark 2-part folder view
+    floating_img = img.copy()
+    cv2.rectangle(floating_img, (480, 200), (1440, 260), (42, 42, 46), -1)
+    cv2.rectangle(floating_img, (480, 260), (1440, 920), (248, 248, 248), -1)
+    cv2.putText(floating_img, f"{bundle_name}_part1.md", (520, 238), font, 0.65, (235, 238, 245), 2, cv2.LINE_AA)
+    cv2.putText(floating_img, f"# {bundle_name} (Part 1 of 2)", (540, 340), font, 0.70, (25, 25, 25), 2, cv2.LINE_AA)
+    cv2.putText(floating_img, f"Directory Structure (Part 1 of 2)", (540, 440), font, 0.65, (25, 25, 25), 2, cv2.LINE_AA)
+
+    float_scan = ui_automator_service.scan_folder_markdown_files_cv(floating_img)
+    assert float_scan["is_folder_view"] is False
+    assert float_scan["predetermined_parts"] == []
+    assert float_scan["total_parts"] == 0
+
+    ok_f, enc_f = cv2.imencode(".png", floating_img)
+    assert ok_f
+    align_float = detect_teams_markdown_alignment(enc_f.tobytes())
+    assert align_float.get("is_folder_view") is not True
+
+    # 3. sync_folder_view_bundle_manifest must deduplicate duplicates and cap at verified header total_parts (2)
+    p2 = db.create_project(
+        name=f"{bundle_name}_part2",
+        bundle_id=bundle_id,
+        bundle_name=bundle_name,
+        part_number=2,
+        total_parts=2,
+        part_file_name=f"{bundle_name}_part2.md",
+    )
+    db.update_project_part_header_details(
+        p2["id"],
+        {
+            "part_number": 2,
+            "total_parts": 2,
+            "files_in_part": 64,
+            "total_project_files": 107,
+            "declared_lines": 22479,
+            "header_verified": True,
+        },
+        update_target_lines=True,
+    )
+    noisy_res = {
+        "is_folder_view": True,
+        "folder_name": bundle_name,
+        "base_prefix": bundle_name,
+        "total_parts": 5,
+        "predetermined_parts": [
+            {"part_number": 2, "file_name": f"{bundle_name}_part2.md", "base_prefix": bundle_name, "part_size_kb": 932.94},
+            {"part_number": 1, "file_name": f"{bundle_name}_part1.md", "base_prefix": bundle_name, "part_size_kb": 967.07},
+            {"part_number": 1, "file_name": f"{bundle_name}_part1.md", "base_prefix": bundle_name, "part_size_kb": 0.0},
+            {"part_number": 2, "file_name": f"{bundle_name}_part2.md", "base_prefix": bundle_name, "part_size_kb": 0.0},
+            {"part_number": 3, "file_name": f"{bundle_name}_part3.md", "base_prefix": bundle_name, "part_size_kb": 0.0},
+        ],
+    }
+    sync_out = state.sync_folder_view_bundle_manifest(noisy_res)
+    mp = sync_out["multipart_state"]
+    assert mp["total_parts"] == 2
+    assert mp["available_parts"] == [1, 2]
+    assert len(mp["predetermined_parts"]) == 2
+    assert [pt["part_number"] for pt in mp["predetermined_parts"]] == [1, 2]
+    assert db.get_project(p2["id"])["total_parts"] == 2
+
+    # 4. While bundle_detect_running is True, check_and_update_alignment must not mutate multipart_bundle_state
+    async def fake_get_serial(serial=None, force_refresh=False):
+        return "TEST_SERIAL_PIXEL8"
+
+    async def fake_capture(serial=None, **kwargs):
+        return enc_f.tobytes()
+
+    async def fake_dpi(serial=None):
+        return (1.0, 220)
+
+    def fake_noisy_folder(img_bytes, prev=None, dpi_factor=1.0):
+        return {
+            "status": "folder_view",
+            "is_aligned": False,
+            "is_folder_view": True,
+            "folder_name": bundle_name,
+            "base_prefix": bundle_name,
+            "total_parts": 5,
+            "predetermined_parts": [
+                {"part_number": i, "file_name": f"{bundle_name}_part{i}.md", "base_prefix": bundle_name}
+                for i in range(1, 6)
+            ],
+        }
+
+    monkeypatch.setattr(adb_service, "get_active_adb_serial", fake_get_serial)
+    monkeypatch.setattr(adb_service, "capture_external_screenshot", fake_capture)
+    monkeypatch.setattr(adb_service, "fetch_current_display_dpi_factor", fake_dpi)
+    monkeypatch.setattr(adb_service, "detect_teams_markdown_alignment", fake_noisy_folder)
+
+    state.bundle_detect_running = True
+    try:
+        asyncio.run(adb_service.check_and_update_alignment("TEST_SERIAL_PIXEL8", skip_classifiers=True))
+    finally:
+        state.bundle_detect_running = False
+
+    assert state.multipart_bundle_state["total_parts"] == 2
+    assert len(state.multipart_bundle_state["predetermined_parts"]) == 2
+    assert db.get_project(p2["id"])["total_parts"] == 2
+
+
+
 

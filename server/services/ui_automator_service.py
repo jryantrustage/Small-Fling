@@ -601,6 +601,34 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
     h, w = img.shape[:2]
     scale_x = w / 1920.0
     scale_y = h / 1080.0
+
+    # Reject screenshots with a bright floating editor/preview window overlaying the dark Teams folder view
+    # (e.g. while Teams briefly opens a file in a floating white window over the folder list).
+    # Without this guard, OCR merges background folder rows + floating editor text into duplicate/phantom parts.
+    try:
+        gray_chk = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+        y_m1, y_m2 = int(h * 0.28), int(h * 0.78)
+        left_m = gray_chk[y_m1:y_m2, :max(10, int(w * 0.14))]
+        right_m = gray_chk[y_m1:y_m2, max(0, int(w * 0.86)):]
+        center_m = gray_chk[y_m1:y_m2, int(w * 0.22):int(w * 0.78)]
+        if left_m.size > 0 and right_m.size > 0 and center_m.size > 0:
+            lum_l = float(np.mean(left_m))
+            lum_r = float(np.mean(right_m))
+            lum_c = float(np.mean(center_m))
+            bright_frac = float(np.mean(center_m > 180))
+            if lum_l < 55.0 and lum_r < 55.0 and (lum_c > 125.0 or bright_frac > 0.25):
+                return {
+                    "is_folder_view": False,
+                    "folder_name": "",
+                    "files": [],
+                    "part_files": [],
+                    "predetermined_parts": [],
+                    "available_parts": [],
+                    "total_parts": 0,
+                }
+    except Exception:
+        pass
+
     ocr = get_rapid_ocr()
     if ocr is None:
         return {
@@ -677,25 +705,29 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
             for idx, t in enumerate(r_group)
         )
         merged_txt = normalize_bundle_identifier_ocr(merged_txt)
+        bx1 = min(t["x1"] for t in r_group)
+        by1 = min(t["y1"] for t in r_group)
+        bx2 = max(t["x2"] for t in r_group)
+        by2 = max(t["y2"] for t in r_group)
+        bw, bh = bx2 - bx1, by2 - by1
+        cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
+        # Real Teams / OneDrive folder file rows are always left-aligned (x1 <= ~28% of screen width)
+        # and never markdown headings starting with '#'.
+        if bx1 > int(w * 0.28) or merged_txt.lstrip().startswith("#"):
+            continue
+        matched_kb = 0.0
+        for sub_cy, sub_kb in subtitle_sizes:
+            if 0.0 < (sub_cy - cy) <= max(36.0, 48.0 * scale_y):
+                matched_kb = sub_kb
+                break
         if (
             ".md" in merged_txt.lower()
             or ".markdown" in merged_txt.lower()
             or re.search(r'part[_\-\s]*\d+', merged_txt, re.IGNORECASE)
-            or (folder_name and folder_name[:8].lower() in merged_txt.lower())
+            or (folder_name and folder_name[:8].lower() in merged_txt.lower() and matched_kb > 0)
         ):
-            bx1 = min(t["x1"] for t in r_group)
-            by1 = min(t["y1"] for t in r_group)
-            bx2 = max(t["x2"] for t in r_group)
-            by2 = max(t["y2"] for t in r_group)
-            bw, bh = bx2 - bx1, by2 - by1
-            cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
             avg_score = sum(t["score"] for t in r_group) / len(r_group)
             mp = parse_multipart_markdown_filename(merged_txt)
-            matched_kb = 0.0
-            for sub_cy, sub_kb in subtitle_sizes:
-                if 0.0 < (sub_cy - cy) <= max(36.0, 48.0 * scale_y):
-                    matched_kb = sub_kb
-                    break
             files.append({
                 "file_name": mp.get("file_name") or merged_txt,
                 "raw_text": merged_txt,
@@ -774,11 +806,30 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                 f_item["base_prefix"] = canonical_prefix
                 f_item["file_name"] = f"{canonical_prefix}_part{int(f_item['part_number'])}.md"
 
-    # Sort part_files by part_number ascending (1..N) even if folder displays them out of sequence (e.g. part2..part9, part1)
-    part_files = sorted(
-        [f for f in files if f.get("is_multipart") and f.get("part_number") is not None],
-        key=lambda f: int(f["part_number"]),
-    )
+    # Deduplicate and sort part_files by part_number ascending (1..N) so duplicate OCR rows never inflate part count
+    best_by_part: Dict[int, Dict[str, Any]] = {}
+    for f_cand in files:
+        if f_cand.get("is_multipart") and f_cand.get("part_number") is not None:
+            pno = int(f_cand["part_number"])
+            if pno <= 0:
+                continue
+            existing = best_by_part.get(pno)
+            if existing is None:
+                best_by_part[pno] = f_cand
+            else:
+                cand_rank = (
+                    1 if float(f_cand.get("part_size_kb") or 0) > 0 else 0,
+                    -int((f_cand.get("bbox") or [9999])[0]),
+                    float(f_cand.get("score") or 0.0),
+                )
+                prev_rank = (
+                    1 if float(existing.get("part_size_kb") or 0) > 0 else 0,
+                    -int((existing.get("bbox") or [9999])[0]),
+                    float(existing.get("score") or 0.0),
+                )
+                if cand_rank > prev_rank:
+                    best_by_part[pno] = f_cand
+    part_files = [best_by_part[k] for k in sorted(best_by_part.keys())]
     if not part_files and files:
         for idx, f_item in enumerate(files, start=1):
             f_copy = dict(f_item)
@@ -1097,6 +1148,39 @@ async def predetermine_bundle_from_folder_screenshot(
     inspect_part_contents: bool = True,
 ) -> Dict[str, Any]:
     """
+    [Bundle Detect] Phase wrapper that sets `state.bundle_detect_running = True` so passive
+    `alignment_monitor_loop` polling cannot overwrite `multipart_bundle_state` or SQLite
+    while Bundle Detect is actively opening/closing part files.
+    """
+    from services import state
+    prev_running = getattr(state, "bundle_detect_running", False)
+    state.bundle_detect_running = True
+    try:
+        return await _predetermine_bundle_from_folder_screenshot_impl(
+            serial=serial,
+            display_id=display_id,
+            target_part_number=target_part_number,
+            reopen_editor=reopen_editor,
+            force_rescan=force_rescan,
+            disp_id=disp_id,
+            reopen_current_file=reopen_current_file,
+            inspect_part_contents=inspect_part_contents,
+        )
+    finally:
+        state.bundle_detect_running = prev_running
+
+
+async def _predetermine_bundle_from_folder_screenshot_impl(
+    serial: Optional[str] = None,
+    display_id: Optional[int] = None,
+    target_part_number: Optional[int] = None,
+    reopen_editor: bool = True,
+    force_rescan: bool = False,
+    disp_id: Optional[int] = None,
+    reopen_current_file: Optional[bool] = None,
+    inspect_part_contents: bool = True,
+) -> Dict[str, Any]:
+    """
     [Bundle Detect] Phase:
     1. Catalogs all markdown part files in the OneDrive / Microsoft Teams bundle folder.
     2. Opens EACH part file (`Part 1 .. Part N`) and reads its content detail attributes
@@ -1211,9 +1295,18 @@ async def predetermine_bundle_from_folder_screenshot(
         except Exception:
             pass
 
-    predetermined_parts = list(folder_scan.get("predetermined_parts", []))
-    available_parts = list(folder_scan.get("available_parts", []))
-    total_parts = int(folder_scan.get("total_parts", 0) or 0)
+    raw_pred_parts = list(folder_scan.get("predetermined_parts", []))
+    dedup_pred_map: Dict[int, Dict[str, Any]] = {}
+    for pt_raw in raw_pred_parts:
+        pno_raw = int(pt_raw.get("part_number") or 0)
+        if pno_raw <= 0:
+            continue
+        prev_pt = dedup_pred_map.get(pno_raw)
+        if prev_pt is None or float(pt_raw.get("part_size_kb") or 0) > float(prev_pt.get("part_size_kb") or 0):
+            dedup_pred_map[pno_raw] = dict(pt_raw)
+    predetermined_parts = [dedup_pred_map[k] for k in sorted(dedup_pred_map.keys())]
+    available_parts = sorted(dedup_pred_map.keys())
+    total_parts = max(available_parts) if available_parts else int(folder_scan.get("total_parts", 0) or 0)
     base_prefix = folder_scan.get("base_prefix") or folder_scan.get("folder_name") or ""
     bundle_totals: Dict[str, Any] = {}
 
@@ -1223,12 +1316,11 @@ async def predetermine_bundle_from_folder_screenshot(
         eff_prefix = base_prefix or folder_scan.get("folder_name") or active_proj.get("bundle_name") or active_proj.get("name") or "Bundle"
         clean_bundle_slug = re.sub(r"[^a-z0-9]+", "_", str(eff_prefix).lower()).strip("_") or "bundle"
         act_bid_str = str(active_proj.get("bundle_id") or "")
-        act_bname_slug = re.sub(r"[^a-z0-9]+", "_", str(active_proj.get("bundle_name") or active_proj.get("name") or "").lower()).strip("_")
         active_matches_bundle = bool(
             act_bid_str
-            and (
-                clean_bundle_slug[:10] in act_bid_str.lower()
-                or (act_bname_slug and (clean_bundle_slug[:10] in act_bname_slug or act_bname_slug[:10] in clean_bundle_slug))
+            and state._identifiers_match_same_bundle(
+                eff_prefix,
+                active_proj.get("bundle_name") or act_bid_str or active_proj.get("name"),
             )
         )
         bundle_id = act_bid_str if active_matches_bundle else f"bundle_{clean_bundle_slug}"
