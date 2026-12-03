@@ -44,7 +44,7 @@ ATTR_PAIR_RE = re.compile(
 
 CODE_FENCE_OPEN_RE = re.compile(r"^\s*`{3,}([a-zA-Z0-9_\-+.#]*)\s*$")
 CODE_FENCE_OPEN_RESILIENT_RE = re.compile(
-    r"^\s*(?:`{1,4}|[\s`'*‘’\"\-]*)(typescript|tsx|ts|javascript|jsx|js|json|css|scss|less|html|markdown|md|yaml|yml|xml|sql|sh|bash|python|py|text|txt)\s*$|^\s*`{3,}([a-zA-Z0-9_\-+.#]*)\s*$",
+    r"^\s*(?:`{1,4}|[\s`'*‘’\"\-]*)(typescript|tsx|ts|javascript|jsx|js|json|css|scss|less|html|markdown|md|yaml|yml|xml|sql|sh|bash|python|py|text|txt|env|dotenv|powershell|ps1)\s*$|^\s*`{3,}([a-zA-Z0-9_\-+.#]*)\s*$",
     re.IGNORECASE,
 )
 CODE_FENCE_CLOSE_RE = re.compile(r"^\s*`{3,}\s*$")
@@ -1725,9 +1725,16 @@ def verify_codescan_file_markers_and_metrics(
                         idx += 1
                         break
 
-                    # Check if we hit next file header or next CODESCAN_FILE_START (missing CODESCAN_FILE_END)
-                    if (first_ch == "#" and HEADER_FILE_RE.match(cur_strip)) or (
-                        cur_is_tag and CODESCAN_START_RESILIENT_RE.match(cur_strip)
+                    # Check if we hit next file header, next CODESCAN_FILE_START, or a new multi-part bundle boundary header
+                    if (
+                        (first_ch == "#" and HEADER_FILE_RE.match(cur_strip))
+                        or (cur_is_tag and CODESCAN_START_RESILIENT_RE.match(cur_strip))
+                        or (
+                            first_ch == "#"
+                            and _RE_PART_TITLE_HDR.match(cur_strip)
+                            and "(Part " in cur_strip
+                        )
+                        or (first_ch == ">" and _RE_GENERATED_BY.search(cur_strip))
                     ):
                         tag_end_ln = cur_ln - 1
                         has_explicit_end_marker = False
@@ -2514,6 +2521,9 @@ class MarkdownTagParserNode(BaseDagNode):
         "stitch_multipart_bundles": True,
         "self_heal_corrupted_tags": True,
         "validate_line_counts": True,
+        "enable_pre_compile_autofix": True,
+        "enable_filename_normalization": True,
+        "enable_col0_audit": True,
     }
     config = default_config.copy()
 
@@ -2521,18 +2531,20 @@ class MarkdownTagParserNode(BaseDagNode):
         super().__init__()
         self.attached_actions = []
 
-    def _load_markdown_lines(self, blackboard: DagBlackboard, project_id: str) -> Tuple[List[str], List[str]]:
+    def _load_markdown_lines(self, blackboard: DagBlackboard, project_id: str) -> Tuple[List[str], List[str], List[Dict[str, Any]]]:
         """
         Loads reconstructed markdown lines from blackboard, multi-part exported bundles,
         state.document_lines, SQLite DB, or storage/reproduced_Matrix_main.md.
-        Returns (md_lines, source_descriptions).
+        Returns `(md_lines, source_descriptions, explicit_part_segments)`.
         """
         cfg = self.get_config()
         if blackboard.payload and isinstance(blackboard.payload.get("markdown"), str):
-            return blackboard.payload["markdown"].splitlines(), ["blackboard.payload.markdown"]
+            explicit_parts = blackboard.payload.get("part_segments") or []
+            return blackboard.payload["markdown"].splitlines(), ["blackboard.payload.markdown"], explicit_parts
 
         if isinstance(blackboard.metadata.get("reconstructed_markdown"), str) and blackboard.metadata["reconstructed_markdown"]:
-            return blackboard.metadata["reconstructed_markdown"].splitlines(), ["blackboard.metadata.reconstructed_markdown"]
+            explicit_parts = blackboard.metadata.get("part_segments") or []
+            return blackboard.metadata["reconstructed_markdown"].splitlines(), ["blackboard.metadata.reconstructed_markdown"], explicit_parts
 
         # Check multi-part exported bundles if enabled
         if cfg.get("stitch_multipart_bundles", True):
@@ -2540,14 +2552,28 @@ class MarkdownTagParserNode(BaseDagNode):
             if len(exported_parts) > 1:
                 stitched_lines: List[str] = []
                 sources: List[str] = []
+                part_segments: List[Dict[str, Any]] = []
                 sorted_parts = sorted(exported_parts, key=lambda r: (r.get("part_number") or 999, r.get("file_name") or ""))
-                for part in sorted_parts:
+                total_p = len(sorted_parts)
+                for idx_p, part in enumerate(sorted_parts, start=1):
                     ep = Path(part.get("export_path", ""))
                     if ep.exists() and ep.is_file():
-                        stitched_lines.extend(ep.read_text(encoding="utf-8-sig", errors="replace").splitlines())
+                        part_lines = ep.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+                        b_start = len(stitched_lines) + 1
+                        stitched_lines.extend(part_lines)
+                        b_end = len(stitched_lines)
                         sources.append(ep.name)
+                        part_segments.append({
+                            "part_number": int(part.get("part_number") or idx_p),
+                            "total_parts": int(part.get("total_parts") or total_p),
+                            "part_name": str(part.get("file_name") or ep.name),
+                            "project_id": str(part.get("project_id") or project_id or ""),
+                            "bundle_start_line": b_start,
+                            "bundle_end_line": b_end,
+                            "line_count": len(part_lines),
+                        })
                 if stitched_lines:
-                    return stitched_lines, sources
+                    return stitched_lines, sources, part_segments
 
         # Active in-memory state.document_lines
         if state.document_lines:
@@ -2561,7 +2587,7 @@ class MarkdownTagParserNode(BaseDagNode):
                     lines.append(str(val))
                 else:
                     lines.append(str(val))
-            return lines, [f"state.document_lines (1..{max_k})"]
+            return lines, [f"state.document_lines (1..{max_k})"], []
 
         # SQLite document_lines for project_id
         if project_id:
@@ -2569,21 +2595,21 @@ class MarkdownTagParserNode(BaseDagNode):
             if db_lines:
                 max_k = max(int(k) for k in db_lines.keys())
                 lines = [str((db_lines.get(ln) or {}).get("text", "")) for ln in range(1, max_k + 1)]
-                return lines, [f"db.document_lines[{project_id}] (1..{max_k})"]
+                return lines, [f"db.document_lines[{project_id}] (1..{max_k})"], []
 
         # Fallback to reproduced_Matrix_main.md on disk
         fallback_md = Path("c:/Projects/Small-Fling/storage/reproduced_Matrix_main.md")
         if fallback_md.exists():
-            return fallback_md.read_text(encoding="utf-8-sig", errors="replace").splitlines(), [str(fallback_md)]
+            return fallback_md.read_text(encoding="utf-8-sig", errors="replace").splitlines(), [str(fallback_md)], []
 
-        return [], []
+        return [], [], []
 
     async def execute_core(self, blackboard: DagBlackboard) -> NodeExecutionResult:
         project_id = resolve_project_id(blackboard.project_id)
         blackboard.project_id = project_id
         cfg = self.get_config()
 
-        md_lines, sources = await asyncio.to_thread(self._load_markdown_lines, blackboard, project_id)
+        md_lines, sources, explicit_part_segments = await asyncio.to_thread(self._load_markdown_lines, blackboard, project_id)
         dir_tree = await asyncio.to_thread(parse_directory_structure_tree, md_lines)
         preloaded_frame_ranges = await asyncio.to_thread(_build_frame_range_index, project_id)
 
@@ -2609,6 +2635,35 @@ class MarkdownTagParserNode(BaseDagNode):
         hierarchical_progress = verify_res.get("hierarchical_progress", {})
         ocr_steering_guide = verify_res.get("ocr_steering_guide", {})
 
+        # Pre-compile OCR validation, hierarchical Part->File->Line<->Gutter map, auto-substitutions, diff & dual scoring
+        from services.ocr_post_processor import (
+            run_pre_compile_ocr_post_process,
+            serialize_pre_compile_report_public,
+        )
+        post_res = await asyncio.to_thread(
+            run_pre_compile_ocr_post_process,
+            vfs_files,
+            md_lines,
+            dir_tree,
+            explicit_part_segments,
+            part_header_metadata,
+            markers_summary,
+            distinct_metrics_summary,
+            getattr(state, "document_lines", {}),
+            getattr(state, "captured_frames", {}),
+            project_id,
+            bool(cfg.get("enable_pre_compile_autofix", True)),
+            bool(cfg.get("enable_filename_normalization", True)),
+            bool(cfg.get("enable_col0_audit", True)),
+        )
+        vfs_files = post_res["vfs_files"]
+        hierarchical_line_map = post_res["hierarchical_line_map"]
+        pre_compile_report = post_res["pre_compile_report"]
+        diff_files = post_res["diff_files"]
+        filename_repairs = post_res["filename_repairs"]
+        structural_anomalies = post_res["structural_anomalies"]
+        ocr_and_correction_scores = post_res["ocr_and_correction_scores"]
+
         if repaired_tags:
             try:
                 state.save_persisted_state()
@@ -2629,17 +2684,25 @@ class MarkdownTagParserNode(BaseDagNode):
         blackboard.metadata["hierarchical_progress"] = hierarchical_progress
         blackboard.metadata["ocr_steering_guide"] = ocr_steering_guide
         blackboard.metadata["process_accuracy"] = process_accuracy
+        blackboard.metadata["hierarchical_line_map"] = hierarchical_line_map
+        blackboard.metadata["pre_compile_report"] = pre_compile_report
+        blackboard.metadata["diff_files"] = diff_files
+        blackboard.metadata["filename_repairs"] = filename_repairs
+        blackboard.metadata["structural_anomalies"] = structural_anomalies
+        blackboard.metadata["ocr_and_correction_scores"] = ocr_and_correction_scores
 
         if hasattr(state, "latest_telemetry"):
             state.latest_telemetry["part_header_metadata"] = part_header_metadata
             state.latest_telemetry["codescan_hierarchy"] = hierarchical_progress
             state.latest_telemetry["ocr_steering_guide"] = ocr_steering_guide
             state.latest_telemetry["process_accuracy"] = process_accuracy
+            state.latest_telemetry["ocr_and_correction_scores"] = ocr_and_correction_scores
         if hasattr(state, "orchestration_state"):
             state.orchestration_state["part_header_metadata"] = part_header_metadata
             state.orchestration_state["codescan_hierarchy"] = hierarchical_progress
             state.orchestration_state["ocr_steering_guide"] = ocr_steering_guide
             state.orchestration_state["process_accuracy"] = process_accuracy
+            state.orchestration_state["ocr_and_correction_scores"] = ocr_and_correction_scores
         if hasattr(state, "sync_codescan_verification_to_trace"):
             try:
                 state.sync_codescan_verification_to_trace(verify_res, persist=True)
@@ -2665,6 +2728,13 @@ class MarkdownTagParserNode(BaseDagNode):
             "part_header_metadata": part_header_metadata,
             "hierarchical_progress": hierarchical_progress,
             "ocr_steering_guide": ocr_steering_guide,
+            "hierarchical_line_map": hierarchical_line_map,
+            "line_to_frame_map": hierarchical_line_map,
+            "pre_compile_report": pre_compile_report,
+            "diff_files": diff_files,
+            "filename_repairs": filename_repairs,
+            "structural_anomalies": structural_anomalies,
+            "ocr_and_correction_scores": ocr_and_correction_scores,
             "parsed_at": datetime.now().isoformat(),
             "_vfs_dirty": True,
         })
@@ -2675,6 +2745,7 @@ class MarkdownTagParserNode(BaseDagNode):
             except Exception:
                 pass
 
+        public_pre_compile = serialize_pre_compile_report_public(pre_compile_report)
         summary_data = {
             "project_id": project_id,
             "sources": sources,
@@ -2697,6 +2768,11 @@ class MarkdownTagParserNode(BaseDagNode):
             "chars_mismatches": chars_mismatches,
             "metric_mismatches": metric_mismatches,
             "vfs_files": vfs_files,
+            "pre_compile_report": public_pre_compile,
+            "filename_repairs": filename_repairs,
+            "structural_anomalies": structural_anomalies,
+            "ocr_and_correction_scores": ocr_and_correction_scores,
+            "hierarchical_line_map_bundle": hierarchical_line_map.get("bundle", {}),
         }
 
         if self.id in state.dag_state.get("nodes", {}):
@@ -2707,6 +2783,10 @@ class MarkdownTagParserNode(BaseDagNode):
                 "line_count_mismatches_count": len(line_count_mismatches),
                 "size_mismatches_count": len(size_mismatches),
                 "chars_mismatches_count": len(chars_mismatches),
+                "pre_compile_fixes_count": pre_compile_report.get("total_fixes_applied", 0),
+                "filename_repairs_count": len(filename_repairs),
+                "col0_risk_lines_count": pre_compile_report.get("col0_risk_lines_count", 0),
+                "ocr_and_correction_scores": ocr_and_correction_scores,
                 "markers_summary": {
                     k: v for k, v in markers_summary.items()
                     if k not in ("start_markers", "end_markers")
@@ -2715,14 +2795,17 @@ class MarkdownTagParserNode(BaseDagNode):
                 "part_header_metadata": part_header_metadata,
                 "hierarchical_progress": hierarchical_progress,
                 "ocr_steering_guide": ocr_steering_guide,
-                "evaluator": "VFS Tag & Distinct Metrics (size/lines/chars) Evaluator",
-                "healing_step": f"Self-healed {len(repaired_tags)} tag(s)" if repaired_tags else None,
+                "evaluator": "VFS Tag, Hierarchical Lineage & Pre-Compile OCR Auto-Resolver",
+                "healing_step": (
+                    f"Auto-fixed {pre_compile_report.get('total_fixes_applied', 0)} OCR issue(s)"
+                    + (f" • {len(filename_repairs)} filename(s)" if filename_repairs else "")
+                    + (f" • {len(repaired_tags)} tag(s)" if repaired_tags else "")
+                ) if (pre_compile_report.get("total_fixes_applied", 0) or filename_repairs or repaired_tags) else None,
                 "telemetry_insight": (
                     f"Parsed {len(vfs_files)} files (START:{markers_summary['total_start_markers']} / END:{markers_summary['total_end_markers']}) • "
-                    f"Size:{distinct_metrics_summary['size_matched_count']}/{len(vfs_files)} • "
-                    f"Lines:{distinct_metrics_summary['lines_matched_count']}/{len(vfs_files)} • "
-                    f"Chars:{distinct_metrics_summary['chars_matched_count']}/{len(vfs_files)} • "
-                    f"Acc:{distinct_metrics_summary.get('overall_ocr_accuracy_pct', 100.0):.1f}%"
+                    f"Pre-Compile Auto-Fixes:{pre_compile_report.get('total_fixes_applied', 0)} • "
+                    f"OCR:{ocr_and_correction_scores.get('raw_ocr_score_pct', 100.0):.1f}% • "
+                    f"Fix:{ocr_and_correction_scores.get('correction_score_pct', 100.0):.1f}%"
                 ),
                 "error": None,
             })
@@ -2732,9 +2815,9 @@ class MarkdownTagParserNode(BaseDagNode):
             node_id=self.id,
             message=(
                 f"Parsed {len(vfs_files)} VFS file(s) • "
-                f"Size {distinct_metrics_summary['size_matched_count']}/{len(vfs_files)}, "
-                f"Lines {distinct_metrics_summary['lines_matched_count']}/{len(vfs_files)}, "
-                f"Chars {distinct_metrics_summary['chars_matched_count']}/{len(vfs_files)} matched"
+                f"{pre_compile_report.get('total_fixes_applied', 0)} pre-compile OCR fix(es) • "
+                f"OCR {ocr_and_correction_scores.get('raw_ocr_score_pct', 100.0):.1f}% / "
+                f"Correction {ocr_and_correction_scores.get('correction_score_pct', 100.0):.1f}%"
             ),
             data=summary_data,
         )

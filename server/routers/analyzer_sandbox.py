@@ -39,6 +39,8 @@ from services.analyzer_bridge import (
     verify_line_from_frame_slice_sync,
 )
 
+from services.ocr_post_processor import serialize_pre_compile_report_public
+
 router = APIRouter(tags=["Analyzer Sandbox & Monaco VFS"])
 
 
@@ -156,8 +158,16 @@ def _format_workspace_response(project_id: str, ws: Dict[str, Any]) -> Dict[str,
         "sources": ws.get("sources") or [],
     }
 
+    pre_compile_public = serialize_pre_compile_report_public(ws.get("pre_compile_report"))
+    hier_map = ws.get("hierarchical_line_map") or source_map
+    dual_scores = ws.get("ocr_and_correction_scores") or pre_compile_public.get("scores") or {}
+    diff_files = ws.get("diff_files") or pre_compile_public.get("diff_files") or []
+    filename_repairs = ws.get("filename_repairs") or pre_compile_public.get("filename_repairs") or []
+    structural_anomalies = ws.get("structural_anomalies") or pre_compile_public.get("structural_anomalies") or []
+
+    safe_ws = {k: v for k, v in ws.items() if k != "pre_compile_report"}
     return {
-        **ws,
+        **safe_ws,
         "status": "ok",
         "project_id": project_id,
         "vfs_tree": ws.get("vfs_tree") or [],
@@ -170,6 +180,12 @@ def _format_workspace_response(project_id: str, ws: Dict[str, Any]) -> Dict[str,
         "compilation_summary": comp_summary,
         "global_md_line_to_frame_id": md_to_frame_id,
         "line_to_frame_map": source_map,
+        "hierarchical_line_map": hier_map,
+        "pre_compile_report": pre_compile_public,
+        "diff_files": diff_files,
+        "filename_repairs": filename_repairs,
+        "structural_anomalies": structural_anomalies,
+        "ocr_and_correction_scores": dual_scores,
     }
 
 
@@ -431,4 +447,80 @@ async def verify_line_from_frame_endpoint(
         apply_patch=should_apply,
     )
     return res
+
+
+@router.post("/api/analyzer/workspace/{project_id}/run-pre-compile-fixes")
+async def run_pre_compile_fixes_endpoint(
+    project_id: str,
+    payload: Optional[Dict[str, Any]] = None,
+):
+    """
+    Runs the full Phase 3 pre-compile OCR validation, hierarchical Part->File->Line<->Gutter
+    correlation, auto-substitution, AST compile-check, diff generation, and dual scoring pipeline.
+    """
+    pid = resolve_project_id(project_id)
+    req_payload = dict(payload or {})
+    req_payload["project_id"] = pid
+    pipeline_res = await execute_dag_group_post_capture_analyzer(project_id=pid, payload=req_payload)
+    ws = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or (getattr(state, "analyzer_workspaces", {}) or {}).get("default") or {}
+    formatted = _format_workspace_response(pid, ws)
+    formatted["pipeline_result"] = {
+        "status": pipeline_res.get("status"),
+        "project_id": pid,
+    }
+    return formatted
+
+
+@router.get("/api/analyzer/workspace/{project_id}/line-correlation")
+async def get_line_correlation_endpoint(
+    project_id: str,
+    file_path: Optional[str] = Query(None),
+    file_line: Optional[int] = Query(None),
+    bundle_line: Optional[int] = Query(None),
+    part_number: Optional[int] = Query(None),
+    part_line: Optional[int] = Query(None),
+    frame_id: Optional[str] = Query(None),
+):
+    """
+    Correlates between:
+      - VFS file line `(file_path, file_line)`
+      - Bundle global markdown line `bundle_line`
+      - Bundle part line `(part_number, part_line)`
+      - Source image frame & physical gutter `frame_id`
+    """
+    pid = resolve_project_id(project_id)
+    workspaces = getattr(state, "analyzer_workspaces", {}) or {}
+    ws = workspaces.get(pid) or workspaces.get(project_id) or workspaces.get("default") or {}
+    if not ws.get("hierarchical_line_map"):
+        await execute_dag_group_post_capture_analyzer(project_id=pid)
+        ws = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or {}
+
+    hmap = ws.get("hierarchical_line_map") or ws.get("line_to_frame_map") or {}
+    record = None
+
+    if file_path and file_line:
+        norm = _sanitize_rel_path(file_path)
+        file_lines_map = (hmap.get("by_file") or {}).get(norm) or {}
+        record = file_lines_map.get(int(file_line)) or file_lines_map.get(str(file_line))
+    elif bundle_line:
+        bmap = hmap.get("by_bundle_line") or hmap.get("by_md_line") or {}
+        record = bmap.get(int(bundle_line)) or bmap.get(str(bundle_line))
+    elif part_number and part_line:
+        pmap = hmap.get("by_part_line") or {}
+        record = pmap.get(f"part{int(part_number)}:{int(part_line)}")
+    elif frame_id:
+        fmap = hmap.get("by_frame") or {}
+        return {
+            "status": "ok",
+            "project_id": pid,
+            "frame_correlation": fmap.get(frame_id),
+            "bundle": hmap.get("bundle") or {},
+        }
+
+    return {
+        "status": "ok",
+        "project_id": pid,
+        "correlation": record,
+        "bundle": hmap.get("bundle") or {},
+    }
 

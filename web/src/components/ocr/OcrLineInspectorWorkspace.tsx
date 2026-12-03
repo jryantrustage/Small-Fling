@@ -1,9 +1,17 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
-  Search, RotateCw, Check, Edit3, Lock, AlertTriangle, Upload, Sparkles, Eye, EyeOff, ZoomIn, ZoomOut
+  Search, RotateCw, Check, Edit3, Lock, AlertTriangle, Upload, Sparkles, Eye, EyeOff, ZoomIn, ZoomOut, X
 } from 'lucide-react';
 import type { FrameData, LineData } from '../../types';
+import type {
+  CrossSurfaceInspectorTarget,
+  CrossSurfaceAnalyzerTarget,
+  HierarchicalLineMap,
+  HierarchicalLineRecord,
+  OcrAndCorrectionScores,
+} from '../../types/dag';
 import { VirtualizedFrameStrip } from '../VirtualizedFrameStrip';
+import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
 
 export interface OcrLineInspectorWorkspaceProps {
   apiBase: string;
@@ -21,6 +29,9 @@ export interface OcrLineInspectorWorkspaceProps {
   onOpenTrace: (frameId: string, e: React.MouseEvent) => void;
   onDeleteFrame: (frameId: string, e: React.MouseEvent) => void;
   onDocumentUpdated?: () => void;
+  initialTarget?: CrossSurfaceInspectorTarget | null;
+  onClearInitialTarget?: () => void;
+  onJumpToAnalyzer?: (target: CrossSurfaceAnalyzerTarget) => void;
 }
 
 interface InspectLineItem {
@@ -107,6 +118,9 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   onOpenTrace,
   onDeleteFrame,
   onDocumentUpdated,
+  initialTarget,
+  onClearInitialTarget,
+  onJumpToAnalyzer,
 }) => {
   const [stripWidth, setStripWidth] = useState<number>(255);
   const [leftSplitPct, setLeftSplitPct] = useState<number>(48);
@@ -114,6 +128,11 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const [isDraggingMainSplit, setIsDraggingMainSplit] = useState(false);
   const [armedSplitter, setArmedSplitter] = useState<'strip' | 'main' | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
+
+  // Hierarchical VFS <-> Source Gutter correlation state
+  const [hierarchicalLineMap, setHierarchicalLineMap] = useState<HierarchicalLineMap | null>(null);
+  const [analyzerScores, setAnalyzerScores] = useState<OcrAndCorrectionScores | null>(null);
+  const [activeJumpBanner, setActiveJumpBanner] = useState<CrossSurfaceInspectorTarget | null>(null);
 
   const [inspectData, setInspectData] = useState<{
     image_id: string;
@@ -139,7 +158,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
 
   // Search & filter in right-hand virtualized table
   const [searchQuery, setSearchQuery] = useState('');
-  const [rowFilter, setRowFilter] = useState<'all' | 'mismatches' | 'blank_locked'>('all');
+  const [rowFilter, setRowFilter] = useState<'all' | 'mismatches' | 'blank_locked' | 'pre_fixed'>('all');
   const [viewScope, setViewScope] = useState<'frame' | 'document'>('frame');
   const [docWindowLines, setDocWindowLines] = useState<Map<number, InspectLineItem>>(new Map());
 
@@ -235,6 +254,57 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     }
   }, [projectId, fetchGroundTruthScore]);
 
+  // Fetch hierarchical VFS lineage map (Part -> File -> Line <-> Bundle Line <-> Image Gutter)
+  const fetchLineageCorrelation = useCallback(async () => {
+    const pid = projectId || 'default';
+    try {
+      const res = await fetch(`${apiBase}/api/analyzer/workspace/${encodeURIComponent(pid)}`);
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.hierarchical_line_map) {
+          setHierarchicalLineMap(data.hierarchical_line_map);
+        } else if (data?.line_to_frame_map) {
+          setHierarchicalLineMap(data.line_to_frame_map);
+        }
+        if (data?.ocr_and_correction_scores?.raw_ocr_score_pct !== undefined) {
+          setAnalyzerScores(data.ocr_and_correction_scores);
+        }
+      }
+    } catch {
+      // Non-blocking correlation fetch
+    }
+  }, [apiBase, projectId]);
+
+  useEffect(() => {
+    fetchLineageCorrelation();
+  }, [fetchLineageCorrelation]);
+
+  // Fast lookup: bundle global line -> HierarchicalLineRecord
+  const correlationByLine = useMemo(() => {
+    const map = new Map<number, HierarchicalLineRecord>();
+    const rawMap = hierarchicalLineMap?.by_bundle_line || hierarchicalLineMap?.by_md_line || {};
+    for (const [k, rec] of Object.entries(rawMap)) {
+      const ln = Number(k);
+      if (!Number.isNaN(ln) && rec) {
+        map.set(ln, rec as HierarchicalLineRecord);
+      }
+    }
+    return map;
+  }, [hierarchicalLineMap]);
+
+  // Respond to cross-surface jump targets coming from Analyzer Sandbox / OCR Diff / Lineage Map
+  useEffect(() => {
+    if (!initialTarget) return;
+    setActiveJumpBanner(initialTarget);
+    if (initialTarget.frameId && initialTarget.frameId !== selectedFrameId) {
+      onSelectFrame(initialTarget.frameId);
+    }
+    if (initialTarget.lineNumber) {
+      setActiveLineNumber(initialTarget.lineNumber);
+    }
+    onClearInitialTarget?.();
+  }, [initialTarget, selectedFrameId, onSelectFrame, onClearInitialTarget]);
+
   const mismatchByLine = useMemo(() => {
     const map = new Map<number, GroundTruthMismatch>();
     if (gtScore?.mismatches) {
@@ -282,15 +352,31 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     return sourceLines.filter((item) => {
       if (rowFilter === 'mismatches' && !mismatchByLine.has(item.line_number)) return false;
       if (rowFilter === 'blank_locked' && !item.blank_locked && !item.is_blank) return false;
+      if (rowFilter === 'pre_fixed') {
+        const corr = correlationByLine.get(item.line_number);
+        const fCnt = corr ? (corr.fix_count ?? (Array.isArray(corr.fixes_applied) ? corr.fixes_applied.length : Number(corr.fixes_applied || 0))) : 0;
+        if (fCnt <= 0) return false;
+      }
       if (q) {
+        const corr = correlationByLine.get(item.line_number);
         return (
           (item.text || '').toLowerCase().includes(q) ||
-          String(item.line_number).includes(q)
+          String(item.line_number).includes(q) ||
+          (corr?.file_path || '').toLowerCase().includes(q)
         );
       }
       return true;
     });
-  }, [sourceLines, rowFilter, searchQuery, mismatchByLine]);
+  }, [sourceLines, rowFilter, searchQuery, mismatchByLine, correlationByLine]);
+
+  // Auto-scroll to jumped line when arriving from Analyzer Diff / VFS Editor
+  useEffect(() => {
+    if (!activeJumpBanner?.lineNumber || !tableContainerRef.current) return;
+    const rowIdx = filteredRows.findIndex((r) => r.line_number === activeJumpBanner.lineNumber);
+    if (rowIdx >= 0) {
+      tableContainerRef.current.scrollTop = Math.max(0, (rowIdx - 3) * rowHeight);
+    }
+  }, [activeJumpBanner, filteredRows]);
 
   const totalCount = viewScope === 'document' && !searchQuery.trim() && rowFilter === 'all'
     ? Math.max(totalLines, filteredRows.length)
@@ -680,17 +766,26 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                     );
                     const isSelected = activeLineNumber === line.line_number;
                     const hasMismatch = mismatchByLine.has(line.line_number);
+                    const lineCorr = correlationByLine.get(line.line_number);
+                    const lineFixCount = lineCorr
+                      ? (lineCorr.fix_count ?? (Array.isArray(lineCorr.fixes_applied) ? lineCorr.fixes_applied.length : Number(lineCorr.fixes_applied || 0)))
+                      : 0;
+                    const hasPreFix = lineFixCount > 0;
                     const strokeColor = hasMismatch
                       ? '#f85149'
                       : isSelected
                       ? '#00ff9d'
+                      : hasPreFix
+                      ? '#38bdf8'
                       : line.blank_locked
                       ? '#58a6ff'
                       : 'rgba(0, 255, 157, 0.38)';
                     const fillColor = hasMismatch
                       ? 'rgba(248, 81, 73, 0.16)'
                       : isSelected
-                      ? 'rgba(0, 255, 157, 0.18)'
+                      ? 'rgba(0, 255, 157, 0.2)'
+                      : hasPreFix
+                      ? 'rgba(56, 189, 248, 0.14)'
                       : line.blank_locked
                       ? 'rgba(88, 166, 255, 0.06)'
                       : 'rgba(0, 255, 157, 0.04)';
@@ -797,8 +892,22 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             </div>
           </div>
 
-          {/* Reference Markdown Ingestion & Auto-Heal Controls */}
+          {/* Reference Markdown Ingestion & VFS Diff Surface Connector */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            {analyzerScores && onJumpToAnalyzer && (
+              <SurfaceFlowConnector
+                variant="surface-jump"
+                fromLabel={`OCR ${analyzerScores.raw_ocr_score_pct.toFixed(0)}%`}
+                toLabel={`Diff (${analyzerScores.counts?.total_fixes_applied ?? 0})`}
+                isConnected={true}
+                isActive={true}
+                accentColor="#38bdf8"
+                badgeText={`Fix ${analyzerScores.correction_score_pct.toFixed(0)}%`}
+                title="Jump to Analyzer OCR Diff View & Dual Scoring Breakdown"
+                onClick={() => onJumpToAnalyzer({ viewMode: 'diff' })}
+                testId="ocr-inspector-jump-diff-connector"
+              />
+            )}
             <input
               ref={refUploadInputRef}
               type="file"
@@ -887,7 +996,57 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           >
             Mismatches ({gtScore?.mismatched_lines_count ?? 0})
           </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${rowFilter === 'pre_fixed' ? 'btn-primary' : 'btn-outline'}`}
+            onClick={() => setRowFilter('pre_fixed')}
+            style={{ padding: '2px 7px', fontSize: '10px', borderColor: rowFilter === 'pre_fixed' ? undefined : 'rgba(56, 189, 248, 0.4)', color: rowFilter === 'pre_fixed' ? undefined : '#38bdf8' }}
+            title="Filter lines that received Pre-Compile OCR substitutions"
+          >
+            Pre-Fixed ({analyzerScores?.counts?.changed_lines ?? 0})
+          </button>
         </div>
+
+        {/* Cross-Surface Correlation Banner when jumped from Analyzer/Diff */}
+        {activeJumpBanner && (
+          <div className="ocr-correlation-jump-banner" data-testid="ocr-correlation-jump-banner">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+              <span className="dag-phase-telemetry-chip cyan">⚡ CORRELATED GUTTER</span>
+              <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: '#e6edf3', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {activeJumpBanner.sourceLabel || 'VFS File Line'} ➔ Frame <strong>{activeJumpBanner.frameId || activeFrame?.frame_id || '—'}</strong> · Gutter <strong>L{activeJumpBanner.lineNumber || activeLineNumber || '—'}</strong>
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+              {onJumpToAnalyzer && activeJumpBanner.lineNumber && correlationByLine.get(activeJumpBanner.lineNumber) && (
+                <SurfaceFlowConnector
+                  variant="surface-jump"
+                  fromLabel={`L${activeJumpBanner.lineNumber}`}
+                  toLabel="Back to Diff"
+                  accentColor="#00ff9d"
+                  isActive={true}
+                  onClick={() => {
+                    const c = correlationByLine.get(activeJumpBanner.lineNumber!);
+                    onJumpToAnalyzer({
+                      filePath: c?.file_path,
+                      fileLine: c?.file_line,
+                      bundleLine: activeJumpBanner.lineNumber,
+                      viewMode: 'diff',
+                    });
+                  }}
+                />
+              )}
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={() => setActiveJumpBanner(null)}
+                style={{ padding: '1px 5px' }}
+                title="Dismiss banner"
+              >
+                <X size={10} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Virtualized Table Container */}
         <div
@@ -932,6 +1091,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                   const isEditing = editingLineNum === ln;
                   const isRescanning = rescanningLineNums.has(ln);
                   const mismatch = mismatchByLine.get(ln);
+                  const corr = correlationByLine.get(ln);
+                  const shortCorrFile = corr?.file_path
+                    ? corr.file_path.split('/').pop() || corr.file_path
+                    : '';
                   const cbox = normalizeBox(line.bbox, idx, imgW, imgH);
                   const cachedSliceUrl = lineSliceCache[ln];
 
@@ -1049,9 +1212,48 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                         )}
                       </td>
 
-                      {/* Reference Diff / 1-Click Actions */}
+                      {/* Reference Diff / VFS Lineage Connector / 1-Click Actions */}
                       <td style={{ padding: '2px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                          {corr?.col0_risk && (
+                            <span
+                              className="col0-risk-chip"
+                              title="Column-0 Lost-Indentation Risk Line (high OCR corruption density)"
+                            >
+                              COL-0
+                            </span>
+                          )}
+                          {corr && onJumpToAnalyzer && (() => {
+                            const corrFixCnt =
+                              corr.fix_count ??
+                              (Array.isArray(corr.fixes_applied)
+                                ? corr.fixes_applied.length
+                                : Number(corr.fixes_applied || 0));
+                            const corrRules =
+                              corr.fix_rules ||
+                              (Array.isArray(corr.fixes_applied) ? corr.fixes_applied : []);
+                            return (
+                              <SurfaceFlowConnector
+                                variant="surface-jump"
+                                fromLabel={`P${corr.part_number}`}
+                                toLabel={`${shortCorrFile}:${corr.file_line}`}
+                                isConnected={true}
+                                isActive={corrFixCnt > 0}
+                                accentColor={corrFixCnt > 0 ? '#00ff9d' : '#38bdf8'}
+                                badgeText={corrFixCnt > 0 ? `Δ${corrFixCnt}` : undefined}
+                                title={`Correlated VFS Target:\nPart ${corr.part_number}/${corr.total_parts} (Part Ln ${corr.part_line}) • ${corr.file_path}:${corr.file_line}\n${corrFixCnt > 0 ? `${corrFixCnt} pre-compile fix(es): ${corrRules.join(', ')}` : 'Click to open in Analyzer VFS'}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  onJumpToAnalyzer({
+                                    filePath: corr.file_path,
+                                    fileLine: corr.file_line,
+                                    bundleLine: corr.bundle_line,
+                                    viewMode: corrFixCnt > 0 ? 'diff' : 'editor',
+                                  });
+                                }}
+                              />
+                            );
+                          })()}
                           {mismatch ? (
                             <span
                               className="status-badge flagged"

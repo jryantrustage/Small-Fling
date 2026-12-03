@@ -1,13 +1,33 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   FolderTree, FileCode, Search, CheckCircle2, AlertTriangle, XCircle,
-  Save, RotateCw, Eye, Play, Sparkles, Terminal, ExternalLink, Layers
+  Save, RotateCw, Eye, Play, Sparkles, Terminal, ExternalLink, Layers,
+  GitCompare, Network, Code2
 } from 'lucide-react';
+import type {
+  CrossSurfaceAnalyzerTarget,
+  DiffFileEntry,
+  FilenameRepair,
+  HierarchicalLineMap,
+  HierarchicalLineRecord,
+  OcrAndCorrectionScores,
+  StructuralAnomaly,
+} from '../../types/dag';
+import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
+import {
+  DualScoreDashboardBar,
+  OcrDiffViewPanel,
+  HierarchicalLineageMapPanel,
+} from './OcrDiffAndLineagePanels';
 
 export interface AnalyzerSandboxWorkspaceProps {
   apiBase: string;
   projectId?: string;
   onDocumentUpdated?: () => void;
+  initialTarget?: CrossSurfaceAnalyzerTarget | null;
+  onClearInitialTarget?: () => void;
+  onScoresUpdated?: (scores: OcrAndCorrectionScores | null) => void;
+  onInspectSourceGutter?: (frameId: string, lineNumber: number, sourceLabel?: string) => void;
 }
 
 interface VfsFileEntry {
@@ -54,6 +74,13 @@ interface VfsFileEntry {
   end_md_line: number;
   source_frame_ids: string[];
   tag_status: string;
+  renamed_from?: string | null;
+  part_number?: number;
+  total_parts?: number;
+  part_start_line?: number;
+  part_end_line?: number;
+  pre_compile_fixes_count?: number;
+  col0_risk_lines?: number[];
 }
 
 interface CompilerDiagnostic {
@@ -86,6 +113,10 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   apiBase,
   projectId,
   onDocumentUpdated,
+  initialTarget,
+  onClearInitialTarget,
+  onScoresUpdated,
+  onInspectSourceGutter,
 }) => {
   const effectivePid = projectId || 'default';
   const [vfsFiles, setVfsFiles] = useState<VfsFileEntry[]>([]);
@@ -93,6 +124,14 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [compilationSummary, setCompilationSummary] = useState<any>(null);
   const [tagParseReport, setTagParseReport] = useState<any>(null);
   const [lineToFrameMap, setLineToFrameMap] = useState<Record<string, any>>({});
+  const [hierarchicalLineMap, setHierarchicalLineMap] = useState<HierarchicalLineMap | null>(null);
+  const [diffFiles, setDiffFiles] = useState<DiffFileEntry[]>([]);
+  const [filenameRepairs, setFilenameRepairs] = useState<FilenameRepair[]>([]);
+  const [structuralAnomalies, setStructuralAnomalies] = useState<StructuralAnomaly[]>([]);
+  const [ocrScores, setOcrScores] = useState<OcrAndCorrectionScores | null>(null);
+
+  const [centerViewMode, setCenterViewMode] = useState<'editor' | 'diff' | 'lineage'>('editor');
+  const [activeCategoryFilter, setActiveCategoryFilter] = useState<string | null>(null);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string>('');
   const [editorLines, setEditorLines] = useState<string[]>([]);
@@ -113,37 +152,60 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [previewKey, setPreviewKey] = useState(0);
   const editorContainerRef = useRef<HTMLDivElement>(null);
 
+  const applyWorkspacePayload = useCallback(
+    (data: any) => {
+      const files: VfsFileEntry[] = Array.isArray(data.vfs_files) ? data.vfs_files : [];
+      setVfsFiles(files);
+      const diags: CompilerDiagnostic[] =
+        data.compiler_diagnostics || data.diagnostics || data.compilation_summary?.diagnostics || [];
+      setDiagnostics(Array.isArray(diags) ? diags : []);
+      setCompilationSummary(data.compilation_summary || null);
+      setTagParseReport(data.tag_parse_report || null);
+      setLineToFrameMap(
+        data.global_md_line_to_frame ||
+          data.global_md_line_to_frame_id ||
+          data.line_to_frame_map?.by_md_line ||
+          data.line_to_frame_map ||
+          {}
+      );
+      setHierarchicalLineMap(data.hierarchical_line_map || null);
+      setDiffFiles(Array.isArray(data.diff_files) ? data.diff_files : []);
+      setFilenameRepairs(Array.isArray(data.filename_repairs) ? data.filename_repairs : []);
+      setStructuralAnomalies(Array.isArray(data.structural_anomalies) ? data.structural_anomalies : []);
+      const scoresObj: OcrAndCorrectionScores | null =
+        data.ocr_and_correction_scores?.raw_ocr_score_pct !== undefined
+          ? data.ocr_and_correction_scores
+          : null;
+      setOcrScores(scoresObj);
+      onScoresUpdated?.(scoresObj);
+
+      if (files.length > 0) {
+        setSelectedFilePath((curr) => {
+          const match = files.find((f) => f.normalized_path === curr || f.path === curr);
+          const chosen = match || files[0];
+          setEditorLines((chosen.content || '').split('\n'));
+          setIsDirty(false);
+          return chosen.normalized_path || chosen.path;
+        });
+      }
+    },
+    [onScoresUpdated]
+  );
+
   const fetchWorkspace = useCallback(async () => {
     setIsLoadingWorkspace(true);
     try {
       const res = await fetch(`${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}`);
       if (res.ok) {
         const data = await res.json();
-        const files: VfsFileEntry[] = Array.isArray(data.vfs_files) ? data.vfs_files : [];
-        setVfsFiles(files);
-        const diags: CompilerDiagnostic[] =
-          data.diagnostics || data.compilation_summary?.diagnostics || [];
-        setDiagnostics(Array.isArray(diags) ? diags : []);
-        setCompilationSummary(data.compilation_summary || null);
-        setTagParseReport(data.tag_parse_report || null);
-        setLineToFrameMap(data.global_md_line_to_frame || data.line_to_frame_map || {});
-
-        if (files.length > 0) {
-          setSelectedFilePath((curr) => {
-            const match = files.find((f) => f.normalized_path === curr || f.path === curr);
-            const chosen = match || files[0];
-            setEditorLines((chosen.content || '').split('\n'));
-            setIsDirty(false);
-            return chosen.normalized_path || chosen.path;
-          });
-        }
+        applyWorkspacePayload(data);
       }
     } catch {
       // Ignore transient network errors
     } finally {
       setIsLoadingWorkspace(false);
     }
-  }, [apiBase, effectivePid]);
+  }, [apiBase, effectivePid, applyWorkspacePayload]);
 
   useEffect(() => {
     fetchWorkspace();
@@ -157,16 +219,40 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     );
   }, [vfsFiles, selectedFilePath]);
 
-  const handleSelectFile = (file: VfsFileEntry, targetLine = 1) => {
-    setSelectedFilePath(file.normalized_path || file.path);
-    setEditorLines((file.content || '').split('\n'));
-    setIsDirty(false);
-    setFocusedFileLine(targetLine);
-    setTimeout(() => {
-      const rowEl = document.getElementById(`monaco-line-${targetLine}`);
-      rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }, 30);
-  };
+  const handleSelectFile = useCallback(
+    (file: VfsFileEntry, targetLine = 1, nextViewMode?: 'editor' | 'diff' | 'lineage') => {
+      setSelectedFilePath(file.normalized_path || file.path);
+      setEditorLines((file.content || '').split('\n'));
+      setIsDirty(false);
+      setFocusedFileLine(targetLine);
+      if (nextViewMode) {
+        setCenterViewMode(nextViewMode);
+      }
+      setTimeout(() => {
+        const rowEl = document.getElementById(`monaco-line-${targetLine}`);
+        rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }, 45);
+    },
+    []
+  );
+
+  // Respond to cross-surface navigation targets (from FlowDag Phase 2->3 bridge or OCR Line Inspector)
+  useEffect(() => {
+    if (!initialTarget) return;
+    if (initialTarget.viewMode) {
+      setCenterViewMode(initialTarget.viewMode);
+    }
+    if (initialTarget.filePath && vfsFiles.length > 0) {
+      const clean = initialTarget.filePath.replace(/^\/+/, '');
+      const found = vfsFiles.find(
+        (f) => f.normalized_path.replace(/^\/+/, '') === clean || f.path.replace(/^\/+/, '') === clean
+      );
+      if (found) {
+        handleSelectFile(found, initialTarget.fileLine || 1, initialTarget.viewMode);
+      }
+    }
+    onClearInitialTarget?.();
+  }, [initialTarget, vfsFiles, handleSelectFile, onClearInitialTarget]);
 
   // Fetch Original Screen Capture Loupe for currently focused line
   const fetchLoupeForLine = useCallback(
@@ -209,7 +295,19 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     [apiBase, effectivePid, activeFile, editorLines, onDocumentUpdated]
   );
 
-  const currentGlobalMdLine = activeFile ? activeFile.start_md_line + focusedFileLine - 1 : 0;
+  // Hierarchical lineage lookup for currently selected file
+  const activeFileLineMap = useMemo<Record<string, HierarchicalLineRecord>>(() => {
+    if (!activeFile || !hierarchicalLineMap?.by_file) return {};
+    const key = (activeFile.normalized_path || activeFile.path).replace(/^\/+/, '');
+    return hierarchicalLineMap.by_file[key] || {};
+  }, [activeFile, hierarchicalLineMap]);
+
+  const currentLineRecord: HierarchicalLineRecord | null =
+    activeFileLineMap[String(focusedFileLine)] || null;
+
+  const currentGlobalMdLine =
+    currentLineRecord?.bundle_line ||
+    (activeFile ? activeFile.start_md_line + focusedFileLine : 0);
 
   useEffect(() => {
     if (showLoupe && currentGlobalMdLine > 0) {
@@ -220,17 +318,21 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     }
   }, [showLoupe, currentGlobalMdLine, fetchLoupeForLine]);
 
-  // Run Phase III (Nodes 10 -> 11 -> 12)
+  // Run Phase III (Nodes 10 Pre-Compile OCR & Lineage -> 11 TS AST Compile -> 12 Sandbox & Dual Scores)
   const handleRunAnalyzerPipeline = async () => {
     setIsRunningAnalyzerDag(true);
     try {
-      const res = await fetch(`${apiBase}/api/dag/groups/post_capture_analyzer/run`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ project_id: effectivePid }),
-      });
+      const res = await fetch(
+        `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/run-pre-compile-fixes`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ project_id: effectivePid }),
+        }
+      );
       if (res.ok) {
-        await fetchWorkspace();
+        const data = await res.json();
+        applyWorkspacePayload(data);
         setPreviewKey((k) => k + 1);
       }
     } finally {
@@ -383,11 +485,12 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             className="btn btn-sm btn-primary"
             onClick={handleRunAnalyzerPipeline}
             disabled={isRunningAnalyzerDag}
+            data-testid="run-precompile-check-btn"
             style={{ padding: '2px 8px', fontSize: '10px' }}
-            title="Run DAG Nodes 10 → 11 → 12 (Parse Tags, TS AST Check, Sandbox IDE)"
+            title="Run Phase III: Pre-Compile OCR Auto-Fix, Part→File→Gutter Lineage, TS AST Compile Check & Dual Scoring"
           >
-            <Play size={10} />
-            <span>{isRunningAnalyzerDag ? 'Running...' : 'Parse & Check'}</span>
+            {isRunningAnalyzerDag ? <RotateCw size={10} className="spin" /> : <Play size={10} />}
+            <span>{isRunningAnalyzerDag ? 'Running...' : 'Pre-Fix & Check'}</span>
           </button>
         </div>
 
@@ -508,8 +611,21 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                     </span>
                   </div>
 
-                  {/* Distinct Verification & Status Badge */}
+                  {/* Distinct Verification, Pre-Compile Fixes & Status Badge */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                    {(file.pre_compile_fixes_count ?? 0) > 0 && (
+                      <span
+                        className="dag-phase-telemetry-chip emerald"
+                        style={{ padding: '0 4px', fontSize: '8.5px' }}
+                        title={`${file.pre_compile_fixes_count} pre-compile OCR fix(es) applied${file.renamed_from ? ` • Renamed from ${file.renamed_from}` : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleSelectFile(file, 1, 'diff');
+                        }}
+                      >
+                        Δ{file.pre_compile_fixes_count}
+                      </span>
+                    )}
                     {file.tag_status !== 'generated' && (file.expected_lines > 0 || (file.expected_size ?? 0) > 0) && (
                       <span
                         style={{
@@ -558,95 +674,127 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         </div>
       </aside>
 
-      {/* Center Pane (Flex 1): Monaco Code Editor + Original Screen Capture Loupe */}
+      {/* Center Pane (Flex 1): Dual Score Dashboard + 3-Tab Switcher (VFS Editor | OCR Diff | Lineage Map) + Capture Loupe */}
       <main className="analyzer-center-pane">
-        <div className="panel-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <FileCode size={13} color="#00ff9d" />
-            <span style={{ color: '#f0f6fc', textTransform: 'none', fontSize: '12px' }}>
-              {activeFile ? activeFile.normalized_path || activeFile.path : 'No file selected'}
-            </span>
-            {activeFile && (
-              <span style={{ fontSize: '10.5px', color: '#8b949e', textTransform: 'none' }}>
-                (MD Ln {activeFile.tag_start_md_line ?? activeFile.start_md_line}–{activeFile.end_md_line} • {editorLines.length} lines)
-              </span>
-            )}
-            {activeFile && activeFile.tag_status !== 'generated' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                <span
-                  style={{
-                    fontSize: '10px',
-                    fontFamily: 'var(--font-mono)',
-                    padding: '1px 6px',
-                    borderRadius: '4px',
-                    background: activeFile.markers_paired !== false ? 'rgba(56, 189, 248, 0.12)' : 'rgba(248, 81, 73, 0.15)',
-                    color: activeFile.markers_paired !== false ? '#38bdf8' : '#f85149',
-                    border: '1px solid rgba(56, 189, 248, 0.28)',
-                  }}
-                  title="Tracked <!-- CODESCAN_FILE_START --> and <!-- CODESCAN_FILE_END --> markdown line boundaries"
-                >
-                  Markers: START L{activeFile.tag_start_md_line ?? activeFile.start_md_line} →{' '}
-                  {activeFile.markers_paired !== false ? `END L${activeFile.end_md_line} ✔` : 'UNCLOSED ⚠️'}
+        {/* Dual Score Dashboard (Raw OCR Score + OCR Correction Score + Combined + Category Chips) */}
+        <DualScoreDashboardBar
+          scores={ocrScores}
+          activeCategoryFilter={activeCategoryFilter}
+          onSelectCategoryFilter={setActiveCategoryFilter}
+          onJumpToDiff={() => setCenterViewMode('diff')}
+        />
+
+        <div className="panel-header analyzer-center-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
+            {/* 3-Tab Center Surface Mode Switcher */}
+            <div className="analyzer-mode-tabs" role="tablist" aria-label="Analyzer Views">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerViewMode === 'editor'}
+                className={`analyzer-mode-tab ${centerViewMode === 'editor' ? 'active' : ''}`}
+                onClick={() => setCenterViewMode('editor')}
+                data-testid="analyzer-tab-editor"
+              >
+                <Code2 size={11} />
+                <span>VFS Editor</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerViewMode === 'diff'}
+                className={`analyzer-mode-tab ${centerViewMode === 'diff' ? 'active' : ''}`}
+                onClick={() => setCenterViewMode('diff')}
+                data-testid="analyzer-tab-diff"
+              >
+                <GitCompare size={11} />
+                <span>OCR Diff</span>
+                {diffFiles.length > 0 && (
+                  <span className="analyzer-tab-count emerald">
+                    {ocrScores?.counts?.changed_lines ?? diffFiles.reduce((a, b) => a + b.changed_lines_count, 0)}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerViewMode === 'lineage'}
+                className={`analyzer-mode-tab ${centerViewMode === 'lineage' ? 'active' : ''}`}
+                onClick={() => setCenterViewMode('lineage')}
+                data-testid="analyzer-tab-lineage"
+              >
+                <Network size={11} />
+                <span>Lineage Map</span>
+                {(hierarchicalLineMap?.bundle?.total_parts ?? 0) > 0 && (
+                  <span className="analyzer-tab-count purple">
+                    {hierarchicalLineMap?.bundle?.total_parts}P
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {centerViewMode === 'editor' && (
+              <>
+                <span style={{ color: '#f0f6fc', textTransform: 'none', fontSize: '12px', fontFamily: 'var(--font-mono)' }}>
+                  {activeFile ? activeFile.normalized_path || activeFile.path : 'No file selected'}
                 </span>
-                <span
-                  style={{
-                    fontSize: '10px',
-                    fontFamily: 'var(--font-mono)',
-                    padding: '1px 6px',
-                    borderRadius: '4px',
-                    background: activeFile.size_matches ? 'rgba(0, 255, 157, 0.1)' : 'rgba(227, 179, 65, 0.14)',
-                    color: activeFile.size_matches ? '#00ff9d' : '#e3b341',
-                    border: `1px solid ${activeFile.size_matches ? 'rgba(0,255,157,0.3)' : 'rgba(227,179,65,0.35)'}`,
-                  }}
-                  title="Distinct size verification against CODESCAN_FILE_START size attribute (UTF-8 bytes)"
-                >
-                  size: {(activeFile.actual_size ?? 0).toLocaleString()}/{(activeFile.expected_size ?? activeFile.size ?? 0).toLocaleString()}B{' '}
-                  {activeFile.size_matches ? '✔' : `(${(activeFile.size_delta ?? 0) >= 0 ? '+' : ''}${activeFile.size_delta ?? 0}B)`}
-                </span>
-                <span
-                  style={{
-                    fontSize: '10px',
-                    fontFamily: 'var(--font-mono)',
-                    padding: '1px 6px',
-                    borderRadius: '4px',
-                    background: activeFile.lines_matches ? 'rgba(0, 255, 157, 0.1)' : 'rgba(227, 179, 65, 0.14)',
-                    color: activeFile.lines_matches ? '#00ff9d' : '#e3b341',
-                    border: `1px solid ${activeFile.lines_matches ? 'rgba(0,255,157,0.3)' : 'rgba(227,179,65,0.35)'}`,
-                  }}
-                  title="Distinct lines verification against CODESCAN_FILE_START lines attribute"
-                >
-                  lines: {activeFile.actual_lines.toLocaleString()}/{activeFile.expected_lines.toLocaleString()}{' '}
-                  {activeFile.lines_matches ? '✔' : `(${(activeFile.line_count_delta ?? 0) >= 0 ? '+' : ''}${activeFile.line_count_delta ?? 0})`}
-                </span>
-                <span
-                  style={{
-                    fontSize: '10px',
-                    fontFamily: 'var(--font-mono)',
-                    padding: '1px 6px',
-                    borderRadius: '4px',
-                    background: activeFile.chars_matches ? 'rgba(0, 255, 157, 0.1)' : 'rgba(227, 179, 65, 0.14)',
-                    color: activeFile.chars_matches ? '#00ff9d' : '#e3b341',
-                    border: `1px solid ${activeFile.chars_matches ? 'rgba(0,255,157,0.3)' : 'rgba(227,179,65,0.35)'}`,
-                  }}
-                  title="Distinct chars verification against CODESCAN_FILE_START chars attribute"
-                >
-                  chars: {(activeFile.actual_chars ?? 0).toLocaleString()}/{(activeFile.expected_chars ?? 0).toLocaleString()}{' '}
-                  {activeFile.chars_matches ? '✔' : `(${(activeFile.chars_delta ?? 0) >= 0 ? '+' : ''}${activeFile.chars_delta ?? 0})`}
-                </span>
-              </div>
-            )}
-            {isDirty && (
-              <span style={{ fontSize: '10px', color: '#e3b341', fontWeight: 700 }}>● Modified</span>
+                {activeFile?.renamed_from && (
+                  <span className="ocr-renamed-pill" title={`Auto-repaired from OCR filename ${activeFile.renamed_from}`}>
+                    from {activeFile.renamed_from}
+                  </span>
+                )}
+                {activeFile && (
+                  <span style={{ fontSize: '10.5px', color: '#8b949e', textTransform: 'none' }}>
+                    (P{activeFile.part_number ?? 1} · MD Ln {activeFile.tag_start_md_line ?? activeFile.start_md_line}–{activeFile.end_md_line} · {editorLines.length}L)
+                  </span>
+                )}
+                {activeFile && activeFile.tag_status !== 'generated' && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
+                    <span
+                      style={{
+                        fontSize: '9.5px',
+                        fontFamily: 'var(--font-mono)',
+                        padding: '1px 5px',
+                        borderRadius: '4px',
+                        background: activeFile.markers_paired !== false ? 'rgba(56, 189, 248, 0.12)' : 'rgba(248, 81, 73, 0.15)',
+                        color: activeFile.markers_paired !== false ? '#38bdf8' : '#f85149',
+                        border: '1px solid rgba(56, 189, 248, 0.28)',
+                      }}
+                      title="Tracked <!-- CODESCAN_FILE_START --> and <!-- CODESCAN_FILE_END --> markdown line boundaries"
+                    >
+                      START L{activeFile.tag_start_md_line ?? activeFile.start_md_line} →{' '}
+                      {activeFile.markers_paired !== false ? `END L${activeFile.end_md_line} ✔` : 'UNCLOSED ⚠️'}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '9.5px',
+                        fontFamily: 'var(--font-mono)',
+                        padding: '1px 5px',
+                        borderRadius: '4px',
+                        background: activeFile.lines_matches ? 'rgba(0, 255, 157, 0.1)' : 'rgba(227, 179, 65, 0.14)',
+                        color: activeFile.lines_matches ? '#00ff9d' : '#e3b341',
+                        border: `1px solid ${activeFile.lines_matches ? 'rgba(0,255,157,0.3)' : 'rgba(227,179,65,0.35)'}`,
+                      }}
+                      title={`Size: ${activeFile.actual_size ?? 0}/${activeFile.expected_size ?? activeFile.size ?? 0}B • Lines: ${activeFile.actual_lines}/${activeFile.expected_lines} • Chars: ${activeFile.actual_chars ?? 0}/${activeFile.expected_chars ?? 0}`}
+                    >
+                      L:{activeFile.actual_lines}/{activeFile.expected_lines} {activeFile.lines_matches ? '✔' : 'Δ'}
+                    </span>
+                  </div>
+                )}
+                {isDirty && (
+                  <span style={{ fontSize: '10px', color: '#e3b341', fontWeight: 700 }}>● Modified</span>
+                )}
+              </>
             )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
             <button
               type="button"
               className={`btn btn-sm ${showLoupe ? 'btn-primary' : 'btn-outline'}`}
               onClick={() => setShowLoupe((v) => !v)}
               style={{ padding: '2px 8px', fontSize: '10.5px' }}
-              title="Toggle Original Screen Capture Loupe for currently focused Monaco line"
+              title="Toggle Original Screen Capture Loupe for currently focused line"
             >
               <Eye size={11} />
               <span>Capture Loupe</span>
@@ -665,23 +813,46 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           </div>
         </div>
 
-        {/* Toggleable Original Screen Capture Loupe */}
+        {/* Toggleable Original Screen Capture Loupe with Hierarchical Part->File->Gutter Connector */}
         {showLoupe && activeFile && (
           <div className="capture-loupe-bar" data-testid="original-capture-loupe">
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span className="loupe-badge">
-                  LOUPE • File Ln {focusedFileLine} ➔ Global MD Ln {currentGlobalMdLine}
+                  LOUPE • P{currentLineRecord?.part_number ?? activeFile.part_number ?? 1}:Ln {currentLineRecord?.part_line ?? focusedFileLine} • File Ln {focusedFileLine} ➔ Bundle L{currentGlobalMdLine}
                 </span>
-                {loupeData?.frame_id && (
+                {(loupeData?.frame_id || currentLineRecord?.frame_id) && (
                   <span style={{ fontSize: '10.5px', color: '#8b949e', fontFamily: 'var(--font-mono)' }}>
-                    Frame: <strong style={{ color: '#58a6ff' }}>{loupeData.frame_id}</strong> • Ink: {loupeData.ink_pixels}px
+                    Frame: <strong style={{ color: '#58a6ff' }}>{loupeData?.frame_id || currentLineRecord?.frame_id}</strong>
+                    {loupeData ? ` • Ink: ${loupeData.ink_pixels}px` : ''}
                   </span>
+                )}
+                {currentLineRecord?.col0_risk && (
+                  <span className="col0-risk-chip">COL-0 RISK</span>
                 )}
                 {isLoadingLoupe && <RotateCw size={11} className="spin" color="#58a6ff" />}
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                {onInspectSourceGutter && (
+                  <SurfaceFlowConnector
+                    variant="surface-jump"
+                    fromLabel={`File:${focusedFileLine}`}
+                    toLabel={`Gutter L${currentLineRecord?.image_gutter_line || currentGlobalMdLine}`}
+                    isConnected={true}
+                    isActive={true}
+                    accentColor="#00ff9d"
+                    title="Jump to exact source image gutter line in OCR Line Inspector"
+                    onClick={() =>
+                      onInspectSourceGutter(
+                        loupeData?.frame_id || currentLineRecord?.frame_id || activeFile.source_frame_ids?.[0] || '',
+                        currentLineRecord?.image_gutter_line || currentGlobalMdLine,
+                        `${activeFile.normalized_path || activeFile.path}:${focusedFileLine}`
+                      )
+                    }
+                    testId="loupe-jump-to-gutter-connector"
+                  />
+                )}
                 <button
                   type="button"
                   className="btn btn-sm btn-outline"
@@ -729,77 +900,150 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               </div>
             ) : (
               <div style={{ fontSize: '10.5px', color: '#8b949e', marginTop: '4px', fontFamily: 'var(--font-mono)' }}>
-                Click any line in the editor below to inspect its original screenshot strip from{' '}
-                <code>{lineToFrameMap[String(currentGlobalMdLine)]?.frame_id || 'captured frame'}</code>.
+                Click any line in the editor or diff to inspect its original screenshot strip from{' '}
+                <code>{currentLineRecord?.frame_id || lineToFrameMap[String(currentGlobalMdLine)]?.frame_id || 'captured frame'}</code>.
               </div>
             )}
           </div>
         )}
 
-        {/* Monaco Virtual File Code Editor */}
-        <div
-          ref={editorContainerRef}
-          className="monaco-vfs-editor pane-scrollable-with-buffer"
-          data-testid="monaco-vfs-editor"
-        >
-          {!activeFile ? (
-            <div style={{ padding: '40px', textAlign: 'center', color: '#8b949e' }}>
-              Select a file from the VFS tree to inspect and edit in Monaco.
-            </div>
-          ) : (
-            editorLines.map((lineText, idx) => {
-              const fileLn = idx + 1;
-              const globalLn = activeFile.start_md_line + idx;
-              const isFocused = focusedFileLine === fileLn;
-              const lineDiags = activeFileDiagnosticsByLine.get(fileLn) || [];
-              const hasErr = lineDiags.length > 0;
-
-              return (
-                <div key={fileLn} id={`monaco-line-${fileLn}`} className="monaco-line-block">
-                  <div
-                    className={`monaco-line-row ${isFocused ? 'focused' : ''} ${hasErr ? 'has-error' : ''}`}
-                    onClick={() => setFocusedFileLine(fileLn)}
-                  >
-                    <span className="monaco-gutter-file-ln" title={`File Line ${fileLn}`}>
-                      {fileLn}
-                    </span>
-                    <span className="monaco-gutter-md-ln" title={`Global Markdown Line L${globalLn}`}>
-                      L{globalLn}
-                    </span>
-                    <input
-                      type="text"
-                      className="monaco-line-input"
-                      value={lineText}
-                      onFocus={() => setFocusedFileLine(fileLn)}
-                      onChange={(e) => {
-                        const next = [...editorLines];
-                        next[idx] = e.target.value;
-                        setEditorLines(next);
-                        setIsDirty(true);
-                      }}
-                      onKeyDown={(e) => {
-                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                          e.preventDefault();
-                          handleSaveFile();
-                        }
-                      }}
-                      spellCheck={false}
-                    />
-                  </div>
-                  {hasErr &&
-                    lineDiags.map((d, dIdx) => (
-                      <div key={dIdx} className="monaco-inline-diagnostic">
-                        <AlertTriangle size={11} color="#f85149" />
-                        <span>
-                          [TS{d.code}] Ln {d.line}:{d.column} — {d.message}
-                        </span>
-                      </div>
-                    ))}
-                </div>
+        {/* Center View Body: 1) VFS Editor  |  2) OCR Diff View  |  3) Hierarchical Lineage Map */}
+        {centerViewMode === 'diff' ? (
+          <OcrDiffViewPanel
+            diffFiles={diffFiles}
+            filenameRepairs={filenameRepairs}
+            structuralAnomalies={structuralAnomalies}
+            scores={ocrScores}
+            activeFilePath={activeFile ? activeFile.normalized_path || activeFile.path : ''}
+            activeCategoryFilter={activeCategoryFilter}
+            onClearCategoryFilter={() => setActiveCategoryFilter(null)}
+            onOpenFileInEditor={(fp, fln) => {
+              const target = vfsFiles.find(
+                (f) => f.normalized_path.replace(/^\/+/, '') === fp.replace(/^\/+/, '') || f.path === fp
               );
-            })
-          )}
-        </div>
+              if (target) handleSelectFile(target, fln, 'editor');
+            }}
+            onInspectLoupe={(mdLn, fp, fln) => {
+              const target = vfsFiles.find(
+                (f) => f.normalized_path.replace(/^\/+/, '') === fp.replace(/^\/+/, '') || f.path === fp
+              );
+              if (target) {
+                setSelectedFilePath(target.normalized_path || target.path);
+                setEditorLines((target.content || '').split('\n'));
+                setFocusedFileLine(fln);
+              }
+              setShowLoupe(true);
+              fetchLoupeForLine(mdLn, false, false);
+            }}
+            onInspectSourceGutter={onInspectSourceGutter}
+          />
+        ) : centerViewMode === 'lineage' ? (
+          <HierarchicalLineageMapPanel
+            hierarchicalLineMap={hierarchicalLineMap}
+            scores={ocrScores}
+            onOpenFile={(fp, fln, mode) => {
+              const target = vfsFiles.find(
+                (f) => f.normalized_path.replace(/^\/+/, '') === fp.replace(/^\/+/, '') || f.path === fp
+              );
+              if (target) handleSelectFile(target, fln, mode);
+            }}
+            onInspectSourceGutter={onInspectSourceGutter}
+          />
+        ) : (
+          /* Monaco Virtual File Code Editor */
+          <div
+            ref={editorContainerRef}
+            className="monaco-vfs-editor pane-scrollable-with-buffer"
+            data-testid="monaco-vfs-editor"
+          >
+            {!activeFile ? (
+              <div style={{ padding: '40px', textAlign: 'center', color: '#8b949e' }}>
+                Select a file from the VFS tree to inspect and edit in Monaco.
+              </div>
+            ) : (
+              editorLines.map((lineText, idx) => {
+                const fileLn = idx + 1;
+                const rec = activeFileLineMap[String(fileLn)];
+                const globalLn = rec?.bundle_line || (activeFile.start_md_line + fileLn);
+                const isFocused = focusedFileLine === fileLn;
+                const lineDiags = activeFileDiagnosticsByLine.get(fileLn) || [];
+                const hasErr = lineDiags.length > 0;
+                const recFixCount = rec
+                  ? (rec.fix_count ?? (Array.isArray(rec.fixes_applied) ? rec.fixes_applied.length : Number(rec.fixes_applied || 0)))
+                  : 0;
+                const recFixRules = rec?.fix_rules || (Array.isArray(rec?.fixes_applied) ? rec.fixes_applied : []);
+                const hasPreFix = recFixCount > 0;
+                const isCol0 = Boolean(rec?.col0_risk);
+
+                return (
+                  <div key={fileLn} id={`monaco-line-${fileLn}`} className="monaco-line-block">
+                    <div
+                      className={`monaco-line-row ${isFocused ? 'focused' : ''} ${hasErr ? 'has-error' : ''} ${hasPreFix ? 'has-ocr-fix' : ''}`}
+                      onClick={() => setFocusedFileLine(fileLn)}
+                    >
+                      <span className="monaco-gutter-file-ln" title={`File Line ${fileLn}`}>
+                        {fileLn}
+                      </span>
+                      <span
+                        className="monaco-gutter-md-ln"
+                        title={`Part ${rec?.part_number ?? activeFile.part_number ?? 1}:Ln ${rec?.part_line ?? fileLn} • Bundle L${globalLn} • Gutter L${rec?.image_gutter_line ?? globalLn}`}
+                      >
+                        L{globalLn}
+                      </span>
+                      <span className="monaco-gutter-badges">
+                        {hasPreFix && (
+                          <span
+                            className="monaco-fix-dot"
+                            title={`Auto-fixed (${recFixCount}): ${recFixRules.join(', ')}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCenterViewMode('diff');
+                            }}
+                          >
+                            ⚡
+                          </span>
+                        )}
+                        {isCol0 && (
+                          <span className="monaco-col0-dot" title="Column-0 Lost-Indentation Risk Line">
+                            C0
+                          </span>
+                        )}
+                      </span>
+                      <input
+                        type="text"
+                        className="monaco-line-input"
+                        value={lineText}
+                        onFocus={() => setFocusedFileLine(fileLn)}
+                        onChange={(e) => {
+                          const next = [...editorLines];
+                          next[idx] = e.target.value;
+                          setEditorLines(next);
+                          setIsDirty(true);
+                        }}
+                        onKeyDown={(e) => {
+                          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                            e.preventDefault();
+                            handleSaveFile();
+                          }
+                        }}
+                        spellCheck={false}
+                      />
+                    </div>
+                    {hasErr &&
+                      lineDiags.map((d, dIdx) => (
+                        <div key={dIdx} className="monaco-inline-diagnostic">
+                          <AlertTriangle size={11} color="#f85149" />
+                          <span>
+                            [TS{d.code}] Ln {d.line}:{d.column} — {d.message}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
       </main>
 
       {/* Right Pane (340px): Compiler Diagnostics List + Live Sandbox Preview Iframe */}
@@ -835,7 +1079,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                         f.path.replace(/^\/+/, '') === diag.file.replace(/^\/+/, '')
                     );
                     if (targetFile) {
-                      handleSelectFile(targetFile, diag.line || 1);
+                      handleSelectFile(targetFile, diag.line || 1, 'editor');
                     }
                     setShowLoupe(true);
                     if (diag.global_md_line) {
@@ -843,13 +1087,30 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                     }
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px', gap: '4px' }}>
                     <span style={{ color: '#f85149', fontWeight: 700, fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
                       TS{diag.code} • {diag.file}:{diag.line}:{diag.column}
                     </span>
-                    <span style={{ fontSize: '10px', color: '#58a6ff', fontFamily: 'var(--font-mono)' }}>
-                      MD L{diag.global_md_line}
-                    </span>
+                    {onInspectSourceGutter && diag.global_md_line ? (
+                      <SurfaceFlowConnector
+                        variant="surface-jump"
+                        fromLabel="TS"
+                        toLabel={`L${diag.global_md_line}`}
+                        accentColor="#f85149"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onInspectSourceGutter(
+                            diag.frame_id || '',
+                            diag.global_md_line,
+                            `TS${diag.code} ${diag.file}:${diag.line}`
+                          );
+                        }}
+                      />
+                    ) : (
+                      <span style={{ fontSize: '10px', color: '#58a6ff', fontFamily: 'var(--font-mono)' }}>
+                        MD L{diag.global_md_line}
+                      </span>
+                    )}
                   </div>
                   <div style={{ fontSize: '11px', color: '#c9d1d9', lineHeight: 1.35 }}>{diag.message}</div>
                   {diag.snippet && (

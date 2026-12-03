@@ -2802,18 +2802,26 @@ async def execute_dag_group_post_capture_analyzer(
 
     analyzer_group["status"] = "completed"
     ws_data = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or {}
+    dual_scores = ws_data.get("ocr_and_correction_scores") or (n11_res or {}).get("ocr_and_correction_scores") or (n10_res or {}).get("ocr_and_correction_scores") or {}
+    analyzer_group["ocr_and_correction_scores"] = dual_scores
+    analyzer_group["diff_files_count"] = len(ws_data.get("diff_files") or [])
+    analyzer_group["filename_repairs_count"] = len(ws_data.get("filename_repairs") or [])
     await state.ws_manager.broadcast({
         "type": "analyzer_workspace_ready",
         "project_id": pid,
         "workspace_endpoint": f"/api/analyzer/workspace/{pid}",
         "vfs_files_count": n10_res.get("vfs_files_count", 0),
         "compilation_summary": (n11_res or {}).get("compilation_summary"),
+        "ocr_and_correction_scores": dual_scores,
+        "diff_files_count": len(ws_data.get("diff_files") or []),
+        "filename_repairs_count": len(ws_data.get("filename_repairs") or []),
         "dag": state.dag_state,
     })
 
     return {
         "status": "success", "group": "post_capture_analyzer", "project_id": pid,
         "node10": n10_res, "node11": n11_res, "node12": n12_res,
+        "ocr_and_correction_scores": dual_scores,
         "workspace_endpoint": f"/api/analyzer/workspace/{pid}", "workspace": ws_data,
     }
 

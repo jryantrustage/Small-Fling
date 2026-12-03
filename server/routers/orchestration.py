@@ -410,6 +410,7 @@ async def get_dag_connectors():
     edges = state.dag_state.get("edges", [])
     return {"status": "success", "edges": edges, "count": len(edges), "adjacency": {e["from"]: e["to"] for e in edges if e.get("enabled", True)}}
 @router.post("/api/dag/connectors/toggle")
+@router.post("/api/dag/edges/toggle")
 async def toggle_dag_connector(payload: Optional[Dict[str, Any]] = None):
     payload = payload or {}
     edge = state.toggle_edge_connection(edge_id=payload.get("edge_id") or payload.get("id"), from_node=payload.get("from_node") or payload.get("from"), to_node=payload.get("to_node") or payload.get("to"))

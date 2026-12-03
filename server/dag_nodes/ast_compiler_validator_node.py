@@ -64,114 +64,24 @@ class TsAnalyzerWorkerClient:
 _ts_worker_client = TsAnalyzerWorkerClient()
 
 
-def generate_ocr_symbol_repair_candidates(line_text: str, diag_message: str = "") -> List[str]:
+def generate_ocr_symbol_repair_candidates(
+    line_text: str,
+    diag_message: str = "",
+    ext: str = ".ts",
+    declared_symbols: Optional[Dict[str, str]] = None,
+) -> List[str]:
     """
-    Generates targeted candidate repairs for common OCR symbol errors on a single code line:
-      - Unclosed backticks (` vs ' or missing closing `)
-      - '|' vs 'I' vs 'l' in TypeScript union types or logical OR
-      - ';' vs ':' at end of statement or inside type/property declarations
-      - '{' vs '(' and '}' vs ')' mismatches
-      - '= >' vs '=>' arrow corruption
-      - Unclosed single or double quotes
+    Delegates to the empirical OCR post-processor (`ocr_post_processor.generate_enhanced_repair_candidates`)
+    covering non-ASCII leaks, template literals, closing brackets/parens, logical/union pipes,
+    JSX/JSDoc delimiters, digit/letter swaps, symmetric-letter casing, and merged tokens.
     """
-    s = line_text or ""
-    if not s.strip():
-        return []
-
-    candidates: List[str] = []
-
-    def _add(cand: str):
-        if cand and cand != s and cand not in candidates:
-            candidates.append(cand)
-
-    # 1. Corrupted arrow '= >' -> '=>'
-    if "= >" in s:
-        _add(s.replace("= >", "=>"))
-
-    # 2. Unclosed backticks (`)
-    bt_count = s.count("`")
-    if bt_count % 2 == 1:
-        # Check if a single quote ' was misread instead of a closing/opening backtick `
-        if "'" in s and "${" in s:
-            _add(re.sub(r"'([^']*?\$?\{[^`']*?)'", r"`\1`", s))
-            _add(s.replace("'", "`", 1))
-            # Or replace last ' with `
-            r_idx = s.rfind("'")
-            if r_idx >= 0:
-                _add(s[:r_idx] + "`" + s[r_idx + 1 :])
-        # Append closing backtick before trailing semicolon/comma/paren
-        m_trail = re.search(r"([;,)\]}]*)\s*$", s)
-        if m_trail:
-            split_pos = m_trail.start(1)
-            _add(s[:split_pos] + "`" + s[split_pos:])
-
-    # 3. Unclosed single or double quotes on a single line
-    sq_count = len(re.findall(r"(?<!\\)'", s))
-    if sq_count % 2 == 1 and "`" not in s:
-        m_trail = re.search(r"([;,)\]}]*)\s*$", s)
-        if m_trail:
-            split_pos = m_trail.start(1)
-            _add(s[:split_pos] + "'" + s[split_pos:])
-
-    dq_count = len(re.findall(r'(?<!\\)"', s))
-    if dq_count % 2 == 1 and "`" not in s:
-        m_trail = re.search(r"([;,)\]}]*)\s*$", s)
-        if m_trail:
-            split_pos = m_trail.start(1)
-            _add(s[:split_pos] + '"' + s[split_pos:])
-
-    # 4. '|' vs 'I' vs 'l' in TypeScript union types or logical OR
-    # e.g., 'string I number', 'boolean I null', 'a II b'
-    if re.search(r"\b(?:string|number|boolean|any|void|null|undefined|unknown|never|JSX\.Element)\s+[Il]\s+\b", s):
-        _add(
-            re.sub(
-                r"\b(string|number|boolean|any|void|null|undefined|unknown|never|JSX\.Element)\s+[Il]\s+",
-                r"\1 | ",
-                s,
-            )
-        )
-    if re.search(r"\s+[Il]\s+(?:string|number|boolean|any|void|null|undefined|unknown|never)\b", s):
-        _add(
-            re.sub(
-                r"\s+[Il]\s+(string|number|boolean|any|void|null|undefined|unknown|never)\b",
-                r" | \1",
-                s,
-            )
-        )
-    if " II " in s or " Il " in s or " lI " in s:
-        _add(s.replace(" II ", " || ").replace(" Il ", " || ").replace(" lI ", " || "))
-
-    # 5. ';' vs ':' confusion
-    # Trailing ':' where ';' is expected (e.g., import/export/return/const statements)
-    stripped = s.rstrip()
-    if stripped.endswith(":") and re.match(r"^\s*(?:import|export|return|const|let|var|type|throw)\b", stripped):
-        _add(stripped[:-1] + ";")
-    # ';' inside object/type property where ':' is expected (e.g. 'id; string;' -> 'id: string;')
-    if re.match(r"^\s*[a-zA-Z_$][a-zA-Z0-9_$]*\??\s*;\s*[a-zA-Z0-9_$'\"`{\[(]", s):
-        _add(re.sub(r"^(\s*[a-zA-Z_$][a-zA-Z0-9_$]*\??)\s*;\s*", r"\1: ", s, count=1))
-
-    # 6. '{' vs '(' and '}' vs ')' mismatches
-    # e.g., 'import { foo ) from' or 'import ( foo } from' or '({ a, b ))'
-    if "{" in s and ")" in s and "}" not in s:
-        if "import " in s or "export " in s or "const " in s:
-            _add(re.sub(r"\{([^}]*?)\)", r"{\1}", s))
-        if s.rstrip().endswith(")"):
-            _add(s.rstrip()[:-1] + "}")
-    if "(" in s and "}" in s and ")" not in s:
-        _add(re.sub(r"\(([^)]*?)\}", r"(\1)", s))
-        if s.rstrip().endswith("}"):
-            _add(s.rstrip()[:-1] + ")")
-    if s.count("(") > s.count(")") and "';' expected" in diag_message or "')' expected" in diag_message:
-        m_semi = re.search(r"(;?\s*)$", s)
-        if m_semi:
-            pos = m_semi.start(1)
-            _add(s[:pos] + ")" + s[pos:])
-    if "'}' expected" in diag_message and not s.rstrip().endswith("}"):
-        _add(s.rstrip() + " }")
-    if "';' expected" in diag_message and not s.rstrip().endswith(";"):
-        _add(s.rstrip() + ";")
-
-    return candidates
+    from services.ocr_post_processor import generate_enhanced_repair_candidates
+    return generate_enhanced_repair_candidates(
+        line_text=line_text,
+        diag_message=diag_message,
+        ext=ext,
+        declared_symbols=declared_symbols,
+    )
 
 
 def _resolve_frame_and_bbox_for_md_line(
@@ -267,9 +177,12 @@ class AstCompilerValidatorNode(BaseDagNode):
                 if np_key in files_by_norm:
                     diags_by_file.setdefault(np_key, []).append(d)
 
+            from services.ocr_post_processor import collect_declared_symbols
+            declared_symbols = collect_declared_symbols(vfs_files)
             max_per_file = int(cfg.get("max_heal_attempts_per_file", 10))
             for norm_path, file_diags in diags_by_file.items():
                 file_entry = files_by_norm[norm_path]
+                file_ext = str(file_entry.get("ext") or Path(norm_path).suffix or ".ts")
                 code_lines = (file_entry.get("content") or "").split("\n")
                 start_md_line = int(file_entry.get("start_md_line", 0))
 
@@ -287,7 +200,7 @@ class AstCompilerValidatorNode(BaseDagNode):
                 # If an Unterminated template literal or multi-line token error occurs, TS reports EOF line;
                 # also inspect lines in the file that have odd backtick count or symbol repair candidates.
                 for idx_ln, raw_code_ln in enumerate(code_lines, start=1):
-                    if raw_code_ln.count("`") % 2 == 1 or generate_ocr_symbol_repair_candidates(raw_code_ln, ""):
+                    if raw_code_ln.count("`") % 2 == 1 or generate_ocr_symbol_repair_candidates(raw_code_ln, "", ext=file_ext, declared_symbols=declared_symbols):
                         if not any(t[0] == idx_ln for t in target_line_tasks):
                             target_line_tasks.append((idx_ln, file_diags[0]))
 
@@ -327,14 +240,14 @@ class AstCompilerValidatorNode(BaseDagNode):
                             )
                             if not blank_locked and re_ocr_txt and re_ocr_txt != orig_line_txt:
                                 candidate_lines.append(re_ocr_txt)
-                                for sub_c in generate_ocr_symbol_repair_candidates(re_ocr_txt, d.get("message", "")):
+                                for sub_c in generate_ocr_symbol_repair_candidates(re_ocr_txt, d.get("message", ""), ext=file_ext, declared_symbols=declared_symbols):
                                     if sub_c not in candidate_lines:
                                         candidate_lines.append(sub_c)
                         except Exception:
                             pass
 
                     # 2b. Symbol repair candidates on original OCR line
-                    for sym_c in generate_ocr_symbol_repair_candidates(orig_line_txt, d.get("message", "")):
+                    for sym_c in generate_ocr_symbol_repair_candidates(orig_line_txt, d.get("message", ""), ext=file_ext, declared_symbols=declared_symbols):
                         if sym_c not in candidate_lines:
                             candidate_lines.append(sym_c)
 
@@ -448,6 +361,29 @@ class AstCompilerValidatorNode(BaseDagNode):
         ws_entry["vfs_files"] = vfs_files
         ws_entry["validated_at"] = datetime.now().isoformat()
 
+        # Merge AST compiler auto-heals into the unified diff view and recompute Dual Scores
+        from services.ocr_post_processor import (
+            merge_ast_heals_into_diff_and_scores,
+            serialize_pre_compile_report_public,
+        )
+        pre_report = blackboard.metadata.get("pre_compile_report") or ws_entry.get("pre_compile_report") or {}
+        hier_map = blackboard.metadata.get("hierarchical_line_map") or ws_entry.get("hierarchical_line_map") or {}
+        merged_diffs, dual_scores = merge_ast_heals_into_diff_and_scores(
+            vfs_files=vfs_files,
+            pre_compile_report=pre_report,
+            hierarchical_line_map=hier_map,
+            compilation_summary=compilation_summary,
+            markers_summary=blackboard.metadata.get("markers_summary") or ws_entry.get("markers_summary"),
+            distinct_metrics_summary=blackboard.metadata.get("distinct_metrics_summary") or ws_entry.get("distinct_metrics_summary"),
+        )
+        blackboard.metadata["diff_files"] = merged_diffs
+        blackboard.metadata["ocr_and_correction_scores"] = dual_scores
+        ws_entry["diff_files"] = merged_diffs
+        ws_entry["ocr_and_correction_scores"] = dual_scores
+        ws_entry["pre_compile_report"] = pre_report
+        if hasattr(state, "latest_telemetry"):
+            state.latest_telemetry["ocr_and_correction_scores"] = dual_scores
+
         if self.id in state.dag_state.get("nodes", {}):
             state.dag_state["nodes"][self.id].update({
                 "status": "completed",
@@ -456,11 +392,13 @@ class AstCompilerValidatorNode(BaseDagNode):
                 "syntax_errors_count": compilation_summary["syntax_errors_count"],
                 "auto_healed_lines_count": auto_healed_lines_count,
                 "compilation_summary": compilation_summary,
+                "ocr_and_correction_scores": dual_scores,
                 "evaluator": "TypeScript AST & VFS Compiler Validator",
                 "healing_step": f"Auto-healed {auto_healed_lines_count} syntax error line(s)" if auto_healed_lines_count else None,
                 "telemetry_insight": (
-                    f"AST Check: {compilation_summary['compilable_files']}/{compilation_summary['total_files']} files compilable • "
-                    f"{compilation_summary['syntax_errors_count']} errors ({auto_healed_lines_count} auto-healed)"
+                    f"AST Check: {compilation_summary['compilable_files']}/{compilation_summary['total_files']} compilable • "
+                    f"{compilation_summary['syntax_errors_count']} err ({auto_healed_lines_count} AST-healed) • "
+                    f"OCR {dual_scores.get('raw_ocr_score_pct', 100.0):.1f}% / Fix {dual_scores.get('correction_score_pct', 100.0):.1f}%"
                 ),
                 "error": None,
             })
@@ -470,11 +408,14 @@ class AstCompilerValidatorNode(BaseDagNode):
             node_id=self.id,
             message=(
                 f"AST & TS Check: {compilation_summary['compilable_files']}/{compilation_summary['total_files']} compilable "
-                f"({auto_healed_lines_count} lines auto-healed, {compilation_summary['syntax_errors_count']} errors remaining)"
+                f"({auto_healed_lines_count} AST-healed, {compilation_summary['syntax_errors_count']} remaining) • "
+                f"OCR {dual_scores.get('raw_ocr_score_pct', 100.0):.1f}% / Correction {dual_scores.get('correction_score_pct', 100.0):.1f}%"
             ),
             data={
                 "project_id": project_id,
                 "compilation_summary": compilation_summary,
+                "ocr_and_correction_scores": dual_scores,
+                "pre_compile_report": serialize_pre_compile_report_public(pre_report),
                 **compilation_summary,
             },
         )

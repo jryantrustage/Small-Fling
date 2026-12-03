@@ -24,9 +24,10 @@ import { useAgoTimer } from './hooks/useAgoTimer';
 import { AiPerformancePromptModal } from './components/dag/AiPerformancePromptModal';
 import { CapturedFramesReportModal } from './components/frames/CapturedFramesReportModal';
 import { OcrDiagnosticsReportModal } from './components/ocr/OcrDiagnosticsReportModal';
-import { NODES_METADATA, type PerformanceDiagnosis } from './types/dag';
+import { NODES_METADATA, type PerformanceDiagnosis, type CrossSurfaceInspectorTarget, type CrossSurfaceAnalyzerTarget, type OcrAndCorrectionScores } from './types/dag';
 import { discernNodePerformance } from './utils/dagDiagnostics';
 import { Dag4OcrFullInspectorModal } from './components/dag/Dag4OcrFullInspectorModal';
+import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
 import { VirtualizedFrameStrip } from './components/VirtualizedFrameStrip';
 import { VirtualizedLineViewer } from './components/VirtualizedLineViewer';
 import { HeadlessTelemetryModal, type HeadlessTelemetryData } from './components/HeadlessTelemetryModal';
@@ -101,6 +102,9 @@ function AppContent() {
   const { secondsAgo: inspectorAgoSec } = useAgoTimer(streamKey);
   const [isTelemetryExpanded, setIsTelemetryExpanded] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<'capture_dag' | 'ocr_inspector' | 'analyzer_sandbox'>('capture_dag');
+  const [pendingInspectorTarget, setPendingInspectorTarget] = useState<CrossSurfaceInspectorTarget | null>(null);
+  const [pendingAnalyzerTarget, setPendingAnalyzerTarget] = useState<CrossSurfaceAnalyzerTarget | null>(null);
+  const [liveAnalyzerScores, setLiveAnalyzerScores] = useState<OcrAndCorrectionScores | null>(null);
   const [showProjectDropdown, setShowProjectDropdown] = useState(false);
   const [_showDag, setShowDag] = useState(true);
   const [selectedDag, setSelectedDag] = useState<'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer'>('all');
@@ -2824,6 +2828,10 @@ function AppContent() {
               message: msg.message || (msg.success ? 'PIN submitted successfully' : 'PIN entry failed'),
               timestamp: Date.now()
             });
+          } else if (msg.type === 'analyzer_workspace_ready') {
+            if (msg.ocr_and_correction_scores) {
+              setLiveAnalyzerScores(msg.ocr_and_correction_scores);
+            }
           }
         } catch {}
       };
@@ -3434,7 +3442,7 @@ function AppContent() {
           </div>
         </div>
 
-        {/* Center: 3 Primary Workspace Mode Pills */}
+        {/* Center: 3 Primary Workspace Mode Pills linked with unified SurfaceFlowConnectors */}
         <div className="navbar-center" role="tablist" aria-label="Workspace Modes">
           <button
             type="button"
@@ -3445,6 +3453,21 @@ function AppContent() {
           >
             <span>⚡ 1. Capture &amp; DAG Flow</span>
           </button>
+          <SurfaceFlowConnector
+            variant="navbar-surface"
+            fromLabel="Capture"
+            toLabel="OCR Inspector"
+            isConnected={true}
+            isActive={isCaptureLoopRunning || workspaceMode === 'ocr_inspector'}
+            accentColor="#00ff9d"
+            badgeText={frames.length > 0 ? `${frames.length}f` : undefined}
+            title="Correlated flow: Captured Source Frames ➔ OCR Line Inspector"
+            onClick={() => {
+              setWorkspaceMode('ocr_inspector');
+              setShowStudioDrawer(false);
+            }}
+            testId="surface-connector-capture-to-ocr"
+          />
           <button
             type="button"
             role="tab"
@@ -3457,6 +3480,26 @@ function AppContent() {
           >
             <span>🔍 2. OCR Line Inspector</span>
           </button>
+          <SurfaceFlowConnector
+            variant="navbar-surface"
+            fromLabel="OCR Gutter"
+            toLabel="VFS & Diff"
+            isConnected={true}
+            isActive={workspaceMode === 'analyzer_sandbox' || Boolean(liveAnalyzerScores)}
+            accentColor="#38bdf8"
+            badgeText={
+              liveAnalyzerScores
+                ? `${Math.round(liveAnalyzerScores.correction_score_pct)}%`
+                : undefined
+            }
+            title="Correlated flow: OCR Line Inspector Gutter ➔ Pre-Compile VFS, Diff View & Dual Scores"
+            onClick={() => {
+              setPendingAnalyzerTarget({ viewMode: liveAnalyzerScores ? 'diff' : 'editor' });
+              setWorkspaceMode('analyzer_sandbox');
+              setShowStudioDrawer(false);
+            }}
+            testId="surface-connector-ocr-to-analyzer"
+          />
           <button
             type="button"
             role="tab"
@@ -3584,6 +3627,15 @@ function AppContent() {
         onToggleDesktopMode={handleToggleDesktopMode}
         desktopVerification={desktopVerification}
         onOpenHeadlessTelemetry={() => setIsHeadlessTelemetryOpen(true)}
+        onOpenAnalyzerSurface={(viewMode = 'diff') => {
+          setPendingAnalyzerTarget({ viewMode });
+          setWorkspaceMode('analyzer_sandbox');
+          setShowStudioDrawer(false);
+        }}
+        onOpenOcrInspector={() => {
+          setWorkspaceMode('ocr_inspector');
+          setShowStudioDrawer(false);
+        }}
       />
 
       {!backendConnected && (
@@ -4554,12 +4606,28 @@ function AppContent() {
             }}
             onDeleteFrame={(fid, e) => handleDeleteFrame(fid, e)}
             onDocumentUpdated={fetchData}
+            initialTarget={pendingInspectorTarget}
+            onClearInitialTarget={() => setPendingInspectorTarget(null)}
+            onJumpToAnalyzer={(target) => {
+              setPendingAnalyzerTarget(target);
+              setWorkspaceMode('analyzer_sandbox');
+              setShowStudioDrawer(false);
+            }}
           />
         ) : workspaceMode === 'analyzer_sandbox' ? (
           <AnalyzerSandboxWorkspace
             apiBase={API_BASE}
             projectId={activeProject?.id}
             onDocumentUpdated={fetchData}
+            initialTarget={pendingAnalyzerTarget}
+            onClearInitialTarget={() => setPendingAnalyzerTarget(null)}
+            onScoresUpdated={(scores) => setLiveAnalyzerScores(scores)}
+            onInspectSourceGutter={(frameId, lineNumber, sourceLabel) => {
+              if (frameId) setSelectedFrameId(frameId);
+              setPendingInspectorTarget({ frameId, lineNumber, sourceLabel });
+              setWorkspaceMode('ocr_inspector');
+              setShowStudioDrawer(false);
+            }}
           />
         ) : headlessMode && !forceWebUiInHeadless ? (
           <main

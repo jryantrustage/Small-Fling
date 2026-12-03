@@ -428,7 +428,14 @@ class SandboxIdeNode(BaseDagNode):
                 diagnostics_by_file.setdefault(fp, []).append(diag)
 
         vfs_tree = build_vfs_hierarchy_tree(vfs_files, diagnostics_by_file)
-        source_map = build_line_to_frame_source_map(vfs_files)
+        existing_ws = (getattr(state, "analyzer_workspaces", {}) or {}).get(project_id) or {}
+        hier_map = blackboard.metadata.get("hierarchical_line_map") or existing_ws.get("hierarchical_line_map")
+        source_map = hier_map if (isinstance(hier_map, dict) and hier_map.get("hierarchy_version")) else build_line_to_frame_source_map(vfs_files)
+        pre_report = blackboard.metadata.get("pre_compile_report") or existing_ws.get("pre_compile_report") or {}
+        diff_files = blackboard.metadata.get("diff_files") or existing_ws.get("diff_files") or pre_report.get("diff_files") or []
+        filename_repairs = blackboard.metadata.get("filename_repairs") or existing_ws.get("filename_repairs") or pre_report.get("filename_repairs") or []
+        structural_anomalies = blackboard.metadata.get("structural_anomalies") or existing_ws.get("structural_anomalies") or pre_report.get("structural_anomalies") or []
+        dual_scores = blackboard.metadata.get("ocr_and_correction_scores") or existing_ws.get("ocr_and_correction_scores") or pre_report.get("scores") or {}
 
         workspace_endpoint = f"/api/analyzer/workspace/{safe_project_id}"
         preview_server_info = {
@@ -448,7 +455,6 @@ class SandboxIdeNode(BaseDagNode):
         if not hasattr(state, "analyzer_workspaces") or not isinstance(state.analyzer_workspaces, dict):
             state.analyzer_workspaces = {}
 
-        existing_ws = state.analyzer_workspaces.get(project_id) or {}
         workspace_payload = {
             **existing_ws,
             "status": "ok",
@@ -465,6 +471,12 @@ class SandboxIdeNode(BaseDagNode):
             "vfs_tree": vfs_tree,
             "compilation_summary": compilation_summary,
             "line_to_frame_map": source_map,
+            "hierarchical_line_map": source_map,
+            "pre_compile_report": pre_report,
+            "diff_files": diff_files,
+            "filename_repairs": filename_repairs,
+            "structural_anomalies": structural_anomalies,
+            "ocr_and_correction_scores": dual_scores,
             "preview_server": preview_server_info,
             "workspace_endpoint": workspace_endpoint,
         }
@@ -476,6 +488,8 @@ class SandboxIdeNode(BaseDagNode):
         blackboard.metadata["sandbox_workspace"] = workspace_payload
         blackboard.metadata["vfs_tree"] = vfs_tree
         blackboard.metadata["line_to_frame_map"] = source_map
+        blackboard.metadata["hierarchical_line_map"] = source_map
+        blackboard.metadata["ocr_and_correction_scores"] = dual_scores
 
         if self.id in state.dag_state.get("nodes", {}):
             state.dag_state["nodes"][self.id].update({
@@ -485,11 +499,14 @@ class SandboxIdeNode(BaseDagNode):
                 "generated_configs": generated_configs,
                 "node_modules_linked": node_modules_linked,
                 "workspace_endpoint": workspace_endpoint,
+                "ocr_and_correction_scores": dual_scores,
+                "diff_files_count": len(diff_files),
                 "evaluator": "Sandbox & Monaco VFS Publisher",
                 "healing_step": f"Generated {', '.join(generated_configs)}" if generated_configs else None,
                 "telemetry_insight": (
-                    f"Sandbox ready: {materialized_count} files in {sandbox_dir.name} • "
-                    f"node_modules={'linked ✔' if node_modules_linked else 'unlinked'} • {workspace_endpoint}"
+                    f"Sandbox ready: {materialized_count} files • "
+                    f"OCR {dual_scores.get('raw_ocr_score_pct', 100.0):.1f}% / Fix {dual_scores.get('correction_score_pct', 100.0):.1f}% • "
+                    f"{len(diff_files)} diff file(s)"
                 ),
                 "error": None,
             })

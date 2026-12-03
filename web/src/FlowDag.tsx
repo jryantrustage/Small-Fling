@@ -1,15 +1,16 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Play, Check, AlertTriangle, RotateCw, Sliders, Zap, Lock, Unlock,
-  ChevronRight, Sparkles, X, Activity
+  ChevronRight, Sparkles, X, Activity, GitCompare, Network
 } from 'lucide-react';
 import type { ProjectData } from './types';
 import type {
-  DagStatusData, NodeMeta, DagEdge, DagGroup
+  DagStatusData, NodeMeta, DagEdge, DagGroup, OcrAndCorrectionScores
 } from './types/dag';
 import { NODES_METADATA } from './types/dag';
 import { calculateNodeLiveStatus } from './utils/dagDiagnostics';
 import { UniversalNodeConfigModal } from './components/dag/DagConfigModals';
+import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
 
 export interface FlowDagProps {
   apiBase: string;
@@ -55,6 +56,8 @@ export interface FlowDagProps {
   onToggleDesktopMode?: (enable: boolean) => void;
   desktopVerification?: any;
   onOpenHeadlessTelemetry?: () => void;
+  onOpenAnalyzerSurface?: (viewMode?: 'editor' | 'diff' | 'lineage') => void;
+  onOpenOcrInspector?: () => void;
 }
 
 interface RibbonStepConfig {
@@ -79,9 +82,9 @@ const RIBBON_STEPS: RibbonStepConfig[] = [
   { id: 'document_assemble', stepNum: 8, label: '8. Assemble', phase: 2 },
   { id: 'batch_frames_ocr', stepNum: 9, label: '9. Batch Rescan', phase: 2 },
   // Phase III — Post-Capture Analyzer & Sandbox
-  { id: 'markdown_tag_parser', stepNum: 10, label: '10. Parse File Tags', phase: 3 },
+  { id: 'markdown_tag_parser', stepNum: 10, label: '10. Parse & Pre-Fix', phase: 3 },
   { id: 'ast_compiler_validator', stepNum: 11, label: '11. TS AST Compile', phase: 3 },
-  { id: 'sandbox_ide', stepNum: 12, label: '12. Sandbox & Monaco', phase: 3 },
+  { id: 'sandbox_ide', stepNum: 12, label: '12. Sandbox & Diff', phase: 3 },
 ];
 
 export const FlowDag: React.FC<FlowDagProps> = ({
@@ -95,11 +98,13 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   onSelectNodeId,
   desktopKeyboardProhibited = true,
   onToggleProhibitKeyboard,
+  onOpenAnalyzerSurface,
 }) => {
   const [dagStatus, setDagStatus] = useState<DagStatusData | null>(null);
   const [popoverNodeId, setPopoverNodeId] = useState<string | null>(null);
   const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
   const [runningPhase, setRunningPhase] = useState<number | null>(null);
+  const [togglingEdgeKey, setTogglingEdgeKey] = useState<string | null>(null);
   const [nodeActionFeedback, setNodeActionFeedback] = useState<string>('');
   const [universalConfigNode, setUniversalConfigNode] = useState<NodeMeta | null>(null);
   const [showInitProgressGuardModal, setShowInitProgressGuardModal] = useState<boolean>(false);
@@ -247,21 +252,30 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     await executePhaseRequest(phase, false);
   };
 
-  // Toggle outgoing edge / connector for a node
-  const handleToggleOutgoingEdge = async (nodeId: string, edge: DagEdge) => {
-    const nextEnabled = !(edge.enabled !== false);
+  // Toggle connector gate between any two DAG nodes
+  const handleToggleConnectorByPair = async (fromNodeId: string, toNodeId: string, nextEnabled: boolean) => {
+    const key = `${fromNodeId}->${toNodeId}`;
+    setTogglingEdgeKey(key);
     try {
-      await fetch(`${apiBase}/api/dag/edges/toggle`, {
+      await fetch(`${apiBase}/api/dag/connectors/toggle`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          from_node: nodeId,
-          to_node: edge.to,
+          from_node: fromNodeId,
+          to_node: toNodeId,
           enabled: nextEnabled,
         }),
       });
       await fetchDagStatus();
-    } catch {}
+    } catch {} finally {
+      setTogglingEdgeKey(null);
+    }
+  };
+
+  // Toggle outgoing edge / connector for a node
+  const handleToggleOutgoingEdge = async (nodeId: string, edge: DagEdge) => {
+    const nextEnabled = !(edge.enabled !== false);
+    await handleToggleConnectorByPair(nodeId, edge.to, nextEnabled);
   };
 
   // Toggle semaphore gate
@@ -389,34 +403,123 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     ? edges.filter((e) => e.from === popoverNodeId)
     : [];
 
+  const isEdgeConnected = (fromId: string, toId: string): boolean => {
+    const found = edges.find((e) => e.from === fromId && e.to === toId);
+    return found ? found.enabled !== false : true;
+  };
+
+  const loopDiag = dagStatus?.loop_diagnosis;
+  const isProjectCompleted = Boolean(
+    loopDiag &&
+      (loopDiag.is_complete ||
+        loopDiag.status === 'COMPLETED' ||
+        (loopDiag.target_total_lines > 0 && loopDiag.frontier_line >= loopDiag.target_total_lines))
+  );
+  const showAttentionBanner = Boolean(
+    loopDiag &&
+      !loopDiag.loop_running &&
+      !isProjectCompleted &&
+      (loopDiag.manual_attention_required ||
+        loopDiag.headless_status === 'STOPPED' ||
+        loopDiag.orchestration_status === 'PAUSED')
+  );
+
+  // Extract live Phase III dual scores & remediation counts published by Nodes 10-12
+  const phase3GroupState = dagStatus?.dag?.groups?.post_capture_analyzer;
+  const phase3Scores: OcrAndCorrectionScores | null =
+    phase3GroupState?.ocr_and_correction_scores ||
+    dagStatus?.dag?.nodes?.sandbox_ide?.ocr_and_correction_scores ||
+    dagStatus?.dag?.nodes?.ast_compiler_validator?.ocr_and_correction_scores ||
+    dagStatus?.dag?.nodes?.markdown_tag_parser?.ocr_and_correction_scores ||
+    null;
+
+  const isPhase3Active =
+    runningPhase === 3 ||
+    ['markdown_tag_parser', 'ast_compiler_validator', 'sandbox_ide'].some(
+      (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
+    );
+  const isPhase2Active =
+    runningPhase === 2 ||
+    Boolean(loopDiag?.loop_running) ||
+    ['frame_acquire', 'local_ai_ocr', 'frame_ocr', 'arrow_down', 'verification_trigger', 'document_assemble', 'batch_frames_ocr'].some(
+      (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
+    );
+  const isPhase1Active =
+    runningPhase === 1 ||
+    ['init_end', 'reset_home'].some((id) => getStepStatus(id).isRunning || getStepStatus(id).isActive);
+  const isPhase0Active = runningPhase === 0 || getStepStatus('markdown_file_change').isRunning;
+
+  const p0ToP1Linked = isEdgeConnected('markdown_file_change', 'init_end');
+  const p1ToP2Linked = isEdgeConnected('reset_home', 'frame_acquire');
+  const p2ToP3Linked = isEdgeConnected('document_assemble', 'markdown_tag_parser');
+
+  const handleRunPhase3AndOpenDiff = async () => {
+    await executePhaseRequest(3, false);
+    onOpenAnalyzerSurface?.('diff');
+  };
+
   const renderPhaseGroup = (
     phaseNum: 0 | 1 | 2 | 3,
     phaseTitle: string,
     phaseAccent: string
   ) => {
     const steps = RIBBON_STEPS.filter((s) => s.phase === phaseNum);
+    const isPhase3Ready = phaseNum === 3 && (isProjectCompleted || Boolean(phase3Scores));
     return (
-      <div className="dag-ribbon-phase-group" key={phaseNum} data-testid={`dag-phase-${phaseNum}`}>
+      <div
+        className={`dag-ribbon-phase-group dag-phase-${phaseNum} ${isPhase3Ready ? 'phase3-handoff-ready' : ''}`}
+        key={phaseNum}
+        data-testid={`dag-phase-${phaseNum}`}
+        style={{ '--phase-accent': phaseAccent } as React.CSSProperties}
+      >
         <div className="dag-ribbon-phase-header">
           <span className="dag-phase-dot" style={{ background: phaseAccent, color: phaseAccent }} />
           <span className="dag-phase-title">{phaseTitle}</span>
           {phaseNum === 2 && frontierBottomLine > 0 && (
             <span
-              style={{
-                fontSize: 9,
-                fontWeight: 800,
-                fontFamily: "'JetBrains Mono', monospace",
-                color: '#00ff9d',
-                background: 'rgba(0, 255, 157, 0.12)',
-                border: '1px solid rgba(0, 255, 157, 0.35)',
-                borderRadius: 4,
-                padding: '1px 5px',
-                marginRight: 4,
-              }}
+              className="dag-phase-telemetry-chip emerald"
               title={`Last captured frame ended at Line ${frontierBottomLine.toLocaleString()} • Next capture & OCR starts at Line ${autoResumeTopLine.toLocaleString()} on top`}
             >
               Resume Ln {autoResumeTopLine.toLocaleString()}
             </span>
+          )}
+          {phaseNum === 3 && phase3Scores && (
+            <div className="dag-phase3-score-strip" data-testid="dag-phase3-score-strip">
+              <span
+                className="dag-phase-telemetry-chip cyan"
+                title={`Raw OCR Score before post-processing: ${phase3Scores.raw_ocr_score_pct}% (${phase3Scores.raw_ocr_grade})`}
+              >
+                OCR {phase3Scores.raw_ocr_score_pct.toFixed(1)}%
+              </span>
+              <span
+                className="dag-phase-telemetry-chip emerald"
+                title={`OCR Correction Score after pre-compile + AST check: ${phase3Scores.correction_score_pct}% (${phase3Scores.correction_grade})`}
+              >
+                FIX {phase3Scores.correction_score_pct.toFixed(1)}%
+              </span>
+              {onOpenAnalyzerSurface && (
+                <button
+                  type="button"
+                  className="dag-phase-mini-link-btn"
+                  onClick={() => onOpenAnalyzerSurface('diff')}
+                  title="Open OCR Diff View & Dual Scoring Breakdown"
+                >
+                  <GitCompare size={9} />
+                  <span>Δ {phase3Scores.counts?.total_fixes_applied ?? 0}</span>
+                </button>
+              )}
+            </div>
+          )}
+          {phaseNum === 3 && !phase3Scores && onOpenAnalyzerSurface && (
+            <button
+              type="button"
+              className="dag-phase-mini-link-btn"
+              onClick={() => onOpenAnalyzerSurface('lineage')}
+              title="Open Part → File → Gutter Lineage & Diff Workspace"
+            >
+              <Network size={9} />
+              <span>Lineage</span>
+            </button>
           )}
           <button
             type="button"
@@ -426,6 +529,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             title={
               phaseNum === 2 && frontierBottomLine > 0
                 ? `Auto-Resume Capture & OCR Loop at Line ${autoResumeTopLine.toLocaleString()} (last line ${frontierBottomLine.toLocaleString()} + 1 on top)`
+                : phaseNum === 3
+                ? 'Run Phase III Pre-Compile OCR Validation, Lineage Map, TS AST Check & Diff Scoring'
                 : `Run all nodes in ${phaseTitle}`
             }
           >
@@ -438,9 +543,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             const meta = NODES_METADATA.find((n) => n.id === step.id);
             const isSelected = popoverNodeId === step.id || selectedNodeId === step.id;
             const isRunning = runningNodeId === step.id || st.isRunning || st.isActive;
-            const outgoingDisabled = edges
-              .filter((e) => e.from === step.id)
-              .some((e) => e.enabled === false);
+            const nextStep = steps[idx + 1];
+            const intraConnected = nextStep ? isEdgeConnected(step.id, nextStep.id) : true;
 
             return (
               <React.Fragment key={step.id}>
@@ -501,15 +605,36 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                     </span>
                   </div>
                 </button>
-                {idx < steps.length - 1 && (
-                  <span
-                    className={`dag-ribbon-connector ${outgoingDisabled ? 'disabled' : ''} ${
+                {idx < steps.length - 1 && nextStep && (
+                  <button
+                    type="button"
+                    className={`dag-ribbon-connector ${!intraConnected ? 'disabled' : ''} ${
                       isRunning ? 'active-flow' : ''
                     }`}
-                    title={outgoingDisabled ? 'Connector paused' : 'Active transition'}
+                    onClick={() => handleToggleConnectorByPair(step.id, nextStep.id, !intraConnected)}
+                    title={
+                      intraConnected
+                        ? `Connector [${step.id} ➔ ${nextStep.id}] LINKED. Click to sever.`
+                        : `Connector [${step.id} ➔ ${nextStep.id}] SEVERED. Click to reconnect.`
+                    }
                   >
-                    ➔
-                  </span>
+                    <svg width="16" height="10" viewBox="0 0 16 10" style={{ overflow: 'visible' }}>
+                      <path
+                        d="M 1 5 L 11 5"
+                        fill="none"
+                        stroke={!intraConnected ? '#f85149' : isRunning ? '#ff9100' : phaseAccent}
+                        strokeWidth={isRunning ? 2 : 1.5}
+                        strokeOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.65}
+                        strokeDasharray={!intraConnected ? '2 2' : isRunning ? '3 2' : 'none'}
+                        className={isRunning && intraConnected ? 'dag-wire-active' : ''}
+                      />
+                      <polygon
+                        points="11,2 15.5,5 11,8"
+                        fill={!intraConnected ? '#f85149' : isRunning ? '#ff9100' : phaseAccent}
+                        fillOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.75}
+                      />
+                    </svg>
+                  </button>
                 )}
               </React.Fragment>
             );
@@ -519,50 +644,88 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     );
   };
 
-  const loopDiag = dagStatus?.loop_diagnosis;
-  const isProjectCompleted = Boolean(
-    loopDiag &&
-      (loopDiag.is_complete ||
-        loopDiag.status === 'COMPLETED' ||
-        (loopDiag.target_total_lines > 0 && loopDiag.frontier_line >= loopDiag.target_total_lines))
-  );
-  const showAttentionBanner = Boolean(
-    loopDiag &&
-      !loopDiag.loop_running &&
-      !isProjectCompleted &&
-      (loopDiag.manual_attention_required ||
-        loopDiag.headless_status === 'STOPPED' ||
-        loopDiag.orchestration_status === 'PAUSED')
-  );
-
   return (
     <div className="dag-pipeline-ribbon-wrapper" data-testid="interactive-dag-ribbon">
       <div className="dag-pipeline-ribbon">
         {renderPhaseGroup(0, 'Phase 0 — Bundle Detect', '#d2a8ff')}
-        <span className="dag-phase-divider">➔</span>
+        <SurfaceFlowConnector
+          variant="phase-bridge"
+          fromLabel="P0"
+          toLabel="P1"
+          isConnected={p0ToP1Linked}
+          isActive={isPhase0Active || isPhase1Active}
+          isToggling={togglingEdgeKey === 'markdown_file_change->init_end'}
+          accentColor="#a371f7"
+          onClick={() => handleToggleConnectorByPair('markdown_file_change', 'init_end', !p0ToP1Linked)}
+          testId="dag-bridge-p0-p1"
+        />
         {renderPhaseGroup(1, 'Phase I — Initialize', '#58a6ff')}
-        <span className="dag-phase-divider">➔</span>
+        <SurfaceFlowConnector
+          variant="phase-bridge"
+          fromLabel="P1"
+          toLabel="P2"
+          isConnected={p1ToP2Linked}
+          isActive={isPhase1Active || isPhase2Active}
+          isToggling={togglingEdgeKey === 'reset_home->frame_acquire'}
+          accentColor="#00ff9d"
+          onClick={() => handleToggleConnectorByPair('reset_home', 'frame_acquire', !p1ToP2Linked)}
+          testId="dag-bridge-p1-p2"
+        />
         {renderPhaseGroup(2, 'Phase II — Capture & OCR Loop', '#00ff9d')}
-        <span className="dag-phase-divider">➔</span>
-        {renderPhaseGroup(3, 'Phase III — Post-Capture Analyzer & Sandbox', '#38bdf8')}
+        <SurfaceFlowConnector
+          variant="phase-bridge"
+          fromLabel="P2 · OCR"
+          toLabel="P3 · FIX"
+          isConnected={p2ToP3Linked}
+          isActive={isPhase3Active || (isProjectCompleted && p2ToP3Linked)}
+          isToggling={togglingEdgeKey === 'document_assemble->markdown_tag_parser'}
+          accentColor="#38bdf8"
+          statusText={
+            !p2ToP3Linked
+              ? 'PAUSED'
+              : isPhase3Active
+              ? 'PRE-FIXING'
+              : isProjectCompleted
+              ? 'AUTO-LINK'
+              : 'PRE-CHECK'
+          }
+          title={
+            p2ToP3Linked
+              ? 'Phase II ➔ Phase III Handoff LINKED: When Phase II completes, auto-triggers Pre-Compile OCR Substitutions, Part→File→Gutter Correlation, Diff View & Dual Scoring. Click to sever.'
+              : 'Phase II ➔ Phase III Handoff SEVERED. Click to enable automatic pre-compile OCR validation upon Phase II completion.'
+          }
+          onClick={() =>
+            handleToggleConnectorByPair('document_assemble', 'markdown_tag_parser', !p2ToP3Linked)
+          }
+          secondaryActionLabel={
+            phase3Scores
+              ? `⚡ Diff (${phase3Scores.counts?.total_fixes_applied ?? 0})`
+              : isProjectCompleted
+              ? '▶ Pre-Fix'
+              : undefined
+          }
+          secondaryActionTitle={
+            phase3Scores
+              ? `Open OCR Diff View (Raw OCR ${phase3Scores.raw_ocr_score_pct}% ➔ Corrected ${phase3Scores.correction_score_pct}%)`
+              : 'Run Phase III Pre-Compile OCR Substitutions & Open Diff View'
+          }
+          onSecondaryAction={() => {
+            if (phase3Scores) {
+              onOpenAnalyzerSurface?.('diff');
+            } else {
+              handleRunPhase3AndOpenDiff();
+            }
+          }}
+          testId="dag-bridge-p2-p3"
+        />
+        {renderPhaseGroup(3, 'Phase III — Pre-Compile OCR, AST & Sandbox', '#38bdf8')}
       </div>
 
-      {/* Project Completed Banner */}
+      {/* Project Completed Banner + Phase 2 -> Phase 3 Pre-Compile Handoff CTA */}
       {isProjectCompleted && loopDiag && !loopDiag.loop_running && (
         <div
           className="loop-completed-banner"
           data-testid="loop-completed-banner"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '12px',
-            padding: '7px 14px',
-            marginTop: '6px',
-            borderRadius: '6px',
-            background: 'rgba(0, 255, 157, 0.08)',
-            border: '1px solid rgba(0, 255, 157, 0.35)',
-          }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
             <Check size={16} color="#00ff9d" style={{ flexShrink: 0 }} />
@@ -571,7 +734,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 style={{
                   fontSize: '10px',
                   fontWeight: 800,
-                  padding: '1px 6px',
+                  padding: '2px 7px',
                   borderRadius: '4px',
                   background: 'rgba(0, 255, 157, 0.2)',
                   border: '1px solid #00ff9d',
@@ -579,12 +742,62 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   fontFamily: 'var(--font-mono)',
                 }}
               >
-                ✔ PROJECT COMPLETED — 100% EOF VERIFIED
+                ✔ PHASE II COMPLETED — 100% EOF VERIFIED
               </span>
               <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#f0f6fc', fontFamily: 'var(--font-mono)' }}>
-                Total Lines: {loopDiag.target_total_lines.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} (100%) • {loopDiag.captured_frames_count?.toLocaleString() || 0} Frames Captured
+                {loopDiag.target_total_lines.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} lines • {loopDiag.captured_frames_count?.toLocaleString() || 0} frames
               </span>
+              {phase3Scores && (
+                <>
+                  <span className="dag-phase-telemetry-chip cyan">
+                    Raw OCR: {phase3Scores.raw_ocr_score_pct.toFixed(1)}% ({phase3Scores.raw_ocr_grade})
+                  </span>
+                  <span className="dag-phase-telemetry-chip emerald">
+                    Corrected: {phase3Scores.correction_score_pct.toFixed(1)}% ({phase3Scores.correction_grade})
+                  </span>
+                </>
+              )}
             </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={handleRunPhase3AndOpenDiff}
+              disabled={runningPhase === 3}
+              data-testid="run-phase3-preflight-btn"
+              style={{
+                padding: '4px 10px',
+                fontSize: '11px',
+                fontWeight: 700,
+                borderColor: '#38bdf8',
+                color: '#38bdf8',
+                background: 'rgba(56, 189, 248, 0.12)',
+              }}
+            >
+              {runningPhase === 3 ? <RotateCw size={11} className="spin" /> : <Sparkles size={11} />}
+              <span>{runningPhase === 3 ? 'Running Pre-Compile...' : phase3Scores ? 'Re-Run Pre-Compile' : 'Run Pre-Compile & Diff'}</span>
+            </button>
+            {onOpenAnalyzerSurface && (
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => onOpenAnalyzerSurface('diff')}
+                data-testid="open-ocr-diff-banner-btn"
+                style={{
+                  padding: '4px 11px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  background: 'linear-gradient(135deg, #0284c7, #10b981)',
+                  borderColor: '#38bdf8',
+                  color: '#ffffff',
+                }}
+              >
+                <GitCompare size={11} />
+                <span>Inspect OCR Diff &amp; Scores</span>
+              </button>
+            )}
           </div>
         </div>
       )}

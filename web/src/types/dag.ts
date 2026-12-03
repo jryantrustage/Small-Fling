@@ -279,10 +279,10 @@ export const NODES_METADATA: NodeMeta[] = [
   {
     id: 'markdown_tag_parser',
     step: '10',
-    shortName: 'Parse File Tags',
-    fullName: '10. PARSE FILE TAGS & VFS TREE',
-    subhead: 'CODESCAN Tag & Boundary Repair',
-    desc: 'Parses reconstructed markdown file blocks, repairs OCR-corrupted CODESCAN tags from source frames, and builds the VFS tree.',
+    shortName: 'Parse & Pre-Fix',
+    fullName: '10. PARSE FILE TAGS, LINEAGE & PRE-COMPILE OCR FIX',
+    subhead: 'Meta Tags • Lineage • Auto-Fix',
+    desc: 'Correlates CODESCAN meta tags across bundle parts to VFS files & source image gutters, auto-resolves common OCR issues pre-compile, and builds diff & baseline scores.',
     group: 'post_capture_analyzer',
     accentColor: '#38bdf8',
     hasConfig: true
@@ -292,8 +292,8 @@ export const NODES_METADATA: NodeMeta[] = [
     step: '11',
     shortName: 'TS AST Compile',
     fullName: '11. AST & TYPESCRIPT COMPILER CHECK',
-    subhead: 'In-Memory memfs AST & Auto-Heal',
-    desc: 'Validates all VFS files with TypeScript Compiler API in memfs and auto-heals syntax errors by re-OCRing source frame crops.',
+    subhead: 'memfs AST • Auto-Heal • Scores',
+    desc: 'Validates all pre-fixed VFS files with TypeScript Compiler API in memfs, auto-heals remaining syntax errors from source crops, and computes dual OCR + Correction scores.',
     group: 'post_capture_analyzer',
     accentColor: '#f59e0b',
     hasConfig: true
@@ -301,10 +301,10 @@ export const NODES_METADATA: NodeMeta[] = [
   {
     id: 'sandbox_ide',
     step: '12',
-    shortName: 'Sandbox & Monaco',
-    fullName: '12. SANDBOX & MONACO VFS READY',
-    subhead: 'Materialize Sandbox & Live IDE',
-    desc: 'Materializes VFS files to disk, links shared node_modules, and publishes workspace diagnostics and line-to-frame source maps.',
+    shortName: 'Sandbox & Diff',
+    fullName: '12. SANDBOX VFS, DIFF VIEW & LINEAGE READY',
+    subhead: 'Diff View • Dual Scores • IDE',
+    desc: 'Materializes VFS files to disk and publishes interactive OCR Diff View, dual OCR/Correction scores, and Part → File → Gutter lineage connectors.',
     group: 'post_capture_analyzer',
     accentColor: '#10b981',
     hasConfig: true
@@ -540,4 +540,246 @@ export interface Dag2PerformanceReport {
   accuracy_audit?: Dag2AccuracyAudit;
   diagnostics_trace?: ProjectDiagnosticsTrace;
   ai_optimization_prompt: string;
+}
+
+/* ==========================================================================
+   PHASE 2 -> PHASE 3 PRE-COMPILE OCR POST-PROCESSING, DIFF, LINEAGE & SCORES
+   ========================================================================== */
+
+export interface InlineDiffOp {
+  type?: 'equal' | 'delete' | 'insert';
+  text?: string;
+  op?: 'equal' | 'replace' | 'delete' | 'insert';
+  before?: string;
+  after?: string;
+}
+
+export interface DiffLineChange {
+  file_line: number;
+  bundle_line: number;
+  part_number: number;
+  total_parts: number;
+  part_line: number;
+  frame_id: string;
+  page_index: number;
+  image_gutter_line: number;
+  gutter_bbox?: any;
+  line_bbox?: any;
+  before: string;
+  after: string;
+  inline_ops: InlineDiffOp[];
+  rules: string[];
+  categories: string[];
+  descriptions: string[];
+  col0_risk: boolean;
+  stage: 'pre_compile' | 'ast_compile_heal' | 'pre_compile+ast' | string;
+}
+
+export interface DiffFileEntry {
+  file_path: string;
+  renamed_from?: string | null;
+  ext: string;
+  part_number: number;
+  total_parts: number;
+  total_lines: number;
+  changed_lines_count: number;
+  col0_risk_count: number;
+  categories: string[];
+  changed_lines: DiffLineChange[];
+  unified_diff: string;
+}
+
+export interface FilenameRepair {
+  old_path: string;
+  new_path: string;
+  reason: string;
+  matched_by: string;
+  tag_start_md_line: number;
+  source_frame_ids: string[];
+}
+
+export interface StructuralAnomaly {
+  type: string;
+  severity: 'info' | 'warning' | 'critical' | string;
+  file_path: string;
+  detail: string;
+  trimmed_lines?: number;
+  max_blank_run?: number;
+  brace_delta?: number;
+}
+
+export interface ScoreCategoryBreakdown {
+  category: string;
+  label: string;
+  color: string;
+  auto_resolved_count: number;
+}
+
+export interface PartScoreSummary {
+  part_number: number;
+  total_parts: number;
+  part_name: string;
+  files_count: number;
+  fixed_lines_count: number;
+  col0_risk_lines: number;
+  raw_ocr_score_pct: number;
+  correction_score_pct: number;
+}
+
+export interface FileScoreSummary {
+  file_path: string;
+  raw_ocr_score_pct: number;
+  correction_score_pct: number;
+  changed_lines: number;
+  remaining_errors: number;
+  renamed_from?: string | null;
+}
+
+export interface OcrAndCorrectionScores {
+  raw_ocr_score_pct: number;
+  raw_ocr_grade: string;
+  correction_score_pct: number;
+  correction_grade: string;
+  combined_quality_score_pct: number;
+  combined_grade: string;
+  sub_scores: {
+    clean_lines_pct: number;
+    char_fidelity_pct: number;
+    tag_boundary_fidelity_pct: number;
+    indentation_integrity_pct: number;
+    issue_resolution_rate_pct: number;
+    compile_error_reduction_pct: number;
+    compilable_files_pct: number;
+  };
+  counts: {
+    total_files: number;
+    files_modified: number;
+    total_lines: number;
+    changed_lines: number;
+    total_fixes_applied: number;
+    pre_compile_fixes: number;
+    ast_compile_heals: number;
+    filename_repairs: number;
+    col0_risk_lines: number;
+    structural_anomalies: number;
+    remaining_compiler_errors: number;
+  };
+  category_breakdown: ScoreCategoryBreakdown[];
+  per_part_scores: PartScoreSummary[];
+  per_file_scores: Record<string, FileScoreSummary>;
+  scored_at?: string;
+}
+
+export interface HierarchicalLineRecord {
+  file_path: string;
+  file_line: number;
+  bundle_line: number;
+  part_number: number;
+  total_parts: number;
+  part_name?: string;
+  part_line: number;
+  frame_id: string;
+  page_index: number;
+  image_gutter_line: number;
+  gutter_bbox?: any;
+  line_bbox?: any;
+  col0_risk?: boolean;
+  fix_count?: number;
+  fixes_applied?: string[] | number;
+  fix_rules?: string[];
+  fix_categories?: string[];
+}
+
+export interface HierarchicalPartFile {
+  normalized_path: string;
+  renamed_from?: string | null;
+  ext: string;
+  tag_start_md_line: number;
+  content_start_md_line: number;
+  end_md_line: number;
+  part_tag_start_line: number;
+  part_content_start_line: number;
+  part_end_line: number;
+  file_line_count: number;
+  expected_lines: number;
+  actual_lines: number;
+  markers_paired: boolean;
+  all_metrics_match: boolean;
+  source_frame_ids: string[];
+  col0_risk_count: number;
+  fixed_lines_count: number;
+  total_fixes_count: number;
+}
+
+export interface HierarchicalPartEntry {
+  part_number: number;
+  total_parts: number;
+  part_name: string;
+  project_id?: string;
+  bundle_start_line: number;
+  bundle_end_line: number;
+  line_count: number;
+  files_count: number;
+  mapped_file_lines: number;
+  col0_risk_lines: number;
+  fixed_lines_count: number;
+  files: HierarchicalPartFile[];
+}
+
+export interface HierarchicalFrameSummary {
+  frame_id: string;
+  page_index: number;
+  part_numbers: number[];
+  file_paths: string[];
+  mapped_lines_count: number;
+  min_bundle_line?: number;
+  max_bundle_line?: number;
+}
+
+export interface HierarchicalLineMap {
+  hierarchy_version?: number;
+  bundle?: {
+    total_parts: number;
+    total_bundle_lines: number;
+    total_mapped_files: number;
+    total_mapped_lines: number;
+    total_correlated_frames: number;
+  };
+  parts?: HierarchicalPartEntry[];
+  by_file?: Record<string, Record<string, HierarchicalLineRecord>>;
+  by_bundle_line?: Record<string, HierarchicalLineRecord>;
+  by_md_line?: Record<string, HierarchicalLineRecord>;
+  by_part_line?: Record<string, HierarchicalLineRecord>;
+  by_frame?: Record<string, HierarchicalFrameSummary>;
+}
+
+export interface PreCompileReport {
+  status: string;
+  executed_at?: string;
+  enable_autofix?: boolean;
+  enable_filename_normalization?: boolean;
+  enable_col0_audit?: boolean;
+  part_segments?: any[];
+  filename_repairs?: FilenameRepair[];
+  structural_anomalies?: StructuralAnomaly[];
+  category_counts?: Record<string, number>;
+  col0_risk_lines_count?: number;
+  diff_files_count?: number;
+  total_changed_lines?: number;
+  total_fixes_applied?: number;
+  diff_files?: DiffFileEntry[];
+  scores?: OcrAndCorrectionScores;
+}
+
+export interface CrossSurfaceInspectorTarget {
+  frameId?: string;
+  lineNumber?: number;
+  sourceLabel?: string;
+}
+
+export interface CrossSurfaceAnalyzerTarget {
+  filePath?: string;
+  fileLine?: number;
+  bundleLine?: number;
+  viewMode?: 'editor' | 'diff' | 'lineage';
 }
