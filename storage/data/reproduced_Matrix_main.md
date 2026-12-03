@@ -22629,7 +22629,7 @@ AZURE_DEVOPS_PAT=
 AZURE_DEVOPS_PROJECT=CXU
 
 # Figma Personal Access Token (saved via Sign On -> Figma tab or configured manually)
-FIGMA_PERSONAL_ACCESS_TOKEN=figd_1ft7ZJkI--r71i22_qptzF8XmHQRGTOHZgqj40KU
+FIGMA_PERSONAL_ACCESS_TOKEN=
 
 ```
 <!-- CODESCAN_FILE_END -->
