@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel
 
 import db
@@ -311,6 +311,7 @@ def _format_workspace_response(project_id: str, ws: Dict[str, Any]) -> Dict[str,
 
 
 _workspace_response_cache: Dict[str, tuple] = {}
+_workspace_json_bytes_cache: Dict[str, tuple] = {}
 
 
 def _format_workspace_response_cached(project_id: str, ws: Dict[str, Any]) -> Dict[str, Any]:
@@ -330,6 +331,25 @@ def _format_workspace_response_cached(project_id: str, ws: Dict[str, Any]) -> Di
     return res
 
 
+def _format_workspace_response_bytes_cached(project_id: str, ws: Dict[str, Any]) -> bytes:
+    """Pre-encode large workspace JSON off the asyncio event loop so FastAPI never stalls in jsonable_encoder."""
+    stamp = (
+        ws.get("parsed_at"),
+        ws.get("validated_at"),
+        ws.get("materialized_at"),
+        len(ws.get("vfs_files") or []),
+    )
+    cached = _workspace_json_bytes_cache.get(project_id)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    payload = _format_workspace_response_cached(project_id, ws)
+    raw_bytes = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
+    if len(_workspace_json_bytes_cache) >= 8:
+        _workspace_json_bytes_cache.pop(next(iter(_workspace_json_bytes_cache)), None)
+    _workspace_json_bytes_cache[project_id] = (stamp, raw_bytes)
+    return raw_bytes
+
+
 @router.get("/api/analyzer/workspace")
 @router.get("/api/analyzer/workspace/{project_id}")
 async def get_analyzer_workspace_endpoint(
@@ -346,11 +366,13 @@ async def get_analyzer_workspace_endpoint(
 
     if refresh or not ws or not ws.get("vfs_tree"):
         _workspace_response_cache.pop(pid, None)
+        _workspace_json_bytes_cache.pop(pid, None)
         await execute_dag_group_post_capture_analyzer(project_id=pid)
         workspaces = getattr(state, "analyzer_workspaces", {}) or {}
         ws = workspaces.get(pid) or workspaces.get("default") or {}
 
-    return await asyncio.to_thread(_format_workspace_response_cached, pid, ws)
+    raw_bytes = await asyncio.to_thread(_format_workspace_response_bytes_cached, pid, ws)
+    return Response(content=raw_bytes, media_type="application/json")
 
 
 @router.post("/api/analyzer/workspace/{project_id}/file")
@@ -550,6 +572,7 @@ async def save_analyzer_workspace_file_endpoint(
         pass
 
     _workspace_response_cache.pop(pid, None)
+    _workspace_json_bytes_cache.pop(pid, None)
     formatted = await asyncio.to_thread(_format_workspace_response_cached, pid, ws)
     formatted["updated_file"] = norm_target
     formatted["updated_global_md_lines"] = updated_md_lines
@@ -607,6 +630,7 @@ async def run_pre_compile_fixes_endpoint(
     pipeline_res = await execute_dag_group_post_capture_analyzer(project_id=pid, payload=req_payload)
     ws = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or (getattr(state, "analyzer_workspaces", {}) or {}).get("default") or {}
     _workspace_response_cache.pop(pid, None)
+    _workspace_json_bytes_cache.pop(pid, None)
     formatted = await asyncio.to_thread(_format_workspace_response_cached, pid, ws)
     formatted["pipeline_result"] = {
         "status": pipeline_res.get("status"),

@@ -15,9 +15,19 @@ export default defineConfig({
         configure: (proxy, _options) => {
           proxy.on('error', (err, req, res) => {
             const code = (err as any)?.code || err.name || 'PROXY_ERR'
-            console.warn(
-              `[Vite Proxy Error ${new Date().toISOString()}] ${req?.method || 'REQ'} ${req?.url || '?'} -> ${code}: ${err.message}`
-            )
+            const msg = String(err?.message || '')
+            const isBenignClientAbort =
+              Boolean((req as any)?.aborted || (req as any)?.destroyed) ||
+              code === 'ECONNRESET' ||
+              code === 'EPIPE' ||
+              code === 'ECONNABORTED' ||
+              code === 'ECANCELED' ||
+              msg.toLowerCase().includes('socket hang up')
+            if (!isBenignClientAbort) {
+              console.warn(
+                `[Vite Proxy Error ${new Date().toISOString()}] ${req?.method || 'REQ'} ${req?.url || '?'} -> ${code}: ${msg}`
+              )
+            }
             if (res && 'writeHead' in res && !res.headersSent) {
               res.writeHead(503, { 'Content-Type': 'application/json' })
               res.end(
@@ -26,7 +36,7 @@ export default defineConfig({
                   code,
                   url: req?.url || '',
                   message: 'Backend restarting or reconnecting...',
-                  detail: `${code}: ${err.message}`,
+                  detail: `${code}: ${msg}`,
                 })
               )
             }

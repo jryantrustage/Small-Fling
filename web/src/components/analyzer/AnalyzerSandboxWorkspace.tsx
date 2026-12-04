@@ -159,7 +159,9 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const editorContainerRef = useRef<HTMLDivElement>(null);
 
   // Stabilize callback props & mutable editor refs so parent polling re-renders
-  // NEVER re-trigger workspace or loupe fetches (prevents browser socket exhaustion).
+  // NEVER re-trigger workspace or loupe fetches (prevents browser socket exhaustion),
+  // while remaining 100% safe under React <StrictMode> dev double-mount!
+  const isMountedRef = useRef(true);
   const onScoresUpdatedRef = useRef(onScoresUpdated);
   const onDocumentUpdatedRef = useRef(onDocumentUpdated);
   const onClearInitialTargetRef = useRef(onClearInitialTarget);
@@ -167,8 +169,17 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const isDirtyRef = useRef(false);
   const workspaceAbortRef = useRef<AbortController | null>(null);
   const loupeAbortRef = useRef<AbortController | null>(null);
-  const lastLoadedWorkspaceKeyRef = useRef<string>('');
-  const lastFetchedLoupeKeyRef = useRef<string>('');
+  const loadedWorkspaceKeyRef = useRef<string>('');
+  const inFlightWorkspaceKeyRef = useRef<string>('');
+  const loadedLoupeKeyRef = useRef<string>('');
+  const inFlightLoupeKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     onScoresUpdatedRef.current = onScoresUpdated;
@@ -232,12 +243,20 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const fetchWorkspace = useCallback(
     async (force = false) => {
       const wsKey = `${apiBase}::${effectivePid}`;
-      if (!force && lastLoadedWorkspaceKeyRef.current === wsKey) return;
-      lastLoadedWorkspaceKeyRef.current = wsKey;
-
+      if (!force) {
+        if (loadedWorkspaceKeyRef.current === wsKey) {
+          setIsLoadingWorkspace(false);
+          return;
+        }
+        if (inFlightWorkspaceKeyRef.current === wsKey) {
+          return;
+        }
+      }
+      // Only abort a previous request if switching keys or explicitly refreshing
       workspaceAbortRef.current?.abort();
       const controller = new AbortController();
       workspaceAbortRef.current = controller;
+      inFlightWorkspaceKeyRef.current = wsKey;
 
       setIsLoadingWorkspace(true);
       try {
@@ -245,19 +264,20 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}`,
           { signal: controller.signal }
         );
-        if (res.ok && !controller.signal.aborted) {
+        if (res.ok && !controller.signal.aborted && isMountedRef.current) {
           const data = await res.json();
-          if (!controller.signal.aborted) {
+          if (!controller.signal.aborted && isMountedRef.current) {
+            loadedWorkspaceKeyRef.current = wsKey;
             applyWorkspacePayload(data);
           }
         }
       } catch {
-        // Ignore aborts / transient network errors; allow retry if key failed before loading
-        if (!controller.signal.aborted && lastLoadedWorkspaceKeyRef.current === wsKey) {
-          lastLoadedWorkspaceKeyRef.current = '';
-        }
+        // Ignore aborts / transient network errors (loadedWorkspaceKeyRef stays unset for retry)
       } finally {
-        if (workspaceAbortRef.current === controller) {
+        if (inFlightWorkspaceKeyRef.current === wsKey) {
+          inFlightWorkspaceKeyRef.current = '';
+        }
+        if (workspaceAbortRef.current === controller && isMountedRef.current) {
           setIsLoadingWorkspace(false);
         }
       }
@@ -266,13 +286,13 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   );
 
   useEffect(() => {
-    lastFetchedLoupeKeyRef.current = '';
+    const wsKey = `${apiBase}::${effectivePid}`;
+    if (loadedWorkspaceKeyRef.current !== wsKey && inFlightWorkspaceKeyRef.current !== wsKey) {
+      loadedLoupeKeyRef.current = '';
+      inFlightLoupeKeyRef.current = '';
+    }
     fetchWorkspace(false);
-    return () => {
-      workspaceAbortRef.current?.abort();
-      loupeAbortRef.current?.abort();
-    };
-  }, [fetchWorkspace]);
+  }, [apiBase, effectivePid, fetchWorkspace]);
 
   const activeFile = useMemo(() => {
     return (
@@ -321,19 +341,21 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     onClearInitialTargetRef.current?.();
   }, [initialTarget, vfsFiles, handleSelectFile]);
 
-  // Fetch Original Screen Capture Loupe for currently focused line (deduplicated & abortable)
+  // Fetch Original Screen Capture Loupe for currently focused line (StrictMode-safe, deduplicated)
   const fetchLoupeForLine = useCallback(
     async (globalMdLine: number, runVlm = false, applyPatch = false, forceRefresh = false) => {
       if (!globalMdLine || globalMdLine <= 0) return;
       const loupeKey = `${effectivePid}:${globalMdLine}`;
-      if (!forceRefresh && !runVlm && !applyPatch && lastFetchedLoupeKeyRef.current === loupeKey) {
-        return;
+      if (!forceRefresh && !runVlm && !applyPatch) {
+        if (loadedLoupeKeyRef.current === loupeKey || inFlightLoupeKeyRef.current === loupeKey) {
+          return;
+        }
       }
-      lastFetchedLoupeKeyRef.current = loupeKey;
 
       loupeAbortRef.current?.abort();
       const controller = new AbortController();
       loupeAbortRef.current = controller;
+      inFlightLoupeKeyRef.current = loupeKey;
 
       setIsLoadingLoupe(true);
       try {
@@ -350,9 +372,10 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             }),
           }
         );
-        if (res.ok && !controller.signal.aborted) {
+        if (res.ok && !controller.signal.aborted && isMountedRef.current) {
           const data: LineLoupeData = await res.json();
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || !isMountedRef.current) return;
+          loadedLoupeKeyRef.current = loupeKey;
           setLoupeData(data);
           const curFile = activeFileRef.current;
           if (applyPatch && data.re_transcribed_text !== undefined && curFile) {
@@ -370,11 +393,12 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           }
         }
       } catch {
-        if (!controller.signal.aborted && lastFetchedLoupeKeyRef.current === loupeKey) {
-          lastFetchedLoupeKeyRef.current = '';
-        }
+        // Ignore aborts / missing frames on disk
       } finally {
-        if (loupeAbortRef.current === controller) {
+        if (inFlightLoupeKeyRef.current === loupeKey) {
+          inFlightLoupeKeyRef.current = '';
+        }
+        if (loupeAbortRef.current === controller && isMountedRef.current) {
           setIsLoadingLoupe(false);
         }
       }
@@ -396,20 +420,19 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       setFetchedFileLineMap(hierarchicalLineMap?.by_file?.[activeFileKey] || {});
       return;
     }
-    const controller = new AbortController();
+    let cancelled = false;
     fetch(
-      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/frame-correlations?file_path=${encodeURIComponent(activeFileKey)}`,
-      { signal: controller.signal }
+      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/frame-correlations?file_path=${encodeURIComponent(activeFileKey)}`
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!controller.signal.aborted && d?.file_lines) {
+        if (!cancelled && isMountedRef.current && d?.file_lines) {
           setFetchedFileLineMap(d.file_lines);
         }
       })
       .catch(() => {});
     return () => {
-      controller.abort();
+      cancelled = true;
     };
   }, [apiBase, effectivePid, activeFileKey, hasInlineFileMap, workspaceVersion]);
 
@@ -448,7 +471,8 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       );
       if (res.ok) {
         const data = await res.json();
-        lastFetchedLoupeKeyRef.current = '';
+        loadedLoupeKeyRef.current = '';
+        inFlightLoupeKeyRef.current = '';
         applyWorkspacePayload(data);
         setPreviewKey((k) => k + 1);
       }

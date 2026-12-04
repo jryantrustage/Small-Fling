@@ -211,13 +211,23 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     return frames[0] || null;
   }, [frames, selectedFrameId, inspectData]);
 
-  // Stabilize callback props & request abort/dedup refs to prevent parent poll re-render storms
+  // Stabilize callback props & StrictMode-safe request dedup refs to prevent parent poll re-render storms
+  const isMountedRef = useRef(true);
   const onSelectFrameRef = useRef(onSelectFrame);
   const onClearInitialTargetRef = useRef(onClearInitialTarget);
   const inspectAbortRef = useRef<AbortController | null>(null);
   const corrAbortRef = useRef<AbortController | null>(null);
-  const lastInspectKeyRef = useRef<string>('');
-  const lastCorrKeyRef = useRef<string>('');
+  const loadedInspectKeyRef = useRef<string>('');
+  const inFlightInspectKeyRef = useRef<string>('');
+  const loadedCorrKeyRef = useRef<string>('');
+  const inFlightCorrKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     onSelectFrameRef.current = onSelectFrame;
@@ -226,17 +236,25 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     onClearInitialTargetRef.current = onClearInitialTarget;
   }, [onClearInitialTarget]);
 
-  // Load inspect data for selected frame (deduplicated & abortable)
+  // Load inspect data for selected frame (StrictMode-safe, deduplicated)
   const fetchFrameInspect = useCallback(
     async (frameId: string, forceRescan = false) => {
       if (!frameId) return;
       const inspKey = `${apiBase}:${projectId || ''}:${frameId}`;
-      if (!forceRescan && lastInspectKeyRef.current === inspKey) return;
-      lastInspectKeyRef.current = inspKey;
+      if (!forceRescan) {
+        if (loadedInspectKeyRef.current === inspKey) {
+          setIsLoadingInspect(false);
+          return;
+        }
+        if (inFlightInspectKeyRef.current === inspKey) {
+          return;
+        }
+      }
 
       inspectAbortRef.current?.abort();
       const controller = new AbortController();
       inspectAbortRef.current = controller;
+      inFlightInspectKeyRef.current = inspKey;
 
       setIsLoadingInspect(true);
       try {
@@ -244,9 +262,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           `${apiBase}/api/ocr/inspect?image_id=${encodeURIComponent(frameId)}${forceRescan ? '&rescan=true' : ''}`,
           { signal: controller.signal }
         );
-        if (res.ok && !controller.signal.aborted) {
+        if (res.ok && !controller.signal.aborted && isMountedRef.current) {
           const data = await res.json();
-          if (controller.signal.aborted) return;
+          if (controller.signal.aborted || !isMountedRef.current) return;
+          loadedInspectKeyRef.current = inspKey;
           setInspectData({
             image_id: data.image_id || frameId,
             project_id: data.project_id || projectId,
@@ -263,11 +282,12 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           });
         }
       } catch {
-        if (!controller.signal.aborted && lastInspectKeyRef.current === inspKey) {
-          lastInspectKeyRef.current = '';
-        }
+        // Ignore aborts / transient network errors (loadedInspectKeyRef stays unset for retry)
       } finally {
-        if (inspectAbortRef.current === controller) {
+        if (inFlightInspectKeyRef.current === inspKey) {
+          inFlightInspectKeyRef.current = '';
+        }
+        if (inspectAbortRef.current === controller && isMountedRef.current) {
           setIsLoadingInspect(false);
         }
       }
@@ -282,12 +302,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     if (activeFrame?.frame_id) {
       fetchFrameInspect(activeFrame.frame_id, false);
     } else {
-      lastInspectKeyRef.current = '';
+      loadedInspectKeyRef.current = '';
+      inFlightInspectKeyRef.current = '';
       setInspectData(null);
     }
-    return () => {
-      inspectAbortRef.current?.abort();
-    };
   }, [projectId, activeFrame?.frame_id, fetchFrameInspect]);
 
   // Load Ground-Truth Score if reference markdown exists for project
@@ -296,7 +314,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     setIsScoringGt(true);
     try {
       const res = await fetch(`${apiBase}/api/projects/${encodeURIComponent(projectId)}/ground-truth-score`);
-      if (res.ok) {
+      if (res.ok && isMountedRef.current) {
         const data = await res.json();
         if (data && typeof data.exact_line_match_rate === 'number') {
           setGtScore(data);
@@ -305,7 +323,9 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     } catch {
       // No reference markdown uploaded yet
     } finally {
-      setIsScoringGt(false);
+      if (isMountedRef.current) {
+        setIsScoringGt(false);
+      }
     }
   }, [apiBase, projectId]);
 
@@ -315,7 +335,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     }
   }, [projectId, fetchGroundTruthScore]);
 
-  // Fetch lightweight (~4 KB) per-frame VFS <-> Source Gutter correlations on demand (deduplicated & abortable)
+  // Fetch lightweight (~4 KB) per-frame VFS <-> Source Gutter correlations on demand (StrictMode-safe, deduplicated)
   const fetchLineageCorrelation = useCallback(async () => {
     const pid = projectId || 'default';
     const fId = inspectData?.image_id || activeFrame?.frame_id || '';
@@ -323,12 +343,14 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     const topL = inspectData?.top_line || activeFrame?.top_line || 0;
     const botL = inspectData?.bottom_line || activeFrame?.bottom_line || 0;
     const corrKey = `${apiBase}:${pid}:${fId}:${partPid}:${topL}:${botL}`;
-    if (lastCorrKeyRef.current === corrKey) return;
-    lastCorrKeyRef.current = corrKey;
+    if (loadedCorrKeyRef.current === corrKey || inFlightCorrKeyRef.current === corrKey) {
+      return;
+    }
 
     corrAbortRef.current?.abort();
     const controller = new AbortController();
     corrAbortRef.current = controller;
+    inFlightCorrKeyRef.current = corrKey;
 
     try {
       const params = new URLSearchParams();
@@ -342,26 +364,26 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         `${apiBase}/api/analyzer/workspace/${encodeURIComponent(pid)}/frame-correlations?${params.toString()}`,
         { signal: controller.signal }
       );
-      if (res.ok && !controller.signal.aborted) {
+      if (res.ok && !controller.signal.aborted && isMountedRef.current) {
         const data = await res.json();
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !isMountedRef.current) return;
+        loadedCorrKeyRef.current = corrKey;
         setFrameCorrelationMap(data?.lines_by_gutter || {});
         if (data?.ocr_and_correction_scores?.raw_ocr_score_pct !== undefined) {
           setAnalyzerScores(data.ocr_and_correction_scores);
         }
       }
     } catch {
-      if (!controller.signal.aborted && lastCorrKeyRef.current === corrKey) {
-        lastCorrKeyRef.current = '';
+      // Ignore aborts / non-blocking correlation errors
+    } finally {
+      if (inFlightCorrKeyRef.current === corrKey) {
+        inFlightCorrKeyRef.current = '';
       }
     }
   }, [apiBase, projectId, inspectData?.image_id, inspectData?.project_id, inspectData?.top_line, inspectData?.bottom_line, activeFrame?.frame_id, activeFrame?.top_line, activeFrame?.bottom_line]);
 
   useEffect(() => {
     fetchLineageCorrelation();
-    return () => {
-      corrAbortRef.current?.abort();
-    };
   }, [fetchLineageCorrelation]);
 
   // Fast lookup: active frame gutter line -> HierarchicalLineRecord

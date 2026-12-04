@@ -1,0 +1,36 @@
+{
+    "sqltools.connections": [
+        {
+            "previewLimit": 50,
+            "driver": "SQLite",
+            "database": "${workspaceFolder:The_Matrix}/output/workflow.db",
+            "name": "database"
+        },
+        {
+            "previewLimit": 50,
+            "driver": "SQLite",
+            "database": "output\\workflow.db",
+            "name": "workflow"
+        }
+    ],
+    "sqltools.useNodeRuntime": true,
+    "chat.tools.terminal.autoApprove": {
+        "/^npx tsx src/server\\.ts --no-browser$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "npx tsc": true,
+        "/^node --test --import tsx src/database\\.test\\.ts$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^node dist/server\\.js --no-browser$/": {
+            "approve": true,
+            "matchCommandLine": true
+        },
+        "/^npm run build$/": {
+            "approve": true,
+            "matchCommandLine": true
+        }
+    }
+}
