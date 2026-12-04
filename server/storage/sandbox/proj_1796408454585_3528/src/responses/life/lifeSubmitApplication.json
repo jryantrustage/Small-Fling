@@ -1,0 +1,15 @@
+{
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer":"1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": {
+    "body": {
+      "appstatus": "Approved",
+      "appSubstatus": "Submitted"
+    }
+  }
+}

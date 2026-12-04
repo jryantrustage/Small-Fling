@@ -1,0 +1,15 @@
+{
+  "result": {
+    "code": O.
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": {
+    "status": 200,
+    "applicationId":"CUNA17127598",
+    "url": "https://apply.trustagedemo.com/eapp/trustageRequest?cunaid=To0FGVYiehDbVUP6dxK3ND9P%2B2xGpvZlz4mZ7cD4ohM%3D",
+    "errors": []
+  }
+}

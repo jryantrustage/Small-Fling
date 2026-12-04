@@ -425,6 +425,25 @@ function AppContent() {
     }
   }, [linesMaximized, linesMinimized]);
 
+  // Stable cross-surface callbacks for OCR Inspector & Analyzer Sandbox (prevents poll-triggered re-fetches)
+  const handleSelectFrameStable = useCallback((fid: string) => setSelectedFrameId(fid), []);
+  const handleClearInspectorTarget = useCallback(() => setPendingInspectorTarget(null), []);
+  const handleClearAnalyzerTarget = useCallback(() => setPendingAnalyzerTarget(null), []);
+  const handleScoresUpdatedStable = useCallback((scores: OcrAndCorrectionScores | null) => {
+    setLiveAnalyzerScores(scores);
+  }, []);
+  const handleJumpToAnalyzerStable = useCallback((target: CrossSurfaceAnalyzerTarget) => {
+    setPendingAnalyzerTarget(target);
+    setWorkspaceMode('analyzer_sandbox');
+    setShowStudioDrawer(false);
+  }, []);
+  const handleInspectSourceGutterStable = useCallback((frameId: string, lineNumber: number, sourceLabel?: string) => {
+    if (frameId) setSelectedFrameId(frameId);
+    setPendingInspectorTarget({ frameId, lineNumber, sourceLabel });
+    setWorkspaceMode('ocr_inspector');
+    setShowStudioDrawer(false);
+  }, []);
+
   // Group Edit / Selection States
   const [selectedFrameIds, setSelectedFrameIds] = useState<Set<string>>(new Set());
   const [isBatchDeletingFrames, setIsBatchDeletingFrames] = useState(false);
@@ -1451,14 +1470,18 @@ function AppContent() {
     }
     finally { isFetchingRef.current = false; }
 
-    if (!isFetchingDeviceRef.current) {
+    const shouldPollDeviceMeta = tick === 0 || tick % 2 === 0;
+    if (shouldPollDeviceMeta && !isFetchingDeviceRef.current) {
       isFetchingDeviceRef.current = true;
-      Promise.all([
-        api('/api/device/info'),
-        api('/api/device/alignment'),
-        api('/api/device/desktop-mode')
-      ]).then(async ([devRes, alignRes, deskRes]) => {
-        if (devRes.ok) {
+      Promise.allSettled([
+        timedApi('/api/device/info'),
+        timedApi('/api/device/alignment'),
+        timedApi('/api/device/desktop-mode')
+      ]).then(async ([devOutcome, alignOutcome, deskOutcome]) => {
+        const devRes = devOutcome.status === 'fulfilled' ? devOutcome.value : null;
+        const alignRes = alignOutcome.status === 'fulfilled' ? alignOutcome.value : null;
+        const deskRes = deskOutcome.status === 'fulfilled' ? deskOutcome.value : null;
+        if (devRes?.ok) {
           try {
             const devData = await devRes.json();
             setDeviceInfo(devData);
@@ -1486,8 +1509,8 @@ function AppContent() {
             }
           } catch {}
         }
-        if (alignRes.ok) { try { setAlignmentData(await alignRes.json()); } catch {} }
-        if (deskRes.ok) {
+        if (alignRes?.ok) { try { setAlignmentData(await alignRes.json()); } catch {} }
+        if (deskRes?.ok) {
           try {
             const d = await deskRes.json();
             if (typeof d.desktop_mode_enabled === 'boolean') setDesktopModeEnabled(d.desktop_mode_enabled);
@@ -4685,7 +4708,7 @@ function AppContent() {
             selectedFrameIds={selectedFrameIds}
             reprocessingFrameId={reprocessingFrameId}
             deletingFrameId={deletingFrameId}
-            onSelectFrame={(fid) => setSelectedFrameId(fid)}
+            onSelectFrame={handleSelectFrameStable}
             onToggleSelectFrame={(fid, e) => handleToggleSelectFrame(fid, e)}
             onReprocessFrame={(fid, e) => handleReprocessFrame(fid, e)}
             onUpdateFramePosition={(fid, delta) => handleUpdateFramePosition(fid, delta)}
@@ -4697,12 +4720,8 @@ function AppContent() {
             onDeleteFrame={(fid, e) => handleDeleteFrame(fid, e)}
             onDocumentUpdated={fetchData}
             initialTarget={pendingInspectorTarget}
-            onClearInitialTarget={() => setPendingInspectorTarget(null)}
-            onJumpToAnalyzer={(target) => {
-              setPendingAnalyzerTarget(target);
-              setWorkspaceMode('analyzer_sandbox');
-              setShowStudioDrawer(false);
-            }}
+            onClearInitialTarget={handleClearInspectorTarget}
+            onJumpToAnalyzer={handleJumpToAnalyzerStable}
           />
         ) : workspaceMode === 'analyzer_sandbox' ? (
           <AnalyzerSandboxWorkspace
@@ -4710,14 +4729,9 @@ function AppContent() {
             projectId={activeProject?.id}
             onDocumentUpdated={fetchData}
             initialTarget={pendingAnalyzerTarget}
-            onClearInitialTarget={() => setPendingAnalyzerTarget(null)}
-            onScoresUpdated={(scores) => setLiveAnalyzerScores(scores)}
-            onInspectSourceGutter={(frameId, lineNumber, sourceLabel) => {
-              if (frameId) setSelectedFrameId(frameId);
-              setPendingInspectorTarget({ frameId, lineNumber, sourceLabel });
-              setWorkspaceMode('ocr_inspector');
-              setShowStudioDrawer(false);
-            }}
+            onClearInitialTarget={handleClearAnalyzerTarget}
+            onScoresUpdated={handleScoresUpdatedStable}
+            onInspectSourceGutter={handleInspectSourceGutterStable}
           />
         ) : headlessMode && !forceWebUiInHeadless ? (
           <main

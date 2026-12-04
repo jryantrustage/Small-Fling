@@ -1,0 +1,19 @@
+{
+  "plugins": ["@trivago/prettier-plugin-sort-imports"],
+  "importorder":[
+    "<THIRD_PARTY_MODULES>",
+    "^#src/[^/]+(/.*)?$",
+    "^ll.(?!.*ll.css$).*$",
+    "^.+il.css$"
+  ],
+  "importorderSeparation": true,
+  "importorderSortSpecifiers": true,
+  "importorderCaseInsensitive": true,
+  "bracketSameLine": true,
+  "quoteProps": "consistent",
+  "jsxSingleQuote": true,
+  "singleQuote": true,
+  "semi": true,
+  "printwidth": 120,
+  "tabwidth": 4
+}

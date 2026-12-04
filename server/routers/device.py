@@ -88,6 +88,7 @@ async def select_device_api(req: DeviceSelectRequest):
     # Reset active serial cache so new selection immediately activates
     adb._active_serial_cache = None
     adb._active_serial_cache_ts = 0.0
+    adb.invalidate_device_info_cache()
     adb.save_device_dedication_settings()
 
     devs_res = await adb.list_adb_devices()
@@ -213,6 +214,7 @@ async def update_device_fallback_policy_api(req: DeviceFallbackPolicyRequest):
 
     adb._active_serial_cache = None
     adb._active_serial_cache_ts = 0.0
+    adb.invalidate_device_info_cache()
     adb.save_device_dedication_settings()
 
     info = await get_device_info()

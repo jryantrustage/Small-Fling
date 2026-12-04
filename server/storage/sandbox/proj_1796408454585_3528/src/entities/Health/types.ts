@@ -1,0 +1,41 @@
+export type InfoResponse = {
+    result: {
+        code: number;
+        message: string;
+        apiVer: string;
+        correlationId: string;
+        errors: unknown[];
+    };
+    payload: {
+        Name: string;
+        Version: string;
+        APIVersion: string;
+        StartTimestamp: string;
+        IPAHostService: string;
+        Vault: string;
+        LifeSA: string;
+        LifeAuthPwd: string;
+        LifeTokenUrl: string;
+        LifeTokenClient: string;
+        LifeQuoteService: string;
+        LifeApplicationService: string;
+        PartnerAPI: string;
+        OrganizationAPI: string;
+        LifeSubscriptionKey: string;
+        SigApiService: string;
+        SigApiSubscriptionKey: string;
+        EnableMockHealthQuestions: string;
+        Database: string;
+        EventHubEntityStateEndpoint: string;
+        EventHubEntityStateName: string;
+        FICacheDays: string;
+        OrgCacheDays: string;
+        FIRecords: number;
+        OrgRecords: number;
+        MockHealthQuestionSets: number;
+        HealthQuestionRecordsCached: number;
+        BlobStorageAccount: string;
+        BlobStorageContainer: string;
+        BlobStorageFile: string;
+    };
+};

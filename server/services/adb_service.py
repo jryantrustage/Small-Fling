@@ -1448,7 +1448,7 @@ async def detect_auth_screen_type(
       3. 'none': Normal application screen (clean, no auth prompt).
     """
     if screen_img is not None:
-        cv_eval = detect_teams_auth_or_fingerprint_screen_cv(screen_img)
+        cv_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, screen_img)
         if cv_eval.get("detected"):
             return {
                 "auth_type": cv_eval["auth_type"],
@@ -1515,23 +1515,21 @@ async def detect_auth_screen_type(
     try:
         phone_bytes = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.25, bypass_lock=True)
         if phone_bytes:
-            img_phone = cv2.imdecode(np.frombuffer(phone_bytes, np.uint8), cv2.IMREAD_COLOR)
-            if img_phone is not None:
-                phone_cv = detect_teams_auth_or_fingerprint_screen_cv(img_phone)
-                if phone_cv.get("detected") and phone_cv.get("auth_subtype") == "mam_pin_prompt_phone":
-                    return {
-                        "auth_type": "pin",
-                        "auth_subtype": "mam_pin_prompt_phone",
-                        "display_target": "phone",
-                        "details": phone_cv.get("details", ""),
-                        "is_pin_safe": True,
-                        "requires_keyguard_unlock": False,
-                        "requires_mam_pin": True,
-                        "requires_escape_for_pin": False,
-                        "pin_field_coords": phone_cv.get("pin_field_coords"),
-                        "ok_btn_coords": phone_cv.get("ok_btn_coords"),
-                        "keypad_enter_coords": phone_cv.get("keypad_enter_coords"),
-                    }
+            phone_cv = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, phone_bytes)
+            if phone_cv.get("detected") and phone_cv.get("auth_subtype") == "mam_pin_prompt_phone":
+                return {
+                    "auth_type": "pin",
+                    "auth_subtype": "mam_pin_prompt_phone",
+                    "display_target": "phone",
+                    "details": phone_cv.get("details", ""),
+                    "is_pin_safe": True,
+                    "requires_keyguard_unlock": False,
+                    "requires_mam_pin": True,
+                    "requires_escape_for_pin": False,
+                    "pin_field_coords": phone_cv.get("pin_field_coords"),
+                    "ok_btn_coords": phone_cv.get("ok_btn_coords"),
+                    "keypad_enter_coords": phone_cv.get("keypad_enter_coords"),
+                }
     except Exception:
         pass
 
@@ -1556,22 +1554,20 @@ async def detect_auth_screen_type(
             bypass_lock=True,
         )
         if snap_bytes:
-            img_live = cv2.imdecode(np.frombuffer(snap_bytes, np.uint8), cv2.IMREAD_COLOR)
-            if img_live is not None:
-                cv_eval = detect_teams_auth_or_fingerprint_screen_cv(img_live)
-                if cv_eval.get("detected"):
-                    return {
-                        "auth_type": cv_eval["auth_type"],
-                        "auth_subtype": cv_eval.get("auth_subtype", ""),
-                        "display_target": cv_eval.get("display_target", "desktop"),
-                        "details": cv_eval.get("details", ""),
-                        "is_pin_safe": bool(cv_eval.get("is_pin_safe", False)),
-                        "requires_keyguard_unlock": False,
-                        "requires_mam_pin": bool(cv_eval.get("requires_mam_pin", False)),
-                        "requires_escape_for_pin": bool(cv_eval.get("requires_escape_for_pin", False)),
-                        "pin_field_coords": cv_eval.get("pin_field_coords"),
-                        "ok_btn_coords": cv_eval.get("ok_btn_coords"),
-                    }
+            cv_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, snap_bytes)
+            if cv_eval.get("detected"):
+                return {
+                    "auth_type": cv_eval["auth_type"],
+                    "auth_subtype": cv_eval.get("auth_subtype", ""),
+                    "display_target": cv_eval.get("display_target", "desktop"),
+                    "details": cv_eval.get("details", ""),
+                    "is_pin_safe": bool(cv_eval.get("is_pin_safe", False)),
+                    "requires_keyguard_unlock": False,
+                    "requires_mam_pin": bool(cv_eval.get("requires_mam_pin", False)),
+                    "requires_escape_for_pin": bool(cv_eval.get("requires_escape_for_pin", False)),
+                    "pin_field_coords": cv_eval.get("pin_field_coords"),
+                    "ok_btn_coords": cv_eval.get("ok_btn_coords"),
+                }
     except Exception:
         pass
 
@@ -1700,20 +1696,18 @@ async def auto_handle_pin_authentication(
             try:
                 fresh_phone_bytes = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.0, bypass_lock=True)
                 if fresh_phone_bytes:
-                    img_p = cv2.imdecode(np.frombuffer(fresh_phone_bytes, np.uint8), cv2.IMREAD_COLOR)
-                    if img_p is not None:
-                        p_eval = detect_teams_auth_or_fingerprint_screen_cv(img_p)
-                        if p_eval.get("detected") and p_eval.get("auth_type") == "pin":
-                            auth_eval = {
-                                "auth_type": "pin",
-                                "auth_subtype": p_eval.get("auth_subtype", "mam_pin_prompt_phone"),
-                                "display_target": "phone",
-                                "pin_field_coords": p_eval.get("pin_field_coords"),
-                                "ok_btn_coords": p_eval.get("ok_btn_coords"),
-                                "keypad_enter_coords": p_eval.get("keypad_enter_coords"),
-                                "requires_escape_for_pin": False,
-                            }
-                            auth_type = "pin"
+                    p_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, fresh_phone_bytes)
+                    if p_eval.get("detected") and p_eval.get("auth_type") == "pin":
+                        auth_eval = {
+                            "auth_type": "pin",
+                            "auth_subtype": p_eval.get("auth_subtype", "mam_pin_prompt_phone"),
+                            "display_target": "phone",
+                            "pin_field_coords": p_eval.get("pin_field_coords"),
+                            "ok_btn_coords": p_eval.get("ok_btn_coords"),
+                            "keypad_enter_coords": p_eval.get("keypad_enter_coords"),
+                            "requires_escape_for_pin": False,
+                        }
+                        auth_type = "pin"
             except Exception:
                 pass
 
@@ -1766,14 +1760,12 @@ async def auto_handle_pin_authentication(
             # Check if 'Enter your PIN' is now visible on Phone Display #0
             phone_snap = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.0, bypass_lock=True)
             if phone_snap:
-                img_phone_after = cv2.imdecode(np.frombuffer(phone_snap, np.uint8), cv2.IMREAD_COLOR)
-                if img_phone_after is not None:
-                    p_eval = detect_teams_auth_or_fingerprint_screen_cv(img_phone_after)
-                    if p_eval.get("detected") and p_eval.get("auth_subtype") == "mam_pin_prompt_phone":
-                        subtype = "mam_pin_prompt_phone"
-                        disp_target = "phone"
-                        pin_coords = p_eval.get("pin_field_coords")
-                        ok_coords = p_eval.get("ok_btn_coords")
+                p_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, phone_snap)
+                if p_eval.get("detected") and p_eval.get("auth_subtype") == "mam_pin_prompt_phone":
+                    subtype = "mam_pin_prompt_phone"
+                    disp_target = "phone"
+                    pin_coords = p_eval.get("pin_field_coords")
+                    ok_coords = p_eval.get("ok_btn_coords")
 
             # If not on Phone Display #0, send ESCAPE on Desktop Display #ext_id and check Desktop
             if subtype != "mam_pin_prompt_phone" and ext_id and ext_id > 0:
@@ -1787,14 +1779,12 @@ async def auto_handle_pin_authentication(
                 # Re-check both Phone Display #0 and Desktop Display #ext_id
                 phone_snap2 = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.0, bypass_lock=True)
                 if phone_snap2:
-                    img_p2 = cv2.imdecode(np.frombuffer(phone_snap2, np.uint8), cv2.IMREAD_COLOR)
-                    if img_p2 is not None:
-                        p_eval2 = detect_teams_auth_or_fingerprint_screen_cv(img_p2)
-                        if p_eval2.get("detected") and p_eval2.get("auth_subtype") == "mam_pin_prompt_phone":
-                            subtype = "mam_pin_prompt_phone"
-                            disp_target = "phone"
-                            pin_coords = p_eval2.get("pin_field_coords")
-                            ok_coords = p_eval2.get("ok_btn_coords")
+                    p_eval2 = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, phone_snap2)
+                    if p_eval2.get("detected") and p_eval2.get("auth_subtype") == "mam_pin_prompt_phone":
+                        subtype = "mam_pin_prompt_phone"
+                        disp_target = "phone"
+                        pin_coords = p_eval2.get("pin_field_coords")
+                        ok_coords = p_eval2.get("ok_btn_coords")
 
                 if subtype != "mam_pin_prompt_phone":
                     snap_after_esc = await capture_display_screenshot(
@@ -1805,14 +1795,12 @@ async def auto_handle_pin_authentication(
                         bypass_lock=True,
                     )
                     if snap_after_esc:
-                        img_after_esc = cv2.imdecode(np.frombuffer(snap_after_esc, np.uint8), cv2.IMREAD_COLOR)
-                        if img_after_esc is not None:
-                            esc_eval = detect_teams_auth_or_fingerprint_screen_cv(img_after_esc)
-                            if esc_eval.get("detected") and esc_eval.get("auth_subtype") == "mam_pin_prompt":
-                                subtype = "mam_pin_prompt"
-                                disp_target = "desktop"
-                                pin_coords = esc_eval.get("pin_field_coords")
-                                ok_coords = esc_eval.get("ok_btn_coords")
+                        esc_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, snap_after_esc)
+                        if esc_eval.get("detected") and esc_eval.get("auth_subtype") == "mam_pin_prompt":
+                            subtype = "mam_pin_prompt"
+                            disp_target = "desktop"
+                            pin_coords = esc_eval.get("pin_field_coords")
+                            ok_coords = esc_eval.get("ok_btn_coords")
 
         # B1. Teams PIN Prompt on Phone Screen (Display #0)
         if subtype == "mam_pin_prompt_phone" or disp_target == "phone":
@@ -2898,11 +2886,14 @@ async def is_editor_full_screen(
                     "reason": f"Activity task #{tid} bounds ({w_span}x{h_span}) are smaller than display viewport ({disp_w}x{disp_h})"
                 }
 
-            # Even if dumpsys task #tid appears maximized, check CV if image_bytes is provided in case a child dialog/floating window is open on top
+            # Even if dumpsys task #tid appears maximized, check CV off-loop if image_bytes is provided in case a child dialog/floating window is open on top
             if image_bytes and len(image_bytes) > 2000:
                 try:
-                    cv_img = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
-                    cv_floating = _detect_floating_teams_window_cv(cv_img, disp_w, disp_h)
+                    def _chk_floating_sync(raw_b, dw, dh):
+                        im = cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR)
+                        return _detect_floating_teams_window_cv(im, dw, dh) if im is not None else None
+
+                    cv_floating = await asyncio.to_thread(_chk_floating_sync, image_bytes, disp_w, disp_h)
                     if cv_floating:
                         return {
                             "is_fullscreen": False,
@@ -2927,23 +2918,27 @@ async def is_editor_full_screen(
                 "reason": f"Activity task #{tid} occupies full display bounds"
             }
 
-    # Computer Vision fallback / sanity check if image_bytes provided
+    # Computer Vision fallback / sanity check if image_bytes provided (off-loop)
     if image_bytes and len(image_bytes) > 2000:
         try:
-            cv_img = cv2.imdecode(np.frombuffer(image_bytes, np.uint8), cv2.IMREAD_COLOR)
-            if cv_img is not None and cv_img.shape[1] >= 600:
-                cv_floating = _detect_floating_teams_window_cv(cv_img, disp_w, disp_h)
-                if cv_floating:
-                    return {
-                        "is_fullscreen": False,
-                        "mode": mode if mode != "unknown" else "windowed_margins",
-                        "bounds": cv_floating["bounds"],
-                        "maximize_button": cv_floating["maximize_button"],
-                        "task_id": tid,
-                        "display_id": did,
-                        "display_dimensions": [disp_w, disp_h],
-                        "reason": cv_floating["reason"],
-                    }
+            def _chk_floating_fb_sync(raw_b, dw, dh):
+                im = cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR)
+                if im is not None and im.shape[1] >= 600:
+                    return _detect_floating_teams_window_cv(im, dw, dh)
+                return None
+
+            cv_floating = await asyncio.to_thread(_chk_floating_fb_sync, image_bytes, disp_w, disp_h)
+            if cv_floating:
+                return {
+                    "is_fullscreen": False,
+                    "mode": mode if mode != "unknown" else "windowed_margins",
+                    "bounds": cv_floating["bounds"],
+                    "maximize_button": cv_floating["maximize_button"],
+                    "task_id": tid,
+                    "display_id": did,
+                    "display_dimensions": [disp_w, disp_h],
+                    "reason": cv_floating["reason"],
+                }
         except Exception:
             pass
 
@@ -3229,7 +3224,36 @@ async def extract_device_hardware_specs(serial: Optional[str] = None) -> Dict[st
     }
     return specs
 
-async def get_device_info() -> Dict[str, Any]:
+_device_info_cache: Optional[Dict[str, Any]] = None
+_device_info_cache_ts: float = 0.0
+_device_info_lock: Optional[asyncio.Lock] = None
+_DEVICE_INFO_CACHE_TTL_S = 3.0
+
+
+def invalidate_device_info_cache() -> None:
+    global _device_info_cache, _device_info_cache_ts
+    _device_info_cache = None
+    _device_info_cache_ts = 0.0
+
+
+async def get_device_info(force_refresh: bool = False) -> Dict[str, Any]:
+    global current_device_model, _device_info_cache, _device_info_cache_ts, _device_info_lock
+    now_m = time.monotonic()
+    if not force_refresh and _device_info_cache is not None and (now_m - _device_info_cache_ts) < _DEVICE_INFO_CACHE_TTL_S:
+        return dict(_device_info_cache)
+    if _device_info_lock is None:
+        _device_info_lock = asyncio.Lock()
+    async with _device_info_lock:
+        now_m = time.monotonic()
+        if not force_refresh and _device_info_cache is not None and (now_m - _device_info_cache_ts) < _DEVICE_INFO_CACHE_TTL_S:
+            return dict(_device_info_cache)
+        info = await _compute_device_info_uncached()
+        _device_info_cache = info
+        _device_info_cache_ts = time.monotonic()
+        return dict(info)
+
+
+async def _compute_device_info_uncached() -> Dict[str, Any]:
     global current_device_model
     ser = await get_active_adb_serial()
     devs = (await list_adb_devices()).get("devices", [])
@@ -3917,15 +3941,20 @@ async def navigate_to_target_top_line(
             await asyncio.sleep(0.12)
             continue
         latest_snap = snap
-        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
-        if img is None:
+
+        def _decode_and_detect_top_sync(raw_b: bytes):
+            im = cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR)
+            if im is None:
+                return None, 0, {}, []
+            dt, m_d = detect_top_line_from_image(im, target_top=target_top, dpi_factor=dpi_factor)
+            gt = m_d.get("gutter") if "gutter" in m_d else find_gutter_numbers_cluster(im, dpi_factor=dpi_factor)
+            return im.shape[0], dt, m_d, gt
+
+        h_img, det_top, meta, gutter = await asyncio.to_thread(_decode_and_detect_top_sync, snap)
+        if h_img is None:
             await asyncio.sleep(0.12)
             continue
-        h_img = img.shape[0]
         scale_y = h_img / 1080.0
-
-        det_top, meta = detect_top_line_from_image(img, target_top=target_top, dpi_factor=dpi_factor)
-        gutter = meta.get("gutter") if "gutter" in meta else find_gutter_numbers_cluster(img, dpi_factor=dpi_factor)
         row_pitch = float(meta.get("avg_pitch") or (27.0 * scale_y))
         top_row_y = float(meta.get("effective_top_row_y") or (304.0 * scale_y))
         max_top_row_y = int(meta.get("max_top_row_y") or (top_row_y + max(20.0 * scale_y, 0.75 * row_pitch)))
@@ -4757,7 +4786,7 @@ async def resolve_and_dismiss_mini_modals(
     if not current_snap and ser and not is_mock:
         current_snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
 
-    det = detect_mini_modal_popups(current_snap)
+    det = await asyncio.to_thread(detect_mini_modal_popups, current_snap)
     if not det.get("detected"):
         return {
             "detected": False,
@@ -4858,7 +4887,7 @@ async def resolve_and_dismiss_mini_modals(
             current_snap = fresh_snap
             _update_frame_cache(ser, "desktop", current_snap)
 
-        re_det = detect_mini_modal_popups(current_snap)
+        re_det = await asyncio.to_thread(detect_mini_modal_popups, current_snap)
         remaining_popups = re_det.get("popups", [])
         if not re_det.get("detected"):
             break

@@ -1,0 +1,29 @@
+{
+  "result": {
+    "code": "0,",
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId": "efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": [
+    {
+      "recordId": 2943,
+      "licenseStatus": "Active",
+      "agentId": "53699",
+      "agentName": "BOB R SMITH",
+      "licenseState": "NH",
+      "limitedLicenseAmount": "$0.00",
+      "licenseNumber": "6377992"
+    },
+    {
+      "recordId": 2944,
+      "licenseStatus": "Active",
+      "agentId": "53699",
+      "agentName": "BOB R SMITH",
+      "licenseState": "VT",
+      "limitedLicenseAmount": "$0.00",
+      "licenseNumber": "892469"
+    }
+  ]
+}

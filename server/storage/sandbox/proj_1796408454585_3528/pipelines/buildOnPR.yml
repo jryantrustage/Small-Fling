@@ -1,0 +1,8 @@
+trigger:
+  branches:
+    include:
+      - develop
+      - release/*
+
+stages:
+  - template: templates/stages/stageBuild.yml

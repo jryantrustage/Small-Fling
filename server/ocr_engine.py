@@ -12,22 +12,31 @@ except ImportError:
 
 from pathlib import Path
 
-# Hardware-tuned threading for Intel Core Ultra 9 288V (4 Lion Cove P-cores, 4 Skymont E-cores)
+# Hardware-tuned threading for Intel Core Ultra 9 288V (4 Lion Cove P-cores, 4 Skymont E-cores).
+# Keep OpenCV OpenCL disabled on Windows Intel Arc iGPU to prevent unmanaged driver private memory growth.
 try:
     cv2.setNumThreads(4)
     if cv2.ocl.haveOpenCL():
-        cv2.ocl.setUseOpenCL(True)
+        cv2.ocl.setUseOpenCL(False)
 except Exception:
     pass
 
-try:
-    import openvino as ov
-    _ov_core = ov.Core()
-    _ov_cache_dir = Path(__file__).resolve().parent / "storage" / ".ov_cache"
-    _ov_cache_dir.mkdir(parents=True, exist_ok=True)
-    _ov_core.set_property({'CACHE_DIR': str(_ov_cache_dir)})
-except Exception:
-    _ov_core = None
+# OpenVINO CPU dynamic-shape acceleration is opt-in (SMALL_FLING_USE_OPENVINO_OCR=1) because
+# OpenVINO's CPU dynamic-shape JIT/oneDNN cache retains ~50MB per distinct input (H, W) shape
+# (verified +3.0GB in 60 varying-width OCR calls -> 14.0GB private commit overnight).
+# Standard ONNX Runtime CPU (`rapidocr_onnxruntime`) stays completely flat (+0.3MB across 60 calls).
+_USE_OPENVINO_OCR = os.environ.get("SMALL_FLING_USE_OPENVINO_OCR", "0").strip().lower() in ("1", "true", "yes")
+_ov_core = None
+_ov_cache_dir = None
+if _USE_OPENVINO_OCR:
+    try:
+        import openvino as ov
+        _ov_core = ov.Core()
+        _ov_cache_dir = Path(__file__).resolve().parent / "storage" / ".ov_cache"
+        _ov_cache_dir.mkdir(parents=True, exist_ok=True)
+        _ov_core.set_property({'CACHE_DIR': str(_ov_cache_dir)})
+    except Exception:
+        _ov_core = None
 
 def get_hardware_acceleration_profile() -> Dict[str, Any]:
     return {
@@ -36,9 +45,10 @@ def get_hardware_acceleration_profile() -> Dict[str, Any]:
         "cores": {
             "p_cores": 4,
             "e_cores": 4,
-            "scheduling": "PCORE_ONLY",
+            "scheduling": "ORT_CPU_BOUNDED" if not _USE_OPENVINO_OCR else "PCORE_ONLY",
             "threads_pinned": 4
         },
+        "ocr_backend": "openvino_cpu" if (_USE_OPENVINO_OCR and _ov_core is not None) else "onnxruntime_cpu",
         "openvino_available": _ov_core is not None,
         "openvino_devices": _ov_core.available_devices if _ov_core is not None else [],
         "openvino_cache_dir": str(_ov_cache_dir) if _ov_core is not None else None,
@@ -119,16 +129,27 @@ def _accelerate_rapidocr_with_openvino(ocr_inst):
     return ocr_inst
 
 _rapid_ocr_instance = None
+_rapid_ocr_init_lock = threading.Lock()
 _fast_ocr_executor = ThreadPoolExecutor(max_workers=4)
 
 def get_rapid_ocr():
     global _rapid_ocr_instance
     if _rapid_ocr_instance is None and RapidOCR is not None:
-        try:
-            raw_ocr = RapidOCR(use_angle_cls=False)
-            _rapid_ocr_instance = _accelerate_rapidocr_with_openvino(raw_ocr)
-        except Exception as e:
-            print(f"[Worker] RapidOCR init error: {e}")
+        with _rapid_ocr_init_lock:
+            if _rapid_ocr_instance is None:
+                try:
+                    raw_ocr = RapidOCR(
+                        use_angle_cls=False,
+                        intra_op_num_threads=4,
+                        inter_op_num_threads=1,
+                    )
+                    if _USE_OPENVINO_OCR and _ov_core is not None:
+                        _rapid_ocr_instance = _accelerate_rapidocr_with_openvino(raw_ocr)
+                    else:
+                        _rapid_ocr_instance = raw_ocr
+                        print("[OCR] Initialized RapidOCR on ONNX Runtime CPU (4 intra-op threads, bounded memory)")
+                except Exception as e:
+                    print(f"[Worker] RapidOCR init error: {e}")
     return _rapid_ocr_instance
 
 def extract_numbers_from_slice(crop: np.ndarray, max_x_min: Optional[int] = None) -> List[int]:

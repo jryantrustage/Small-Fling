@@ -45,11 +45,28 @@ _inflight_requests: Dict[str, Dict[str, Any]] = {}
 _recent_slow_requests: Deque[Dict[str, Any]] = collections.deque(maxlen=60)
 _recent_errors: Deque[Dict[str, Any]] = collections.deque(maxlen=60)
 _recent_loop_stalls: Deque[Dict[str, Any]] = collections.deque(maxlen=60)
+_recent_request_storms: Deque[Dict[str, Any]] = collections.deque(maxlen=40)
+
+# Per-route hit/slow stats & sliding 5-second window for request-storm detection
+_route_stats: Dict[str, Dict[str, Any]] = {}
+_route_window_ts: Dict[str, Deque[float]] = {}
+_route_storm_last_logged: Dict[str, float] = {}
+
+# Live OS-thread stall sampler (captures exact event-loop Python stack while the loop is frozen!)
+_event_loop_thread_id: Optional[int] = None
+_loop_heartbeat_monotonic: float = 0.0
+_stall_sampler_started: bool = False
+_stall_stack_lock = threading.Lock()
+_latest_stall_stack: Optional[Dict[str, Any]] = None
+_baseline_private_mb: Optional[float] = None
+_peak_private_mb: float = 0.0
+
 _metrics_summary: Dict[str, Any] = {
     "total_requests": 0,
     "error_5xx_count": 0,
     "slow_request_count": 0,
     "loop_stall_count": 0,
+    "request_storm_count": 0,
     "max_loop_lag_ms": 0.0,
     "last_loop_lag_ms": 0.0,
     "last_stall_at": None,
@@ -211,24 +228,159 @@ def record_error(source: str, message: str, detail: str = "") -> None:
     })
 
 
+def _normalize_route_key(method: str, path: str) -> str:
+    """Group dynamic IDs so per-route storm stats stay compact & bounded."""
+    parts = [p for p in (path or "/").split("/") if p]
+    norm = []
+    for p in parts:
+        if p.startswith("proj_") or p.startswith("frame_") or (len(p) >= 16 and any(c.isdigit() for c in p)):
+            norm.append("{id}")
+        else:
+            norm.append(p)
+    return f"{method} /{'/'.join(norm)}"
+
+
+def _capture_thread_stack_summary(thread_id: int) -> List[str]:
+    """Capture compact app-relevant stack frames for the given thread ID without blocking it."""
+    try:
+        frame = sys._current_frames().get(thread_id)
+        if frame is None:
+            return []
+        extracted = traceback.extract_stack(frame, limit=24)
+        summary: List[str] = []
+        for fs in extracted:
+            fname = fs.filename.replace("\\", "/")
+            # Shorten path for readability
+            marker = "/server/"
+            idx = fname.lower().rfind(marker)
+            short_f = fname[idx + 1:] if idx >= 0 else os.path.basename(fname)
+            summary.append(f"{short_f}:{fs.lineno} ({fs.name})")
+        # Prefer the deepest 10 frames where blocking actually happens
+        return summary[-10:]
+    except Exception:
+        return []
+
+
+def _start_stall_sampler_thread() -> None:
+    """
+    OS daemon thread that monitors `_loop_heartbeat_monotonic` independently of asyncio.
+    Whenever the event loop is frozen >= 350ms, captures the EXACT live Python stack trace
+    of the event-loop thread so synchronous blockers are immediately attributed to file:line.
+    """
+    global _stall_sampler_started
+    if _stall_sampler_started:
+        return
+    _stall_sampler_started = True
+
+    def _sampler():
+        global _latest_stall_stack
+        last_captured_beat = 0.0
+        while True:
+            time.sleep(0.20)
+            hb = _loop_heartbeat_monotonic
+            tid = _event_loop_thread_id
+            if hb <= 0.0 or tid is None:
+                continue
+            blocked_ms = (time.monotonic() - hb) * 1000.0
+            if blocked_ms >= 350.0 and hb != last_captured_beat:
+                last_captured_beat = hb
+                stack_frames = _capture_thread_stack_summary(tid)
+                with _stall_stack_lock:
+                    _latest_stall_stack = {
+                        "captured_at": datetime.now().isoformat(),
+                        "blocked_ms_at_sample": round(blocked_ms, 1),
+                        "frames": stack_frames,
+                    }
+
+    t = threading.Thread(target=_sampler, name="EventLoopStallSampler", daemon=True)
+    t.start()
+
+
 def register_inflight(method: str, path: str, query: str = "") -> str:
     req_id = uuid.uuid4().hex[:10]
+    now_m = time.monotonic()
+    route_key = _normalize_route_key(method, path)
+    storm_alert: Optional[Dict[str, Any]] = None
+
     with _inflight_lock:
         _inflight_requests[req_id] = {
             "id": req_id,
             "method": method,
             "path": path,
+            "route_key": route_key,
             "query": query[:120],
-            "started_at": time.monotonic(),
+            "started_at": now_m,
             "started_iso": datetime.now().isoformat(),
         }
+        st = _route_stats.get(route_key)
+        if st is None:
+            if len(_route_stats) < 256:
+                st = {"route": route_key, "count": 0, "slow_count": 0, "max_ms": 0.0, "last_ms": 0.0}
+                _route_stats[route_key] = st
+        if st is not None:
+            st["count"] += 1
+
+        # Request-storm detection (ignore streams & static frame thumbnail/image gallery fetches)
+        is_stream_or_asset = (
+            "/stream" in path
+            or "/live-stream" in path
+            or "/ws" in path
+            or path.endswith("/thumbnail")
+            or path.endswith("/image")
+        )
+        if not is_stream_or_asset:
+            exact_key = f"{method} {path}"
+            dq = _route_window_ts.get(exact_key)
+            if dq is None:
+                if len(_route_window_ts) >= 256:
+                    _route_window_ts.clear()
+                dq = collections.deque(maxlen=64)
+                _route_window_ts[exact_key] = dq
+            dq.append(now_m)
+            while dq and (now_m - dq[0]) > 5.0:
+                dq.popleft()
+            concurrent_same = sum(
+                1 for item in _inflight_requests.values()
+                if item.get("method") == method and item.get("path") == path
+            )
+            # Trigger storm alert when >=12 hits in 5s OR >=4 simultaneous in-flight requests to the exact same path
+            if len(dq) >= 12 or concurrent_same >= 4:
+                last_log = _route_storm_last_logged.get(exact_key, 0.0)
+                if (now_m - last_log) >= 10.0:
+                    _route_storm_last_logged[exact_key] = now_m
+                    _metrics_summary["request_storm_count"] += 1
+                    storm_alert = {
+                        "ts": datetime.now().isoformat(),
+                        "route": route_key,
+                        "path": exact_key,
+                        "hits_5s": len(dq),
+                        "concurrent_inflight": concurrent_same,
+                    }
+                    _recent_request_storms.appendleft(storm_alert)
+
     _metrics_summary["total_requests"] += 1
+    if storm_alert is not None:
+        logging.getLogger("matrix_capture").warning(
+            "REQUEST STORM DETECTED: %s (%d reqs/5s, %d concurrent in-flight) — possible React useEffect fetch loop or client retry flood",
+            storm_alert["route"],
+            storm_alert["hits_5s"],
+            storm_alert["concurrent_inflight"],
+        )
     return req_id
 
 
 def finish_inflight(req_id: str, status_code: int, duration_ms: float, error_msg: str = "") -> None:
     with _inflight_lock:
         info = _inflight_requests.pop(req_id, None)
+        if info is not None:
+            rk = info.get("route_key")
+            st = _route_stats.get(rk) if rk else None
+            if st is not None:
+                st["last_ms"] = round(duration_ms, 1)
+                if duration_ms > st["max_ms"]:
+                    st["max_ms"] = round(duration_ms, 1)
+                if duration_ms >= 750.0:
+                    st["slow_count"] += 1
     path = info["path"] if info else "?"
     method = info["method"] if info else "?"
     logger = logging.getLogger("matrix_capture")
@@ -276,23 +428,33 @@ def snapshot_inflight_requests() -> List[Dict[str, Any]]:
         return sorted(out, key=lambda x: -x["elapsed_ms"])
 
 
-async def event_loop_watchdog_loop(interval_s: float = 1.0, warn_lag_ms: float = 250.0) -> None:
+async def event_loop_watchdog_loop(interval_s: float = 0.5, warn_lag_ms: float = 250.0) -> None:
     """
-    Continuously measures real asyncio event-loop scheduling lag.
-    Whenever synchronous CPU/disk work blocks the loop, immediately logs the exact
-    stall duration, in-flight requests, memory footprint, and thread count.
+    Continuously measures real asyncio event-loop scheduling lag AND feeds an independent
+    OS daemon sampler thread so any synchronous blocker is attributed to its exact `file:line`.
     """
+    global _event_loop_thread_id, _loop_heartbeat_monotonic, _latest_stall_stack
+    global _baseline_private_mb, _peak_private_mb
+
     logger = logging.getLogger("matrix_capture")
     install_asyncio_exception_handler()
+    _event_loop_thread_id = threading.get_ident()
+    _loop_heartbeat_monotonic = time.monotonic()
+    _start_stall_sampler_thread()
+
     last_mem_log_ts = time.monotonic()
+    mem_growth_warned = False
 
     while True:
         t0 = time.monotonic()
+        _loop_heartbeat_monotonic = t0
         try:
             await asyncio.sleep(interval_s)
         except asyncio.CancelledError:
             break
-        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        now_m = time.monotonic()
+        _loop_heartbeat_monotonic = now_m
+        elapsed_ms = (now_m - t0) * 1000.0
         lag_ms = max(0.0, elapsed_ms - (interval_s * 1000.0))
         _metrics_summary["last_loop_lag_ms"] = round(lag_ms, 1)
         if lag_ms > _metrics_summary["max_loop_lag_ms"]:
@@ -303,7 +465,13 @@ async def event_loop_watchdog_loop(interval_s: float = 1.0, warn_lag_ms: float =
             now_iso = datetime.now().isoformat()
             _metrics_summary["last_stall_at"] = now_iso
             mem = get_process_memory_mb()
+            if mem["private_mb"] > _peak_private_mb:
+                _peak_private_mb = mem["private_mb"]
             inflight = snapshot_inflight_requests()[:8]
+            with _stall_stack_lock:
+                sampled_stack = _latest_stall_stack
+                _latest_stall_stack = None
+            stack_frames = (sampled_stack or {}).get("frames") or []
             stall_rec = {
                 "ts": now_iso,
                 "lag_ms": round(lag_ms, 1),
@@ -311,45 +479,80 @@ async def event_loop_watchdog_loop(interval_s: float = 1.0, warn_lag_ms: float =
                 "private_mb": mem["private_mb"],
                 "threads": mem["active_threads"],
                 "inflight": inflight,
+                "blocked_stack": stack_frames,
             }
             _recent_loop_stalls.appendleft(stall_rec)
             inflight_str = ", ".join(f"{r['method']} {r['path']} ({r['elapsed_ms']:.0f}ms)" for r in inflight) or "none (background task)"
+            stack_str = " -> ".join(stack_frames[-5:]) if stack_frames else "unattributed (<350ms)"
             level = logging.ERROR if lag_ms >= 1000.0 else logging.WARNING
             logger.log(
                 level,
-                "EVENT LOOP STALL: %.1fms lag | rss=%.1fMB private=%.1fMB threads=%d | inflight=[%s]",
-                lag_ms, mem["rss_mb"], mem["private_mb"], mem["active_threads"], inflight_str,
+                "EVENT LOOP STALL: %.1fms lag | rss=%.1fMB private=%.1fMB threads=%d | inflight=[%s] | stack=[%s]",
+                lag_ms, mem["rss_mb"], mem["private_mb"], mem["active_threads"], inflight_str, stack_str,
             )
 
-        # Periodic 5-minute health heartbeat to backend.log (and warning if private memory > 1.8 GB)
-        now_m = time.monotonic()
+        # Capture post-warmup memory baseline after 30s uptime
+        uptime_s = time.time() - _start_time
+        if _baseline_private_mb is None and uptime_s >= 30.0:
+            m_b = get_process_memory_mb()
+            _baseline_private_mb = m_b["private_mb"]
+            _peak_private_mb = max(_peak_private_mb, _baseline_private_mb)
+
+        # Periodic 5-minute health heartbeat to backend.log (and warning if private memory grows >500MB or >1.8GB)
         if now_m - last_mem_log_ts >= 300.0:
             last_mem_log_ts = now_m
             mem = get_process_memory_mb()
-            lvl = logging.WARNING if mem["private_mb"] >= 1800.0 else logging.INFO
+            if mem["private_mb"] > _peak_private_mb:
+                _peak_private_mb = mem["private_mb"]
+            delta_mb = round(mem["private_mb"] - (_baseline_private_mb or mem["private_mb"]), 1)
+            growth_per_hr = round(delta_mb / max(uptime_s / 3600.0, 1.0 / 60.0), 1)
+            lvl = logging.WARNING if (mem["private_mb"] >= 1800.0 or delta_mb >= 500.0) else logging.INFO
             logger.log(
                 lvl,
-                "HEALTH HEARTBEAT: uptime=%.0fs rss=%.1fMB private=%.1fMB threads=%d reqs=%d stalls=%d 5xx=%d",
-                time.time() - _start_time,
+                "HEALTH HEARTBEAT: uptime=%.0fs rss=%.1fMB private=%.1fMB (delta=%+.1fMB, %.1fMB/hr) threads=%d reqs=%d stalls=%d storms=%d 5xx=%d",
+                uptime_s,
                 mem["rss_mb"],
                 mem["private_mb"],
+                delta_mb,
+                growth_per_hr,
                 mem["active_threads"],
                 _metrics_summary["total_requests"],
                 _metrics_summary["loop_stall_count"],
+                _metrics_summary["request_storm_count"],
                 _metrics_summary["error_5xx_count"],
             )
+            if delta_mb >= 500.0 and not mem_growth_warned:
+                mem_growth_warned = True
+                record_error("memory_growth_alert", f"Private memory grew +{delta_mb:.1f}MB above baseline ({_baseline_private_mb:.1f}MB -> {mem['private_mb']:.1f}MB)")
 
 
 def get_runtime_diagnostics_snapshot() -> Dict[str, Any]:
     mem = get_process_memory_mb()
+    uptime_s = round(time.time() - _start_time, 1)
+    base_mb = _baseline_private_mb if _baseline_private_mb is not None else mem["private_mb"]
+    delta_mb = round(mem["private_mb"] - base_mb, 1)
+    growth_per_hr = round(delta_mb / max(uptime_s / 3600.0, 1.0 / 60.0), 1)
+    with _inflight_lock:
+        top_routes = sorted(
+            _route_stats.values(),
+            key=lambda x: (-x["slow_count"], -x["count"]),
+        )[:15]
     return {
         "status": "ok",
-        "uptime_seconds": round(time.time() - _start_time, 1),
+        "uptime_seconds": uptime_s,
         "log_file": str(BACKEND_LOG_PATH),
         "crash_log_file": str(CRASH_LOG_PATH),
-        "process": mem,
+        "process": {
+            **mem,
+            "baseline_private_mb": round(base_mb, 1),
+            "peak_private_mb": round(max(_peak_private_mb, mem["private_mb"]), 1),
+            "private_delta_mb": delta_mb,
+            "private_growth_mb_per_hour": growth_per_hr,
+        },
         "summary": dict(_metrics_summary),
+        "top_routes": top_routes,
         "inflight_requests": snapshot_inflight_requests(),
+        "recent_request_storms": list(_recent_request_storms)[:20],
         "recent_loop_stalls": list(_recent_loop_stalls)[:25],
         "recent_slow_requests": list(_recent_slow_requests)[:25],
         "recent_errors": list(_recent_errors)[:25],

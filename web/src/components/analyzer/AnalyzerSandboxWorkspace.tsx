@@ -155,71 +155,123 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
 
   // Right pane split / preview state
   const [previewKey, setPreviewKey] = useState(0);
+  const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const editorContainerRef = useRef<HTMLDivElement>(null);
 
-  const applyWorkspacePayload = useCallback(
-    (data: any) => {
-      const files: VfsFileEntry[] = Array.isArray(data.vfs_files) ? data.vfs_files : [];
-      setVfsFiles(files);
-      const diags: CompilerDiagnostic[] =
-        data.compiler_diagnostics || data.diagnostics || data.compilation_summary?.diagnostics || [];
-      setDiagnostics(Array.isArray(diags) ? diags : []);
-      setCompilationSummary(data.compilation_summary || null);
-      setTagParseReport(data.tag_parse_report || null);
-      setLineToFrameMap(
-        data.global_md_line_to_frame ||
-          data.global_md_line_to_frame_id ||
-          data.line_to_frame_map?.by_md_line ||
-          data.line_to_frame_map ||
-          {}
-      );
-      setHierarchicalLineMap(data.hierarchical_line_map || null);
-      setDiffFiles(Array.isArray(data.diff_files) ? data.diff_files : []);
-      setFilenameRepairs(Array.isArray(data.filename_repairs) ? data.filename_repairs : []);
-      setStructuralAnomalies(Array.isArray(data.structural_anomalies) ? data.structural_anomalies : []);
-      setBundleAttributeAudit(
-        data.bundle_attribute_audit?.extracted_files_count !== undefined
-          ? data.bundle_attribute_audit
-          : null
-      );
-      setRootCauseAnalyses(Array.isArray(data.root_cause_analyses) ? data.root_cause_analyses : []);
-      const scoresObj: OcrAndCorrectionScores | null =
-        data.ocr_and_correction_scores?.raw_ocr_score_pct !== undefined
-          ? data.ocr_and_correction_scores
-          : null;
-      setOcrScores(scoresObj);
-      onScoresUpdated?.(scoresObj);
-
-      if (files.length > 0) {
-        setSelectedFilePath((curr) => {
-          const match = files.find((f) => f.normalized_path === curr || f.path === curr);
-          const chosen = match || files[0];
-          setEditorLines((chosen.content || '').split('\n'));
-          setIsDirty(false);
-          return chosen.normalized_path || chosen.path;
-        });
-      }
-    },
-    [onScoresUpdated]
-  );
-
-  const fetchWorkspace = useCallback(async () => {
-    setIsLoadingWorkspace(true);
-    try {
-      const res = await fetch(`${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}`);
-      if (res.ok) {
-        const data = await res.json();
-        applyWorkspacePayload(data);
-      }
-    } catch {
-      // Ignore transient network errors
-    } finally {
-      setIsLoadingWorkspace(false);
-    }
-  }, [apiBase, effectivePid, applyWorkspacePayload]);
+  // Stabilize callback props & mutable editor refs so parent polling re-renders
+  // NEVER re-trigger workspace or loupe fetches (prevents browser socket exhaustion).
+  const onScoresUpdatedRef = useRef(onScoresUpdated);
+  const onDocumentUpdatedRef = useRef(onDocumentUpdated);
+  const onClearInitialTargetRef = useRef(onClearInitialTarget);
+  const activeFileRef = useRef<VfsFileEntry | null>(null);
+  const isDirtyRef = useRef(false);
+  const workspaceAbortRef = useRef<AbortController | null>(null);
+  const loupeAbortRef = useRef<AbortController | null>(null);
+  const lastLoadedWorkspaceKeyRef = useRef<string>('');
+  const lastFetchedLoupeKeyRef = useRef<string>('');
 
   useEffect(() => {
-    fetchWorkspace();
+    onScoresUpdatedRef.current = onScoresUpdated;
+  }, [onScoresUpdated]);
+  useEffect(() => {
+    onDocumentUpdatedRef.current = onDocumentUpdated;
+  }, [onDocumentUpdated]);
+  useEffect(() => {
+    onClearInitialTargetRef.current = onClearInitialTarget;
+  }, [onClearInitialTarget]);
+  useEffect(() => {
+    isDirtyRef.current = isDirty;
+  }, [isDirty]);
+
+  const applyWorkspacePayload = useCallback((data: any) => {
+    const files: VfsFileEntry[] = Array.isArray(data.vfs_files) ? data.vfs_files : [];
+    setVfsFiles(files);
+    const diags: CompilerDiagnostic[] =
+      data.compiler_diagnostics || data.diagnostics || data.compilation_summary?.diagnostics || [];
+    setDiagnostics(Array.isArray(diags) ? diags : []);
+    setCompilationSummary(data.compilation_summary || null);
+    setTagParseReport(data.tag_parse_report || null);
+    setLineToFrameMap(
+      data.global_md_line_to_frame ||
+        data.global_md_line_to_frame_id ||
+        data.line_to_frame_map?.by_md_line ||
+        data.line_to_frame_map ||
+        {}
+    );
+    setHierarchicalLineMap(data.hierarchical_line_map || null);
+    setDiffFiles(Array.isArray(data.diff_files) ? data.diff_files : []);
+    setFilenameRepairs(Array.isArray(data.filename_repairs) ? data.filename_repairs : []);
+    setStructuralAnomalies(Array.isArray(data.structural_anomalies) ? data.structural_anomalies : []);
+    setBundleAttributeAudit(
+      data.bundle_attribute_audit?.extracted_files_count !== undefined
+        ? data.bundle_attribute_audit
+        : null
+    );
+    setRootCauseAnalyses(Array.isArray(data.root_cause_analyses) ? data.root_cause_analyses : []);
+    const scoresObj: OcrAndCorrectionScores | null =
+      data.ocr_and_correction_scores?.raw_ocr_score_pct !== undefined
+        ? data.ocr_and_correction_scores
+        : null;
+    setOcrScores(scoresObj);
+    onScoresUpdatedRef.current?.(scoresObj);
+    setWorkspaceVersion((v) => v + 1);
+
+    if (files.length > 0) {
+      setSelectedFilePath((curr) => {
+        const match = files.find((f) => f.normalized_path === curr || f.path === curr);
+        const chosen = match || files[0];
+        if (!isDirtyRef.current || !match) {
+          setEditorLines((chosen.content || '').split('\n'));
+          setIsDirty(false);
+        }
+        return chosen.normalized_path || chosen.path;
+      });
+    }
+  }, []);
+
+  const fetchWorkspace = useCallback(
+    async (force = false) => {
+      const wsKey = `${apiBase}::${effectivePid}`;
+      if (!force && lastLoadedWorkspaceKeyRef.current === wsKey) return;
+      lastLoadedWorkspaceKeyRef.current = wsKey;
+
+      workspaceAbortRef.current?.abort();
+      const controller = new AbortController();
+      workspaceAbortRef.current = controller;
+
+      setIsLoadingWorkspace(true);
+      try {
+        const res = await fetch(
+          `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}`,
+          { signal: controller.signal }
+        );
+        if (res.ok && !controller.signal.aborted) {
+          const data = await res.json();
+          if (!controller.signal.aborted) {
+            applyWorkspacePayload(data);
+          }
+        }
+      } catch {
+        // Ignore aborts / transient network errors; allow retry if key failed before loading
+        if (!controller.signal.aborted && lastLoadedWorkspaceKeyRef.current === wsKey) {
+          lastLoadedWorkspaceKeyRef.current = '';
+        }
+      } finally {
+        if (workspaceAbortRef.current === controller) {
+          setIsLoadingWorkspace(false);
+        }
+      }
+    },
+    [apiBase, effectivePid, applyWorkspacePayload]
+  );
+
+  useEffect(() => {
+    lastFetchedLoupeKeyRef.current = '';
+    fetchWorkspace(false);
+    return () => {
+      workspaceAbortRef.current?.abort();
+      loupeAbortRef.current?.abort();
+    };
   }, [fetchWorkspace]);
 
   const activeFile = useMemo(() => {
@@ -229,6 +281,10 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       null
     );
   }, [vfsFiles, selectedFilePath]);
+
+  useEffect(() => {
+    activeFileRef.current = activeFile;
+  }, [activeFile]);
 
   const handleSelectFile = useCallback(
     (file: VfsFileEntry, targetLine = 1, nextViewMode?: 'bridge' | 'editor' | 'diff' | 'lineage') => {
@@ -262,13 +318,23 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         handleSelectFile(found, initialTarget.fileLine || 1, initialTarget.viewMode);
       }
     }
-    onClearInitialTarget?.();
-  }, [initialTarget, vfsFiles, handleSelectFile, onClearInitialTarget]);
+    onClearInitialTargetRef.current?.();
+  }, [initialTarget, vfsFiles, handleSelectFile]);
 
-  // Fetch Original Screen Capture Loupe for currently focused line
+  // Fetch Original Screen Capture Loupe for currently focused line (deduplicated & abortable)
   const fetchLoupeForLine = useCallback(
-    async (globalMdLine: number, runVlm = false, applyPatch = false) => {
+    async (globalMdLine: number, runVlm = false, applyPatch = false, forceRefresh = false) => {
       if (!globalMdLine || globalMdLine <= 0) return;
+      const loupeKey = `${effectivePid}:${globalMdLine}`;
+      if (!forceRefresh && !runVlm && !applyPatch && lastFetchedLoupeKeyRef.current === loupeKey) {
+        return;
+      }
+      lastFetchedLoupeKeyRef.current = loupeKey;
+
+      loupeAbortRef.current?.abort();
+      const controller = new AbortController();
+      loupeAbortRef.current = controller;
+
       setIsLoadingLoupe(true);
       try {
         const res = await fetch(
@@ -276,6 +342,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
+            signal: controller.signal,
             body: JSON.stringify({
               global_md_line: globalMdLine,
               run_vlm: runVlm,
@@ -283,63 +350,73 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             }),
           }
         );
-        if (res.ok) {
+        if (res.ok && !controller.signal.aborted) {
           const data: LineLoupeData = await res.json();
+          if (controller.signal.aborted) return;
           setLoupeData(data);
-          if (applyPatch && data.re_transcribed_text !== undefined && activeFile) {
-            const relIdx = globalMdLine - activeFile.start_md_line;
-            if (relIdx >= 0 && relIdx < editorLines.length) {
-              const nextLines = [...editorLines];
-              nextLines[relIdx] = data.re_transcribed_text;
-              setEditorLines(nextLines);
+          const curFile = activeFileRef.current;
+          if (applyPatch && data.re_transcribed_text !== undefined && curFile) {
+            const relIdx = globalMdLine - curFile.start_md_line;
+            if (relIdx >= 0) {
+              setEditorLines((prevLines) => {
+                if (relIdx >= prevLines.length) return prevLines;
+                const nextLines = [...prevLines];
+                nextLines[relIdx] = data.re_transcribed_text;
+                return nextLines;
+              });
               setIsDirty(true);
             }
-            onDocumentUpdated?.();
+            onDocumentUpdatedRef.current?.();
           }
         }
       } catch {
-        // Ignore if frame image isn't on disk
+        if (!controller.signal.aborted && lastFetchedLoupeKeyRef.current === loupeKey) {
+          lastFetchedLoupeKeyRef.current = '';
+        }
       } finally {
-        setIsLoadingLoupe(false);
+        if (loupeAbortRef.current === controller) {
+          setIsLoadingLoupe(false);
+        }
       }
     },
-    [apiBase, effectivePid, activeFile, editorLines, onDocumentUpdated]
+    [apiBase, effectivePid]
   );
 
   // On-demand per-file hierarchical lineage lookup (~5-15 KB per selected file)
   const [fetchedFileLineMap, setFetchedFileLineMap] = useState<Record<string, HierarchicalLineRecord>>({});
+  const activeFileKey = (activeFile?.normalized_path || activeFile?.path || '').replace(/^\/+/, '');
+  const hasInlineFileMap = Boolean(activeFileKey && hierarchicalLineMap?.by_file?.[activeFileKey]);
 
   useEffect(() => {
-    const key = (activeFile?.normalized_path || activeFile?.path || '').replace(/^\/+/, '');
-    if (!key) {
+    if (!activeFileKey) {
       setFetchedFileLineMap({});
       return;
     }
-    if (hierarchicalLineMap?.by_file?.[key]) {
-      setFetchedFileLineMap(hierarchicalLineMap.by_file[key]);
+    if (hasInlineFileMap) {
+      setFetchedFileLineMap(hierarchicalLineMap?.by_file?.[activeFileKey] || {});
       return;
     }
-    let cancelled = false;
+    const controller = new AbortController();
     fetch(
-      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/frame-correlations?file_path=${encodeURIComponent(key)}`
+      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/frame-correlations?file_path=${encodeURIComponent(activeFileKey)}`,
+      { signal: controller.signal }
     )
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!cancelled && d?.file_lines) {
+        if (!controller.signal.aborted && d?.file_lines) {
           setFetchedFileLineMap(d.file_lines);
         }
       })
       .catch(() => {});
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [apiBase, effectivePid, activeFile?.normalized_path, activeFile?.path, hierarchicalLineMap]);
+  }, [apiBase, effectivePid, activeFileKey, hasInlineFileMap, workspaceVersion]);
 
   const activeFileLineMap = useMemo<Record<string, HierarchicalLineRecord>>(() => {
-    const key = (activeFile?.normalized_path || activeFile?.path || '').replace(/^\/+/, '');
-    if (!key) return {};
-    return hierarchicalLineMap?.by_file?.[key] || fetchedFileLineMap || {};
-  }, [activeFile, hierarchicalLineMap, fetchedFileLineMap]);
+    if (!activeFileKey) return {};
+    return hierarchicalLineMap?.by_file?.[activeFileKey] || fetchedFileLineMap || {};
+  }, [activeFileKey, hierarchicalLineMap, fetchedFileLineMap]);
 
   const currentLineRecord: HierarchicalLineRecord | null =
     activeFileLineMap[String(focusedFileLine)] || null;
@@ -351,8 +428,8 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   useEffect(() => {
     if (showLoupe && currentGlobalMdLine > 0) {
       const t = window.setTimeout(() => {
-        fetchLoupeForLine(currentGlobalMdLine, false, false);
-      }, 90);
+        fetchLoupeForLine(currentGlobalMdLine, false, false, false);
+      }, 150);
       return () => window.clearTimeout(t);
     }
   }, [showLoupe, currentGlobalMdLine, fetchLoupeForLine]);
@@ -371,6 +448,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       );
       if (res.ok) {
         const data = await res.json();
+        lastFetchedLoupeKeyRef.current = '';
         applyWorkspacePayload(data);
         setPreviewKey((k) => k + 1);
       }

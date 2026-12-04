@@ -1,0 +1,41 @@
+{
+  "result": {
+    "code": O.
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId": "mock-correlation-id",
+    "errors": []
+  },
+   "payload": {
+    "Name": "mock-insurance-provider-adapter",
+    "Version": "1.0.0",
+    "APIVersion": "1.0.0",
+    "StartTimestamp": "2026-01-01T00:00:00.000Z",
+    "IPAHostService": "http://mock-ipa-service/dlxapi/mock-insurance-provider-adapter-service",
+    "Vault": "mock-vault",
+    "LifeSA": "MOCK-LIFE-SA",
+     "LifeAuthPwd": "Synthetic mock credential",
+    "LifeTokenUrl": "https://mock-auth.example.invalid/token",
+    "LifeTokenclient": "mock-life-token-client",
+    "LifeQuoteService": "https://mock-quote.example.invalid",
+    "LifeApplicationService": "https://mock-application.example.invalid",
+    "PartnerAPI":"https://mock-partner.example.invalid",
+    "OrganizationAPI": "https://mock-organization.example.invalid",
+    "LifeSubscriptionKey": "mock-life-subscription-key",
+    "sigApiService": "https://mock-signature.example.invalid",
+    "SigApiSubscriptionKey": "mock-signature-subscription-key",
+    "EnableMockHealthQuestions": "true",
+    "Database": "mock-database.example.invalid - mock_insurance_adapter",
+    "EventHubEntityStateEndpoint": "mock-eventhub.example.invalid",
+    "EventHubEntityStateName": "mock-entity-state-eventhub",
+    "FICacheDays":"7",
+    "OrgCacheDays":"7",
+    "FIRecords": 16,
+    "OrgRecords": 7.
+    "MockHealthQuestionSets": 6,
+    "HealthQuestionRecordsCached": 4,
+    "BlobstorageAccount": "mock-storage-account",
+    "BlobstorageContainer": "mock-insurance-app",
+    "BlobstorageFile": "mock-test-file"
+  }
+}

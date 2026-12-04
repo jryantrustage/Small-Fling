@@ -13,6 +13,7 @@ Provides:
 
 import asyncio
 import base64
+import collections
 import json
 import subprocess
 import tempfile
@@ -563,6 +564,11 @@ def _vlm_retranscribe_line_crop_sync(
     return fallback_text
 
 
+_LOUPE_VERIFY_CACHE_LOCK = threading.Lock()
+_LOUPE_VERIFY_CACHE: "collections.OrderedDict[Tuple[str, int, str, str], Dict[str, Any]]" = collections.OrderedDict()
+_LOUPE_VERIFY_CACHE_MAX = 64
+
+
 def verify_line_from_frame_slice_sync(
     project_id: Optional[str],
     global_md_line: int,
@@ -592,6 +598,14 @@ def verify_line_from_frame_slice_sync(
                 current_ocr_text = str((db_lines[ln] or {}).get("text", ""))
         except Exception:
             pass
+
+    cache_key = (str(pid or ""), ln, str(frame_id_override or ""), current_ocr_text)
+    if not run_vlm and not apply_patch:
+        with _LOUPE_VERIFY_CACHE_LOCK:
+            cached = _LOUPE_VERIFY_CACHE.get(cache_key)
+            if cached is not None:
+                _LOUPE_VERIFY_CACHE.move_to_end(cache_key)
+                return dict(cached)
 
     fid, img_path, line_bbox, gutter_bbox = resolve_frame_and_bbox_for_md_line(
         ln,
@@ -711,7 +725,7 @@ def verify_line_from_frame_slice_sync(
             except Exception:
                 pass
 
-    return {
+    result_payload = {
         "status": "ok",
         "project_id": pid,
         "global_md_line": ln,
@@ -730,3 +744,12 @@ def verify_line_from_frame_slice_sync(
         "cropped_data_url": cropped_data_url,
         "slice_path": slice_disk_path,
     }
+    with _LOUPE_VERIFY_CACHE_LOCK:
+        if apply_patch:
+            _LOUPE_VERIFY_CACHE.pop(cache_key, None)
+        elif not run_vlm:
+            _LOUPE_VERIFY_CACHE[cache_key] = dict(result_payload)
+            _LOUPE_VERIFY_CACHE.move_to_end(cache_key)
+            while len(_LOUPE_VERIFY_CACHE) > _LOUPE_VERIFY_CACHE_MAX:
+                _LOUPE_VERIFY_CACHE.popitem(last=False)
+    return result_payload

@@ -1,0 +1,49 @@
+import { Router } from 'express';
+
+import HttpstatusCodes from '#src/common/constants/HttpstatusCodes.ts';
+import Paths from '#src/common/constants/Paths/index.ts';
+import PartnerService from '#src/services/PartnerService.ts';
+
+/ /  / /
+                                   CONSTANTS
+//  / /
+
+const P = {
+  FINANCIAL_INSTITUTIONS: Paths.Partner.FinancialInstitutions.PATH,
+  METADATA: Paths.Partner.Metadata.PATH,
+  CARRIERS: Paths.Partner.Carriers.PATH,
+  as const;
+
+/ /  / /
+                                     EXEC
+/ /  / /
+
+const router = Router();
+
+router.get<{ routingNumber: string }>(P.FINANCIAL_INSTITUTIONS, async (req, res) => {
+  const response = await PartnerService.getFinancialInstitution(
+    req.params.routingNumber
+  };
+  res.status(HttpStatusCodes.Ok).json(response);
+});
+
+router.get<{ partnercode: string }>(P.METADATA, async (req, res) => {
+  const response = await PartnerService.getMetadata(
+    req.params.partnercode
+  };
+  res.status(HttpStatusCodes.Ok).json(response);
+});
+
+// Get all carriers
+router.get(P.CARRIERS, async (reg, res) => {
+  const carriers = await PartnerService.getCarriers();
+  res.status(HttpStatusCodes.Ok).json(carriers);
+});
+
+
+
+/ /  / /
+                                    EXPORT
+/ /  / /
+
+export default router;

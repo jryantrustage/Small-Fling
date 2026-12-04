@@ -97,17 +97,21 @@ class TeamsMarkdownVisibleClassifier(BaseClassifier):
         except Exception:
             pass
 
-        # Use Visual State classifier to differentiate directory list vs viewer
+        # Use Visual State classifier to differentiate directory list vs viewer (ALWAYS off-loop; skip on standby canvas!)
         viewport_state = "unknown"
-        if not has_header_or_gutter and img is not None:
+        if not has_header_or_gutter and not is_standby and img is not None:
             try:
                 from services.visual_state_service import classify_editor_viewport
-                snap_bytes = context.image_bytes
-                if not snap_bytes and img is not None:
-                    _, enc = cv2.imencode(".png", img)
-                    snap_bytes = enc.tobytes()
-                if snap_bytes:
-                    vqa_res = classify_editor_viewport(snap_bytes)
+
+                def _run_vqa_viewport(raw_b, cv_im):
+                    sb = raw_b
+                    if not sb and cv_im is not None:
+                        _, enc = cv2.imencode(".png", cv_im)
+                        sb = enc.tobytes()
+                    return classify_editor_viewport(sb) if sb else None
+
+                vqa_res = await asyncio.to_thread(_run_vqa_viewport, context.image_bytes, img)
+                if vqa_res:
                     viewport_state = vqa_res.get("state", "unknown")
                     if vqa_res.get("is_viewer_active"):
                         has_header_or_gutter = True
@@ -297,9 +301,23 @@ class EditModeClassifier(BaseClassifier):
 
         # 1. Ground truth check: In Teams markdown editor, Edit Mode displays the code line number gutter.
         # Preview mode renders formatted markdown without gutter numbers.
+        # Reuse alignment_data gutter verification first to avoid duplicate RapidOCR calls, otherwise offload off-loop.
+        align_data = context.alignment_data or {}
+        if int(align_data.get("first_line_number") or 0) > 0 and align_data.get("boxes", {}).get("first_line", {}).get("passed") is True:
+            return ClassificationResult(
+                classifier_id=self.id,
+                issue_detected=False,
+                issue_name=self.issue_description,
+                fix_name=self.fix_description,
+                severity=self.severity,
+                details=f"Editor is in active single-pane edit mode (alignment verified gutter Ln {align_data.get('first_line_number')})",
+                target_coordinates=None,
+                metadata={"edit_mode_active": True, "split_screen_detected": False, "gutter_cached": True}
+            )
+
         if img is not None:
             from ocr_engine import find_gutter_numbers_cluster
-            cluster = find_gutter_numbers_cluster(img)
+            cluster = await asyncio.to_thread(find_gutter_numbers_cluster, img)
             if cluster and len(cluster) >= 1:
                 # Gutter numbers are clearly present in the left margin -> Editor is verified in Edit Mode!
                 return ClassificationResult(
@@ -473,8 +491,28 @@ class ModalOverlayClassifier(BaseClassifier):
                 details="No image available for modal check"
             )
 
-        # 1. Check for Teams floating mini-modal / toast pop-ups (with 'X' close button)
-        mini_res = detect_mini_modal_popups(img)
+        # 1. Check for Teams floating mini-modal / toast pop-ups (offloaded off event loop)
+        def _detect_modals_sync(cv_im):
+            m_res = detect_mini_modal_popups(cv_im)
+            if m_res.get("detected"):
+                return m_res, False, "No modal or mini-popup detected over teams markdown", None
+            h_i, w_i = cv_im.shape[:2]
+            gray_i = cv2.cvtColor(cv_im[int(h_i * 0.20):int(h_i * 0.80), int(w_i * 0.20):int(w_i * 0.80)], cv2.COLOR_BGR2GRAY)
+            conts_i, _ = cv2.findContours(cv2.Canny(gray_i, 50, 150), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            h_mod, det_s, t_coords = False, "No modal or mini-popup detected over teams markdown", None
+            min_a = (h_i * 0.25) * (w_i * 0.25)
+            for cnt_i in conts_i:
+                xi, yi, cwi, chi = cv2.boundingRect(cnt_i)
+                if cwi > w_i * 0.60 or chi > h_i * 0.60:
+                    continue
+                if (cwi * chi) > min_a and 0.4 < (cwi / max(1, chi)) < 3.0:
+                    h_mod = True
+                    t_coords = (int(w_i * 0.20 + xi + cwi / 2), int(h_i * 0.20 + yi + chi / 2))
+                    det_s = f"Modal dialog bounding box detected ({cwi}x{chi} px) over editor"
+                    break
+            return m_res, h_mod, det_s, t_coords
+
+        mini_res, has_modal, details, target_coords = await asyncio.to_thread(_detect_modals_sync, img)
         if mini_res.get("detected"):
             popups = mini_res.get("popups", [])
             first_close = tuple(popups[0]["close_button"]) if popups else None
@@ -492,23 +530,6 @@ class ModalOverlayClassifier(BaseClassifier):
                     "close_targets": mini_res.get("close_targets", [])
                 }
             )
-
-        # 2. Check for large centered modal dialogs
-        h, w = img.shape[:2]
-        gray = cv2.cvtColor(img[int(h * 0.20):int(h * 0.80), int(w * 0.20):int(w * 0.80)], cv2.COLOR_BGR2GRAY)
-        contours, _ = cv2.findContours(cv2.Canny(gray, 50, 150), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-
-        has_modal, details, target_coords = False, "No modal or mini-popup detected over teams markdown", None
-        min_area = (h * 0.25) * (w * 0.25)
-        for cnt in contours:
-            x, y, cw, ch = cv2.boundingRect(cnt)
-            if cw > w * 0.60 or ch > h * 0.60:
-                continue
-            if (cw * ch) > min_area and 0.4 < (cw / max(1, ch)) < 3.0:
-                has_modal = True
-                target_coords = (int(w * 0.20 + x + cw / 2), int(h * 0.20 + y + ch / 2))
-                details = f"Modal dialog bounding box detected ({cw}x{ch} px) over editor"
-                break
 
         return ClassificationResult(
             classifier_id=self.id,
@@ -663,10 +684,15 @@ class Line1StuckClassifier(BaseClassifier):
         gutter = []
         try:
             from ocr_engine import find_gutter_numbers_cluster, fast_detect_gutter_bounds
-            t, _ = fast_detect_gutter_bounds(img, dpi_factor=0.75)
+
+            def _detect_l1_sync(cv_im):
+                t_val, _ = fast_detect_gutter_bounds(cv_im, dpi_factor=0.75)
+                g_val = find_gutter_numbers_cluster(cv_im, dpi_factor=0.75)
+                return t_val, g_val
+
+            t, gutter = await asyncio.to_thread(_detect_l1_sync, img)
             if t > 0:
                 top_line = t
-            gutter = find_gutter_numbers_cluster(img, dpi_factor=0.75)
             if not top_line and gutter:
                 top_line = gutter[0][1]
         except Exception as e:
@@ -766,27 +792,26 @@ class EditorCursorFocusedClassifier(BaseClassifier):
 
         is_intrinsic_focused = is_window_focused and (is_preview_served or has_input_connection)
 
-        # 2. VISUAL CHECKS (Caret / Blinking cursor detection in editor body):
-        is_visual_caret_found = False
-        caret_location = None
-        if img is not None:
-            h, w = img.shape[:2]
-            # Focus on editor document text area: below toolbar (y > 100), right of line gutter (x > 80 to x < 600)
-            doc_roi = img[int(h * 0.12):int(h * 0.50), int(w * 0.05):int(w * 0.45)]
-            if doc_roi.size > 0:
-                gray = cv2.cvtColor(doc_roi, cv2.COLOR_BGR2GRAY)
-                # Sobel horizontal gradient finds vertical lines (caret candidate)
-                grad_x = cv2.Sobel(gray, cv2.CV_16S, 1, 0, ksize=3)
-                abs_grad_x = cv2.convertScaleAbs(grad_x)
-                _, thresh = cv2.threshold(abs_grad_x, 80, 255, cv2.THRESH_BINARY)
-                contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-                for cnt in contours:
-                    x, y, cw, ch = cv2.boundingRect(cnt)
-                    # Vertical caret aspect ratio
-                    if 1 <= cw <= 4 and 12 <= ch <= 35:
-                        is_visual_caret_found = True
-                        caret_location = (int(w * 0.05) + x, int(h * 0.12) + y)
-                        break
+        # 2. VISUAL CHECKS (Caret / Blinking cursor detection in editor body, offloaded off event loop):
+        def _find_caret_sync(cv_im):
+            if cv_im is None:
+                return False, None
+            h_i, w_i = cv_im.shape[:2]
+            doc_roi = cv_im[int(h_i * 0.12):int(h_i * 0.50), int(w_i * 0.05):int(w_i * 0.45)]
+            if doc_roi.size == 0:
+                return False, None
+            gray = cv2.cvtColor(doc_roi, cv2.COLOR_BGR2GRAY)
+            grad_x = cv2.Sobel(gray, cv2.CV_16S, 1, 0, ksize=3)
+            abs_grad_x = cv2.convertScaleAbs(grad_x)
+            _, thresh = cv2.threshold(abs_grad_x, 80, 255, cv2.THRESH_BINARY)
+            contours, _ = cv2.findContours(thresh, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            for cnt in contours:
+                x, y, cw, ch = cv2.boundingRect(cnt)
+                if 1 <= cw <= 4 and 12 <= ch <= 35:
+                    return True, (int(w_i * 0.05) + x, int(h_i * 0.12) + y)
+            return False, None
+
+        is_visual_caret_found, caret_location = await asyncio.to_thread(_find_caret_sync, img)
 
         # A cursor is confirmed if intrinsic focus is established or visual caret is verified
         is_focused_and_cursor_present = is_intrinsic_focused or (is_window_focused and is_visual_caret_found)

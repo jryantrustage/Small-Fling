@@ -6,9 +6,12 @@ from the active markdown viewer to a file list, directory, or blank pane.
 
 import asyncio
 import base64
+import hashlib
 import json
 import re
 import subprocess
+import threading
+import time
 import cv2
 import numpy as np
 import requests
@@ -24,17 +27,41 @@ from ocr_engine import fast_detect_gutter_bounds
 OLLAMA_API = "http://localhost:11434/api/generate"
 OLLAMA_GENERATE_API = OLLAMA_API
 
+_VQA_CACHE_LOCK = threading.Lock()
+_VQA_VIEWPORT_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_VQA_VIEWPORT_CACHE_TTL_S = 30.0
+_OLLAMA_BACKOFF_UNTIL = 0.0
+
+
+def _visual_frame_fingerprint(image_bytes: bytes) -> str:
+    """Fast perceptual hash (~0.5ms) of a 32x18 quantized grayscale thumbnail so unchanged frames skip VLM calls."""
+    try:
+        arr = np.frombuffer(image_bytes, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
+        if img is not None and img.size > 0:
+            small = cv2.resize(img, (32, 18), interpolation=cv2.INTER_AREA)
+            quant = (small // 16).astype(np.uint8)
+            return hashlib.blake2b(quant.tobytes(), digest_size=12).hexdigest()
+    except Exception:
+        pass
+    return hashlib.blake2b(image_bytes[:8192], digest_size=12).hexdigest()
+
 
 def query_visual_model(
     image_bytes: bytes,
     prompt: str,
     model: Optional[str] = None,
     max_tokens: int = 50,
-    format_type: Optional[str] = "json"
+    format_type: Optional[str] = "json",
+    timeout_s: float = 6.0,
 ) -> str:
-    """Dispatches a fast, low-token visual question to local Ollama."""
+    """Dispatches a fast, downscaled, low-token visual question to local Ollama (always call off-loop!)."""
+    global _OLLAMA_BACKOFF_UNTIL
+    if time.monotonic() < _OLLAMA_BACKOFF_UNTIL:
+        return ""
     model_name = model or config.OLLAMA_VISION_MODEL or "minicpm-v"
-    base64_frame = base64.b64encode(image_bytes).decode("utf-8")
+    raw_b64 = base64.b64encode(image_bytes).decode("utf-8")
+    base64_frame = optimize_frame_for_vlm(raw_b64, max_dim=768)
     payload = {
         "model": model_name,
         "prompt": prompt,
@@ -50,9 +77,11 @@ def query_visual_model(
         payload.pop("format", None)
 
     try:
-        res = requests.post(OLLAMA_GENERATE_API, json=payload, timeout=12.0).json()
+        res = requests.post(OLLAMA_GENERATE_API, json=payload, timeout=timeout_s).json()
         return res.get("response", "").strip()
     except Exception as e:
+        # Avoid hammering an unresponsive/offline Ollama daemon every few seconds
+        _OLLAMA_BACKOFF_UNTIL = time.monotonic() + 25.0
         print(f"[VisualModel] Query error on {model_name}: {e}")
         return ""
 
@@ -119,13 +148,21 @@ def classify_editor_viewport(image_bytes: bytes, model: Optional[str] = None) ->
     """
     Evaluates whether the viewport contains the active markdown viewer/document reader
     or has navigated away to a desktop wallpaper, folder browser, or blank pane.
+    Caches unchanged frames for 30s so background alignment polling does not stall Ollama.
     """
+    fp = _visual_frame_fingerprint(image_bytes)
+    now_m = time.monotonic()
+    with _VQA_CACHE_LOCK:
+        hit = _VQA_VIEWPORT_CACHE.get(fp)
+        if hit and (now_m - hit[0] < _VQA_VIEWPORT_CACHE_TTL_S):
+            return dict(hit[1])
+
     prompt = (
         "Look at this screen capture. Is the markdown document viewer currently open "
         "and visible, or has it navigated away to a list, blank pane, or directory?\n"
         "Answer with a single JSON object: {\"markdown_open\": true|false}"
     )
-    raw = query_visual_model(image_bytes, prompt, model=model, max_tokens=50, format_type="json")
+    raw = query_visual_model(image_bytes, prompt, model=model, max_tokens=50, format_type="json", timeout_s=6.0)
 
     # Parse structured JSON response
     parsed: Dict[str, Any] = {}
@@ -156,13 +193,19 @@ def classify_editor_viewport(image_bytes: bytes, model: Optional[str] = None) ->
         else:
             state_label = "unknown"
 
-    return {
+    result = {
         "status": "success" if raw else "timeout",
         "state": state_label,
         "is_viewer_active": bool(is_viewer),
         "raw_response": raw,
         "parsed": parsed
     }
+    with _VQA_CACHE_LOCK:
+        _VQA_VIEWPORT_CACHE[fp] = (now_m, dict(result))
+        if len(_VQA_VIEWPORT_CACHE) > 32:
+            oldest_k = min(_VQA_VIEWPORT_CACHE.keys(), key=lambda k: _VQA_VIEWPORT_CACHE[k][0])
+            _VQA_VIEWPORT_CACHE.pop(oldest_k, None)
+    return result
 
 
 def classify_editor_modes_vlm(image_bytes: bytes, model: Optional[str] = None) -> Dict[str, Any]:
@@ -238,13 +281,17 @@ async def verify_viewport_before_keystroke(serial: Optional[str] = None, image_b
     if not snap:
         return False, "Unable to capture external display screenshot for pre-scroll visual check", {"captured": False}
 
-    # 1. Tier 1 (Ultra-fast CV gutter check, ~2ms): If line numbers are clearly present in left gutter, it is 100% in editor
-    nparr = np.frombuffer(snap, np.uint8)
-    img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-    if img is not None:
-        t_top, t_bot = fast_detect_gutter_bounds(img, dpi_factor=1.0)
-        if t_top > 0 or t_bot > 0:
-            return True, f"Markdown editor verified via gutter bounds (Ln {t_top} -> {t_bot})", {"tier": "fast_cv", "top": t_top, "bottom": t_bot}
+    # 1. Tier 1 (Ultra-fast CV gutter check, offloaded off event loop): If line numbers are present in left gutter, it is 100% in editor
+    def _decode_and_gutter(raw_b: bytes):
+        nparr = np.frombuffer(raw_b, np.uint8)
+        im = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+        if im is None:
+            return (0, 0)
+        return fast_detect_gutter_bounds(im, dpi_factor=1.0)
+
+    t_top, t_bot = await asyncio.to_thread(_decode_and_gutter, snap)
+    if t_top > 0 or t_bot > 0:
+        return True, f"Markdown editor verified via gutter bounds (Ln {t_top} -> {t_bot})", {"tier": "fast_cv", "top": t_top, "bottom": t_bot}
 
     # 2. Check if soft keyboard is currently covering the view
     ime_visible = await is_ime_visible(ser)
@@ -255,8 +302,8 @@ async def verify_viewport_before_keystroke(serial: Optional[str] = None, image_b
         if await is_ime_visible(ser):
             return False, "Soft keyboard is active on screen; keystrokes prevented to avoid text disruption", {"keyboard_open": True}
 
-    # 3. Tier 2 (Visual Model VQA via Ollama, ~80ms): Verify if screen is in viewer or directory
-    vqa_res = classify_editor_viewport(snap)
+    # 3. Tier 2 (Visual Model VQA via Ollama, offloaded off event loop): Verify if screen is in viewer or directory
+    vqa_res = await asyncio.to_thread(classify_editor_viewport, snap)
     if vqa_res.get("is_viewer_active"):
         return True, "Markdown editor verified via visual model inspection", {"tier": "vqa", "vqa_res": vqa_res}
 

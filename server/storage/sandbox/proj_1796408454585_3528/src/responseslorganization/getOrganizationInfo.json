@@ -1,0 +1,23 @@
+{
+  "result": {
+    "code":"o,",
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+   "payload": {
+    "contractNumber":"01508271",
+    "marketingName":"SelectQuote",
+    "operationalName": "SelectQuote",
+    "legalName": "SelectQuote",
+    "mailPrimaryLine": "5700 Cleveland St",
+    "mailCity": "Virginia Beach",
+    "mailstateAbbreviation":"VA",
+    "mai1Zip":"23462-1752",
+    "webAddress": "http://www.selectquote.com",
+    "phoneNumber": "7575521000",
+    "faxNumber": "7576718705",
+    "organizationType": "Partner"
+  }
+}
