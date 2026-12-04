@@ -2842,7 +2842,7 @@ class MarkdownTagParserNode(BaseDagNode):
 
         if repaired_tags:
             try:
-                state.save_persisted_state()
+                await asyncio.to_thread(state.save_persisted_state)
             except Exception:
                 pass
 
@@ -2885,7 +2885,7 @@ class MarkdownTagParserNode(BaseDagNode):
             state.orchestration_state["ocr_and_correction_scores"] = ocr_and_correction_scores
         if hasattr(state, "sync_codescan_verification_to_trace"):
             try:
-                state.sync_codescan_verification_to_trace(verify_res, persist=True)
+                await asyncio.to_thread(state.sync_codescan_verification_to_trace, verify_res, True)
             except Exception:
                 pass
 
@@ -2924,7 +2924,7 @@ class MarkdownTagParserNode(BaseDagNode):
         })
         if project_id:
             try:
-                db.save_vfs_files(project_id, vfs_files)
+                await asyncio.to_thread(db.save_vfs_files, project_id, vfs_files)
                 ws_entry["_vfs_dirty"] = False
             except Exception:
                 pass

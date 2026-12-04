@@ -22,6 +22,16 @@ import config
 import db
 from models import ConfigRequest, ResetStateRequest
 from services import state
+from services.runtime_diagnostics import (
+    event_loop_watchdog_loop,
+    finish_inflight,
+    get_process_memory_mb,
+    get_runtime_diagnostics_snapshot,
+    install_asyncio_exception_handler,
+    record_error,
+    register_inflight,
+    setup_backend_logging,
+)
 from services.adb_service import (
     ensure_adb_keyboard_closed,
     calibrate_display_dpi,
@@ -72,17 +82,20 @@ def _register_numpy_encoders():
 _register_numpy_encoders()
 
 db.init_db()
+logger = setup_backend_logging()
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     tasks = []
+    install_asyncio_exception_handler()
     try:
+        tasks.append(asyncio.create_task(event_loop_watchdog_loop()))
         tasks.append(asyncio.create_task(ensure_adb_keyboard_closed()))
         tasks.append(asyncio.create_task(calibrate_display_dpi()))
         tasks.append(asyncio.create_task(alignment_monitor_loop()))
         tasks.append(asyncio.create_task(awake_keepalive_loop()))
-    except Exception:
-        pass
+    except Exception as e:
+        logger.error("Lifespan startup task error: %s", e)
     yield
     # Clean shutdown: immediately cancel background loops and close all WebSockets
     for t in tasks:
@@ -103,7 +116,19 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-logger = logging.getLogger("matrix_capture")
+
+@app.middleware("http")
+async def runtime_diagnostics_middleware(request: Request, call_next):
+    import time as _t
+    req_id = register_inflight(request.method, request.url.path, request.url.query)
+    t0 = _t.perf_counter()
+    try:
+        response = await call_next(request)
+        finish_inflight(req_id, response.status_code, (_t.perf_counter() - t0) * 1000.0)
+        return response
+    except Exception as exc:
+        finish_inflight(req_id, 500, (_t.perf_counter() - t0) * 1000.0, error_msg=repr(exc))
+        raise
 
 def _sanitize_for_json(obj):
     try:
@@ -138,6 +163,7 @@ async def custom_http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(Exception)
 async def custom_generic_exception_handler(request: Request, exc: Exception):
     logger.exception("Unhandled server exception on %s %s: %s", request.method, request.url.path, exc)
+    record_error("unhandled_http_exception", f"{request.method} {request.url.path}: {exc}")
     err_str = str(exc) or "Internal Server Error"
     return JSONResponse(
         status_code=500,
@@ -166,15 +192,25 @@ async def websocket_endpoint(websocket: WebSocket):
 
 @app.get("/api/health")
 async def health():
+    mem = get_process_memory_mb()
     return {
         "status": "healthy",
         "has_api_key": bool(config.GEMINI_API_KEY),
         "total_lines": len(state.document_lines),
         "total_frames": len(state.captured_frames),
         "pending_recaptures": len(state.recapture_queue),
-        "token_stats": state.token_stats,
-        "is_pacing": state.latest_telemetry.get("is_pacing", False)
+        "token_stats": state.get_clean_token_stats() if hasattr(state, "get_clean_token_stats") else state.token_stats,
+        "is_pacing": state.latest_telemetry.get("is_pacing", False),
+        "memory_mb": mem["rss_mb"],
+        "private_memory_mb": mem["private_mb"],
+        "active_threads": mem["active_threads"],
     }
+
+
+@app.get("/api/diagnostics/runtime")
+async def get_runtime_diagnostics():
+    """Returns live process memory, event-loop lag stalls, in-flight requests, slow requests & recent error logs."""
+    return get_runtime_diagnostics_snapshot()
 
 @app.get("/api/status")
 async def get_system_status():

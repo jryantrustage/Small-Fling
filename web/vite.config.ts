@@ -13,10 +13,22 @@ export default defineConfig({
         timeout: 180000,
         proxyTimeout: 180000,
         configure: (proxy, _options) => {
-          proxy.on('error', (err, _req, res) => {
+          proxy.on('error', (err, req, res) => {
+            const code = (err as any)?.code || err.name || 'PROXY_ERR'
+            console.warn(
+              `[Vite Proxy Error ${new Date().toISOString()}] ${req?.method || 'REQ'} ${req?.url || '?'} -> ${code}: ${err.message}`
+            )
             if (res && 'writeHead' in res && !res.headersSent) {
               res.writeHead(503, { 'Content-Type': 'application/json' })
-              res.end(JSON.stringify({ status: 'unavailable', message: 'Backend restarting or reconnecting...', detail: err.message }))
+              res.end(
+                JSON.stringify({
+                  status: 'unavailable',
+                  code,
+                  url: req?.url || '',
+                  message: 'Backend restarting or reconnecting...',
+                  detail: `${code}: ${err.message}`,
+                })
+              )
             }
           })
         },
@@ -25,8 +37,11 @@ export default defineConfig({
         target: 'ws://127.0.0.1:8000',
         ws: true,
         configure: (proxy, _options) => {
-          proxy.on('error', (_err, _req, _socket) => {
-            // Suppress unhandled ws proxy error spam during backend restart
+          proxy.on('error', (err, req, _socket) => {
+            const code = (err as any)?.code || err.name || 'WS_PROXY_ERR'
+            if (code !== 'ECONNRESET' && code !== 'EPIPE') {
+              console.warn(`[Vite WS Proxy ${new Date().toISOString()}] ${req?.url || '/ws'} -> ${code}: ${err.message}`)
+            }
           })
         },
       },

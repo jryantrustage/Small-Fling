@@ -69,6 +69,15 @@ class ClassifierRegistry:
 
     async def evaluate_all(self, context: ClassifierContext, target_ids: Optional[List[str]] = None) -> List[ClassificationResult]:
         """Run registered classifiers concurrently and return results."""
+        # Decode PNG bytes into OpenCV BGR once off the event loop so classifiers don't decode 10x synchronously
+        if context.image_cv is None and context.image_bytes:
+            def _decode_once(raw_b: bytes):
+                import cv2, numpy as np
+                return cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR)
+            try:
+                context.image_cv = await asyncio.to_thread(_decode_once, context.image_bytes)
+            except Exception:
+                pass
         try:
             from services.state import dismissed_alignment_items
             dismissed_set = set(dismissed_alignment_items)

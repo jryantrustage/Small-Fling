@@ -15,7 +15,11 @@ from services.adb_service import (
 def _get_cv_img(ctx: ClassifierContext) -> Optional[np.ndarray]:
     if ctx.image_cv is not None:
         return ctx.image_cv
-    return cv2.imdecode(np.frombuffer(ctx.image_bytes, np.uint8), cv2.IMREAD_COLOR) if ctx.image_bytes else None
+    if not ctx.image_bytes:
+        return None
+    decoded = cv2.imdecode(np.frombuffer(ctx.image_bytes, np.uint8), cv2.IMREAD_COLOR)
+    ctx.image_cv = decoded
+    return decoded
 
 def _get_box_center(ctx: ClassifierContext, key: str) -> Optional[Tuple[int, int]]:
     b = (ctx.alignment_data or {}).get("boxes", {}).get(key, {}).get("box_px")

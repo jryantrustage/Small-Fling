@@ -530,19 +530,21 @@ class AstCompilerValidatorNode(BaseDagNode):
             merge_ast_heals_into_diff_and_scores,
         )
         pre_report = blackboard.metadata.get("pre_compile_report") or ws_entry.get("pre_compile_report") or {}
-        merged_diffs, dual_scores = merge_ast_heals_into_diff_and_scores(
-            vfs_files=vfs_files,
-            pre_compile_report=pre_report,
-            hierarchical_line_map=hier_map,
-            compilation_summary=compilation_summary,
-            markers_summary=blackboard.metadata.get("markers_summary") or ws_entry.get("markers_summary"),
-            distinct_metrics_summary=blackboard.metadata.get("distinct_metrics_summary") or ws_entry.get("distinct_metrics_summary"),
+        merged_diffs, dual_scores = await asyncio.to_thread(
+            merge_ast_heals_into_diff_and_scores,
+            vfs_files,
+            pre_report,
+            hier_map,
+            compilation_summary,
+            blackboard.metadata.get("markers_summary") or ws_entry.get("markers_summary"),
+            blackboard.metadata.get("distinct_metrics_summary") or ws_entry.get("distinct_metrics_summary"),
         )
-        bundle_attr_audit = build_bundle_attribute_audit(
-            vfs_files=vfs_files,
-            markers_summary=blackboard.metadata.get("markers_summary") or ws_entry.get("markers_summary"),
-            part_header_metadata=blackboard.metadata.get("part_header_metadata") or ws_entry.get("part_header_metadata"),
-            compilation_summary=compilation_summary,
+        bundle_attr_audit = await asyncio.to_thread(
+            build_bundle_attribute_audit,
+            vfs_files,
+            blackboard.metadata.get("markers_summary") or ws_entry.get("markers_summary"),
+            blackboard.metadata.get("part_header_metadata") or ws_entry.get("part_header_metadata"),
+            compilation_summary,
         )
         blackboard.metadata["diff_files"] = merged_diffs
         blackboard.metadata["ocr_and_correction_scores"] = dual_scores

@@ -218,6 +218,9 @@ function AppContent() {
   const [frameBoundingBoxes, setFrameBoundingBoxes] = useState<Record<string, FrameBoundingBoxes>>({});
   const [wsConnected, setWsConnected] = useState(false);
   const [backendConnected, setBackendConnected] = useState(true);
+  const [backendUnreachableReason, setBackendUnreachableReason] = useState<string>('');
+  const consecutivePollFailuresRef = useRef<number>(0);
+  const pollTickCounterRef = useRef<number>(0);
   const [liveMode, setLiveMode] = useState<'desktop' | 'phone'>(() => {
     try {
       return (localStorage.getItem('mc_live_mode') as 'desktop' | 'phone') || 'desktop';
@@ -1269,15 +1272,85 @@ function AppContent() {
     if (!isDocVisibleRef.current || isFetchingRef.current) return;
     isFetchingRef.current = true;
     const t0 = performance.now();
+    const tick = pollTickCounterRef.current++;
+    const fetchHeavyMeta = tick === 0 || tick % 4 === 0 || isCaptureLoopRunning;
+
+    const timedApi = (url: string) => {
+      const opts: RequestInit = {};
+      if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+        opts.signal = (AbortSignal as any).timeout(8000);
+      }
+      return api(url, opts);
+    };
+
     try {
-      const [projRes, docRes, framesRes, queueRes, cfgRes, modeRes, telRes] = await Promise.all([
-        api('/api/projects'), api('/api/document?summary_only=true'), api('/api/frames'), api('/api/recapture-queue'),
-        api('/api/config'), api('/api/pipeline/mode'), api('/api/telemetry')
-      ]);
-      setLatencyMs(Math.round(performance.now() - t0));
-      const isConnected = projRes.ok || docRes.ok || framesRes.ok || cfgRes.ok || telRes.ok;
-      setBackendConnected(isConnected);
-      if (projRes.ok) {
+      const coreSpecs: Array<{ key: string; url: string }> = [
+        { key: 'projects', url: '/api/projects' },
+        { key: 'document', url: '/api/document?summary_only=true' },
+        { key: 'telemetry', url: '/api/telemetry' },
+      ];
+      if (fetchHeavyMeta) {
+        coreSpecs.push(
+          { key: 'frames', url: '/api/frames' },
+          { key: 'queue', url: '/api/recapture-queue' },
+          { key: 'config', url: '/api/config' },
+          { key: 'mode', url: '/api/pipeline/mode' },
+        );
+      }
+
+      const settled = await Promise.allSettled(coreSpecs.map((s) => timedApi(s.url)));
+      const elapsedMs = Math.round(performance.now() - t0);
+      setLatencyMs(elapsedMs);
+
+      const resByKey: Record<string, Response | null> = {};
+      const failureDetails: string[] = [];
+      let okCount = 0;
+
+      for (let i = 0; i < coreSpecs.length; i++) {
+        const spec = coreSpecs[i];
+        const outcome = settled[i];
+        if (outcome.status === 'fulfilled') {
+          resByKey[spec.key] = outcome.value;
+          if (outcome.value.ok) {
+            okCount++;
+          } else {
+            failureDetails.push(`${spec.url} -> HTTP ${outcome.value.status}`);
+          }
+        } else {
+          resByKey[spec.key] = null;
+          const errName = (outcome.reason as any)?.name || 'NetworkError';
+          const errMsg = (outcome.reason as any)?.message || String(outcome.reason || 'fetch failed');
+          failureDetails.push(`${spec.url} -> ${errName}: ${errMsg}`);
+        }
+      }
+
+      if (okCount > 0) {
+        consecutivePollFailuresRef.current = 0;
+        setBackendConnected(true);
+        setBackendUnreachableReason('');
+      } else {
+        consecutivePollFailuresRef.current += 1;
+        const diagSummary = `${failureDetails.slice(0, 2).join(' | ')} (${elapsedMs}ms, attempt #${consecutivePollFailuresRef.current})`;
+        console.warn('[Small-Fling API Poll Failure]', diagSummary);
+        // Require 2 consecutive full-poll failures to avoid false-positive banners on transient socket resets
+        if (consecutivePollFailuresRef.current >= 2) {
+          setBackendConnected(false);
+          setBackendUnreachableReason(diagSummary);
+          if (consecutivePollFailuresRef.current === 2) {
+            addTelemetryEvent('ERROR', `FastAPI unreachable: ${diagSummary}`);
+          }
+        }
+      }
+
+      const projRes = resByKey['projects'];
+      const docRes = resByKey['document'];
+      const framesRes = resByKey['frames'];
+      const queueRes = resByKey['queue'];
+      const cfgRes = resByKey['config'];
+      const modeRes = resByKey['mode'];
+      const telRes = resByKey['telemetry'];
+
+      if (projRes?.ok) {
         try {
           const pList = await projRes.json();
           if (Array.isArray(pList)) {
@@ -1292,7 +1365,7 @@ function AppContent() {
           }
         } catch {}
       }
-      if (docRes.ok) {
+      if (docRes?.ok) {
         try {
           const d = await docRes.json();
           if (d) {
@@ -1308,7 +1381,7 @@ function AppContent() {
           }
         } catch {}
       }
-      if (framesRes.ok) {
+      if (framesRes?.ok) {
         try {
           const fList: FrameData[] = await framesRes.json();
           if (Array.isArray(fList)) {
@@ -1340,13 +1413,13 @@ function AppContent() {
           }
         } catch {}
       }
-      if (queueRes.ok) {
+      if (queueRes?.ok) {
         try {
           const q = await queueRes.json();
           if (Array.isArray(q)) setRecaptureQueue(q);
         } catch {}
       }
-      if (cfgRes.ok) {
+      if (cfgRes?.ok) {
         try {
           const c = await cfgRes.json();
           setApiKeyConfigured(Boolean(c.api_key_configured ?? c.gemini_api_key_configured));
@@ -1354,8 +1427,8 @@ function AppContent() {
           if (c.device_pin) setDevicePinInput(c.device_pin);
         } catch {}
       }
-      if (modeRes.ok) { try { const m = await modeRes.json(); setPipelineMode(m.pipeline_mode); } catch {} }
-      if (telRes.ok) {
+      if (modeRes?.ok) { try { const m = await modeRes.json(); setPipelineMode(m.pipeline_mode); } catch {} }
+      if (telRes?.ok) {
         try {
           const telJson = await telRes.json();
           const telPayload = telJson?.telemetry ? telJson.telemetry : telJson;
@@ -1367,7 +1440,15 @@ function AppContent() {
           }
         } catch {}
       }
-    } catch { setBackendConnected(false); }
+    } catch (pollErr: any) {
+      consecutivePollFailuresRef.current += 1;
+      const reason = `${pollErr?.name || 'Error'}: ${pollErr?.message || String(pollErr)}`;
+      console.warn('[Small-Fling API Poll Exception]', reason);
+      if (consecutivePollFailuresRef.current >= 2) {
+        setBackendConnected(false);
+        setBackendUnreachableReason(reason);
+      }
+    }
     finally { isFetchingRef.current = false; }
 
     if (!isFetchingDeviceRef.current) {
@@ -3639,8 +3720,17 @@ function AppContent() {
       />
 
       {!backendConnected && (
-        <div style={{ backgroundColor: '#ff7b7218', borderBottom: '1px solid #ff7b7233', color: '#ff7b72', padding: '6px 16px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'center', fontWeight: 500 }}>
-          <AlertCircle size={14} /><span>FastAPI backend unreachable. Retrying connection to port 8000...</span>
+        <div
+          data-testid="backend-unreachable-banner"
+          style={{ backgroundColor: '#ff7b7218', borderBottom: '1px solid #ff7b7233', color: '#ff7b72', padding: '6px 16px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'center', fontWeight: 500, flexWrap: 'wrap' }}
+        >
+          <AlertCircle size={14} />
+          <span>FastAPI backend unreachable. Retrying connection to port 8000...</span>
+          {backendUnreachableReason && (
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: '#ffa198', opacity: 0.9 }}>
+              ({backendUnreachableReason})
+            </span>
+          )}
         </div>
       )}
 

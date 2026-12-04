@@ -328,10 +328,24 @@ document_lines: MasterDocumentLines = MasterDocumentLines()
 captured_frames: CapturedFramesDict = CapturedFramesDict()
 recapture_queue: List[Dict[str, Any]] = []
 
+_ALLOWED_TOKEN_STATS_KEYS = {
+    "total_prompt_tokens",
+    "total_candidates_tokens",
+    "total_tokens",
+    "total_api_calls",
+    "estimated_cost_usd",
+    "mobile_tokens",
+}
+
 token_stats: Dict[str, Any] = {
     "total_prompt_tokens": 0, "total_candidates_tokens": 0, "total_tokens": 0, "total_api_calls": 0, "estimated_cost_usd": 0.0,
     "mobile_tokens": {"prompt_tokens": 0, "candidates_tokens": 0, "total_tokens": 0}
 }
+
+
+def get_clean_token_stats() -> Dict[str, Any]:
+    """Return strictly token usage fields, preventing polluted DAG/node blobs from bloating polling endpoints."""
+    return {k: v for k, v in token_stats.items() if k in _ALLOWED_TOKEN_STATS_KEYS}
 
 desktop_keyboard_prohibited: bool = True
 desktop_mode_enabled: bool = True
@@ -5221,8 +5235,15 @@ def load_persisted_state():
                         if k not in ("target_total_lines", "current_top_line", "current_bottom_line", "current_page")
                     }
                     latest_telemetry.update(safe_tel)
-                if tel.get("token_stats"):
-                    token_stats.update(tel["token_stats"])
+                if tel.get("token_stats") and isinstance(tel["token_stats"], dict):
+                    clean_tok = {
+                        k: v for k, v in tel["token_stats"].items()
+                        if k in _ALLOWED_TOKEN_STATS_KEYS
+                    }
+                    # Strip any legacy polluted keys (e.g. 'nodes', 'groups', 'edges') from memory too
+                    for stale_k in [k for k in list(token_stats.keys()) if k not in _ALLOWED_TOKEN_STATS_KEYS]:
+                        token_stats.pop(stale_k, None)
+                    token_stats.update(clean_tok)
                 latest_telemetry["target_total_lines"] = int(
                     proj_target_ln
                     or (max_db_ln if str(p.get("status") or "").lower() == "completed" else 0)
@@ -5285,8 +5306,10 @@ def save_persisted_state():
         dirty_fids = set(getattr(captured_frames, "dirty_frames", set()) or set())
         if dirty_fids:
             frames_to_save = [captured_frames[fid] for fid in dirty_fids if fid in captured_frames]
-        else:
+        elif getattr(captured_frames, "cleared", False):
             frames_to_save = list(captured_frames.values())
+        else:
+            frames_to_save = []
 
         dirty_ln_keys = set(getattr(document_lines, "dirty_lines", set()) or set())
         deleted_ln_keys = list(getattr(document_lines, "deleted_lines", set()) or set())
@@ -5308,7 +5331,7 @@ def save_persisted_state():
             deleted_lines=deleted_ln_keys,
             clear_all_lines=clear_all,
             telemetry=latest_telemetry,
-            token_stats=token_stats,
+            token_stats=get_clean_token_stats(),
             vfs_files=vfs_payload,
         )
 

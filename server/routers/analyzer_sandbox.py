@@ -310,6 +310,26 @@ def _format_workspace_response(project_id: str, ws: Dict[str, Any]) -> Dict[str,
     }
 
 
+_workspace_response_cache: Dict[str, tuple] = {}
+
+
+def _format_workspace_response_cached(project_id: str, ws: Dict[str, Any]) -> Dict[str, Any]:
+    stamp = (
+        ws.get("parsed_at"),
+        ws.get("validated_at"),
+        ws.get("materialized_at"),
+        len(ws.get("vfs_files") or []),
+    )
+    cached = _workspace_response_cache.get(project_id)
+    if cached and cached[0] == stamp:
+        return cached[1]
+    res = _format_workspace_response(project_id, ws)
+    if len(_workspace_response_cache) >= 8:
+        _workspace_response_cache.pop(next(iter(_workspace_response_cache)), None)
+    _workspace_response_cache[project_id] = (stamp, res)
+    return res
+
+
 @router.get("/api/analyzer/workspace")
 @router.get("/api/analyzer/workspace/{project_id}")
 async def get_analyzer_workspace_endpoint(
@@ -325,11 +345,12 @@ async def get_analyzer_workspace_endpoint(
     ws = workspaces.get(pid) or workspaces.get(project_id or "")
 
     if refresh or not ws or not ws.get("vfs_tree"):
+        _workspace_response_cache.pop(pid, None)
         await execute_dag_group_post_capture_analyzer(project_id=pid)
         workspaces = getattr(state, "analyzer_workspaces", {}) or {}
         ws = workspaces.get(pid) or workspaces.get("default") or {}
 
-    return _format_workspace_response(pid, ws)
+    return await asyncio.to_thread(_format_workspace_response_cached, pid, ws)
 
 
 @router.post("/api/analyzer/workspace/{project_id}/file")
@@ -528,7 +549,8 @@ async def save_analyzer_workspace_file_endpoint(
     except Exception:
         pass
 
-    formatted = _format_workspace_response(pid, ws)
+    _workspace_response_cache.pop(pid, None)
+    formatted = await asyncio.to_thread(_format_workspace_response_cached, pid, ws)
     formatted["updated_file"] = norm_target
     formatted["updated_global_md_lines"] = updated_md_lines
     formatted["file_diagnostics"] = diagnostics_by_file.get(norm_target, [])
@@ -584,7 +606,8 @@ async def run_pre_compile_fixes_endpoint(
     req_payload["project_id"] = pid
     pipeline_res = await execute_dag_group_post_capture_analyzer(project_id=pid, payload=req_payload)
     ws = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or (getattr(state, "analyzer_workspaces", {}) or {}).get("default") or {}
-    formatted = _format_workspace_response(pid, ws)
+    _workspace_response_cache.pop(pid, None)
+    formatted = await asyncio.to_thread(_format_workspace_response_cached, pid, ws)
     formatted["pipeline_result"] = {
         "status": pipeline_res.get("status"),
         "project_id": pid,

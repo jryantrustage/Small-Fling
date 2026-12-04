@@ -310,7 +310,7 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
     setError(null);
 
     try {
-      const url = `${apiBase}/api/ocr/inspect?image_id=${encodeURIComponent(imgId)}${forceRescan ? '&rescan=true' : ''}`;
+      const url = `${apiBase}/api/ocr/inspect?image_id=${encodeURIComponent(imgId)}&include_available=true${forceRescan ? '&rescan=true' : ''}`;
       const res = await fetch(url);
       if (!res.ok) {
         if (res.status === 404) {

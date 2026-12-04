@@ -5049,7 +5049,9 @@ async def alignment_monitor_loop():
     loop_tick = 0
     while True:
         try:
-            await asyncio.sleep(2.5)
+            # Calm idle cadence (6s) when not actively capturing to avoid continuous CPU/OpenVINO load
+            sleep_s = 2.5 if getattr(state, "capture_loop_running", False) else 6.0
+            await asyncio.sleep(sleep_s)
             loop_tick += 1
             if getattr(state, "headless_mode", False):
                 continue

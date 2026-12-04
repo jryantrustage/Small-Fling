@@ -87,22 +87,48 @@ def _get_frame_path(frame_id: str, filename: Optional[str] = None) -> Path:
 
     raise HTTPException(status_code=404, detail=f"Frame image file '{frame_id}' not found")
 
+_available_images_cache: Dict[str, Any] = {"ts": 0.0, "count": -1, "images": []}
+
+
 def _get_available_ocr_images(project_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    import time as _t
+    now = _t.monotonic()
+    frame_cnt = len(state.captured_frames)
+    if (
+        _available_images_cache["count"] == frame_cnt
+        and (now - _available_images_cache["ts"]) < 10.0
+        and _available_images_cache["images"]
+    ):
+        return _available_images_cache["images"]
+
     images = []
-    seen_paths = set()
+    seen_names = set()
+    # Fast single-pass directory stat map instead of 3,000+ Path.exists()/resolve()/stat() syscalls
+    dir_entries: Dict[str, tuple] = {}
+    for fdir in _get_unique_frame_dirs():
+        try:
+            with os.scandir(fdir) as it:
+                for ent in it:
+                    if ent.name not in dir_entries and ent.is_file():
+                        try:
+                            st = ent.stat()
+                            dir_entries[ent.name] = (ent.path, st.st_size, st.st_mtime)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
 
     # 1. Latest DAG 3/4 capture
-    latest_temp = state.FRAMES_DIR / "dag_node3_capture_temp.png"
-    if latest_temp.exists() and latest_temp.stat().st_size >= 2000:
-        seen_paths.add(latest_temp.resolve())
-        mtime = datetime.fromtimestamp(latest_temp.stat().st_mtime).isoformat()
+    lt_info = dir_entries.get("dag_node3_capture_temp.png")
+    if lt_info and lt_info[1] >= 2000:
+        seen_names.add("dag_node3_capture_temp.png")
         images.append({
             "id": "dag_node3_capture_temp",
             "name": "dag_node3_capture_temp.png",
             "label": "Latest Active Capture (Live Buffer)",
             "category": "latest",
-            "size": latest_temp.stat().st_size,
-            "created_at": mtime,
+            "size": lt_info[1],
+            "created_at": datetime.fromtimestamp(lt_info[2]).isoformat(),
             "url": "/api/frames/dag_node3_capture_temp/image",
             "is_latest": True
         })
@@ -117,72 +143,78 @@ def _get_available_ocr_images(project_id: Optional[str] = None) -> List[Dict[str
         fid = finfo.get("frame_id")
         if not fid:
             continue
-        try:
-            p = _get_frame_path(fid, finfo.get("filename"))
-            if p.exists() and p.resolve() not in seen_paths:
-                seen_paths.add(p.resolve())
-                pg = finfo.get("page_index") or "?"
-                top_l = finfo.get("top_line")
-                bot_l = finfo.get("bottom_line")
-                if top_l is not None and bot_l is not None and top_l > 0:
-                    lbl = f"Page {pg} (Lines {top_l}-{bot_l}) • {fid[:28]}"
-                else:
-                    lbl = f"Page {pg} • {fid[:28]}"
-
-                images.append({
-                    "id": fid,
-                    "name": p.name,
-                    "label": lbl,
-                    "category": "frames",
-                    "size": p.stat().st_size,
-                    "created_at": finfo.get("created_at") or datetime.fromtimestamp(p.stat().st_mtime).isoformat(),
-                    "url": f"/api/frames/{fid}/image",
-                    "top_line": finfo.get("top_line"),
-                    "bottom_line": finfo.get("bottom_line"),
-                    "page_index": finfo.get("page_index"),
-                    "lines_count": finfo.get("extracted_line_count", 0),
-                    "model_used": finfo.get("model_used")
-                })
-        except Exception:
+        fname = finfo.get("filename") or (fid if fid.endswith(".png") else f"{fid}.png")
+        info = dir_entries.get(fname) or dir_entries.get(f"{fid}.png")
+        if not info or fname in seen_names:
             continue
+        seen_names.add(fname)
+        pg = finfo.get("page_index") or "?"
+        top_l = finfo.get("top_line")
+        bot_l = finfo.get("bottom_line")
+        if top_l is not None and bot_l is not None and top_l > 0:
+            lbl = f"Page {pg} (Lines {top_l}-{bot_l}) • {fid[:28]}"
+        else:
+            lbl = f"Page {pg} • {fid[:28]}"
 
-    # 3. Fallback ONLY when state has no registered frames: discover authentic frame_*.png
+        images.append({
+            "id": fid,
+            "name": fname,
+            "label": lbl,
+            "category": "frames",
+            "size": info[1],
+            "created_at": finfo.get("created_at") or datetime.fromtimestamp(info[2]).isoformat(),
+            "url": f"/api/frames/{fid}/image",
+            "top_line": finfo.get("top_line"),
+            "bottom_line": finfo.get("bottom_line"),
+            "page_index": finfo.get("page_index"),
+            "lines_count": finfo.get("extracted_line_count", 0),
+            "model_used": finfo.get("model_used")
+        })
+
+    # 3. Fallback ONLY when state has no registered frames
     if not state.captured_frames:
-        all_pngs = sorted(
-            [p for p in state.FRAMES_DIR.glob("frame_*.png") if p.stat().st_size >= 2000 and p.resolve() not in seen_paths and not p.name.startswith(("test_", "raw_", "temp_", "crop_", "scratch_"))],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True
-        )
-        for p in all_pngs:
-            seen_paths.add(p.resolve())
+        fallback_items = [
+            (nm, info) for nm, info in dir_entries.items()
+            if nm.startswith("frame_") and nm.endswith(".png") and info[1] >= 2000 and nm not in seen_names
+        ]
+        fallback_items.sort(key=lambda kv: kv[1][2], reverse=True)
+        for nm, info in fallback_items:
+            stem = nm[:-4]
             images.append({
-                "id": p.stem,
-                "name": p.name,
-                "label": p.name,
+                "id": stem,
+                "name": nm,
+                "label": nm,
                 "category": "storage",
-                "size": p.stat().st_size,
-                "created_at": datetime.fromtimestamp(p.stat().st_mtime).isoformat(),
-                "url": f"/api/frames/{p.stem}/image"
+                "size": info[1],
+                "created_at": datetime.fromtimestamp(info[2]).isoformat(),
+                "url": f"/api/frames/{stem}/image"
             })
 
+    _available_images_cache["ts"] = now
+    _available_images_cache["count"] = frame_cnt
+    _available_images_cache["images"] = images
     return images
 
 @router.get("/api/ocr/images")
 async def get_ocr_images(project_id: Optional[str] = Query(None)):
     """List all available project images for OCR full inspection."""
-    return {"status": "success", "images": _get_available_ocr_images(project_id=project_id)}
+    imgs = await asyncio.to_thread(_get_available_ocr_images, project_id)
+    return {"status": "success", "images": imgs}
 
 _ocr_inspect_cache: Dict[str, Dict[str, Any]] = {}
+_OCR_INSPECT_CACHE_MAX = 64
 
 def clear_ocr_inspect_cache():
     """Clear in-memory inspect cache when switching or deleting projects."""
     _ocr_inspect_cache.clear()
+    _available_images_cache.update({"ts": 0.0, "count": -1, "images": []})
 
 @router.get("/api/ocr/inspect")
 @router.post("/api/ocr/inspect")
 async def inspect_ocr_image(
     image_id: Optional[str] = Query(None),
     rescan: bool = Query(False),
+    include_available: bool = Query(False),
     req: Optional[Dict[str, Any]] = None
 ):
     """
@@ -191,29 +223,30 @@ async def inspect_ocr_image(
     """
     target_id = (req.get("image_id") if req else None) or image_id or "latest"
     force_rescan = (req.get("rescan") if req else None) or rescan
+    want_available = bool((req.get("include_available") if req else False) or include_available)
 
-    try:
-        ipath = _get_frame_path(target_id)
-    except HTTPException:
+    def _resolve_path_and_dims(tid: str):
         try:
-            ipath = _get_frame_path("latest")
-            target_id = ipath.stem
+            p = _get_frame_path(tid)
+            out_tid = tid
         except HTTPException:
-            raise HTTPException(status_code=404, detail="No capture images available for this project yet")
+            p = _get_frame_path("latest")
+            out_tid = p.stem
+        if not p or not p.exists():
+            raise HTTPException(status_code=404, detail="Frame image file not found on disk")
+        w, h = 1920, 1080
+        try:
+            with Image.open(p) as im:
+                w, h = im.size
+        except Exception:
+            pass
+        st_m = p.stat().st_mtime if p.exists() else 0
+        return p, out_tid, w, h, f"{str(p.resolve())}_{st_m}"
 
-    if not ipath or not ipath.exists():
-        raise HTTPException(status_code=404, detail="Frame image file not found on disk")
-
-    img_w, img_h = 1920, 1080
     try:
-        from PIL import Image
-        with Image.open(ipath) as im:
-            img_w, img_h = im.size
-    except Exception:
-        pass
-
-    file_mtime = ipath.stat().st_mtime if ipath.exists() else 0
-    cache_key = f"{str(ipath.resolve())}_{file_mtime}"
+        ipath, target_id, img_w, img_h, cache_key = await asyncio.to_thread(_resolve_path_and_dims, target_id)
+    except HTTPException:
+        raise HTTPException(status_code=404, detail="No capture images available for this project yet")
 
     ed_top = int(round(280 * (img_h / 1080.0)))
     ed_bot = max(ed_top + 20, int(round(960 * (img_h / 1080.0))))
@@ -242,32 +275,39 @@ async def inspect_ocr_image(
 
     # Support instant cross-part frame inspection (e.g. Part 1 frame clicked while Part 2 is active)
     if cached_frame is None:
+        def _hydrate_cross_part_sync(tid: str):
+            db_frame = db.get_frame_by_id(tid, include_boxes=True)
+            if not db_frame:
+                return None
+            fp_id = db_frame.get("project_id") or frame_project_id
+            t_ln = int(db_frame.get("top_line") or 0)
+            b_ln = int(db_frame.get("bottom_line") or 0)
+            hydrated_lines: List[Dict[str, Any]] = []
+            if t_ln > 0 and b_ln >= t_ln and fp_id:
+                win = db.get_document_lines_window(fp_id, from_line=t_ln, to_line=b_ln, limit=max(50, b_ln - t_ln + 5))
+                for l_rec in (win.get("lines") or []):
+                    txt = str(l_rec.get("text") or "")
+                    ln_i = int(l_rec.get("line_number") or 0)
+                    hydrated_lines.append({
+                        "line_number": ln_i,
+                        "gutter_number": ln_i,
+                        "text": txt,
+                        "row_slice_text": txt,
+                        "confidence": l_rec.get("confidence", 0.99),
+                        "verified": bool(l_rec.get("verified", True)),
+                        "position_verified": True,
+                        "is_blank": not bool(txt.strip()),
+                        "status": l_rec.get("status", "verified"),
+                    })
+            db_frame["lines"] = hydrated_lines
+            return db_frame
+
         try:
-            db_frame = db.get_frame_by_id(target_id, include_boxes=True)
+            db_frame = await asyncio.to_thread(_hydrate_cross_part_sync, target_id)
             if db_frame:
                 is_cross_part_frame = True
                 frame_project_id = db_frame.get("project_id") or frame_project_id
                 frame_page_index = db_frame.get("page_index")
-                t_ln = int(db_frame.get("top_line") or 0)
-                b_ln = int(db_frame.get("bottom_line") or 0)
-                hydrated_lines: List[Dict[str, Any]] = []
-                if t_ln > 0 and b_ln >= t_ln and frame_project_id:
-                    win = db.get_document_lines_window(frame_project_id, from_line=t_ln, to_line=b_ln, limit=max(50, b_ln - t_ln + 5))
-                    for l_rec in (win.get("lines") or []):
-                        txt = str(l_rec.get("text") or "")
-                        ln_i = int(l_rec.get("line_number") or 0)
-                        hydrated_lines.append({
-                            "line_number": ln_i,
-                            "gutter_number": ln_i,
-                            "text": txt,
-                            "row_slice_text": txt,
-                            "confidence": l_rec.get("confidence", 0.99),
-                            "verified": bool(l_rec.get("verified", True)),
-                            "position_verified": True,
-                            "is_blank": not bool(txt.strip()),
-                            "status": l_rec.get("status", "verified"),
-                        })
-                db_frame["lines"] = hydrated_lines
                 cached_frame = db_frame
         except Exception:
             pass
@@ -338,7 +378,7 @@ async def inspect_ocr_image(
             bot_ln = max((l.get("line_number", 0) for l in lines), default=0)
             ver_report = n4_state.get("line_position_verification") or {}
         if not ver_report:
-            ver_report = verify_and_repair_ocr_line_positions(lines, None, bboxes)
+            ver_report = await asyncio.to_thread(verify_and_repair_ocr_line_positions, lines, None, bboxes)
             lines = ver_report.get("lines", lines)
             bboxes = ver_report.get("bounding_boxes", bboxes)
     else:
@@ -352,11 +392,15 @@ async def inspect_ocr_image(
         bot_ln = res.get("bottom_line", 0)
         img_w = res.get("image_width", img_w)
         img_h = res.get("image_height", img_h)
-        ver_report = res.get("line_position_verification") or verify_and_repair_ocr_line_positions(lines, None, bboxes)
+        ver_report = res.get("line_position_verification") or await asyncio.to_thread(
+            verify_and_repair_ocr_line_positions, lines, None, bboxes
+        )
         lines = ver_report.get("lines", lines)
         bboxes = ver_report.get("bounding_boxes", bboxes)
         extracted_text = "\n".join(f"{l.get('line_number', 0):>3}: {l.get('text', '')}" for l in lines)
 
+        if len(_ocr_inspect_cache) >= _OCR_INSPECT_CACHE_MAX:
+            _ocr_inspect_cache.pop(next(iter(_ocr_inspect_cache)), None)
         _ocr_inspect_cache[cache_key] = {
             "lines": lines,
             "bboxes": bboxes,
@@ -398,9 +442,9 @@ async def inspect_ocr_image(
                     wrapped_line_count=1 if blank_locked else int(l_item.get("wrapped_line_count", 1)),
                     updated_at=datetime.now().isoformat()
                 )
-            state.save_persisted_state()
+            await asyncio.to_thread(state.save_persisted_state)
 
-    available = _get_available_ocr_images()
+    available = await asyncio.to_thread(_get_available_ocr_images) if want_available else []
 
     return {
         "status": "success",
@@ -460,32 +504,39 @@ async def rescan_ocr_lines(
 
     # Support instant cross-part frame inspection (e.g. Part 1 frame clicked while Part 2 is active)
     if cached_frame is None:
+        def _hydrate_cross_part_sync(tid: str):
+            db_frame = db.get_frame_by_id(tid, include_boxes=True)
+            if not db_frame:
+                return None
+            fp_id = db_frame.get("project_id") or frame_project_id
+            t_ln = int(db_frame.get("top_line") or 0)
+            b_ln = int(db_frame.get("bottom_line") or 0)
+            hydrated_lines: List[Dict[str, Any]] = []
+            if t_ln > 0 and b_ln >= t_ln and fp_id:
+                win = db.get_document_lines_window(fp_id, from_line=t_ln, to_line=b_ln, limit=max(50, b_ln - t_ln + 5))
+                for l_rec in (win.get("lines") or []):
+                    txt = str(l_rec.get("text") or "")
+                    ln_i = int(l_rec.get("line_number") or 0)
+                    hydrated_lines.append({
+                        "line_number": ln_i,
+                        "gutter_number": ln_i,
+                        "text": txt,
+                        "row_slice_text": txt,
+                        "confidence": l_rec.get("confidence", 0.99),
+                        "verified": bool(l_rec.get("verified", True)),
+                        "position_verified": True,
+                        "is_blank": not bool(txt.strip()),
+                        "status": l_rec.get("status", "verified"),
+                    })
+            db_frame["lines"] = hydrated_lines
+            return db_frame
+
         try:
-            db_frame = db.get_frame_by_id(target_id, include_boxes=True)
+            db_frame = await asyncio.to_thread(_hydrate_cross_part_sync, target_id)
             if db_frame:
                 is_cross_part_frame = True
                 frame_project_id = db_frame.get("project_id") or frame_project_id
                 frame_page_index = db_frame.get("page_index")
-                t_ln = int(db_frame.get("top_line") or 0)
-                b_ln = int(db_frame.get("bottom_line") or 0)
-                hydrated_lines: List[Dict[str, Any]] = []
-                if t_ln > 0 and b_ln >= t_ln and frame_project_id:
-                    win = db.get_document_lines_window(frame_project_id, from_line=t_ln, to_line=b_ln, limit=max(50, b_ln - t_ln + 5))
-                    for l_rec in (win.get("lines") or []):
-                        txt = str(l_rec.get("text") or "")
-                        ln_i = int(l_rec.get("line_number") or 0)
-                        hydrated_lines.append({
-                            "line_number": ln_i,
-                            "gutter_number": ln_i,
-                            "text": txt,
-                            "row_slice_text": txt,
-                            "confidence": l_rec.get("confidence", 0.99),
-                            "verified": bool(l_rec.get("verified", True)),
-                            "position_verified": True,
-                            "is_blank": not bool(txt.strip()),
-                            "status": l_rec.get("status", "verified"),
-                        })
-                db_frame["lines"] = hydrated_lines
                 cached_frame = db_frame
         except Exception:
             pass

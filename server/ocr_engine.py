@@ -49,17 +49,27 @@ def get_hardware_acceleration_profile() -> Dict[str, Any]:
 import threading
 
 class _OpenVINOInferSessionWrapper:
-    """Wraps an OpenVINO compiled model to match RapidOCR's OrtInferSession interface with thread-safe locking and ONNX fallback."""
+    """Wraps an OpenVINO compiled model to match RapidOCR's OrtInferSession interface with thread-safe locking, reusable InferRequest (prevents native arena leaks), and ONNX fallback."""
     def __init__(self, compiled_model, original_infer):
         self.compiled_model = compiled_model
         self.orig = original_infer
         self._lock = threading.Lock()
+        try:
+            self._infer_request = compiled_model.create_infer_request()
+        except Exception:
+            self._infer_request = None
 
     def __call__(self, input_content: np.ndarray):
         with self._lock:
             try:
+                if self._infer_request is not None:
+                    self._infer_request.infer([input_content])
+                    return [
+                        np.array(self._infer_request.get_output_tensor(i).data, copy=True)
+                        for i in range(len(self.compiled_model.outputs))
+                    ]
                 res = self.compiled_model([input_content])
-                return [res[out] for out in self.compiled_model.outputs]
+                return [np.array(res[out], copy=True) for out in self.compiled_model.outputs]
             except Exception as e:
                 try:
                     return self.orig(input_content)
