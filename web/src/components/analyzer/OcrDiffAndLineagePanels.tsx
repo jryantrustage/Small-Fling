@@ -774,11 +774,11 @@ export const HierarchicalLineageMapPanel: React.FC<HierarchicalLineageMapPanelPr
                                   onClick={() =>
                                     onInspectSourceGutter?.(
                                       fid,
-                                      pf.content_start_md_line,
+                                      pf.part_content_start_line || pf.content_start_md_line,
                                       `${pf.normalized_path}:1`
                                     )
                                   }
-                                  title={`Open ${fid} at Gutter L${pf.content_start_md_line} in OCR Line Inspector`}
+                                  title={`Open ${fid} at Gutter L${pf.part_content_start_line || pf.content_start_md_line} in OCR Line Inspector`}
                                 >
                                   {fid}
                                 </button>
@@ -806,12 +806,12 @@ export const HierarchicalLineageMapPanel: React.FC<HierarchicalLineageMapPanelPr
                                 <SurfaceFlowConnector
                                   variant="surface-jump"
                                   fromLabel={`P${part.part_number}`}
-                                  toLabel={`L${pf.content_start_md_line}`}
+                                  toLabel={`G${pf.part_content_start_line || pf.content_start_md_line}`}
                                   accentColor="#38bdf8"
                                   onClick={() =>
                                     onInspectSourceGutter(
                                       pf.source_frame_ids?.[0] || '',
-                                      pf.content_start_md_line,
+                                      pf.part_content_start_line || pf.content_start_md_line,
                                       `${pf.normalized_path}:1`
                                     )
                                   }

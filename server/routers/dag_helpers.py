@@ -2802,27 +2802,55 @@ async def execute_dag_group_post_capture_analyzer(
 
     analyzer_group["status"] = "completed"
     ws_data = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or {}
-    dual_scores = ws_data.get("ocr_and_correction_scores") or (n11_res or {}).get("ocr_and_correction_scores") or (n10_res or {}).get("ocr_and_correction_scores") or {}
-    analyzer_group["ocr_and_correction_scores"] = dual_scores
+    dual_scores_full = ws_data.get("ocr_and_correction_scores") or (n11_res or {}).get("ocr_and_correction_scores") or (n10_res or {}).get("ocr_and_correction_scores") or {}
+    dual_scores_slim = {k: v for k, v in dual_scores_full.items() if k != "per_file_scores"} if isinstance(dual_scores_full, dict) else {}
+    attr_audit_raw = ws_data.get("bundle_attribute_audit") or {}
+    attr_audit_slim = {k: v for k, v in attr_audit_raw.items() if k != "per_file_audit"} if isinstance(attr_audit_raw, dict) else {}
+    comp_raw = (n11_res or {}).get("compilation_summary") or ws_data.get("compilation_summary") or {}
+    comp_slim = {
+        k: v for k, v in comp_raw.items()
+        if k not in ("diagnostics", "syntactic_diagnostics", "semantic_diagnostics", "file_statuses", "diagnostics_by_file")
+    } if isinstance(comp_raw, dict) else {}
+
+    analyzer_group["ocr_and_correction_scores"] = dual_scores_slim
     analyzer_group["diff_files_count"] = len(ws_data.get("diff_files") or [])
     analyzer_group["filename_repairs_count"] = len(ws_data.get("filename_repairs") or [])
+    analyzer_group["bundle_attribute_audit_summary"] = attr_audit_slim
+
     await state.ws_manager.broadcast({
         "type": "analyzer_workspace_ready",
         "project_id": pid,
         "workspace_endpoint": f"/api/analyzer/workspace/{pid}",
-        "vfs_files_count": n10_res.get("vfs_files_count", 0),
-        "compilation_summary": (n11_res or {}).get("compilation_summary"),
-        "ocr_and_correction_scores": dual_scores,
+        "vfs_files_count": n10_res.get("vfs_files_count", len(ws_data.get("vfs_files") or [])),
+        "compilation_summary": comp_slim,
+        "ocr_and_correction_scores": dual_scores_slim,
+        "bundle_attribute_audit_summary": attr_audit_slim,
         "diff_files_count": len(ws_data.get("diff_files") or []),
         "filename_repairs_count": len(ws_data.get("filename_repairs") or []),
         "dag": state.dag_state,
     })
 
+    def _slim_node_res(res_obj: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not isinstance(res_obj, dict):
+            return res_obj
+        return {
+            k: v for k, v in res_obj.items()
+            if k not in ("vfs_files", "vfs_tree", "hierarchical_line_map", "line_to_frame_map", "diff_files", "pre_compile_report", "diagnostics", "syntactic_diagnostics", "semantic_diagnostics", "file_statuses")
+        }
+
     return {
-        "status": "success", "group": "post_capture_analyzer", "project_id": pid,
-        "node10": n10_res, "node11": n11_res, "node12": n12_res,
-        "ocr_and_correction_scores": dual_scores,
-        "workspace_endpoint": f"/api/analyzer/workspace/{pid}", "workspace": ws_data,
+        "status": "success",
+        "group": "post_capture_analyzer",
+        "project_id": pid,
+        "node10": _slim_node_res(n10_res),
+        "node11": _slim_node_res(n11_res),
+        "node12": _slim_node_res(n12_res),
+        "vfs_files_count": len(ws_data.get("vfs_files") or []),
+        "compilation_summary": comp_slim,
+        "ocr_and_correction_scores": dual_scores_slim,
+        "bundle_attribute_audit_summary": attr_audit_slim,
+        "root_cause_analyses_count": len(ws_data.get("root_cause_analyses") or []),
+        "workspace_endpoint": f"/api/analyzer/workspace/{pid}",
     }
 
 

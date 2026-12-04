@@ -1336,7 +1336,7 @@ function AppContent() {
               }
               return fList;
             });
-            setSelectedFrameId(curr => (curr && fList.some(f => f.frame_id === curr)) ? curr : (fList[fList.length - 1]?.frame_id ?? null));
+            setSelectedFrameId(curr => (curr && (fList.some(f => f.frame_id === curr) || curr.startsWith('frame_'))) ? curr : (fList[fList.length - 1]?.frame_id ?? null));
           }
         } catch {}
       }

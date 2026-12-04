@@ -6,7 +6,6 @@ import type { FrameData, LineData } from '../../types';
 import type {
   CrossSurfaceInspectorTarget,
   CrossSurfaceAnalyzerTarget,
-  HierarchicalLineMap,
   HierarchicalLineRecord,
   OcrAndCorrectionScores,
 } from '../../types/dag';
@@ -129,13 +128,16 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const [armedSplitter, setArmedSplitter] = useState<'strip' | 'main' | null>(null);
   const hoverTimerRef = useRef<number | null>(null);
 
-  // Hierarchical VFS <-> Source Gutter correlation state
-  const [hierarchicalLineMap, setHierarchicalLineMap] = useState<HierarchicalLineMap | null>(null);
+  // Fast on-demand per-frame VFS <-> Source Gutter correlation state (~4 KB per frame)
+  const [frameCorrelationMap, setFrameCorrelationMap] = useState<Record<string, HierarchicalLineRecord>>({});
   const [analyzerScores, setAnalyzerScores] = useState<OcrAndCorrectionScores | null>(null);
   const [activeJumpBanner, setActiveJumpBanner] = useState<CrossSurfaceInspectorTarget | null>(null);
 
   const [inspectData, setInspectData] = useState<{
     image_id: string;
+    project_id?: string;
+    page_index?: number;
+    is_cross_part?: boolean;
     image_url: string;
     image_width: number;
     image_height: number;
@@ -169,6 +171,8 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const refUploadInputRef = useRef<HTMLInputElement>(null);
 
   // Virtualized table scroll state (overscan = 15)
+  const workspaceRootRef = useRef<HTMLDivElement>(null);
+  const canvasScrollRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(600);
@@ -178,13 +182,34 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const rowHeight = 42;
   const overscan = 15;
 
+  // Live glowing SVG overlay beam connecting Source Frame Canvas Y-band -> Gutter # Table Row
+  const [overlayBeam, setOverlayBeam] = useState<{
+    x1: number;
+    y1: number;
+    x2: number;
+    y2: number;
+    width: number;
+    height: number;
+    lineNumber: number;
+    label?: string;
+  } | null>(null);
+
   const activeFrame = useMemo(() => {
     if (selectedFrameId) {
       const found = frames.find((f) => f.frame_id === selectedFrameId);
       if (found) return found;
+      // Cross-part jump target (e.g. Part 1 frame while active project is Part 2)
+      const matchedInspect = inspectData && inspectData.image_id === selectedFrameId ? inspectData : null;
+      return {
+        frame_id: selectedFrameId,
+        filename: `${selectedFrameId}.png`,
+        top_line: matchedInspect?.top_line || 0,
+        bottom_line: matchedInspect?.bottom_line || 0,
+        page_index: matchedInspect?.page_index || 0,
+      } as FrameData;
     }
     return frames[0] || null;
-  }, [frames, selectedFrameId]);
+  }, [frames, selectedFrameId, inspectData]);
 
   // Load inspect data for selected frame
   const fetchFrameInspect = useCallback(
@@ -199,6 +224,9 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           const data = await res.json();
           setInspectData({
             image_id: data.image_id || frameId,
+            project_id: data.project_id || projectId,
+            page_index: data.page_index,
+            is_cross_part: Boolean(data.is_cross_part),
             image_url: data.image_url || `/api/frames/${encodeURIComponent(frameId)}/image`,
             image_width: data.image_width || 1920,
             image_height: data.image_height || 1080,
@@ -215,7 +243,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         setIsLoadingInspect(false);
       }
     },
-    [apiBase]
+    [apiBase, projectId]
   );
 
   useEffect(() => {
@@ -254,18 +282,27 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     }
   }, [projectId, fetchGroundTruthScore]);
 
-  // Fetch hierarchical VFS lineage map (Part -> File -> Line <-> Bundle Line <-> Image Gutter)
+  // Fetch lightweight (~4 KB) per-frame VFS <-> Source Gutter correlations on demand
   const fetchLineageCorrelation = useCallback(async () => {
     const pid = projectId || 'default';
+    const fId = inspectData?.image_id || activeFrame?.frame_id || '';
+    const partPid = inspectData?.project_id || projectId || '';
+    const topL = inspectData?.top_line || activeFrame?.top_line || 0;
+    const botL = inspectData?.bottom_line || activeFrame?.bottom_line || 0;
     try {
-      const res = await fetch(`${apiBase}/api/analyzer/workspace/${encodeURIComponent(pid)}`);
+      const params = new URLSearchParams();
+      if (fId) params.set('frame_id', fId);
+      if (partPid) params.set('part_project_id', partPid);
+      if (topL > 0 && botL >= topL) {
+        params.set('top_line', String(topL));
+        params.set('bottom_line', String(botL));
+      }
+      const res = await fetch(
+        `${apiBase}/api/analyzer/workspace/${encodeURIComponent(pid)}/frame-correlations?${params.toString()}`
+      );
       if (res.ok) {
         const data = await res.json();
-        if (data?.hierarchical_line_map) {
-          setHierarchicalLineMap(data.hierarchical_line_map);
-        } else if (data?.line_to_frame_map) {
-          setHierarchicalLineMap(data.line_to_frame_map);
-        }
+        setFrameCorrelationMap(data?.lines_by_gutter || {});
         if (data?.ocr_and_correction_scores?.raw_ocr_score_pct !== undefined) {
           setAnalyzerScores(data.ocr_and_correction_scores);
         }
@@ -273,29 +310,31 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     } catch {
       // Non-blocking correlation fetch
     }
-  }, [apiBase, projectId]);
+  }, [apiBase, projectId, inspectData?.image_id, inspectData?.project_id, inspectData?.top_line, inspectData?.bottom_line, activeFrame?.frame_id, activeFrame?.top_line, activeFrame?.bottom_line]);
 
   useEffect(() => {
     fetchLineageCorrelation();
   }, [fetchLineageCorrelation]);
 
-  // Fast lookup: bundle global line -> HierarchicalLineRecord
+  // Fast lookup: active frame gutter line -> HierarchicalLineRecord
   const correlationByLine = useMemo(() => {
     const map = new Map<number, HierarchicalLineRecord>();
-    const rawMap = hierarchicalLineMap?.by_bundle_line || hierarchicalLineMap?.by_md_line || {};
-    for (const [k, rec] of Object.entries(rawMap)) {
+    for (const [k, rec] of Object.entries(frameCorrelationMap)) {
       const ln = Number(k);
       if (!Number.isNaN(ln) && rec) {
-        map.set(ln, rec as HierarchicalLineRecord);
+        map.set(ln, rec);
       }
     }
     return map;
-  }, [hierarchicalLineMap]);
+  }, [frameCorrelationMap]);
 
   // Respond to cross-surface jump targets coming from Analyzer Sandbox / OCR Diff / Lineage Map
   useEffect(() => {
     if (!initialTarget) return;
     setActiveJumpBanner(initialTarget);
+    setViewScope('frame');
+    setRowFilter('all');
+    setSearchQuery('');
     if (initialTarget.frameId && initialTarget.frameId !== selectedFrameId) {
       onSelectFrame(initialTarget.frameId);
     }
@@ -634,8 +673,87 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const scrollRatio = Math.max(0, Math.min(1, scrollTop / Math.max(1, totalCount * rowHeight - viewportHeight)));
   const badgeTopPx = Math.max(42, Math.min(viewportHeight - 44, Math.round(scrollRatio * (viewportHeight - 86)) + 42));
 
+  // Auto-select a sensible line when inspectData loads so the visual overlay connector beam renders immediately
+  useEffect(() => {
+    if (!inspectData?.lines?.length) return;
+    setActiveLineNumber((prev) => {
+      if (prev && inspectData.lines.some((l) => l.line_number === prev)) return prev;
+      const firstNonBlank = inspectData.lines.find((l) => (l.text || '').trim().length > 0);
+      return (firstNonBlank || inspectData.lines[0]).line_number;
+    });
+  }, [inspectData]);
+
+  // Compute live SVG overlay connector coordinates between active Source Canvas Y-band & Gutter Table row
+  const recomputeOverlayBeam = useCallback(() => {
+    const rootEl = workspaceRootRef.current;
+    if (!rootEl || !activeLineNumber) {
+      setOverlayBeam(null);
+      return;
+    }
+    const bandEl = rootEl.querySelector(`[data-yband-line="${activeLineNumber}"]`) as Element | null;
+    const rowEl = rootEl.querySelector(`[data-gutter-row="${activeLineNumber}"]`) as Element | null;
+    if (!bandEl || !rowEl) {
+      setOverlayBeam(null);
+      return;
+    }
+    const rootRect = rootEl.getBoundingClientRect();
+    const bandRect = bandEl.getBoundingClientRect();
+    const rowRect = rowEl.getBoundingClientRect();
+    if (bandRect.width <= 0 || rowRect.height <= 0) {
+      setOverlayBeam(null);
+      return;
+    }
+    // Ensure both anchors are within the visible vertical pane area
+    const canvasRect = canvasScrollRef.current?.getBoundingClientRect();
+    const tableRect = tableContainerRef.current?.getBoundingClientRect();
+    if (canvasRect && (bandRect.bottom < canvasRect.top || bandRect.top > canvasRect.bottom)) {
+      setOverlayBeam(null);
+      return;
+    }
+    if (tableRect && (rowRect.bottom < tableRect.top + 28 || rowRect.top > tableRect.bottom)) {
+      setOverlayBeam(null);
+      return;
+    }
+
+    const x1 = bandRect.right - rootRect.left;
+    const y1 = bandRect.top + bandRect.height * 0.5 - rootRect.top;
+    const x2 = rowRect.left - rootRect.left + 4;
+    const y2 = rowRect.top + rowRect.height * 0.5 - rootRect.top;
+    const corr = correlationByLine.get(activeLineNumber);
+    const shortF = corr?.file_path ? corr.file_path.split('/').pop() : '';
+    const lbl = corr
+      ? `L${activeLineNumber} • P${corr.part_number} · ${shortF}:${corr.file_line}`
+      : `Gutter L${activeLineNumber}`;
+
+    setOverlayBeam({
+      x1,
+      y1,
+      x2,
+      y2,
+      width: rootRect.width,
+      height: rootRect.height,
+      lineNumber: activeLineNumber,
+      label: lbl,
+    });
+  }, [activeLineNumber, correlationByLine]);
+
+  useEffect(() => {
+    const raf = window.requestAnimationFrame(recomputeOverlayBeam);
+    const onResize = () => window.requestAnimationFrame(recomputeOverlayBeam);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [recomputeOverlayBeam, scrollTop, canvasZoom, leftSplitPct, stripWidth, showYBandOverlay, inspectData, filteredRows]);
+
   return (
-    <div className="ocr-inspector-workspace" data-testid="ocr-line-inspector-workspace">
+    <div
+      ref={workspaceRootRef}
+      className="ocr-inspector-workspace"
+      data-testid="ocr-line-inspector-workspace"
+      style={{ position: 'relative' }}
+    >
       {/* Left 1: Virtualized JIT Thumbnail Filmstrip */}
       <aside className="ocr-filmstrip-pane" style={{ width: `${stripWidth}px`, flexShrink: 0 }}>
         <div className="panel-header">
@@ -682,6 +800,11 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
               Source Frame Canvas{' '}
               {activeFrame ? `• Pg ${activeFrame.page_index} (Ln ${activeFrame.top_line}–${activeFrame.bottom_line})` : ''}
             </span>
+            {inspectData?.is_cross_part && (
+              <span className="dag-phase-telemetry-chip purple" style={{ fontSize: '9.5px' }}>
+                Cross-Part Bundle Frame
+              </span>
+            )}
             {isLoadingInspect && <RotateCw size={11} className="spin" color="#58a6ff" />}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -730,7 +853,11 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           </div>
         </div>
 
-        <div className="inspector-view-container pane-scrollable-with-buffer">
+        <div
+          ref={canvasScrollRef}
+          className="inspector-view-container pane-scrollable-with-buffer"
+          onScroll={() => window.requestAnimationFrame(recomputeOverlayBeam)}
+        >
           {!activeFrame ? (
             <div className="empty-inspector-state">
               <p>Select a captured frame from the filmstrip to inspect gutter Y-bands.</p>
@@ -747,6 +874,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
               <img
                 src={frameImgUrl}
                 alt={activeFrame.frame_id}
+                onLoad={() => window.requestAnimationFrame(recomputeOverlayBeam)}
                 style={{ width: '100%', height: 'auto', display: 'block' }}
               />
               {showYBandOverlay && inspectData && (
@@ -823,6 +951,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                         />
                         {/* Code strip Y-band */}
                         <rect
+                          data-yband-line={line.line_number}
                           x={cbox.x}
                           y={cbox.y}
                           width={cbox.width}
@@ -1104,6 +1233,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                   return (
                     <tr
                       key={ln}
+                      data-gutter-row={ln}
                       style={{ height: `${rowHeight}px` }}
                       className={`table-line-row ${isSelected ? 'selected' : ''} ${mismatch ? 'flagged' : ''}`}
                       onClick={() => setActiveLineNumber(ln)}
@@ -1322,6 +1452,88 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           )}
         </div>
       </section>
+
+      {/* Live Glowing SVG Overlay Beam: Source Frame Canvas Y-Band -> Exact Gutter # Table Row */}
+      {overlayBeam && overlayBeam.width > 0 && overlayBeam.height > 0 && (
+        <svg
+          className="ocr-overlay-beam-svg"
+          data-testid="ocr-source-to-table-beam"
+          width={overlayBeam.width}
+          height={overlayBeam.height}
+          viewBox={`0 0 ${overlayBeam.width} ${overlayBeam.height}`}
+        >
+          <defs>
+            <filter id="ocr-beam-glow" x="-20%" y="-20%" width="140%" height="140%">
+              <feGaussianBlur stdDeviation="3.2" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
+          </defs>
+          {/* Ambient neon bloom */}
+          <line
+            x1={overlayBeam.x1}
+            y1={overlayBeam.y1}
+            x2={overlayBeam.x2}
+            y2={overlayBeam.y2}
+            stroke="#00ff9d"
+            strokeWidth="6"
+            strokeOpacity="0.28"
+            strokeLinecap="round"
+            filter="url(#ocr-beam-glow)"
+          />
+          {/* Crisp core beam connecting Source Canvas line -> Gutter row */}
+          <line
+            x1={overlayBeam.x1}
+            y1={overlayBeam.y1}
+            x2={overlayBeam.x2}
+            y2={overlayBeam.y2}
+            stroke="#22ff88"
+            strokeWidth="2.2"
+            strokeLinecap="round"
+          />
+          {/* Animated data pulse traveling along the beam */}
+          <circle r="3.2" fill="#ffffff" filter="url(#ocr-beam-glow)">
+            <animateMotion
+              path={`M ${overlayBeam.x1} ${overlayBeam.y1} L ${overlayBeam.x2} ${overlayBeam.y2}`}
+              dur="1.4s"
+              repeatCount="indefinite"
+            />
+          </circle>
+          {/* Anchor nodes at Source Frame Y-Band and Gutter # Row */}
+          <circle cx={overlayBeam.x1} cy={overlayBeam.y1} r="4.5" fill="#0d1117" stroke="#22ff88" strokeWidth="2.2" />
+          <circle cx={overlayBeam.x2} cy={overlayBeam.y2} r="4.5" fill="#22ff88" stroke="#0d1117" strokeWidth="1.5" />
+          {/* Floating correlation pill near midpoint */}
+          {overlayBeam.label && (
+            <g
+              transform={`translate(${(overlayBeam.x1 + overlayBeam.x2) * 0.5}, ${(overlayBeam.y1 + overlayBeam.y2) * 0.5 - 14})`}
+            >
+              <rect
+                x={-Math.min(135, overlayBeam.label.length * 3.6 + 12)}
+                y={-10}
+                width={Math.min(270, overlayBeam.label.length * 7.2 + 24)}
+                height={19}
+                rx={5}
+                fill="rgba(9, 15, 24, 0.92)"
+                stroke="#22ff88"
+                strokeWidth="1"
+              />
+              <text
+                x={0}
+                y={3}
+                textAnchor="middle"
+                fill="#7effc4"
+                fontSize="9.5"
+                fontWeight="800"
+                fontFamily="JetBrains Mono, monospace"
+              >
+                {overlayBeam.label}
+              </text>
+            </g>
+          )}
+        </svg>
+      )}
     </div>
   );
 };

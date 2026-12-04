@@ -233,7 +233,7 @@ class AnalyzerBridge:
             ["node", str(self.worker_path)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             bufsize=1,
@@ -246,6 +246,7 @@ class AnalyzerBridge:
         files: Union[List[Dict[str, Any]], Dict[str, Any]],
         tsconfig: Optional[Dict[str, Any]] = None,
         include_semantic_in_diagnostics: bool = False,
+        syntactic_only: Optional[bool] = None,
     ) -> Dict[str, Any]:
         files_map = build_worker_files_map(files)
         return {
@@ -254,6 +255,7 @@ class AnalyzerBridge:
             "files": files_map,
             "tsconfig": tsconfig if isinstance(tsconfig, dict) else DEFAULT_TSCONFIG,
             "include_semantic_in_diagnostics": bool(include_semantic_in_diagnostics),
+            "syntactic_only": (not bool(include_semantic_in_diagnostics)) if syntactic_only is None else bool(syntactic_only),
         }
 
     def _enrich_worker_response(
@@ -261,10 +263,17 @@ class AnalyzerBridge:
         resp: Dict[str, Any],
         files_map: Dict[str, Dict[str, Any]],
         project_id: Optional[str] = None,
+        hierarchical_line_map: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        Enriches diagnostics with exact `frame_id`, `bbox`, `file`, `line`, `column`, `global_md_line`, and `snippet`.
+        Fast O(1)-per-diagnostic enrichment with exact `frame_id`, `part_number`, `part_line`,
+        `image_gutter_line`, `bbox`, `file`, `line`, `column`, `global_md_line`, and `snippet`.
+        Avoids per-diagnostic disk/SQLite calls so 100+ file bundles enrich in milliseconds!
         """
+        by_file_hmap = (hierarchical_line_map or {}).get("by_file") or {}
+        by_bundle_hmap = (hierarchical_line_map or {}).get("by_bundle_line") or {}
+        seen_ids: set = set()
+
         for list_key in ("diagnostics", "syntactic_diagnostics", "semantic_diagnostics", "all_diagnostics"):
             diag_list = resp.get(list_key)
             if not isinstance(diag_list, list):
@@ -272,6 +281,11 @@ class AnalyzerBridge:
             for d in diag_list:
                 if not isinstance(d, dict):
                     continue
+                obj_id = id(d)
+                if obj_id in seen_ids:
+                    continue
+                seen_ids.add(obj_id)
+
                 norm_p = d.get("normalized_path") or d.get("file") or ""
                 f_meta = files_map.get(norm_p) or {}
                 f_line = int(d.get("line") or d.get("file_line") or 1)
@@ -279,11 +293,40 @@ class AnalyzerBridge:
                 start_md = int(f_meta.get("start_md_line") or 0)
                 g_md_line = int(d.get("global_md_line") or ((start_md + f_line) if start_md > 0 else f_line))
 
-                fid, _, line_bbox, _ = resolve_frame_and_bbox_for_md_line(
-                    g_md_line,
-                    fallback_frame_ids=f_meta.get("frame_ids") or d.get("frame_ids") or [],
-                    project_id=project_id,
-                )
+                # O(1) lookup from hierarchical_line_map -> state.document_lines -> fallback frame_ids
+                h_rec = (by_file_hmap.get(norm_p) or {}).get(f_line) or (by_file_hmap.get(norm_p) or {}).get(str(f_line)) or by_bundle_hmap.get(g_md_line) or by_bundle_hmap.get(str(g_md_line))
+                fid = ""
+                line_bbox = None
+                part_num = 1
+                part_ln = g_md_line
+                part_pid = ""
+                gutter_ln = g_md_line
+                page_idx = 0
+
+                if isinstance(h_rec, dict):
+                    fid = str(h_rec.get("frame_id") or "")
+                    line_bbox = h_rec.get("line_bbox")
+                    part_num = int(h_rec.get("part_number") or 1)
+                    part_ln = int(h_rec.get("part_line") or g_md_line)
+                    part_pid = str(h_rec.get("part_project_id") or "")
+                    gutter_ln = int(h_rec.get("image_gutter_line") or part_ln)
+                    page_idx = int(h_rec.get("page_index") or 0)
+                    if h_rec.get("bundle_line"):
+                        g_md_line = int(h_rec["bundle_line"])
+                else:
+                    doc_entry = state.document_lines.get(g_md_line)
+                    if isinstance(doc_entry, dict):
+                        fid = str(doc_entry.get("frame_id") or "")
+                    elif hasattr(doc_entry, "meta"):
+                        fid = str(doc_entry.meta.get("frame_id") or "")
+                    if not fid:
+                        fids_fb = f_meta.get("frame_ids") or d.get("frame_ids") or []
+                        if fids_fb:
+                            fid = str(fids_fb[0])
+                    if fid:
+                        finfo = state.captured_frames.get(fid) or {}
+                        lboxes = (finfo.get("bounding_boxes") or {}).get("line_boxes") or {}
+                        line_bbox = lboxes.get(g_md_line) or lboxes.get(str(g_md_line))
 
                 if not d.get("snippet") and f_meta.get("content"):
                     content_lines = str(f_meta["content"]).splitlines()
@@ -294,12 +337,18 @@ class AnalyzerBridge:
                 d["line"] = f_line
                 d["column"] = f_col
                 d["global_md_line"] = g_md_line
+                d["part_number"] = part_num
+                d["part_line"] = part_ln
+                d["part_project_id"] = part_pid
+                d["image_gutter_line"] = gutter_ln
+                d["page_index"] = page_idx
                 d["file_path"] = d.get("file_path") or f_meta.get("raw_path") or norm_p
                 d["normalized_path"] = norm_p
                 d["file_line"] = f_line
                 d["file_col"] = f_col
                 d["frame_id"] = fid or d.get("frame_id") or ""
                 d["bbox"] = line_bbox
+                d.pop("frame_ids", None)
         return resp
 
     def validate_via_temp_file_sync(
@@ -308,6 +357,8 @@ class AnalyzerBridge:
         tsconfig: Optional[Dict[str, Any]] = None,
         include_semantic_in_diagnostics: bool = False,
         project_id: Optional[str] = None,
+        syntactic_only: Optional[bool] = None,
+        hierarchical_line_map: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
         Invokes `ts_analyzer_worker.mjs --input <temp.json>` using a temporary JSON file on disk.
@@ -316,6 +367,7 @@ class AnalyzerBridge:
             files=files,
             tsconfig=tsconfig,
             include_semantic_in_diagnostics=include_semantic_in_diagnostics,
+            syntactic_only=syntactic_only,
         )
         files_map = payload["files"]
 
@@ -345,7 +397,7 @@ class AnalyzerBridge:
                     "diagnostics": [],
                 }
             resp = json.loads(out_line.splitlines()[-1])
-            return self._enrich_worker_response(resp, files_map, project_id=project_id)
+            return self._enrich_worker_response(resp, files_map, project_id=project_id, hierarchical_line_map=hierarchical_line_map)
         except Exception as e:
             return {
                 "status": "error",
@@ -369,25 +421,31 @@ class AnalyzerBridge:
         include_semantic_in_diagnostics: bool = False,
         use_temp_file: bool = False,
         project_id: Optional[str] = None,
+        syntactic_only: Optional[bool] = None,
+        hierarchical_line_map: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """
-        Validates VFS files using the persistent stdin/stdout worker (or falls back to temp-file execution).
+        Validates VFS files using the persistent stdin/stdout worker (or automatically switches
+        to temp-file transport when payload > 64KB to prevent Windows pipe buffer deadlocks).
         """
-        if use_temp_file:
+        payload = self.build_payload(
+            files=files,
+            tsconfig=tsconfig,
+            include_semantic_in_diagnostics=include_semantic_in_diagnostics,
+            syntactic_only=syntactic_only,
+        )
+        files_map = payload["files"]
+        line_str = json.dumps(payload, ensure_ascii=False) + "\n"
+
+        if use_temp_file or len(line_str) > 65536:
             return self.validate_via_temp_file_sync(
                 files=files,
                 tsconfig=tsconfig,
                 include_semantic_in_diagnostics=include_semantic_in_diagnostics,
                 project_id=project_id,
+                syntactic_only=syntactic_only,
+                hierarchical_line_map=hierarchical_line_map,
             )
-
-        payload = self.build_payload(
-            files=files,
-            tsconfig=tsconfig,
-            include_semantic_in_diagnostics=include_semantic_in_diagnostics,
-        )
-        files_map = payload["files"]
-        line_str = json.dumps(payload, ensure_ascii=False) + "\n"
 
         with self._lock:
             for attempt in range(2):
@@ -406,7 +464,7 @@ class AnalyzerBridge:
                             self._proc = None
                         continue
                     resp = json.loads(resp_line)
-                    return self._enrich_worker_response(resp, files_map, project_id=project_id)
+                    return self._enrich_worker_response(resp, files_map, project_id=project_id, hierarchical_line_map=hierarchical_line_map)
                 except Exception:
                     if self._proc:
                         try:
@@ -420,6 +478,8 @@ class AnalyzerBridge:
                             tsconfig=tsconfig,
                             include_semantic_in_diagnostics=include_semantic_in_diagnostics,
                             project_id=project_id,
+                            syntactic_only=syntactic_only,
+                            hierarchical_line_map=hierarchical_line_map,
                         )
 
         return self.validate_via_temp_file_sync(
@@ -427,6 +487,8 @@ class AnalyzerBridge:
             tsconfig=tsconfig,
             include_semantic_in_diagnostics=include_semantic_in_diagnostics,
             project_id=project_id,
+            syntactic_only=syntactic_only,
+            hierarchical_line_map=hierarchical_line_map,
         )
 
     async def validate_files(

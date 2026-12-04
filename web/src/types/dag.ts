@@ -781,5 +781,117 @@ export interface CrossSurfaceAnalyzerTarget {
   filePath?: string;
   fileLine?: number;
   bundleLine?: number;
-  viewMode?: 'editor' | 'diff' | 'lineage';
+  viewMode?: 'editor' | 'diff' | 'lineage' | 'bridge';
+}
+
+export interface FileAttributeAuditItem {
+  file_path: string;
+  renamed_from?: string | null;
+  part_number: number;
+  tag_start_md_line: number;
+  end_md_line: number;
+  expected_size: number;
+  raw_size: number;
+  actual_size: number;
+  size_delta: number;
+  size_matches: boolean;
+  expected_lines: number;
+  raw_lines: number;
+  actual_lines: number;
+  lines_delta: number;
+  lines_matches: boolean;
+  expected_chars: number;
+  raw_chars: number;
+  actual_chars: number;
+  chars_delta: number;
+  chars_matches: boolean;
+  disk_size?: number | null;
+  disk_lines?: number | null;
+  disk_chars?: number | null;
+  disk_matches_vfs?: boolean | null;
+  markers_paired: boolean;
+  pre_compile_fixes_count: number;
+  ts_errors_count: number;
+  needs_correction: boolean;
+  severity: 'critical' | 'warning' | 'minor' | 'matched' | string;
+  reasons: string[];
+  source_frame_ids: string[];
+}
+
+export interface BundleAttributeAudit {
+  declared_total_project_files: number;
+  extracted_files_count: number;
+  missing_files_count: number;
+  size_matched_count: number;
+  lines_matched_count: number;
+  chars_matched_count: number;
+  all_attributes_matched_count: number;
+  files_needing_correction_count: number;
+  disk_verified_files_count: number;
+  paired_markers_count: number;
+  per_file_audit: FileAttributeAuditItem[];
+}
+
+export interface RootCauseAnalysisItem {
+  file_path: string;
+  file_line: number;
+  column: number;
+  code: string;
+  message: string;
+  part_number: number;
+  part_project_id?: string;
+  part_line: number;
+  bundle_line: number;
+  image_gutter_line: number;
+  frame_id: string;
+  page_index: number;
+  image_exists_on_disk: boolean;
+  root_cause_category: string;
+  root_cause_summary: string;
+  solution_proposed: string;
+  solution_applied?: string | null;
+  healed_via: string;
+  resolved: boolean;
+  before: string;
+  after: string;
+  attribute_deltas: {
+    size_delta: number;
+    lines_delta: number;
+    chars_delta: number;
+  };
+}
+
+export interface ReproducedMarkdownRow {
+  bundle_line: number;
+  part_number: number;
+  part_line: number;
+  image_gutter_line: number;
+  file_line: number | null;
+  kind: 'heading' | 'start_tag' | 'fence_open' | 'code' | 'fence_close' | 'end_tag' | 'context' | string;
+  raw_text: string;
+  vfs_text: string | null;
+  changed: boolean;
+  frame_id: string;
+  page_index: number;
+  part_project_id?: string;
+  has_fix: boolean;
+  has_ts_error: boolean;
+}
+
+export interface ReproducedMarkdownBlock {
+  status: string;
+  project_id: string;
+  file_path: string;
+  part_number: number;
+  tag_start_md_line: number;
+  end_md_line: number;
+  expected_size: number;
+  actual_size: number;
+  expected_lines: number;
+  actual_lines: number;
+  expected_chars: number;
+  actual_chars: number;
+  total_file_lines: number;
+  truncated: boolean;
+  rows: ReproducedMarkdownRow[];
 }

@@ -25,6 +25,7 @@ VFS/memfs Extraction, AST TypeScript Compiler Check & Sandbox IDE):
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import json
 import os
@@ -58,7 +59,7 @@ LEAKED_META_TAIL_RE = re.compile(
     re.IGNORECASE,
 )
 LEAKED_OPEN_FENCE_RE = re.compile(
-    r"""^(?:`{3,}|\*{0,2}'?\s*)(?:typescript|tsx|ts|javascript|jsx|js|css|scss|json|html|env|markdown|md|text|bash|sh|powershell|ps1|yaml|yml|sql)\s*$""",
+    r"""^(?:`{3,}|[.*'‘’"\s]{0,6})(?:typescript|tsx|ts|javascript|jsx|js|css|scss|json|html|env|markdown|md|text|bash|sh|powershell|ps1|yaml|yml|sql)\s*$""",
     re.IGNORECASE,
 )
 BARE_CLOSE_FENCE_RE = re.compile(r"^`{3,}\s*$")
@@ -145,6 +146,9 @@ CANONICAL_CASE_MAP: Dict[str, str] = {
     "configurationopen": "configurationOpen",
     "Devops": "DevOps",
     "wIQL": "WIQL",
+    "encodeuRIComponent": "encodeURIComponent",
+    "decodeuRIComponent": "decodeURIComponent",
+    "PuT": "PUT",
 }
 
 # Merged keywords / tokens (missing space restored safely)
@@ -332,6 +336,8 @@ def build_hierarchical_line_map(
     captured_frames: Optional[Dict[str, Dict[str, Any]]] = None,
     line_fixes_by_file: Optional[Dict[str, Dict[int, List[Dict[str, Any]]]]] = None,
     col0_lines_by_file: Optional[Dict[str, Set[int]]] = None,
+    frames_by_part: Optional[Dict[int, Dict[str, Dict[str, Any]]]] = None,
+    part_project_ids: Optional[Dict[int, str]] = None,
 ) -> Dict[str, Any]:
     """
     Builds the full hierarchical correlation map:
@@ -341,64 +347,101 @@ def build_hierarchical_line_map(
       - `by_bundle_line[bundle_line]`
       - `by_part_line["part{N}:{part_line}"]`
       - `by_frame[frame_id]`
-    Each line record correlates:
-      (part_number, part_line, bundle_line) <-> (file_path, file_line) <-> (frame_id, page_index, image_gutter_line, gutter_bbox, line_bbox).
+    Uses per-part sorted interval binary search (`frames_by_part`) so multi-part bundles
+    correlate each part's local gutter line (`part_line`) 1:1 to its exact source frame PNG in O(log F).
     """
     doc_lines = document_lines or {}
     frames = captured_frames or {}
     fixes_lookup = line_fixes_by_file or {}
     col0_lookup = col0_lines_by_file or {}
+    part_frames_map = frames_by_part or {}
+    part_pid_map: Dict[int, str] = dict(part_project_ids or {})
+    for seg in part_segments:
+        pn = int(seg.get("part_number") or 1)
+        if seg.get("project_id") and pn not in part_pid_map:
+            part_pid_map[pn] = str(seg["project_id"])
 
-    # Build frame range index for fast fallback lookup
-    frame_ranges: List[Tuple[int, int, str, int]] = []
-    for fid, fr in frames.items():
-        if not isinstance(fr, dict):
-            continue
-        tl = int(fr.get("top_line") or 0)
-        bl = int(fr.get("bottom_line") or 0)
-        pg = int(fr.get("page_index") or 0)
-        if tl > 0 and bl >= tl:
-            frame_ranges.append((tl, bl, str(fid), pg))
-    frame_ranges.sort(key=lambda item: (item[0], item[1]))
+    def _build_sorted_intervals(frame_dict: Dict[str, Dict[str, Any]]) -> Tuple[List[int], List[Tuple[int, int, str, int]]]:
+        ranges: List[Tuple[int, int, str, int]] = []
+        for fid, fr in frame_dict.items():
+            if not isinstance(fr, dict):
+                continue
+            tl = int(fr.get("top_line") or 0)
+            bl = int(fr.get("bottom_line") or 0)
+            pg = int(fr.get("page_index") or 0)
+            if tl > 0 and bl >= tl:
+                ranges.append((tl, bl, str(fid), pg))
+        ranges.sort(key=lambda item: (item[0], item[1]))
+        return [r[0] for r in ranges], ranges
 
-    def _resolve_gutter_record(bundle_ln: int, file_fids: List[str]) -> Dict[str, Any]:
-        entry = doc_lines.get(bundle_ln)
+    global_starts, global_ranges = _build_sorted_intervals(frames)
+    per_part_intervals: Dict[int, Tuple[List[int], List[Tuple[int, int, str, int]]]] = {}
+    for p_num_k, fdict in part_frames_map.items():
+        per_part_intervals[int(p_num_k)] = _build_sorted_intervals(fdict)
+
+    def _lookup_interval(target_ln: int, starts: List[int], ranges: List[Tuple[int, int, str, int]]) -> Optional[Tuple[str, int]]:
+        if not starts:
+            return None
+        idx_r = bisect.bisect_right(starts, target_ln) - 1
+        for cand_i in range(idx_r, max(-1, idx_r - 5), -1):
+            if cand_i < 0:
+                break
+            tl, bl, fid_c, pg_c = ranges[cand_i]
+            if tl <= target_ln <= bl:
+                return fid_c, pg_c
+        return None
+
+    def _resolve_gutter_record(bundle_ln: int, part_num: int, part_ln: int, file_fids: List[str]) -> Dict[str, Any]:
         fid = ""
-        gutter_ln = bundle_ln
+        page_idx = 0
+        gutter_ln = part_ln if part_num in per_part_intervals else bundle_ln
         conf: Optional[float] = None
-        if isinstance(entry, dict):
-            fid = str(entry.get("frame_id") or "")
-            if entry.get("gutter_number"):
-                gutter_ln = int(entry["gutter_number"])
-            if entry.get("confidence") is not None:
-                conf = float(entry["confidence"])
-        elif hasattr(entry, "meta"):
-            meta = getattr(entry, "meta", {}) or {}
-            fid = str(meta.get("frame_id") or "")
-            if meta.get("gutter_number"):
-                gutter_ln = int(meta["gutter_number"])
-            if meta.get("confidence") is not None:
-                conf = float(meta["confidence"])
+        part_pid = part_pid_map.get(part_num, "")
+        fr: Optional[Dict[str, Any]] = None
+
+        if part_num in per_part_intervals:
+            p_starts, p_ranges = per_part_intervals[part_num]
+            hit = _lookup_interval(part_ln, p_starts, p_ranges)
+            if hit:
+                fid, page_idx = hit
+                gutter_ln = part_ln
+                fr = (part_frames_map.get(part_num) or {}).get(fid)
 
         if not fid:
-            for tl, bl, cand_fid, _ in frame_ranges:
-                if tl <= bundle_ln <= bl:
-                    fid = cand_fid
-                    break
-        if not fid and file_fids:
-            fid = str(file_fids[0])
+            entry = doc_lines.get(bundle_ln)
+            if isinstance(entry, dict):
+                fid = str(entry.get("frame_id") or "")
+                if entry.get("gutter_number"):
+                    gutter_ln = int(entry["gutter_number"])
+                if entry.get("confidence") is not None:
+                    conf = float(entry["confidence"])
+            elif hasattr(entry, "meta"):
+                meta = getattr(entry, "meta", {}) or {}
+                fid = str(meta.get("frame_id") or "")
+                if meta.get("gutter_number"):
+                    gutter_ln = int(meta["gutter_number"])
+                if meta.get("confidence") is not None:
+                    conf = float(meta["confidence"])
 
-        fr = frames.get(fid) if fid else None
-        page_idx = int((fr or {}).get("page_index") or 0)
+            if not fid:
+                hit_g = _lookup_interval(bundle_ln, global_starts, global_ranges)
+                if hit_g:
+                    fid, page_idx = hit_g
+            if not fid and file_fids:
+                fid = str(file_fids[0])
+            fr = frames.get(fid) if fid else None
+            if fr and not page_idx:
+                page_idx = int(fr.get("page_index") or 0)
+
         bboxes = (fr or {}).get("bounding_boxes") or {}
         line_boxes = bboxes.get("line_boxes") or bboxes.get("code_boxes") or {}
         gutter_boxes = bboxes.get("gutter_boxes") or {}
-        line_bbox = line_boxes.get(bundle_ln) or line_boxes.get(str(bundle_ln)) or line_boxes.get(gutter_ln) or line_boxes.get(str(gutter_ln))
-        gutter_bbox = gutter_boxes.get(bundle_ln) or gutter_boxes.get(str(bundle_ln)) or gutter_boxes.get(gutter_ln) or gutter_boxes.get(str(gutter_ln))
+        line_bbox = line_boxes.get(gutter_ln) or line_boxes.get(str(gutter_ln)) or line_boxes.get(bundle_ln) or line_boxes.get(str(bundle_ln))
+        gutter_bbox = gutter_boxes.get(gutter_ln) or gutter_boxes.get(str(gutter_ln)) or gutter_boxes.get(bundle_ln) or gutter_boxes.get(str(bundle_ln))
 
         if line_bbox is None and fr:
             for gl in fr.get("ground_truth_lines") or []:
-                if int(gl.get("line_number", -1)) in (bundle_ln, gutter_ln):
+                if int(gl.get("line_number", -1)) in (gutter_ln, bundle_ln):
                     line_bbox = gl.get("bbox")
                     if gl.get("gutter_bbox"):
                         gutter_bbox = gl.get("gutter_bbox")
@@ -407,6 +450,7 @@ def build_hierarchical_line_map(
         return {
             "frame_id": fid,
             "page_index": page_idx,
+            "part_project_id": part_pid,
             "image_gutter_line": gutter_ln,
             "gutter_bbox": gutter_bbox,
             "line_bbox": line_bbox,
@@ -447,7 +491,7 @@ def build_hierarchical_line_map(
             file_ln = idx + 1
             bundle_ln = start_md_line + file_ln
             ln_p_num, ln_p_tot, ln_p_name, part_ln = resolve_part_for_bundle_line(bundle_ln, part_segments)
-            gutter_rec = _resolve_gutter_record(bundle_ln, file_fids)
+            gutter_rec = _resolve_gutter_record(bundle_ln, ln_p_num, part_ln, file_fids)
             ln_fixes = file_fixes.get(file_ln, [])
             if ln_fixes:
                 fix_lines_count += 1
@@ -463,6 +507,7 @@ def build_hierarchical_line_map(
                 "part_number": ln_p_num,
                 "total_parts": ln_p_tot,
                 "part_name": ln_p_name,
+                "part_project_id": gutter_rec["part_project_id"],
                 "part_line": part_ln,
                 "frame_id": gutter_rec["frame_id"],
                 "page_index": gutter_rec["page_index"],
@@ -1061,9 +1106,11 @@ def auto_resolve_ocr_line(
         # Strip stray OCR tick after structural comma/brace (`        }, \``)
         if re.match(r"^\s*[\}\]],?\s+[`'\.]+$", cur):
             _apply("JSON_STRAY_TRAILING_TICK", "json_env_integrity", re.sub(r"\s+[`'\.]+$", "", cur), "Removed stray trailing tick after JSON bracket")
-        # Fix `l"` / `I"` escaped-quote corruption inside JSON string values
-        if re.match(r'^\s*"[^"]+":\s*"', cur) and ('l"' in cur or 'I"' in cur):
-            fixed_j = re.sub(r'(?<=[^\\])([lI])"(?=\s*[,.\sA-Za-z])', r'\\"', cur)
+        # Fix `l"` / `I"` escaped-quote corruption inside JSON string values ONLY when line already has an opening escaped quote `\"` or `I"`
+        if re.match(r'^\s*"[^"]+":\s*"', cur) and ('\\"' in cur or 'I"' in cur):
+            fixed_j = re.sub(r'(?<=[^\\])I"(?=\s*[,.\sA-Za-z])', r'\\"', cur)
+            if '\\"' in fixed_j:
+                fixed_j = re.sub(r'(?<=[^\\l])l"(?=\s*[,.\s])', r'\\"', fixed_j)
             _apply("JSON_ESCAPED_QUOTE_OCR", "json_env_integrity", fixed_j, "Repaired OCR 'l\"'/'I\"' escaped quote inside JSON string")
         # Fix invalid `\l` backslash escape in Windows paths inside JSON
         if "\\l" in cur or "\\I" in cur:
@@ -1129,6 +1176,33 @@ def auto_resolve_ocr_line(
         if pat.search(cur):
             _apply(rule_id, "merged_tokens", pat.sub(repl, cur), desc)
 
+    # D0b. Leading stray gutter digits/chars before top-level keywords, and `Const ` -> `const `
+    lead_bleed = re.sub(
+        r"^(\s*)(?:[oO]\d{0,3}|[iIl]\d{0,2})(?=\s+(?:import|export|const|let|var|type|interface|function|class|async)\b)\s+",
+        r"\1",
+        cur,
+    )
+    if lead_bleed != cur:
+        _apply("BOUNDARY_GUTTER_PREFIX_BLEED", "boundary_cleanup", lead_bleed, "Stripped OCR stray gutter prefix before top-level declaration")
+
+    kw_case = re.sub(r"^(\s*(?:export\s+)?)Const(\s+)", r"\1const\2", cur)
+    if kw_case != cur:
+        _apply("SYMMETRIC_CONST_CASE", "symmetric_case", kw_case, "Restored OCR capitalized keyword 'Const' -> 'const'")
+
+    # D0c. `[[ ` OCR corruption of `// ` single-line comments (e.g. `[[ ================`)
+    if re.match(r"^\s*\[\[\s+", cur):
+        _apply("COMMENT_DOUBLE_BRACKET_OCR", "comments_jsx", re.sub(r"^(\s*)\[\[(\s+)", r"\1//\2", cur), "Replaced OCR '[[' line comment with '//'")
+
+    # D0d. Missing closing `}` before `from '...'` in single-line imports (`import { a, b  from 'react';`)
+    if "import" in cur and "{" in cur and "}" not in cur and "from " in cur:
+        imp_brace = re.sub(
+            r"^(\s*import\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?\{[^}]+?)\s+(from\s+['\"][^'\"]+['\"])",
+            r"\1 } \2",
+            cur,
+        )
+        if imp_brace != cur:
+            _apply("DELIM_IMPORT_MISSING_CLOSE_BRACE", "delimiters_brackets", imp_brace, "Restored missing closing '}' before 'from' in import statement")
+
     stripped = cur.strip()
 
     # D1. JSDoc & JSX delimiter combinations (`[>>`, `>[`, `[>`, `>[>`, `>>`)
@@ -1153,10 +1227,10 @@ def auto_resolve_ocr_line(
     if "= >" in cur:
         _apply("OP_SPLIT_ARROW", "delimiters_brackets", cur.replace("= >", "=>"), "Joined split arrow '= >' -> '=>'")
 
-    # D3. Logical OR (`ll`, `Il`, `II`, `|l`, `l|`, `I|`)
-    or_fixed = re.sub(r"(?<=[\w\)\]'\"`])\s+(?:ll|Il|II|\|l|l\||I\|)\s+(?=[\w!\(\['\"`])", " || ", cur)
+    # D3. Logical OR (`ll`, `Il`, `II`, `I Il`, `|l`, `l|`, `I|`)
+    or_fixed = re.sub(r"(?<=[\w\)\]'\"`])\s+(?:I\s+Il|ll|Il|II|\|l|l\||I\|)\s+(?=[\w!\(\['\"`])", " || ", cur)
     if or_fixed != cur:
-        _apply("OP_LOGICAL_OR_OCR", "operators_pipes_escapes", or_fixed, "Replaced OCR 'll'/'Il'/'II'/'|l' with logical OR '||'")
+        _apply("OP_LOGICAL_OR_OCR", "operators_pipes_escapes", or_fixed, "Replaced OCR 'll'/'Il'/'II'/'I Il'/'|l' with logical OR '||'")
 
     # D4. TypeScript Union Pipe (`I` / `l` between TS types)
     if ext_l in TS_EXTS:
@@ -1176,23 +1250,30 @@ def auto_resolve_ocr_line(
             _apply("TS_UNION_PIPE_OCR", "operators_pipes_escapes", union_fixed, "Replaced OCR 'I'/'l' with TypeScript union '|'")
 
     # D5. Template literals & broken `${...}` interpolations & empty strings
-    # Broken interpolation delimiters: `$(ident}`, `${ident)`, `$ident}`
+    # Broken interpolation delimiters: `$(ident}`, `${ident)`, `$ident}`, `$s{...}`, `/s{...}` in URL strings
     interp_fixed = re.sub(r"\$\(([A-Za-z_][A-Za-z0-9_.\[\]?]*)\}", r"${\1}", cur)
     interp_fixed = re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_.\[\]?]*)\)(?=[^)]*(?:[`'\"]|$))", r"${\1}", interp_fixed)
     interp_fixed = re.sub(r"(?<!\$)\$([A-Za-z_][A-Za-z0-9_]*)\}", r"${\1}", interp_fixed)
+    interp_fixed = re.sub(r"\$s\{", "${", interp_fixed)
+    interp_fixed = re.sub(r"(/[a-zA-Z0-9_-]+/)s\{", r"\1${", interp_fixed)
     if interp_fixed != cur:
         _apply("TPL_BROKEN_INTERP", "template_quotes", interp_fixed, "Repaired broken template interpolation delimiters -> '${...}'")
 
+    # Missing opening backtick on URL template call (`fetch(/api/.../${...}')` -> ``fetch(`/api/.../${...}`)``)
+    url_tpl = re.sub(r"(\(\s*)(/[a-zA-Z0-9_./-]*\$\{[^'\n)]*\}[a-zA-Z0-9_./?-]*)'", r"\1`\2`", cur)
+    if url_tpl != cur:
+        _apply("TPL_MISSING_OPEN_BACKTICK_URL", "template_quotes", url_tpl, "Restored backticks around URL template literal")
+
     # Single-quoted string containing `${...}` -> backticks
     if "${" in cur and "'" in cur and "`" not in cur:
-        # Only convert when a single-quoted span wraps `${...}`
         tpl_fixed = re.sub(r"'([^'\n]*\$\{[^'\n]*\}(?:[^'\n]*))'", r"`\1`", cur)
         if tpl_fixed != cur:
             _apply("TPL_SINGLE_QUOTE_TO_BACKTICK", "template_quotes", tpl_fixed, "Converted single-quoted template literal containing '${...}' to backticks")
 
-    # Corrupted empty strings `-'`, `-''`, `--` in expression positions, or missing `''` after `:` / `??`
+    # Corrupted empty strings `-'`, `-''`, `useState(')` -> `''`
     empty_fixed = re.sub(r"(\?|\:|\?\?|=|\(|,)\s*-'{1,2}(?=\s*[,;)\]}])", r"\1 ''", cur)
     empty_fixed = re.sub(r"(\?\s*[^:;]+:\s*);(\s*)$", r"\1'' ;\2", empty_fixed).replace("'' ;", "'';")
+    empty_fixed = re.sub(r"\b(use[Ss]tate|useRef)\(\s*'\s*\)", r"\1('')", empty_fixed)
     if empty_fixed != cur:
         _apply("STR_EMPTY_QUOTE_OCR", "template_quotes", empty_fixed, "Restored corrupted empty string literal ''")
 
@@ -1216,16 +1297,48 @@ def auto_resolve_ocr_line(
     if arr_fixed != cur:
         _apply("DELIM_ARRAY_OPEN_BRACE", "delimiters_brackets", arr_fixed, "Replaced OCR 'Array<l ' with 'Array<{ '")
 
-    # Trailing `j` or `J` replacing `]` after quoted strings / identifiers inside brackets (`['a'J.` / `[openj` / `="foo"j`)
+    # Empty array bracket corruption: `string[l`, `string[J`, `?? [l)` -> `[]`
+    empty_arr_fixed = re.sub(r"\[[lJ](?=[\s,;)\]}|&?]|$)", "[]", cur)
+    if empty_arr_fixed != cur:
+        _apply("DELIM_EMPTY_ARRAY_BRACKET_OCR", "delimiters_brackets", empty_arr_fixed, "Replaced OCR '[l'/'[J' with '[]'")
+
+    # `] {` -> `) {` on standalone closing paren line
+    if re.match(r"^\s*\]\s*\{\s*$", cur):
+        _apply("DELIM_CLOSE_PAREN_BRACE", "delimiters_brackets", cur.replace("]", ")"), "Replaced OCR '] {' with ') {'")
+
+    # Missing opening `{` on array-of-objects literal item (`   value: 'a', label: 'A' },`)
+    if "{" not in cur and re.match(r"^(\s+)[a-zA-Z_]\w*\s*:\s*[^,{]+\}\s*,?\s*$", cur):
+        _apply("DELIM_OBJ_LITERAL_MISSING_OPEN_BRACE", "delimiters_brackets", re.sub(r"^(\s+)", r"\1{ ", cur, count=1), "Restored missing opening '{' on object literal line")
+
+    # JSX expression opening `[` instead of `{` (`<code>[activeSchema}</code>`)
+    if ext_l in (".tsx", ".jsx") and re.search(r">\[([A-Za-z_][A-Za-z0-9_.?]*)\}<", cur):
+        _apply("JSX_EXPR_OPEN_BRACKET", "comments_jsx", re.sub(r">\[([A-Za-z_][A-Za-z0-9_.?]*)\}<", r">{\1}<", cur), "Replaced OCR '>[ident}<' with '>{ident}<'")
+
+    # Trailing `j` or `J` replacing `]` after quoted strings / identifiers inside brackets (`['a'J.` / `[openj` / `identJ)`)
     j_fixed = re.sub(r"(['\"])([jJ])(?=\s*[\.\,\;\)\}\]]|$)", r"\1]", cur)
-    j_fixed = re.sub(r"\[([A-Za-z0-9_-]+)j(?=\))", r"[\1]", j_fixed)
+    j_fixed = re.sub(r"\[([A-Za-z0-9_,\s-]+)([jJ])(?=\))", r"[\1]", j_fixed)
     j_fixed = re.sub(r"(\[[^\]]+\])([jJ])(?=\s*[,\;\)\.])", r"\1]", j_fixed)
     if j_fixed != cur:
         _apply("DELIM_J_TO_CLOSE_BRACKET", "delimiters_brackets", j_fixed, "Replaced OCR 'j'/'J' with closing bracket ']'")
 
-    # Trailing `:` instead of `;` on statements
-    if re.match(r"^\s*(?:import|export|return|throw|const|let|var|type|await)\b", cur) and cur.rstrip().endswith(":") and "?" not in cur:
-        _apply("PUNCT_TRAILING_COLON_TO_SEMI", "delimiters_brackets", cur.rstrip()[:-1] + ";", "Replaced trailing statement ':' with ';'")
+        # Trailing `:` instead of `;` on statements, class fields, and interface/type properties
+    if cur.rstrip().endswith(":") and "?" not in cur:
+        if re.match(r"^\s*(?:import|export|return|throw|const|let|var|type|await|private|public|protected|readonly)\b", cur):
+            _apply("PUNCT_TRAILING_COLON_TO_SEMI", "delimiters_brackets", cur.rstrip()[:-1] + ";", "Replaced trailing statement/field ':' with ';'")
+        elif re.match(r"^\s+[a-zA-Z_]\w*\??\s*:\s*(?:string|number|boolean|any|unknown|void|never|null|undefined|[A-Z][A-Za-z0-9_<>\[\]| ]+):\s*$", cur):
+            _apply("PUNCT_PROP_TRAILING_COLON_TO_SEMI", "delimiters_brackets", cur.rstrip()[:-1] + ";", "Replaced trailing type-property ':' with ';'")
+    elif cur.rstrip().endswith(":") and re.match(r"^\s+[a-zA-Z_]\w*\?:\s*(?:string|number|boolean|any|unknown|void|never|null|undefined|[A-Z][A-Za-z0-9_<>\[\]| ]+):\s*$", cur):
+        _apply("PUNCT_PROP_TRAILING_COLON_TO_SEMI", "delimiters_brackets", cur.rstrip()[:-1] + ";", "Replaced trailing optional type-property ':' with ';'")
+
+    # Dropped TS union pipe (`string  number | boolean` -> `string | number | boolean`)
+    if ext_l in TS_EXTS and "  " in cur:
+        dp_fixed = re.sub(
+            r"\b(string|number|boolean|null|undefined)\s{2,}(string|number|boolean|null|undefined)\b",
+            r"\1 | \2",
+            cur,
+        )
+        if dp_fixed != cur:
+            _apply("TS_DROPPED_UNION_PIPE", "operators_pipes_escapes", dp_fixed, "Restored dropped TypeScript union '|' between primitive types")
 
     # Period `.` instead of `,` inside `import { A.B } from ...`
     if re.match(r"^\s*import\s+\{", cur) and "}" in cur:
@@ -1240,8 +1353,12 @@ def auto_resolve_ocr_line(
     digit_fixed = re.sub(r"(===|!==|>=|<=|>|<|\?\?)\s+1o\b", r"\1 10", digit_fixed)
     digit_fixed = re.sub(r"(\blet\s+[A-Za-z_]\w*\s*=\s*)O(\s*;)", r"\g<1>0\2", digit_fixed)
     digit_fixed = re.sub(r"\[O\]", "[0]", digit_fixed)
+    digit_fixed = re.sub(r"(?<![A-Za-z0-9_$])(\d+)[oO](\d*)(?![A-Za-z0-9_xX])", lambda m: f"{m.group(1)}0{m.group(2)}", digit_fixed)
     digit_fixed = re.sub(r"\b(\d)oo\b", r"\g<1>00", digit_fixed)
     digit_fixed = re.sub(r"\b(\d)[oO]0\b", r"\g<1>00", digit_fixed)
+    # Single-quoted color/word closed with stray backtick (`'#f87171\`` -> `'#f87171'`)
+    if "'" in digit_fixed and "`" in digit_fixed and "${" not in digit_fixed:
+        digit_fixed = re.sub(r"'([#A-Za-z0-9_.\-/]+)`", r"'\1'", digit_fixed)
     digit_fixed = re.sub(r"a-zA-Zo-9", "a-zA-Z0-9", digit_fixed)
     digit_fixed = re.sub(r"\breg\.(query|body|params|headers)\b", r"req.\1", digit_fixed)
     if digit_fixed != cur:
@@ -1256,11 +1373,17 @@ def auto_resolve_ocr_line(
     if esc_fixed != cur:
         _apply("REGEX_ESCAPE_OCR", "operators_pipes_escapes", esc_fixed, "Repaired OCR-corrupted regex/newline escape sequence")
 
-    # D9. Symmetric-letter case degradation (canonical globals/React/SQL + project declared symbols)
+    # D9. Symmetric-letter case degradation (canonical globals/React/SQL + ALL_CAPS lowercase 'o' + project declared symbols)
     case_fixed = cur
     for bad_tok, good_tok in CANONICAL_CASE_MAP.items():
         if bad_tok in case_fixed:
             case_fixed = re.sub(rf"(?<![A-Za-z0-9_]){re.escape(bad_tok)}(?![A-Za-z0-9_])", good_tok, case_fixed)
+    # Restore lowercase 'o' inside ALL_CAPS_CONSTANTS (e.g. GRoUP_oPTIoNS -> GROUP_OPTIONS)
+    case_fixed = re.sub(
+        r"\b(?=[A-Z0-9_o]*_[A-Z0-9_o]*)(?=[A-Z0-9_o]*o)[A-Z][A-Z0-9_o]{3,}\b",
+        lambda m: m.group(0).replace("o", "O") if sum(1 for c in m.group(0) if c.isupper()) >= 3 else m.group(0),
+        case_fixed,
+    )
     if declared_symbols:
         def _align_symbol(m: re.Match) -> str:
             tok = m.group(0)
@@ -1283,6 +1406,63 @@ def auto_resolve_ocr_line(
             _apply(rule_id, "merged_tokens", pat.sub(repl, cur), desc)
 
     return cur, fixes
+
+
+def auto_resolve_multiline_ocr_blocks(
+    lines: List[str],
+    ext: str,
+) -> Tuple[List[str], Dict[int, List[Dict[str, Any]]]]:
+    """
+    Applies safe, high-precision multi-line OCR context repairs across a file:
+      1. Multi-line `import {` block where the closing `}` before `from '...'` was dropped by OCR.
+      2. Standalone `];` / `]};` immediately following a JSX closing tag (`</...>`) -> `);` / `));`.
+    Returns `(updated_lines, extra_fixes_by_line)`.
+    """
+    ext_l = _norm_ext(ext)
+    if ext_l not in CODE_EXTS or not lines:
+        return lines, {}
+
+    out = list(lines)
+    extra: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+
+    def _rec(ln_1: int, rule_id: str, category: str, before: str, after: str, desc: str) -> None:
+        out[ln_1 - 1] = after
+        extra[ln_1].append({
+            "rule_id": rule_id,
+            "category": category,
+            "before": before,
+            "after": after,
+            "description": desc,
+        })
+
+    in_multiline_import = False
+    for idx in range(len(out)):
+        ln_1 = idx + 1
+        cur = out[idx]
+        st = cur.strip()
+
+        # 1. Track multi-line `import {` without closing `}`
+        if re.match(r"^import\s+(?:type\s+)?(?:[A-Za-z_$][\w$]*\s*,\s*)?\{[^}]*$", st):
+            in_multiline_import = True
+        elif in_multiline_import:
+            if "}" in st:
+                in_multiline_import = False
+            elif re.match(r"^from\s+['\"][^'\"]+['\"]", st):
+                new_ln = re.sub(r"^(\s*)from\b", r"\1} from", cur, count=1)
+                _rec(ln_1, "DELIM_MULTILINE_IMPORT_CLOSE_BRACE", "delimiters_brackets", cur, new_ln, "Restored missing closing '}' before multi-line import 'from'")
+                in_multiline_import = False
+            elif st.startswith(("export ", "const ", "let ", "function ", "class ", "interface ")):
+                in_multiline_import = False
+
+        # 2. JSX closing tag followed on next line by `];` or `]};` -> `);` / `));`
+        if ext_l in (".tsx", ".jsx") and idx > 0 and st in ("];", "]};"):
+            prev_st = out[idx - 1].strip()
+            if prev_st.endswith(">") and ("</" in prev_st or "/>" in prev_st):
+                repl = ");" if st == "];" else "));"
+                new_ln = cur.replace(st, repl, 1)
+                _rec(ln_1, "JSX_RETURN_CLOSE_BRACKET", "comments_jsx", cur, new_ln, f"Replaced JSX return closer '{st}' with '{repl}'")
+
+    return out, dict(extra)
 
 
 def generate_enhanced_repair_candidates(
@@ -1541,20 +1721,24 @@ def compute_dual_ocr_and_correction_scores(
     # 1a. Clean lines ratio (lines requiring no OCR repair)
     clean_lines_pct = round(max(0.0, (1.0 - (changed_lines_total / total_lines)) * 100.0), 2)
 
-    # 1b. Character-level fidelity between raw OCR and corrected VFS
-    char_ratios: List[float] = []
+    # 1b. Fast O(changed_lines) character-level fidelity between raw OCR and corrected VFS
+    # Avoids O(N^2) SequenceMatcher over full 40KB+ files!
+    total_chars_all = 0
+    total_changed_chars = 0
     for f in non_gen:
-        raw_c = f.get("raw_content")
         cur_c = f.get("content") or ""
-        if raw_c is None or raw_c == cur_c:
-            char_ratios.append(1.0)
-        else:
-            # Fast bounded ratio for large files
-            if len(raw_c) + len(cur_c) <= 40000:
-                char_ratios.append(difflib.SequenceMatcher(None, raw_c, cur_c, autojunk=False).ratio())
+        total_chars_all += max(1, len(cur_c))
+    for df in diff_files:
+        for chg in df.get("changed_lines") or []:
+            b_str = chg.get("before") or ""
+            a_str = chg.get("after") or ""
+            ops = chg.get("inline_ops") or []
+            if ops:
+                delta_c = sum(len(op.get("text") or "") for op in ops if op.get("type") in ("delete", "insert"))
+                total_changed_chars += max(1, delta_c // 2)
             else:
-                char_ratios.append(difflib.SequenceMatcher(None, raw_c[:20000], cur_c[:20000], autojunk=False).quick_ratio())
-    char_fidelity_pct = round((sum(char_ratios) / max(1, len(char_ratios))) * 100.0, 2)
+                total_changed_chars += abs(len(a_str) - len(b_str)) + 2
+    char_fidelity_pct = round(max(0.0, (1.0 - (total_changed_chars / max(1, total_chars_all))) * 100.0), 2)
 
     # 1c. Tag, boundary & filename integrity before correction
     ms = markers_summary or {}
@@ -1740,6 +1924,198 @@ def compute_dual_ocr_and_correction_scores(
 
 
 # ---------------------------------------------------------------------------
+# 7b. Bundle CODESCAN_FILE_START Attribute Comparison Audit (Size / Lines / Chars)
+# ---------------------------------------------------------------------------
+
+def build_bundle_attribute_audit(
+    vfs_files: List[Dict[str, Any]],
+    markers_summary: Optional[Dict[str, Any]] = None,
+    part_header_metadata: Optional[Dict[str, Any]] = None,
+    compilation_summary: Optional[Dict[str, Any]] = None,
+    sandbox_dir: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """
+    Compares each file's original `CODESCAN_FILE_START` attributes (`size`, `lines`, `chars`)
+    against both the auto-fixed VFS content and (when materialized) the physical file in the sandbox.
+    Determines exactly how many files match all attributes vs require OCR/compile correction.
+    """
+    non_gen = [f for f in vfs_files if f.get("tag_status") != "generated"]
+    diags_by_file: Dict[str, int] = Counter()
+    for d in (compilation_summary or {}).get("diagnostics") or []:
+        fp = _norm_rel(d.get("normalized_path") or d.get("file") or "")
+        if fp:
+            diags_by_file[fp] += 1
+
+    per_file: List[Dict[str, Any]] = []
+    size_matched = 0
+    lines_matched = 0
+    chars_matched = 0
+    all_three_matched = 0
+    needs_correction = 0
+    disk_verified = 0
+
+    for f in non_gen:
+        fp = _norm_rel(f.get("normalized_path") or f.get("path") or "")
+        if not fp:
+            continue
+        content = f.get("content") or ""
+        raw_content = f.get("raw_content") if f.get("raw_content") is not None else content
+
+        exp_size = int(f.get("expected_size") or f.get("size") or 0)
+        exp_lines = int(f.get("expected_lines") or 0)
+        exp_chars = int(f.get("expected_chars") or 0)
+
+        act_size = len(content.encode("utf-8"))
+        act_lines = len(content.split("\n")) if content else 0
+        act_chars = len(content)
+
+        raw_size = len(raw_content.encode("utf-8"))
+        raw_lines = len(raw_content.split("\n")) if raw_content else 0
+        raw_chars = len(raw_content)
+
+        # Optional comparison against physical sandbox file on disk
+        disk_size = None
+        disk_lines = None
+        disk_chars = None
+        disk_matches_vfs = None
+        if sandbox_dir is not None:
+            cand_disk = (sandbox_dir / fp).resolve()
+            if str(cand_disk).startswith(str(sandbox_dir.resolve())) and cand_disk.exists() and cand_disk.is_file():
+                try:
+                    d_txt = cand_disk.read_text(encoding="utf-8", errors="replace")
+                    disk_size = len(d_txt.encode("utf-8"))
+                    disk_lines = len(d_txt.split("\n")) if d_txt else 0
+                    disk_chars = len(d_txt)
+                    disk_matches_vfs = (disk_size == act_size and disk_lines == act_lines)
+                    disk_verified += 1
+                except Exception:
+                    pass
+
+        # Account for Windows CRLF (\r\n) vs LF (\n) when comparing CODESCAN_FILE_START size & chars
+        crlf_extra = max(0, act_lines - 1)
+        crlf_extra_eof = act_lines
+        exact_sz = (exp_size == 0) or (
+            act_size == exp_size
+            or abs((act_size + crlf_extra) - exp_size) <= 1
+            or abs((act_size + crlf_extra_eof) - exp_size) <= 1
+        )
+        exact_ln = (exp_lines == 0) or (act_lines == exp_lines)
+        exact_ch = (exp_chars == 0) or (
+            act_chars == exp_chars
+            or abs((act_chars + crlf_extra) - exp_chars) <= 1
+            or abs((act_chars + crlf_extra_eof) - exp_chars) <= 1
+        )
+        sz_ok = exact_sz or (abs(act_size - exp_size) <= max(2, int(exp_size * 0.005)))
+        ln_ok = exact_ln
+        ch_ok = exact_ch or (abs(act_chars - exp_chars) <= max(2, int(exp_chars * 0.005)))
+
+        if exact_sz:
+            size_matched += 1
+        if exact_ln:
+            lines_matched += 1
+        if exact_ch:
+            chars_matched += 1
+        if exact_sz and exact_ln and exact_ch:
+            all_three_matched += 1
+
+        ts_errs = int(diags_by_file.get(fp, 0))
+        size_delta = (act_size - exp_size) if exp_size > 0 else 0
+        lines_delta = (act_lines - exp_lines) if exp_lines > 0 else 0
+        chars_delta = (act_chars - exp_chars) if exp_chars > 0 else 0
+
+        reasons: List[str] = []
+        if exp_lines > 0 and lines_delta != 0:
+            reasons.append(f"lines Δ{lines_delta:+d} ({act_lines}/{exp_lines})")
+        if exp_chars > 0 and chars_delta != 0:
+            reasons.append(f"chars Δ{chars_delta:+d} ({act_chars}/{exp_chars})")
+        if exp_size > 0 and size_delta != 0:
+            reasons.append(f"size Δ{size_delta:+d}B ({act_size}/{exp_size}B)")
+        if not f.get("markers_paired", True):
+            reasons.append("unclosed CODESCAN_FILE_END")
+        if ts_errs > 0:
+            reasons.append(f"{ts_errs} TS compile error(s)")
+
+        if ts_errs > 0 or (exp_lines > 0 and abs(lines_delta) >= 5) or not f.get("markers_paired", True):
+            severity = "critical"
+        elif (exp_lines > 0 and lines_delta != 0) or not sz_ok or not ch_ok:
+            severity = "warning"
+        elif reasons:
+            severity = "minor"
+        else:
+            severity = "matched"
+
+        file_needs_fix = bool(ts_errs > 0 or not (exact_sz and exact_ln and exact_ch) or not f.get("markers_paired", True))
+        if file_needs_fix:
+            needs_correction += 1
+
+        # Update file entry live attribute metrics after post-processing
+        f["actual_size"] = act_size
+        f["actual_lines"] = act_lines
+        f["actual_chars"] = act_chars
+        f["size_delta"] = size_delta
+        f["line_count_delta"] = lines_delta
+        f["chars_delta"] = chars_delta
+        f["size_matches"] = exact_sz
+        f["lines_matches"] = exact_ln
+        f["line_count_matches"] = exact_ln
+        f["chars_matches"] = exact_ch
+        f["all_metrics_match"] = bool(exact_sz and exact_ln and exact_ch and f.get("markers_paired", True))
+
+        per_file.append({
+            "file_path": fp,
+            "renamed_from": f.get("renamed_from"),
+            "part_number": int(f.get("part_number") or 1),
+            "tag_start_md_line": int(f.get("tag_start_md_line") or f.get("start_md_line") or 0),
+            "end_md_line": int(f.get("end_md_line") or 0),
+            "expected_size": exp_size,
+            "raw_size": raw_size,
+            "actual_size": act_size,
+            "size_delta": size_delta,
+            "size_matches": exact_sz,
+            "expected_lines": exp_lines,
+            "raw_lines": raw_lines,
+            "actual_lines": act_lines,
+            "lines_delta": lines_delta,
+            "lines_matches": exact_ln,
+            "expected_chars": exp_chars,
+            "raw_chars": raw_chars,
+            "actual_chars": act_chars,
+            "chars_delta": chars_delta,
+            "chars_matches": exact_ch,
+            "disk_size": disk_size,
+            "disk_lines": disk_lines,
+            "disk_chars": disk_chars,
+            "disk_matches_vfs": disk_matches_vfs,
+            "markers_paired": bool(f.get("markers_paired", True)),
+            "pre_compile_fixes_count": int(f.get("pre_compile_fixes_count") or 0),
+            "ts_errors_count": ts_errs,
+            "needs_correction": file_needs_fix,
+            "severity": severity,
+            "reasons": reasons,
+            "source_frame_ids": list(f.get("source_frame_ids") or [])[:4],
+        })
+
+    declared_total = int((part_header_metadata or {}).get("total_project_files") or len(non_gen))
+    if declared_total < len(non_gen):
+        declared_total = len(non_gen)
+    per_file.sort(key=lambda item: ({"critical": 0, "warning": 1, "minor": 2, "matched": 3}.get(item["severity"], 4), -item["ts_errors_count"], -abs(item["lines_delta"])))
+
+    return {
+        "declared_total_project_files": declared_total,
+        "extracted_files_count": len(non_gen),
+        "missing_files_count": max(0, declared_total - len(non_gen)),
+        "size_matched_count": size_matched,
+        "lines_matched_count": lines_matched,
+        "chars_matched_count": chars_matched,
+        "all_attributes_matched_count": all_three_matched,
+        "files_needing_correction_count": needs_correction,
+        "disk_verified_files_count": disk_verified,
+        "paired_markers_count": int((markers_summary or {}).get("paired_markers_count") or sum(1 for x in per_file if x["markers_paired"])),
+        "per_file_audit": per_file,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 8. Main Entry Point: Full Pre-Compile Post-Process Pipeline
 # ---------------------------------------------------------------------------
 
@@ -1757,6 +2133,8 @@ def run_pre_compile_ocr_post_process(
     enable_autofix: bool = True,
     enable_filename_normalization: bool = True,
     enable_col0_audit: bool = True,
+    frames_by_part: Optional[Dict[int, Dict[str, Dict[str, Any]]]] = None,
+    part_project_ids: Optional[Dict[int, str]] = None,
 ) -> Dict[str, Any]:
     """
     Executes the complete Phase 2 -> Phase 3 pre-compile OCR validation, hierarchical lineage
@@ -1854,6 +2232,12 @@ def run_pre_compile_ocr_post_process(
                     file_fixes[file_ln] = ln_fixes
                     for fx in ln_fixes:
                         category_counts[fx["category"]] += 1
+            # Multi-line contextual OCR repairs (missing import `}` before `from`, JSX `];` closers)
+            new_lines, ml_fixes = auto_resolve_multiline_ocr_blocks(new_lines, ext=ext)
+            for ml_ln, ml_list in ml_fixes.items():
+                file_fixes.setdefault(ml_ln, []).extend(ml_list)
+                for fx in ml_list:
+                    category_counts[fx["category"]] += 1
             f["content"] = "\n".join(new_lines)
             f["actual_lines"] = len(new_lines)
             f["actual_chars"] = len(f["content"])
@@ -1881,6 +2265,25 @@ def run_pre_compile_ocr_post_process(
         captured_frames=captured_frames,
         line_fixes_by_file=line_fixes_by_file,
         col0_lines_by_file=col0_lines_by_file,
+        frames_by_part=frames_by_part,
+        part_project_ids=part_project_ids,
+    )
+
+    # Propagate per-part correlated source_frame_ids back onto each VFS file entry
+    for part_entry in hierarchical_line_map.get("parts") or []:
+        for pf in part_entry.get("files") or []:
+            if pf.get("source_frame_ids"):
+                for vf in vfs_files:
+                    if _norm_rel(vf.get("normalized_path") or vf.get("path") or "") == pf["normalized_path"]:
+                        vf["source_frame_ids"] = list(pf["source_frame_ids"])
+                        break
+
+    # Stage 5b: Build per-file CODESCAN_FILE_START attribute comparison audit (size / lines / chars)
+    bundle_attribute_audit = build_bundle_attribute_audit(
+        vfs_files=vfs_files,
+        markers_summary=markers_summary,
+        part_header_metadata=part_header_metadata,
+        compilation_summary=None,
     )
 
     # Stage 6: Build structured per-file diffs with inline char spans & gutter links
@@ -1932,6 +2335,7 @@ def run_pre_compile_ocr_post_process(
         "total_fixes_applied": sum(int(v) for v in category_counts.values()),
         "diff_files": diff_files,
         "scores": dual_scores,
+        "bundle_attribute_audit": bundle_attribute_audit,
         "_internal_line_fixes_by_file": line_fixes_by_file,
         "_internal_boundary_fixes_by_file": boundary_fixes_by_file,
         "_internal_leading_stripped_by_file": leading_stripped_by_file,
@@ -1947,6 +2351,7 @@ def run_pre_compile_ocr_post_process(
         "filename_repairs": filename_repairs,
         "structural_anomalies": structural_anomalies,
         "ocr_and_correction_scores": dual_scores,
+        "bundle_attribute_audit": bundle_attribute_audit,
     }
 
 

@@ -1052,6 +1052,36 @@ def get_frames(project_id: Optional[str], include_boxes: bool = False) -> List[D
         res.append(d)
     return res
 
+def get_frame_by_id(frame_id: str, include_boxes: bool = True) -> Optional[Dict[str, Any]]:
+    """Lookup a captured frame across ALL projects/bundle parts by its frame_id."""
+    if not frame_id:
+        return None
+    if include_boxes:
+        sql = "SELECT * FROM frames WHERE frame_id = ? LIMIT 1;"
+    else:
+        sql = """
+        SELECT frame_id, project_id, filename, top_line, bottom_line, page_index,
+               file_size, status, extracted_line_count, custom_offset_y,
+               token_usage_json, model_used, created_at, arrow_count
+        FROM frames
+        WHERE frame_id = ?
+        LIMIT 1;
+        """
+    row = _execute(sql, (frame_id,), fetchone=True)
+    if not row:
+        return None
+    d = dict(row)
+    try:
+        d["token_usage"] = json.loads(d.pop("token_usage_json", None) or "{}")
+    except Exception:
+        d["token_usage"] = {}
+    if include_boxes:
+        try:
+            d["bounding_boxes"] = json.loads(d.pop("bounding_boxes_json", None) or "{}")
+        except Exception:
+            d["bounding_boxes"] = {}
+    return d
+
 def save_frame(project_id: str, frame_id: str, filename: str, top_line: int, bottom_line: int, page_index: int, file_size: int = 0, status: str = "processed", extracted_line_count: int = 0, custom_offset_y: float = 0.0, token_usage: Dict[str, Any] = None, bounding_boxes: Dict[str, Any] = None, model_used: str = "", created_at: str = None, arrow_count: int = 0) -> Dict[str, Any]:
     now = created_at or datetime.now().isoformat()
     with get_connection() as conn:

@@ -436,6 +436,18 @@ class SandboxIdeNode(BaseDagNode):
         filename_repairs = blackboard.metadata.get("filename_repairs") or existing_ws.get("filename_repairs") or pre_report.get("filename_repairs") or []
         structural_anomalies = blackboard.metadata.get("structural_anomalies") or existing_ws.get("structural_anomalies") or pre_report.get("structural_anomalies") or []
         dual_scores = blackboard.metadata.get("ocr_and_correction_scores") or existing_ws.get("ocr_and_correction_scores") or pre_report.get("scores") or {}
+        root_cause_analyses = blackboard.metadata.get("root_cause_analyses") or existing_ws.get("root_cause_analyses") or []
+
+        # Compare materialized physical sandbox files on disk against original CODESCAN_FILE_START attributes
+        from services.ocr_post_processor import build_bundle_attribute_audit
+        bundle_attr_audit = await asyncio.to_thread(
+            build_bundle_attribute_audit,
+            vfs_files,
+            blackboard.metadata.get("markers_summary") or existing_ws.get("markers_summary"),
+            blackboard.metadata.get("part_header_metadata") or existing_ws.get("part_header_metadata"),
+            compilation_summary,
+            sandbox_dir,
+        )
 
         workspace_endpoint = f"/api/analyzer/workspace/{safe_project_id}"
         preview_server_info = {
@@ -477,6 +489,8 @@ class SandboxIdeNode(BaseDagNode):
             "filename_repairs": filename_repairs,
             "structural_anomalies": structural_anomalies,
             "ocr_and_correction_scores": dual_scores,
+            "bundle_attribute_audit": bundle_attr_audit,
+            "root_cause_analyses": root_cause_analyses,
             "preview_server": preview_server_info,
             "workspace_endpoint": workspace_endpoint,
         }

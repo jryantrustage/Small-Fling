@@ -2,15 +2,17 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   FolderTree, FileCode, Search, CheckCircle2, AlertTriangle, XCircle,
   Save, RotateCw, Eye, Play, Sparkles, Terminal, ExternalLink, Layers,
-  GitCompare, Network, Code2
+  GitCompare, Network, Code2, Link2
 } from 'lucide-react';
 import type {
+  BundleAttributeAudit,
   CrossSurfaceAnalyzerTarget,
   DiffFileEntry,
   FilenameRepair,
   HierarchicalLineMap,
   HierarchicalLineRecord,
   OcrAndCorrectionScores,
+  RootCauseAnalysisItem,
   StructuralAnomaly,
 } from '../../types/dag';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
@@ -19,6 +21,7 @@ import {
   OcrDiffViewPanel,
   HierarchicalLineageMapPanel,
 } from './OcrDiffAndLineagePanels';
+import { ReproducedMdVfsBridgePanel } from './ReproducedMdVfsBridgePanel';
 
 export interface AnalyzerSandboxWorkspaceProps {
   apiBase: string;
@@ -129,8 +132,10 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [filenameRepairs, setFilenameRepairs] = useState<FilenameRepair[]>([]);
   const [structuralAnomalies, setStructuralAnomalies] = useState<StructuralAnomaly[]>([]);
   const [ocrScores, setOcrScores] = useState<OcrAndCorrectionScores | null>(null);
+  const [bundleAttributeAudit, setBundleAttributeAudit] = useState<BundleAttributeAudit | null>(null);
+  const [rootCauseAnalyses, setRootCauseAnalyses] = useState<RootCauseAnalysisItem[]>([]);
 
-  const [centerViewMode, setCenterViewMode] = useState<'editor' | 'diff' | 'lineage'>('editor');
+  const [centerViewMode, setCenterViewMode] = useState<'bridge' | 'editor' | 'diff' | 'lineage'>('bridge');
   const [activeCategoryFilter, setActiveCategoryFilter] = useState<string | null>(null);
 
   const [selectedFilePath, setSelectedFilePath] = useState<string>('');
@@ -172,6 +177,12 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       setDiffFiles(Array.isArray(data.diff_files) ? data.diff_files : []);
       setFilenameRepairs(Array.isArray(data.filename_repairs) ? data.filename_repairs : []);
       setStructuralAnomalies(Array.isArray(data.structural_anomalies) ? data.structural_anomalies : []);
+      setBundleAttributeAudit(
+        data.bundle_attribute_audit?.extracted_files_count !== undefined
+          ? data.bundle_attribute_audit
+          : null
+      );
+      setRootCauseAnalyses(Array.isArray(data.root_cause_analyses) ? data.root_cause_analyses : []);
       const scoresObj: OcrAndCorrectionScores | null =
         data.ocr_and_correction_scores?.raw_ocr_score_pct !== undefined
           ? data.ocr_and_correction_scores
@@ -220,7 +231,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   }, [vfsFiles, selectedFilePath]);
 
   const handleSelectFile = useCallback(
-    (file: VfsFileEntry, targetLine = 1, nextViewMode?: 'editor' | 'diff' | 'lineage') => {
+    (file: VfsFileEntry, targetLine = 1, nextViewMode?: 'bridge' | 'editor' | 'diff' | 'lineage') => {
       setSelectedFilePath(file.normalized_path || file.path);
       setEditorLines((file.content || '').split('\n'));
       setIsDirty(false);
@@ -295,12 +306,40 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     [apiBase, effectivePid, activeFile, editorLines, onDocumentUpdated]
   );
 
-  // Hierarchical lineage lookup for currently selected file
+  // On-demand per-file hierarchical lineage lookup (~5-15 KB per selected file)
+  const [fetchedFileLineMap, setFetchedFileLineMap] = useState<Record<string, HierarchicalLineRecord>>({});
+
+  useEffect(() => {
+    const key = (activeFile?.normalized_path || activeFile?.path || '').replace(/^\/+/, '');
+    if (!key) {
+      setFetchedFileLineMap({});
+      return;
+    }
+    if (hierarchicalLineMap?.by_file?.[key]) {
+      setFetchedFileLineMap(hierarchicalLineMap.by_file[key]);
+      return;
+    }
+    let cancelled = false;
+    fetch(
+      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/frame-correlations?file_path=${encodeURIComponent(key)}`
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!cancelled && d?.file_lines) {
+          setFetchedFileLineMap(d.file_lines);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase, effectivePid, activeFile?.normalized_path, activeFile?.path, hierarchicalLineMap]);
+
   const activeFileLineMap = useMemo<Record<string, HierarchicalLineRecord>>(() => {
-    if (!activeFile || !hierarchicalLineMap?.by_file) return {};
-    const key = (activeFile.normalized_path || activeFile.path).replace(/^\/+/, '');
-    return hierarchicalLineMap.by_file[key] || {};
-  }, [activeFile, hierarchicalLineMap]);
+    const key = (activeFile?.normalized_path || activeFile?.path || '').replace(/^\/+/, '');
+    if (!key) return {};
+    return hierarchicalLineMap?.by_file?.[key] || fetchedFileLineMap || {};
+  }, [activeFile, hierarchicalLineMap, fetchedFileLineMap]);
 
   const currentLineRecord: HierarchicalLineRecord | null =
     activeFileLineMap[String(focusedFileLine)] || null;
@@ -686,8 +725,22 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
 
         <div className="panel-header analyzer-center-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
-            {/* 3-Tab Center Surface Mode Switcher */}
+            {/* 4-Tab Center Surface Mode Switcher */}
             <div className="analyzer-mode-tabs" role="tablist" aria-label="Analyzer Views">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={centerViewMode === 'bridge'}
+                className={`analyzer-mode-tab ${centerViewMode === 'bridge' ? 'active' : ''}`}
+                onClick={() => setCenterViewMode('bridge')}
+                data-testid="analyzer-tab-bridge"
+              >
+                <Link2 size={11} />
+                <span>MD ↔ VFS Bridge</span>
+                {rootCauseAnalyses.length > 0 && (
+                  <span className="analyzer-tab-count amber">{rootCauseAnalyses.length}</span>
+                )}
+              </button>
               <button
                 type="button"
                 role="tab"
@@ -907,8 +960,43 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           </div>
         )}
 
-        {/* Center View Body: 1) VFS Editor  |  2) OCR Diff View  |  3) Hierarchical Lineage Map */}
-        {centerViewMode === 'diff' ? (
+        {/* Center View Body: 1) MD <-> VFS Bridge | 2) VFS Editor | 3) OCR Diff View | 4) Hierarchical Lineage Map */}
+        {centerViewMode === 'bridge' ? (
+          <ReproducedMdVfsBridgePanel
+            apiBase={apiBase}
+            projectId={effectivePid}
+            activeFilePath={activeFile ? activeFile.normalized_path || activeFile.path : ''}
+            focusedFileLine={focusedFileLine}
+            onFocusFileLine={setFocusedFileLine}
+            attributeAudit={bundleAttributeAudit}
+            rootCauseAnalyses={rootCauseAnalyses}
+            onSelectFilePath={(fp, fln = 1) => {
+              const target = vfsFiles.find(
+                (f) => f.normalized_path.replace(/^\/+/, '') === fp.replace(/^\/+/, '') || f.path === fp
+              );
+              if (target) handleSelectFile(target, fln, 'bridge');
+            }}
+            onOpenFileInDiff={(fp, fln = 1) => {
+              const target = vfsFiles.find(
+                (f) => f.normalized_path.replace(/^\/+/, '') === fp.replace(/^\/+/, '') || f.path === fp
+              );
+              if (target) handleSelectFile(target, fln, 'diff');
+            }}
+            onInspectLoupe={(mdLn, fp, fln) => {
+              const target = vfsFiles.find(
+                (f) => f.normalized_path.replace(/^\/+/, '') === fp.replace(/^\/+/, '') || f.path === fp
+              );
+              if (target) {
+                setSelectedFilePath(target.normalized_path || target.path);
+                setEditorLines((target.content || '').split('\n'));
+                setFocusedFileLine(fln);
+              }
+              setShowLoupe(true);
+              fetchLoupeForLine(mdLn, false, false);
+            }}
+            onInspectSourceGutter={onInspectSourceGutter}
+          />
+        ) : centerViewMode === 'diff' ? (
           <OcrDiffViewPanel
             diffFiles={diffFiles}
             filenameRepairs={filenameRepairs}
@@ -1087,28 +1175,43 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                     }
                   }}
                 >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px', gap: '4px' }}>
-                    <span style={{ color: '#f85149', fontWeight: 700, fontSize: '11px', fontFamily: 'var(--font-mono)' }}>
-                      TS{diag.code} • {diag.file}:{diag.line}:{diag.column}
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px', gap: '6px' }}>
+                    <span
+                      style={{
+                        color: '#f85149',
+                        fontWeight: 700,
+                        fontSize: '10.5px',
+                        fontFamily: 'var(--font-mono)',
+                        minWidth: 0,
+                        flex: 1,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                      title={`${String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} • ${diag.file}:${diag.line}:${diag.column}`}
+                    >
+                      {String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} • {diag.file.split('/').pop()}:{diag.line}:{diag.column}
                     </span>
                     {onInspectSourceGutter && diag.global_md_line ? (
-                      <SurfaceFlowConnector
-                        variant="surface-jump"
-                        fromLabel="TS"
-                        toLabel={`L${diag.global_md_line}`}
-                        accentColor="#f85149"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onInspectSourceGutter(
-                            diag.frame_id || '',
-                            diag.global_md_line,
-                            `TS${diag.code} ${diag.file}:${diag.line}`
-                          );
-                        }}
-                      />
+                      <span style={{ flexShrink: 0 }}>
+                        <SurfaceFlowConnector
+                          variant="surface-jump"
+                          fromLabel="TS"
+                          toLabel={`G${(diag as any).image_gutter_line || diag.global_md_line}`}
+                          accentColor="#f85149"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onInspectSourceGutter(
+                              diag.frame_id || '',
+                              (diag as any).image_gutter_line || diag.global_md_line,
+                              `${String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} ${diag.file}:${diag.line}`
+                            );
+                          }}
+                        />
+                      </span>
                     ) : (
-                      <span style={{ fontSize: '10px', color: '#58a6ff', fontFamily: 'var(--font-mono)' }}>
-                        MD L{diag.global_md_line}
+                      <span style={{ fontSize: '10px', color: '#58a6ff', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
+                        G{(diag as any).image_gutter_line || diag.global_md_line}
                       </span>
                     )}
                   </div>

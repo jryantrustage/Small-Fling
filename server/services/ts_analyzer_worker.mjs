@@ -586,129 +586,181 @@ function validateVfsFiles(payload) {
     return false;
   }
 
+  const syntacticOnly = payload.syntactic_only === true || payload.include_semantic_in_diagnostics === false;
+
   if (tsFileNames.length > 1) {
-    const sourceFileCache = new Map();
-    const getOrCreateSourceFile = (fileName, languageVersion) => {
-      const norm = vfs.normalize(fileName);
-      if (sourceFileCache.has(norm)) return sourceFileCache.get(norm);
-      const text = hostReadFile(norm);
-      if (text === undefined) return undefined;
-      const meta = fileMetaByVfsPath.get(norm);
-      const scriptKind = getScriptKindForExt(meta ? meta.ext : path.posix.extname(norm));
-      const sf = ts.createSourceFile(
-        norm,
-        text,
-        languageVersion || ts.ScriptTarget.ESNext,
-        true,
-        scriptKind
-      );
-      sourceFileCache.set(norm, sf);
-      return sf;
-    };
+    if (syntacticOnly) {
+      // Ultra-fast AST syntactic validation without loading lib.*.d.ts / node_modules or building full Program!
+      for (const vfsPath of tsFileNames) {
+        if (vfsPath === "/__ambient_vfs__.d.ts") continue;
+        const meta = fileMetaByVfsPath.get(vfsPath);
+        if (!meta) continue;
+        const scriptKind = getScriptKindForExt(meta.ext);
+        const sf = ts.createSourceFile(vfsPath, meta.content, ts.ScriptTarget.ESNext, true, scriptKind);
+        const parseDiags = sf.parseDiagnostics || [];
+        const fileSyntacticDiags = [];
 
-    const compilerHost = {
-      getSourceFile: getOrCreateSourceFile,
-      getDefaultLibFileName: (opts) => "/" + ts.getDefaultLibFileName(opts),
-      getDefaultLibLocation: () => "/",
-      writeFile: () => {},
-      getCurrentDirectory: () => "/",
-      getCanonicalFileName: (f) => vfs.normalize(f),
-      useCaseSensitiveFileNames: () => true,
-      getNewLine: () => "\n",
-      fileExists: hostFileExists,
-      readFile: hostReadFile,
-      directoryExists: hostDirectoryExists,
-      getDirectories: () => [],
-      realpath: (f) => vfs.normalize(f),
-    };
-
-    const program = ts.createProgram(tsFileNames, compilerOptions, compilerHost);
-
-    for (const vfsPath of tsFileNames) {
-      if (vfsPath === "/__ambient_vfs__.d.ts") continue;
-      const meta = fileMetaByVfsPath.get(vfsPath);
-      if (!meta) continue;
-      const sf = program.getSourceFile(vfsPath) || getOrCreateSourceFile(vfsPath, ts.ScriptTarget.ESNext);
-      if (!sf) continue;
-
-      const syntDiags = program.getSyntacticDiagnostics(sf) || [];
-      let semDiags = [];
-      try {
-        semDiags = program.getSemanticDiagnostics(sf) || [];
-      } catch {
-        semDiags = [];
-      }
-
-      const fileSyntacticDiags = [];
-      const fileSemanticDiags = [];
-
-      for (const d of syntDiags) {
-        const pos = typeof d.start === "number" ? d.start : 0;
-        const lc = sf.getLineAndCharacterOfPosition(pos);
-        const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-        const cat =
-          d.category === ts.DiagnosticCategory.Warning
-            ? "warning"
-            : d.category === ts.DiagnosticCategory.Suggestion
-            ? "suggestion"
-            : "error";
-        const diagObj = formatDiagnosticEntry({
-          file: meta.normRel,
-          rawPath: meta.rawPath,
-          normRel: meta.normRel,
-          line: lc.line + 1,
-          column: lc.character + 1,
-          code: `TS${d.code}`,
-          category: cat,
-          message: msg,
-          startMdLine: meta.start_md_line,
-          frameIds: meta.frame_ids,
-          content: meta.content,
-          sourceType: "syntactic",
-        });
-        fileSyntacticDiags.push(diagObj);
-        syntacticDiagnostics.push(diagObj);
-        allDiagnostics.push(diagObj);
-      }
-
-      for (const d of semDiags) {
-        const pos = typeof d.start === "number" ? d.start : 0;
-        const lc = sf.getLineAndCharacterOfPosition(pos);
-        const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-        const cat =
-          d.category === ts.DiagnosticCategory.Warning
-            ? "warning"
-            : d.category === ts.DiagnosticCategory.Suggestion
-            ? "suggestion"
-            : "error";
-        const diagObj = formatDiagnosticEntry({
-          file: meta.normRel,
-          rawPath: meta.rawPath,
-          normRel: meta.normRel,
-          line: lc.line + 1,
-          column: lc.character + 1,
-          code: `TS${d.code}`,
-          category: cat,
-          message: msg,
-          startMdLine: meta.start_md_line,
-          frameIds: meta.frame_ids,
-          content: meta.content,
-          sourceType: "semantic",
-        });
-        fileSemanticDiags.push(diagObj);
-        semanticDiagnostics.push(diagObj);
-        if (payload.include_semantic_in_diagnostics) {
+        for (const d of parseDiags) {
+          const pos = typeof d.start === "number" ? d.start : 0;
+          const lc = sf.getLineAndCharacterOfPosition(pos);
+          const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+          const cat =
+            d.category === ts.DiagnosticCategory.Warning
+              ? "warning"
+              : d.category === ts.DiagnosticCategory.Suggestion
+              ? "suggestion"
+              : "error";
+          const diagObj = formatDiagnosticEntry({
+            file: meta.normRel,
+            rawPath: meta.rawPath,
+            normRel: meta.normRel,
+            line: lc.line + 1,
+            column: lc.character + 1,
+            code: `TS${d.code}`,
+            category: cat,
+            message: msg,
+            startMdLine: meta.start_md_line,
+            frameIds: meta.frame_ids,
+            content: meta.content,
+            sourceType: "syntactic",
+          });
+          fileSyntacticDiags.push(diagObj);
+          syntacticDiagnostics.push(diagObj);
           allDiagnostics.push(diagObj);
         }
-      }
 
-      fileStatuses[meta.normRel] = {
-        compilable: fileSyntacticDiags.length === 0,
-        errors_count: fileSyntacticDiags.length,
-        semantic_errors_count: fileSemanticDiags.length,
-        diagnostics: fileSyntacticDiags,
-        semantic_diagnostics: fileSemanticDiags,
+        fileStatuses[meta.normRel] = {
+          compilable: fileSyntacticDiags.length === 0,
+          errors_count: fileSyntacticDiags.length,
+          semantic_errors_count: 0,
+          diagnostics: fileSyntacticDiags,
+          semantic_diagnostics: [],
+        };
+      }
+    } else {
+      const sourceFileCache = new Map();
+      const getOrCreateSourceFile = (fileName, languageVersion) => {
+        const norm = vfs.normalize(fileName);
+        if (sourceFileCache.has(norm)) return sourceFileCache.get(norm);
+        const text = hostReadFile(norm);
+        if (text === undefined) return undefined;
+        const meta = fileMetaByVfsPath.get(norm);
+        const scriptKind = getScriptKindForExt(meta ? meta.ext : path.posix.extname(norm));
+        const sf = ts.createSourceFile(
+          norm,
+          text,
+          languageVersion || ts.ScriptTarget.ESNext,
+          true,
+          scriptKind
+        );
+        sourceFileCache.set(norm, sf);
+        return sf;
       };
+
+      const compilerHost = {
+        getSourceFile: getOrCreateSourceFile,
+        getDefaultLibFileName: (opts) => "/" + ts.getDefaultLibFileName(opts),
+        getDefaultLibLocation: () => "/",
+        writeFile: () => {},
+        getCurrentDirectory: () => "/",
+        getCanonicalFileName: (f) => vfs.normalize(f),
+        useCaseSensitiveFileNames: () => true,
+        getNewLine: () => "\n",
+        fileExists: hostFileExists,
+        readFile: hostReadFile,
+        directoryExists: hostDirectoryExists,
+        getDirectories: () => [],
+        realpath: (f) => vfs.normalize(f),
+      };
+
+      const program = ts.createProgram(tsFileNames, compilerOptions, compilerHost);
+
+      for (const vfsPath of tsFileNames) {
+        if (vfsPath === "/__ambient_vfs__.d.ts") continue;
+        const meta = fileMetaByVfsPath.get(vfsPath);
+        if (!meta) continue;
+        const sf = program.getSourceFile(vfsPath) || getOrCreateSourceFile(vfsPath, ts.ScriptTarget.ESNext);
+        if (!sf) continue;
+
+        const syntDiags = program.getSyntacticDiagnostics(sf) || [];
+        let semDiags = [];
+        try {
+          semDiags = program.getSemanticDiagnostics(sf) || [];
+        } catch {
+          semDiags = [];
+        }
+
+        const fileSyntacticDiags = [];
+        const fileSemanticDiags = [];
+
+        for (const d of syntDiags) {
+          const pos = typeof d.start === "number" ? d.start : 0;
+          const lc = sf.getLineAndCharacterOfPosition(pos);
+          const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+          const cat =
+            d.category === ts.DiagnosticCategory.Warning
+              ? "warning"
+              : d.category === ts.DiagnosticCategory.Suggestion
+              ? "suggestion"
+              : "error";
+          const diagObj = formatDiagnosticEntry({
+            file: meta.normRel,
+            rawPath: meta.rawPath,
+            normRel: meta.normRel,
+            line: lc.line + 1,
+            column: lc.character + 1,
+            code: `TS${d.code}`,
+            category: cat,
+            message: msg,
+            startMdLine: meta.start_md_line,
+            frameIds: meta.frame_ids,
+            content: meta.content,
+            sourceType: "syntactic",
+          });
+          fileSyntacticDiags.push(diagObj);
+          syntacticDiagnostics.push(diagObj);
+          allDiagnostics.push(diagObj);
+        }
+
+        for (const d of semDiags) {
+          const pos = typeof d.start === "number" ? d.start : 0;
+          const lc = sf.getLineAndCharacterOfPosition(pos);
+          const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+          const cat =
+            d.category === ts.DiagnosticCategory.Warning
+              ? "warning"
+              : d.category === ts.DiagnosticCategory.Suggestion
+              ? "suggestion"
+              : "error";
+          const diagObj = formatDiagnosticEntry({
+            file: meta.normRel,
+            rawPath: meta.rawPath,
+            normRel: meta.normRel,
+            line: lc.line + 1,
+            column: lc.character + 1,
+            code: `TS${d.code}`,
+            category: cat,
+            message: msg,
+            startMdLine: meta.start_md_line,
+            frameIds: meta.frame_ids,
+            content: meta.content,
+            sourceType: "semantic",
+          });
+          fileSemanticDiags.push(diagObj);
+          semanticDiagnostics.push(diagObj);
+          if (payload.include_semantic_in_diagnostics) {
+            allDiagnostics.push(diagObj);
+          }
+        }
+
+        fileStatuses[meta.normRel] = {
+          compilable: fileSyntacticDiags.length === 0,
+          errors_count: fileSyntacticDiags.length,
+          semantic_errors_count: fileSemanticDiags.length,
+          diagnostics: fileSyntacticDiags,
+          semantic_diagnostics: fileSemanticDiags,
+        };
+      }
     }
   }
 

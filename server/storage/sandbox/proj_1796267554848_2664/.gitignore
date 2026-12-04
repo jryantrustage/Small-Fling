@@ -1,0 +1,12 @@
+   gitignore
+node_modules/
+dist/
+.env
+*.db
+*.db-shm
+*.db-wal
+*.workflows/
+*.before-attachments-*.bak
+*.migration-lock
+*.migrating-*
+logs/trace.log

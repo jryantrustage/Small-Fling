@@ -148,7 +148,18 @@ def test_boundary_stripping_and_filename_normalization():
     assert repaired_map["src/figma-line -kflow.ts"] == "src/figma-workflow.ts"
 
 
-def test_end_to_end_phase3_hierarchical_lineage_diff_and_dual_scores():
+def test_end_to_end_phase3_hierarchical_lineage_diff_and_dual_scores(monkeypatch):
+    import shutil
+    import db
+    import dag_nodes.markdown_tag_parser_node as m_n10
+    import dag_nodes.ast_compiler_validator_node as m_n11
+    import dag_nodes.sandbox_ide_node as m_n12
+
+    monkeypatch.setattr(db, "save_vfs_files", lambda *a, **k: None)
+    monkeypatch.setattr(state, "save_persisted_state", lambda *a, **k: None)
+    monkeypatch.setattr(m_n10, "resolve_project_id", lambda pid: pid or "test_phase3_postproc")
+    monkeypatch.setattr(m_n11, "resolve_project_id", lambda pid: pid or "test_phase3_postproc")
+    monkeypatch.setattr(m_n12, "resolve_project_id", lambda pid: pid or "test_phase3_postproc")
     # Construct a 2-part stitched markdown document with real OCR defects across both parts
     part1_lines = [
         "# SampleBundle (Part 1 of 2)",
@@ -269,12 +280,28 @@ def test_end_to_end_phase3_hierarchical_lineage_diff_and_dual_scores():
         state.document_lines.update(orig_doc_lines)
         state.captured_frames.clear()
         state.captured_frames.update(orig_frames)
+        state.analyzer_workspaces.pop("test_phase3_postproc", None)
+        sb = SERVER_DIR / "storage" / "sandbox" / "test_phase3_postproc"
+        if sb.exists():
+            shutil.rmtree(sb, ignore_errors=True)
 
 
-def test_fastapi_analyzer_endpoints_and_dag_connector_toggle():
+def test_fastapi_analyzer_endpoints_and_dag_connector_toggle(monkeypatch):
+    import shutil
+    import db
+    import dag_nodes.markdown_tag_parser_node as m_n10
+    import dag_nodes.ast_compiler_validator_node as m_n11
+    import dag_nodes.sandbox_ide_node as m_n12
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from routers import analyzer_sandbox, orchestration
+
+    monkeypatch.setattr(db, "save_vfs_files", lambda *a, **k: None)
+    monkeypatch.setattr(state, "save_persisted_state", lambda *a, **k: None)
+    monkeypatch.setattr(m_n10, "resolve_project_id", lambda pid: pid or "test_api_pid")
+    monkeypatch.setattr(m_n11, "resolve_project_id", lambda pid: pid or "test_api_pid")
+    monkeypatch.setattr(m_n12, "resolve_project_id", lambda pid: pid or "test_api_pid")
+    monkeypatch.setattr(analyzer_sandbox, "resolve_project_id", lambda pid: pid or "test_api_pid")
 
     test_app = FastAPI()
     test_app.include_router(analyzer_sandbox.router)
@@ -362,3 +389,7 @@ def test_fastapi_analyzer_endpoints_and_dag_connector_toggle():
         state.document_lines.update(orig_doc_lines)
         state.captured_frames.clear()
         state.captured_frames.update(orig_frames)
+        state.analyzer_workspaces.pop("test_api_pid", None)
+        sb = SERVER_DIR / "storage" / "sandbox" / "test_api_pid"
+        if sb.exists():
+            shutil.rmtree(sb, ignore_errors=True)

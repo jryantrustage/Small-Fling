@@ -74,6 +74,14 @@ def _get_frame_path(frame_id: str, filename: Optional[str] = None) -> Path:
                         cand = fdir / fn
                         if cand.exists():
                             return cand
+        # Cross-part bundle frame fallback (e.g., Part 1 frame when Part 2 is active)
+        cross_frame = db.get_frame_by_id(frame_id, include_boxes=False)
+        if cross_frame and cross_frame.get("filename"):
+            fn = cross_frame["filename"]
+            for fdir in search_dirs:
+                cand = fdir / fn
+                if cand.exists():
+                    return cand
     except Exception:
         pass
 
@@ -228,6 +236,42 @@ async def inspect_ocr_image(
         return True
 
     cached_frame = state.captured_frames.get(target_id)
+    is_cross_part_frame = False
+    frame_project_id = state.get_current_project_id()
+    frame_page_index = (cached_frame or {}).get("page_index")
+
+    # Support instant cross-part frame inspection (e.g. Part 1 frame clicked while Part 2 is active)
+    if cached_frame is None:
+        try:
+            db_frame = db.get_frame_by_id(target_id, include_boxes=True)
+            if db_frame:
+                is_cross_part_frame = True
+                frame_project_id = db_frame.get("project_id") or frame_project_id
+                frame_page_index = db_frame.get("page_index")
+                t_ln = int(db_frame.get("top_line") or 0)
+                b_ln = int(db_frame.get("bottom_line") or 0)
+                hydrated_lines: List[Dict[str, Any]] = []
+                if t_ln > 0 and b_ln >= t_ln and frame_project_id:
+                    win = db.get_document_lines_window(frame_project_id, from_line=t_ln, to_line=b_ln, limit=max(50, b_ln - t_ln + 5))
+                    for l_rec in (win.get("lines") or []):
+                        txt = str(l_rec.get("text") or "")
+                        ln_i = int(l_rec.get("line_number") or 0)
+                        hydrated_lines.append({
+                            "line_number": ln_i,
+                            "gutter_number": ln_i,
+                            "text": txt,
+                            "row_slice_text": txt,
+                            "confidence": l_rec.get("confidence", 0.99),
+                            "verified": bool(l_rec.get("verified", True)),
+                            "position_verified": True,
+                            "is_blank": not bool(txt.strip()),
+                            "status": l_rec.get("status", "verified"),
+                        })
+                db_frame["lines"] = hydrated_lines
+                cached_frame = db_frame
+        except Exception:
+            pass
+
     if cached_frame and not force_rescan and cached_frame.get("lines"):
         cb = cached_frame.get("bounding_boxes")
         if not isinstance(cb, dict) or not cb.get("gutter_boxes"):
@@ -325,7 +369,7 @@ async def inspect_ocr_image(
             "line_position_verification": ver_report
         }
 
-        if cached_frame:
+        if cached_frame and not is_cross_part_frame:
             cached_frame.update({
                 "lines": lines,
                 "bounding_boxes": bboxes,
@@ -333,7 +377,7 @@ async def inspect_ocr_image(
                 "extracted_line_count": len(lines),
                 "line_position_verification": ver_report
             })
-        if hasattr(state, "document_lines"):
+        if hasattr(state, "document_lines") and not is_cross_part_frame:
             for l_item in lines:
                 ln_num = l_item.get("line_number")
                 if not ln_num:
@@ -354,13 +398,16 @@ async def inspect_ocr_image(
                     wrapped_line_count=1 if blank_locked else int(l_item.get("wrapped_line_count", 1)),
                     updated_at=datetime.now().isoformat()
                 )
-        state.save_persisted_state()
+            state.save_persisted_state()
 
     available = _get_available_ocr_images()
 
     return {
         "status": "success",
         "image_id": target_id,
+        "project_id": frame_project_id,
+        "page_index": frame_page_index,
+        "is_cross_part": is_cross_part_frame,
         "image_name": ipath.name,
         "image_url": f"/api/frames/{ipath.stem}/image",
         "image_width": img_w,
@@ -407,6 +454,42 @@ async def rescan_ocr_lines(
     cache_key = f"{str(ipath.resolve())}_{file_mtime}"
 
     cached_frame = state.captured_frames.get(target_id)
+    is_cross_part_frame = False
+    frame_project_id = state.get_current_project_id()
+    frame_page_index = (cached_frame or {}).get("page_index")
+
+    # Support instant cross-part frame inspection (e.g. Part 1 frame clicked while Part 2 is active)
+    if cached_frame is None:
+        try:
+            db_frame = db.get_frame_by_id(target_id, include_boxes=True)
+            if db_frame:
+                is_cross_part_frame = True
+                frame_project_id = db_frame.get("project_id") or frame_project_id
+                frame_page_index = db_frame.get("page_index")
+                t_ln = int(db_frame.get("top_line") or 0)
+                b_ln = int(db_frame.get("bottom_line") or 0)
+                hydrated_lines: List[Dict[str, Any]] = []
+                if t_ln > 0 and b_ln >= t_ln and frame_project_id:
+                    win = db.get_document_lines_window(frame_project_id, from_line=t_ln, to_line=b_ln, limit=max(50, b_ln - t_ln + 5))
+                    for l_rec in (win.get("lines") or []):
+                        txt = str(l_rec.get("text") or "")
+                        ln_i = int(l_rec.get("line_number") or 0)
+                        hydrated_lines.append({
+                            "line_number": ln_i,
+                            "gutter_number": ln_i,
+                            "text": txt,
+                            "row_slice_text": txt,
+                            "confidence": l_rec.get("confidence", 0.99),
+                            "verified": bool(l_rec.get("verified", True)),
+                            "position_verified": True,
+                            "is_blank": not bool(txt.strip()),
+                            "status": l_rec.get("status", "verified"),
+                        })
+                db_frame["lines"] = hydrated_lines
+                cached_frame = db_frame
+        except Exception:
+            pass
+
     if cached_frame and not force_rescan and cached_frame.get("lines"):
         cb = cached_frame.get("bounding_boxes")
         if not isinstance(cb, dict) or not cb.get("gutter_boxes"):

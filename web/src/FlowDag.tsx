@@ -56,7 +56,7 @@ export interface FlowDagProps {
   onToggleDesktopMode?: (enable: boolean) => void;
   desktopVerification?: any;
   onOpenHeadlessTelemetry?: () => void;
-  onOpenAnalyzerSurface?: (viewMode?: 'editor' | 'diff' | 'lineage') => void;
+  onOpenAnalyzerSurface?: (viewMode?: 'bridge' | 'editor' | 'diff' | 'lineage') => void;
   onOpenOcrInspector?: () => void;
 }
 
@@ -721,31 +721,20 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         {renderPhaseGroup(3, 'Phase III — Pre-Compile OCR, AST & Sandbox', '#38bdf8')}
       </div>
 
-      {/* Project Completed Banner + Phase 2 -> Phase 3 Pre-Compile Handoff CTA */}
+      {/* Phase II Completed Post-Scan Handoff Panel -> Phase III (Generate Tree -> Pattern Fix-Up -> Compile & Image Root-Cause) */}
       {isProjectCompleted && loopDiag && !loopDiag.loop_running && (
         <div
-          className="loop-completed-banner"
+          className="loop-completed-banner phase-handoff-card"
           data-testid="loop-completed-banner"
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
-            <Check size={16} color="#00ff9d" style={{ flexShrink: 0 }} />
+          <div className="phase-handoff-left">
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <span
-                style={{
-                  fontSize: '10px',
-                  fontWeight: 800,
-                  padding: '2px 7px',
-                  borderRadius: '4px',
-                  background: 'rgba(0, 255, 157, 0.2)',
-                  border: '1px solid #00ff9d',
-                  color: '#00ff9d',
-                  fontFamily: 'var(--font-mono)',
-                }}
-              >
-                ✔ PHASE II COMPLETED — 100% EOF VERIFIED
+              <span className="phase-handoff-complete-badge">
+                <Check size={12} />
+                <span>PHASE II COMPLETE — 100% EOF</span>
               </span>
-              <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#f0f6fc', fontFamily: 'var(--font-mono)' }}>
-                {loopDiag.target_total_lines.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} lines • {loopDiag.captured_frames_count?.toLocaleString() || 0} frames
+              <span className="phase-handoff-stats">
+                {loopDiag.target_total_lines.toLocaleString()} lines • {loopDiag.captured_frames_count?.toLocaleString() || 0} frames
               </span>
               {phase3Scores && (
                 <>
@@ -753,50 +742,88 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                     Raw OCR: {phase3Scores.raw_ocr_score_pct.toFixed(1)}% ({phase3Scores.raw_ocr_grade})
                   </span>
                   <span className="dag-phase-telemetry-chip emerald">
-                    Corrected: {phase3Scores.correction_score_pct.toFixed(1)}% ({phase3Scores.correction_grade})
+                    Fix Score: {phase3Scores.correction_score_pct.toFixed(1)}% ({phase3Scores.correction_grade})
                   </span>
                 </>
               )}
             </div>
+
+            {/* Visual Next-Phase Pipeline Stepper explaining Phase III workflow */}
+            <div className="phase-handoff-next-flow" data-testid="phase3-next-steps-strip">
+              <span className="phase-handoff-next-lbl">NEXT · PHASE III:</span>
+              <span className={`phase-handoff-stage-pill ${phase3Scores ? 'done' : 'ready'}`}>
+                1. Bundle MD → VFS Tree &amp; Attr Check
+              </span>
+              <span className="phase-handoff-arrow">➔</span>
+              <span className={`phase-handoff-stage-pill ${phase3Scores && (phase3Scores.counts?.pre_compile_fixes ?? 0) > 0 ? 'done' : 'ready'}`}>
+                2. Pattern Fix-Up &amp; Heal
+                {phase3Scores ? ` (${(phase3Scores.counts?.pre_compile_fixes ?? 0).toLocaleString()})` : ''}
+              </span>
+              <span className="phase-handoff-arrow">➔</span>
+              <span className={`phase-handoff-stage-pill ${phase3Scores && (phase3Scores.counts?.remaining_compiler_errors ?? 1) === 0 ? 'done' : 'ready'}`}>
+                3. Compile &amp; Image Root-Cause Heal
+              </span>
+            </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <div className="phase-handoff-actions">
             <button
               type="button"
-              className="btn btn-sm btn-outline"
+              className="btn btn-sm btn-primary"
               onClick={handleRunPhase3AndOpenDiff}
               disabled={runningPhase === 3}
               data-testid="run-phase3-preflight-btn"
               style={{
-                padding: '4px 10px',
+                padding: '5px 11px',
                 fontSize: '11px',
-                fontWeight: 700,
+                fontWeight: 800,
+                background: 'linear-gradient(135deg, #0284c7, #10b981)',
                 borderColor: '#38bdf8',
-                color: '#38bdf8',
-                background: 'rgba(56, 189, 248, 0.12)',
+                color: '#ffffff',
+                boxShadow: '0 0 12px rgba(56, 189, 248, 0.35)',
               }}
+              title="Run Phase III: Generate VFS files from stitched bundle markdown, compare CODESCAN size/lines/chars, apply OCR pattern fixes & image-backed compile heal"
             >
               {runningPhase === 3 ? <RotateCw size={11} className="spin" /> : <Sparkles size={11} />}
-              <span>{runningPhase === 3 ? 'Running Pre-Compile...' : phase3Scores ? 'Re-Run Pre-Compile' : 'Run Pre-Compile & Diff'}</span>
+              <span>{runningPhase === 3 ? 'Running Phase III...' : phase3Scores ? 'Re-Run Phase III' : 'Execute Phase III'}</span>
             </button>
             {onOpenAnalyzerSurface && (
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={() => onOpenAnalyzerSurface('diff')}
-                data-testid="open-ocr-diff-banner-btn"
-                style={{
-                  padding: '4px 11px',
-                  fontSize: '11px',
-                  fontWeight: 800,
-                  background: 'linear-gradient(135deg, #0284c7, #10b981)',
-                  borderColor: '#38bdf8',
-                  color: '#ffffff',
-                }}
-              >
-                <GitCompare size={11} />
-                <span>Inspect OCR Diff &amp; Scores</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => onOpenAnalyzerSurface('bridge')}
+                  data-testid="open-md-vfs-bridge-banner-btn"
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    borderColor: 'rgba(0, 255, 157, 0.5)',
+                    color: '#00ff9d',
+                    background: 'rgba(0, 255, 157, 0.1)',
+                  }}
+                >
+                  <Network size={11} />
+                  <span>MD ↔ VFS Bridge</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => onOpenAnalyzerSurface('diff')}
+                  data-testid="open-ocr-diff-banner-btn"
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    borderColor: '#38bdf8',
+                    color: '#7dd3fc',
+                    background: 'rgba(56, 189, 248, 0.12)',
+                  }}
+                >
+                  <GitCompare size={11} />
+                  <span>OCR Diff &amp; Scores</span>
+                </button>
+              </>
             )}
           </div>
         </div>

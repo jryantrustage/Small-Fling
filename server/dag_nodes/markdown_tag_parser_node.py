@@ -24,7 +24,7 @@ from services.accuracy_verifier import (
 
 
 HEADER_FILE_RE = re.compile(
-    r"^\s*#{2,4}\s*(\d+)\.\s*`?([^`\r\n]+?)`?\s*$"
+    r"^\s*#{2,4}\s*([\doOlI]+)\.\s*[`'‘’\"]?([^`'‘’\"\r\n]+?)[`'‘’\"]?\s*$"
 )
 
 CODESCAN_START_RESILIENT_RE = re.compile(
@@ -44,7 +44,7 @@ ATTR_PAIR_RE = re.compile(
 
 CODE_FENCE_OPEN_RE = re.compile(r"^\s*`{3,}([a-zA-Z0-9_\-+.#]*)\s*$")
 CODE_FENCE_OPEN_RESILIENT_RE = re.compile(
-    r"^\s*(?:`{1,4}|[\s`'*‘’\"\-]*)(typescript|tsx|ts|javascript|jsx|js|json|css|scss|less|html|markdown|md|yaml|yml|xml|sql|sh|bash|python|py|text|txt|env|dotenv|powershell|ps1)\s*$|^\s*`{3,}([a-zA-Z0-9_\-+.#]*)\s*$",
+    r"^\s*(?:`{1,4}|[\s`'*‘’\"\-.,]*)(typescript|tsx|ts|javascript|jsx|js|json|css|scss|less|html|markdown|md|yaml|yml|xml|sql|sh|bash|python|py|text|txt|env|dotenv|powershell|ps1)\s*$|^\s*`{3,}([a-zA-Z0-9_\-+.#]*)\s*$",
     re.IGNORECASE,
 )
 CODE_FENCE_CLOSE_RE = re.compile(r"^\s*`{3,}\s*$")
@@ -293,24 +293,70 @@ def parse_markdown_part_header_metadata(
 
 
 def normalize_vfs_path(raw_path: str) -> str:
+    r"""
+    Normalizes an absolute Windows/Unix path from Analyzer headers (including OCR backslash
+    corruptions where `\` was read as `l` or `I`, e.g.
+    `C:\DevAnalysis\internal-0pen-source\Matrixlsrc\webldag\App.tsx`)
+    into a clean project-relative VFS path (`src/web/dag/App.tsx`).
     """
-    Normalizes an absolute Windows/Unix path from Analyzer headers (e.g.
-    'C:\\DevCode\\CommonUI\\src\\components\\atoms\\Avatar\\avatar.tsx')
-    into a clean relative VFS path ('src/components/atoms/Avatar/avatar.tsx').
-    """
-    p = (raw_path or "").strip().strip("`").strip('"').strip("'")
+    p = (raw_path or "").strip().strip("`").strip('"').strip("'").strip("‘").strip("’")
     p = p.replace("\\", "/")
     # Strip Windows drive prefix e.g. C:/
     p = _RE_WIN_DRIVE.sub("", p)
     p = p.lstrip("/")
 
-    # If path contains /src/, /public/, /packages/, /app/, /components/, anchor at the project root segment
+    # Repair OCR `l`/`I` replacing `/` between well-known directory boundaries
+    p = re.sub(
+        r"(Matrix|CommonUI|Small-Fling|DIXUI|AstroUI)[lI](?=(?:src|\.vscode|output|scripts|e2e|tests|docs|public|packages|server|web|package\.json|tsconfig|vite|playwright|index\.html|_READ_ME|[A-Z_]+\.md))",
+        r"\1/",
+        p,
+        flags=re.IGNORECASE,
+    )
+    p = re.sub(
+        r"(^|/)src[lI](?=(?:web|features|workflows|shared|utils|components|types|hooks|dag|server|services|routers|[A-Za-z0-9_.\-]+\.(?:ts|tsx|js|jsx|css|json)))",
+        r"\1src/",
+        p,
+    )
+    p = re.sub(
+        r"(^|/)web[lI](?=(?:dag|components|hooks|types|utils|styles|App|main|index|api))",
+        r"\1web/",
+        p,
+    )
+    p = re.sub(
+        r"(^|/)(features|copilot-guide|generated|dag|components|hooks|types|workflows|output|scripts|e2e|tests|\.vscode|\.github)[lI](?=[A-Za-z0-9_.\-])",
+        r"\1\2/",
+        p,
+    )
+    # Collapse accidental double slash or `l` before folder name (`web/ldag` -> `web/dag`, `DevAnalysis/linternal-` -> `DevAnalysis/internal-`)
+    p = re.sub(r"/(?:l)(internal-[o0]pen-source|dag|use[A-Z]|copilot-guide)", r"/\1", p)
+    p = re.sub(r"/+", "/", p).lstrip("/")
+
     parts = [seg for seg in p.split("/") if seg and seg != "."]
-    if len(parts) >= 3 and parts[0].lower() in ("devcode", "projects", "repos", "work", "workspace", "users"):
-        # Strip 'DevCode/<ProjectName>/' prefix
+    if not parts:
+        return "unnamed.txt"
+
+    # Strip known outer workspace roots:
+    #   DevAnalysis / internal-[o0]pen-source / <ProjectName> / ...
+    #   DevCode / <ProjectName> / ...
+    low_parts = [seg.lower() for seg in parts]
+    if len(parts) >= 4 and low_parts[0] in ("devanalysis", "devcode", "projects", "repos", "work", "workspace", "users"):
+        if re.fullmatch(r"l?internal-[o0]pen-source", low_parts[1]):
+            parts = parts[3:]
+        else:
+            parts = parts[2:]
+    elif len(parts) >= 3 and low_parts[0] in ("devanalysis", "devcode", "projects", "repos", "work", "workspace", "users"):
         parts = parts[2:]
-    elif len(parts) >= 2 and parts[0].lower() in ("commonui", "matrix", "app", "client", "frontend"):
+    elif len(parts) >= 2 and low_parts[0] in ("commonui", "matrix", "app", "client", "frontend"):
         parts = parts[1:]
+
+    # Final safety: if an OCR-garbled root segment precedes a canonical repo root directory, anchor there
+    canonical_roots = {"src", ".vscode", "output", "scripts", "e2e", "tests", "docs", "public", "packages"}
+    for idx_s, seg in enumerate(parts):
+        if seg.lower() in canonical_roots and idx_s > 0 and idx_s <= 3:
+            # Only trim if preceding segments look like Windows root/org folders
+            if any(re.search(r"dev|internal|matrix|project|repo|user", p_prev, re.I) for p_prev in parts[:idx_s]):
+                parts = parts[idx_s:]
+                break
 
     return "/".join(parts) if parts else (p or "unnamed.txt")
 
@@ -1532,7 +1578,8 @@ def verify_codescan_file_markers_and_metrics(
         # 1. Check for ### <index>. `<filepath>` heading
         m_hdr = HEADER_FILE_RE.match(stripped) if stripped[0] == "#" else None
         if m_hdr:
-            pending_header_index = int(m_hdr.group(1))
+            raw_idx_str = m_hdr.group(1).translate(_OCR_DIGIT_FIX_TABLE)
+            pending_header_index = int(_RE_NON_DIGITS.sub("", raw_idx_str) or "0") or None
             pending_header_path = m_hdr.group(2).strip()
             pending_header_ln = ln
             idx += 1
@@ -2531,10 +2578,69 @@ class MarkdownTagParserNode(BaseDagNode):
         super().__init__()
         self.attached_actions = []
 
+    def _load_bundle_part_frames(
+        self,
+        part_segments: List[Dict[str, Any]],
+        project_id: str,
+    ) -> Tuple[Dict[int, Dict[str, Dict[str, Any]]], Dict[int, str]]:
+        """
+        Loads captured frame metadata from SQLite for every part in a multi-part bundle
+        so Part 1 (gutter 1..N) and Part 2 (gutter 1..M) each map 1:1 to their own PNG frames.
+        """
+        frames_by_part: Dict[int, Dict[str, Dict[str, Any]]] = {}
+        part_project_ids: Dict[int, str] = {}
+
+        # Match part segments to SQLite projects if not already stamped
+        all_projects = []
+        try:
+            all_projects = db.get_projects() or []
+        except Exception:
+            all_projects = []
+
+        active_bundle_id = ""
+        for p in all_projects:
+            if p.get("id") == project_id and p.get("bundle_id"):
+                active_bundle_id = str(p["bundle_id"])
+                break
+
+        bundle_siblings_by_part: Dict[int, str] = {}
+        if active_bundle_id:
+            for p in all_projects:
+                if str(p.get("bundle_id") or "") == active_bundle_id:
+                    pn = int(p.get("part_number") or 0)
+                    if pn > 0 and p.get("id"):
+                        bundle_siblings_by_part[pn] = str(p["id"])
+
+        for seg in part_segments:
+            pn = int(seg.get("part_number") or 1)
+            pid = str(seg.get("project_id") or bundle_siblings_by_part.get(pn) or (project_id if len(part_segments) == 1 else ""))
+            if pid:
+                seg["project_id"] = pid
+                part_project_ids[pn] = pid
+                try:
+                    raw_frames = db.get_frames(pid) or []
+                    fdict: Dict[str, Dict[str, Any]] = {}
+                    if isinstance(raw_frames, dict):
+                        fdict = raw_frames
+                    elif isinstance(raw_frames, list):
+                        for fr in raw_frames:
+                            if isinstance(fr, dict) and fr.get("frame_id"):
+                                fdict[str(fr["frame_id"])] = fr
+                    if fdict:
+                        frames_by_part[pn] = fdict
+                except Exception:
+                    pass
+
+        return frames_by_part, part_project_ids
+
     def _load_markdown_lines(self, blackboard: DagBlackboard, project_id: str) -> Tuple[List[str], List[str], List[Dict[str, Any]]]:
         """
-        Loads reconstructed markdown lines from blackboard, multi-part exported bundles,
-        state.document_lines, SQLite DB, or storage/reproduced_Matrix_main.md.
+        Loads reconstructed markdown lines from:
+          1. Explicit blackboard payload / metadata
+          2. Multi-part exported bundle in `state.multipart_bundle_state`
+          3. Multi-part bundle directory on disk (`storage/bundles/<bundle_id>/*.md`) or sibling SQLite projects
+          4. Active in-memory `state.document_lines` or SQLite `db.get_document_lines`
+          5. Fallback `storage/reproduced_Matrix_main.md`
         Returns `(md_lines, source_descriptions, explicit_part_segments)`.
         """
         cfg = self.get_config()
@@ -2546,13 +2652,73 @@ class MarkdownTagParserNode(BaseDagNode):
             explicit_parts = blackboard.metadata.get("part_segments") or []
             return blackboard.metadata["reconstructed_markdown"].splitlines(), ["blackboard.metadata.reconstructed_markdown"], explicit_parts
 
-        # Check multi-part exported bundles if enabled
+        # Check multi-part exported bundles (in-memory state AND persistent storage/bundles/<bundle_id>/)
         if cfg.get("stitch_multipart_bundles", True):
-            exported_parts = state.multipart_bundle_state.get("exported_parts", [])
-            if len(exported_parts) > 1:
+            # 2a. Look up bundle_id & sibling projects from SQLite
+            all_projects = []
+            try:
+                all_projects = db.get_projects() or []
+            except Exception:
+                all_projects = []
+
+            active_proj = next((p for p in all_projects if p.get("id") == project_id), None)
+            if not active_proj and all_projects:
+                active_proj = all_projects[0]
+            bundle_id = str((active_proj or {}).get("bundle_id") or "")
+            siblings = (
+                [p for p in all_projects if bundle_id and str(p.get("bundle_id") or "") == bundle_id]
+                if bundle_id
+                else []
+            )
+            siblings_by_part = {
+                int(p.get("part_number") or 0): p for p in siblings if int(p.get("part_number") or 0) > 0
+            }
+
+            # 2b. Check disk bundle folder `storage/bundles/<bundle_id>/*.md`
+            project_root = Path(__file__).resolve().parent.parent.parent
+            bundle_dir = project_root / "storage" / "bundles" / bundle_id if bundle_id else None
+            disk_part_files: List[Tuple[int, Path]] = []
+            if bundle_dir and bundle_dir.exists() and bundle_dir.is_dir():
+                for md_p in sorted(bundle_dir.glob("*.md")):
+                    if md_p.stat().st_size <= 0:
+                        continue
+                    m_pn = _RE_FILE_PART_SUFFIX.search(md_p.name)
+                    pn = int(m_pn.group(2)) if m_pn else (len(disk_part_files) + 1)
+                    disk_part_files.append((pn, md_p))
+                disk_part_files.sort(key=lambda item: (item[0], item[1].name))
+
+            if len(disk_part_files) >= 1 and (len(disk_part_files) > 1 or len(siblings) > 1):
                 stitched_lines: List[str] = []
                 sources: List[str] = []
                 part_segments: List[Dict[str, Any]] = []
+                total_p = max(len(disk_part_files), max(pn for pn, _ in disk_part_files))
+                for pn, ep in disk_part_files:
+                    part_lines = ep.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+                    b_start = len(stitched_lines) + 1
+                    stitched_lines.extend(part_lines)
+                    b_end = len(stitched_lines)
+                    sources.append(ep.name)
+                    sib = siblings_by_part.get(pn) or {}
+                    part_segments.append({
+                        "part_number": pn,
+                        "total_parts": total_p,
+                        "part_name": ep.name,
+                        "project_id": str(sib.get("id") or project_id or ""),
+                        "bundle_id": bundle_id,
+                        "export_path": str(ep),
+                        "bundle_start_line": b_start,
+                        "bundle_end_line": b_end,
+                        "line_count": len(part_lines),
+                    })
+                if stitched_lines:
+                    return stitched_lines, sources, part_segments
+
+            # 2c. Fallback to in-memory multipart_bundle_state.exported_parts
+            exported_parts = state.multipart_bundle_state.get("exported_parts", [])
+            if len(exported_parts) > 1:
+                stitched_lines = []
+                sources = []
+                part_segments = []
                 sorted_parts = sorted(exported_parts, key=lambda r: (r.get("part_number") or 999, r.get("file_name") or ""))
                 total_p = len(sorted_parts)
                 for idx_p, part in enumerate(sorted_parts, start=1):
@@ -2563,11 +2729,15 @@ class MarkdownTagParserNode(BaseDagNode):
                         stitched_lines.extend(part_lines)
                         b_end = len(stitched_lines)
                         sources.append(ep.name)
+                        pn = int(part.get("part_number") or idx_p)
+                        sib = siblings_by_part.get(pn) or {}
                         part_segments.append({
-                            "part_number": int(part.get("part_number") or idx_p),
+                            "part_number": pn,
                             "total_parts": int(part.get("total_parts") or total_p),
                             "part_name": str(part.get("file_name") or ep.name),
-                            "project_id": str(part.get("project_id") or project_id or ""),
+                            "project_id": str(part.get("project_id") or sib.get("id") or project_id or ""),
+                            "bundle_id": bundle_id,
+                            "export_path": str(ep),
                             "bundle_start_line": b_start,
                             "bundle_end_line": b_end,
                             "line_count": len(part_lines),
@@ -2612,14 +2782,17 @@ class MarkdownTagParserNode(BaseDagNode):
         md_lines, sources, explicit_part_segments = await asyncio.to_thread(self._load_markdown_lines, blackboard, project_id)
         dir_tree = await asyncio.to_thread(parse_directory_structure_tree, md_lines)
         preloaded_frame_ranges = await asyncio.to_thread(_build_frame_range_index, project_id)
+        frames_by_part, part_project_ids = await asyncio.to_thread(self._load_bundle_part_frames, explicit_part_segments, project_id)
 
         total_md_lines = len(md_lines)
+        # Skip expensive synchronous per-tag PNG re-OCR during initial multi-part stitched pass when tags are already complete
+        use_tag_heal = bool(cfg.get("self_heal_corrupted_tags", True)) and len(explicit_part_segments) <= 1
         verify_res = await asyncio.to_thread(
             verify_codescan_file_markers_and_metrics,
             md_lines,
             project_id,
-            bool(cfg.get("self_heal_corrupted_tags", True)),
-            True,
+            use_tag_heal,
+            len(explicit_part_segments) <= 1,
             preloaded_frame_ranges,
         )
 
@@ -2635,7 +2808,7 @@ class MarkdownTagParserNode(BaseDagNode):
         hierarchical_progress = verify_res.get("hierarchical_progress", {})
         ocr_steering_guide = verify_res.get("ocr_steering_guide", {})
 
-        # Pre-compile OCR validation, hierarchical Part->File->Line<->Gutter map, auto-substitutions, diff & dual scoring
+        # Pre-compile OCR validation, hierarchical Part->File->Line<->Gutter map, auto-substitutions, diff, attribute audit & dual scoring
         from services.ocr_post_processor import (
             run_pre_compile_ocr_post_process,
             serialize_pre_compile_report_public,
@@ -2655,6 +2828,8 @@ class MarkdownTagParserNode(BaseDagNode):
             bool(cfg.get("enable_pre_compile_autofix", True)),
             bool(cfg.get("enable_filename_normalization", True)),
             bool(cfg.get("enable_col0_audit", True)),
+            frames_by_part,
+            part_project_ids,
         )
         vfs_files = post_res["vfs_files"]
         hierarchical_line_map = post_res["hierarchical_line_map"]
@@ -2663,6 +2838,7 @@ class MarkdownTagParserNode(BaseDagNode):
         filename_repairs = post_res["filename_repairs"]
         structural_anomalies = post_res["structural_anomalies"]
         ocr_and_correction_scores = post_res["ocr_and_correction_scores"]
+        bundle_attribute_audit = post_res["bundle_attribute_audit"]
 
         if repaired_tags:
             try:
@@ -2690,6 +2866,10 @@ class MarkdownTagParserNode(BaseDagNode):
         blackboard.metadata["filename_repairs"] = filename_repairs
         blackboard.metadata["structural_anomalies"] = structural_anomalies
         blackboard.metadata["ocr_and_correction_scores"] = ocr_and_correction_scores
+        blackboard.metadata["bundle_attribute_audit"] = bundle_attribute_audit
+        blackboard.metadata["frames_by_part"] = frames_by_part
+        blackboard.metadata["part_project_ids"] = part_project_ids
+        blackboard.metadata["stitched_md_lines"] = md_lines
 
         if hasattr(state, "latest_telemetry"):
             state.latest_telemetry["part_header_metadata"] = part_header_metadata
@@ -2735,6 +2915,10 @@ class MarkdownTagParserNode(BaseDagNode):
             "filename_repairs": filename_repairs,
             "structural_anomalies": structural_anomalies,
             "ocr_and_correction_scores": ocr_and_correction_scores,
+            "bundle_attribute_audit": bundle_attribute_audit,
+            "_frames_by_part": frames_by_part,
+            "_part_project_ids": part_project_ids,
+            "_stitched_md_lines": md_lines,
             "parsed_at": datetime.now().isoformat(),
             "_vfs_dirty": True,
         })
