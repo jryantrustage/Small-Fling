@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Layers, AlertTriangle, CheckCircle2, FileCode, Eye, Sparkles,
   ChevronDown, ChevronRight, ArrowRight, ShieldCheck, Wrench, Network
@@ -12,6 +12,7 @@ import type {
   HierarchicalLineMap,
 } from '../../types/dag';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
+import { loadAnalyzerSandboxState, saveAnalyzerSandboxState } from '../../utils/workspaceStateStore';
 
 /* ==========================================================================
    1. DUAL SCORE DASHBOARD BAR (Raw OCR Score + OCR Correction Score + Combined)
@@ -183,6 +184,7 @@ export const DualScoreDashboardBar: React.FC<DualScoreDashboardBarProps> = ({
    ========================================================================== */
 
 export interface OcrDiffViewPanelProps {
+  projectId?: string;
   diffFiles: DiffFileEntry[];
   filenameRepairs: FilenameRepair[];
   structuralAnomalies: StructuralAnomaly[];
@@ -232,6 +234,7 @@ function renderInlineOps(chg: DiffLineChange, side: 'before' | 'after') {
 }
 
 export const OcrDiffViewPanel: React.FC<OcrDiffViewPanelProps> = ({
+  projectId,
   diffFiles,
   filenameRepairs,
   structuralAnomalies,
@@ -243,8 +246,15 @@ export const OcrDiffViewPanel: React.FC<OcrDiffViewPanelProps> = ({
   onInspectLoupe,
   onInspectSourceGutter,
 }) => {
-  const [scope, setScope] = useState<'all' | 'active'>('all');
-  const [layoutMode, setLayoutMode] = useState<'side-by-side' | 'unified'>('side-by-side');
+  const savedDiffState = useMemo(() => loadAnalyzerSandboxState(projectId), [projectId]);
+  const [scope, setScope] = useState<'all' | 'active'>(() => savedDiffState.diffScope ?? 'all');
+  const [layoutMode, setLayoutMode] = useState<'side-by-side' | 'unified'>(
+    () => savedDiffState.diffLayoutMode ?? 'side-by-side'
+  );
+
+  useEffect(() => {
+    saveAnalyzerSandboxState(projectId, { diffScope: scope, diffLayoutMode: layoutMode });
+  }, [projectId, scope, layoutMode]);
 
   const normActive = (activeFilePath || '').replace(/^\/+/, '');
 

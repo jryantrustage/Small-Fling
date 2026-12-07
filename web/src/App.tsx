@@ -24,7 +24,7 @@ import { useAgoTimer } from './hooks/useAgoTimer';
 import { AiPerformancePromptModal } from './components/dag/AiPerformancePromptModal';
 import { CapturedFramesReportModal } from './components/frames/CapturedFramesReportModal';
 import { OcrDiagnosticsReportModal } from './components/ocr/OcrDiagnosticsReportModal';
-import { NODES_METADATA, type PerformanceDiagnosis, type CrossSurfaceInspectorTarget, type CrossSurfaceAnalyzerTarget, type OcrAndCorrectionScores } from './types/dag';
+import { NODES_METADATA, type PerformanceDiagnosis, type CrossSurfaceInspectorTarget, type CrossSurfaceAnalyzerTarget, type CrossSurfaceLineSync, type OcrAndCorrectionScores } from './types/dag';
 import { discernNodePerformance } from './utils/dagDiagnostics';
 import { Dag4OcrFullInspectorModal } from './components/dag/Dag4OcrFullInspectorModal';
 import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
@@ -34,6 +34,7 @@ import { HeadlessTelemetryModal, type HeadlessTelemetryData } from './components
 import { WindowControls } from './components/common/WindowControls';
 import { OcrLineInspectorWorkspace } from './components/ocr/OcrLineInspectorWorkspace';
 import { AnalyzerSandboxWorkspace } from './components/analyzer/AnalyzerSandboxWorkspace';
+import { loadOcrInspectorState } from './utils/workspaceStateStore';
 
 const env = import.meta.env;
 const API_BASE = (() => {
@@ -102,9 +103,23 @@ function AppContent() {
   const { secondsAgo: inspectorAgoSec } = useAgoTimer(streamKey);
   const [isTelemetryExpanded, setIsTelemetryExpanded] = useState(false);
   const [workspaceMode, setWorkspaceMode] = useState<'capture_dag' | 'ocr_inspector' | 'analyzer_sandbox'>('capture_dag');
+  const [visitedWorkspaces, setVisitedWorkspaces] = useState<{ ocr_inspector: boolean; analyzer_sandbox: boolean }>({
+    ocr_inspector: false,
+    analyzer_sandbox: false,
+  });
   const [pendingInspectorTarget, setPendingInspectorTarget] = useState<CrossSurfaceInspectorTarget | null>(null);
   const [pendingAnalyzerTarget, setPendingAnalyzerTarget] = useState<CrossSurfaceAnalyzerTarget | null>(null);
+  const [syncedLineSelection, setSyncedLineSelection] = useState<CrossSurfaceLineSync | null>(null);
+  const lineSyncSeqRef = useRef<number>(0);
   const [liveAnalyzerScores, setLiveAnalyzerScores] = useState<OcrAndCorrectionScores | null>(null);
+
+  useEffect(() => {
+    if (workspaceMode === 'ocr_inspector') {
+      setVisitedWorkspaces((prev) => (prev.ocr_inspector ? prev : { ...prev, ocr_inspector: true }));
+    } else if (workspaceMode === 'analyzer_sandbox') {
+      setVisitedWorkspaces((prev) => (prev.analyzer_sandbox ? prev : { ...prev, analyzer_sandbox: true }));
+    }
+  }, [workspaceMode]);
   const [showProjectDropdown, setShowProjectDropdown] = useState(false);
   const [_showDag, setShowDag] = useState(true);
   const [selectedDag, setSelectedDag] = useState<'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer'>('all');
@@ -432,6 +447,20 @@ function AppContent() {
   const handleScoresUpdatedStable = useCallback((scores: OcrAndCorrectionScores | null) => {
     setLiveAnalyzerScores(scores);
   }, []);
+  const handleCrossSurfaceLineSyncStable = useCallback(
+    (payload: Omit<CrossSurfaceLineSync, 'seq'>) => {
+      lineSyncSeqRef.current += 1;
+      const nextSync: CrossSurfaceLineSync = {
+        ...payload,
+        seq: lineSyncSeqRef.current,
+      };
+      setSyncedLineSelection(nextSync);
+      if (payload.source !== 'ocr_inspector' && payload.frameId) {
+        setSelectedFrameId(payload.frameId);
+      }
+    },
+    []
+  );
   const handleJumpToAnalyzerStable = useCallback((target: CrossSurfaceAnalyzerTarget) => {
     setPendingAnalyzerTarget(target);
     setWorkspaceMode('analyzer_sandbox');
@@ -440,6 +469,13 @@ function AppContent() {
   const handleInspectSourceGutterStable = useCallback((frameId: string, lineNumber: number, sourceLabel?: string) => {
     if (frameId) setSelectedFrameId(frameId);
     setPendingInspectorTarget({ frameId, lineNumber, sourceLabel });
+    lineSyncSeqRef.current += 1;
+    setSyncedLineSelection({
+      seq: lineSyncSeqRef.current,
+      source: 'analyzer_reproduced_md',
+      frameId: frameId || undefined,
+      gutterLine: lineNumber,
+    });
     setWorkspaceMode('ocr_inspector');
     setShowStudioDrawer(false);
   }, []);
@@ -1428,7 +1464,16 @@ function AppContent() {
               }
               return fList;
             });
-            setSelectedFrameId(curr => (curr && (fList.some(f => f.frame_id === curr) || curr.startsWith('frame_'))) ? curr : (fList[fList.length - 1]?.frame_id ?? null));
+            setSelectedFrameId((curr) => {
+              if (curr && (fList.some((f) => f.frame_id === curr) || curr.startsWith('frame_'))) {
+                return curr;
+              }
+              const savedFid = loadOcrInspectorState(activeProjectRef.current?.id).selectedFrameId;
+              if (savedFid && (fList.some((f) => f.frame_id === savedFid) || savedFid.startsWith('frame_'))) {
+                return savedFid;
+              }
+              return fList[fList.length - 1]?.frame_id ?? null;
+            });
           }
         } catch {}
       }
@@ -4698,42 +4743,88 @@ function AppContent() {
           </aside>
         )}
 
-        {workspaceMode === 'ocr_inspector' ? (
-          <OcrLineInspectorWorkspace
-            apiBase={API_BASE}
-            projectId={activeProject?.id}
-            frames={sortedFrames}
-            totalLines={documentData.total_lines || documentData.max_line || 0}
-            selectedFrameId={selectedFrameId}
-            selectedFrameIds={selectedFrameIds}
-            reprocessingFrameId={reprocessingFrameId}
-            deletingFrameId={deletingFrameId}
-            onSelectFrame={handleSelectFrameStable}
-            onToggleSelectFrame={(fid, e) => handleToggleSelectFrame(fid, e)}
-            onReprocessFrame={(fid, e) => handleReprocessFrame(fid, e)}
-            onUpdateFramePosition={(fid, delta) => handleUpdateFramePosition(fid, delta)}
-            onOpenTrace={(fid, e) => {
-              e.stopPropagation();
-              setSelectedFrameId(fid);
-              setTraceFrameId(fid);
+        {(visitedWorkspaces.ocr_inspector || workspaceMode === 'ocr_inspector') && (
+          <div
+            style={{
+              display: workspaceMode === 'ocr_inspector' ? 'flex' : 'none',
+              flex: 1,
+              minWidth: 0,
+              minHeight: 0,
+              height: '100%',
+              overflow: 'hidden',
             }}
-            onDeleteFrame={(fid, e) => handleDeleteFrame(fid, e)}
-            onDocumentUpdated={fetchData}
-            initialTarget={pendingInspectorTarget}
-            onClearInitialTarget={handleClearInspectorTarget}
-            onJumpToAnalyzer={handleJumpToAnalyzerStable}
-          />
-        ) : workspaceMode === 'analyzer_sandbox' ? (
-          <AnalyzerSandboxWorkspace
-            apiBase={API_BASE}
-            projectId={activeProject?.id}
-            onDocumentUpdated={fetchData}
-            initialTarget={pendingAnalyzerTarget}
-            onClearInitialTarget={handleClearAnalyzerTarget}
-            onScoresUpdated={handleScoresUpdatedStable}
-            onInspectSourceGutter={handleInspectSourceGutterStable}
-          />
-        ) : headlessMode && !forceWebUiInHeadless ? (
+            data-testid="workspace-keepalive-ocr-inspector"
+          >
+            <OcrLineInspectorWorkspace
+              apiBase={API_BASE}
+              projectId={activeProject?.id}
+              isActive={workspaceMode === 'ocr_inspector'}
+              frames={sortedFrames}
+              totalLines={documentData.total_lines || documentData.max_line || 0}
+              selectedFrameId={selectedFrameId}
+              selectedFrameIds={selectedFrameIds}
+              reprocessingFrameId={reprocessingFrameId}
+              deletingFrameId={deletingFrameId}
+              onSelectFrame={handleSelectFrameStable}
+              onToggleSelectFrame={(fid, e) => handleToggleSelectFrame(fid, e)}
+              onReprocessFrame={(fid, e) => handleReprocessFrame(fid, e)}
+              onUpdateFramePosition={(fid, delta) => handleUpdateFramePosition(fid, delta)}
+              onOpenTrace={(fid, e) => {
+                e.stopPropagation();
+                setSelectedFrameId(fid);
+                setTraceFrameId(fid);
+              }}
+              onDeleteFrame={(fid, e) => handleDeleteFrame(fid, e)}
+              onDocumentUpdated={fetchData}
+              initialTarget={pendingInspectorTarget}
+              onClearInitialTarget={handleClearInspectorTarget}
+              onJumpToAnalyzer={handleJumpToAnalyzerStable}
+              syncedLineSelection={syncedLineSelection}
+              onLineSelectionChange={handleCrossSurfaceLineSyncStable}
+            />
+          </div>
+        )}
+
+        {(visitedWorkspaces.analyzer_sandbox || workspaceMode === 'analyzer_sandbox') && (
+          <div
+            style={{
+              display: workspaceMode === 'analyzer_sandbox' ? 'flex' : 'none',
+              flex: 1,
+              minWidth: 0,
+              minHeight: 0,
+              height: '100%',
+              overflow: 'hidden',
+            }}
+            data-testid="workspace-keepalive-analyzer-sandbox"
+          >
+            <AnalyzerSandboxWorkspace
+              apiBase={API_BASE}
+              projectId={activeProject?.id}
+              isActive={workspaceMode === 'analyzer_sandbox'}
+              onDocumentUpdated={fetchData}
+              initialTarget={pendingAnalyzerTarget}
+              onClearInitialTarget={handleClearAnalyzerTarget}
+              onScoresUpdated={handleScoresUpdatedStable}
+              onInspectSourceGutter={handleInspectSourceGutterStable}
+              syncedLineSelection={syncedLineSelection}
+              onLineSelectionChange={handleCrossSurfaceLineSyncStable}
+            />
+          </div>
+        )}
+
+        <div
+          style={{
+            display: workspaceMode === 'capture_dag' ? 'flex' : 'none',
+            flexDirection: 'row',
+            flex: 1,
+            minWidth: 0,
+            minHeight: 0,
+            height: '100%',
+            overflow: 'hidden',
+          }}
+          data-testid="workspace-keepalive-capture-dag"
+        >
+        {headlessMode && !forceWebUiInHeadless ? (
           <main
             className="frame-inspector-panel headless-console-workspace"
             style={{
@@ -5175,6 +5266,8 @@ function AppContent() {
                     selectedFrameIds={selectedFrameIds}
                     apiBase={API_BASE}
                     devDisplayName={devDisplayName}
+                    persistenceKey={`capture_dag_${activeProject?.id || 'default'}`}
+                    isActive={workspaceMode === 'capture_dag'}
                     reprocessingFrameId={reprocessingFrameId}
                     deletingFrameId={deletingFrameId}
                     onSelectFrame={(f) => {
@@ -6510,6 +6603,7 @@ function AppContent() {
             </div>
           </main>
         )}
+        </div>
 
         {/* Device & Kiosk Studio Integrated Window */}
         {showStudioDrawer && (

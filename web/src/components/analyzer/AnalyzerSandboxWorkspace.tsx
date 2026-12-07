@@ -7,11 +7,13 @@ import {
 import type {
   BundleAttributeAudit,
   CrossSurfaceAnalyzerTarget,
+  CrossSurfaceLineSync,
   DiffFileEntry,
   FilenameRepair,
   HierarchicalLineMap,
   HierarchicalLineRecord,
   OcrAndCorrectionScores,
+  ReproducedMarkdownRow,
   RootCauseAnalysisItem,
   StructuralAnomaly,
 } from '../../types/dag';
@@ -22,15 +24,19 @@ import {
   HierarchicalLineageMapPanel,
 } from './OcrDiffAndLineagePanels';
 import { ReproducedMdVfsBridgePanel } from './ReproducedMdVfsBridgePanel';
+import { loadAnalyzerSandboxState, saveAnalyzerSandboxState } from '../../utils/workspaceStateStore';
 
 export interface AnalyzerSandboxWorkspaceProps {
   apiBase: string;
   projectId?: string;
+  isActive?: boolean;
   onDocumentUpdated?: () => void;
   initialTarget?: CrossSurfaceAnalyzerTarget | null;
   onClearInitialTarget?: () => void;
   onScoresUpdated?: (scores: OcrAndCorrectionScores | null) => void;
   onInspectSourceGutter?: (frameId: string, lineNumber: number, sourceLabel?: string) => void;
+  syncedLineSelection?: CrossSurfaceLineSync | null;
+  onLineSelectionChange?: (payload: Omit<CrossSurfaceLineSync, 'seq'>) => void;
 }
 
 interface VfsFileEntry {
@@ -115,13 +121,17 @@ interface LineLoupeData {
 export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> = ({
   apiBase,
   projectId,
+  isActive = true,
   onDocumentUpdated,
   initialTarget,
   onClearInitialTarget,
   onScoresUpdated,
   onInspectSourceGutter,
+  syncedLineSelection,
+  onLineSelectionChange,
 }) => {
   const effectivePid = projectId || 'default';
+  const savedInit = useMemo(() => loadAnalyzerSandboxState(effectivePid), [effectivePid]);
   const [vfsFiles, setVfsFiles] = useState<VfsFileEntry[]>([]);
   const [diagnostics, setDiagnostics] = useState<CompilerDiagnostic[]>([]);
   const [compilationSummary, setCompilationSummary] = useState<any>(null);
@@ -135,21 +145,30 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [bundleAttributeAudit, setBundleAttributeAudit] = useState<BundleAttributeAudit | null>(null);
   const [rootCauseAnalyses, setRootCauseAnalyses] = useState<RootCauseAnalysisItem[]>([]);
 
-  const [centerViewMode, setCenterViewMode] = useState<'bridge' | 'editor' | 'diff' | 'lineage'>('bridge');
-  const [activeCategoryFilter, setActiveCategoryFilter] = useState<string | null>(null);
+  const [centerViewMode, setCenterViewMode] = useState<'bridge' | 'editor' | 'diff' | 'lineage'>(
+    () => savedInit.centerViewMode ?? 'bridge'
+  );
+  const [activeCategoryFilter, setActiveCategoryFilter] = useState<string | null>(
+    () => savedInit.activeCategoryFilter ?? null
+  );
 
-  const [selectedFilePath, setSelectedFilePath] = useState<string>('');
+  const [selectedFilePath, setSelectedFilePath] = useState<string>(() => savedInit.selectedFilePath ?? '');
   const [editorLines, setEditorLines] = useState<string[]>([]);
   const [isDirty, setIsDirty] = useState(false);
-  const [focusedFileLine, setFocusedFileLine] = useState<number>(1);
-  const [fileSearchQuery, setFileSearchQuery] = useState('');
+  const [focusedFileLine, setFocusedFileLine] = useState<number>(() => savedInit.focusedFileLine ?? 1);
+  const [selectedBundleLine, setSelectedBundleLine] = useState<number | null>(
+    () => savedInit.selectedBundleLine ?? null
+  );
+  const [syncScrollToken, setSyncScrollToken] = useState<number>(0);
+  const [userFileSelectToken, setUserFileSelectToken] = useState<number>(0);
+  const [fileSearchQuery, setFileSearchQuery] = useState<string>(() => savedInit.fileSearchQuery ?? '');
 
   const [isLoadingWorkspace, setIsLoadingWorkspace] = useState(false);
   const [isRunningAnalyzerDag, setIsRunningAnalyzerDag] = useState(false);
   const [isSavingFile, setIsSavingFile] = useState(false);
 
   // Original Screen Capture Loupe state
-  const [showLoupe, setShowLoupe] = useState(true);
+  const [showLoupe, setShowLoupe] = useState<boolean>(() => savedInit.showLoupe ?? true);
   const [loupeData, setLoupeData] = useState<LineLoupeData | null>(null);
   const [isLoadingLoupe, setIsLoadingLoupe] = useState(false);
 
@@ -157,6 +176,13 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [previewKey, setPreviewKey] = useState(0);
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const editorContainerRef = useRef<HTMLDivElement>(null);
+  const vfsTreeRef = useRef<HTMLDivElement>(null);
+  const savedVfsTreeScrollTopRef = useRef<number>(savedInit.vfsTreeScrollTop ?? 0);
+  const savedEditorScrollTopRef = useRef<number>(savedInit.editorScrollTop ?? 0);
+  const prevEffectivePidRef = useRef<string>(effectivePid);
+  const wasActiveRef = useRef<boolean>(isActive);
+  const lastAppliedSyncSeqRef = useRef<number>(0);
+  const pendingEditorSyncLineRef = useRef<number | null>(null);
 
   // Stabilize callback props & mutable editor refs so parent polling re-renders
   // NEVER re-trigger workspace or loupe fetches (prevents browser socket exhaustion),
@@ -165,6 +191,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const onScoresUpdatedRef = useRef(onScoresUpdated);
   const onDocumentUpdatedRef = useRef(onDocumentUpdated);
   const onClearInitialTargetRef = useRef(onClearInitialTarget);
+  const onLineSelectionChangeRef = useRef(onLineSelectionChange);
   const activeFileRef = useRef<VfsFileEntry | null>(null);
   const isDirtyRef = useRef(false);
   const workspaceAbortRef = useRef<AbortController | null>(null);
@@ -191,8 +218,59 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     onClearInitialTargetRef.current = onClearInitialTarget;
   }, [onClearInitialTarget]);
   useEffect(() => {
+    onLineSelectionChangeRef.current = onLineSelectionChange;
+  }, [onLineSelectionChange]);
+  useEffect(() => {
     isDirtyRef.current = isDirty;
   }, [isDirty]);
+
+  // Restore saved UI state when switching between real projects (without wiping live state on initial default -> projectId hydration)
+  useEffect(() => {
+    const prevPid = prevEffectivePidRef.current;
+    if (prevPid === effectivePid) return;
+    prevEffectivePidRef.current = effectivePid;
+
+    const restored = loadAnalyzerSandboxState(effectivePid);
+    const hasSavedForProject = Object.keys(restored).length > 0;
+    const isRealProjectSwitch = prevPid !== 'default' && effectivePid !== 'default' && prevPid !== effectivePid;
+
+    if (!isRealProjectSwitch && !hasSavedForProject) {
+      return;
+    }
+
+    if (isRealProjectSwitch || restored.centerViewMode !== undefined) setCenterViewMode(restored.centerViewMode ?? 'bridge');
+    if (isRealProjectSwitch || restored.activeCategoryFilter !== undefined) setActiveCategoryFilter(restored.activeCategoryFilter ?? null);
+    if (isRealProjectSwitch || restored.selectedFilePath !== undefined) setSelectedFilePath(restored.selectedFilePath ?? '');
+    if (isRealProjectSwitch || restored.focusedFileLine !== undefined) setFocusedFileLine(restored.focusedFileLine ?? 1);
+    if (isRealProjectSwitch || restored.selectedBundleLine !== undefined) setSelectedBundleLine(restored.selectedBundleLine ?? null);
+    if (isRealProjectSwitch || restored.fileSearchQuery !== undefined) setFileSearchQuery(restored.fileSearchQuery ?? '');
+    if (isRealProjectSwitch || restored.showLoupe !== undefined) setShowLoupe(restored.showLoupe ?? true);
+    if (isRealProjectSwitch || restored.vfsTreeScrollTop !== undefined) savedVfsTreeScrollTopRef.current = restored.vfsTreeScrollTop ?? 0;
+    if (isRealProjectSwitch || restored.editorScrollTop !== undefined) savedEditorScrollTopRef.current = restored.editorScrollTop ?? 0;
+  }, [effectivePid]);
+
+  // Persist Analyzer Sandbox UI state across tab switches and reloads
+  useEffect(() => {
+    if (!projectId) return;
+    saveAnalyzerSandboxState(effectivePid, {
+      centerViewMode,
+      activeCategoryFilter,
+      selectedFilePath,
+      focusedFileLine,
+      selectedBundleLine,
+      fileSearchQuery,
+      showLoupe,
+    });
+  }, [
+    effectivePid,
+    centerViewMode,
+    activeCategoryFilter,
+    selectedFilePath,
+    focusedFileLine,
+    selectedBundleLine,
+    fileSearchQuery,
+    showLoupe,
+  ]);
 
   const applyWorkspacePayload = useCallback((data: any) => {
     const files: VfsFileEntry[] = Array.isArray(data.vfs_files) ? data.vfs_files : [];
@@ -306,21 +384,104 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     activeFileRef.current = activeFile;
   }, [activeFile]);
 
+  const emitFileLineSync = useCallback(
+    (
+      file: VfsFileEntry,
+      targetLine: number,
+      bundleLineOverride: number | null,
+      source: 'analyzer_reproduced_md' | 'analyzer_editor' = 'analyzer_reproduced_md'
+    ) => {
+      const cleanPath = (file.normalized_path || file.path).replace(/^\/+/, '');
+      const lineRec = hierarchicalLineMap?.by_file?.[cleanPath]?.[String(targetLine)];
+      const parts = hierarchicalLineMap?.parts || [];
+      const partNum = lineRec?.part_number ?? file.part_number ?? 1;
+      const partEntry = parts.find((p) => p.part_number === partNum);
+      const partOffset = partEntry ? Math.max(0, (partEntry.bundle_start_line || 1) - 1) : 0;
+      const contentStart = (file.start_md_line || file.tag_start_md_line || 1) + 1;
+      const resolvedBundleLn =
+        bundleLineOverride ||
+        lineRec?.bundle_line ||
+        (contentStart + Math.max(1, targetLine) - 1);
+      const resolvedGutterLn =
+        lineRec?.image_gutter_line ||
+        lineRec?.part_line ||
+        Math.max(1, resolvedBundleLn - partOffset);
+
+      let resolvedFrameId = lineRec?.frame_id || '';
+      if (!resolvedFrameId && resolvedBundleLn > 0) {
+        const l2f = lineToFrameMap[String(resolvedBundleLn)];
+        if (typeof l2f === 'string') resolvedFrameId = l2f;
+        else if (l2f && typeof l2f === 'object' && l2f.frame_id) resolvedFrameId = String(l2f.frame_id);
+      }
+      if (!resolvedFrameId && Array.isArray(file.source_frame_ids) && file.source_frame_ids.length > 0) {
+        for (const sfid of file.source_frame_ids) {
+          const m = /^frame_(\d+)_(\d+)/.exec(sfid);
+          if (m) {
+            const lo = Number(m[1]);
+            const hi = Number(m[2]);
+            if (resolvedGutterLn >= lo && resolvedGutterLn <= hi) {
+              resolvedFrameId = sfid;
+              break;
+            }
+          }
+        }
+        if (!resolvedFrameId) {
+          resolvedFrameId = file.source_frame_ids[0];
+        }
+      }
+
+      onLineSelectionChangeRef.current?.({
+        source,
+        projectId: effectivePid,
+        frameId: resolvedFrameId || undefined,
+        partNumber: partNum,
+        partProjectId: (lineRec as any)?.part_project_id || partEntry?.project_id || undefined,
+        gutterLine: resolvedGutterLn,
+        bundleLine: resolvedBundleLn,
+        filePath: cleanPath,
+        fileLine: Math.max(1, targetLine),
+      });
+    },
+    [effectivePid, hierarchicalLineMap, lineToFrameMap]
+  );
+
   const handleSelectFile = useCallback(
-    (file: VfsFileEntry, targetLine = 1, nextViewMode?: 'bridge' | 'editor' | 'diff' | 'lineage') => {
-      setSelectedFilePath(file.normalized_path || file.path);
-      setEditorLines((file.content || '').split('\n'));
-      setIsDirty(false);
+    (
+      file: VfsFileEntry,
+      targetLine = 1,
+      nextViewMode?: 'bridge' | 'editor' | 'diff' | 'lineage',
+      bundleLineOverride: number | null = null,
+      emitSync = true
+    ) => {
+      const nextPath = file.normalized_path || file.path;
+      const isSameFile =
+        activeFileRef.current &&
+        (activeFileRef.current.normalized_path || activeFileRef.current.path) === nextPath;
+      setSelectedFilePath(nextPath);
+      if (!isSameFile || !isDirtyRef.current) {
+        setEditorLines((file.content || '').split('\n'));
+        setIsDirty(false);
+      }
       setFocusedFileLine(targetLine);
+      setSelectedBundleLine(bundleLineOverride);
       if (nextViewMode) {
         setCenterViewMode(nextViewMode);
+      }
+      if (emitSync) {
+        setUserFileSelectToken((t) => t + 1);
+        emitFileLineSync(
+          file,
+          targetLine,
+          bundleLineOverride,
+          nextViewMode === 'editor' ? 'analyzer_editor' : 'analyzer_reproduced_md'
+        );
       }
       setTimeout(() => {
         const rowEl = document.getElementById(`monaco-line-${targetLine}`);
         rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }, 45);
     },
-    []
+    [emitFileLineSync]
   );
 
   // Respond to cross-surface navigation targets (from FlowDag Phase 2->3 bridge or OCR Line Inspector)
@@ -335,11 +496,175 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         (f) => f.normalized_path.replace(/^\/+/, '') === clean || f.path.replace(/^\/+/, '') === clean
       );
       if (found) {
-        handleSelectFile(found, initialTarget.fileLine || 1, initialTarget.viewMode);
+        handleSelectFile(
+          found,
+          initialTarget.fileLine || 1,
+          initialTarget.viewMode,
+          initialTarget.bundleLine ?? null,
+          false
+        );
+        setSyncScrollToken((t) => t + 1);
       }
     }
     onClearInitialTargetRef.current?.();
   }, [initialTarget, vfsFiles, handleSelectFile]);
+
+  // Respond to bidirectional line selection sync coming from OCR Line Inspector
+  useEffect(() => {
+    if (!syncedLineSelection) return;
+    if (syncedLineSelection.source !== 'ocr_inspector') return;
+    if (syncedLineSelection.seq <= lastAppliedSyncSeqRef.current) return;
+    if (vfsFiles.length === 0) return;
+
+    lastAppliedSyncSeqRef.current = syncedLineSelection.seq;
+
+    const applySyncedFileTarget = (
+      targetFile: VfsFileEntry,
+      resolvedFileLine: number,
+      resolvedBundleLine: number | null
+    ) => {
+      const nextPath = targetFile.normalized_path || targetFile.path;
+      const isSameFile =
+        activeFileRef.current &&
+        (activeFileRef.current.normalized_path || activeFileRef.current.path) === nextPath;
+      setSelectedFilePath(nextPath);
+      if (!isSameFile || !isDirtyRef.current) {
+        setEditorLines((targetFile.content || '').split('\n'));
+        setIsDirty(false);
+      }
+      setFocusedFileLine(Math.max(1, resolvedFileLine));
+      setSelectedBundleLine(resolvedBundleLine);
+      setSyncScrollToken((t) => t + 1);
+      pendingEditorSyncLineRef.current = Math.max(1, resolvedFileLine);
+
+      // Keep the matched file visible in the left VFS tree
+      window.requestAnimationFrame(() => {
+        const treeItem = vfsTreeRef.current?.querySelector(
+          `[data-vfs-tree-path="${CSS.escape(nextPath.replace(/^\/+/, ''))}"]`
+        ) as HTMLElement | null;
+        treeItem?.scrollIntoView({ block: 'nearest' });
+      });
+    };
+
+    const parts = hierarchicalLineMap?.parts || [];
+    const matchedPart =
+      (syncedLineSelection.partNumber
+        ? parts.find((p) => p.part_number === syncedLineSelection.partNumber)
+        : undefined) ||
+      (syncedLineSelection.partProjectId
+        ? parts.find((p) => p.project_id === syncedLineSelection.partProjectId)
+        : undefined) ||
+      parts.find((p) => p.project_id === effectivePid) ||
+      parts[0];
+
+    const resolvedPartNum = syncedLineSelection.partNumber || matchedPart?.part_number || 1;
+    const partOffset = matchedPart ? Math.max(0, (matchedPart.bundle_start_line || 1) - 1) : 0;
+    const gutterLn = syncedLineSelection.gutterLine || 0;
+    const resolvedBundleLn =
+      syncedLineSelection.bundleLine || (gutterLn > 0 ? partOffset + gutterLn : 0);
+
+    let matchedFile: VfsFileEntry | undefined;
+    if (syncedLineSelection.filePath) {
+      const cleanFp = syncedLineSelection.filePath.replace(/^\/+/, '');
+      matchedFile = vfsFiles.find(
+        (f) => f.normalized_path.replace(/^\/+/, '') === cleanFp || f.path.replace(/^\/+/, '') === cleanFp
+      );
+    }
+
+    if (!matchedFile && resolvedBundleLn > 0) {
+      matchedFile = vfsFiles.find((f) => {
+        const lo = Math.max(1, (f.tag_start_md_line ?? f.start_md_line) - 2);
+        const hi = (f.end_md_line || f.start_md_line + f.actual_lines) + 1;
+        return resolvedBundleLn >= lo && resolvedBundleLn <= hi;
+      });
+    }
+
+    if (!matchedFile && gutterLn > 0) {
+      matchedFile = vfsFiles.find((f) => {
+        if ((f.part_number ?? 1) !== resolvedPartNum) return false;
+        if (f.part_start_line != null && f.part_end_line != null) {
+          return gutterLn >= Math.max(1, f.part_start_line - 2) && gutterLn <= f.part_end_line + 1;
+        }
+        return false;
+      });
+    }
+
+    if (!matchedFile && syncedLineSelection.frameId) {
+      matchedFile = vfsFiles.find((f) =>
+        Array.isArray(f.source_frame_ids) && f.source_frame_ids.includes(syncedLineSelection.frameId!)
+      );
+    }
+
+    if (matchedFile) {
+      const contentStart = (matchedFile.start_md_line || matchedFile.tag_start_md_line || 1) + 1;
+      const totalFileLns = Math.max(1, matchedFile.actual_lines || (matchedFile.content || '').split('\n').length);
+      let nextFileLine = 1;
+      if (syncedLineSelection.fileLine && syncedLineSelection.fileLine > 0) {
+        nextFileLine = Math.min(totalFileLns, syncedLineSelection.fileLine);
+      } else if (resolvedBundleLn >= contentStart && resolvedBundleLn < contentStart + totalFileLns) {
+        nextFileLine = resolvedBundleLn - contentStart + 1;
+      } else if (resolvedBundleLn >= contentStart + totalFileLns) {
+        nextFileLine = totalFileLns;
+      }
+      applySyncedFileTarget(matchedFile, nextFileLine, resolvedBundleLn > 0 ? resolvedBundleLn : null);
+      return;
+    }
+
+    // Fallback: ask backend /line-correlation when line wasn't matched locally
+    if (gutterLn > 0 || resolvedBundleLn > 0) {
+      const params = new URLSearchParams();
+      if (resolvedBundleLn > 0) {
+        params.set('bundle_line', String(resolvedBundleLn));
+      } else {
+        params.set('part_number', String(resolvedPartNum));
+        params.set('part_line', String(gutterLn));
+      }
+      fetch(
+        `${apiBase}/api/analyzer/workspace/${encodeURIComponent(effectivePid)}/line-correlation?${params.toString()}`
+      )
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          const rec = d?.correlation;
+          if (!isMountedRef.current || !rec?.file_path) return;
+          const clean = String(rec.file_path).replace(/^\/+/, '');
+          const found = vfsFiles.find(
+            (f) => f.normalized_path.replace(/^\/+/, '') === clean || f.path.replace(/^\/+/, '') === clean
+          );
+          if (found) {
+            applySyncedFileTarget(
+              found,
+              Number(rec.file_line || 1),
+              Number(rec.bundle_line || resolvedBundleLn || 0) || null
+            );
+          }
+        })
+        .catch(() => {});
+    }
+  }, [syncedLineSelection, vfsFiles, hierarchicalLineMap, effectivePid, apiBase]);
+
+  // Restore scroll positions or scroll synced editor line into view when keep-alive tab becomes active
+  useEffect(() => {
+    const becameActive = isActive && !wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (!becameActive) return;
+
+    const raf = window.requestAnimationFrame(() => {
+      if (vfsTreeRef.current && savedVfsTreeScrollTopRef.current > 0) {
+        vfsTreeRef.current.scrollTop = savedVfsTreeScrollTopRef.current;
+      }
+      if (centerViewMode === 'editor') {
+        if (pendingEditorSyncLineRef.current) {
+          const ln = pendingEditorSyncLineRef.current;
+          pendingEditorSyncLineRef.current = null;
+          const rowEl = document.getElementById(`monaco-line-${ln}`);
+          rowEl?.scrollIntoView({ behavior: 'auto', block: 'center' });
+        } else if (editorContainerRef.current && savedEditorScrollTopRef.current > 0) {
+          editorContainerRef.current.scrollTop = savedEditorScrollTopRef.current;
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isActive, centerViewMode]);
 
   // Fetch Original Screen Capture Loupe for currently focused line (StrictMode-safe, deduplicated)
   const fetchLoupeForLine = useCallback(
@@ -445,17 +770,60 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     activeFileLineMap[String(focusedFileLine)] || null;
 
   const currentGlobalMdLine =
+    selectedBundleLine ||
     currentLineRecord?.bundle_line ||
     (activeFile ? activeFile.start_md_line + focusedFileLine : 0);
 
   useEffect(() => {
-    if (showLoupe && currentGlobalMdLine > 0) {
+    if (isActive && showLoupe && currentGlobalMdLine > 0) {
       const t = window.setTimeout(() => {
         fetchLoupeForLine(currentGlobalMdLine, false, false, false);
       }, 150);
       return () => window.clearTimeout(t);
     }
-  }, [showLoupe, currentGlobalMdLine, fetchLoupeForLine]);
+  }, [isActive, showLoupe, currentGlobalMdLine, fetchLoupeForLine]);
+
+  // Emit cross-surface line selection sync back to OCR Line Inspector when Reproduced Markdown selection changes
+  const handleReproducedMdRowSelect = useCallback(
+    (row: ReproducedMarkdownRow, filePath: string) => {
+      setSelectedBundleLine(row.bundle_line > 0 ? row.bundle_line : null);
+      if (row.file_line != null && row.file_line > 0) {
+        setFocusedFileLine(row.file_line);
+      }
+      onLineSelectionChangeRef.current?.({
+        source: 'analyzer_reproduced_md',
+        projectId: effectivePid,
+        frameId: row.frame_id || undefined,
+        partNumber: row.part_number,
+        partProjectId: row.part_project_id || undefined,
+        gutterLine: row.image_gutter_line || row.part_line,
+        bundleLine: row.bundle_line,
+        filePath,
+        fileLine: row.file_line,
+      });
+    },
+    [effectivePid]
+  );
+
+  // Emit cross-surface line selection sync when user explicitly clicks a line in VFS Editor
+  const handleUserSelectEditorLine = useCallback(
+    (fileLn: number, rec: HierarchicalLineRecord | undefined, globalLn: number) => {
+      setFocusedFileLine(fileLn);
+      setSelectedBundleLine(globalLn > 0 ? globalLn : null);
+      onLineSelectionChangeRef.current?.({
+        source: 'analyzer_editor',
+        projectId: effectivePid,
+        frameId: rec?.frame_id || undefined,
+        partNumber: rec?.part_number ?? activeFileRef.current?.part_number,
+        partProjectId: (rec as any)?.part_project_id || undefined,
+        gutterLine: rec?.image_gutter_line || rec?.part_line || globalLn,
+        bundleLine: rec?.bundle_line || globalLn,
+        filePath: activeFileKey || undefined,
+        fileLine: fileLn,
+      });
+    },
+    [effectivePid, activeFileKey]
+  );
 
   // Run Phase III (Nodes 10 Pre-Compile OCR & Lineage -> 11 TS AST Compile -> 12 Sandbox & Dual Scores)
   const handleRunAnalyzerPipeline = async () => {
@@ -701,7 +1069,14 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           </div>
         )}
 
-        <div className="vfs-file-list pane-scrollable-with-buffer">
+        <div
+          ref={vfsTreeRef}
+          className="vfs-file-list pane-scrollable-with-buffer"
+          onScroll={(e) => {
+            savedVfsTreeScrollTopRef.current = e.currentTarget.scrollTop;
+            saveAnalyzerSandboxState(effectivePid, { vfsTreeScrollTop: e.currentTarget.scrollTop });
+          }}
+        >
           {isLoadingWorkspace && vfsFiles.length === 0 ? (
             <div style={{ padding: '24px 12px', textAlign: 'center', color: '#8b949e', fontSize: '11px' }}>
               Loading VFS workspace...
@@ -732,6 +1107,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               return (
                 <div
                   key={normPath}
+                  data-vfs-tree-path={normPath}
                   className={`vfs-file-item ${isSelected ? 'active' : ''}`}
                   onClick={() => handleSelectFile(file, 1)}
                 >
@@ -1067,9 +1443,15 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           <ReproducedMdVfsBridgePanel
             apiBase={apiBase}
             projectId={effectivePid}
+            isActive={isActive}
             activeFilePath={activeFile ? activeFile.normalized_path || activeFile.path : ''}
             focusedFileLine={focusedFileLine}
+            selectedBundleLine={selectedBundleLine}
+            syncScrollToken={syncScrollToken}
+            userFileSelectToken={userFileSelectToken}
             onFocusFileLine={setFocusedFileLine}
+            onReproducedMdRowSelect={handleReproducedMdRowSelect}
+            onResolvedMdSelection={handleReproducedMdRowSelect}
             attributeAudit={bundleAttributeAudit}
             rootCauseAnalyses={rootCauseAnalyses}
             onSelectFilePath={(fp, fln = 1) => {
@@ -1089,8 +1471,14 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                 (f) => f.normalized_path.replace(/^\/+/, '') === fp.replace(/^\/+/, '') || f.path === fp
               );
               if (target) {
-                setSelectedFilePath(target.normalized_path || target.path);
-                setEditorLines((target.content || '').split('\n'));
+                const nextPath = target.normalized_path || target.path;
+                const isSame =
+                  activeFileRef.current &&
+                  (activeFileRef.current.normalized_path || activeFileRef.current.path) === nextPath;
+                setSelectedFilePath(nextPath);
+                if (!isSame || !isDirtyRef.current) {
+                  setEditorLines((target.content || '').split('\n'));
+                }
                 setFocusedFileLine(fln);
               }
               setShowLoupe(true);
@@ -1100,6 +1488,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           />
         ) : centerViewMode === 'diff' ? (
           <OcrDiffViewPanel
+            projectId={effectivePid}
             diffFiles={diffFiles}
             filenameRepairs={filenameRepairs}
             structuralAnomalies={structuralAnomalies}
@@ -1118,8 +1507,14 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                 (f) => f.normalized_path.replace(/^\/+/, '') === fp.replace(/^\/+/, '') || f.path === fp
               );
               if (target) {
-                setSelectedFilePath(target.normalized_path || target.path);
-                setEditorLines((target.content || '').split('\n'));
+                const nextPath = target.normalized_path || target.path;
+                const isSame =
+                  activeFileRef.current &&
+                  (activeFileRef.current.normalized_path || activeFileRef.current.path) === nextPath;
+                setSelectedFilePath(nextPath);
+                if (!isSame || !isDirtyRef.current) {
+                  setEditorLines((target.content || '').split('\n'));
+                }
                 setFocusedFileLine(fln);
               }
               setShowLoupe(true);
@@ -1145,6 +1540,10 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             ref={editorContainerRef}
             className="monaco-vfs-editor pane-scrollable-with-buffer"
             data-testid="monaco-vfs-editor"
+            onScroll={(e) => {
+              savedEditorScrollTopRef.current = e.currentTarget.scrollTop;
+              saveAnalyzerSandboxState(effectivePid, { editorScrollTop: e.currentTarget.scrollTop });
+            }}
           >
             {!activeFile ? (
               <div style={{ padding: '40px', textAlign: 'center', color: '#8b949e' }}>
@@ -1169,7 +1568,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                   <div key={fileLn} id={`monaco-line-${fileLn}`} className="monaco-line-block">
                     <div
                       className={`monaco-line-row ${isFocused ? 'focused' : ''} ${hasErr ? 'has-error' : ''} ${hasPreFix ? 'has-ocr-fix' : ''}`}
-                      onClick={() => setFocusedFileLine(fileLn)}
+                      onClick={() => handleUserSelectEditorLine(fileLn, rec, globalLn)}
                     >
                       <span className="monaco-gutter-file-ln" title={`File Line ${fileLn}`}>
                         {fileLn}

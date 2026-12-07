@@ -11,13 +11,37 @@ import type {
   RootCauseAnalysisItem,
 } from '../../types/dag';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
+import { loadAnalyzerSandboxState, saveAnalyzerSandboxState } from '../../utils/workspaceStateStore';
+
+const mdBlockMemoryCache = new Map<string, ReproducedMarkdownBlock>();
+
+function getCachedMdBlock(cacheKey: string): ReproducedMarkdownBlock | null {
+  return mdBlockMemoryCache.get(cacheKey) || null;
+}
+
+function setCachedMdBlock(cacheKey: string, block: ReproducedMarkdownBlock): void {
+  mdBlockMemoryCache.delete(cacheKey);
+  mdBlockMemoryCache.set(cacheKey, block);
+  while (mdBlockMemoryCache.size > 24) {
+    const oldest = mdBlockMemoryCache.keys().next().value;
+    if (!oldest) break;
+    mdBlockMemoryCache.delete(oldest);
+  }
+}
 
 export interface ReproducedMdVfsBridgePanelProps {
   apiBase: string;
   projectId: string;
+  isActive?: boolean;
   activeFilePath: string;
   focusedFileLine: number;
+  selectedBundleLine?: number | null;
+  syncScrollToken?: number;
   onFocusFileLine: (line: number) => void;
+  onReproducedMdRowSelect?: (row: ReproducedMarkdownRow, filePath: string) => void;
+  /** Emits the server-resolved active row when a user-initiated file change loads its reproduced markdown block */
+  userFileSelectToken?: number;
+  onResolvedMdSelection?: (row: ReproducedMarkdownRow, filePath: string) => void;
   attributeAudit: BundleAttributeAudit | null;
   rootCauseAnalyses: RootCauseAnalysisItem[];
   onSelectFilePath: (filePath: string, fileLine?: number) => void;
@@ -29,9 +53,15 @@ export interface ReproducedMdVfsBridgePanelProps {
 export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProps> = ({
   apiBase,
   projectId,
+  isActive = true,
   activeFilePath,
   focusedFileLine,
+  selectedBundleLine = null,
+  syncScrollToken = 0,
   onFocusFileLine,
+  onReproducedMdRowSelect,
+  userFileSelectToken = 0,
+  onResolvedMdSelection,
   attributeAudit,
   rootCauseAnalyses,
   onSelectFilePath,
@@ -39,13 +69,30 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
   onInspectLoupe,
   onInspectSourceGutter,
 }) => {
-  const [mdBlock, setMdBlock] = useState<ReproducedMarkdownBlock | null>(null);
+  const normActive = (activeFilePath || '').replace(/^\/+/, '');
+  const savedInit = useMemo(() => loadAnalyzerSandboxState(projectId), [projectId]);
+  const [mdBlock, setMdBlock] = useState<ReproducedMarkdownBlock | null>(() =>
+    normActive ? getCachedMdBlock(`${projectId}::${normActive}`) : null
+  );
   const [isLoadingBlock, setIsLoadingBlock] = useState(false);
-  const [showAttributeTable, setShowAttributeTable] = useState(false);
+  const [showAttributeTable, setShowAttributeTable] = useState<boolean>(
+    () => savedInit.showAttributeTable ?? false
+  );
 
   const stageRef = useRef<HTMLDivElement>(null);
   const leftScrollRef = useRef<HTMLDivElement>(null);
   const rightScrollRef = useRef<HTMLDivElement>(null);
+  const leftScrollTopRef = useRef<number>(savedInit.mdLeftScrollTop ?? 0);
+  const rightScrollTopRef = useRef<number>(savedInit.mdRightScrollTop ?? 0);
+  const wasActiveRef = useRef<boolean>(isActive);
+  const lastScrolledTokenRef = useRef<number>(0);
+  const lastEmittedFileSelectTokenRef = useRef<number>(0);
+  const didRestoreInitialScrollRef = useRef<boolean>(false);
+  const lastFetchedBlockKeyRef = useRef<string>('');
+  const onResolvedMdSelectionRef = useRef(onResolvedMdSelection);
+  useEffect(() => {
+    onResolvedMdSelectionRef.current = onResolvedMdSelection;
+  }, [onResolvedMdSelection]);
 
   const [beamCoords, setBeamCoords] = useState<{
     x1: number;
@@ -58,32 +105,104 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
     isError: boolean;
   } | null>(null);
 
-  const normActive = (activeFilePath || '').replace(/^\/+/, '');
+  useEffect(() => {
+    saveAnalyzerSandboxState(projectId, { showAttributeTable });
+  }, [projectId, showAttributeTable]);
+
+  // Determine whether the currently loaded mdBlock already covers the focused/synced line
+  const needsBlockRefetch = useMemo(() => {
+    if (!normActive) return false;
+    if (!mdBlock || mdBlock.file_path.replace(/^\/+/, '') !== normActive) return true;
+    if (!mdBlock.truncated) return false;
+    const rows = mdBlock.rows || [];
+    if (rows.length === 0) return true;
+    if (selectedBundleLine != null && selectedBundleLine > 0) {
+      const firstB = mdBlock.window_start_bundle_line ?? rows[0].bundle_line;
+      const lastB = mdBlock.window_end_bundle_line ?? rows[rows.length - 1].bundle_line;
+      if (selectedBundleLine < firstB || selectedBundleLine > lastB) {
+        return true;
+      }
+      return false;
+    }
+    if (focusedFileLine > 0) {
+      const hasFileLn = rows.some((r) => r.file_line === focusedFileLine);
+      if (!hasFileLn && focusedFileLine <= (mdBlock.total_file_lines || Infinity)) {
+        return true;
+      }
+    }
+    return false;
+  }, [normActive, mdBlock, selectedBundleLine, focusedFileLine]);
 
   useEffect(() => {
     if (!normActive) {
       setMdBlock(null);
       return;
     }
+    const baseCacheKey = `${projectId}::${normActive}`;
+    if (!needsBlockRefetch) {
+      return;
+    }
+    // Check memory cache first when switching files without out-of-window focus
+    const cached = getCachedMdBlock(baseCacheKey);
+    if (cached && (!cached.truncated || (
+      (selectedBundleLine == null || (
+        selectedBundleLine >= (cached.window_start_bundle_line ?? cached.rows[0]?.bundle_line ?? 0) &&
+        selectedBundleLine <= (cached.window_end_bundle_line ?? cached.rows[cached.rows.length - 1]?.bundle_line ?? 0)
+      )) &&
+      (focusedFileLine <= 1 || cached.rows.some((r) => r.file_line === focusedFileLine))
+    ))) {
+      setMdBlock(cached);
+      return;
+    }
+
+    const focusKey =
+      selectedBundleLine != null && selectedBundleLine > 0
+        ? `b:${selectedBundleLine}`
+        : `f:${focusedFileLine}`;
+    const fullReqKey = `${baseCacheKey}::${focusKey}`;
+    if (lastFetchedBlockKeyRef.current === fullReqKey) {
+      return;
+    }
+    lastFetchedBlockKeyRef.current = fullReqKey;
+
     let cancelled = false;
+    let completed = false;
     setIsLoadingBlock(true);
+    const params = new URLSearchParams({
+      file_path: normActive,
+      max_lines: '360',
+    });
+    if (selectedBundleLine != null && selectedBundleLine > 0) {
+      params.set('focus_bundle_line', String(selectedBundleLine));
+    } else if (focusedFileLine > 1) {
+      params.set('focus_file_line', String(focusedFileLine));
+    }
     fetch(
-      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(projectId || 'default')}/reproduced-markdown-block?file_path=${encodeURIComponent(normActive)}&max_lines=320`
+      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(projectId || 'default')}/reproduced-markdown-block?${params.toString()}`
     )
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!cancelled && data && Array.isArray(data.rows)) {
+          completed = true;
+          setCachedMdBlock(baseCacheKey, data);
           setMdBlock(data);
         }
       })
-      .catch(() => {})
+      .catch(() => {
+        if (lastFetchedBlockKeyRef.current === fullReqKey) {
+          lastFetchedBlockKeyRef.current = '';
+        }
+      })
       .finally(() => {
         if (!cancelled) setIsLoadingBlock(false);
       });
     return () => {
       cancelled = true;
+      if (!completed && lastFetchedBlockKeyRef.current === fullReqKey) {
+        lastFetchedBlockKeyRef.current = '';
+      }
     };
-  }, [apiBase, projectId, normActive]);
+  }, [apiBase, projectId, normActive, needsBlockRefetch, selectedBundleLine, focusedFileLine]);
 
   const activeFileAudit: FileAttributeAuditItem | null = useMemo(() => {
     if (!attributeAudit?.per_file_audit || !normActive) return null;
@@ -114,20 +233,39 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
     [mdBlock]
   );
 
-  // Pick a visible active file line so the overlay beam renders immediately
+  // Pick the active code line for the VFS column & overlay beam
   const effectiveLine = useMemo(() => {
+    if (selectedBundleLine != null) {
+      const exactRow = (mdBlock?.rows || []).find((r) => r.bundle_line === selectedBundleLine);
+      if (exactRow?.file_line != null) return exactRow.file_line;
+    }
     if (codeRows.some((r) => r.file_line === focusedFileLine)) return focusedFileLine;
     const firstInteresting = codeRows.find((r) => r.has_ts_error || r.has_fix);
     return firstInteresting?.file_line || codeRows[0]?.file_line || 1;
-  }, [codeRows, focusedFileLine]);
+  }, [mdBlock, selectedBundleLine, codeRows, focusedFileLine]);
+
+  // Exact selected row in the Reproduced Markdown column (works for both code lines and marker/tag lines)
+  const effectiveBundleLine = useMemo(() => {
+    const rows = mdBlock?.rows || [];
+    if (selectedBundleLine != null && rows.some((r) => r.bundle_line === selectedBundleLine)) {
+      return selectedBundleLine;
+    }
+    const matchedCode = codeRows.find((r) => r.file_line === effectiveLine);
+    return matchedCode?.bundle_line ?? rows[0]?.bundle_line ?? null;
+  }, [mdBlock, selectedBundleLine, codeRows, effectiveLine]);
 
   const recomputeBeam = useCallback(() => {
+    if (!isActive) return;
     const stage = stageRef.current;
     if (!stage || !effectiveLine) {
       setBeamCoords(null);
       return;
     }
-    const leftRow = stage.querySelector(`[data-md-file-line="${effectiveLine}"]`) as HTMLElement | null;
+    const leftRow = (
+      (effectiveBundleLine != null
+        ? stage.querySelector(`[data-md-bundle-line="${effectiveBundleLine}"]`)
+        : null) || stage.querySelector(`[data-md-file-line="${effectiveLine}"]`)
+    ) as HTMLElement | null;
     const rightRow = stage.querySelector(`[data-vfs-file-line="${effectiveLine}"]`) as HTMLElement | null;
     if (!leftRow || !rightRow) {
       setBeamCoords(null);
@@ -136,6 +274,10 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
     const stageRect = stage.getBoundingClientRect();
     const lRect = leftRow.getBoundingClientRect();
     const rRect = rightRow.getBoundingClientRect();
+    if (stageRect.width <= 0 || stageRect.height <= 0 || lRect.height <= 0 || rRect.height <= 0) {
+      setBeamCoords(null);
+      return;
+    }
     const lPane = leftScrollRef.current?.getBoundingClientRect();
     const rPane = rightScrollRef.current?.getBoundingClientRect();
 
@@ -148,7 +290,9 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
       return;
     }
 
-    const rowData = codeRows.find((r) => r.file_line === effectiveLine);
+    const rowData =
+      (mdBlock?.rows || []).find((r) => r.bundle_line === effectiveBundleLine) ||
+      codeRows.find((r) => r.file_line === effectiveLine);
     setBeamCoords({
       x1: lRect.right - stageRect.left - 2,
       y1: lRect.top + lRect.height * 0.5 - stageRect.top,
@@ -161,9 +305,10 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
         : `File Ln ${effectiveLine}`,
       isError: Boolean(rowData?.has_ts_error),
     });
-  }, [effectiveLine, codeRows]);
+  }, [isActive, effectiveLine, effectiveBundleLine, mdBlock, codeRows]);
 
   useEffect(() => {
+    if (!isActive) return;
     const raf = window.requestAnimationFrame(recomputeBeam);
     const onResize = () => window.requestAnimationFrame(recomputeBeam);
     window.addEventListener('resize', onResize);
@@ -171,14 +316,109 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
     };
-  }, [recomputeBeam, mdBlock, showAttributeTable]);
+  }, [isActive, recomputeBeam, mdBlock, showAttributeTable]);
+
+  // Restore saved scroll positions on initial mount (when returning from sub-tabs like VFS Editor / Diff)
+  useEffect(() => {
+    if (didRestoreInitialScrollRef.current || !mdBlock || !isActive) return;
+    if (syncScrollToken > lastScrolledTokenRef.current) return;
+    didRestoreInitialScrollRef.current = true;
+    window.requestAnimationFrame(() => {
+      if (leftScrollRef.current && leftScrollTopRef.current > 0) {
+        leftScrollRef.current.scrollTop = leftScrollTopRef.current;
+      }
+      if (rightScrollRef.current && rightScrollTopRef.current > 0) {
+        rightScrollRef.current.scrollTop = rightScrollTopRef.current;
+      }
+      window.requestAnimationFrame(recomputeBeam);
+    });
+  }, [mdBlock, isActive, syncScrollToken, recomputeBeam]);
+
+  // Restore saved scroll positions & recompute beam when keep-alive Analyzer tab becomes active
+  useEffect(() => {
+    const becameActive = isActive && !wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (!becameActive) return;
+    if (syncScrollToken > lastScrolledTokenRef.current) {
+      // Let the sync-scroll effect below center the synced line instead
+      return;
+    }
+    const raf = window.requestAnimationFrame(() => {
+      if (leftScrollRef.current) {
+        leftScrollRef.current.scrollTop = leftScrollTopRef.current;
+      }
+      if (rightScrollRef.current) {
+        rightScrollRef.current.scrollTop = rightScrollTopRef.current;
+      }
+      window.requestAnimationFrame(recomputeBeam);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isActive, syncScrollToken, recomputeBeam]);
+
+  // Scroll synced Reproduced Markdown & VFS rows into center view when a cross-surface sync arrives
+  useEffect(() => {
+    if (!isActive || !mdBlock || syncScrollToken <= lastScrolledTokenRef.current) return;
+    if (mdBlock.file_path.replace(/^\/+/, '') !== normActive) return;
+    const stage = stageRef.current;
+    if (!stage) return;
+
+    const targetLeft = (
+      (effectiveBundleLine != null
+        ? stage.querySelector(`[data-md-bundle-line="${effectiveBundleLine}"]`)
+        : null) || stage.querySelector(`[data-md-file-line="${effectiveLine}"]`)
+    ) as HTMLElement | null;
+    const targetRight = stage.querySelector(`[data-vfs-file-line="${effectiveLine}"]`) as HTMLElement | null;
+    if (!targetLeft && !targetRight) return;
+
+    lastScrolledTokenRef.current = syncScrollToken;
+    didRestoreInitialScrollRef.current = true;
+
+    const raf = window.requestAnimationFrame(() => {
+      const centerChildInScroll = (container: HTMLDivElement | null, child: HTMLElement | null) => {
+        if (!container || !child) return null;
+        const cRect = container.getBoundingClientRect();
+        const elRect = child.getBoundingClientRect();
+        const delta = elRect.top - cRect.top - (cRect.height - elRect.height) * 0.42;
+        const nextTop = Math.max(0, container.scrollTop + delta);
+        container.scrollTop = nextTop;
+        return nextTop;
+      };
+      const newLeftTop = centerChildInScroll(leftScrollRef.current, targetLeft);
+      const newRightTop = centerChildInScroll(rightScrollRef.current, targetRight);
+      if (newLeftTop !== null) {
+        leftScrollTopRef.current = newLeftTop;
+        saveAnalyzerSandboxState(projectId, { mdLeftScrollTop: newLeftTop });
+      }
+      if (newRightTop !== null) {
+        rightScrollTopRef.current = newRightTop;
+        saveAnalyzerSandboxState(projectId, { mdRightScrollTop: newRightTop });
+      }
+      window.requestAnimationFrame(recomputeBeam);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isActive, mdBlock, normActive, syncScrollToken, effectiveBundleLine, effectiveLine, projectId, recomputeBeam]);
+
+  // When a user-initiated file selection loads its reproduced markdown block, sync the exact resolved row to OCR Line Inspector
+  useEffect(() => {
+    if (userFileSelectToken <= lastEmittedFileSelectTokenRef.current) return;
+    if (!mdBlock || mdBlock.file_path.replace(/^\/+/, '') !== normActive) return;
+    const rows = mdBlock.rows || [];
+    const targetRow =
+      (effectiveBundleLine != null ? rows.find((r) => r.bundle_line === effectiveBundleLine) : undefined) ||
+      codeRows.find((r) => r.file_line === effectiveLine) ||
+      rows[0];
+    if (!targetRow) return;
+    lastEmittedFileSelectTokenRef.current = userFileSelectToken;
+    onResolvedMdSelectionRef.current?.(targetRow, normActive);
+  }, [userFileSelectToken, mdBlock, normActive, effectiveBundleLine, codeRows, effectiveLine]);
 
   const handleSelectRow = (row: ReproducedMarkdownRow) => {
-    if (row.file_line) {
+    if (row.file_line != null) {
       onFocusFileLine(row.file_line);
     }
-    if (row.bundle_line > 0 && row.file_line) {
-      onInspectLoupe(row.bundle_line, normActive, row.file_line);
+    onReproducedMdRowSelect?.(row, normActive);
+    if (row.bundle_line > 0) {
+      onInspectLoupe(row.bundle_line, normActive, row.file_line ?? effectiveLine);
     }
   };
 
@@ -345,14 +585,23 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
           <div
             ref={leftScrollRef}
             className="md-vfs-col-scroll"
-            onScroll={() => window.requestAnimationFrame(recomputeBeam)}
+            onScroll={(e) => {
+              leftScrollTopRef.current = e.currentTarget.scrollTop;
+              saveAnalyzerSandboxState(projectId, { mdLeftScrollTop: e.currentTarget.scrollTop });
+              window.requestAnimationFrame(recomputeBeam);
+            }}
           >
             {(mdBlock?.rows || []).map((row) => {
-              const isSelected = row.file_line !== null && row.file_line === effectiveLine;
+              const isSelected =
+                effectiveBundleLine !== null
+                  ? row.bundle_line === effectiveBundleLine
+                  : row.file_line !== null && row.file_line === effectiveLine;
               const isMarker = row.kind === 'start_tag' || row.kind === 'end_tag';
               return (
                 <div
                   key={`${row.bundle_line}-${row.kind}`}
+                  data-md-bundle-line={row.bundle_line}
+                  data-md-gutter-line={row.image_gutter_line}
                   data-md-file-line={row.file_line ?? undefined}
                   className={`bridge-md-row kind-${row.kind} ${isSelected ? 'selected' : ''} ${row.has_ts_error ? 'has-error' : row.has_fix ? 'has-fix' : ''}`}
                   onClick={() => handleSelectRow(row)}
@@ -384,7 +633,11 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
           <div
             ref={rightScrollRef}
             className="md-vfs-col-scroll"
-            onScroll={() => window.requestAnimationFrame(recomputeBeam)}
+            onScroll={(e) => {
+              rightScrollTopRef.current = e.currentTarget.scrollTop;
+              saveAnalyzerSandboxState(projectId, { mdRightScrollTop: e.currentTarget.scrollTop });
+              window.requestAnimationFrame(recomputeBeam);
+            }}
           >
             {/* Pinned Above-the-Fold 4-Hop Root-Cause & Image Solution Strip */}
             {activeFileRootCauses.length > 0 && (() => {
@@ -458,6 +711,25 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
                             style={{ cursor: 'pointer', fontSize: '9px' }}
                             onClick={() => {
                               onFocusFileLine(rcItem.file_line);
+                              onReproducedMdRowSelect?.(
+                                {
+                                  bundle_line: rcItem.bundle_line,
+                                  part_number: rcItem.part_number,
+                                  part_line: rcItem.part_line,
+                                  image_gutter_line: rcItem.image_gutter_line,
+                                  file_line: rcItem.file_line,
+                                  kind: 'code',
+                                  raw_text: rcItem.before || '',
+                                  vfs_text: rcItem.after || '',
+                                  changed: rcItem.before !== rcItem.after,
+                                  frame_id: rcItem.frame_id,
+                                  page_index: rcItem.page_index,
+                                  part_project_id: rcItem.part_project_id,
+                                  has_fix: rcItem.resolved,
+                                  has_ts_error: !rcItem.resolved,
+                                },
+                                rcItem.file_path.replace(/^\/+/, '')
+                              );
                               onInspectLoupe(rcItem.bundle_line, rcItem.file_path, rcItem.file_line);
                               const targetMd = stageRef.current?.querySelector(`[data-md-file-line="${rcItem.file_line}"]`);
                               const targetVfs = stageRef.current?.querySelector(`[data-vfs-file-line="${rcItem.file_line}"]`);

@@ -698,6 +698,8 @@ async def get_reproduced_markdown_block_endpoint(
     project_id: str,
     file_path: str = Query(...),
     max_lines: int = Query(400),
+    focus_file_line: Optional[int] = Query(default=None),
+    focus_bundle_line: Optional[int] = Query(default=None),
 ):
     """
     Returns the exact Reproduced Markdown block (`### N.`, `CODESCAN_FILE_START`, code fence,
@@ -707,7 +709,8 @@ async def get_reproduced_markdown_block_endpoint(
       - `bundle_line` (Global stitched markdown line `#`)
       - `file_line` (1-based CODESCAN VFS file line `#`, null for marker/fence rows)
       - `frame_id`, `page_index`, `has_fix`, `has_ts_error`, `vfs_text`
-    Powers the visual Reproduced Markdown <-> VFS Tree SVG overlay connector!
+    Supports optional `focus_file_line` / `focus_bundle_line` window centering for large files,
+    and powers bidirectional Reproduced Markdown <-> OCR Line Inspector selection sync.
     """
     pid = resolve_project_id(project_id)
     workspaces = getattr(state, "analyzer_workspaces", {}) or {}
@@ -739,10 +742,44 @@ async def get_reproduced_markdown_block_endpoint(
     end_md = int(vfs_entry.get("end_md_line") or (content_start + len(vfs_lines)))
     part_num = int(vfs_entry.get("part_number") or 1)
     part_start_offset = 0
+    part_pid_default = ""
     for seg in (hmap.get("parts") or []):
         if int(seg.get("part_number") or 0) == part_num:
             part_start_offset = int(seg.get("bundle_start_line") or 1) - 1
+            part_pid_default = str(seg.get("project_id") or "")
             break
+    if not part_pid_default:
+        part_pid_default = str((ws.get("_part_project_ids") or {}).get(part_num) or (ws.get("_part_project_ids") or {}).get(str(part_num)) or "")
+
+    l2f_raw = ws.get("line_to_frame_map") or {}
+    l2f_by_md = l2f_raw.get("by_md_line") if isinstance(l2f_raw, dict) and isinstance(l2f_raw.get("by_md_line"), dict) else (l2f_raw if isinstance(l2f_raw, dict) else {})
+    g2f_map = ws.get("global_md_line_to_frame") or ws.get("global_md_line_to_frame_id") or {}
+    src_frames: List[str] = list(vfs_entry.get("source_frame_ids") or [])
+    parsed_src_frames: List[tuple] = []
+    for sfid in src_frames:
+        m = re.match(r"^frame_(\d+)_(\d+)", str(sfid))
+        if m:
+            parsed_src_frames.append((int(m.group(1)), int(m.group(2)), str(sfid)))
+
+    def _resolve_frame_meta(b_ln: int, p_ln: int, h_rec: Optional[Dict[str, Any]]) -> tuple:
+        fid = str((h_rec or {}).get("frame_id") or "")
+        pg = int((h_rec or {}).get("page_index") or 0)
+        ppid = str((h_rec or {}).get("part_project_id") or part_pid_default or "")
+        if not fid:
+            lrec = l2f_by_md.get(b_ln) or l2f_by_md.get(str(b_ln)) or g2f_map.get(b_ln) or g2f_map.get(str(b_ln))
+            if isinstance(lrec, dict):
+                fid = str(lrec.get("frame_id") or "")
+                pg = pg or int(lrec.get("page_index") or 0)
+            elif isinstance(lrec, str):
+                fid = lrec
+        if not fid and parsed_src_frames:
+            for t_lo, t_hi, sfid in parsed_src_frames:
+                if t_lo <= p_ln <= t_hi:
+                    fid = sfid
+                    break
+        if not fid and src_frames:
+            fid = str(src_frames[-1] if b_ln >= end_md else src_frames[0])
+        return fid, pg, ppid
 
     err_lines = {
         int(d.get("file_line") or d.get("line") or 0)
@@ -752,11 +789,24 @@ async def get_reproduced_markdown_block_endpoint(
 
     span_start = max(1, tag_start - 2)
     span_end = min(len(stitched_md), max(end_md + 1, content_start + len(vfs_lines) + 1)) if stitched_md else end_md + 1
+    win_cap = max(40, int(max_lines))
+
+    win_start = span_start
+    win_end = min(span_end, span_start + win_cap - 1)
+    target_focus_b_ln: Optional[int] = None
+    if focus_bundle_line is not None and int(focus_bundle_line) > 0:
+        target_focus_b_ln = int(focus_bundle_line)
+    elif focus_file_line is not None and int(focus_file_line) > 0:
+        target_focus_b_ln = content_start + int(focus_file_line) - 1
+
+    if target_focus_b_ln is not None and span_end > span_start and (target_focus_b_ln < win_start or target_focus_b_ln > win_end):
+        clamped_focus = max(span_start, min(span_end, target_focus_b_ln))
+        win_start = max(span_start, min(max(span_start, span_end - win_cap + 1), clamped_focus - win_cap // 2))
+        win_end = min(span_end, win_start + win_cap - 1)
 
     rows: List[Dict[str, Any]] = []
     if stitched_md and span_start <= span_end:
-        limit_end = min(span_end, span_start + max(40, int(max_lines)) - 1)
-        for b_ln in range(span_start, limit_end + 1):
+        for b_ln in range(win_start, win_end + 1):
             raw_txt = stitched_md[b_ln - 1]
             st_t = raw_txt.strip()
             p_ln = max(1, b_ln - part_start_offset)
@@ -784,45 +834,62 @@ async def get_reproduced_markdown_block_endpoint(
             if h_rec is None:
                 h_rec = (hmap.get("by_bundle_line") or {}).get(b_ln) or (hmap.get("by_bundle_line") or {}).get(str(b_ln))
 
+            res_p_ln = int((h_rec or {}).get("part_line") or p_ln)
+            res_gutter_ln = int((h_rec or {}).get("image_gutter_line") or res_p_ln)
+            res_fid, res_pg, res_ppid = _resolve_frame_meta(b_ln, res_p_ln, h_rec)
+
             rows.append({
                 "bundle_line": b_ln,
                 "part_number": part_num,
-                "part_line": int((h_rec or {}).get("part_line") or p_ln),
-                "image_gutter_line": int((h_rec or {}).get("image_gutter_line") or p_ln),
+                "part_line": res_p_ln,
+                "image_gutter_line": res_gutter_ln,
                 "file_line": f_ln,
                 "kind": kind,
                 "raw_text": raw_txt,
                 "vfs_text": vfs_txt,
                 "changed": bool(vfs_txt is not None and vfs_txt != raw_txt),
-                "frame_id": str((h_rec or {}).get("frame_id") or (vfs_entry.get("source_frame_ids") or [""])[0]),
-                "page_index": int((h_rec or {}).get("page_index") or 0),
-                "part_project_id": str((h_rec or {}).get("part_project_id") or ""),
+                "frame_id": res_fid,
+                "page_index": res_pg,
+                "part_project_id": res_ppid,
                 "has_fix": bool((h_rec or {}).get("fix_count") or (vfs_txt is not None and vfs_txt != raw_txt)),
                 "has_ts_error": bool(f_ln and f_ln in err_lines),
             })
     else:
         # Fallback synthesis from raw_content + vfs_lines when stitched markdown wasn't kept in memory
-        rows.append({
-            "bundle_line": tag_start,
-            "part_number": part_num,
-            "part_line": max(1, tag_start - part_start_offset),
-            "image_gutter_line": max(1, tag_start - part_start_offset),
-            "file_line": None,
-            "kind": "start_tag",
-            "raw_text": f'<!-- CODESCAN_FILE_START path="{vfs_entry.get("path")}" type="{vfs_entry.get("ext")}" size="{vfs_entry.get("expected_size", 0)}" lines="{vfs_entry.get("expected_lines", 0)}" chars="{vfs_entry.get("expected_chars", 0)}" -->',
-            "vfs_text": None,
-            "changed": False,
-            "frame_id": str((vfs_entry.get("source_frame_ids") or [""])[0]),
-            "page_index": 0,
-            "part_project_id": "",
-            "has_fix": False,
-            "has_ts_error": False,
-        })
-        for idx_l, v_txt in enumerate(vfs_lines[: int(max_lines)], start=1):
+        start_idx_l = 1
+        if focus_file_line is not None and int(focus_file_line) > win_cap:
+            start_idx_l = max(1, min(max(1, len(vfs_lines) - win_cap + 1), int(focus_file_line) - win_cap // 2))
+        elif focus_bundle_line is not None and int(focus_bundle_line) >= content_start + win_cap:
+            approx_fl = int(focus_bundle_line) - content_start + 1
+            start_idx_l = max(1, min(max(1, len(vfs_lines) - win_cap + 1), approx_fl - win_cap // 2))
+        end_idx_l = min(len(vfs_lines), start_idx_l + win_cap - 1)
+
+        if start_idx_l == 1:
+            tag_p_ln = max(1, tag_start - part_start_offset)
+            tag_fid, tag_pg, tag_ppid = _resolve_frame_meta(tag_start, tag_p_ln, None)
+            rows.append({
+                "bundle_line": tag_start,
+                "part_number": part_num,
+                "part_line": tag_p_ln,
+                "image_gutter_line": tag_p_ln,
+                "file_line": None,
+                "kind": "start_tag",
+                "raw_text": f'<!-- CODESCAN_FILE_START path="{vfs_entry.get("path")}" type="{vfs_entry.get("ext")}" size="{vfs_entry.get("expected_size", 0)}" lines="{vfs_entry.get("expected_lines", 0)}" chars="{vfs_entry.get("expected_chars", 0)}" -->',
+                "vfs_text": None,
+                "changed": False,
+                "frame_id": tag_fid,
+                "page_index": tag_pg,
+                "part_project_id": tag_ppid,
+                "has_fix": False,
+                "has_ts_error": False,
+            })
+        for idx_l in range(start_idx_l, end_idx_l + 1):
+            v_txt = vfs_lines[idx_l - 1]
             b_ln = content_start + idx_l - 1
             h_rec = file_hmap.get(idx_l) or file_hmap.get(str(idx_l)) or {}
             r_txt = raw_lines[idx_l - 1] if (idx_l - 1) < len(raw_lines) else v_txt
             p_ln = int(h_rec.get("part_line") or max(1, b_ln - part_start_offset))
+            res_fid, res_pg, res_ppid = _resolve_frame_meta(b_ln, p_ln, h_rec)
             rows.append({
                 "bundle_line": b_ln,
                 "part_number": part_num,
@@ -833,12 +900,14 @@ async def get_reproduced_markdown_block_endpoint(
                 "raw_text": r_txt,
                 "vfs_text": v_txt,
                 "changed": v_txt != r_txt,
-                "frame_id": str(h_rec.get("frame_id") or (vfs_entry.get("source_frame_ids") or [""])[0]),
-                "page_index": int(h_rec.get("page_index") or 0),
-                "part_project_id": str(h_rec.get("part_project_id") or ""),
+                "frame_id": res_fid,
+                "page_index": res_pg,
+                "part_project_id": res_ppid,
                 "has_fix": bool(h_rec.get("fix_count") or v_txt != r_txt),
                 "has_ts_error": idx_l in err_lines,
             })
+        win_start = rows[0]["bundle_line"] if rows else span_start
+        win_end = rows[-1]["bundle_line"] if rows else span_end
 
     return {
         "status": "ok",
@@ -847,6 +916,8 @@ async def get_reproduced_markdown_block_endpoint(
         "part_number": part_num,
         "tag_start_md_line": tag_start,
         "end_md_line": end_md,
+        "window_start_bundle_line": win_start,
+        "window_end_bundle_line": win_end,
         "expected_size": int(vfs_entry.get("expected_size") or vfs_entry.get("size") or 0),
         "actual_size": int(vfs_entry.get("actual_size") or 0),
         "expected_lines": int(vfs_entry.get("expected_lines") or 0),
@@ -854,7 +925,7 @@ async def get_reproduced_markdown_block_endpoint(
         "expected_chars": int(vfs_entry.get("expected_chars") or 0),
         "actual_chars": int(vfs_entry.get("actual_chars") or 0),
         "total_file_lines": len(vfs_lines),
-        "truncated": len(vfs_lines) > int(max_lines),
+        "truncated": len(vfs_lines) > win_cap,
         "rows": rows,
     }
 
@@ -905,6 +976,11 @@ async def get_frame_or_file_correlations_endpoint(
                 if str(p_pid) == str(part_project_id):
                     target_part_num = int(p_num_k)
                     break
+        if target_part_num is None and part_project_id:
+            for seg in (hmap.get("parts") or []):
+                if str(seg.get("project_id") or "") == str(part_project_id) and seg.get("part_number"):
+                    target_part_num = int(seg["part_number"])
+                    break
 
         lo = max(1, int(top_line))
         hi = min(lo + 200, int(bottom_line))
@@ -912,7 +988,7 @@ async def get_frame_or_file_correlations_endpoint(
             rec = None
             if target_part_num is not None:
                 rec = by_part.get(f"part{target_part_num}:{ln}") or by_part.get(f"{target_part_num}:{ln}")
-            if rec is None:
+            else:
                 rec = (
                     by_part.get(f"part2:{ln}")
                     or by_part.get(f"part1:{ln}")

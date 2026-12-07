@@ -6,15 +6,18 @@ import type { FrameData, LineData } from '../../types';
 import type {
   CrossSurfaceInspectorTarget,
   CrossSurfaceAnalyzerTarget,
+  CrossSurfaceLineSync,
   HierarchicalLineRecord,
   OcrAndCorrectionScores,
 } from '../../types/dag';
 import { VirtualizedFrameStrip } from '../VirtualizedFrameStrip';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
+import { loadOcrInspectorState, saveOcrInspectorState } from '../../utils/workspaceStateStore';
 
 export interface OcrLineInspectorWorkspaceProps {
   apiBase: string;
   projectId?: string;
+  isActive?: boolean;
   frames: FrameData[];
   totalLines: number;
   selectedFrameId: string | null;
@@ -31,6 +34,8 @@ export interface OcrLineInspectorWorkspaceProps {
   initialTarget?: CrossSurfaceInspectorTarget | null;
   onClearInitialTarget?: () => void;
   onJumpToAnalyzer?: (target: CrossSurfaceAnalyzerTarget) => void;
+  syncedLineSelection?: CrossSurfaceLineSync | null;
+  onLineSelectionChange?: (payload: Omit<CrossSurfaceLineSync, 'seq'>) => void;
 }
 
 interface InspectLineItem {
@@ -104,6 +109,7 @@ function normalizeBox(
 export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps> = ({
   apiBase,
   projectId,
+  isActive = true,
   frames,
   totalLines,
   selectedFrameId,
@@ -120,9 +126,12 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   initialTarget,
   onClearInitialTarget,
   onJumpToAnalyzer,
+  syncedLineSelection,
+  onLineSelectionChange,
 }) => {
-  const [stripWidth, setStripWidth] = useState<number>(255);
-  const [leftSplitPct, setLeftSplitPct] = useState<number>(48);
+  const savedInit = useMemo(() => loadOcrInspectorState(projectId), [projectId]);
+  const [stripWidth, setStripWidth] = useState<number>(() => savedInit.stripWidth ?? 255);
+  const [leftSplitPct, setLeftSplitPct] = useState<number>(() => savedInit.leftSplitPct ?? 48);
   const [isDraggingStrip, setIsDraggingStrip] = useState(false);
   const [isDraggingMainSplit, setIsDraggingMainSplit] = useState(false);
   const [armedSplitter, setArmedSplitter] = useState<'strip' | 'main' | null>(null);
@@ -148,9 +157,9 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     bounding_boxes: any;
   } | null>(null);
   const [isLoadingInspect, setIsLoadingInspect] = useState(false);
-  const [showYBandOverlay, setShowYBandOverlay] = useState(true);
-  const [canvasZoom, setCanvasZoom] = useState<number>(1);
-  const [activeLineNumber, setActiveLineNumber] = useState<number | null>(null);
+  const [showYBandOverlay, setShowYBandOverlay] = useState<boolean>(() => savedInit.showYBandOverlay ?? true);
+  const [canvasZoom, setCanvasZoom] = useState<number>(() => savedInit.canvasZoom ?? 1);
+  const [activeLineNumber, setActiveLineNumber] = useState<number | null>(() => savedInit.activeLineNumber ?? null);
 
   // Inline editing & 1-click row rescan states
   const [editingLineNum, setEditingLineNum] = useState<number | null>(null);
@@ -159,9 +168,11 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const [lineSliceCache, setLineSliceCache] = useState<Record<number, string>>({});
 
   // Search & filter in right-hand virtualized table
-  const [searchQuery, setSearchQuery] = useState('');
-  const [rowFilter, setRowFilter] = useState<'all' | 'mismatches' | 'blank_locked' | 'pre_fixed'>('all');
-  const [viewScope, setViewScope] = useState<'frame' | 'document'>('frame');
+  const [searchQuery, setSearchQuery] = useState<string>(() => savedInit.searchQuery ?? '');
+  const [rowFilter, setRowFilter] = useState<'all' | 'mismatches' | 'blank_locked' | 'pre_fixed'>(
+    () => savedInit.rowFilter ?? 'all'
+  );
+  const [viewScope, setViewScope] = useState<'frame' | 'document'>(() => savedInit.viewScope ?? 'frame');
   const [docWindowLines, setDocWindowLines] = useState<Map<number, InspectLineItem>>(new Map());
 
   // Ground-Truth Reference Markdown Score state
@@ -174,13 +185,24 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const workspaceRootRef = useRef<HTMLDivElement>(null);
   const canvasScrollRef = useRef<HTMLDivElement>(null);
   const tableContainerRef = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState(0);
+  const [scrollTop, setScrollTop] = useState<number>(() => savedInit.tableScrollTop ?? 0);
   const [viewportHeight, setViewportHeight] = useState(600);
   const [isFastScrolling, setIsFastScrolling] = useState(false);
   const [isThumbDragging, setIsThumbDragging] = useState(false);
   const scrollHideTimerRef = useRef<number | null>(null);
   const rowHeight = 42;
   const overscan = 15;
+  const savedTableScrollTopRef = useRef<number>(savedInit.tableScrollTop ?? 0);
+  const savedCanvasScrollRef = useRef<{ top: number; left: number }>({
+    top: savedInit.canvasScrollTop ?? 0,
+    left: savedInit.canvasScrollLeft ?? 0,
+  });
+  const prevProjectIdRef = useRef<string | undefined>(projectId);
+  const wasActiveRef = useRef<boolean>(isActive);
+  const lastAppliedSyncSeqRef = useRef<number>(0);
+  const pendingSyncedLineRef = useRef<{ frameId?: string; lineNumber: number } | null>(null);
+  const pendingUserFrameSyncRef = useRef<string | null>(null);
+  const onLineSelectionChangeRef = useRef(onLineSelectionChange);
 
   // Live glowing SVG overlay beam connecting Source Frame Canvas Y-band -> Gutter # Table Row
   const [overlayBeam, setOverlayBeam] = useState<{
@@ -235,6 +257,78 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   useEffect(() => {
     onClearInitialTargetRef.current = onClearInitialTarget;
   }, [onClearInitialTarget]);
+  useEffect(() => {
+    onLineSelectionChangeRef.current = onLineSelectionChange;
+  }, [onLineSelectionChange]);
+
+  // Restore persisted UI state when switching between real projects (without wiping live state on initial undefined -> projectId hydration)
+  useEffect(() => {
+    const prevPid = prevProjectIdRef.current;
+    if (prevPid === projectId) return;
+    prevProjectIdRef.current = projectId;
+
+    const restored = loadOcrInspectorState(projectId);
+    const hasSavedForProject = Object.keys(restored).length > 0;
+    const isRealProjectSwitch = Boolean(prevPid && projectId && prevPid !== projectId);
+
+    if (!isRealProjectSwitch && !hasSavedForProject) {
+      // Initial hydration from undefined -> first activeProject: keep current in-memory state and persist it under the real projectId
+      return;
+    }
+
+    if (isRealProjectSwitch || restored.stripWidth !== undefined) setStripWidth(restored.stripWidth ?? 255);
+    if (isRealProjectSwitch || restored.leftSplitPct !== undefined) setLeftSplitPct(restored.leftSplitPct ?? 48);
+    if (isRealProjectSwitch || restored.showYBandOverlay !== undefined) setShowYBandOverlay(restored.showYBandOverlay ?? true);
+    if (isRealProjectSwitch || restored.canvasZoom !== undefined) setCanvasZoom(restored.canvasZoom ?? 1);
+    if (isRealProjectSwitch || restored.searchQuery !== undefined) setSearchQuery(restored.searchQuery ?? '');
+    if (isRealProjectSwitch || restored.rowFilter !== undefined) setRowFilter(restored.rowFilter ?? 'all');
+    if (isRealProjectSwitch || restored.viewScope !== undefined) setViewScope(restored.viewScope ?? 'frame');
+    if (isRealProjectSwitch || restored.activeLineNumber !== undefined) setActiveLineNumber(restored.activeLineNumber ?? null);
+    if (isRealProjectSwitch || restored.tableScrollTop !== undefined) {
+      const tScroll = restored.tableScrollTop ?? 0;
+      savedTableScrollTopRef.current = tScroll;
+      setScrollTop(tScroll);
+      if (tableContainerRef.current) tableContainerRef.current.scrollTop = tScroll;
+    }
+    if (isRealProjectSwitch || restored.canvasScrollTop !== undefined || restored.canvasScrollLeft !== undefined) {
+      savedCanvasScrollRef.current = {
+        top: restored.canvasScrollTop ?? 0,
+        left: restored.canvasScrollLeft ?? 0,
+      };
+      if (canvasScrollRef.current) {
+        canvasScrollRef.current.scrollTop = restored.canvasScrollTop ?? 0;
+        canvasScrollRef.current.scrollLeft = restored.canvasScrollLeft ?? 0;
+      }
+    }
+  }, [projectId]);
+
+  // Continuously persist OCR Line Inspector UI state per project across switches/reloads
+  useEffect(() => {
+    if (!projectId) return;
+    saveOcrInspectorState(projectId, {
+      selectedFrameId: activeFrame?.frame_id ?? selectedFrameId ?? null,
+      activeLineNumber,
+      stripWidth,
+      leftSplitPct,
+      showYBandOverlay,
+      canvasZoom,
+      searchQuery,
+      rowFilter,
+      viewScope,
+    });
+  }, [
+    projectId,
+    activeFrame?.frame_id,
+    selectedFrameId,
+    activeLineNumber,
+    stripWidth,
+    leftSplitPct,
+    showYBandOverlay,
+    canvasZoom,
+    searchQuery,
+    rowFilter,
+    viewScope,
+  ]);
 
   // Load inspect data for selected frame (StrictMode-safe, deduplicated)
   const fetchFrameInspect = useCallback(
@@ -386,17 +480,87 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     fetchLineageCorrelation();
   }, [fetchLineageCorrelation]);
 
-  // Fast lookup: active frame gutter line -> HierarchicalLineRecord
+  // Fast lookup: active frame gutter line -> HierarchicalLineRecord (filtered to active frame's part)
   const correlationByLine = useMemo(() => {
     const map = new Map<number, HierarchicalLineRecord>();
+    const framePid = inspectData?.project_id || projectId;
     for (const [k, rec] of Object.entries(frameCorrelationMap)) {
       const ln = Number(k);
       if (!Number.isNaN(ln) && rec) {
+        const recPid = (rec as any)?.part_project_id;
+        if (framePid && recPid && recPid !== framePid) {
+          continue;
+        }
         map.set(ln, rec);
       }
     }
     return map;
-  }, [frameCorrelationMap]);
+  }, [frameCorrelationMap, inspectData?.project_id, projectId]);
+
+  // Emit cross-surface line selection sync to Analyzer Sandbox (Reproduced Markdown & VFS)
+  const emitLineSelection = useCallback(
+    (ln: number, frameIdOverride?: string | null) => {
+      if (!ln || ln <= 0) return;
+      const corr = correlationByLine.get(ln);
+      const docMatchFrame =
+        viewScope === 'document'
+          ? frames.find((f) => f.top_line <= ln && f.bottom_line >= ln)
+          : undefined;
+      const resolvedFrameId =
+        frameIdOverride ||
+        corr?.frame_id ||
+        docMatchFrame?.frame_id ||
+        activeFrame?.frame_id ||
+        inspectData?.image_id ||
+        undefined;
+      onLineSelectionChangeRef.current?.({
+        source: 'ocr_inspector',
+        projectId,
+        frameId: resolvedFrameId,
+        partProjectId:
+          (corr as any)?.part_project_id || inspectData?.project_id || projectId,
+        partNumber: corr?.part_number,
+        gutterLine: ln,
+        bundleLine: corr?.bundle_line,
+        filePath: corr?.file_path,
+        fileLine: corr?.file_line ?? null,
+      });
+    },
+    [
+      correlationByLine,
+      viewScope,
+      frames,
+      activeFrame?.frame_id,
+      inspectData?.image_id,
+      inspectData?.project_id,
+      projectId,
+    ]
+  );
+
+  const handleUserSelectLine = useCallback(
+    (ln: number) => {
+      pendingSyncedLineRef.current = null;
+      setActiveLineNumber(ln);
+      emitLineSelection(ln);
+    },
+    [emitLineSelection]
+  );
+
+  const handleUserSelectFrameFromStrip = useCallback(
+    (frame: { frame_id: string; top_line: number }) => {
+      pendingSyncedLineRef.current = null;
+      pendingUserFrameSyncRef.current = frame.frame_id;
+      onSelectFrame(frame.frame_id);
+      if (frame.frame_id === activeFrame?.frame_id && activeLineNumber) {
+        pendingUserFrameSyncRef.current = null;
+        emitLineSelection(activeLineNumber, frame.frame_id);
+      } else if (frame.top_line > 0) {
+        // Optimistically emit top_line so switching tabs right away still syncs
+        emitLineSelection(frame.top_line, frame.frame_id);
+      }
+    },
+    [onSelectFrame, activeFrame?.frame_id, activeLineNumber, emitLineSelection]
+  );
 
   // Respond to cross-surface jump targets coming from Analyzer Sandbox / OCR Diff / Lineage Map
   useEffect(() => {
@@ -409,10 +573,59 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
       onSelectFrameRef.current(initialTarget.frameId);
     }
     if (initialTarget.lineNumber) {
+      pendingSyncedLineRef.current = {
+        frameId: initialTarget.frameId || selectedFrameId || undefined,
+        lineNumber: initialTarget.lineNumber,
+      };
       setActiveLineNumber(initialTarget.lineNumber);
     }
     onClearInitialTargetRef.current?.();
   }, [initialTarget, selectedFrameId]);
+
+  // Respond to bidirectional line selection sync coming from Analyzer Sandbox (Reproduced Markdown / VFS)
+  useEffect(() => {
+    if (!syncedLineSelection) return;
+    if (syncedLineSelection.source === 'ocr_inspector') return;
+    if (syncedLineSelection.seq <= lastAppliedSyncSeqRef.current) return;
+    lastAppliedSyncSeqRef.current = syncedLineSelection.seq;
+
+    const targetLine = syncedLineSelection.gutterLine || syncedLineSelection.bundleLine || 0;
+    let targetFrameId = syncedLineSelection.frameId || '';
+    if (targetFrameId && targetLine > 0) {
+      const localMatch = frames.find((f) => f.frame_id === targetFrameId);
+      if (
+        localMatch &&
+        localMatch.top_line > 0 &&
+        localMatch.bottom_line >= localMatch.top_line &&
+        (targetLine < localMatch.top_line || targetLine > localMatch.bottom_line)
+      ) {
+        const rangeMatch = frames.find(
+          (f) => f.top_line <= targetLine && f.bottom_line >= targetLine
+        );
+        if (rangeMatch) {
+          targetFrameId = rangeMatch.frame_id;
+        }
+      }
+    } else if (!targetFrameId && targetLine > 0) {
+      const rangeMatch = frames.find(
+        (f) => f.top_line <= targetLine && f.bottom_line >= targetLine
+      );
+      if (rangeMatch) {
+        targetFrameId = rangeMatch.frame_id;
+      }
+    }
+
+    if (targetFrameId && targetFrameId !== selectedFrameId) {
+      onSelectFrameRef.current(targetFrameId);
+    }
+    if (targetLine > 0) {
+      pendingSyncedLineRef.current = {
+        frameId: targetFrameId || selectedFrameId || undefined,
+        lineNumber: targetLine,
+      };
+      setActiveLineNumber(targetLine);
+    }
+  }, [syncedLineSelection, frames, selectedFrameId]);
 
   const mismatchByLine = useMemo(() => {
     const map = new Map<number, GroundTruthMismatch>();
@@ -478,14 +691,65 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     });
   }, [sourceLines, rowFilter, searchQuery, mismatchByLine, correlationByLine]);
 
-  // Auto-scroll to jumped line when arriving from Analyzer Diff / VFS Editor
+  // Auto-scroll to jumped or synced line when arriving from Analyzer Sandbox / Reproduced Markdown
   useEffect(() => {
-    if (!activeJumpBanner?.lineNumber || !tableContainerRef.current) return;
-    const rowIdx = filteredRows.findIndex((r) => r.line_number === activeJumpBanner.lineNumber);
-    if (rowIdx >= 0) {
-      tableContainerRef.current.scrollTop = Math.max(0, (rowIdx - 3) * rowHeight);
+    const targetLine = pendingSyncedLineRef.current?.lineNumber || activeJumpBanner?.lineNumber;
+    if (!targetLine || !isActive || !tableContainerRef.current) return;
+
+    // If synced to a specific frame, wait until that frame's inspectData is loaded in frame scope
+    if (
+      viewScope === 'frame' &&
+      pendingSyncedLineRef.current?.frameId &&
+      inspectData?.image_id !== pendingSyncedLineRef.current.frameId
+    ) {
+      return;
     }
-  }, [activeJumpBanner, filteredRows]);
+
+    const container = tableContainerRef.current;
+    const centerDomRow = () => {
+      const rowEl = container.querySelector(`tr[data-gutter-row="${targetLine}"]`) as HTMLElement | null;
+      if (!rowEl) return false;
+      const cRect = container.getBoundingClientRect();
+      const rRect = rowEl.getBoundingClientRect();
+      if (cRect.height <= 0 || rRect.height <= 0) return false;
+      const delta = rRect.top - cRect.top - Math.max(36, (cRect.height - rRect.height) * 0.42);
+      const nextTop = Math.max(0, container.scrollTop + delta);
+      container.scrollTop = nextTop;
+      savedTableScrollTopRef.current = nextTop;
+      setScrollTop(nextTop);
+      return true;
+    };
+
+    if (viewScope === 'document' && !searchQuery.trim() && rowFilter === 'all') {
+      const approxTop = Math.max(0, (targetLine - 4) * rowHeight);
+      container.scrollTop = approxTop;
+      savedTableScrollTopRef.current = approxTop;
+      setScrollTop(approxTop);
+      pendingSyncedLineRef.current = null;
+      window.requestAnimationFrame(() => centerDomRow());
+      return;
+    }
+
+    const rowIdx = filteredRows.findIndex((r) => r.line_number === targetLine);
+    if (rowIdx >= 0) {
+      if (!centerDomRow()) {
+        const approxTop = Math.max(0, (rowIdx - 3) * rowHeight);
+        container.scrollTop = approxTop;
+        savedTableScrollTopRef.current = approxTop;
+        setScrollTop(approxTop);
+        window.requestAnimationFrame(() => centerDomRow());
+      }
+      pendingSyncedLineRef.current = null;
+    } else if (
+      pendingSyncedLineRef.current &&
+      sourceLines.some((l) => l.line_number === targetLine) &&
+      (rowFilter !== 'all' || searchQuery.trim() !== '')
+    ) {
+      // Clear restrictive filter only when the synced line exists in this frame but is hidden by a filter
+      setRowFilter('all');
+      setSearchQuery('');
+    }
+  }, [activeJumpBanner, filteredRows, sourceLines, viewScope, searchQuery, rowFilter, isActive, inspectData?.image_id]);
 
   const totalCount = viewScope === 'document' && !searchQuery.trim() && rowFilter === 'all'
     ? Math.max(totalLines, filteredRows.length)
@@ -716,7 +980,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   };
 
   const handleTableScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    setScrollTop(e.currentTarget.scrollTop);
+    const nextTop = e.currentTarget.scrollTop;
+    savedTableScrollTopRef.current = nextTop;
+    setScrollTop(nextTop);
+    saveOcrInspectorState(projectId, { tableScrollTop: nextTop });
     setIsFastScrolling(true);
     if (scrollHideTimerRef.current) window.clearTimeout(scrollHideTimerRef.current);
     scrollHideTimerRef.current = window.setTimeout(() => {
@@ -746,12 +1013,29 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   // Auto-select a sensible line when inspectData loads so the visual overlay connector beam renders immediately
   useEffect(() => {
     if (!inspectData?.lines?.length) return;
+    if (activeFrame?.frame_id && inspectData.image_id !== activeFrame.frame_id) return;
+
+    const pending = pendingSyncedLineRef.current;
+    if (pending && (!pending.frameId || pending.frameId === inspectData.image_id)) {
+      if (inspectData.lines.some((l) => l.line_number === pending.lineNumber)) {
+        setActiveLineNumber(pending.lineNumber);
+        return;
+      }
+    }
+
     setActiveLineNumber((prev) => {
       if (prev && inspectData.lines.some((l) => l.line_number === prev)) return prev;
       const firstNonBlank = inspectData.lines.find((l) => (l.text || '').trim().length > 0);
-      return (firstNonBlank || inspectData.lines[0]).line_number;
+      const chosen = (firstNonBlank || inspectData.lines[0]).line_number;
+      if (pendingUserFrameSyncRef.current === inspectData.image_id) {
+        pendingUserFrameSyncRef.current = null;
+        window.setTimeout(() => {
+          emitLineSelection(chosen, inspectData.image_id);
+        }, 0);
+      }
+      return chosen;
     });
-  }, [inspectData]);
+  }, [inspectData, activeFrame?.frame_id, emitLineSelection]);
 
   // Compute live SVG overlay connector coordinates between active Source Canvas Y-band & Gutter Table row
   const recomputeOverlayBeam = useCallback(() => {
@@ -807,7 +1091,33 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     });
   }, [activeLineNumber, correlationByLine]);
 
+  // Restore scroll positions, viewport measurement, and glowing overlay beam when keep-alive tab becomes visible
   useEffect(() => {
+    const becameActive = isActive && !wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (!becameActive) return;
+
+    const raf1 = window.requestAnimationFrame(() => {
+      if (tableContainerRef.current) {
+        if (tableContainerRef.current.clientHeight > 0) {
+          setViewportHeight(tableContainerRef.current.clientHeight);
+        }
+        if (!pendingSyncedLineRef.current) {
+          tableContainerRef.current.scrollTop = savedTableScrollTopRef.current;
+          setScrollTop(savedTableScrollTopRef.current);
+        }
+      }
+      if (canvasScrollRef.current && !pendingSyncedLineRef.current) {
+        canvasScrollRef.current.scrollTop = savedCanvasScrollRef.current.top;
+        canvasScrollRef.current.scrollLeft = savedCanvasScrollRef.current.left;
+      }
+      window.requestAnimationFrame(recomputeOverlayBeam);
+    });
+    return () => window.cancelAnimationFrame(raf1);
+  }, [isActive, recomputeOverlayBeam]);
+
+  useEffect(() => {
+    if (!isActive) return;
     const raf = window.requestAnimationFrame(recomputeOverlayBeam);
     const onResize = () => window.requestAnimationFrame(recomputeOverlayBeam);
     window.addEventListener('resize', onResize);
@@ -815,7 +1125,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
     };
-  }, [recomputeOverlayBeam, scrollTop, canvasZoom, leftSplitPct, stripWidth, showYBandOverlay, inspectData, filteredRows]);
+  }, [isActive, recomputeOverlayBeam, scrollTop, canvasZoom, leftSplitPct, stripWidth, showYBandOverlay, inspectData, filteredRows]);
 
   return (
     <div
@@ -825,7 +1135,18 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
       style={{ position: 'relative' }}
     >
       {/* Left 1: Virtualized JIT Thumbnail Filmstrip */}
-      <aside className="ocr-filmstrip-pane" style={{ width: `${stripWidth}px`, flexShrink: 0 }}>
+      <aside
+        className="ocr-filmstrip-pane"
+        style={{
+          width: `${stripWidth}px`,
+          flexShrink: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          height: '100%',
+          minHeight: 0,
+          overflow: 'hidden',
+        }}
+      >
         <div className="panel-header">
           <span>Frames Filmstrip ({frames.length})</span>
         </div>
@@ -835,10 +1156,12 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           selectedFrameId={activeFrame?.frame_id || null}
           selectedFrameIds={selectedFrameIds}
           apiBase={apiBase}
+          persistenceKey={`ocr_inspector_${projectId || 'default'}`}
+          isActive={isActive}
           reprocessingFrameId={reprocessingFrameId}
           deletingFrameId={deletingFrameId}
-          onSelectFrame={(f) => onSelectFrame(f.frame_id)}
-          onDoubleClickFrame={(f) => onSelectFrame(f.frame_id)}
+          onSelectFrame={handleUserSelectFrameFromStrip}
+          onDoubleClickFrame={(f) => handleUserSelectFrameFromStrip(f)}
           onToggleSelectFrame={onToggleSelectFrame}
           onReprocessFrame={onReprocessFrame}
           onUpdateFramePosition={onUpdateFramePosition}
@@ -926,7 +1249,17 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         <div
           ref={canvasScrollRef}
           className="inspector-view-container pane-scrollable-with-buffer"
-          onScroll={() => window.requestAnimationFrame(recomputeOverlayBeam)}
+          onScroll={(e) => {
+            savedCanvasScrollRef.current = {
+              top: e.currentTarget.scrollTop,
+              left: e.currentTarget.scrollLeft,
+            };
+            saveOcrInspectorState(projectId, {
+              canvasScrollTop: e.currentTarget.scrollTop,
+              canvasScrollLeft: e.currentTarget.scrollLeft,
+            });
+            window.requestAnimationFrame(recomputeOverlayBeam);
+          }}
         >
           {!activeFrame ? (
             <div className="empty-inspector-state">
@@ -993,10 +1326,27 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                         key={line.line_number}
                         style={{ cursor: 'pointer' }}
                         onClick={() => {
-                          setActiveLineNumber(line.line_number);
-                          const rowIdx = filteredRows.findIndex((r) => r.line_number === line.line_number);
-                          if (rowIdx >= 0 && tableContainerRef.current) {
-                            tableContainerRef.current.scrollTop = Math.max(0, (rowIdx - 3) * rowHeight);
+                          handleUserSelectLine(line.line_number);
+                          const container = tableContainerRef.current;
+                          if (container) {
+                            const rowEl = container.querySelector(`tr[data-gutter-row="${line.line_number}"]`) as HTMLElement | null;
+                            if (rowEl) {
+                              const cRect = container.getBoundingClientRect();
+                              const rRect = rowEl.getBoundingClientRect();
+                              const delta = rRect.top - cRect.top - Math.max(36, (cRect.height - rRect.height) * 0.42);
+                              const nextTop = Math.max(0, container.scrollTop + delta);
+                              container.scrollTop = nextTop;
+                              savedTableScrollTopRef.current = nextTop;
+                              setScrollTop(nextTop);
+                            } else {
+                              const rowIdx = filteredRows.findIndex((r) => r.line_number === line.line_number);
+                              if (rowIdx >= 0) {
+                                const nextTop = Math.max(0, (rowIdx - 3) * rowHeight);
+                                container.scrollTop = nextTop;
+                                savedTableScrollTopRef.current = nextTop;
+                                setScrollTop(nextTop);
+                              }
+                            }
                           }
                         }}
                       >
@@ -1306,7 +1656,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                       data-gutter-row={ln}
                       style={{ height: `${rowHeight}px` }}
                       className={`table-line-row ${isSelected ? 'selected' : ''} ${mismatch ? 'flagged' : ''}`}
-                      onClick={() => setActiveLineNumber(ln)}
+                      onClick={() => handleUserSelectLine(ln)}
                     >
                       {/* Gutter # */}
                       <td className="td-line-num" style={{ fontWeight: 700, color: isSelected ? '#00ff9d' : '#8b949e' }}>

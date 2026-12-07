@@ -1,6 +1,11 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { AlertCircle, ChevronsUp, ChevronsDown, List, LayoutGrid, CornerDownLeft } from 'lucide-react';
-import { LazyFrameCard, type FrameItem } from './frames/LazyFrameCard';
+import {
+  LazyFrameCard,
+  buildFrameThumbnailUrl,
+  prefetchFrameThumbnails,
+  type FrameItem,
+} from './frames/LazyFrameCard';
 
 export interface VirtualizedFrameStripProps {
   frames: FrameItem[];
@@ -9,6 +14,8 @@ export interface VirtualizedFrameStripProps {
   selectedFrameIds: Set<string>;
   apiBase: string;
   devDisplayName?: string;
+  persistenceKey?: string;
+  isActive?: boolean;
   reprocessingFrameId: string | null;
   deletingFrameId: string | null;
   rowHeight?: number;
@@ -26,10 +33,50 @@ export interface VirtualizedFrameStripProps {
 const MAX_VIRTUAL_SCROLL_HEIGHT_PX = 12_000_000;
 const COMPACT_ROW_HEIGHT = 54;
 
-// Persist scroll position & density mode across sidebar minimize/close/re-open cycles
-let persistedFrameStripScrollTop = 0;
-let persistedFrameStripCompact = false;
-let persistedLastScrolledFrameId: string | null = null;
+interface PersistedStripState {
+  scrollTop: number;
+  compact: boolean;
+  lastScrolledFrameId: string | null;
+}
+
+const persistedStripStateMap = new Map<string, PersistedStripState>();
+
+function readPersistedStripState(key: string): PersistedStripState {
+  const existing = persistedStripStateMap.get(key);
+  if (existing) return existing;
+  try {
+    const raw = window.sessionStorage.getItem(`sf_filmstrip_${key}`);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const state: PersistedStripState = {
+        scrollTop: Number.isFinite(parsed?.scrollTop) ? Math.max(0, Number(parsed.scrollTop)) : 0,
+        compact: Boolean(parsed?.compact),
+        lastScrolledFrameId: typeof parsed?.lastScrolledFrameId === 'string' ? parsed.lastScrolledFrameId : null,
+      };
+      persistedStripStateMap.set(key, state);
+      return state;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  const initial: PersistedStripState = { scrollTop: 0, compact: false, lastScrolledFrameId: null };
+  persistedStripStateMap.set(key, initial);
+  return initial;
+}
+
+function writePersistedStripState(key: string, patch: Partial<PersistedStripState>): PersistedStripState {
+  const next: PersistedStripState = {
+    ...readPersistedStripState(key),
+    ...patch,
+  };
+  persistedStripStateMap.set(key, next);
+  try {
+    window.sessionStorage.setItem(`sf_filmstrip_${key}`, JSON.stringify(next));
+  } catch {
+    // Ignore quota/private mode errors
+  }
+  return next;
+}
 
 export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
   frames,
@@ -38,6 +85,8 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
   selectedFrameIds,
   apiBase,
   devDisplayName = 'DEVICE',
+  persistenceKey = 'default',
+  isActive = true,
   reprocessingFrameId,
   deletingFrameId,
   rowHeight = 206,
@@ -51,17 +100,22 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
   onDeleteFrame,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
-  const [scrollTop, setScrollTop] = useState<number>(() => persistedFrameStripScrollTop);
+  const initialPersisted = readPersistedStripState(persistenceKey);
+  const [scrollTop, setScrollTop] = useState<number>(initialPersisted.scrollTop);
   const [viewportHeight, setViewportHeight] = useState(640);
   const [isFastScrolling, setIsFastScrolling] = useState(false);
   const [isThumbDragging, setIsThumbDragging] = useState(false);
-  const [isCompactMode, setIsCompactMode] = useState<boolean>(() => persistedFrameStripCompact);
+  const [isSliderDragging, setIsSliderDragging] = useState(false);
+  const [isCompactMode, setIsCompactMode] = useState<boolean>(initialPersisted.compact);
   const [jumpInput, setJumpInput] = useState('');
 
   const scrollHideTimerRef = useRef<number | null>(null);
   const lastScrollTimeRef = useRef<number>(0);
-  const lastScrollTopRef = useRef<number>(persistedFrameStripScrollTop);
+  const lastScrollTopRef = useRef<number>(initialPersisted.scrollTop);
+  const desiredScrollTopRef = useRef<number>(initialPersisted.scrollTop);
   const didRestoreMountScrollRef = useRef<boolean>(false);
+  const prevPersistenceKeyRef = useRef<string>(persistenceKey);
+  const wasActiveRef = useRef<boolean>(isActive);
 
   const totalCount = frames.length;
   const activeRowHeight = isCompactMode ? COMPACT_ROW_HEIGHT : rowHeight;
@@ -74,12 +128,28 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     viewportHeight,
     Math.min(MAX_VIRTUAL_SCROLL_HEIGHT_PX, rawTotalHeight)
   );
-  const maxRawScroll = Math.max(1, rawTotalHeight - viewportHeight);
-  const maxVirtualScroll = Math.max(1, totalVirtualHeight - viewportHeight);
-  const scrollScale = rawTotalHeight > MAX_VIRTUAL_SCROLL_HEIGHT_PX ? maxRawScroll / maxVirtualScroll : 1;
+  const maxRawScroll = Math.max(0, rawTotalHeight - viewportHeight);
+  const maxVirtualScroll = Math.max(0, totalVirtualHeight - viewportHeight);
+  const scrollScale =
+    rawTotalHeight > MAX_VIRTUAL_SCROLL_HEIGHT_PX && maxVirtualScroll > 0
+      ? maxRawScroll / maxVirtualScroll
+      : 1;
 
-  // Logical (unscaled) scroll offset in row coordinates
-  const logicalScrollTop = scrollTop * scrollScale;
+  // Always clamp physical scrollTop so visibleSlice can NEVER go empty when frames shrink or switch projects
+  const clampedScrollTop = Math.max(0, Math.min(scrollTop, maxVirtualScroll));
+  const logicalScrollTop = clampedScrollTop * scrollScale;
+
+  // Restore saved state when persistenceKey changes (e.g. switching projects)
+  useEffect(() => {
+    if (prevPersistenceKeyRef.current === persistenceKey) return;
+    prevPersistenceKeyRef.current = persistenceKey;
+    didRestoreMountScrollRef.current = false;
+    const saved = readPersistedStripState(persistenceKey);
+    desiredScrollTopRef.current = saved.scrollTop;
+    lastScrollTopRef.current = saved.scrollTop;
+    setScrollTop(saved.scrollTop);
+    setIsCompactMode(saved.compact);
+  }, [persistenceKey]);
 
   // Measure viewport height with ResizeObserver
   useEffect(() => {
@@ -96,6 +166,20 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     return () => ro.disconnect();
   }, []);
 
+  // Clamp DOM & state scrollTop if totalVirtualHeight shrinks below current scrollTop
+  useEffect(() => {
+    if (scrollTop > maxVirtualScroll) {
+      const nextTop = maxVirtualScroll;
+      desiredScrollTopRef.current = nextTop;
+      setScrollTop(nextTop);
+      writePersistedStripState(persistenceKey, { scrollTop: nextTop });
+      const el = containerRef.current;
+      if (el && el.clientHeight > 0) {
+        el.scrollTop = nextTop;
+      }
+    }
+  }, [scrollTop, maxVirtualScroll, persistenceKey]);
+
   // Clean up timers on unmount
   useEffect(() => {
     return () => {
@@ -103,27 +187,38 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     };
   }, []);
 
-  // Track mouse release after scrollbar thumb drag
+  // Track pointer/mouse release after scrollbar thumb drag OR horizontal range fader drag
   useEffect(() => {
-    if (!isThumbDragging) return;
+    if (!isThumbDragging && !isSliderDragging) return;
     const handleWindowUp = () => {
       setIsThumbDragging(false);
+      setIsSliderDragging(false);
       if (scrollHideTimerRef.current) window.clearTimeout(scrollHideTimerRef.current);
       scrollHideTimerRef.current = window.setTimeout(() => {
         setIsFastScrolling(false);
       }, 220);
     };
     window.addEventListener('mouseup', handleWindowUp);
-    return () => window.removeEventListener('mouseup', handleWindowUp);
-  }, [isThumbDragging]);
+    window.addEventListener('pointerup', handleWindowUp);
+    return () => {
+      window.removeEventListener('mouseup', handleWindowUp);
+      window.removeEventListener('pointerup', handleWindowUp);
+    };
+  }, [isThumbDragging, isSliderDragging]);
 
-  const scrollToFrameIndex = useCallback(
-    (targetIdx: number, markFast = false) => {
+  const applyScrollTop = useCallback(
+    (rawPhysicalTop: number, markFast = false) => {
+      const clampedTop = Math.max(0, Math.min(maxVirtualScroll, Math.round(rawPhysicalTop)));
+      desiredScrollTopRef.current = clampedTop;
       const el = containerRef.current;
-      if (!el || totalCount === 0) return;
-      const clampedIdx = Math.max(0, Math.min(totalCount - 1, targetIdx));
-      const targetLogicalTop = clampedIdx * activeRowHeight;
-      const targetPhysicalTop = scrollScale > 1 ? targetLogicalTop / scrollScale : targetLogicalTop;
+      let appliedTop = clampedTop;
+      if (el && el.clientHeight > 0 && el.scrollHeight > el.clientHeight) {
+        const domMax = Math.max(0, el.scrollHeight - el.clientHeight);
+        const targetDomTop = Math.max(0, Math.min(domMax, clampedTop));
+        el.scrollTop = targetDomTop;
+        appliedTop = el.scrollTop;
+        desiredScrollTopRef.current = appliedTop;
+      }
       if (markFast) {
         setIsFastScrolling(true);
         if (scrollHideTimerRef.current) window.clearTimeout(scrollHideTimerRef.current);
@@ -131,11 +226,35 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
           setIsFastScrolling(false);
         }, 260);
       }
-      el.scrollTop = targetPhysicalTop;
-      setScrollTop(targetPhysicalTop);
-      persistedFrameStripScrollTop = targetPhysicalTop;
+      lastScrollTopRef.current = appliedTop;
+      setScrollTop(appliedTop);
+      writePersistedStripState(persistenceKey, { scrollTop: appliedTop });
     },
-    [totalCount, activeRowHeight, scrollScale]
+    [maxVirtualScroll, persistenceKey]
+  );
+
+  const scrollToFrameIndex = useCallback(
+    (targetIdx: number, markFast = false, align: 'top' | 'center' | 'proportional' = 'top') => {
+      if (totalCount === 0) return;
+      const clampedIdx = Math.max(0, Math.min(totalCount - 1, targetIdx));
+      const el = containerRef.current;
+      const vpH = el && el.clientHeight > 0 ? el.clientHeight : viewportHeight;
+      let targetLogicalTop = 0;
+      if (align === 'proportional') {
+        const ratio = totalCount <= 1 ? 0 : clampedIdx / (totalCount - 1);
+        targetLogicalTop = ratio * maxRawScroll;
+      } else if (align === 'center') {
+        targetLogicalTop = Math.max(
+          0,
+          Math.min(maxRawScroll, clampedIdx * activeRowHeight - Math.max(0, (vpH - activeRowHeight) * 0.35))
+        );
+      } else {
+        targetLogicalTop = Math.max(0, Math.min(maxRawScroll, clampedIdx * activeRowHeight));
+      }
+      const targetPhysicalTop = scrollScale > 1 ? targetLogicalTop / scrollScale : targetLogicalTop;
+      applyScrollTop(targetPhysicalTop, markFast);
+    },
+    [totalCount, activeRowHeight, viewportHeight, maxRawScroll, scrollScale, applyScrollTop]
   );
 
   // Selected frame lookup for persistent restoration & header badge
@@ -156,66 +275,105 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     };
   }, [selectedFrameId, frames, totalCount, hasPage1InSet]);
 
-  // Restore scroll position & ensure the selected frame is visible when the Captured Frames sidebar is opened or selection changes
+  // Restore scrollTop & re-measure viewport whenever keep-alive tab becomes visible again
+  useEffect(() => {
+    const becameActive = isActive && !wasActiveRef.current;
+    wasActiveRef.current = isActive;
+    if (!becameActive) return;
+
+    const raf = window.requestAnimationFrame(() => {
+      const el = containerRef.current;
+      if (!el) return;
+      if (el.clientHeight > 0) {
+        setViewportHeight(el.clientHeight);
+      }
+      const persisted = readPersistedStripState(persistenceKey);
+      // If selected frame changed while this tab was hidden, ensure it is brought cleanly into view
+      if (selectedFrameInfo && selectedFrameId && selectedFrameId !== persisted.lastScrolledFrameId) {
+        writePersistedStripState(persistenceKey, { lastScrolledFrameId: selectedFrameId });
+        const vpH = el.clientHeight > 0 ? el.clientHeight : viewportHeight;
+        const selLogicalTop = selectedFrameInfo.index * activeRowHeight;
+        const curLogicalTop = desiredScrollTopRef.current * scrollScale;
+        const alreadyVisible =
+          selLogicalTop >= curLogicalTop &&
+          selLogicalTop + activeRowHeight <= curLogicalTop + vpH;
+        if (!alreadyVisible) {
+          scrollToFrameIndex(selectedFrameInfo.index, false, 'center');
+          return;
+        }
+      }
+      const domMax = Math.max(0, el.scrollHeight - el.clientHeight);
+      const restoreTop = Math.max(0, Math.min(domMax, desiredScrollTopRef.current));
+      el.scrollTop = restoreTop;
+      setScrollTop(restoreTop);
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [
+    isActive,
+    persistenceKey,
+    selectedFrameId,
+    selectedFrameInfo,
+    activeRowHeight,
+    scrollScale,
+    viewportHeight,
+    scrollToFrameIndex,
+  ]);
+
+  // Restore scroll position & ensure the selected frame is visible when opened or selection changes
   useEffect(() => {
     const el = containerRef.current;
     if (!el || totalCount === 0) return;
 
     const currentVpHeight = el.clientHeight > 0 ? el.clientHeight : viewportHeight;
+    const persisted = readPersistedStripState(persistenceKey);
 
-    // 1. On initial mount (when Captured Frames sidebar is opened), restore saved scrollTop or center the selected frame
+    // 1. On initial mount (or project switch), restore saved scrollTop or center the selected frame
     if (!didRestoreMountScrollRef.current) {
       didRestoreMountScrollRef.current = true;
+      const savedTop = Math.max(0, Math.min(maxVirtualScroll, persisted.scrollTop));
       if (selectedFrameInfo) {
         const selLogicalTop = selectedFrameInfo.index * activeRowHeight;
-        const savedLogicalTop = persistedFrameStripScrollTop * scrollScale;
+        const savedLogicalTop = savedTop * scrollScale;
         const isSelectedInSavedView =
-          persistedFrameStripScrollTop > 0 &&
+          savedTop > 0 &&
           selLogicalTop >= savedLogicalTop - activeRowHeight * 0.5 &&
           selLogicalTop + activeRowHeight <= savedLogicalTop + currentVpHeight + activeRowHeight * 0.5;
 
         if (isSelectedInSavedView) {
-          el.scrollTop = persistedFrameStripScrollTop;
-          setScrollTop(persistedFrameStripScrollTop);
+          applyScrollTop(savedTop, false);
         } else {
-          const centeredLogicalTop = Math.max(
-            0,
-            selLogicalTop - Math.max(0, (currentVpHeight - activeRowHeight) * 0.35)
-          );
-          const targetPhysicalTop = scrollScale > 1 ? centeredLogicalTop / scrollScale : centeredLogicalTop;
-          el.scrollTop = targetPhysicalTop;
-          setScrollTop(targetPhysicalTop);
-          persistedFrameStripScrollTop = targetPhysicalTop;
+          scrollToFrameIndex(selectedFrameInfo.index, false, 'center');
         }
-        persistedLastScrolledFrameId = selectedFrameId;
+        writePersistedStripState(persistenceKey, { lastScrolledFrameId: selectedFrameId });
         return;
       }
 
-      if (persistedFrameStripScrollTop > 0) {
-        el.scrollTop = persistedFrameStripScrollTop;
-        setScrollTop(persistedFrameStripScrollTop);
+      if (savedTop > 0) {
+        applyScrollTop(savedTop, false);
       }
       return;
     }
 
-    // 2. When selectedFrameId changes while the sidebar is open, keep it in view if outside current viewport
-    if (selectedFrameInfo && selectedFrameId !== persistedLastScrolledFrameId && !isThumbDragging) {
-      persistedLastScrolledFrameId = selectedFrameId;
+    // 2. When selectedFrameId changes while active (or synced), keep it in view if outside current viewport
+    if (
+      selectedFrameInfo &&
+      selectedFrameId !== persisted.lastScrolledFrameId &&
+      !isThumbDragging &&
+      !isSliderDragging
+    ) {
+      if (!isActive) {
+        // Defer DOM scroll until tab becomes visible (keep persisted.lastScrolledFrameId stale so becameActive centers it)
+        return;
+      }
+      writePersistedStripState(persistenceKey, { lastScrolledFrameId: selectedFrameId });
       const selLogicalTop = selectedFrameInfo.index * activeRowHeight;
-      const currentLogicalTop = el.scrollTop * scrollScale;
+      const currentLogicalTop = (el.clientHeight > 0 ? el.scrollTop : desiredScrollTopRef.current) * scrollScale;
       const isVisibleNow =
         selLogicalTop >= currentLogicalTop &&
         selLogicalTop + activeRowHeight <= currentLogicalTop + currentVpHeight;
 
       if (!isVisibleNow) {
-        const centeredLogicalTop = Math.max(
-          0,
-          selLogicalTop - Math.max(0, (currentVpHeight - activeRowHeight) * 0.35)
-        );
-        const targetPhysicalTop = scrollScale > 1 ? centeredLogicalTop / scrollScale : centeredLogicalTop;
-        el.scrollTop = targetPhysicalTop;
-        setScrollTop(targetPhysicalTop);
-        persistedFrameStripScrollTop = targetPhysicalTop;
+        scrollToFrameIndex(selectedFrameInfo.index, false, 'center');
       }
     }
   }, [
@@ -225,7 +383,13 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     activeRowHeight,
     scrollScale,
     viewportHeight,
+    maxVirtualScroll,
     isThumbDragging,
+    isSliderDragging,
+    isActive,
+    persistenceKey,
+    applyScrollTop,
+    scrollToFrameIndex,
   ]);
 
   const handleScroll = useCallback(
@@ -238,22 +402,23 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
 
       lastScrollTimeRef.current = now;
       lastScrollTopRef.current = nextTop;
+      desiredScrollTopRef.current = nextTop;
 
       setScrollTop(nextTop);
-      persistedFrameStripScrollTop = nextTop;
+      writePersistedStripState(persistenceKey, { scrollTop: nextTop });
 
-      // Mark as fast scrolling when velocity > 1.8px/ms or thumb is being dragged
-      if (velocityPxPerMs > 1.8 || isThumbDragging) {
+      // Mark as fast scrolling when velocity > 1.8px/ms or thumb/slider is being dragged
+      if (velocityPxPerMs > 1.8 || isThumbDragging || isSliderDragging) {
         setIsFastScrolling(true);
       }
       if (scrollHideTimerRef.current) window.clearTimeout(scrollHideTimerRef.current);
       scrollHideTimerRef.current = window.setTimeout(() => {
-        if (!isThumbDragging) {
+        if (!isThumbDragging && !isSliderDragging) {
           setIsFastScrolling(false);
         }
       }, 220);
     },
-    [isThumbDragging]
+    [isThumbDragging, isSliderDragging, persistenceKey]
   );
 
   const handleMouseDown = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
@@ -279,28 +444,23 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
           0,
           Math.min(el.scrollHeight - el.clientHeight, el.scrollTop + e.deltaY * multiplier)
         );
-        el.scrollTop = nextTop;
-        setScrollTop(nextTop);
-        setIsFastScrolling(true);
-        if (scrollHideTimerRef.current) window.clearTimeout(scrollHideTimerRef.current);
-        scrollHideTimerRef.current = window.setTimeout(() => {
-          setIsFastScrolling(false);
-        }, 250);
+        applyScrollTop(nextTop, true);
       }
     },
-    []
+    [applyScrollTop]
   );
 
-  // Windowed virtual scroller indices
-  const effectiveOverscan = isFastScrolling || isThumbDragging ? 4 : overscan;
+  // Windowed virtual scroller indices (endless scrolling window)
+  const isActivelyFastScrolling = isFastScrolling || isThumbDragging || isSliderDragging;
+  const effectiveOverscan = isActivelyFastScrolling ? 4 : overscan;
   const startIndex = Math.max(0, Math.floor(logicalScrollTop / activeRowHeight) - effectiveOverscan);
   const endIndex = Math.min(
-    totalCount - 1,
+    Math.max(0, totalCount - 1),
     Math.ceil((logicalScrollTop + viewportHeight) / activeRowHeight) + effectiveOverscan
   );
 
   // Offset applied so items in visibleSlice always align with the physical scroll position
-  const sliceAnchorOffsetPx = scrollTop - logicalScrollTop;
+  const sliceAnchorOffsetPx = clampedScrollTop - logicalScrollTop;
 
   const visibleSlice = useMemo(() => {
     if (totalCount === 0 || endIndex < startIndex) return [];
@@ -312,16 +472,40 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     return items;
   }, [frames, totalCount, startIndex, endIndex]);
 
-  // Compute current indicator frame & line for floating badge and scrubber bar
+  // Warm the decoded thumbnail LRU cache around the current viewport during idle moments
+  useEffect(() => {
+    if (!isActive || isCompactMode || isActivelyFastScrolling || totalCount === 0) return;
+    const timer = window.setTimeout(() => {
+      const urls: string[] = [];
+      const aheadStart = Math.max(0, startIndex - 6);
+      const aheadEnd = Math.min(totalCount - 1, endIndex + 10);
+      for (let i = aheadStart; i <= aheadEnd; i++) {
+        const f = frames[i];
+        if (f?.frame_id) {
+          urls.push(buildFrameThumbnailUrl(apiBase, f.frame_id));
+        }
+      }
+      if (urls.length > 0) {
+        prefetchFrameThumbnails(urls);
+      }
+    }, 110);
+    return () => window.clearTimeout(timer);
+  }, [isActive, isCompactMode, isActivelyFastScrolling, totalCount, startIndex, endIndex, frames, apiBase]);
+
+  // Compute current indicator frame & line for floating badge and horizontal fader bar
   const indicatorInfo = useMemo(() => {
     if (totalCount === 0) {
       return { focusIdx: 0, pageNum: 1, lineNum: 1, totalLinesCount: totalLines || 0, ratio: 0 };
     }
-    const ratio = Math.max(0, Math.min(1, scrollTop / maxVirtualScroll));
-    const focusIdx = Math.min(
-      totalCount - 1,
-      Math.max(0, Math.floor((logicalScrollTop + viewportHeight * 0.25) / activeRowHeight))
-    );
+    const ratio =
+      maxVirtualScroll > 0
+        ? Math.max(0, Math.min(1, clampedScrollTop / maxVirtualScroll))
+        : 0;
+    // Proportional focusIdx aligns 1:1 with the horizontal range fader across 0..totalCount-1 with zero bounce-back
+    const focusIdx =
+      totalCount <= 1
+        ? 0
+        : Math.min(totalCount - 1, Math.max(0, Math.round(ratio * (totalCount - 1))));
     const currentFrame = frames[focusIdx] || frames[0];
     const isVeryFirst = focusIdx === 0;
     const pageNum =
@@ -345,11 +529,8 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
   }, [
     frames,
     totalCount,
-    activeRowHeight,
-    scrollTop,
-    logicalScrollTop,
+    clampedScrollTop,
     maxVirtualScroll,
-    viewportHeight,
     totalLines,
     hasPage1InSet,
   ]);
@@ -390,7 +571,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
       }
 
       if (targetIdx < 0) targetIdx = totalCount - 1;
-      scrollToFrameIndex(targetIdx, false);
+      scrollToFrameIndex(targetIdx, false, 'center');
       const targetFrame = frames[targetIdx];
       if (targetFrame) {
         onSelectFrame(targetFrame);
@@ -405,23 +586,28 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     const currentIdx = selectedFrameInfo ? selectedFrameInfo.index : indicatorInfo.focusIdx;
     const nextCompact = !isCompactMode;
     setIsCompactMode(nextCompact);
-    persistedFrameStripCompact = nextCompact;
+    writePersistedStripState(persistenceKey, { compact: nextCompact });
     window.requestAnimationFrame(() => {
       const el = containerRef.current;
       if (!el) return;
+      const vpH = el.clientHeight > 0 ? el.clientHeight : viewportHeight;
       const nextRowH = nextCompact ? COMPACT_ROW_HEIGHT : rowHeight;
       const nextRawTotal = totalCount * nextRowH;
-      const nextVirtTotal = Math.max(viewportHeight, Math.min(MAX_VIRTUAL_SCROLL_HEIGHT_PX, nextRawTotal));
+      const nextVirtTotal = Math.max(vpH, Math.min(MAX_VIRTUAL_SCROLL_HEIGHT_PX, nextRawTotal));
+      const nextMaxRaw = Math.max(0, nextRawTotal - vpH);
+      const nextMaxVirt = Math.max(0, nextVirtTotal - vpH);
       const nextScale =
-        nextRawTotal > MAX_VIRTUAL_SCROLL_HEIGHT_PX
-          ? Math.max(1, nextRawTotal - viewportHeight) / Math.max(1, nextVirtTotal - viewportHeight)
+        nextRawTotal > MAX_VIRTUAL_SCROLL_HEIGHT_PX && nextMaxVirt > 0
+          ? nextMaxRaw / nextMaxVirt
           : 1;
-      const nextTop = (currentIdx * nextRowH) / nextScale;
+      const nextLogical = Math.max(0, Math.min(nextMaxRaw, currentIdx * nextRowH));
+      const nextTop = Math.max(0, Math.min(nextMaxVirt, Math.round(nextLogical / nextScale)));
       el.scrollTop = nextTop;
-      setScrollTop(nextTop);
-      persistedFrameStripScrollTop = nextTop;
+      desiredScrollTopRef.current = el.scrollTop;
+      setScrollTop(el.scrollTop);
+      writePersistedStripState(persistenceKey, { scrollTop: el.scrollTop });
     });
-  }, [selectedFrameInfo, indicatorInfo.focusIdx, isCompactMode, rowHeight, totalCount, viewportHeight]);
+  }, [selectedFrameInfo, indicatorInfo.focusIdx, isCompactMode, rowHeight, totalCount, viewportHeight, persistenceKey]);
 
   const badgeTopPx = Math.max(
     64,
@@ -433,8 +619,9 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
       className="virtualized-strip-wrapper"
       style={{
         position: 'relative',
-        flex: 1,
+        flex: '1 1 0%',
         minHeight: 0,
+        height: 0,
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
@@ -448,7 +635,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
               type="button"
               className="scrubber-step-btn"
               title="Jump to Page 1 (Top)"
-              onClick={() => scrollToFrameIndex(0, false)}
+              onClick={() => scrollToFrameIndex(0, false, 'top')}
             >
               <ChevronsUp size={11} />
               <span>1</span>
@@ -457,21 +644,30 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
               type="button"
               className="scrubber-step-btn"
               title="Back 100 Pages"
-              onClick={() => scrollToFrameIndex(indicatorInfo.focusIdx - 100, true)}
+              onClick={() => scrollToFrameIndex(indicatorInfo.focusIdx - 100, true, 'proportional')}
             >
               -100
             </button>
             <input
               type="range"
               className="frame-strip-range-slider"
+              data-testid="frame-strip-range-slider"
               min={0}
               max={Math.max(0, totalCount - 1)}
               value={indicatorInfo.focusIdx}
               title={`Scrub Pages 1 .. ${totalCount} (Current: Page ${indicatorInfo.pageNum}, Line ${indicatorInfo.lineNum})`}
+              onPointerDown={() => {
+                setIsSliderDragging(true);
+                setIsFastScrolling(true);
+              }}
+              onMouseDown={() => {
+                setIsSliderDragging(true);
+                setIsFastScrolling(true);
+              }}
               onChange={(e) => {
                 const idx = parseInt(e.target.value, 10);
                 if (!isNaN(idx)) {
-                  scrollToFrameIndex(idx, true);
+                  scrollToFrameIndex(idx, true, 'proportional');
                 }
               }}
             />
@@ -479,7 +675,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
               type="button"
               className="scrubber-step-btn"
               title="Forward 100 Pages"
-              onClick={() => scrollToFrameIndex(indicatorInfo.focusIdx + 100, true)}
+              onClick={() => scrollToFrameIndex(indicatorInfo.focusIdx + 100, true, 'proportional')}
             >
               +100
             </button>
@@ -487,7 +683,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
               type="button"
               className="scrubber-step-btn"
               title={`Jump to Last Page (${totalCount})`}
-              onClick={() => scrollToFrameIndex(totalCount - 1, false)}
+              onClick={() => scrollToFrameIndex(totalCount - 1, false, 'proportional')}
             >
               <span>{totalCount}</span>
               <ChevronsDown size={11} />
@@ -497,6 +693,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
           <div className="frame-strip-jump-row">
             <span
               className="scrubber-position-readout"
+              data-testid="frame-strip-position-readout"
               title="Hold Shift+Wheel or Alt+Wheel for 12x turbo scroll"
             >
               Pg <strong>{indicatorInfo.pageNum}</strong>/{totalCount} • Ln{' '}
@@ -556,13 +753,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
                 cursor: 'pointer',
               }}
               onClick={() => {
-                const el = containerRef.current;
-                const vpH = el && el.clientHeight > 0 ? el.clientHeight : viewportHeight;
-                const centeredIdx = Math.max(
-                  0,
-                  selectedFrameInfo.index - Math.floor(vpH / activeRowHeight / 3)
-                );
-                scrollToFrameIndex(centeredIdx, false);
+                scrollToFrameIndex(selectedFrameInfo.index, false, 'center');
               }}
               title="Click to center the currently selected frame in the Captured Frames list"
               data-testid="selected-frame-status-pill"
@@ -665,7 +856,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
                     reprocessingFrameId={reprocessingFrameId}
                     deletingFrameId={deletingFrameId}
                     defaultVisible={true}
-                    isFastScrolling={isFastScrolling || isThumbDragging}
+                    isFastScrolling={isActivelyFastScrolling}
                     compact={isCompactMode}
                     onClick={() => onSelectFrame(f)}
                     onDoubleClick={(e) => onDoubleClickFrame(f, e)}
@@ -683,9 +874,9 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
       </div>
 
       {/* Fast-scroll floating indicator badge */}
-      {totalCount > 0 && (isFastScrolling || isThumbDragging) && (
+      {totalCount > 0 && isActivelyFastScrolling && (
         <div
-          className={`fast-scroll-indicator-badge ${isThumbDragging ? 'thumb-dragging' : ''}`}
+          className={`fast-scroll-indicator-badge ${isThumbDragging || isSliderDragging ? 'thumb-dragging' : ''}`}
           style={{ top: `${badgeTopPx}px` }}
           data-testid="frame-strip-scroll-badge"
         >

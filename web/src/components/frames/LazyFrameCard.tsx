@@ -1,7 +1,101 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Coins, ArrowDown, RotateCw, MoveVertical, ListTree, Trash2, Image as ImageIcon } from 'lucide-react';
 
-const loadedThumbnailCache = new Set<string>();
+// Bounded LRU decoded-image cache so Chromium retains recently viewed WebP thumbnails
+// hot in memory during fast fader scrubbing and endless virtualized scrolling.
+const MAX_DECODED_THUMB_CACHE = 512;
+const MAX_CONCURRENT_PREFETCHES = 4;
+
+const decodedThumbnailCache = new Map<string, HTMLImageElement>();
+const failedThumbnailCache = new Set<string>();
+const prefetchQueue: string[] = [];
+const prefetchQueuedSet = new Set<string>();
+let activePrefetches = 0;
+
+export function buildFrameThumbnailUrl(apiBase: string, frameId: string): string {
+  return `${apiBase}/api/frames/${encodeURIComponent(frameId)}/thumbnail?w=384&h=216&q=80&fmt=webp`;
+}
+
+export function isThumbnailCached(url: string): boolean {
+  const existing = decodedThumbnailCache.get(url);
+  if (!existing) return false;
+  // Refresh LRU recency
+  decodedThumbnailCache.delete(url);
+  decodedThumbnailCache.set(url, existing);
+  return true;
+}
+
+export function markThumbnailLoaded(url: string, imgEl?: HTMLImageElement | null): void {
+  failedThumbnailCache.delete(url);
+  let cachedImg = decodedThumbnailCache.get(url);
+  if (cachedImg) {
+    decodedThumbnailCache.delete(url);
+  } else if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+    cachedImg = imgEl;
+  } else {
+    const holder = new Image();
+    holder.src = url;
+    cachedImg = holder;
+  }
+  decodedThumbnailCache.set(url, cachedImg);
+  while (decodedThumbnailCache.size > MAX_DECODED_THUMB_CACHE) {
+    const oldestKey = decodedThumbnailCache.keys().next().value;
+    if (!oldestKey) break;
+    decodedThumbnailCache.delete(oldestKey);
+  }
+}
+
+export function getThumbnailCacheSize(): number {
+  return decodedThumbnailCache.size;
+}
+
+function drainPrefetchQueue(): void {
+  while (activePrefetches < MAX_CONCURRENT_PREFETCHES && prefetchQueue.length > 0) {
+    const nextUrl = prefetchQueue.shift();
+    if (!nextUrl) continue;
+    prefetchQueuedSet.delete(nextUrl);
+    if (decodedThumbnailCache.has(nextUrl) || failedThumbnailCache.has(nextUrl)) {
+      continue;
+    }
+    activePrefetches += 1;
+    const img = new Image();
+    img.decoding = 'async';
+    const done = (ok: boolean) => {
+      activePrefetches = Math.max(0, activePrefetches - 1);
+      if (ok) {
+        markThumbnailLoaded(nextUrl, img);
+      } else {
+        failedThumbnailCache.add(nextUrl);
+      }
+      drainPrefetchQueue();
+    };
+    img.onload = () => {
+      if (typeof img.decode === 'function') {
+        img.decode().catch(() => {}).finally(() => done(true));
+      } else {
+        done(true);
+      }
+    };
+    img.onerror = () => done(false);
+    img.src = nextUrl;
+  }
+}
+
+export function prefetchFrameThumbnails(urls: string[]): void {
+  for (const url of urls) {
+    if (!url || decodedThumbnailCache.has(url) || failedThumbnailCache.has(url) || prefetchQueuedSet.has(url)) {
+      continue;
+    }
+    // Keep queue bounded to most recent prefetch batch
+    if (prefetchQueue.length >= 24) {
+      const dropped = prefetchQueue.shift();
+      if (dropped) prefetchQueuedSet.delete(dropped);
+    }
+    prefetchQueue.push(url);
+    prefetchQueuedSet.add(url);
+  }
+  drainPrefetchQueue();
+}
 
 export interface FrameItem {
   frame_id: string;
@@ -59,16 +153,20 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
   onDelete,
 }) => {
   // Always use JIT WebP thumbnail endpoint in list views; never transmit full-resolution PNGs
-  const thumbUrl = `${apiBase}/api/frames/${encodeURIComponent(frame.frame_id)}/thumbnail?w=384&h=216&q=80&fmt=webp`;
-  const isAlreadyCached = loadedThumbnailCache.has(thumbUrl);
+  const thumbUrl = buildFrameThumbnailUrl(apiBase, frame.frame_id);
+  const isAlreadyCached = isThumbnailCached(thumbUrl);
 
   const [isVisible, setIsVisible] = useState<boolean>(() => isAlreadyCached || (defaultVisible && !isFastScrolling));
   const [imgError, setImgError] = useState(false);
   const cardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    setImgError(false);
+  }, [thumbUrl]);
+
+  useEffect(() => {
     if (compact) return;
-    if (loadedThumbnailCache.has(thumbUrl)) {
+    if (isThumbnailCached(thumbUrl)) {
       setIsVisible(true);
       return;
     }
@@ -77,10 +175,10 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
         setIsVisible(true);
         return;
       }
-      // Defer image network request during high-velocity scrollbar scrubbing so intermediate frames don't flood HTTP pool
+      // Defer uncached image fetches during high-velocity scrubbing so intermediate frames don't flood HTTP pool
       const timer = window.setTimeout(() => {
         setIsVisible(true);
-      }, 75);
+      }, 65);
       return () => window.clearTimeout(timer);
     }
 
@@ -229,12 +327,13 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
             alt={frame.frame_id}
             width={384}
             height={216}
-            loading="lazy"
+            loading={defaultVisible ? 'eager' : 'lazy'}
             decoding="async"
-            onLoad={() => {
-              loadedThumbnailCache.add(thumbUrl);
+            onLoad={(e) => {
+              markThumbnailLoaded(thumbUrl, e.currentTarget);
             }}
             onError={() => {
+              failedThumbnailCache.add(thumbUrl);
               setImgError(true);
             }}
           />

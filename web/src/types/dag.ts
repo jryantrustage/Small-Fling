@@ -784,6 +784,29 @@ export interface CrossSurfaceAnalyzerTarget {
   viewMode?: 'editor' | 'diff' | 'lineage' | 'bridge';
 }
 
+export interface CrossSurfaceLineSync {
+  /** Monotonically increasing sequence number for deduplication & echo-loop prevention */
+  seq: number;
+  /** Which surface originated this line selection change */
+  source: 'ocr_inspector' | 'analyzer_reproduced_md' | 'analyzer_editor';
+  /** Active project ID when emitted */
+  projectId?: string;
+  /** Source frame ID containing the gutter line */
+  frameId?: string;
+  /** Part number within a multi-part bundle (1-based) */
+  partNumber?: number;
+  /** Part-specific project ID */
+  partProjectId?: string;
+  /** Part-local gutter line number shown in the OCR frame */
+  gutterLine?: number;
+  /** Global stitched bundle markdown line number */
+  bundleLine?: number;
+  /** Normalized VFS relative file path */
+  filePath?: string;
+  /** 1-based line inside the VFS file (null for non-code markdown rows like tags/headings) */
+  fileLine?: number | null;
+}
+
 export interface FileAttributeAuditItem {
   file_path: string;
   renamed_from?: string | null;
@@ -885,6 +908,8 @@ export interface ReproducedMarkdownBlock {
   part_number: number;
   tag_start_md_line: number;
   end_md_line: number;
+  window_start_bundle_line?: number;
+  window_end_bundle_line?: number;
   expected_size: number;
   actual_size: number;
   expected_lines: number;
