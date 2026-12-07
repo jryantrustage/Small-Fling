@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   FolderTree, FileCode, Search, CheckCircle2, AlertTriangle, XCircle,
   Save, RotateCw, Eye, Play, Sparkles, Terminal, ExternalLink, Layers,
-  GitCompare, Network, Code2, Link2
+  GitCompare, Network, Code2, Link2, ScanLine
 } from 'lucide-react';
 import type {
   BundleAttributeAudit,
@@ -24,6 +24,7 @@ import {
   HierarchicalLineageMapPanel,
 } from './OcrDiffAndLineagePanels';
 import { ReproducedMdVfsBridgePanel } from './ReproducedMdVfsBridgePanel';
+import { InlineMdAndScanSplitPanel } from '../common/InlineMdAndScanSplitPanel';
 import { loadAnalyzerSandboxState, saveAnalyzerSandboxState } from '../../utils/workspaceStateStore';
 
 export interface AnalyzerSandboxWorkspaceProps {
@@ -167,8 +168,17 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [isRunningAnalyzerDag, setIsRunningAnalyzerDag] = useState(false);
   const [isSavingFile, setIsSavingFile] = useState(false);
 
-  // Original Screen Capture Loupe state
+  // Original Screen Capture Loupe & Inline Reproduced MD + Scanned Line Split Dock state
   const [showLoupe, setShowLoupe] = useState<boolean>(() => savedInit.showLoupe ?? true);
+  const [showInlineMdScanPanel, setShowInlineMdScanPanel] = useState<boolean>(
+    () => savedInit.showInlineMdScanPanel ?? false
+  );
+  const [inlineMdScanPanelHeight, setInlineMdScanPanelHeight] = useState<number>(
+    () => savedInit.inlineMdScanPanelHeight ?? 250
+  );
+  const [inlineScanViewMode, setInlineScanViewMode] = useState<'context' | 'full'>(
+    () => savedInit.inlineScanViewMode ?? 'context'
+  );
   const [loupeData, setLoupeData] = useState<LineLoupeData | null>(null);
   const [isLoadingLoupe, setIsLoadingLoupe] = useState(false);
 
@@ -177,6 +187,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [workspaceVersion, setWorkspaceVersion] = useState(0);
   const editorContainerRef = useRef<HTMLDivElement>(null);
   const vfsTreeRef = useRef<HTMLDivElement>(null);
+  const [editorScrollTop, setEditorScrollTop] = useState<number>(() => savedInit.editorScrollTop ?? 0);
   const savedVfsTreeScrollTopRef = useRef<number>(savedInit.vfsTreeScrollTop ?? 0);
   const savedEditorScrollTopRef = useRef<number>(savedInit.editorScrollTop ?? 0);
   const prevEffectivePidRef = useRef<string>(effectivePid);
@@ -245,6 +256,15 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     if (isRealProjectSwitch || restored.selectedBundleLine !== undefined) setSelectedBundleLine(restored.selectedBundleLine ?? null);
     if (isRealProjectSwitch || restored.fileSearchQuery !== undefined) setFileSearchQuery(restored.fileSearchQuery ?? '');
     if (isRealProjectSwitch || restored.showLoupe !== undefined) setShowLoupe(restored.showLoupe ?? true);
+    if (isRealProjectSwitch || restored.showInlineMdScanPanel !== undefined) {
+      setShowInlineMdScanPanel(restored.showInlineMdScanPanel ?? false);
+    }
+    if (isRealProjectSwitch || restored.inlineMdScanPanelHeight !== undefined) {
+      setInlineMdScanPanelHeight(restored.inlineMdScanPanelHeight ?? 250);
+    }
+    if (isRealProjectSwitch || restored.inlineScanViewMode !== undefined) {
+      setInlineScanViewMode(restored.inlineScanViewMode ?? 'context');
+    }
     if (isRealProjectSwitch || restored.vfsTreeScrollTop !== undefined) savedVfsTreeScrollTopRef.current = restored.vfsTreeScrollTop ?? 0;
     if (isRealProjectSwitch || restored.editorScrollTop !== undefined) savedEditorScrollTopRef.current = restored.editorScrollTop ?? 0;
   }, [effectivePid]);
@@ -260,9 +280,13 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
       selectedBundleLine,
       fileSearchQuery,
       showLoupe,
+      showInlineMdScanPanel,
+      inlineMdScanPanelHeight,
+      inlineScanViewMode,
     });
   }, [
     effectivePid,
+    projectId,
     centerViewMode,
     activeCategoryFilter,
     selectedFilePath,
@@ -270,6 +294,9 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     selectedBundleLine,
     fileSearchQuery,
     showLoupe,
+    showInlineMdScanPanel,
+    inlineMdScanPanelHeight,
+    inlineScanViewMode,
   ]);
 
   const applyWorkspacePayload = useCallback((data: any) => {
@@ -476,9 +503,18 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           nextViewMode === 'editor' ? 'analyzer_editor' : 'analyzer_reproduced_md'
         );
       }
+      const edRowH = 24;
+      const targetScrollTop = Math.max(0, (targetLine - 8) * edRowH);
+      savedEditorScrollTopRef.current = targetScrollTop;
+      setEditorScrollTop(targetScrollTop);
       setTimeout(() => {
-        const rowEl = document.getElementById(`monaco-line-${targetLine}`);
-        rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (editorContainerRef.current) {
+          editorContainerRef.current.scrollTop = targetScrollTop;
+        }
+        window.requestAnimationFrame(() => {
+          const rowEl = document.getElementById(`monaco-line-${targetLine}`);
+          rowEl?.scrollIntoView({ behavior: 'auto', block: 'center' });
+        });
       }, 45);
     },
     [emitFileLineSync]
@@ -774,14 +810,113 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     currentLineRecord?.bundle_line ||
     (activeFile ? activeFile.start_md_line + focusedFileLine : 0);
 
+  const activePartNumber = currentLineRecord?.part_number ?? activeFile?.part_number ?? 1;
+  const activePartEntry = useMemo(() => {
+    const parts = hierarchicalLineMap?.parts || [];
+    return parts.find((p) => p.part_number === activePartNumber) || parts[0] || null;
+  }, [hierarchicalLineMap, activePartNumber]);
+  const activePartOffset = activePartEntry ? Math.max(0, (activePartEntry.bundle_start_line || 1) - 1) : 0;
+
+  const resolvedActiveGutterLine =
+    currentLineRecord?.image_gutter_line ||
+    currentLineRecord?.part_line ||
+    (currentGlobalMdLine > 0 ? Math.max(1, currentGlobalMdLine - activePartOffset) : 1);
+
+  const resolvedActiveFrameId = useMemo(() => {
+    if (loupeData && loupeData.global_md_line === currentGlobalMdLine && loupeData.frame_id) {
+      return loupeData.frame_id;
+    }
+    if (currentLineRecord?.frame_id) return currentLineRecord.frame_id;
+    const l2f = lineToFrameMap[String(currentGlobalMdLine)];
+    if (typeof l2f === 'string' && l2f) return l2f;
+    if (l2f && typeof l2f === 'object' && l2f.frame_id) return String(l2f.frame_id);
+    const srcFrames = activeFile?.source_frame_ids || [];
+    for (const sfid of srcFrames) {
+      const m = /^frame_(\d+)_(\d+)/.exec(sfid);
+      if (m) {
+        const lo = Number(m[1]);
+        const hi = Number(m[2]);
+        if (resolvedActiveGutterLine >= lo && resolvedActiveGutterLine <= hi) {
+          return sfid;
+        }
+      }
+    }
+    return loupeData?.frame_id || srcFrames[0] || '';
+  }, [loupeData, currentGlobalMdLine, currentLineRecord?.frame_id, lineToFrameMap, activeFile?.source_frame_ids, resolvedActiveGutterLine]);
+
+  // Fast reverse lookup: gutter/part line -> VFS file line for inline Reproduced MD row badges
+  const gutterToFileLineMap = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const [flKey, rec] of Object.entries(activeFileLineMap)) {
+      const fl = Number(flKey);
+      const gl = rec?.image_gutter_line || rec?.part_line;
+      if (fl > 0 && gl && gl > 0) {
+        map.set(gl, fl);
+      }
+    }
+    if (map.size === 0 && activeFile) {
+      const contentStart = (activeFile.start_md_line || activeFile.tag_start_md_line || 1) + 1;
+      const total = Math.max(activeFile.actual_lines || 0, editorLines.length);
+      const winStart = Math.max(1, focusedFileLine - 40);
+      const winEnd = Math.min(total, focusedFileLine + 40);
+      for (let fl = winStart; fl <= winEnd; fl++) {
+        const bLn = contentStart + fl - 1;
+        const gLn = Math.max(1, bLn - activePartOffset);
+        map.set(gLn, fl);
+      }
+    }
+    return map;
+  }, [activeFileLineMap, activeFile, editorLines.length, focusedFileLine, activePartOffset]);
+
+  // Select a line directly from the inline Reproduced MD <-> Scanned Line dock without switching views
+  const handleSelectInlineDockGutterLine = useCallback(
+    (clickedGutterLn: number, clickedFrameId: string) => {
+      const targetBundleLn = activePartOffset + clickedGutterLn;
+      setSelectedBundleLine(targetBundleLn);
+      const mappedFl = gutterToFileLineMap.get(clickedGutterLn);
+      const curFile = activeFileRef.current;
+      let resolvedFl: number | null = mappedFl ?? null;
+      if (resolvedFl === null && curFile) {
+        const contentStart = (curFile.start_md_line || curFile.tag_start_md_line || 1) + 1;
+        const maxFl = Math.max(curFile.actual_lines || 0, editorLines.length);
+        const rel = targetBundleLn - contentStart + 1;
+        if (rel >= 1 && rel <= maxFl) {
+          resolvedFl = rel;
+        }
+      }
+      if (resolvedFl !== null) {
+        setFocusedFileLine(resolvedFl);
+        setSyncScrollToken((t) => t + 1);
+        window.setTimeout(() => {
+          const rowEl = document.getElementById(`monaco-line-${resolvedFl}`);
+          rowEl?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }, 30);
+      } else {
+        setSyncScrollToken((t) => t + 1);
+      }
+      onLineSelectionChangeRef.current?.({
+        source: 'analyzer_reproduced_md',
+        projectId: effectivePid,
+        frameId: clickedFrameId || undefined,
+        partNumber: activePartNumber,
+        partProjectId: activePartEntry?.project_id || undefined,
+        gutterLine: clickedGutterLn,
+        bundleLine: targetBundleLn,
+        filePath: activeFileKey || undefined,
+        fileLine: resolvedFl,
+      });
+    },
+    [activePartOffset, gutterToFileLineMap, editorLines.length, effectivePid, activePartNumber, activePartEntry?.project_id, activeFileKey]
+  );
+
   useEffect(() => {
-    if (isActive && showLoupe && currentGlobalMdLine > 0) {
+    if (isActive && (showLoupe || showInlineMdScanPanel) && currentGlobalMdLine > 0) {
       const t = window.setTimeout(() => {
         fetchLoupeForLine(currentGlobalMdLine, false, false, false);
       }, 150);
       return () => window.clearTimeout(t);
     }
-  }, [isActive, showLoupe, currentGlobalMdLine, fetchLoupeForLine]);
+  }, [isActive, showLoupe, showInlineMdScanPanel, currentGlobalMdLine, fetchLoupeForLine]);
 
   // Emit cross-surface line selection sync back to OCR Line Inspector when Reproduced Markdown selection changes
   const handleReproducedMdRowSelect = useCallback(
@@ -1322,10 +1457,33 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
             <button
               type="button"
-              className={`btn btn-sm ${showLoupe ? 'btn-primary' : 'btn-outline'}`}
-              onClick={() => setShowLoupe((v) => !v)}
+              className={`btn btn-sm ${showInlineMdScanPanel ? 'btn-primary' : 'btn-outline'}`}
+              onClick={() => setShowInlineMdScanPanel((v) => !v)}
+              data-testid="toggle-inline-md-scan-btn"
+              style={{
+                padding: '2px 8px',
+                fontSize: '10.5px',
+                borderColor: showInlineMdScanPanel ? undefined : 'rgba(0, 255, 157, 0.45)',
+                color: showInlineMdScanPanel ? undefined : '#00ff9d',
+              }}
+              title="View Reproduced Markdown & Associated Scanned Line side-by-side inline without switching views"
+            >
+              <ScanLine size={11} />
+              <span>MD + Scanned</span>
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${showLoupe && !showInlineMdScanPanel ? 'btn-primary' : 'btn-outline'}`}
+              onClick={() => {
+                if (showInlineMdScanPanel) {
+                  setShowInlineMdScanPanel(false);
+                  setShowLoupe(true);
+                } else {
+                  setShowLoupe((v) => !v);
+                }
+              }}
               style={{ padding: '2px 8px', fontSize: '10.5px' }}
-              title="Toggle Original Screen Capture Loupe for currently focused line"
+              title="Toggle compact Original Screen Capture Loupe for currently focused line"
             >
               <Eye size={11} />
               <span>Capture Loupe</span>
@@ -1344,17 +1502,17 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           </div>
         </div>
 
-        {/* Toggleable Original Screen Capture Loupe with Hierarchical Part->File->Gutter Connector */}
-        {showLoupe && activeFile && (
+        {/* Compact Toggleable Original Screen Capture Loupe (auto-yields when full Inline MD + Scanned dock is open) */}
+        {showLoupe && !showInlineMdScanPanel && activeFile && (
           <div className="capture-loupe-bar" data-testid="original-capture-loupe">
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span className="loupe-badge">
-                  LOUPE • P{currentLineRecord?.part_number ?? activeFile.part_number ?? 1}:Ln {currentLineRecord?.part_line ?? focusedFileLine} • File Ln {focusedFileLine} ➔ Bundle L{currentGlobalMdLine}
+                  LOUPE • P{activePartNumber}:Ln {resolvedActiveGutterLine} • File Ln {focusedFileLine} ➔ Bundle L{currentGlobalMdLine}
                 </span>
-                {(loupeData?.frame_id || currentLineRecord?.frame_id) && (
+                {resolvedActiveFrameId && (
                   <span style={{ fontSize: '10.5px', color: '#8b949e', fontFamily: 'var(--font-mono)' }}>
-                    Frame: <strong style={{ color: '#58a6ff' }}>{loupeData?.frame_id || currentLineRecord?.frame_id}</strong>
+                    Frame: <strong style={{ color: '#58a6ff' }}>{resolvedActiveFrameId}</strong>
                     {loupeData ? ` • Ink: ${loupeData.ink_pixels}px` : ''}
                   </span>
                 )}
@@ -1365,19 +1523,30 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => setShowInlineMdScanPanel(true)}
+                  data-testid="loupe-expand-md-scan-btn"
+                  style={{ padding: '2px 8px', fontSize: '10px', color: '#00ff9d', borderColor: 'rgba(0, 255, 157, 0.45)' }}
+                  title="Expand inline Reproduced Markdown + Scanned Frame context right here without switching views"
+                >
+                  <ScanLine size={10} />
+                  <span>View MD + Scanned Inline</span>
+                </button>
                 {onInspectSourceGutter && (
                   <SurfaceFlowConnector
                     variant="surface-jump"
                     fromLabel={`File:${focusedFileLine}`}
-                    toLabel={`Gutter L${currentLineRecord?.image_gutter_line || currentGlobalMdLine}`}
+                    toLabel={`Gutter L${resolvedActiveGutterLine}`}
                     isConnected={true}
                     isActive={true}
                     accentColor="#00ff9d"
                     title="Jump to exact source image gutter line in OCR Line Inspector"
                     onClick={() =>
                       onInspectSourceGutter(
-                        loupeData?.frame_id || currentLineRecord?.frame_id || activeFile.source_frame_ids?.[0] || '',
-                        currentLineRecord?.image_gutter_line || currentGlobalMdLine,
+                        resolvedActiveFrameId,
+                        resolvedActiveGutterLine,
                         `${activeFile.normalized_path || activeFile.path}:${focusedFileLine}`
                       )
                     }
@@ -1414,6 +1583,8 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                 <img
                   src={loupeData.cropped_data_url}
                   alt={`Capture strip L${currentGlobalMdLine}`}
+                  onClick={() => setShowInlineMdScanPanel(true)}
+                  title="Click to expand inline Reproduced Markdown + Scanned Frame context"
                   style={{
                     height: '32px',
                     maxWidth: '460px',
@@ -1421,10 +1592,16 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                     borderRadius: '4px',
                     border: '1px solid #30363d',
                     background: '#010409',
+                    cursor: 'pointer',
                   }}
                 />
-                <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: '#c9d1d9', minWidth: 0 }}>
-                  <div>
+                <div style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: '#c9d1d9', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1px' }}>
+                  {loupeData.current_ocr_text !== undefined && (
+                    <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      Reproduced MD (G{resolvedActiveGutterLine}): <code style={{ color: '#38bdf8' }}>{loupeData.current_ocr_text || '(blank)'}</code>
+                    </div>
+                  )}
+                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     RapidOCR 2x: <code style={{ color: '#00ff9d' }}>{loupeData.rapidocr_text || '(blank)'}</code>
                   </div>
                 </div>
@@ -1432,7 +1609,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             ) : (
               <div style={{ fontSize: '10.5px', color: '#8b949e', marginTop: '4px', fontFamily: 'var(--font-mono)' }}>
                 Click any line in the editor or diff to inspect its original screenshot strip from{' '}
-                <code>{currentLineRecord?.frame_id || lineToFrameMap[String(currentGlobalMdLine)]?.frame_id || 'captured frame'}</code>.
+                <code>{resolvedActiveFrameId || 'captured frame'}</code>.
               </div>
             )}
           </div>
@@ -1535,103 +1712,168 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             onInspectSourceGutter={onInspectSourceGutter}
           />
         ) : (
-          /* Monaco Virtual File Code Editor */
+          /* Monaco Virtual File Code Editor (virtualized for large 1,000–10,000+ line files) */
           <div
             ref={editorContainerRef}
             className="monaco-vfs-editor pane-scrollable-with-buffer"
             data-testid="monaco-vfs-editor"
             onScroll={(e) => {
-              savedEditorScrollTopRef.current = e.currentTarget.scrollTop;
-              saveAnalyzerSandboxState(effectivePid, { editorScrollTop: e.currentTarget.scrollTop });
+              const nextTop = e.currentTarget.scrollTop;
+              savedEditorScrollTopRef.current = nextTop;
+              setEditorScrollTop(nextTop);
+              saveAnalyzerSandboxState(effectivePid, { editorScrollTop: nextTop });
             }}
           >
             {!activeFile ? (
               <div style={{ padding: '40px', textAlign: 'center', color: '#8b949e' }}>
                 Select a file from the VFS tree to inspect and edit in Monaco.
               </div>
-            ) : (
-              editorLines.map((lineText, idx) => {
-                const fileLn = idx + 1;
-                const rec = activeFileLineMap[String(fileLn)];
-                const globalLn = rec?.bundle_line || (activeFile.start_md_line + fileLn);
-                const isFocused = focusedFileLine === fileLn;
-                const lineDiags = activeFileDiagnosticsByLine.get(fileLn) || [];
-                const hasErr = lineDiags.length > 0;
-                const recFixCount = rec
-                  ? (rec.fix_count ?? (Array.isArray(rec.fixes_applied) ? rec.fixes_applied.length : Number(rec.fixes_applied || 0)))
-                  : 0;
-                const recFixRules = rec?.fix_rules || (Array.isArray(rec?.fixes_applied) ? rec.fixes_applied : []);
-                const hasPreFix = recFixCount > 0;
-                const isCol0 = Boolean(rec?.col0_risk);
+            ) : (() => {
+              const isVirtualizedEditor = editorLines.length > 350;
+              const edRowH = 24;
+              const edStart = isVirtualizedEditor
+                ? Math.max(0, Math.floor(editorScrollTop / edRowH) - 35)
+                : 0;
+              const edEnd = isVirtualizedEditor
+                ? Math.min(editorLines.length - 1, Math.ceil((editorScrollTop + 780) / edRowH) + 35)
+                : editorLines.length - 1;
+              const topPadPx = isVirtualizedEditor ? edStart * edRowH : 0;
+              const botPadPx = isVirtualizedEditor
+                ? Math.max(0, (editorLines.length - 1 - edEnd) * edRowH)
+                : 0;
+              const sliceLines = isVirtualizedEditor
+                ? editorLines.slice(edStart, edEnd + 1)
+                : editorLines;
 
-                return (
-                  <div key={fileLn} id={`monaco-line-${fileLn}`} className="monaco-line-block">
-                    <div
-                      className={`monaco-line-row ${isFocused ? 'focused' : ''} ${hasErr ? 'has-error' : ''} ${hasPreFix ? 'has-ocr-fix' : ''}`}
-                      onClick={() => handleUserSelectEditorLine(fileLn, rec, globalLn)}
-                    >
-                      <span className="monaco-gutter-file-ln" title={`File Line ${fileLn}`}>
-                        {fileLn}
-                      </span>
-                      <span
-                        className="monaco-gutter-md-ln"
-                        title={`Part ${rec?.part_number ?? activeFile.part_number ?? 1}:Ln ${rec?.part_line ?? fileLn} • Bundle L${globalLn} • Gutter L${rec?.image_gutter_line ?? globalLn}`}
-                      >
-                        L{globalLn}
-                      </span>
-                      <span className="monaco-gutter-badges">
-                        {hasPreFix && (
+              return (
+                <>
+                  {topPadPx > 0 && <div aria-hidden="true" style={{ height: `${topPadPx}px` }} />}
+                  {sliceLines.map((lineText, localIdx) => {
+                    const idx = edStart + localIdx;
+                    const fileLn = idx + 1;
+                    const rec = activeFileLineMap[String(fileLn)];
+                    const globalLn = rec?.bundle_line || (activeFile.start_md_line + fileLn);
+                    const isFocused = focusedFileLine === fileLn;
+                    const lineDiags = activeFileDiagnosticsByLine.get(fileLn) || [];
+                    const hasErr = lineDiags.length > 0;
+                    const recFixCount = rec
+                      ? (rec.fix_count ?? (Array.isArray(rec.fixes_applied) ? rec.fixes_applied.length : Number(rec.fixes_applied || 0)))
+                      : 0;
+                    const recFixRules = rec?.fix_rules || (Array.isArray(rec?.fixes_applied) ? rec.fixes_applied : []);
+                    const hasPreFix = recFixCount > 0;
+                    const isCol0 = Boolean(rec?.col0_risk);
+
+                    return (
+                      <div key={fileLn} id={`monaco-line-${fileLn}`} className="monaco-line-block">
+                        <div
+                          className={`monaco-line-row ${isFocused ? 'focused' : ''} ${hasErr ? 'has-error' : ''} ${hasPreFix ? 'has-ocr-fix' : ''}`}
+                          onClick={() => handleUserSelectEditorLine(fileLn, rec, globalLn)}
+                        >
+                          <span className="monaco-gutter-file-ln" title={`File Line ${fileLn}`}>
+                            {fileLn}
+                          </span>
                           <span
-                            className="monaco-fix-dot"
-                            title={`Auto-fixed (${recFixCount}): ${recFixRules.join(', ')}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setCenterViewMode('diff');
-                            }}
+                            className="monaco-gutter-md-ln"
+                            title={`Part ${rec?.part_number ?? activeFile.part_number ?? 1}:Ln ${rec?.part_line ?? fileLn} • Bundle L${globalLn} • Gutter L${rec?.image_gutter_line ?? globalLn}`}
                           >
-                            ⚡
+                            L{globalLn}
                           </span>
-                        )}
-                        {isCol0 && (
-                          <span className="monaco-col0-dot" title="Column-0 Lost-Indentation Risk Line">
-                            C0
+                          <span className="monaco-gutter-badges">
+                            {hasPreFix && (
+                              <span
+                                className="monaco-fix-dot"
+                                title={`Auto-fixed (${recFixCount}): ${recFixRules.join(', ')}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setCenterViewMode('diff');
+                                }}
+                              >
+                                ⚡
+                              </span>
+                            )}
+                            {isCol0 && (
+                              <span className="monaco-col0-dot" title="Column-0 Lost-Indentation Risk Line">
+                                C0
+                              </span>
+                            )}
                           </span>
-                        )}
-                      </span>
-                      <input
-                        type="text"
-                        className="monaco-line-input"
-                        value={lineText}
-                        onFocus={() => setFocusedFileLine(fileLn)}
-                        onChange={(e) => {
-                          const next = [...editorLines];
-                          next[idx] = e.target.value;
-                          setEditorLines(next);
-                          setIsDirty(true);
-                        }}
-                        onKeyDown={(e) => {
-                          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
-                            e.preventDefault();
-                            handleSaveFile();
-                          }
-                        }}
-                        spellCheck={false}
-                      />
-                    </div>
-                    {hasErr &&
-                      lineDiags.map((d, dIdx) => (
-                        <div key={dIdx} className="monaco-inline-diagnostic">
-                          <AlertTriangle size={11} color="#f85149" />
-                          <span>
-                            [TS{d.code}] Ln {d.line}:{d.column} — {d.message}
-                          </span>
+                          <input
+                            type="text"
+                            className="monaco-line-input"
+                            value={lineText}
+                            onFocus={() => setFocusedFileLine(fileLn)}
+                            onChange={(e) => {
+                              const next = [...editorLines];
+                              next[idx] = e.target.value;
+                              setEditorLines(next);
+                              setIsDirty(true);
+                            }}
+                            onKeyDown={(e) => {
+                              if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                                e.preventDefault();
+                                handleSaveFile();
+                              }
+                            }}
+                            spellCheck={false}
+                          />
                         </div>
-                      ))}
-                  </div>
-                );
-              })
-            )}
+                        {hasErr &&
+                          lineDiags.map((d, dIdx) => (
+                            <div key={dIdx} className="monaco-inline-diagnostic">
+                              <AlertTriangle size={11} color="#f85149" />
+                              <span>
+                                [TS{d.code}] Ln {d.line}:{d.column} — {d.message}
+                              </span>
+                            </div>
+                          ))}
+                      </div>
+                    );
+                  })}
+                  {botPadPx > 0 && <div aria-hidden="true" style={{ height: `${botPadPx}px` }} />}
+                </>
+              );
+            })()}
           </div>
+        )}
+        {/* Inline Resizable Reproduced Markdown <-> Associated Scanned Line Split Dock (no view switching needed!) */}
+        {showInlineMdScanPanel && activeFile && (
+          <InlineMdAndScanSplitPanel
+            apiBase={apiBase}
+            projectId={effectivePid}
+            isActive={isActive}
+            frameId={resolvedActiveFrameId}
+            gutterLine={resolvedActiveGutterLine}
+            bundleLine={currentGlobalMdLine}
+            partNumber={activePartNumber}
+            filePath={activeFile.normalized_path || activeFile.path}
+            fileLine={focusedFileLine}
+            vfsLineText={editorLines[focusedFileLine - 1] ?? null}
+            gutterToFileLineMap={gutterToFileLineMap}
+            loupeData={loupeData}
+            isLoadingLoupe={isLoadingLoupe}
+            heightPx={inlineMdScanPanelHeight}
+            onChangeHeightPx={setInlineMdScanPanelHeight}
+            scanViewMode={inlineScanViewMode}
+            onChangeScanViewMode={setInlineScanViewMode}
+            onSelectGutterLine={handleSelectInlineDockGutterLine}
+            onReOcrCrop={() => fetchLoupeForLine(currentGlobalMdLine, true, false)}
+            onApplyReOcrPatch={() => fetchLoupeForLine(currentGlobalMdLine, false, true)}
+            canApplyReOcrPatch={Boolean(
+              loupeData?.re_transcribed_text &&
+                loupeData.re_transcribed_text !== editorLines[focusedFileLine - 1]
+            )}
+            onJumpToOcrInspector={
+              onInspectSourceGutter
+                ? () =>
+                    onInspectSourceGutter(
+                      resolvedActiveFrameId,
+                      resolvedActiveGutterLine,
+                      `${activeFile.normalized_path || activeFile.path}:${focusedFileLine}`
+                    )
+                : undefined
+            }
+            onClose={() => setShowInlineMdScanPanel(false)}
+          />
         )}
       </main>
 

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
-  Search, RotateCw, Check, Edit3, Lock, AlertTriangle, Upload, Sparkles, Eye, EyeOff, ZoomIn, ZoomOut, X
+  Search, RotateCw, Check, Edit3, Lock, AlertTriangle, Upload, Sparkles, Eye, EyeOff, ZoomIn, ZoomOut, X, FileText
 } from 'lucide-react';
 import type { FrameData, LineData } from '../../types';
 import type {
@@ -9,6 +9,7 @@ import type {
   CrossSurfaceLineSync,
   HierarchicalLineRecord,
   OcrAndCorrectionScores,
+  ReproducedMarkdownBlock,
 } from '../../types/dag';
 import { VirtualizedFrameStrip } from '../VirtualizedFrameStrip';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
@@ -160,6 +161,16 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const [showYBandOverlay, setShowYBandOverlay] = useState<boolean>(() => savedInit.showYBandOverlay ?? true);
   const [canvasZoom, setCanvasZoom] = useState<number>(() => savedInit.canvasZoom ?? 1);
   const [activeLineNumber, setActiveLineNumber] = useState<number | null>(() => savedInit.activeLineNumber ?? null);
+  const [showInlineMdDrawer, setShowInlineMdDrawer] = useState<boolean>(
+    () => savedInit.showInlineMdDrawer ?? false
+  );
+  const [inlineMdDrawerHeight, setInlineMdDrawerHeight] = useState<number>(
+    () => savedInit.inlineMdDrawerHeight ?? 215
+  );
+  const [inlineMdBlock, setInlineMdBlock] = useState<ReproducedMarkdownBlock | null>(null);
+  const [isLoadingInlineMd, setIsLoadingInlineMd] = useState(false);
+  const inlineMdScrollRef = useRef<HTMLDivElement>(null);
+  const inlineMdCacheRef = useRef<Map<string, ReproducedMarkdownBlock>>(new Map());
 
   // Inline editing & 1-click row rescan states
   const [editingLineNum, setEditingLineNum] = useState<number | null>(null);
@@ -284,6 +295,12 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     if (isRealProjectSwitch || restored.rowFilter !== undefined) setRowFilter(restored.rowFilter ?? 'all');
     if (isRealProjectSwitch || restored.viewScope !== undefined) setViewScope(restored.viewScope ?? 'frame');
     if (isRealProjectSwitch || restored.activeLineNumber !== undefined) setActiveLineNumber(restored.activeLineNumber ?? null);
+    if (isRealProjectSwitch || restored.showInlineMdDrawer !== undefined) {
+      setShowInlineMdDrawer(restored.showInlineMdDrawer ?? false);
+    }
+    if (isRealProjectSwitch || restored.inlineMdDrawerHeight !== undefined) {
+      setInlineMdDrawerHeight(restored.inlineMdDrawerHeight ?? 215);
+    }
     if (isRealProjectSwitch || restored.tableScrollTop !== undefined) {
       const tScroll = restored.tableScrollTop ?? 0;
       savedTableScrollTopRef.current = tScroll;
@@ -315,6 +332,8 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
       searchQuery,
       rowFilter,
       viewScope,
+      showInlineMdDrawer,
+      inlineMdDrawerHeight,
     });
   }, [
     projectId,
@@ -328,6 +347,8 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     searchQuery,
     rowFilter,
     viewScope,
+    showInlineMdDrawer,
+    inlineMdDrawerHeight,
   ]);
 
   // Load inspect data for selected frame (StrictMode-safe, deduplicated)
@@ -1116,6 +1137,90 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     return () => window.cancelAnimationFrame(raf1);
   }, [isActive, recomputeOverlayBeam]);
 
+  const activeLineCorr = activeLineNumber ? correlationByLine.get(activeLineNumber) || null : null;
+
+  // Fetch correlated Reproduced Markdown block on-demand when the inline MD drawer is open in OCR Inspector
+  useEffect(() => {
+    if (!isActive || !showInlineMdDrawer) return;
+    const fp = activeLineCorr?.file_path?.replace(/^\/+/, '');
+    if (!fp) {
+      setInlineMdBlock(null);
+      return;
+    }
+    const pid = projectId || 'default';
+    const focusFl = activeLineCorr?.file_line || 1;
+    const focusBl = activeLineCorr?.bundle_line || 0;
+    const key = `${pid}::${fp}::${Math.floor(focusFl / 180)}`;
+    const cached = inlineMdCacheRef.current.get(key);
+    if (cached) {
+      setInlineMdBlock(cached);
+      return;
+    }
+    const controller = new AbortController();
+    setIsLoadingInlineMd(true);
+    const params = new URLSearchParams({ file_path: fp, max_lines: '360' });
+    if (focusBl > 0) params.set('focus_bundle_line', String(focusBl));
+    else if (focusFl > 1) params.set('focus_file_line', String(focusFl));
+
+    fetch(
+      `${apiBase}/api/analyzer/workspace/${encodeURIComponent(pid)}/reproduced-markdown-block?${params.toString()}`,
+      { signal: controller.signal }
+    )
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!controller.signal.aborted && isMountedRef.current && data && Array.isArray(data.rows)) {
+          inlineMdCacheRef.current.set(key, data);
+          if (inlineMdCacheRef.current.size > 20) {
+            const firstKey = inlineMdCacheRef.current.keys().next().value;
+            if (firstKey) inlineMdCacheRef.current.delete(firstKey);
+          }
+          setInlineMdBlock(data);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!controller.signal.aborted && isMountedRef.current) {
+          setIsLoadingInlineMd(false);
+        }
+      });
+    return () => controller.abort();
+  }, [isActive, showInlineMdDrawer, activeLineCorr?.file_path, activeLineCorr?.file_line, activeLineCorr?.bundle_line, apiBase, projectId]);
+
+  // Center the active line inside the OCR Inspector inline Reproduced Markdown drawer
+  useEffect(() => {
+    if (!isActive || !showInlineMdDrawer || !activeLineNumber || !inlineMdScrollRef.current) return;
+    const raf = window.requestAnimationFrame(() => {
+      const container = inlineMdScrollRef.current;
+      if (!container) return;
+      const targetRow = container.querySelector(
+        `[data-ocr-inline-md-gutter="${activeLineNumber}"]`
+      ) as HTMLElement | null;
+      if (targetRow) {
+        const cRect = container.getBoundingClientRect();
+        const rRect = targetRow.getBoundingClientRect();
+        const delta = rRect.top - cRect.top - (cRect.height - rRect.height) * 0.42;
+        container.scrollTop = Math.max(0, container.scrollTop + delta);
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isActive, showInlineMdDrawer, activeLineNumber, inlineMdBlock, sourceLines]);
+
+  const handleInlineMdDrawerResizeDown = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = inlineMdDrawerHeight;
+    const onMove = (m: MouseEvent) => {
+      setInlineMdDrawerHeight(Math.max(140, Math.min(420, Math.round(startH + (startY - m.clientY)))));
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.requestAnimationFrame(recomputeOverlayBeam);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
   useEffect(() => {
     if (!isActive) return;
     const raf = window.requestAnimationFrame(recomputeOverlayBeam);
@@ -1125,7 +1230,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
       window.cancelAnimationFrame(raf);
       window.removeEventListener('resize', onResize);
     };
-  }, [isActive, recomputeOverlayBeam, scrollTop, canvasZoom, leftSplitPct, stripWidth, showYBandOverlay, inspectData, filteredRows]);
+  }, [isActive, recomputeOverlayBeam, scrollTop, canvasZoom, leftSplitPct, stripWidth, showYBandOverlay, showInlineMdDrawer, inlineMdDrawerHeight, inspectData, filteredRows]);
 
   return (
     <div
@@ -1441,8 +1546,24 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             </div>
           </div>
 
-          {/* Reference Markdown Ingestion & VFS Diff Surface Connector */}
+          {/* Reference Markdown Ingestion & Inline Reproduced MD Toggle */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              type="button"
+              className={`btn btn-sm ${showInlineMdDrawer ? 'btn-primary' : 'btn-outline'}`}
+              onClick={() => setShowInlineMdDrawer((v) => !v)}
+              data-testid="toggle-ocr-inline-md-btn"
+              style={{
+                padding: '2px 8px',
+                fontSize: '10px',
+                color: showInlineMdDrawer ? undefined : '#00ff9d',
+                borderColor: showInlineMdDrawer ? undefined : 'rgba(0, 255, 157, 0.45)',
+              }}
+              title="Toggle inline Reproduced Markdown & VFS code preview below the OCR table without switching views"
+            >
+              <FileText size={11} />
+              <span>Reproduced MD</span>
+            </button>
             {analyzerScores && onJumpToAnalyzer && (
               <SurfaceFlowConnector
                 variant="surface-jump"
@@ -1871,6 +1992,131 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             </div>
           )}
         </div>
+
+        {/* Inline Reproduced Markdown & Correlated VFS Preview Drawer (no view switching needed!) */}
+        {showInlineMdDrawer && (
+          <div
+            className="ocr-inline-md-drawer"
+            data-testid="ocr-inline-reproduced-md-drawer"
+            style={{ height: `${inlineMdDrawerHeight}px` }}
+          >
+            <div
+              className="inline-md-scan-resizer"
+              onMouseDown={handleInlineMdDrawerResizeDown}
+              title="Drag to resize Reproduced Markdown preview drawer"
+            >
+              <div className="inline-md-scan-resizer-pill" />
+            </div>
+            <div className="ocr-inline-md-drawer-head">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                <FileText size={11} color="#38bdf8" />
+                <strong style={{ color: '#f0f6fc' }}>Reproduced Markdown</strong>
+                {activeLineNumber && (
+                  <span className="ocr-lineage-pill bundle">
+                    G{activeLineNumber}
+                    {activeLineCorr ? ` · ${activeLineCorr.file_path.split('/').pop()}:${activeLineCorr.file_line}` : ''}
+                  </span>
+                )}
+                {isLoadingInlineMd && <RotateCw size={10} className="spin" color="#38bdf8" />}
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                {activeLineCorr && onJumpToAnalyzer && (
+                  <SurfaceFlowConnector
+                    variant="surface-jump"
+                    fromLabel={`G${activeLineNumber}`}
+                    toLabel="Open Analyzer"
+                    accentColor="#38bdf8"
+                    isActive={true}
+                    onClick={() =>
+                      onJumpToAnalyzer({
+                        filePath: activeLineCorr.file_path,
+                        fileLine: activeLineCorr.file_line,
+                        bundleLine: activeLineCorr.bundle_line,
+                        viewMode: 'bridge',
+                      })
+                    }
+                  />
+                )}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-outline"
+                  onClick={() => setShowInlineMdDrawer(false)}
+                  style={{ padding: '1px 4px' }}
+                  title="Close Reproduced Markdown drawer"
+                >
+                  <X size={10} />
+                </button>
+              </div>
+            </div>
+            <div ref={inlineMdScrollRef} className="ocr-inline-md-drawer-body">
+              {(() => {
+                // Prefer full reproduced-markdown-block rows when active line falls inside the block window; otherwise use the frame's verbatim markdown lines
+                const blockRows = inlineMdBlock?.rows || [];
+                const blockHasActive =
+                  activeLineNumber != null &&
+                  blockRows.some((r) => r.image_gutter_line === activeLineNumber || r.part_line === activeLineNumber);
+                if (blockHasActive && blockRows.length > 0) {
+                  return blockRows.map((row) => {
+                    const gLn = row.image_gutter_line || row.part_line;
+                    const isSel = gLn === activeLineNumber;
+                    const isMarker = row.kind === 'start_tag' || row.kind === 'end_tag';
+                    return (
+                      <div
+                        key={`ocr-md-${row.bundle_line}-${row.kind}`}
+                        data-ocr-inline-md-gutter={gLn}
+                        className={`inline-md-row ${isSel ? 'selected' : ''} ${isMarker ? 'is-tag' : ''}`}
+                        onClick={() => {
+                          if (sourceLines.some((l) => l.line_number === gLn)) {
+                            handleUserSelectLine(gLn);
+                          }
+                        }}
+                      >
+                        <span className="inline-md-gutter">G{gLn}</span>
+                        <span className="inline-md-fileln">
+                          {row.file_line !== null ? `F${row.file_line}` : isMarker ? (row.kind === 'start_tag' ? 'BEG' : 'END') : '—'}
+                        </span>
+                        <span className="inline-md-code">{row.raw_text || ' '}</span>
+                        {row.changed && row.vfs_text !== null && (
+                          <span
+                            className="dag-phase-telemetry-chip emerald"
+                            style={{ fontSize: '8.5px', padding: '0 4px', marginLeft: '6px', flexShrink: 0 }}
+                            title={`VFS resolved text: ${row.vfs_text}`}
+                          >
+                            VFS: {row.vfs_text.trim().slice(0, 48)}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  });
+                }
+
+                // Instant fallback: show verbatim frame reproduced markdown lines with file correlation badges
+                return sourceLines.map((lnItem) => {
+                  const gLn = lnItem.line_number;
+                  const isSel = gLn === activeLineNumber;
+                  const corr = correlationByLine.get(gLn);
+                  const isTag =
+                    (lnItem.text || '').includes('CODESCAN_FILE_START') ||
+                    (lnItem.text || '').includes('CODESCAN_FILE_END');
+                  return (
+                    <div
+                      key={`ocr-src-md-${gLn}`}
+                      data-ocr-inline-md-gutter={gLn}
+                      className={`inline-md-row ${isSel ? 'selected' : ''} ${isTag ? 'is-tag' : ''}`}
+                      onClick={() => handleUserSelectLine(gLn)}
+                    >
+                      <span className="inline-md-gutter">G{gLn}</span>
+                      <span className="inline-md-fileln">
+                        {corr?.file_line ? `F${corr.file_line}` : isTag ? 'TAG' : '—'}
+                      </span>
+                      <span className="inline-md-code">{lnItem.text || ' '}</span>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Live Glowing SVG Overlay Beam: Source Frame Canvas Y-Band -> Exact Gutter # Table Row */}

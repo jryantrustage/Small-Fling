@@ -14,6 +14,8 @@ export interface OcrInspectorSavedState {
   tableScrollTop?: number;
   canvasScrollTop?: number;
   canvasScrollLeft?: number;
+  showInlineMdDrawer?: boolean;
+  inlineMdDrawerHeight?: number;
 }
 
 export interface AnalyzerSandboxSavedState {
@@ -24,6 +26,9 @@ export interface AnalyzerSandboxSavedState {
   selectedBundleLine?: number | null;
   fileSearchQuery?: string;
   showLoupe?: boolean;
+  showInlineMdScanPanel?: boolean;
+  inlineMdScanPanelHeight?: number;
+  inlineScanViewMode?: 'context' | 'full';
   showAttributeTable?: boolean;
   mdLeftScrollTop?: number;
   mdRightScrollTop?: number;

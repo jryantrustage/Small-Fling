@@ -293,4 +293,90 @@ test.describe('Frames Filmstrip, Workspace State Persistence & Bidirectional Lin
     await expect(mdRow180).toHaveClass(/selected/);
     await page.screenshot({ path: 'test-results/screenshots/sync_03_settings_json_G180.png' });
   });
+
+  test('4. Views Reproduced Markdown and associated Scanned Line inline in Analyzer Sandbox and OCR Inspector without switching views', async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await page.waitForSelector('#root', { state: 'visible', timeout: 15000 });
+
+    const ocrTab = page.getByRole('tab', { name: /2\. OCR Line Inspector/i });
+    const analyzerTab = page.getByRole('tab', { name: /3\. Analyzer & Sandbox IDE/i });
+
+    // --- Part A: Analyzer Sandbox VFS Editor + Inline Reproduced MD <-> Scanned Line Dock (matches user's TS1005 tourManifest screenshot!) ---
+    await analyzerTab.click();
+    const analyzerWs = page.getByTestId('analyzer-sandbox-workspace');
+    await expect(analyzerWs).toBeVisible({ timeout: 10000 });
+
+    // Wait for TS Compiler Diagnostics to load, then click the first diagnostic card (tourManifest.ts:2644 -> G5691)
+    const firstDiag = analyzerWs.locator('.diagnostic-card-item').first();
+    await expect(firstDiag).toBeVisible({ timeout: 15000 });
+    await firstDiag.click();
+
+    // Confirm we are in VFS Editor (still in Analyzer Sandbox — zero tab switching)
+    await expect(analyzerWs.getByTestId('monaco-vfs-editor')).toBeVisible({ timeout: 10000 });
+
+    // Open the inline "MD + Scanned" companion dock right inside Analyzer Sandbox
+    const toggleInlineBtn = analyzerWs.getByTestId('toggle-inline-md-scan-btn');
+    await expect(toggleInlineBtn).toBeVisible();
+    await toggleInlineBtn.click();
+
+    const inlineDock = analyzerWs.getByTestId('inline-md-scan-panel');
+    await expect(inlineDock).toBeVisible({ timeout: 10000 });
+
+    // Verify Reproduced Markdown lines AND Scanned Frame + Y-band AND Scanned Crop Strip are ALL visible side-by-side!
+    const inlineMdRows = inlineDock.locator('[data-inline-md-line]');
+    await expect(inlineMdRows.first()).toBeVisible({ timeout: 10000 });
+    expect(await inlineMdRows.count()).toBeGreaterThan(5);
+
+    const selectedInlineMdRow = inlineDock.locator('.inline-md-row.selected');
+    await expect(selectedInlineMdRow).toBeVisible({ timeout: 10000 });
+    const initialGutterAttr = await selectedInlineMdRow.getAttribute('data-inline-md-line');
+    expect(Number(initialGutterAttr)).toBeGreaterThan(0);
+
+    // Verify scanned frame image actually loads inside the inline dock
+    await page.waitForFunction(
+      () => {
+        const img = document.querySelector(
+          '[data-testid="inline-scanned-frame-canvas"] img'
+        ) as HTMLImageElement | null;
+        return Boolean(img && img.complete && img.naturalWidth > 0);
+      },
+      { timeout: 10000 }
+    );
+    await expect(inlineDock.getByTestId('inline-scanned-crop-strip')).toBeVisible();
+
+    await page.screenshot({ path: 'test-results/screenshots/inline_01_analyzer_editor_md_and_scanned.png' });
+
+    // Click the previous line right inside the inline Reproduced Markdown list (zero view switching!)
+    const prevGutter = Number(initialGutterAttr) - 1;
+    const prevInlineRow = inlineDock.locator(`[data-inline-md-line="${prevGutter}"]`);
+    if (await prevInlineRow.isVisible()) {
+      await prevInlineRow.click();
+      await expect(prevInlineRow).toHaveClass(/selected/);
+    }
+
+    // Verify Full Frame mode toggle works inline too
+    await inlineDock.getByTestId('inline-scan-mode-full').click();
+    await page.waitForTimeout(250);
+    await inlineDock.getByTestId('inline-scan-mode-context').click();
+
+    // --- Part B: OCR Line Inspector Inline Reproduced MD Drawer (no view switching needed to inspect MD/VFS!) ---
+    await ocrTab.click();
+    const ocrWs = page.getByTestId('ocr-line-inspector-workspace');
+    await expect(ocrWs).toBeVisible({ timeout: 10000 });
+
+    const ocrInlineMdToggle = ocrWs.getByTestId('toggle-ocr-inline-md-btn');
+    await expect(ocrInlineMdToggle).toBeVisible();
+    await ocrInlineMdToggle.click();
+
+    const ocrInlineDrawer = ocrWs.getByTestId('ocr-inline-reproduced-md-drawer');
+    await expect(ocrInlineDrawer).toBeVisible({ timeout: 10000 });
+    await expect(ocrInlineDrawer.locator('.inline-md-row.selected')).toBeVisible({ timeout: 10000 });
+
+    await page.screenshot({ path: 'test-results/screenshots/inline_02_ocr_inspector_md_drawer.png' });
+
+    // Verify both inline drawer open states are saved when switching back to Analyzer Sandbox!
+    await analyzerTab.click();
+    await expect(analyzerWs.getByTestId('inline-md-scan-panel')).toBeVisible({ timeout: 5000 });
+  });
 });
