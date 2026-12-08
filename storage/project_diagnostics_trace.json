@@ -7,22 +7,22 @@
   "first_line_acquired_at_iso": "2026-12-08T06:47:06.371217",
   "first_line_acquired_at_ms": 1796741226371,
   "first_frame_id": "frame_00001_00022_20261208_064706_371",
-  "last_line_acquired_at_iso": "2026-12-08T12:12:39.858457",
-  "last_line_acquired_at_ms": 1796760759858,
-  "last_frame_id": "frame_01113_01134_20261208_121239_858",
-  "highest_line_acquired": 1134,
+  "last_line_acquired_at_iso": "2026-12-08T12:13:51.496844",
+  "last_line_acquired_at_ms": 1796760831496,
+  "last_frame_id": "frame_01135_01156_20261208_121351_496",
+  "highest_line_acquired": 1156,
   "completed_at_iso": null,
   "completed_at_ms": null,
   "is_completed": false,
-  "current_status": "RUNNING",
-  "last_stop_at_iso": "2026-12-08T10:08:06.012077",
-  "last_stop_at_ms": null,
-  "last_stop_reason": "Loop stopped after 8 consecutive auto-recovery attempts on local_ai_ocr: DAG Node 'local_ai_ocr' failed: Rejected invalid non-editor frame dag_node3_capture_temp: Invalid non-editor screen detected (0 gutter numbers, luminance=224.9). Frame purged to retake capture.",
-  "total_stops": 4,
+  "current_status": "STOPPED",
+  "last_stop_at_iso": "2026-12-08T12:13:56.427285",
+  "last_stop_at_ms": 1796760836427,
+  "last_stop_reason": "Loop stopped manually by user (task cancelled)",
+  "total_stops": 5,
   "total_manual_restarts": 4,
   "total_auto_recoveries": 17,
   "total_downtime_ms": 12719678,
-  "backfilled_up_to_frame_count": 66,
+  "backfilled_up_to_frame_count": 67,
   "metadata_driver_active": true,
   "bundle_metadata_driver": {
     "is_multipart": true,
@@ -83,7 +83,7 @@
       {
         "part_number": 3,
         "total_parts": 8,
-        "file_name": "",
+        "file_name": "InsuranceApp_impact_part3.md",
         "file_part_tag": "part3",
         "files_in_part": 0,
         "files_captured": 0,
@@ -100,7 +100,7 @@
       {
         "part_number": 4,
         "total_parts": 8,
-        "file_name": "",
+        "file_name": "InsuranceApp_impact_part4.md",
         "file_part_tag": "part4",
         "files_in_part": 0,
         "files_captured": 0,
@@ -117,7 +117,7 @@
       {
         "part_number": 5,
         "total_parts": 8,
-        "file_name": "",
+        "file_name": "InsuranceApp_impact_part5.md",
         "file_part_tag": "part5",
         "files_in_part": 0,
         "files_captured": 0,
@@ -134,7 +134,7 @@
       {
         "part_number": 6,
         "total_parts": 8,
-        "file_name": "",
+        "file_name": "InsuranceApp_impact_part6.md",
         "file_part_tag": "part6",
         "files_in_part": 0,
         "files_captured": 0,
@@ -151,7 +151,7 @@
       {
         "part_number": 7,
         "total_parts": 8,
-        "file_name": "",
+        "file_name": "InsuranceApp_impact_part7.md",
         "file_part_tag": "part7",
         "files_in_part": 0,
         "files_captured": 0,
@@ -168,7 +168,7 @@
       {
         "part_number": 8,
         "total_parts": 8,
-        "file_name": "",
+        "file_name": "InsuranceApp_impact_part8.md",
         "file_part_tag": "part8",
         "files_in_part": 0,
         "files_captured": 0,
@@ -190,7 +190,7 @@
       "assembly_accuracy_pct": 99.5,
       "overall_accuracy_pct": 99.5
     },
-    "updated_at_iso": "2026-12-08T12:13:02.243007"
+    "updated_at_iso": "2026-12-08T12:14:34.052927"
   },
   "part_metadata_driver": {
     "has_part_header": true,
@@ -236,7 +236,7 @@
       "assembly_accuracy_pct": 99.5,
       "overall_accuracy_pct": 99.5
     },
-    "updated_at_iso": "2026-12-08T12:13:02.242994"
+    "updated_at_iso": "2026-12-08T12:14:34.052802"
   },
   "codescan_start_traces": [],
   "active_codescan_file": null,
@@ -965,6 +965,22 @@
       "node_id": "frame_acquire",
       "reason": "Re-verified viewport at Line 937; retrying capture cycle",
       "recovery_action": "Environment healed & viewport aligned to Line 937",
+      "downtime_ms": 0,
+      "downtime_formatted": null
+    },
+    {
+      "id": "ev_1796760836427_38",
+      "timestamp_iso": "2026-12-08T12:13:56.427285",
+      "timestamp_ms": 1796760836427,
+      "event_type": "LOOP_STOPPED",
+      "loop_index": 77,
+      "page_index": 68,
+      "top_line": 1135,
+      "bottom_line": 1156,
+      "target_top_line": 1135,
+      "node_id": null,
+      "reason": "Loop stopped manually by user (task cancelled)",
+      "recovery_action": null,
       "downtime_ms": 0,
       "downtime_formatted": null
     }
@@ -3584,6 +3600,45 @@
         "verification_trigger": 13380,
         "document_assemble": 184
       }
+    },
+    {
+      "loop_index": 76,
+      "loop_id": "loop_0076_20261208_121230",
+      "page_index": 67,
+      "frame_id": "frame_01113_01134_20261208_121239_858",
+      "top_line": 1113,
+      "bottom_line": 1134,
+      "target_next_top": 1135,
+      "extracted_lines": 22,
+      "started_at_iso": "2026-12-08T12:12:30.473000",
+      "started_at_ms": 1796760750473,
+      "finished_at_iso": "2026-12-08T12:13:36.496000",
+      "finished_at_ms": 1796760816496,
+      "duration_ms": 66023,
+      "duration_formatted": "1m 06s",
+      "status": "success",
+      "failed_node": null,
+      "error_reason": null,
+      "recovery_applied": null,
+      "arrows_pressed": 22,
+      "codescan_starts_in_page": [],
+      "active_codescan_file": null,
+      "process_accuracy": {
+        "capture_accuracy_pct": 99.5,
+        "ocr_accuracy_pct": 99.5,
+        "position_accuracy_pct": 99.5,
+        "assembly_accuracy_pct": 99.5,
+        "overall_accuracy_pct": 99.5
+      },
+      "node_timings": {
+        "frame_acquire": 9406,
+        "local_ai_ocr": 17713,
+        "frame_ocr": 4745,
+        "file_marker_detect": 165,
+        "arrow_down": 23412,
+        "verification_trigger": 10450,
+        "document_assemble": 129
+      }
     }
   ],
   "lifecycle_events": [
@@ -4176,6 +4231,22 @@
       "node_id": "frame_acquire",
       "reason": "Re-verified viewport at Line 937; retrying capture cycle",
       "recovery_action": "Environment healed & viewport aligned to Line 937",
+      "downtime_ms": 0,
+      "downtime_formatted": null
+    },
+    {
+      "id": "ev_1796760836427_38",
+      "timestamp_iso": "2026-12-08T12:13:56.427285",
+      "timestamp_ms": 1796760836427,
+      "event_type": "LOOP_STOPPED",
+      "loop_index": 77,
+      "page_index": 68,
+      "top_line": 1135,
+      "bottom_line": 1156,
+      "target_top_line": 1135,
+      "node_id": null,
+      "reason": "Loop stopped manually by user (task cancelled)",
+      "recovery_action": null,
       "downtime_ms": 0,
       "downtime_formatted": null
     }
