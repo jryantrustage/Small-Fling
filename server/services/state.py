@@ -2250,6 +2250,14 @@ dag_state: Dict[str, Any] = {
             "nodes": ["markdown_tag_parser", "ast_compiler_validator", "sandbox_ide"],
             "status": "idle",
             "progress": None
+        },
+        "troubleshooting": {
+            "id": "troubleshooting",
+            "title": "Advanced Troubleshooting & Auth Recovery",
+            "description": "Detects loss of line-number or content tracking, inspects Phone Display #0 & Desktop Corporate Portal auth with single-attempt PIN 2992 lockout guard, restores editor surface, and realigns frontier.",
+            "nodes": ["troubleshoot_recovery"],
+            "status": "idle",
+            "progress": None
         }
     },
     "semaphore_group2_to_3": True,
@@ -2721,6 +2729,53 @@ dag_state: Dict[str, Any] = {
                 "generate_missing_configs": True,
                 "start_preview_server": True
             }
+        },
+        "troubleshoot_recovery": {
+            "id": "troubleshoot_recovery",
+            "group": "troubleshooting",
+            "title": "T. Advanced Troubleshooting & Auth Recovery",
+            "description": "Triggered when line-number or wrapped content tracking is not in effect. Checks Phone Display #0 Corporate Portal & Desktop blank-white auth screens, applies guarded single-attempt Teams PIN (2992) with lockout protection, restores editor surface, and realigns frontier.",
+            "status": "idle",
+            "trigger_source": None,
+            "trigger_reason": None,
+            "active_step_id": None,
+            "recovered": False,
+            "lockout_protected": False,
+            "pin_sufficient": True,
+            "requires_manual_intervention": False,
+            "steps": [
+                {"id": "check_tracking_signal", "step": 1, "label": "Line & Content Tracking Check", "status": "pending", "detail": "", "duration_ms": 0},
+                {"id": "inspect_phone_and_desktop_auth", "step": 2, "label": "Phone & Desktop Corporate Portal Audit", "status": "pending", "detail": "", "duration_ms": 0},
+                {"id": "teams_pin_single_attempt_guarded", "step": 3, "label": "Guarded Teams PIN (2992) & Lockout Breaker", "status": "pending", "detail": "", "duration_ms": 0},
+                {"id": "restore_editor_surface", "step": 4, "label": "Restore Editor Window & Visual Modes", "status": "pending", "detail": "", "duration_ms": 0},
+                {"id": "reacquire_line_or_content_tracking", "step": 5, "label": "Re-Verify Tracking & Align Frontier", "status": "pending", "detail": "", "duration_ms": 0},
+            ],
+            "teams_pin_guard": {
+                "locked": False,
+                "attempts_this_incident": 0,
+                "max_auto_attempts": 1,
+                "last_outcome": "idle",
+                "can_auto_retry": True,
+            },
+            "evaluator": None,
+            "healing_step": None,
+            "telemetry_insight": None,
+            "timings": None,
+            "dag_context": None,
+            "trace_insights": None,
+            "started_at": None,
+            "finished_at": None,
+            "duration_ms": None,
+            "is_active": False,
+            "config": {
+                "auto_trigger_on_tracking_loss": True,
+                "check_phone_corporate_portal": True,
+                "auto_submit_teams_pin": True,
+                "max_pin_attempts_per_incident": 1,
+                "halt_on_pin_failure_lockout_guard": True,
+                "restore_editor_surface": True,
+                "align_to_frontier_line": True,
+            }
         }
     },
     "edges": [
@@ -2741,7 +2796,12 @@ dag_state: Dict[str, Any] = {
         {"id": "markdown_file_change->markdown_tag_parser", "from": "markdown_file_change", "to": "markdown_tag_parser", "enabled": True, "condition": "ON_BUNDLE_EOF"},
         {"id": "document_assemble->markdown_tag_parser", "from": "document_assemble", "to": "markdown_tag_parser", "enabled": True, "condition": "ON_EOF"},
         {"id": "markdown_tag_parser->ast_compiler_validator", "from": "markdown_tag_parser", "to": "ast_compiler_validator", "enabled": True, "condition": "ON_SUCCESS"},
-        {"id": "ast_compiler_validator->sandbox_ide", "from": "ast_compiler_validator", "to": "sandbox_ide", "enabled": True, "condition": "ON_SUCCESS"}
+        {"id": "ast_compiler_validator->sandbox_ide", "from": "ast_compiler_validator", "to": "sandbox_ide", "enabled": True, "condition": "ON_SUCCESS"},
+        {"id": "frame_acquire->troubleshoot_recovery", "from": "frame_acquire", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST"},
+        {"id": "local_ai_ocr->troubleshoot_recovery", "from": "local_ai_ocr", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST"},
+        {"id": "frame_ocr->troubleshoot_recovery", "from": "frame_ocr", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST"},
+        {"id": "arrow_down->troubleshoot_recovery", "from": "arrow_down", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST"},
+        {"id": "troubleshoot_recovery->frame_acquire", "from": "troubleshoot_recovery", "to": "frame_acquire", "enabled": True, "condition": "ON_RECOVERED", "is_loopback": True}
     ],
     "current_active_node": None,
     "bypass_live_ocr": False,
@@ -2766,7 +2826,12 @@ DEFAULT_DAG_EDGES = [
     {"id": "markdown_file_change->markdown_tag_parser", "from": "markdown_file_change", "to": "markdown_tag_parser", "enabled": True, "condition": "ON_BUNDLE_EOF", "label": "All Bundle Parts Complete -> Phase III Sandbox"},
     {"id": "document_assemble->markdown_tag_parser", "from": "document_assemble", "to": "markdown_tag_parser", "enabled": True, "condition": "ON_EOF", "label": "100% Complete -> Parse VFS Tags"},
     {"id": "markdown_tag_parser->ast_compiler_validator", "from": "markdown_tag_parser", "to": "ast_compiler_validator", "enabled": True, "condition": "ON_SUCCESS", "label": "Validate AST & TypeScript in VFS"},
-    {"id": "ast_compiler_validator->sandbox_ide", "from": "ast_compiler_validator", "to": "sandbox_ide", "enabled": True, "condition": "ON_SUCCESS", "label": "Materialize Sandbox & Monaco VFS"}
+    {"id": "ast_compiler_validator->sandbox_ide", "from": "ast_compiler_validator", "to": "sandbox_ide", "enabled": True, "condition": "ON_SUCCESS", "label": "Materialize Sandbox & Monaco VFS"},
+    {"id": "frame_acquire->troubleshoot_recovery", "from": "frame_acquire", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST", "label": "Tracking Lost -> Troubleshoot & Auth Check"},
+    {"id": "local_ai_ocr->troubleshoot_recovery", "from": "local_ai_ocr", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST", "label": "Non-Editor / Auth Screen -> Troubleshoot"},
+    {"id": "frame_ocr->troubleshoot_recovery", "from": "frame_ocr", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST", "label": "Gutter Lost -> Troubleshoot"},
+    {"id": "arrow_down->troubleshoot_recovery", "from": "arrow_down", "to": "troubleshoot_recovery", "enabled": True, "condition": "ON_TRACKING_LOST", "label": "Navigation Blocked -> Troubleshoot"},
+    {"id": "troubleshoot_recovery->frame_acquire", "from": "troubleshoot_recovery", "to": "frame_acquire", "enabled": True, "condition": "ON_RECOVERED", "is_loopback": True, "label": "Recovered -> Resume Capture"}
 ]
 
 analyzer_workspaces: Dict[str, Dict[str, Any]] = {}

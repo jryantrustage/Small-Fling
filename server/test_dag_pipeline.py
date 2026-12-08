@@ -533,4 +533,362 @@ def test_gutter_range_recovery_and_page_up_down_navigation(monkeypatch):
         assert body["actual_top"] == 120
 
 
+def test_navigate_to_target_top_line_wrapped_char_tracking_and_frame_acquire_resume(monkeypatch, tmp_path):
+    """
+    Regression test for `NameError: name 'img' is not defined` inside `navigate_to_target_top_line`
+    when auto-resuming / recovering a wrapped bottom line (e.g. Ln 85..96 -> Next: Ln 97).
+    Verifies both direct `navigate_to_target_top_line` Character Tracking flow and `FrameAcquireNode`
+    auto-resume range recovery end-to-end without touching production storage or DB.
+    """
+    import asyncio
+    import numpy as np
+    import cv2
+    import services.adb_service as adb_svc
+    import dag_nodes.frame_acquire_node as fa_mod
+    import ocr_engine
+    import db
+    from services import state
+    from dag_nodes.base import DagBlackboard
+
+    dummy_img = np.zeros((1024, 1280, 3), dtype=np.uint8)
+    _, dummy_png = cv2.imencode(".png", dummy_img)
+    dummy_bytes = dummy_png.tobytes()
+
+    # Phase 0: screen at Ln 85..96 with wrapped Line 96 (last_y=596 < 850 * scale_y)
+    # Phase 1: after Down arrows, 0-gutter wrapped continuation of Line 96
+    # Phase 2: after next Down arrows, gutter returns at Ln 97..118
+    sim = {"phase": 0, "wrap_calls": 0, "loc_calls": 0}
+
+    async def fake_get_serial(preferred=None, force_refresh=False):
+        return preferred or "real_device_sim"
+
+    async def fake_capture(serial=None, max_cache_age_s=0.0, bypass_lock=False):
+        return dummy_bytes
+
+    async def fake_dpi(serial=None, disp_id=None):
+        return 1.0, 160
+
+    async def fake_dismiss_kb(serial=None, display_id=None):
+        return False
+
+    async def fake_modal_guard(serial=None, display_id=None, image_bytes=None, caller_node=""):
+        return {"detected": False, "actions_taken": []}
+
+    async def fake_adb_shell(cmd, serial=None, timeout=10.0):
+        if "keyevent" in cmd and "20" in cmd:
+            sim["phase"] = min(2, sim["phase"] + 1)
+        return {"status": "ok", "stdout": ""}
+
+    def fake_detect_top(img, target_top=None, cursor_line=None, dpi_factor=1.0):
+        assert isinstance(img, np.ndarray) and img.shape == (1024, 1280, 3)
+        if sim["phase"] == 0:
+            return 85, {
+                "bottom_gutter_line": 96,
+                "gutter": [(300, 85), (596, 96)],
+            }
+        if sim["phase"] == 1:
+            return 0, {"bottom_gutter_line": 0, "gutter": []}
+        return 97, {
+            "bottom_gutter_line": 118,
+            "gutter": [(360, 97), (900, 118)],
+        }
+
+    def fake_gutter_cluster(img, dpi_factor=1.0):
+        assert isinstance(img, np.ndarray)
+        if sim["phase"] == 0:
+            return [(300, 85), (596, 96)]
+        if sim["phase"] == 1:
+            return []
+        return [(360, 97), (900, 118)]
+
+    def fake_detect_wrap(img, dpi_factor=1.0, gutter=None):
+        assert isinstance(img, np.ndarray) and img.shape == (1024, 1280, 3)
+        sim["wrap_calls"] += 1
+        if sim["phase"] == 0:
+            return {
+                "is_wrapped_page": True,
+                "is_bottom_wrapped": True,
+                "gutter_count": 2,
+                "content_row_count": 22,
+                "wrapped_rows_below_last_gutter": 10,
+                "bottom_text_anchor": '"dataFields":[{"fieldCode":"FIELD-FIRST-',
+                "target_top_text_anchor": 'NAME","fieldLabel":"First',
+                "bottom_anchor_window": ["", "", "", '"dataFields":[{"fieldCode":"FIELD-FIRST-', 'NAME","fieldLabel":"First', ""],
+            }
+        return {
+            "is_wrapped_page": False,
+            "is_bottom_wrapped": False,
+            "gutter_count": len(gutter or []),
+            "content_row_count": 20,
+            "wrapped_rows_below_last_gutter": 0,
+            "bottom_text_anchor": "",
+            "target_top_text_anchor": "",
+            "bottom_anchor_window": [],
+        }
+
+    def fake_locate_anchor(img, bottom_anchor="", target_top_anchor="", bottom_anchor_window=None, dpi_factor=1.0):
+        assert isinstance(img, np.ndarray) and img.shape == (1024, 1280, 3)
+        sim["loc_calls"] += 1
+        if sim["phase"] == 0:
+            return {"found": True, "target_top_row_idx": 22, "confidence": 0.96, "current_row0_text": "row0"}
+        if sim["phase"] == 1:
+            return {"found": True, "target_top_row_idx": 0, "confidence": 0.98, "current_row0_text": 'NAME","fieldLabel":"First'}
+        return {"found": True, "target_top_row_idx": 0, "confidence": 0.98, "current_row0_text": "leading wrap tail"}
+
+    monkeypatch.setattr(adb_svc, "get_active_adb_serial", fake_get_serial)
+    monkeypatch.setattr(adb_svc, "capture_external_screenshot", fake_capture)
+    monkeypatch.setattr(adb_svc, "fetch_current_display_dpi_factor", fake_dpi)
+    monkeypatch.setattr(adb_svc, "dismiss_keyboard", fake_dismiss_kb)
+    monkeypatch.setattr(adb_svc, "resolve_and_dismiss_mini_modals", fake_modal_guard)
+    monkeypatch.setattr(adb_svc, "run_adb_shell", fake_adb_shell)
+    monkeypatch.setattr(ocr_engine, "detect_top_line_from_image", fake_detect_top)
+    monkeypatch.setattr(ocr_engine, "find_gutter_numbers_cluster", fake_gutter_cluster)
+    monkeypatch.setattr(ocr_engine, "detect_line_wrap_state", fake_detect_wrap)
+    monkeypatch.setattr(ocr_engine, "locate_character_anchor_row", fake_locate_anchor)
+
+    monkeypatch.setattr(fa_mod, "get_active_adb_serial", fake_get_serial)
+    monkeypatch.setattr(fa_mod, "capture_external_screenshot", fake_capture)
+    monkeypatch.setattr(fa_mod, "fetch_current_display_dpi_factor", fake_dpi)
+    monkeypatch.setattr(fa_mod, "resolve_and_dismiss_mini_modals", fake_modal_guard)
+    monkeypatch.setattr(state, "FRAMES_DIR", tmp_path)
+
+    async def fake_detect_gutter_bounds(path, dpi_factor=1.0):
+        return (85, 96) if sim["phase"] == 0 else (0, 0)
+
+    monkeypatch.setattr(state, "detect_gutter_bounds_in_process", fake_detect_gutter_bounds)
+    monkeypatch.setattr(db, "get_active_project", lambda: {"id": "test_proj_wrap", "target_total_lines": 17954})
+    monkeypatch.setattr(db, "get_frames", lambda pid=None: [{"frame_id": "frame_00085_00096", "top_line": 85, "bottom_line": 96, "page_index": 5, "status": "processed"}])
+    monkeypatch.setattr(db, "save_frame", lambda **kwargs: None)
+
+    orig_orch = dict(state.orchestration_state)
+    orig_frames = dict(state.captured_frames)
+    orig_doc = dict(state.document_lines)
+    orig_tel = dict(state.latest_telemetry)
+    try:
+        state.orchestration_state.update({
+            "character_tracking_mode": False,
+            "character_tracking_line": 0,
+            "bottom_text_anchor": "",
+            "target_top_text_anchor": "",
+            "bottom_anchor_window": [],
+            "auto_resume_pending": True,
+        })
+        state.captured_frames.clear()
+        state.captured_frames["frame_00085_00096"] = {
+            "frame_id": "frame_00085_00096",
+            "top_line": 85,
+            "bottom_line": 96,
+            "page_index": 5,
+            "status": "processed",
+        }
+        state.document_lines.clear()
+        state.document_lines[96] = "segmentJSON..."
+
+        async def run_cases():
+            # Case A: FrameAcquireNode auto-resume on wrapped Ln 85..96 -> expected_top=97
+            sim["phase"] = 0
+            node = fa_mod.FrameAcquireNode()
+            bb = DagBlackboard(
+                project_id="test_proj_wrap",
+                active_serial="real_device_sim",
+                display_id=4,
+                config={"settle_delay_ms": 0, "recover_gutter_range": True},
+                payload={"auto_resume": True},
+            )
+            res = await node.execute_core(bb)
+            assert res.status == "success"
+            assert res.data["top_line"] == 96
+            assert res.data["bottom_line"] == 96
+            assert "_wrap" in res.data["frame_id"]
+            assert state.captured_frames[res.data["frame_id"]]["is_wrapped_continuation"] is True
+            assert state.captured_frames[res.data["frame_id"]]["character_tracking_mode"] is True
+            assert sim["wrap_calls"] >= 1
+            assert sim["loc_calls"] >= 2
+
+            # Case B: Transitioning out of Character Tracking back to Gutter Ln 97..118
+            sim["phase"] = 2
+            nav_trans = await adb_svc.navigate_to_target_top_line(
+                target_top=97,
+                serial="real_device_sim",
+                display_id=4,
+                character_tracking_mode=True,
+                character_tracking_line=96,
+                bottom_text_anchor='"dataFields":[{"fieldCode":"FIELD-FIRST-',
+                target_top_text_anchor='NAME","fieldLabel":"First',
+                caller_node="arrow_down",
+            )
+            assert nav_trans["reached"] is True
+            assert nav_trans["transitioned_to_gutter"] is True
+            assert nav_trans["actual_top"] == 97
+            assert nav_trans["actual_bottom"] == 118
+
+        asyncio.run(run_cases())
+    finally:
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+
+
+def test_navigate_to_target_top_line_stall_refocus_zero_gutter_and_offline_eof(monkeypatch):
+    """
+    Exercises the remaining `img`-dependent branches in `navigate_to_target_top_line`:
+      1. 0-gutter full-screen wrapped continuation (`detect_line_wrap_state` with gutter=[])
+      2. Stall refocus tap (`w_img` / `img.shape[1]`)
+      3. Offline editor overlay EOF verification (`detect_offline_editor_overlay`)
+    """
+    import asyncio
+    import numpy as np
+    import cv2
+    import services.adb_service as adb_svc
+    import ocr_engine
+    import db
+    from services import state
+
+    dummy_img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+    _, dummy_png = cv2.imencode(".png", dummy_img)
+    dummy_bytes = dummy_png.tobytes()
+
+    mode = {"case": "zero_gutter", "taps": [], "offline_calls": 0}
+
+    async def fake_get_serial(preferred=None, force_refresh=False):
+        return preferred or "real_device_sim"
+
+    async def fake_capture(serial=None, max_cache_age_s=0.0, bypass_lock=False):
+        return dummy_bytes
+
+    async def fake_dpi(serial=None, disp_id=None):
+        return 1.0, 160
+
+    async def fake_dismiss_kb(serial=None, display_id=None):
+        return False
+
+    async def fake_modal_guard(serial=None, display_id=None, image_bytes=None, caller_node=""):
+        return {"detected": False, "actions_taken": []}
+
+    async def fake_adb_shell(cmd, serial=None, timeout=10.0):
+        if "tap " in cmd:
+            mode["taps"].append(cmd)
+        return {"status": "ok", "stdout": ""}
+
+    def fake_detect_top(img, target_top=None, cursor_line=None, dpi_factor=1.0):
+        assert isinstance(img, np.ndarray)
+        if mode["case"] == "zero_gutter":
+            return 0, {"bottom_gutter_line": 0, "gutter": []}
+        if mode["case"] == "stall":
+            return 40, {"bottom_gutter_line": 63, "gutter": [(303, 40), (924, 63)]}
+        # offline_eof
+        return 975, {"bottom_gutter_line": 997, "gutter": [(303, 975), (924, 997)]}
+
+    def fake_gutter_cluster(img, dpi_factor=1.0):
+        if mode["case"] == "zero_gutter":
+            return []
+        if mode["case"] == "stall":
+            return [(303, 40), (924, 63)]
+        return [(303, 975), (924, 997)]
+
+    def fake_detect_wrap(img, dpi_factor=1.0, gutter=None):
+        assert isinstance(img, np.ndarray)
+        if mode["case"] == "zero_gutter":
+            return {
+                "is_wrapped_page": True,
+                "is_bottom_wrapped": True,
+                "gutter_count": 0,
+                "content_row_count": 12,
+                "top_text_anchor": "continued wrapped content",
+                "bottom_text_anchor": "more wrapped content",
+                "target_top_text_anchor": "",
+                "bottom_anchor_window": [],
+            }
+        return {"is_wrapped_page": False, "is_bottom_wrapped": False, "gutter_count": 2, "content_row_count": 24}
+
+    def fake_detect_offline(img, use_ocr=True):
+        assert isinstance(img, np.ndarray)
+        mode["offline_calls"] += 1
+        return {"detected": True, "badge_detected": True}
+
+    monkeypatch.setattr(adb_svc, "get_active_adb_serial", fake_get_serial)
+    monkeypatch.setattr(adb_svc, "capture_external_screenshot", fake_capture)
+    monkeypatch.setattr(adb_svc, "fetch_current_display_dpi_factor", fake_dpi)
+    monkeypatch.setattr(adb_svc, "dismiss_keyboard", fake_dismiss_kb)
+    monkeypatch.setattr(adb_svc, "resolve_and_dismiss_mini_modals", fake_modal_guard)
+    monkeypatch.setattr(adb_svc, "run_adb_shell", fake_adb_shell)
+    monkeypatch.setattr(ocr_engine, "detect_top_line_from_image", fake_detect_top)
+    monkeypatch.setattr(ocr_engine, "find_gutter_numbers_cluster", fake_gutter_cluster)
+    monkeypatch.setattr(ocr_engine, "detect_line_wrap_state", fake_detect_wrap)
+    monkeypatch.setattr(ocr_engine, "detect_offline_editor_overlay", fake_detect_offline)
+    monkeypatch.setattr(db, "get_active_project", lambda: {"id": "test_proj_eof", "target_total_lines": 1000})
+    monkeypatch.setattr(
+        state,
+        "reconcile_eof_total_lines_and_complete_project",
+        lambda actual_eof_line, project_id=None, eof_reason="": {"target_total_lines": 1000},
+    )
+
+    orig_orch = dict(state.orchestration_state)
+    orig_tel = dict(state.latest_telemetry)
+    try:
+        state.orchestration_state.update({
+            "character_tracking_mode": False,
+            "character_tracking_line": 0,
+            "bottom_text_anchor": "",
+            "target_top_text_anchor": "",
+            "bottom_anchor_window": [],
+        })
+        state.latest_telemetry["target_total_lines"] = 1000
+
+        async def run_edge_cases():
+            # 1. Zero-gutter wrapped continuation branch
+            mode["case"] = "zero_gutter"
+            r_zero = await adb_svc.navigate_to_target_top_line(
+                target_top=97,
+                serial="real_device_sim",
+                display_id=4,
+                max_attempts=2,
+            )
+            assert r_zero["reached"] is True
+            assert r_zero["is_wrapped_continuation"] is True
+            assert r_zero["actual_top"] == 96
+
+            # 2. Stall refocus tap branch (uses w_img)
+            mode["case"] = "stall"
+            mode["taps"].clear()
+            state.orchestration_state["character_tracking_mode"] = False
+            r_stall = await adb_svc.navigate_to_target_top_line(
+                target_top=120,
+                serial="real_device_sim",
+                display_id=4,
+                use_page_keys=False,
+                max_attempts=3,
+            )
+            assert r_stall["reached"] is False
+            assert any("tap 350 " in t for t in mode["taps"])
+
+            # 3. Offline overlay EOF check branch (actual_bot=997 vs target_total_lines=1000)
+            mode["case"] = "offline_eof"
+            mode["offline_calls"] = 0
+            r_eof = await adb_svc.navigate_to_target_top_line(
+                target_top=998,
+                serial="real_device_sim",
+                display_id=4,
+                use_page_keys=False,
+                max_attempts=3,
+            )
+            assert r_eof["reached"] is True
+            assert r_eof["eof_reached"] is True
+            assert r_eof["offline_overlay_detected"] is True
+            assert mode["offline_calls"] >= 1
+
+        asyncio.run(run_edge_cases())
+    finally:
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+
+
+
 

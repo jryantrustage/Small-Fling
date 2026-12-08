@@ -517,6 +517,339 @@ async def test_navigate_teams_onedrive_path_to_part5(monkeypatch):
     assert len(tapped_targets) == 5
 
 
+def test_blank_white_desktop_lum225_detected_and_not_light_mode():
+    """
+    Regression test for blank white desktop mode screen (luminance ~224.9, 0 gutter numbers)
+    when Teams Corporate Portal requests PIN on Phone Display #0:
+      1. detect_teams_auth_or_fingerprint_screen_cv detects fingerprint_blank_teams (display_target='phone').
+      2. LightModeClassifier does NOT misclassify it as Light Mode (preventing failed dark-mode pull-down loops).
+    """
+    import numpy as np
+    import cv2
+    from services.adb_service import detect_teams_auth_or_fingerprint_screen_cv
+    from classifiers.editor_classifiers import LightModeClassifier
+
+    # Simulate 1280x1024 desktop screen with mean luminance ~225 (blank white body + dark top/bottom bars)
+    img = np.full((1024, 1280, 3), 225, dtype=np.uint8)
+    img[0:56, :] = (32, 32, 36)
+    img[964:1024, :] = (24, 24, 28)
+
+    det = detect_teams_auth_or_fingerprint_screen_cv(img)
+    assert det["detected"] is True
+    assert det["auth_type"] == "pin"
+    assert det["auth_subtype"] == "fingerprint_blank_teams"
+    assert det["display_target"] == "phone"
+
+    _, png_buf = cv2.imencode(".png", img)
+    clf = LightModeClassifier()
+    ctx = ClassifierContext(serial="real_device_sim", display_id=4, image_bytes=png_buf.tobytes())
+    res = asyncio.run(clf.detect(ctx))
+    assert res.issue_detected is False
+    assert res.metadata.get("non_editor_white_screen") is True
+
+
+@pytest.mark.asyncio
+async def test_teams_pin_lockout_guard_single_attempt_and_reset(monkeypatch):
+    """
+    Verify strict lockout protection on Teams PIN (2992):
+      1. Submits 2992 at most ONCE per incident when Phone Display #0 requests Corporate Portal PIN.
+      2. When post-submit verification finds the PIN prompt persisted (or rejected), trips lockout guard
+         (`locked=True`, `status='pin_attempt_failed_lockout_protected'`).
+      3. Subsequent automatic calls are BLOCKED (`status='blocked_lockout_guard'`) with ZERO additional
+         `input ... text 2992` commands sent, preventing corporate account lockout.
+      4. After explicit reset (`reset_teams_pin_lockout_guard`) and successful clearance, guard returns armed.
+    """
+    import numpy as np
+    import cv2
+    import services.adb_service as adb_svc
+
+    adb_svc.reset_teams_pin_lockout_guard("test setup")
+    pin_cmds: list[str] = []
+    sim = {"post_cleared": False}
+
+    dummy_phone = np.full((960, 432, 3), 245, dtype=np.uint8)
+    _, phone_png = cv2.imencode(".png", dummy_phone)
+    phone_bytes = phone_png.tobytes()
+
+    dummy_desk = np.full((1024, 1280, 3), 30, dtype=np.uint8)
+    _, desk_png = cv2.imencode(".png", dummy_desk)
+    desk_bytes = desk_png.tobytes()
+
+    async def fake_serial(preferred=None, force_refresh=False):
+        return "pixel8_test_serial"
+
+    async def fake_ext_id(serial=None):
+        return 4
+
+    async def fake_lock_state(serial=None):
+        return {"keyguard_showing": False, "input_restricted": False, "has_teams_biometric": False}
+
+    async def fake_detect_auth(serial=None, ext_display_id=None, screen_img=None):
+        return {
+            "auth_type": "pin",
+            "auth_subtype": "mam_pin_prompt_phone",
+            "display_target": "phone",
+            "is_pin_safe": True,
+            "requires_mam_pin": True,
+            "requires_escape_for_pin": False,
+            "pin_field_coords": [540, 952],
+            "ok_btn_coords": [540, 1101],
+            "details": "Phone Corporate Portal PIN prompt",
+        }
+
+    async def fake_direct_hid(serial, target_mode="desktop", ext_display_id=None, focus_coords=None):
+        return {"status": "ok"}
+
+    async def fake_adb_shell(cmd, serial=None, timeout=5.0):
+        if "text 2992" in cmd:
+            pin_cmds.append(cmd)
+        return {"status": "ok", "stdout": ""}
+
+    async def fake_phone_cap(serial=None, max_cache_age_s=0.0, bypass_lock=True):
+        return phone_bytes
+
+    async def fake_disp_cap(target_display="desktop", serial=None, display_id=None, max_cache_age_s=0.0, bypass_lock=True):
+        return desk_bytes
+
+    def fake_cv_detect(img_or_bytes):
+        if sim["post_cleared"]:
+            return {"detected": False, "auth_type": "none"}
+        # Simulate failed PIN attempt: Corporate Portal displays 'Incorrect PIN, try again' on Phone
+        if img_or_bytes == phone_bytes:
+            return {
+                "detected": True,
+                "auth_type": "pin_error",
+                "auth_subtype": "mam_pin_error_phone",
+                "display_target": "phone",
+                "pin_error_detected": True,
+                "is_pin_safe": False,
+                "error_text": "incorrectpin, tryagain",
+                "details": "Incorrect PIN detected on Phone Corporate Portal",
+            }
+        return {"detected": False, "auth_type": "none"}
+
+    async def fast_sleep(_s):
+        return None
+
+    monkeypatch.setattr(adb_svc, "get_active_adb_serial", fake_serial)
+    monkeypatch.setattr(adb_svc, "detect_external_display_id", fake_ext_id)
+    monkeypatch.setattr(adb_svc, "detect_phone_lockscreen_state", fake_lock_state)
+    monkeypatch.setattr(adb_svc, "detect_auth_screen_type", fake_detect_auth)
+    monkeypatch.setattr(adb_svc, "direct_hid_to_display", fake_direct_hid)
+    monkeypatch.setattr(adb_svc, "run_adb_shell", fake_adb_shell)
+    monkeypatch.setattr(adb_svc, "capture_phone_screenshot", fake_phone_cap)
+    monkeypatch.setattr(adb_svc, "capture_display_screenshot", fake_disp_cap)
+    monkeypatch.setattr(adb_svc, "detect_teams_auth_or_fingerprint_screen_cv", fake_cv_detect)
+    monkeypatch.setattr(adb_svc.asyncio, "sleep", fast_sleep)
+
+    # Attempt 1: submits 2992 ONCE, detects PIN rejection -> TRIPS lockout guard!
+    res1 = await adb_svc.auto_handle_pin_authentication(serial="pixel8_test_serial", ext_display_id=4, verify_after_submit=True)
+    assert res1["status"] == "pin_attempt_failed_lockout_protected"
+    assert res1["pin_submitted"] is True
+    assert res1["verified_cleared"] is False
+    assert res1["pin_sufficient"] is False
+    assert res1["lockout_protected"] is True
+    assert len(pin_cmds) == 1
+    assert adb_svc.get_teams_pin_lockout_guard()["locked"] is True
+
+    # Attempt 2 (automatic retry): MUST BE BLOCKED with ZERO new PIN commands!
+    res2 = await adb_svc.auto_handle_pin_authentication(serial="pixel8_test_serial", ext_display_id=4, verify_after_submit=True)
+    assert res2["status"] == "blocked_lockout_guard"
+    assert res2["pin_submitted"] is False
+    assert res2["lockout_protected"] is True
+    assert len(pin_cmds) == 1  # Strictly NOT retried!
+
+    # Attempt 3: after user explicitly resets lockout guard & PIN clears auth prompt
+    sim["post_cleared"] = True
+    res3 = await adb_svc.auto_handle_pin_authentication(
+        serial="pixel8_test_serial",
+        ext_display_id=4,
+        verify_after_submit=True,
+        reset_lockout_guard=True,
+    )
+    assert res3["status"] == "ok"
+    assert res3["pin_submitted"] is True
+    assert res3["verified_cleared"] is True
+    assert res3["pin_sufficient"] is True
+    assert res3["lockout_protected"] is False
+    assert adb_svc.get_teams_pin_lockout_guard()["locked"] is False
+    adb_svc.reset_teams_pin_lockout_guard("test cleanup")
+
+
+@pytest.mark.asyncio
+async def test_troubleshooting_recovery_node_registration_and_lockout_vs_recovery(monkeypatch):
+    """
+    Verify TroubleshootingRecoveryNode (Step T, troubleshoot_recovery):
+      1. Auto-discovered in dag_node_registry and registered in state.dag_state with conditional detour edges.
+      2. When tracking is lost on a blank-white desktop and Teams PIN 2992 clears Phone Corporate Portal auth,
+         completes all 5 steps and returns recovered=True.
+      3. When Teams PIN 2992 fails / trips lockout guard, returns status='prevented' & lockout_protected=True
+         immediately without running steps 4-5.
+    """
+    import numpy as np
+    import cv2
+    from dag_nodes import dag_node_registry, DagBlackboard, TroubleshootingRecoveryNode
+    import dag_nodes.troubleshooting_recovery_node as tr_mod
+    import services.adb_service as adb_svc
+
+    node = dag_node_registry.get_node("troubleshoot_recovery")
+    assert node is not None
+    assert isinstance(node, TroubleshootingRecoveryNode)
+    assert dag_node_registry.get_node("node_t") is node
+    assert "troubleshoot_recovery" in state.dag_state["nodes"]
+    assert "troubleshooting" in state.dag_state["groups"]
+    assert state.is_edge_connected("local_ai_ocr", "troubleshoot_recovery") is True
+    assert state.is_edge_connected("troubleshoot_recovery", "frame_acquire") is True
+
+    white_img = np.full((1024, 1280, 3), 225, dtype=np.uint8)
+    _, white_png = cv2.imencode(".png", white_img)
+    white_bytes = white_png.tobytes()
+
+    sim = {"pin_succeeds": False, "tracking_restored": False}
+
+    async def fake_serial(preferred=None):
+        return "pixel8_test_serial"
+
+    async def fake_ext_id(serial=None):
+        return 4
+
+    async def fake_dpi(serial=None, disp_id=None):
+        return 1.0, 131
+
+    async def fake_cap(serial=None, max_cache_age_s=0.0, bypass_lock=True):
+        return white_bytes
+
+    async def fake_disp_cap(target_display="desktop", serial=None, display_id=None, max_cache_age_s=0.0, bypass_lock=True):
+        return white_bytes
+
+    async def fake_eval_health(img_bytes, dpi_factor=1.0):
+        if sim["tracking_restored"]:
+            return {
+                "tracking_in_effect": True,
+                "line_tracking_active": True,
+                "content_tracking_active": False,
+                "gutter_count": 12,
+                "top_line": 99,
+                "bottom_line": 120,
+                "mean_luminance": 32.0,
+                "blank_white_desktop": False,
+                "auth_suspected": False,
+                "auth_eval": {"detected": False, "auth_type": "none"},
+                "reason": "Line number tracking active (Ln 99–120, 12 gutter lines)",
+            }
+        return {
+            "tracking_in_effect": False,
+            "line_tracking_active": False,
+            "content_tracking_active": False,
+            "gutter_count": 0,
+            "top_line": 0,
+            "bottom_line": 0,
+            "mean_luminance": 224.9,
+            "blank_white_desktop": True,
+            "auth_suspected": True,
+            "auth_eval": {"detected": True, "auth_type": "pin", "auth_subtype": "fingerprint_blank_teams", "display_target": "phone"},
+            "reason": "Blank white desktop screen detected (0 gutter numbers, luminance=224.9)",
+        }
+
+    async def fake_lock_state(serial=None):
+        return {"keyguard_showing": False, "input_restricted": False}
+
+    async def fake_adb(cmd, serial=None, timeout=5.0):
+        return {"status": "ok", "stdout": ""}
+
+    async def fake_detect_auth(serial=None, ext_display_id=None):
+        return {
+            "auth_type": "pin",
+            "auth_subtype": "mam_pin_prompt_phone",
+            "display_target": "phone",
+            "details": "Phone Corporate Portal requesting PIN 2992",
+        }
+
+    async def fake_handle_pin(**kwargs):
+        if sim["pin_succeeds"]:
+            sim["tracking_restored"] = True
+            return {
+                "status": "ok",
+                "pin_submitted": True,
+                "verified_cleared": True,
+                "pin_sufficient": True,
+                "lockout_protected": False,
+                "message": "Teams PIN 2992 accepted & cleared auth",
+                "actions": ["Entered 2992 on Phone Display #0"],
+            }
+        return {
+            "status": "pin_attempt_failed_lockout_protected",
+            "pin_submitted": True,
+            "verified_cleared": False,
+            "pin_sufficient": False,
+            "lockout_protected": True,
+            "message": "Teams PIN 2992 rejected — lockout guard tripped",
+            "actions": ["Lockout guard engaged"],
+        }
+
+    async def fake_noop(*args, **kwargs):
+        return {"status": "ok", "anr_detected": False, "detected": False, "is_fullscreen": True, "actions": []}
+
+    async def fake_ime(serial=None):
+        return False
+
+    async def fake_md_open(serial=None):
+        return True, "open", {}
+
+    monkeypatch.setattr(tr_mod, "get_active_adb_serial", fake_serial)
+    monkeypatch.setattr(tr_mod, "detect_external_display_id", fake_ext_id)
+    monkeypatch.setattr(tr_mod, "fetch_current_display_dpi_factor", fake_dpi)
+    monkeypatch.setattr(tr_mod, "capture_external_screenshot", fake_cap)
+    monkeypatch.setattr(tr_mod, "capture_display_screenshot", fake_disp_cap)
+    monkeypatch.setattr(tr_mod, "evaluate_tracking_health", fake_eval_health)
+    monkeypatch.setattr(tr_mod, "detect_phone_lockscreen_state", fake_lock_state)
+    monkeypatch.setattr(tr_mod, "run_adb_shell", fake_adb)
+    monkeypatch.setattr(tr_mod, "detect_auth_screen_type", fake_detect_auth)
+    monkeypatch.setattr(tr_mod, "auto_handle_pin_authentication", fake_handle_pin)
+    monkeypatch.setattr(tr_mod, "dismiss_anr_dialogs", fake_noop)
+    monkeypatch.setattr(tr_mod, "is_ime_visible", fake_ime)
+    monkeypatch.setattr(tr_mod, "enforce_markdown_only_on_desktop", fake_noop)
+    monkeypatch.setattr(tr_mod, "assert_markdown_open", fake_md_open)
+    monkeypatch.setattr(tr_mod, "resolve_and_dismiss_mini_modals", fake_noop)
+    monkeypatch.setattr(tr_mod, "is_editor_full_screen", fake_noop)
+
+    # Case 1: PIN fails -> halts immediately with lockout_protected=True, skips steps 4 & 5
+    sim["pin_succeeds"] = False
+    sim["tracking_restored"] = False
+    bb1 = DagBlackboard(
+        active_serial="pixel8_test_serial",
+        display_id=4,
+        payload={"trigger_source": "local_ai_ocr", "trigger_reason": "0 gutter numbers, luminance=224.9", "expected_top": 99},
+    )
+    res_lock = await node.execute_core(bb1)
+    assert res_lock.status == "prevented"
+    assert res_lock.data["lockout_protected"] is True
+    assert res_lock.data["recovered"] is False
+    step_map1 = {s["id"]: s["status"] for s in res_lock.data["steps"]}
+    assert step_map1["teams_pin_single_attempt_guarded"] == "blocked"
+    assert step_map1["restore_editor_surface"] == "skipped"
+    assert step_map1["reacquire_line_or_content_tracking"] == "skipped"
+
+    # Case 2: PIN succeeds -> restores editor & tracking, returns recovered=True
+    sim["pin_succeeds"] = True
+    sim["tracking_restored"] = False
+    bb2 = DagBlackboard(
+        active_serial="pixel8_test_serial",
+        display_id=4,
+        payload={"trigger_source": "local_ai_ocr", "trigger_reason": "0 gutter numbers, luminance=224.9", "expected_top": 99},
+    )
+    res_ok = await node.execute_core(bb2)
+    assert res_ok.status == "success"
+    assert res_ok.data["recovered"] is True
+    assert res_ok.data["tracking_in_effect"] is True
+    assert res_ok.data["lockout_protected"] is False
+    step_map2 = {s["id"]: s["status"] for s in res_ok.data["steps"]}
+    assert step_map2["teams_pin_single_attempt_guarded"] == "healed"
+    assert step_map2["reacquire_line_or_content_tracking"] == "passed"
+    adb_svc.reset_teams_pin_lockout_guard("test cleanup")
+
+
+
 
 
 

@@ -46,6 +46,11 @@ CANONICAL_ALIASES = {
     "ast_compiler_validator": "ast_compiler_validator",
     "node_12": "sandbox_ide",
     "sandbox_ide": "sandbox_ide",
+    "node_t": "troubleshoot_recovery",
+    "troubleshoot": "troubleshoot_recovery",
+    "troubleshooting": "troubleshoot_recovery",
+    "troubleshoot_recovery": "troubleshoot_recovery",
+    "auth_recovery": "troubleshoot_recovery",
 }
 
 

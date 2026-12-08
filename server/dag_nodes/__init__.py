@@ -30,6 +30,7 @@ from dag_nodes.batch_frames_ocr_node import BatchFramesOcrNode
 from dag_nodes.markdown_tag_parser_node import MarkdownTagParserNode
 from dag_nodes.ast_compiler_validator_node import AstCompilerValidatorNode
 from dag_nodes.sandbox_ide_node import SandboxIdeNode
+from dag_nodes.troubleshooting_recovery_node import TroubleshootingRecoveryNode
 
 __all__ = [
     # Base and Blackboard

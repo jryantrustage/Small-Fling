@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 import time
 
+import config
 import db
 from models import (
     DeviceSelectRequest, DeviceFallbackPolicyRequest, AdbCommandRequest, AdbConnectRequest, AdbPairRequest,
@@ -769,6 +770,26 @@ async def unlock_phone_screen_endpoint(req: Request):
         handle_teams_auth_after=handle_teams_after,
     )
     return {"status": "ok", "details": res}
+
+@router.get("/api/device/teams-pin-guard")
+async def get_teams_pin_guard_endpoint():
+    """Returns the current Teams PIN (2992) lockout circuit-breaker state."""
+    return {"status": "ok", "guard": adb.get_teams_pin_lockout_guard()}
+
+
+@router.post("/api/device/teams-pin-guard/reset")
+async def reset_teams_pin_guard_endpoint(req: Request):
+    """Explicitly resets the Teams PIN (2992) lockout guard after manual verification."""
+    data = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+    reason = str(data.get("reason") or "Manual reset from Troubleshooting UI")
+    guard = adb.reset_teams_pin_lockout_guard(reason=reason)
+    await ws_manager.broadcast({"type": "teams_pin_lockout_guard_reset", "guard_state": guard})
+    return {"status": "ok", "guard": guard}
+
 
 @router.get("/api/system/hardware-profile")
 async def get_hardware_profile_endpoint():

@@ -255,8 +255,38 @@ class LightModeClassifier(BaseClassifier):
 
         h, w = img.shape[:2]
         body = img[int(h * 0.18):int(h * 0.42), int(w * 0.15):int(w * 0.75)]
-        mean_lum = float(np.mean(cv2.cvtColor(body, cv2.COLOR_BGR2GRAY))) if body.size > 0 else 100.0
+        gray_body = cv2.cvtColor(body, cv2.COLOR_BGR2GRAY) if body.size > 0 else None
+        mean_lum = float(np.mean(gray_body)) if gray_body is not None else 100.0
+        body_std = float(np.std(gray_body)) if gray_body is not None else 255.0
         is_light = mean_lum >= 55.0
+
+        # CRITICAL GUARD: A blank white Teams auth / fingerprint screen (high luminance >= 200,
+        # low variance, 0 gutter numbers) is NOT Light Mode in the Markdown editor!
+        # Do not trigger Dark Mode pull-down clicks on a blank white auth screen.
+        if is_light and mean_lum >= 195.0:
+            try:
+                from services.adb_service import detect_teams_auth_or_fingerprint_screen_cv
+                auth_chk = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, img)
+                if auth_chk.get("detected") or body_std <= 14.0:
+                    lum_rounded = round(mean_lum, 1)
+                    return ClassificationResult(
+                        classifier_id=self.id,
+                        issue_detected=False,
+                        issue_name=self.issue_description,
+                        fix_name=self.fix_description,
+                        severity=self.severity,
+                        details=f"Blank white non-editor/auth screen detected (luminance {lum_rounded}, std {body_std:.1f}) — deferring to Auth/Troubleshooting pathway instead of Dark Mode pull-down",
+                        target_coordinates=None,
+                        metadata={
+                            "mean_luminance": lum_rounded,
+                            "body_std": round(body_std, 1),
+                            "non_editor_white_screen": True,
+                            "auth_detected": bool(auth_chk.get("detected")),
+                            "auth_subtype": auth_chk.get("auth_subtype"),
+                        },
+                    )
+            except Exception:
+                pass
 
         target_coords = _get_box_center(context, "dark_mode")
         if not target_coords:

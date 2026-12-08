@@ -3,6 +3,7 @@ import React from 'react';
 export interface SurfaceFlowConnectorProps {
   /** Visual density and placement variant across the three surfaces */
   variant?: 'phase-bridge' | 'navbar-surface' | 'surface-jump';
+  compact?: boolean;
   fromLabel: string;
   toLabel: string;
   isConnected?: boolean;
@@ -30,6 +31,7 @@ export interface SurfaceFlowConnectorProps {
  */
 export const SurfaceFlowConnector: React.FC<SurfaceFlowConnectorProps> = ({
   variant = 'phase-bridge',
+  compact = false,
   fromLabel,
   toLabel,
   isConnected = true,
@@ -124,7 +126,45 @@ export const SurfaceFlowConnector: React.FC<SurfaceFlowConnectorProps> = ({
     );
   }
 
-  // Default: 'phase-bridge' (used in FlowDag between Phase 0 -> I -> II -> III)
+  // Default: 'phase-bridge' (used in FlowDag between Phase 0 -> I -> II -> III & Troubleshooting detour)
+  if (compact) {
+    return (
+      <div
+        className={`dag-phase-bridge compact ${isConnected ? 'linked' : 'severed'} ${isActive ? 'flowing' : ''}`}
+        data-testid={testId}
+        style={{ '--sfc-accent': accentColor } as React.CSSProperties}
+      >
+        <button
+          type="button"
+          onClick={onClick}
+          disabled={isToggling}
+          title={
+            title ||
+            (isConnected
+              ? `Connector [${fromLabel} ➔ ${toLabel}] LINKED. Click to pause/sever handoff.`
+              : `Connector [${fromLabel} ➔ ${toLabel}] SEVERED. Click to reconnect flow.`)
+          }
+          className="dag-phase-bridge-btn compact"
+        >
+          <span className="dag-phase-bridge-glyph" style={{ color: effectiveStroke, fontSize: '7px' }}>
+            {statusGlyph}
+          </span>
+          <span className="dag-phase-bridge-compact-lbl">{fromLabel}→{toLabel}</span>
+        </button>
+        {secondaryActionLabel && onSecondaryAction && (
+          <button
+            type="button"
+            className="dag-phase-bridge-cta compact"
+            onClick={onSecondaryAction}
+            title={secondaryActionTitle || secondaryActionLabel}
+          >
+            {secondaryActionLabel}
+          </button>
+        )}
+      </div>
+    );
+  }
+
   return (
     <div
       className={`dag-phase-bridge ${isConnected ? 'linked' : 'severed'} ${isActive ? 'flowing' : ''}`}

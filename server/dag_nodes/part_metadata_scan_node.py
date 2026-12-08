@@ -80,12 +80,14 @@ class PartMetadataScanNode(BaseDagNode):
         ]
         predetermined.sort(key=lambda p: int(p.get("part_number") or 0))
 
-        total_parts = max(
-            int(payload.get("total_parts") or 0),
-            int(mp_state.get("total_parts") or 0),
-            len(predetermined),
-            1,
-        )
+        if payload.get("total_parts") is not None:
+            total_parts = max(int(payload.get("total_parts") or 1), len(predetermined), 1)
+        else:
+            total_parts = max(
+                int(mp_state.get("total_parts") or 0),
+                len(predetermined),
+                1,
+            )
         current_part = int(payload.get("current_part") or mp_state.get("current_part") or 1)
         bundle_name = str(
             payload.get("bundle_name")

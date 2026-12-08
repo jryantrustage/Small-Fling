@@ -70,6 +70,7 @@ NODE_ALIAS_MAP = {
     "node_10": "markdown_tag_parser", "markdown_tag_parser": "markdown_tag_parser", "tag_parser": "markdown_tag_parser", "parse_vfs_tags": "markdown_tag_parser",
     "node_11": "ast_compiler_validator", "ast_compiler_validator": "ast_compiler_validator", "ast_validator": "ast_compiler_validator", "ts_compiler_check": "ast_compiler_validator",
     "node_12": "sandbox_ide", "sandbox_ide": "sandbox_ide", "sandbox_vfs": "sandbox_ide", "monaco_vfs": "sandbox_ide",
+    "node_t": "troubleshoot_recovery", "troubleshoot": "troubleshoot_recovery", "troubleshooting": "troubleshoot_recovery", "troubleshoot_recovery": "troubleshoot_recovery", "auth_recovery": "troubleshoot_recovery",
 }
 
 
@@ -289,43 +290,84 @@ async def auto_heal_pipeline_environment(
                         snap = modal_res["snapshot_bytes"]
             except Exception as me:
                 print(f"[auto_heal] Mini-modal resolver note: {me}")
+            # CRITICAL GUARD: Before clicking Edit Mode or Dark Mode pull-down, check if the screen is a
+            # blank white Teams auth / Corporate Portal screen (0 gutter numbers, high luminance).
+            # Never attempt Dark Mode pull-down clicks on a blank white auth screen — invoke guarded auth check instead!
+            is_white_non_editor = False
+            try:
+                from dag_nodes.troubleshooting_recovery_node import evaluate_tracking_health
+                from services.adb_service import auto_handle_pin_authentication
+                tr_chk = await evaluate_tracking_health(snap)
+                if not tr_chk.get("tracking_in_effect") and (tr_chk.get("blank_white_desktop") or tr_chk.get("auth_suspected")):
+                    is_white_non_editor = True
+                    issues_observed.append(tr_chk.get("reason") or "Blank white non-editor/auth screen detected")
+                    node.update({
+                        "evaluator": "Auth & Tracking Guard Evaluator",
+                        "healing_step": "Checking Phone Display #0 for Teams Corporate Portal PIN",
+                        "telemetry_insight": tr_chk.get("reason") or "Blank white desktop screen — checking Phone Display #0 auth",
+                    })
+                    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": node_id})
+                    pin_heal = await auto_handle_pin_authentication(
+                        serial=serial,
+                        ext_display_id=disp_id,
+                        verify_after_submit=True,
+                    )
+                    actions_taken.extend(pin_heal.get("actions", []))
+                    if pin_heal.get("lockout_protected"):
+                        return {
+                            "healed": False,
+                            "lockout_protected": True,
+                            "pin_sufficient": False,
+                            "message": pin_heal.get("message") or "Teams PIN lockout guard triggered",
+                            "actions_taken": actions_taken,
+                            "issues_observed": issues_observed,
+                            "duration_ms": max(0, int((time.perf_counter() - t_h_start) * 1000)),
+                        }
+                    if pin_heal.get("verified_cleared"):
+                        snap = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
+                        if snap and len(snap) > 2000:
+                            is_white_non_editor = False
+            except Exception as auth_guard_e:
+                print(f"[auto_heal] White-screen auth guard note: {auth_guard_e}")
+
             c_ctx = ClassifierContext(serial=serial, display_id=disp_id, image_bytes=snap)
 
-            try:
-                edit_clf = EditModeClassifier()
-                edit_res = await edit_clf.detect(c_ctx)
-                if edit_res.issue_detected:
-                    issues_observed.append(edit_res.details or "Editor not in single-pane edit mode")
-                    node.update({
-                        "evaluator": "Editor Mode Evaluator",
-                        "healing_step": "Tapping pencil to enter edit mode",
-                        "telemetry_insight": "Split screen / read-only preview detected • Tapping pencil to enter edit mode...",
-                    })
-                    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": node_id})
-                    fix_edit = await enable_edit_mode(serial=serial, display_id=disp_id)
-                    actions_taken.extend(fix_edit.get("actions", ["Tapped pencil icon"]))
-                    snap = await capture_external_screenshot(serial, max_cache_age_s=0.0)
-                    if snap:
-                        c_ctx.image_bytes = snap
-                        c_ctx.image_cv = None
-            except Exception as ee:
-                print(f"[auto_heal] Edit mode check note: {ee}")
+            if not is_white_non_editor:
+                try:
+                    edit_clf = EditModeClassifier()
+                    edit_res = await edit_clf.detect(c_ctx)
+                    if edit_res.issue_detected:
+                        issues_observed.append(edit_res.details or "Editor not in single-pane edit mode")
+                        node.update({
+                            "evaluator": "Editor Mode Evaluator",
+                            "healing_step": "Tapping pencil to enter edit mode",
+                            "telemetry_insight": "Split screen / read-only preview detected • Tapping pencil to enter edit mode...",
+                        })
+                        await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": node_id})
+                        fix_edit = await enable_edit_mode(serial=serial, display_id=disp_id)
+                        actions_taken.extend(fix_edit.get("actions", ["Tapped pencil icon"]))
+                        snap = await capture_external_screenshot(serial, max_cache_age_s=0.0)
+                        if snap:
+                            c_ctx.image_bytes = snap
+                            c_ctx.image_cv = None
+                except Exception as ee:
+                    print(f"[auto_heal] Edit mode check note: {ee}")
 
-            try:
-                light_clf = LightModeClassifier()
-                light_res = await light_clf.detect(c_ctx)
-                if light_res.issue_detected:
-                    issues_observed.append(light_res.details or "Light mode is active (screen washed out)")
-                    node.update({
-                        "evaluator": "Theme Luminance Evaluator",
-                        "healing_step": "Selecting dark mode from pull-down",
-                        "telemetry_insight": f"High luminance ({light_res.metadata.get('mean_luminance')}) • Selecting Dark Mode from pull-down...",
-                    })
-                    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": node_id})
-                    fix_dm = await select_dark_mode(serial=serial, display_id=disp_id)
-                    actions_taken.extend(fix_dm.get("actions", ["Switched to Dark Mode"]))
-            except Exception as le:
-                print(f"[auto_heal] Dark mode check note: {le}")
+                try:
+                    light_clf = LightModeClassifier()
+                    light_res = await light_clf.detect(c_ctx)
+                    if light_res.issue_detected:
+                        issues_observed.append(light_res.details or "Light mode is active (screen washed out)")
+                        node.update({
+                            "evaluator": "Theme Luminance Evaluator",
+                            "healing_step": "Selecting dark mode from pull-down",
+                            "telemetry_insight": f"High luminance ({light_res.metadata.get('mean_luminance')}) • Selecting Dark Mode from pull-down...",
+                        })
+                        await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": node_id})
+                        fix_dm = await select_dark_mode(serial=serial, display_id=disp_id)
+                        actions_taken.extend(fix_dm.get("actions", ["Switched to Dark Mode"]))
+                except Exception as le:
+                    print(f"[auto_heal] Dark mode check note: {le}")
 
         em_box = state.latest_alignment_status.setdefault("boxes", {}).setdefault("edit_mode", {})
         em_box.update({
@@ -2318,12 +2360,121 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                     )
 
                     try:
+                        # Advanced Troubleshooting Pathway Trigger:
+                        # Detect if line-number or wrapped content tracking is not in effect (e.g., blank white desktop
+                        # during Phone Corporate Portal Teams PIN 2992 prompt, non-editor screen, or tracking loss)
+                        # and route directly through Node T (`troubleshoot_recovery`) with strict lockout protection!
+                        err_low = str(err_reason or "").lower()
+                        tr_node_cfg = state.dag_state.get("nodes", {}).get("troubleshoot_recovery", {}).get("config", {}) or {}
+                        auto_tr_enabled = bool(tr_node_cfg.get("auto_trigger_on_tracking_loss", True))
+                        tracking_loss_signal = (
+                            failed_node in ("frame_acquire", "local_ai_ocr", "frame_ocr")
+                            or any(
+                                kw in err_low
+                                for kw in (
+                                    "non-editor", "0 gutter", "luminance", "tracking", "pin",
+                                    "auth", "lockout", "blank", "not open", "navigation blocked",
+                                )
+                            )
+                        )
+                        if auto_tr_enabled and not tracking_loss_signal:
+                            try:
+                                from dag_nodes.troubleshooting_recovery_node import evaluate_tracking_health
+                                live_snap_chk = await capture_external_screenshot(active_serial, max_cache_age_s=0.15, bypass_lock=True)
+                                if live_snap_chk:
+                                    th_chk = await evaluate_tracking_health(live_snap_chk)
+                                    if not th_chk.get("tracking_in_effect"):
+                                        tracking_loss_signal = True
+                            except Exception:
+                                pass
+
+                        if auto_tr_enabled and tracking_loss_signal and state.is_edge_connected(failed_node, "troubleshoot_recovery"):
+                            expected_top_tr = state.get_next_expected_top_line()
+                            await emit_dag_telemetry_event(
+                                category="SYSTEM",
+                                message=f"🛠 Tracking lost on {failed_node} — routing to Troubleshooting Node (T) [Phone/Desktop Auth & Lockout Guard]...",
+                                dag="troubleshooting",
+                                node_id="troubleshoot_recovery",
+                                serial=active_serial,
+                            )
+                            tr_res = await _run_node_safe(
+                                "troubleshoot_recovery",
+                                {
+                                    "serial": active_serial,
+                                    "display_id": disp_id,
+                                    "trigger_source": failed_node,
+                                    "trigger_reason": err_reason,
+                                    "expected_top": int(expected_top_tr or 1),
+                                    "skip_env_heal": True,
+                                },
+                            )
+                            tr_data = tr_res.get("data") if isinstance(tr_res.get("data"), dict) else tr_res
+                            # HARD SAFETY STOP: If Teams PIN lockout guard tripped or additional MFA/password is required,
+                            # HALT IMMEDIATELY rather than burning 8 retries!
+                            if (
+                                tr_res.get("status") == "prevented"
+                                or tr_data.get("lockout_protected")
+                                or (tr_data.get("requires_manual_intervention") and tr_data.get("pin_sufficient") is False)
+                            ):
+                                stop_msg = str(
+                                    tr_res.get("error")
+                                    or tr_res.get("message")
+                                    or "Troubleshooting halted safely: Teams PIN lockout protection or manual corporate sign-in required."
+                                )
+                                state.latest_telemetry["status_message"] = stop_msg
+                                state.orchestration_state["manual_attention_required"] = True
+                                state.orchestration_state["halt_reason"] = stop_msg
+                                state.record_diagnostics_trace_event(
+                                    event_type="LOOP_STOPPED",
+                                    node_id="troubleshoot_recovery",
+                                    reason=stop_msg,
+                                    recovery_action="Halted immediately by Teams PIN lockout guard — verify Phone Display #0 Corporate Portal manually",
+                                )
+                                stop_reason_logged = True
+                                await state.ws_manager.broadcast({
+                                    "type": "loop_attention_required",
+                                    "error": stop_msg,
+                                    "lockout_protected": True,
+                                    "diagnosis": state.get_loop_diagnosis(),
+                                    "dag": state.dag_state,
+                                    "telemetry": state.latest_telemetry,
+                                })
+                                break
+
+                            if tr_res.get("status") == "success" and tr_data.get("recovered"):
+                                state.record_diagnostics_trace_event(
+                                    event_type="LOOP_AUTO_RECOVERED",
+                                    node_id="troubleshoot_recovery",
+                                    target_top_line=int(expected_top_tr or 1),
+                                    reason=f"Troubleshooting Node (T) recovered tracking after {failed_node}: {tr_res.get('message')}",
+                                    recovery_action="Phone/Desktop auth checked, editor restored & frontier realigned",
+                                )
+                                consecutive_recovery_attempts = 0
+                                await asyncio.sleep(0.25)
+                                continue
+
                         await dismiss_keyboard(active_serial, disp_id)
                         await resolve_and_dismiss_mini_modals(serial=active_serial, display_id=disp_id, caller_node="loop_auto_recovery")
                         md_open, _, _ = await assert_markdown_open(active_serial)
                         if not md_open:
                             heal_fn = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
-                            await heal_fn(active_serial, disp_id, failed_node)
+                            heal_out = await heal_fn(active_serial, disp_id, failed_node)
+                            if isinstance(heal_out, dict) and heal_out.get("lockout_protected"):
+                                stop_msg = str(heal_out.get("message") or "Teams PIN lockout guard halted loop to avoid corporate lockout.")
+                                state.latest_telemetry["status_message"] = stop_msg
+                                state.orchestration_state["manual_attention_required"] = True
+                                state.orchestration_state["halt_reason"] = stop_msg
+                                state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", node_id="troubleshoot_recovery", reason=stop_msg)
+                                stop_reason_logged = True
+                                await state.ws_manager.broadcast({
+                                    "type": "loop_attention_required",
+                                    "error": stop_msg,
+                                    "lockout_protected": True,
+                                    "diagnosis": state.get_loop_diagnosis(),
+                                    "dag": state.dag_state,
+                                    "telemetry": state.latest_telemetry,
+                                })
+                                break
 
                         n5_bot = state.dag_state["nodes"].get("frame_ocr", {}).get("bottom_line", 0)
                         n6_tgt = (
@@ -2347,7 +2498,7 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                             )
                             if not can_accept_overlap and consecutive_recovery_attempts >= 4 and rec_top > 0:
                                 # Tiered self-healing: force a PageDown + Up trim to break out of wrapped-line trap
-                                from services.adb_service import sanitize_input_display_id
+                                from services.adb_service import sanitize_input_display_id, run_adb_shell
                                 vd = sanitize_input_display_id(disp_id)
                                 dpfx = f"-d {vd} " if vd else ""
                                 await run_adb_shell(f"input {dpfx}keyevent 93 19 19 >/dev/null 2>&1", active_serial)
@@ -2735,6 +2886,31 @@ async def execute_dag_group_position_navigation(serial: Optional[str] = None, pa
     return {
         "status": "success", "group": "position_navigation",
         "node3_init": n3_res, "node5": n5_res, "node5b": n5b_res, "node6": n6_res, "node3_post": n3_post_res, "target_top": tgt_t,
+    }
+
+
+async def execute_dag_group_troubleshooting(
+    serial: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Runs the Advanced Troubleshooting & Auth Recovery node (Node T) with live step telemetry."""
+    payload = payload or {}
+    active_serial = await get_active_adb_serial(serial or payload.get("serial"))
+    disp_id = payload.get("display_id") or await detect_external_display_id(active_serial)
+    opts = {
+        **payload,
+        "serial": active_serial,
+        "display_id": disp_id,
+        "trigger_source": payload.get("trigger_source") or "manual_group_run",
+        "trigger_reason": payload.get("trigger_reason") or "Manual Troubleshooting & Auth Recovery execution",
+        "skip_env_heal": True,
+    }
+    res = await _call_run_single_dag_node("troubleshoot_recovery", opts)
+    return {
+        "status": res.get("status", "success"),
+        "group": "troubleshooting",
+        "node_id": "troubleshoot_recovery",
+        "result": res,
     }
 
 

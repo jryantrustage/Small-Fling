@@ -8,7 +8,7 @@ import hashlib
 import time
 import struct
 from datetime import datetime
-from typing import Dict, Any
+from typing import Dict, Any, List
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services.adb_service import (
     get_active_adb_serial, detect_external_display_id, capture_external_screenshot,
@@ -150,6 +150,7 @@ class FrameAcquireNode(BaseDagNode):
                 or (t_det > 0 and not is_contiguous_window)
             )
         )
+        nav_is_wrap_cont = False
         if needs_range_recovery:
             state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
                 "evaluator": "Auto-Resume Precision Viewport Aligner" if is_auto_resume else "Gutter Range Recovery Evaluator",
@@ -174,11 +175,23 @@ class FrameAcquireNode(BaseDagNode):
                 snap = nav_res["snapshot_bytes"]
                 with open(temp_calib, "wb") as f:
                     f.write(snap)
+                if len(snap) >= 24:
+                    try:
+                        w_px, h_px = struct.unpack(">II", snap[16:24])
+                    except Exception:
+                        pass
+            if nav_res.get("character_tracking_mode") or nav_res.get("is_wrapped_continuation"):
+                char_track_mode = True
+                nav_is_wrap_cont = bool(nav_res.get("is_wrapped_continuation"))
+                state.orchestration_state["character_tracking_mode"] = True
+                if nav_res.get("actual_top"):
+                    tracked_ln = int(nav_res["actual_top"])
+                    state.orchestration_state["character_tracking_line"] = tracked_ln
             if nav_res.get("actual_top"):
                 t_det = int(nav_res["actual_top"])
             if nav_res.get("actual_bottom"):
                 b_det = int(nav_res["actual_bottom"])
-            if t_det <= 0 or b_det <= 0:
+            if (t_det <= 0 or b_det <= 0) and not nav_is_wrap_cont:
                 t_det, b_det = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
             if nav_res.get("eof_reached") and b_det > 0 and expected_top > b_det:
                 reconciled = state.reconcile_eof_total_lines_and_complete_project(
@@ -263,7 +276,7 @@ class FrameAcquireNode(BaseDagNode):
         # 6. Save image files
         now_dt = datetime.now()
         now_str = now_dt.strftime("%Y%m%d_%H%M%S_%f")[:19]
-        is_wrap_cont = bool(char_track_mode and top_ln == bot_ln and t_det <= 0)
+        is_wrap_cont = bool(nav_is_wrap_cont or (char_track_mode and top_ln == bot_ln and t_det <= 0))
         fid = (
             f"frame_{top_ln:05d}_{bot_ln:05d}_wrap{page_idx:04d}_{now_str}"
             if is_wrap_cont

@@ -60,9 +60,35 @@ export type DagGroup =
   | 'capture_entire_markdown'
   | 'position_navigation'
   | 'verify_assemble'
-  | 'post_capture_analyzer';
+  | 'post_capture_analyzer'
+  | 'troubleshooting';
 
-export type DagPhase = 'phase0_file_change' | 'phase1_init' | 'phase2_capture' | 'phase3_analyzer';
+export type DagPhase = 'phase0_file_change' | 'phase1_init' | 'phase2_capture' | 'phase3_analyzer' | 'phase_t_troubleshoot';
+
+export interface TroubleshootingStepState {
+  id: string;
+  step: number;
+  label: string;
+  description?: string;
+  status: 'pending' | 'running' | 'passed' | 'healed' | 'skipped' | 'blocked' | 'failed';
+  detail?: string;
+  duration_ms?: number;
+}
+
+export interface TeamsPinGuardState {
+  locked: boolean;
+  attempts_this_incident: number;
+  max_auto_attempts: number;
+  last_attempt_ts?: string | null;
+  last_outcome?: string;
+  last_display_target?: string | null;
+  failure_reason?: string | null;
+  error_text_detected?: string | null;
+  can_auto_retry: boolean;
+  last_reset_reason?: string | null;
+  last_reset_ts?: string | null;
+  last_verified_ts?: string | null;
+}
 
 export interface NodeMeta {
   id: string;
@@ -224,6 +250,8 @@ export interface DagStatusData {
   loop_diagnosis?: LoopDiagnosisData;
   current_scan_page?: CurrentScanPageDetails | null;
   active_file_marker?: ActiveFileMarkerDetails | null;
+  troubleshooting?: Record<string, any> | null;
+  teams_pin_guard?: TeamsPinGuardState | null;
   target_total_lines: number;
   current_top_line: number;
   current_bottom_line: number;
@@ -405,6 +433,17 @@ export const NODES_METADATA: NodeMeta[] = [
     desc: 'Materializes VFS files to disk and publishes interactive OCR Diff View, dual OCR/Correction scores, and Part → File → Gutter lineage connectors.',
     group: 'post_capture_analyzer',
     accentColor: '#10b981',
+    hasConfig: true
+  },
+  {
+    id: 'troubleshoot_recovery',
+    step: 'T',
+    shortName: 'Troubleshoot',
+    fullName: 'T. ADVANCED TROUBLESHOOTING & AUTH RECOVERY',
+    subhead: 'Tracking Loss · Phone PIN 2992 Guard',
+    desc: 'Triggered automatically when line-number or wrapped content tracking is lost (e.g. blank white desktop during Phone Display #0 Corporate Portal PIN). Audits Phone & Desktop displays, submits Teams PIN 2992 at most once with lockout circuit-breaker protection, restores editor modes, and realigns to the capture frontier.',
+    group: 'troubleshooting',
+    accentColor: '#f59e0b',
     hasConfig: true
   }
 ];

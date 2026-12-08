@@ -1,11 +1,12 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Play, Check, AlertTriangle, RotateCw, Sliders, Zap, Lock, Unlock,
-  ChevronRight, ChevronDown, ChevronUp, Sparkles, X, Activity, GitCompare, Network
+  ChevronRight, ChevronDown, ChevronUp, Sparkles, X, Activity, GitCompare, Network,
+  ShieldAlert, ShieldCheck, Wrench, Smartphone, Monitor, Clock, CheckCircle2, XCircle, Circle
 } from 'lucide-react';
 import type { ProjectData } from './types';
 import type {
-  DagStatusData, NodeMeta, DagEdge, DagGroup, OcrAndCorrectionScores
+  DagStatusData, NodeMeta, DagEdge, DagGroup, OcrAndCorrectionScores, TroubleshootingStepState
 } from './types/dag';
 import { NODES_METADATA } from './types/dag';
 import { calculateNodeLiveStatus } from './utils/dagDiagnostics';
@@ -65,30 +66,36 @@ interface RibbonStepConfig {
   stepNum: number;
   stepBadge?: string;
   label: string;
-  phase: 0 | 1 | 2 | 3;
+  compactLabel: string;
+  phase: 0 | 1 | 2 | 3 | 'T';
 }
 
 const RIBBON_STEPS: RibbonStepConfig[] = [
   // Phase 0 — Bundle Detect (Queue & Triggered Multi-Part Header OCR)
-  { id: 'markdown_file_change', stepNum: 0, stepBadge: '0', label: '0. Bundle Detect', phase: 0 },
-  { id: 'part_metadata_scan', stepNum: 0.5, stepBadge: '0b', label: '0b. Part Metadata', phase: 0 },
+  { id: 'markdown_file_change', stepNum: 0, stepBadge: '0', label: '0. Bundle Detect', compactLabel: 'Bundle', phase: 0 },
+  { id: 'part_metadata_scan', stepNum: 0.5, stepBadge: '0b', label: '0b. Part Metadata', compactLabel: 'Meta', phase: 0 },
   // Phase I — Initialize
-  { id: 'init_end', stepNum: 1, label: '1. EOF Total Lines', phase: 1 },
-  { id: 'reset_home', stepNum: 2, label: '2. Home Line 1', phase: 1 },
+  { id: 'init_end', stepNum: 1, label: '1. EOF Total Lines', compactLabel: 'EOF', phase: 1 },
+  { id: 'reset_home', stepNum: 2, label: '2. Home Line 1', compactLabel: 'Home', phase: 1 },
   // Phase II — Capture & OCR Loop
-  { id: 'frame_acquire', stepNum: 3, label: '3. Screen Capture', phase: 2 },
-  { id: 'local_ai_ocr', stepNum: 4, label: '4. AI OCR', phase: 2 },
-  { id: 'frame_ocr', stepNum: 5, label: '5. Line Pos Verify', phase: 2 },
-  { id: 'file_marker_detect', stepNum: 5.5, stepBadge: '5b', label: '5b. File Marker', phase: 2 },
-  { id: 'arrow_down', stepNum: 6, label: '6. Pacer Down', phase: 2 },
-  { id: 'verification_trigger', stepNum: 7, label: '7. Trigger', phase: 2 },
-  { id: 'document_assemble', stepNum: 8, label: '8. Assemble', phase: 2 },
-  { id: 'batch_frames_ocr', stepNum: 9, label: '9. Batch Rescan', phase: 2 },
+  { id: 'frame_acquire', stepNum: 3, label: '3. Screen Capture', compactLabel: 'Grab', phase: 2 },
+  { id: 'local_ai_ocr', stepNum: 4, label: '4. AI OCR', compactLabel: 'OCR', phase: 2 },
+  { id: 'frame_ocr', stepNum: 5, label: '5. Line Pos Verify', compactLabel: 'Pos', phase: 2 },
+  { id: 'file_marker_detect', stepNum: 5.5, stepBadge: '5b', label: '5b. File Marker', compactLabel: 'Mark', phase: 2 },
+  { id: 'arrow_down', stepNum: 6, label: '6. Pacer Down', compactLabel: 'Down', phase: 2 },
+  { id: 'verification_trigger', stepNum: 7, label: '7. Trigger', compactLabel: 'Trig', phase: 2 },
+  { id: 'document_assemble', stepNum: 8, label: '8. Assemble', compactLabel: 'Asm', phase: 2 },
+  { id: 'batch_frames_ocr', stepNum: 9, label: '9. Batch Rescan', compactLabel: 'Batch', phase: 2 },
   // Phase III — Post-Capture Analyzer & Sandbox
-  { id: 'markdown_tag_parser', stepNum: 10, label: '10. Parse & Pre-Fix', phase: 3 },
-  { id: 'ast_compiler_validator', stepNum: 11, label: '11. TS AST Compile', phase: 3 },
-  { id: 'sandbox_ide', stepNum: 12, label: '12. Sandbox & Diff', phase: 3 },
+  { id: 'markdown_tag_parser', stepNum: 10, label: '10. Parse & Pre-Fix', compactLabel: 'Parse', phase: 3 },
+  { id: 'ast_compiler_validator', stepNum: 11, label: '11. TS AST Compile', compactLabel: 'AST', phase: 3 },
+  { id: 'sandbox_ide', stepNum: 12, label: '12. Sandbox & Diff', compactLabel: 'IDE', phase: 3 },
+  // Conditional Troubleshooting & Auth Recovery Pathway
+  { id: 'troubleshoot_recovery', stepNum: 99, stepBadge: 'T', label: 'T. Troubleshoot & Auth', compactLabel: 'Troubleshoot', phase: 'T' },
 ];
+
+type GroupScopeFilter = 'all' | '0' | '1' | '2' | '3' | 'T';
+type DetailModalTab = 'details' | 'config' | 'connectors';
 
 export const FlowDag: React.FC<FlowDagProps> = ({
   apiBase,
@@ -107,14 +114,28 @@ export const FlowDag: React.FC<FlowDagProps> = ({
 }) => {
   const [dagStatus, setDagStatus] = useState<DagStatusData | null>(null);
   const [popoverNodeId, setPopoverNodeId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState<DetailModalTab>('details');
+  const [hoverPreview, setHoverPreview] = useState<{ nodeId: string; x: number; y: number } | null>(null);
+  const [groupFilter, setGroupFilter] = useState<GroupScopeFilter>('all');
   const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
-  const [runningPhase, setRunningPhase] = useState<number | null>(null);
+  const [runningPhase, setRunningPhase] = useState<number | string | null>(null);
   const [togglingEdgeKey, setTogglingEdgeKey] = useState<string | null>(null);
   const [nodeActionFeedback, setNodeActionFeedback] = useState<string>('');
   const [universalConfigNode, setUniversalConfigNode] = useState<NodeMeta | null>(null);
   const [showInitProgressGuardModal, setShowInitProgressGuardModal] = useState<boolean>(false);
+  const [isResettingPinGuard, setIsResettingPinGuard] = useState<boolean>(false);
+  const [isSavingTroubleshootCfg, setIsSavingTroubleshootCfg] = useState<boolean>(false);
+  const [troubleshootCfg, setTroubleshootCfg] = useState({
+    auto_trigger_on_tracking_loss: true,
+    check_phone_corporate_portal: true,
+    auto_submit_teams_pin: true,
+    max_pin_attempts_per_incident: 1,
+    halt_on_pin_failure_lockout_guard: true,
+    restore_editor_surface: true,
+    align_to_frontier_line: true,
+  });
 
-  // Tunable parameters inside the compact node popover
+  // Tunable parameters inside the node configuration modal
   const [linesPerPage, setLinesPerPage] = useState<number>(activeProject?.lines_per_page || 49);
   const [scrollPaddingLines, setScrollPaddingLines] = useState<number>(activeProject?.scroll_padding_lines ?? 4);
   const [settleDelayMs, setSettleDelayMs] = useState<number>(activeProject?.settle_delay_ms || 50);
@@ -122,6 +143,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const [isSavingParams, setIsSavingParams] = useState<boolean>(false);
 
   const popoverRef = useRef<HTMLDivElement>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (activeProject) {
@@ -180,10 +202,89 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     };
   }, [popoverNodeId]);
 
-  const handleClickStep = (nodeId: string) => {
+  const handleHoverNodeEnter = (nodeId: string, e: React.MouseEvent<HTMLElement>) => {
+    if (hoverCloseTimerRef.current) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    if (popoverNodeId === nodeId) {
+      setHoverPreview(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const modalWidth = 284;
+    const rawX = rect.left + rect.width / 2 - modalWidth / 2;
+    const clampedX = Math.max(10, Math.min(window.innerWidth - modalWidth - 10, rawX));
+    const y = Math.min(window.innerHeight - 200, rect.bottom + 6);
+    setHoverPreview({ nodeId, x: clampedX, y });
+  };
+
+  const handleHoverNodeLeave = () => {
+    if (hoverCloseTimerRef.current) window.clearTimeout(hoverCloseTimerRef.current);
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      setHoverPreview(null);
+    }, 85);
+  };
+
+  useEffect(() => {
+    const trCfg = dagStatus?.dag?.nodes?.troubleshoot_recovery?.config;
+    if (trCfg && !isSavingTroubleshootCfg) {
+      setTroubleshootCfg((prev) => ({
+        ...prev,
+        ...trCfg,
+      }));
+    }
+  }, [dagStatus?.dag?.nodes?.troubleshoot_recovery?.config, isSavingTroubleshootCfg]);
+
+  const handleClickStep = (nodeId: string, initialTab: DetailModalTab = 'details') => {
+    setHoverPreview(null);
     onSelectNodeId?.(nodeId);
     setNodeActionFeedback('');
+    setDetailTab(initialTab);
     setPopoverNodeId((prev) => (prev === nodeId ? null : nodeId));
+  };
+
+  const handleResetTeamsPinGuard = async () => {
+    setIsResettingPinGuard(true);
+    setNodeActionFeedback('Resetting Teams PIN (2992) lockout guard...');
+    try {
+      const res = await fetch(`${apiBase}/api/device/teams-pin-guard/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'User verified Corporate Portal & reset PIN guard' }),
+      });
+      if (res.ok) {
+        setNodeActionFeedback('✔ Teams PIN (2992) lockout guard reset (armed for 1 attempt)');
+        await fetchDagStatus();
+        onRefresh?.();
+      } else {
+        setNodeActionFeedback('⚠ Failed to reset PIN lockout guard');
+      }
+    } catch (e: any) {
+      setNodeActionFeedback(`⚠ ${e.message}`);
+    } finally {
+      setIsResettingPinGuard(false);
+    }
+  };
+
+  const handleSaveTroubleshootConfig = async (nextCfg: typeof troubleshootCfg) => {
+    setTroubleshootCfg(nextCfg);
+    setIsSavingTroubleshootCfg(true);
+    try {
+      const res = await fetch(`${apiBase}/api/dag/nodes/troubleshoot_recovery/config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ config: nextCfg }),
+      });
+      if (res.ok) {
+        setNodeActionFeedback('✔ Troubleshooting configuration saved');
+        await fetchDagStatus();
+      }
+    } catch (e: any) {
+      setNodeActionFeedback(`⚠ ${e.message}`);
+    } finally {
+      setIsSavingTroubleshootCfg(false);
+    }
   };
 
   // Run single node in isolation
@@ -234,15 +335,16 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         ? dagStatus.loop_diagnosis.next_expected_top_line
         : frontierBottomLine + 1;
 
-  const executePhaseRequest = async (phase: 0 | 1 | 2 | 3, forceReset: boolean = false) => {
+  const executePhaseRequest = async (phase: 0 | 1 | 2 | 3 | 'T', forceReset: boolean = false) => {
     setRunningPhase(phase);
-    const groupMap: Record<number, DagGroup> = {
-      0: 'markdown_file_change',
-      1: 'initialize',
-      2: 'capture_entire_markdown',
-      3: 'post_capture_analyzer',
+    const groupMap: Record<string, DagGroup> = {
+      '0': 'markdown_file_change',
+      '1': 'initialize',
+      '2': 'capture_entire_markdown',
+      '3': 'post_capture_analyzer',
+      T: 'troubleshooting',
     };
-    const groupName = groupMap[phase];
+    const groupName = groupMap[String(phase)];
     try {
       await fetch(`${apiBase}/api/dag/groups/${groupName}/run`, {
         method: 'POST',
@@ -265,8 +367,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     }
   };
 
-  // Run an entire phase group (Phase 0: markdown_file_change, Phase I: initialize, Phase II: capture_entire_markdown, Phase III: post_capture_analyzer)
-  const handleRunPhase = async (phase: 0 | 1 | 2 | 3) => {
+  // Run an entire phase group (Phase 0, Phase I, Phase II, Phase III, or Troubleshooting T)
+  const handleRunPhase = async (phase: 0 | 1 | 2 | 3 | 'T') => {
     if (phase === 1 && frontierBottomLine > 0) {
       setShowInitProgressGuardModal(true);
       return;
@@ -478,10 +580,28 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const liveScanPage = fileMarkerNodeState.current_scan_page || dagStatus?.current_scan_page || null;
   const liveActiveFileMarker = fileMarkerNodeState.active_file_marker || dagStatus?.active_file_marker || null;
   const partMetadataNodeState = dagStatus?.dag?.nodes?.part_metadata_scan || {};
+  const troubleshootNodeState = dagStatus?.dag?.nodes?.troubleshoot_recovery || dagStatus?.troubleshooting || {};
+  const teamsPinGuard = troubleshootNodeState.teams_pin_guard || dagStatus?.teams_pin_guard || null;
+  const troubleshootSteps: TroubleshootingStepState[] = Array.isArray(troubleshootNodeState.steps)
+    ? troubleshootNodeState.steps
+    : [
+        { id: 'check_tracking_signal', step: 1, label: 'Line & Content Tracking Check', status: 'pending', detail: '' },
+        { id: 'inspect_phone_and_desktop_auth', step: 2, label: 'Phone & Desktop Corporate Portal Audit', status: 'pending', detail: '' },
+        { id: 'teams_pin_single_attempt_guarded', step: 3, label: 'Guarded Teams PIN (2992) & Lockout Breaker', status: 'pending', detail: '' },
+        { id: 'restore_editor_surface', step: 4, label: 'Restore Editor Window & Visual Modes', status: 'pending', detail: '' },
+        { id: 'reacquire_line_or_content_tracking', step: 5, label: 'Re-Verify Tracking & Align Frontier', status: 'pending', detail: '' },
+      ];
+  const isTroubleshootLockout = Boolean(troubleshootNodeState.lockout_protected || teamsPinGuard?.locked);
+  const isTroubleshootActive =
+    runningPhase === 'T' ||
+    runningNodeId === 'troubleshoot_recovery' ||
+    getStepStatus('troubleshoot_recovery').isRunning ||
+    getStepStatus('troubleshoot_recovery').isActive;
 
   const p0ToP1Linked = isEdgeConnected('markdown_file_change', 'init_end');
   const p1ToP2Linked = isEdgeConnected('reset_home', 'frame_acquire');
   const p2ToP3Linked = isEdgeConnected('document_assemble', 'markdown_tag_parser');
+  const p2ToTroubleshootLinked = isEdgeConnected('local_ai_ocr', 'troubleshoot_recovery');
 
   const handleRunPhase3AndOpenDiff = async () => {
     await executePhaseRequest(3, false);
@@ -497,12 +617,12 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     const isPhase3Ready = phaseNum === 3 && (isProjectCompleted || Boolean(phase3Scores));
     return (
       <div
-        className={`dag-ribbon-phase-group dag-phase-${phaseNum} ${isPhase3Ready ? 'phase3-handoff-ready' : ''}`}
+        className={`dag-ribbon-phase-group compact dag-phase-${phaseNum} ${isPhase3Ready ? 'phase3-handoff-ready' : ''}`}
         key={phaseNum}
         data-testid={`dag-phase-${phaseNum}`}
         style={{ '--phase-accent': phaseAccent } as React.CSSProperties}
       >
-        <div className="dag-ribbon-phase-header">
+        <div className="dag-ribbon-phase-header compact">
           <span className="dag-phase-dot" style={{ background: phaseAccent, color: phaseAccent }} />
           <span className="dag-phase-title">{phaseTitle}</span>
           {phaseNum === 2 && frontierBottomLine > 0 && (
@@ -510,7 +630,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               className="dag-phase-telemetry-chip emerald"
               title={`Last captured frame ended at Line ${frontierBottomLine.toLocaleString()} • Next capture & OCR starts at Line ${autoResumeTopLine.toLocaleString()} on top`}
             >
-              Resume Ln {autoResumeTopLine.toLocaleString()}
+              Ln {autoResumeTopLine.toLocaleString()}
             </span>
           )}
           {phaseNum === 2 && (liveActiveFileMarker || liveScanPage) && (
@@ -521,32 +641,24 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               onClick={() => handleClickStep('file_marker_detect')}
               title={
                 liveActiveFileMarker
-                  ? `Part ${liveScanPage?.part_number ?? liveActiveFileMarker.part_number ?? 1}/${liveScanPage?.total_parts ?? liveActiveFileMarker.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? liveActiveFileMarker.page_index ?? 1}\npath: ${liveActiveFileMarker.path}\ntype: ${liveActiveFileMarker.type} · size: ${liveActiveFileMarker.size} B · lines: ${liveActiveFileMarker.lines} · chars: ${liveActiveFileMarker.chars}\n(Click to inspect File Marker node 5b)`
-                  : `Part ${liveScanPage?.part_number ?? 1}/${liveScanPage?.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? 1} · Ln ${liveScanPage?.top_line ?? 1}–${liveScanPage?.bottom_line ?? 0}`
+                  ? `Part ${liveScanPage?.part_number ?? liveActiveFileMarker.part_number ?? 1}/${liveScanPage?.total_parts ?? liveActiveFileMarker.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? liveActiveFileMarker.page_index ?? 1}\npath: ${liveActiveFileMarker.path}\n(Click to inspect File Marker node 5b)`
+                  : `Part ${liveScanPage?.part_number ?? 1}/${liveScanPage?.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? 1}`
               }
-              style={{ maxWidth: '250px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+              style={{ maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
             >
               <span>
-                {liveScanPage ? `Pt ${liveScanPage.part_number}/${liveScanPage.total_parts} Pg ${liveScanPage.page_index}` : ''}
-                {liveActiveFileMarker
-                  ? ` · ${liveActiveFileMarker.file_number ? `#${liveActiveFileMarker.file_number} ` : ''}${liveActiveFileMarker.short_name || liveActiveFileMarker.path} (${liveActiveFileMarker.lines}L)`
-                  : ''}
+                {liveScanPage ? `P${liveScanPage.part_number}/${liveScanPage.total_parts}·Pg${liveScanPage.page_index}` : ''}
+                {liveActiveFileMarker ? ` · ${liveActiveFileMarker.short_name || liveActiveFileMarker.path}` : ''}
               </span>
             </button>
           )}
           {phaseNum === 3 && phase3Scores && (
             <div className="dag-phase3-score-strip" data-testid="dag-phase3-score-strip">
-              <span
-                className="dag-phase-telemetry-chip cyan"
-                title={`Raw OCR Score before post-processing: ${phase3Scores.raw_ocr_score_pct}% (${phase3Scores.raw_ocr_grade})`}
-              >
-                OCR {phase3Scores.raw_ocr_score_pct.toFixed(1)}%
+              <span className="dag-phase-telemetry-chip cyan">
+                {phase3Scores.raw_ocr_score_pct.toFixed(0)}%
               </span>
-              <span
-                className="dag-phase-telemetry-chip emerald"
-                title={`OCR Correction Score after pre-compile + AST check: ${phase3Scores.correction_score_pct}% (${phase3Scores.correction_grade})`}
-              >
-                FIX {phase3Scores.correction_score_pct.toFixed(1)}%
+              <span className="dag-phase-telemetry-chip emerald">
+                →{phase3Scores.correction_score_pct.toFixed(0)}%
               </span>
               {onOpenAnalyzerSurface && (
                 <button
@@ -556,21 +668,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   title="Open OCR Diff View & Dual Scoring Breakdown"
                 >
                   <GitCompare size={9} />
-                  <span>Δ {phase3Scores.counts?.total_fixes_applied ?? 0}</span>
+                  <span>Δ{phase3Scores.counts?.total_fixes_applied ?? 0}</span>
                 </button>
               )}
             </div>
-          )}
-          {phaseNum === 3 && !phase3Scores && onOpenAnalyzerSurface && (
-            <button
-              type="button"
-              className="dag-phase-mini-link-btn"
-              onClick={() => onOpenAnalyzerSurface('lineage')}
-              title="Open Part → File → Gutter Lineage & Diff Workspace"
-            >
-              <Network size={9} />
-              <span>Lineage</span>
-            </button>
           )}
           <button
             type="button"
@@ -579,16 +680,14 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             disabled={runningPhase === phaseNum}
             title={
               phaseNum === 2 && frontierBottomLine > 0
-                ? `Auto-Resume Capture & OCR Loop at Line ${autoResumeTopLine.toLocaleString()} (last line ${frontierBottomLine.toLocaleString()} + 1 on top)`
-                : phaseNum === 3
-                ? 'Run Phase III Pre-Compile OCR Validation, Lineage Map, TS AST Check & Diff Scoring'
+                ? `Auto-Resume Capture & OCR Loop at Line ${autoResumeTopLine.toLocaleString()}`
                 : `Run all nodes in ${phaseTitle}`
             }
           >
-            {runningPhase === phaseNum ? <RotateCw size={9} className="spin" /> : <Play size={9} />}
+            {runningPhase === phaseNum ? <RotateCw size={8} className="spin" /> : <Play size={8} />}
           </button>
         </div>
-        <div className="dag-ribbon-steps-row">
+        <div className="dag-ribbon-steps-row compact">
           {steps.map((step, idx) => {
             const st = getStepStatus(step.id);
             const meta = NODES_METADATA.find((n) => n.id === step.id);
@@ -601,65 +700,44 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               <React.Fragment key={step.id}>
                 <button
                   type="button"
-                  className={`dag-ribbon-node-pill ${isSelected ? 'selected' : ''} ${
+                  className={`dag-ribbon-node-pill compact ${isSelected ? 'selected' : ''} ${
                     isRunning ? 'running heat-lamp-active' : ''
                   } ${st.isError ? 'error' : st.isDone ? 'done' : ''}`}
                   onClick={() => handleClickStep(step.id)}
+                  onMouseEnter={(e) => handleHoverNodeEnter(step.id, e)}
+                  onMouseLeave={handleHoverNodeLeave}
                   data-testid={`dag-ribbon-node-${step.id}`}
-                  title={`${step.label}${st.metricLabel ? ` • ${st.metricLabel}` : ''}${st.telemetryInsight ? `\n${st.telemetryInsight}` : ''}\n(Click to configure or run in isolation)`}
+                  aria-label={`${step.label} (${isRunning ? 'Active' : st.statusLabel || 'Idle'})`}
                 >
-                  <div className="dag-node-top-row">
-                    <div className="dag-node-left-head">
-                      <span
-                        className="dag-node-step-badge"
-                        style={
-                          !isRunning && !st.isDone && meta?.accentColor
-                            ? {
-                                borderColor: `${meta.accentColor}66`,
-                                color: meta.accentColor,
-                                background: `${meta.accentColor}1f`,
-                              }
-                            : undefined
-                        }
-                      >
-                        {step.stepBadge || step.stepNum}
-                      </span>
-                      <span className="dag-node-step-name">{step.label.replace(/^\d+[a-z]?\.\s*/i, '')}</span>
-                    </div>
-                    {isRunning ? (
-                      <RotateCw size={10} className="spin" color="var(--color-warning)" />
-                    ) : st.isError ? (
-                      <AlertTriangle size={10} color="var(--color-danger)" />
-                    ) : st.isDone ? (
-                      <Check size={10} color="var(--color-primary)" />
-                    ) : null}
-                  </div>
-                  <div className="dag-node-bottom-row">
-                    <span className="dag-node-metric-text">
-                      {st.metricLabel || meta?.subhead || 'Ready'}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: '8px',
-                        fontWeight: 700,
-                        letterSpacing: '0.3px',
-                        color: isRunning
-                          ? 'var(--color-warning)'
-                          : st.isError
-                          ? 'var(--color-danger)'
-                          : st.isDone
-                          ? 'var(--color-primary)'
-                          : 'var(--text-faint)',
-                      }}
-                    >
-                      {isRunning ? 'ACTIVE' : st.statusLabel || 'IDLE'}
-                    </span>
-                  </div>
+                  <span
+                    className="dag-node-step-badge compact"
+                    style={
+                      !isRunning && !st.isDone && !st.isError && meta?.accentColor
+                        ? {
+                            borderColor: `${meta.accentColor}55`,
+                            color: meta.accentColor,
+                            background: `${meta.accentColor}1a`,
+                          }
+                        : undefined
+                    }
+                  >
+                    {step.stepBadge || step.stepNum}
+                  </span>
+                  <span className="dag-node-step-name compact">{step.compactLabel}</span>
+                  {isRunning ? (
+                    <RotateCw size={9} className="spin" color="var(--color-warning)" style={{ flexShrink: 0 }} />
+                  ) : st.isError ? (
+                    <AlertTriangle size={9} color="var(--color-danger)" style={{ flexShrink: 0 }} />
+                  ) : st.isDone ? (
+                    <span className="dag-node-status-dot done" />
+                  ) : (
+                    <span className="dag-node-status-dot idle" />
+                  )}
                 </button>
                 {idx < steps.length - 1 && nextStep && (
                   <button
                     type="button"
-                    className={`dag-ribbon-connector ${!intraConnected ? 'disabled' : ''} ${
+                    className={`dag-ribbon-connector compact ${!intraConnected ? 'disabled' : ''} ${
                       isRunning ? 'active-flow' : ''
                     }`}
                     onClick={() => handleToggleConnectorByPair(step.id, nextStep.id, !intraConnected)}
@@ -669,20 +747,19 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                         : `Connector [${step.id} ➔ ${nextStep.id}] SEVERED. Click to reconnect.`
                     }
                   >
-                    <svg width="16" height="10" viewBox="0 0 16 10" style={{ overflow: 'visible' }}>
+                    <svg width="10" height="8" viewBox="0 0 10 8" style={{ overflow: 'visible' }}>
                       <path
-                        d="M 1 5 L 11 5"
+                        d="M 0.5 4 L 6.5 4"
                         fill="none"
                         stroke={!intraConnected ? '#f87171' : isRunning ? '#eab308' : phaseAccent}
-                        strokeWidth={isRunning ? 1.8 : 1.4}
-                        strokeOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.55}
-                        strokeDasharray={!intraConnected ? '2 2' : isRunning ? '3 2' : 'none'}
-                        className={isRunning && intraConnected ? 'dag-wire-active' : ''}
+                        strokeWidth={isRunning ? 1.6 : 1.2}
+                        strokeOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.5}
+                        strokeDasharray={!intraConnected ? '2 1.5' : 'none'}
                       />
                       <polygon
-                        points="11,2 15.5,5 11,8"
+                        points="6.5,1.8 9.8,4 6.5,6.2"
                         fill={!intraConnected ? '#f87171' : isRunning ? '#eab308' : phaseAccent}
-                        fillOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.68}
+                        fillOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.65}
                       />
                     </svg>
                   </button>
@@ -695,13 +772,93 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     );
   };
 
+  const renderTroubleshootingBranch = () => {
+    const st = getStepStatus('troubleshoot_recovery');
+    const isSelected = popoverNodeId === 'troubleshoot_recovery' || selectedNodeId === 'troubleshoot_recovery';
+    const accent = isTroubleshootLockout || st.isError ? '#f87171' : st.isDone ? '#34d399' : '#f59e0b';
+    return (
+      <div
+        className={`dag-ribbon-phase-group compact dag-phase-troubleshoot ${
+          isTroubleshootLockout ? 'lockout-alert' : isTroubleshootActive ? 'active-healing' : ''
+        }`}
+        data-testid="dag-phase-troubleshoot"
+        style={{ '--phase-accent': accent } as React.CSSProperties}
+      >
+        <div className="dag-ribbon-phase-header compact">
+          <span className="dag-phase-dot" style={{ background: accent, color: accent }} />
+          <span className="dag-phase-title" style={{ color: isTroubleshootLockout ? '#fca5a5' : '#fbbf24' }}>
+            Recovery Detour
+          </span>
+          {isTroubleshootLockout ? (
+            <span className="dag-phase-telemetry-chip danger" title="Teams PIN 2992 lockout protection engaged — click node T to inspect or reset">
+              PIN GUARD
+            </span>
+          ) : (
+            <span className="dag-phase-telemetry-chip amber" title="Auto-triggers when line-number or content tracking is lost">
+              2992 SAFE
+            </span>
+          )}
+          <button
+            type="button"
+            className="dag-phase-run-btn"
+            onClick={() => handleRunPhase('T')}
+            disabled={isTroubleshootActive}
+            title="Run Advanced Troubleshooting & Corporate Portal Auth Recovery (Node T)"
+          >
+            {isTroubleshootActive ? <RotateCw size={8} className="spin" /> : <Wrench size={8} />}
+          </button>
+        </div>
+        <div className="dag-ribbon-steps-row compact">
+          <button
+            type="button"
+            className={`dag-ribbon-node-pill compact troubleshoot-chip ${isSelected ? 'selected' : ''} ${
+              isTroubleshootActive ? 'running heat-lamp-active' : ''
+            } ${isTroubleshootLockout || st.isError ? 'error' : st.isDone ? 'done' : ''}`}
+            onClick={() => handleClickStep('troubleshoot_recovery')}
+            onMouseEnter={(e) => handleHoverNodeEnter('troubleshoot_recovery', e)}
+            onMouseLeave={handleHoverNodeLeave}
+            data-testid="dag-ribbon-node-troubleshoot_recovery"
+            aria-label={`Troubleshoot & Auth Recovery (${st.statusLabel})`}
+          >
+            <span
+              className="dag-node-step-badge compact"
+              style={{
+                borderColor: `${accent}66`,
+                color: accent,
+                background: `${accent}1f`,
+              }}
+            >
+              T
+            </span>
+            <span className="dag-node-step-name compact">Troubleshoot</span>
+            {/* 5-step micro-progress indicator */}
+            <span className="dag-troubleshoot-micro-dots" aria-hidden="true">
+              {troubleshootSteps.slice(0, 5).map((ts) => (
+                <span
+                  key={ts.id}
+                  className={`dag-ts-dot ${ts.status}`}
+                />
+              ))}
+            </span>
+            {isTroubleshootActive ? (
+              <RotateCw size={9} className="spin" color="#f59e0b" />
+            ) : isTroubleshootLockout ? (
+              <ShieldAlert size={10} color="#f87171" />
+            ) : st.isDone ? (
+              <ShieldCheck size={10} color="#34d399" />
+            ) : (
+              <Wrench size={9} color="#f59e0b" />
+            )}
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   const activeRunningStep = RIBBON_STEPS.find((s) => {
     const st = getStepStatus(s.id);
     return runningNodeId === s.id || st.isRunning || st.isActive;
   });
-  const activePopoverPhase = popoverNodeId
-    ? RIBBON_STEPS.find((s) => s.id === popoverNodeId)?.phase
-    : undefined;
 
   return (
     <div
@@ -729,7 +886,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 ? 'Phase II Complete — 100% EOF'
                 : frontierBottomLine > 0
                 ? `Frontier Ln ${frontierBottomLine.toLocaleString()}${targetTotalLines > 0 ? ` / ${targetTotalLines.toLocaleString()}` : ''}`
-                : 'Ready (4 Phases · 15 Nodes)'}
+                : 'Ready (4 Phases + Recovery · 16 Nodes)'}
             </span>
             {phase3Scores && (
               <span className="dag-phase-telemetry-chip emerald">
@@ -753,91 +910,136 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           </div>
         </div>
       ) : (
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
-          <div className="dag-pipeline-ribbon" style={{ flex: 1, minWidth: 0 }}>
-            {renderPhaseGroup(0, 'Phase 0 — Bundle Detect', '#a78bfa')}
-            <SurfaceFlowConnector
-              variant="phase-bridge"
-              fromLabel="P0"
-              toLabel="P1"
-              isConnected={p0ToP1Linked}
-              isActive={isPhase0Active || isPhase1Active}
-              isToggling={togglingEdgeKey === 'markdown_file_change->init_end'}
-              accentColor="#a78bfa"
-              onClick={() => handleToggleConnectorByPair('markdown_file_change', 'init_end', !p0ToP1Linked)}
-              testId="dag-bridge-p0-p1"
-            />
-            {renderPhaseGroup(1, 'Phase I — Initialize', '#60a5fa')}
-            <SurfaceFlowConnector
-              variant="phase-bridge"
-              fromLabel="P1"
-              toLabel="P2"
-              isConnected={p1ToP2Linked}
-              isActive={isPhase1Active || isPhase2Active}
-              isToggling={togglingEdgeKey === 'reset_home->frame_acquire'}
-              accentColor="#34d399"
-              onClick={() => handleToggleConnectorByPair('reset_home', 'frame_acquire', !p1ToP2Linked)}
-              testId="dag-bridge-p1-p2"
-            />
-            {renderPhaseGroup(2, 'Phase II — Capture & OCR Loop', '#34d399')}
-            <SurfaceFlowConnector
-              variant="phase-bridge"
-              fromLabel="P2 · OCR"
-              toLabel="P3 · FIX"
-              isConnected={p2ToP3Linked}
-              isActive={isPhase3Active || (isProjectCompleted && p2ToP3Linked)}
-              isToggling={togglingEdgeKey === 'document_assemble->markdown_tag_parser'}
-              accentColor="#60a5fa"
-              statusText={
-                !p2ToP3Linked
-                  ? 'PAUSED'
-                  : isPhase3Active
-                  ? 'PRE-FIXING'
-                  : isProjectCompleted
-                  ? 'AUTO-LINK'
-                  : 'PRE-CHECK'
-              }
-              title={
-                p2ToP3Linked
-                  ? 'Phase II ➔ Phase III Handoff LINKED: When Phase II completes, auto-triggers Pre-Compile OCR Substitutions, Part→File→Gutter Correlation, Diff View & Dual Scoring. Click to sever.'
-                  : 'Phase II ➔ Phase III Handoff SEVERED. Click to enable automatic pre-compile OCR validation upon Phase II completion.'
-              }
-              onClick={() =>
-                handleToggleConnectorByPair('document_assemble', 'markdown_tag_parser', !p2ToP3Linked)
-              }
-              secondaryActionLabel={
-                phase3Scores
-                  ? `Diff (${phase3Scores.counts?.total_fixes_applied ?? 0})`
-                  : isProjectCompleted
-                  ? 'Pre-Fix'
-                  : undefined
-              }
-              secondaryActionTitle={
-                phase3Scores
-                  ? `Open OCR Diff View (Raw OCR ${phase3Scores.raw_ocr_score_pct}% ➔ Corrected ${phase3Scores.correction_score_pct}%)`
-                  : 'Run Phase III Pre-Compile OCR Substitutions & Open Diff View'
-              }
-              onSecondaryAction={() => {
-                if (phase3Scores) {
-                  onOpenAnalyzerSurface?.('diff');
-                } else {
-                  handleRunPhase3AndOpenDiff();
+        <div className="dag-ribbon-layout-shell">
+          {/* Compact Group Scope Filter Rail (reduces multi-group visual clutter) */}
+          <div className="dag-group-scope-rail" data-testid="dag-group-scope-rail" title="Filter visible DAG groups or view full pipeline">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: '0', label: 'P0' },
+                { id: '1', label: 'P1' },
+                { id: '2', label: 'P2' },
+                { id: 'T', label: 'T' },
+                { id: '3', label: 'P3' },
+              ] as Array<{ id: GroupScopeFilter; label: string }>
+            ).map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                className={`dag-group-scope-pill ${groupFilter === g.id ? 'active' : ''} ${
+                  g.id === 'T' && isTroubleshootLockout ? 'alert' : ''
+                }`}
+                onClick={() => setGroupFilter(g.id)}
+              >
+                {g.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="dag-pipeline-ribbon compact" style={{ flex: 1, minWidth: 0 }}>
+            {(groupFilter === 'all' || groupFilter === '0') && renderPhaseGroup(0, 'P0 · Bundle', '#a78bfa')}
+            {groupFilter === 'all' && (
+              <SurfaceFlowConnector
+                variant="phase-bridge"
+                compact
+                fromLabel="P0"
+                toLabel="P1"
+                isConnected={p0ToP1Linked}
+                isActive={isPhase0Active || isPhase1Active}
+                isToggling={togglingEdgeKey === 'markdown_file_change->init_end'}
+                accentColor="#a78bfa"
+                onClick={() => handleToggleConnectorByPair('markdown_file_change', 'init_end', !p0ToP1Linked)}
+                testId="dag-bridge-p0-p1"
+              />
+            )}
+            {(groupFilter === 'all' || groupFilter === '1') && renderPhaseGroup(1, 'P1 · Init', '#60a5fa')}
+            {groupFilter === 'all' && (
+              <SurfaceFlowConnector
+                variant="phase-bridge"
+                compact
+                fromLabel="P1"
+                toLabel="P2"
+                isConnected={p1ToP2Linked}
+                isActive={isPhase1Active || isPhase2Active}
+                isToggling={togglingEdgeKey === 'reset_home->frame_acquire'}
+                accentColor="#34d399"
+                onClick={() => handleToggleConnectorByPair('reset_home', 'frame_acquire', !p1ToP2Linked)}
+                testId="dag-bridge-p1-p2"
+              />
+            )}
+            {(groupFilter === 'all' || groupFilter === '2') && renderPhaseGroup(2, 'P2 · Capture Loop', '#34d399')}
+            {groupFilter === 'all' && (
+              <SurfaceFlowConnector
+                variant="phase-bridge"
+                compact
+                fromLabel="P2"
+                toLabel="T"
+                isConnected={p2ToTroubleshootLinked}
+                isActive={isTroubleshootActive || isTroubleshootLockout}
+                isToggling={togglingEdgeKey === 'local_ai_ocr->troubleshoot_recovery'}
+                accentColor={isTroubleshootLockout ? '#f87171' : '#f59e0b'}
+                title={
+                  p2ToTroubleshootLinked
+                    ? 'Tracking-Loss Detour [P2 ➔ T] ARMED: Auto-triggers Troubleshooting & Phone Corporate Portal PIN 2992 check if line/content tracking is lost. Click to disable.'
+                    : 'Tracking-Loss Detour [P2 ➔ T] DISABLED. Click to arm automatic troubleshooting.'
                 }
-              }}
-              testId="dag-bridge-p2-p3"
-            />
-            {renderPhaseGroup(3, 'Phase III — Pre-Compile OCR, AST & Sandbox', '#60a5fa')}
+                onClick={() => handleToggleConnectorByPair('local_ai_ocr', 'troubleshoot_recovery', !p2ToTroubleshootLinked)}
+                testId="dag-bridge-p2-t"
+              />
+            )}
+            {(groupFilter === 'all' || groupFilter === 'T') && renderTroubleshootingBranch()}
+            {groupFilter === 'all' && (
+              <SurfaceFlowConnector
+                variant="phase-bridge"
+                compact
+                fromLabel="P2"
+                toLabel="P3"
+                isConnected={p2ToP3Linked}
+                isActive={isPhase3Active || (isProjectCompleted && p2ToP3Linked)}
+                isToggling={togglingEdgeKey === 'document_assemble->markdown_tag_parser'}
+                accentColor="#60a5fa"
+                title={
+                  p2ToP3Linked
+                    ? 'Phase II ➔ Phase III Handoff LINKED. Click to sever.'
+                    : 'Phase II ➔ Phase III Handoff SEVERED. Click to link.'
+                }
+                onClick={() =>
+                  handleToggleConnectorByPair('document_assemble', 'markdown_tag_parser', !p2ToP3Linked)
+                }
+                secondaryActionLabel={
+                  phase3Scores
+                    ? `Δ${phase3Scores.counts?.total_fixes_applied ?? 0}`
+                    : isProjectCompleted
+                    ? 'Pre-Fix'
+                    : undefined
+                }
+                secondaryActionTitle={
+                  phase3Scores
+                    ? `Open OCR Diff View (Raw OCR ${phase3Scores.raw_ocr_score_pct}% ➔ Corrected ${phase3Scores.correction_score_pct}%)`
+                    : 'Run Phase III Pre-Compile OCR Substitutions & Open Diff View'
+                }
+                onSecondaryAction={() => {
+                  if (phase3Scores) {
+                    onOpenAnalyzerSurface?.('diff');
+                  } else {
+                    handleRunPhase3AndOpenDiff();
+                  }
+                }}
+                testId="dag-bridge-p2-p3"
+              />
+            )}
+            {(groupFilter === 'all' || groupFilter === '3') && renderPhaseGroup(3, 'P3 · Analyzer', '#60a5fa')}
           </div>
           {onToggleMinimize && (
             <button
               type="button"
               className="ui-icon-btn"
               onClick={onToggleMinimize}
-              style={{ flexShrink: 0, marginTop: '2px' }}
+              style={{ flexShrink: 0 }}
               title="Collapse DAG ribbon to a compact 1-line summary bar"
               aria-label="Collapse DAG ribbon"
             >
-              <ChevronUp size={13} />
+              <ChevronUp size={12} />
             </button>
           )}
         </div>
@@ -927,7 +1129,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span className="ui-pill ui-pill-danger" style={{ fontSize: '10px' }}>
-                  LOOP HALTED — AUTO-RESUME READY
+                  {isTroubleshootLockout ? 'LOCKOUT PROTECTED — MANUAL AUTH CHECK' : 'LOOP HALTED — AUTO-RESUME READY'}
                 </span>
                 <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-main)', fontFamily: 'var(--font-mono)' }}>
                   Frontier: Ln {loopDiag.frontier_line.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} ({loopDiag.completion_percent}%) · Next: Ln {loopDiag.next_expected_top_line.toLocaleString()}
@@ -952,13 +1154,23 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             <button
               type="button"
               className="btn btn-sm btn-outline"
+              onClick={() => handleClickStep('troubleshoot_recovery', 'details')}
+              style={{ padding: '4px 9px', fontSize: '11px', borderColor: 'rgba(245, 158, 11, 0.45)', color: '#fbbf24' }}
+              title="Open Advanced Troubleshooting & Corporate Portal PIN 2992 Lockout Guard (Node T)"
+            >
+              <Wrench size={11} />
+              <span>Troubleshoot (T)</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
               onClick={() => handleResumeLoopFromBanner(true)}
               disabled={isResumingLoop}
               style={{ padding: '4px 9px', fontSize: '11px' }}
               title="Dismiss any top notification banners, heal soft keyboard/viewport, and resume capture loop"
             >
               <Sparkles size={11} />
-              <span>Heal Viewport &amp; Resume</span>
+              <span>Heal &amp; Resume</span>
             </button>
             <button
               type="button"
@@ -975,418 +1187,790 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         </div>
       )}
 
-      {/* Compact Single-Card Node Popover */}
-      {popoverNodeId && activePopoverMeta && (
-        <div
-          ref={popoverRef}
-          className="dag-compact-node-popover"
-          data-testid={`dag-node-popover-${popoverNodeId}`}
-        >
-          <div className="dag-popover-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span
-                className="dag-popover-step-badge"
-                style={{ background: activePopoverMeta.accentColor }}
-              >
-                Step {activePopoverMeta.step}
-              </span>
-              <div>
-                <div style={{ fontWeight: 700, fontSize: '12px', color: '#f0f6fc' }}>
-                  {activePopoverMeta.fullName}
-                </div>
-                <div style={{ fontSize: '10.5px', color: '#8b949e' }}>
-                  {activePopoverMeta.subhead}
-                </div>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="modal-close-btn"
-              onClick={() => setPopoverNodeId(null)}
-            >
-              <X size={13} />
-            </button>
-          </div>
-
-          <p style={{ fontSize: '11px', color: '#c9d1d9', margin: '6px 0 10px', lineHeight: 1.4 }}>
-            {activePopoverMeta.desc}
-          </p>
-
-          {/* Dedicated Inspector for Node 0b: Multi-Part Analyzer Header Metadata & Retry Status */}
-          {popoverNodeId === 'part_metadata_scan' && (
-            <div className="dag-popover-section" data-testid="part-metadata-inspector" style={{ marginBottom: '10px' }}>
-              <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Analyzer Header Metadata (**Generated by Analyzer**)</span>
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#c084fc' }}>
-                  {partMetadataNodeState.verified_parts_count || 0}/{partMetadataNodeState.total_parts || 1} Verified
-                  {partMetadataNodeState.total_retries ? ` · ${partMetadataNodeState.total_retries} Retries` : ''}
-                </span>
-              </div>
-              {Array.isArray(partMetadataNodeState.parts_metadata) && partMetadataNodeState.parts_metadata.length > 0 ? (
-                <div style={{ maxHeight: '160px', overflowY: 'auto', border: '1px solid var(--border-color)', borderRadius: '6px', background: 'var(--bg-main)' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10px', fontFamily: 'var(--font-mono)' }}>
-                    <thead>
-                      <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', textAlign: 'left' }}>
-                        <th style={{ padding: '4px 6px' }}>Part</th>
-                        <th style={{ padding: '4px 6px' }}>Files</th>
-                        <th style={{ padding: '4px 6px' }}>Size</th>
-                        <th style={{ padding: '4px 6px' }}>Lines</th>
-                        <th style={{ padding: '4px 6px' }}>Chars</th>
-                        <th style={{ padding: '4px 6px' }}>Tries</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {partMetadataNodeState.parts_metadata.map((pt: any) => (
-                        <tr key={`pm_row_${pt.part_number}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
-                          <td style={{ padding: '4px 6px', color: pt.header_verified ? '#00ff9d' : '#e3b341', fontWeight: 700 }}>
-                            {pt.part_label || `${pt.part_number} of ${pt.total_parts || '?'}`}
-                          </td>
-                          <td style={{ padding: '4px 6px', color: '#f0f6fc' }}>{pt.files_in_part ?? 0}</td>
-                          <td style={{ padding: '4px 6px', color: '#c9d1d9' }}>{pt.part_size_label || `${pt.part_size_kb ?? 0} KB`}</td>
-                          <td style={{ padding: '4px 6px', color: '#58a6ff' }}>{Number(pt.declared_lines || 0).toLocaleString()}</td>
-                          <td style={{ padding: '4px 6px', color: '#8b949e' }}>{Number(pt.declared_chars || 0).toLocaleString()}</td>
-                          <td style={{ padding: '4px 6px', color: (pt.attempts || 1) > 1 ? '#ffa657' : '#8b949e' }}>{pt.attempts || 1}x</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : (
-                <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
-                  {partMetadataNodeState.skipped
-                    ? 'Single-part markdown (1/1) — triggers automatically when Total Parts > 1.'
-                    : 'Run Phase 0 (Bundle Detect) or click "Run Node in Isolation" to OCR Analyzer header metadata across all bundle parts.'}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Dedicated Inspector for Node 5b: Live Bundle Page & CODESCAN_FILE_START Attributes */}
-          {popoverNodeId === 'file_marker_detect' && (
-            <div className="dag-popover-section" data-testid="file-marker-inspector" style={{ marginBottom: '10px' }}>
-              <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>Current Bundle Page &amp; Active CODESCAN_FILE_START</span>
-                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#22d3ee' }}>
-                  {fileMarkerNodeState.detected_files_count || 0}
-                  {fileMarkerNodeState.files_in_part ? ` / ${fileMarkerNodeState.files_in_part}` : ''} Files
-                </span>
-              </div>
-
-              {/* Current Part / Page Banner */}
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: '8px',
-                  padding: '6px 8px',
-                  borderRadius: '6px',
-                  background: 'rgba(34, 211, 238, 0.08)',
-                  border: '1px solid rgba(34, 211, 238, 0.28)',
-                  fontSize: '10.5px',
-                  fontFamily: 'var(--font-mono)',
-                  marginBottom: '8px',
-                  flexWrap: 'wrap',
-                }}
-              >
-                <span style={{ color: '#f0f6fc', fontWeight: 700 }}>
-                  {liveScanPage
-                    ? `Part ${liveScanPage.part_number}/${liveScanPage.total_parts} · Page ${liveScanPage.page_index} (Ln ${liveScanPage.top_line}–${liveScanPage.bottom_line})`
-                    : 'Awaiting Phase II frame capture'}
-                </span>
-                {liveScanPage?.part_file_name && (
-                  <span style={{ color: '#22d3ee', fontSize: '10px' }}>{liveScanPage.part_file_name}</span>
-                )}
-              </div>
-
-              {/* Active File CODESCAN_FILE_START Attributes Card */}
-              {liveActiveFileMarker ? (
-                <div
-                  data-testid="active-file-marker-card"
+      {/* TIER 1: Small Floating Preview Modal on Mouse Over */}
+      {hoverPreview && !popoverNodeId && (() => {
+        const hMeta = NODES_METADATA.find((n) => n.id === hoverPreview.nodeId);
+        if (!hMeta) return null;
+        const hStatus = getStepStatus(hoverPreview.nodeId);
+        const hNodeData = dagStatus?.dag?.nodes?.[hoverPreview.nodeId] || {};
+        const hDuration = typeof hNodeData.duration_ms === 'number' ? hNodeData.duration_ms : null;
+        const isHoverTr = hoverPreview.nodeId === 'troubleshoot_recovery';
+        return (
+          <div
+            className="dag-node-hover-modal"
+            data-testid={`dag-hover-modal-${hoverPreview.nodeId}`}
+            style={{
+              left: `${hoverPreview.x}px`,
+              top: `${hoverPreview.y}px`,
+              borderTopColor: hStatus.isError ? '#f87171' : hMeta.accentColor,
+            }}
+          >
+            <div className="dag-hover-modal-head">
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+                <span
+                  className="dag-hover-step-pill"
                   style={{
-                    padding: '8px',
-                    borderRadius: '6px',
-                    background: 'var(--bg-main)',
-                    border: '1px solid var(--border-color)',
-                    marginBottom: '8px',
-                    fontSize: '10.5px',
+                    background: `${hMeta.accentColor}22`,
+                    color: hMeta.accentColor,
+                    borderColor: `${hMeta.accentColor}55`,
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '6px' }}>
-                    <span style={{ fontWeight: 700, color: '#00ff9d', fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
-                      {liveActiveFileMarker.file_number ? `### ${liveActiveFileMarker.file_number}. ` : ''}
-                      `{liveActiveFileMarker.path || liveActiveFileMarker.normalized_path}`
-                    </span>
-                    {liveActiveFileMarker.needs_ai_recheck && (
-                      <span className="ui-pill ui-pill-danger" style={{ fontSize: '9px', flexShrink: 0 }}>
-                        AI Recheck Flagged
-                      </span>
-                    )}
-                  </div>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-                      gap: '6px',
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '10px',
-                    }}
-                  >
-                    <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
-                      <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>type</div>
-                      <div style={{ color: '#58a6ff', fontWeight: 700 }}>{liveActiveFileMarker.type || '—'}</div>
-                    </div>
-                    <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
-                      <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>size</div>
-                      <div style={{ color: '#f0f6fc', fontWeight: 700 }}>{Number(liveActiveFileMarker.size || 0).toLocaleString()} B</div>
-                    </div>
-                    <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
-                      <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>lines</div>
-                      <div style={{ color: '#00ff9d', fontWeight: 700 }}>{Number(liveActiveFileMarker.lines || 0).toLocaleString()}</div>
-                    </div>
-                    <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
-                      <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>chars</div>
-                      <div style={{ color: '#d2a8ff', fontWeight: 700 }}>{Number(liveActiveFileMarker.chars || 0).toLocaleString()}</div>
-                    </div>
-                  </div>
-                  <div style={{ marginTop: '6px', fontSize: '9.5px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px' }}>
-                    <span>path: {liveActiveFileMarker.path}</span>
-                    <span>
-                      Frame: {liveActiveFileMarker.frame_id || '—'} · Pg {liveActiveFileMarker.page_index || 1} · Ln {liveActiveFileMarker.md_line || liveActiveFileMarker.marker_md_line || '—'}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)', marginBottom: '8px' }}>
-                  {fileMarkerNodeState.pending_file_heading
-                    ? `Detected heading ### ${fileMarkerNodeState.pending_file_heading.file_number}. \`${fileMarkerNodeState.pending_file_heading.path}\` — capturing CODESCAN_FILE_START on next lines...`
-                    : 'No `### <num>. `<path>`` / `<!-- CODESCAN_FILE_START` marker detected yet on current frames.'}
-                </div>
-              )}
-
-              {/* Catalog of all detected file markers in this bundle part */}
-              {Array.isArray(fileMarkerNodeState.detected_file_markers) && fileMarkerNodeState.detected_file_markers.length > 0 && (
-                <div style={{ maxHeight: '140px', overflowY: 'auto', border: '1px solid var(--border-color)', borderRadius: '6px', background: 'var(--bg-main)' }}>
-                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9.5px', fontFamily: 'var(--font-mono)' }}>
-                    <thead>
-                      <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', textAlign: 'left' }}>
-                        <th style={{ padding: '4px 6px' }}>#</th>
-                        <th style={{ padding: '4px 6px' }}>path</th>
-                        <th style={{ padding: '4px 6px' }}>type</th>
-                        <th style={{ padding: '4px 6px' }}>size</th>
-                        <th style={{ padding: '4px 6px' }}>lines</th>
-                        <th style={{ padding: '4px 6px' }}>chars</th>
-                        <th style={{ padding: '4px 6px' }}>Pg/Ln</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {fileMarkerNodeState.detected_file_markers.map((fm: any, idxFm: number) => (
-                        <tr
-                          key={`fm_cat_${fm.file_number || idxFm}_${fm.md_line || idxFm}`}
-                          style={{
-                            borderBottom: '1px solid rgba(255,255,255,0.04)',
-                            background: liveActiveFileMarker && fm.path === liveActiveFileMarker.path ? 'rgba(34, 211, 238, 0.08)' : undefined,
-                          }}
-                        >
-                          <td style={{ padding: '3px 6px', color: '#22d3ee', fontWeight: 700 }}>{fm.file_number || idxFm + 1}</td>
-                          <td style={{ padding: '3px 6px', color: '#f0f6fc', maxWidth: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={fm.path}>
-                            {fm.short_name || fm.path}
-                          </td>
-                          <td style={{ padding: '3px 6px', color: '#58a6ff' }}>{fm.type || '—'}</td>
-                          <td style={{ padding: '3px 6px', color: '#c9d1d9' }}>{Number(fm.size || 0).toLocaleString()}</td>
-                          <td style={{ padding: '3px 6px', color: '#00ff9d' }}>{Number(fm.lines || 0).toLocaleString()}</td>
-                          <td style={{ padding: '3px 6px', color: '#d2a8ff' }}>{Number(fm.chars || 0).toLocaleString()}</td>
-                          <td style={{ padding: '3px 6px', color: '#8b949e' }}>P{fm.page_index || 1}:L{fm.md_line || 0}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Primary Node Isolation & Connector Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '10px' }}>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => handleRunNodeIsolated(popoverNodeId)}
-              disabled={runningNodeId === popoverNodeId}
-              style={{ padding: '4px 10px', fontSize: '11px' }}
-            >
-              <Play size={11} />
-              <span>{runningNodeId === popoverNodeId ? 'Running...' : 'Run Node in Isolation'}</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => setUniversalConfigNode(activePopoverMeta)}
-              style={{ padding: '4px 8px', fontSize: '10.5px' }}
-            >
-              <Sliders size={11} />
-              <span>Full Node Config</span>
-            </button>
-
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => handleToggleSemaphore('semaphore_group2_to_3')}
-              style={{ padding: '4px 8px', fontSize: '10.5px' }}
-              title="Toggle Semaphore Gate between Capture and Navigation"
-            >
-              {dagStatus?.dag?.semaphore_group2_to_3 !== false ? (
-                <>
-                  <Unlock size={11} color="#00ff9d" />
-                  <span>Gate Open</span>
-                </>
-              ) : (
-                <>
-                  <Lock size={11} color="#f85149" />
-                  <span>Gate Paused</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          {/* Outgoing Connectors */}
-          {activePopoverEdges.length > 0 && (
-            <div className="dag-popover-section">
-              <div className="dag-popover-section-title">Outgoing Connectors</div>
-              <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
-                {activePopoverEdges.map((edge) => {
-                  const enabled = edge.enabled !== false;
-                  return (
-                    <button
-                      key={`${edge.from}->${edge.to}`}
-                      type="button"
-                      className={`btn btn-sm ${enabled ? 'btn-outline' : 'btn-danger'}`}
-                      onClick={() => handleToggleOutgoingEdge(popoverNodeId, edge)}
-                      style={{ padding: '2px 8px', fontSize: '10px' }}
-                    >
-                      <span>
-                        {edge.from} <ChevronRight size={10} /> {edge.to} ({enabled ? 'ON' : 'OFF'})
-                      </span>
-                    </button>
-                  );
-                })}
+                  {hMeta.step}
+                </span>
+                <span className="dag-hover-title">{hMeta.shortName}</span>
               </div>
-            </div>
-          )}
-
-          {/* Tunable Parameters & Self-Heal (collapsed by default outside Phase II) */}
-          <details className="ui-disclosure" open={activePopoverPhase === 2} style={{ marginTop: '6px' }}>
-            <summary>
-              <span>Loop Parameters &amp; Quick Heal</span>
-              <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                {linesPerPage} ln/pg · {settleDelayMs}ms
+              <span
+                className={`dag-hover-status-pill ${
+                  hStatus.isRunning ? 'active' : hStatus.isError ? 'error' : hStatus.isDone ? 'done' : 'idle'
+                }`}
+              >
+                {hStatus.isRunning ? 'ACTIVE' : hStatus.statusLabel || 'READY'}
               </span>
-            </summary>
-            <div className="ui-disclosure-body">
-              <div className="dag-popover-params-grid">
-                <label>
-                  <span>Lines / Page</span>
-                  <input
-                    type="number"
-                    value={linesPerPage}
-                    onChange={(e) => setLinesPerPage(Number(e.target.value) || 49)}
-                  />
-                </label>
-                <label>
-                  <span>Scroll Padding</span>
-                  <input
-                    type="number"
-                    value={scrollPaddingLines}
-                    onChange={(e) => setScrollPaddingLines(Number(e.target.value) || 0)}
-                  />
-                </label>
-                <label>
-                  <span>Settle Delay (ms)</span>
-                  <input
-                    type="number"
-                    value={settleDelayMs}
-                    onChange={(e) => setSettleDelayMs(Number(e.target.value) || 50)}
-                  />
-                </label>
-                <label>
-                  <span>Headless Mode</span>
-                  <button
-                    type="button"
-                    className={`btn btn-sm ${headlessMode ? 'btn-primary' : 'btn-outline'}`}
-                    onClick={() => setHeadlessMode((h) => !h)}
-                    style={{ height: '24px', padding: '0 8px', fontSize: '10px', justifyContent: 'center' }}
+            </div>
+
+            <div className="dag-hover-metric-row">
+              <span className="dag-hover-metric-val">
+                {hStatus.metricLabel || hMeta.subhead}
+              </span>
+              {hDuration !== null && (
+                <span className="dag-hover-duration">
+                  <Clock size={9} />
+                  {hDuration >= 1000 ? `${(hDuration / 1000).toFixed(1)}s` : `${hDuration}ms`}
+                </span>
+              )}
+            </div>
+
+            {isHoverTr && (
+              <div className="dag-hover-troubleshoot-strip">
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                  <span style={{ fontSize: '9px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                    5-Step Pathway
+                  </span>
+                  <span
+                    className={`dag-pin-guard-mini-badge ${isTroubleshootLockout ? 'locked' : 'armed'}`}
                   >
-                    <Zap size={10} />
-                    <span>{headlessMode ? 'Enabled' : 'Disabled'}</span>
-                  </button>
-                </label>
+                    {isTroubleshootLockout
+                      ? `LOCKED (${teamsPinGuard?.attempts_this_incident ?? 1}/1)`
+                      : `PIN 2992 GUARD: ARMED (${teamsPinGuard?.attempts_this_incident ?? 0}/${teamsPinGuard?.max_auto_attempts ?? 1})`}
+                  </span>
+                </div>
+                <div className="dag-hover-ts-steps">
+                  {troubleshootSteps.map((ts) => (
+                    <span key={ts.id} className={`dag-hover-ts-step ${ts.status}`}>
+                      {ts.step}
+                    </span>
+                  ))}
+                </div>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', gap: '6px', flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline"
-                    onClick={() => handleSelfHealAction('autofix_viewport')}
-                    style={{ padding: '2px 7px', fontSize: '10px' }}
-                    title="Self-heal: Dismiss Android soft keyboard and focus editor"
+            )}
+
+            <div className={`dag-hover-insight ${hStatus.isError ? 'error' : ''}`}>
+              {(hNodeData.error || hStatus.telemetryInsight || hMeta.desc)}
+            </div>
+
+            <div className="dag-hover-footer">
+              <span>Click for full details &amp; configuration</span>
+              <ChevronRight size={10} />
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* TIER 2: Detailed Inspector & Configuration Modal on Click */}
+      {popoverNodeId && activePopoverMeta && (() => {
+        const activeLiveStatus = getStepStatus(popoverNodeId);
+        const activeNodeData = dagStatus?.dag?.nodes?.[popoverNodeId] || {};
+        const timings = activeNodeData.timings || null;
+        const traceInsights: string[] = Array.isArray(activeNodeData.trace_insights) ? activeNodeData.trace_insights : [];
+        return (
+          <div
+            className="dag-detail-modal-backdrop"
+            onClick={() => setPopoverNodeId(null)}
+          >
+            <div
+              ref={popoverRef}
+              role="dialog"
+              aria-modal="true"
+              aria-label={activePopoverMeta.fullName}
+              className="dag-node-detail-modal"
+              data-testid={`dag-node-popover-${popoverNodeId}`}
+              onClick={(e) => e.stopPropagation()}
+              style={{ borderTopColor: activeLiveStatus.isError ? '#f87171' : activePopoverMeta.accentColor }}
+            >
+              {/* Modal Header */}
+              <div className="dag-detail-modal-header">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                  <span
+                    className="dag-popover-step-badge"
+                    style={{ background: activePopoverMeta.accentColor }}
                   >
-                    <Sparkles size={10} color="var(--color-primary)" />
-                    <span>Heal Viewport</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline"
-                    onClick={() => handleSelfHealAction('prepare_editor')}
-                    style={{ padding: '2px 7px', fontSize: '10px' }}
-                    title="Self-heal: Maximize editor window in Edit + Dark Mode"
-                  >
-                    <span>Maximize + Dark</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline"
-                    onClick={() => onToggleProhibitKeyboard?.(!desktopKeyboardProhibited)}
-                    style={{ padding: '2px 7px', fontSize: '10px' }}
-                  >
-                    <span>IME Guard: {desktopKeyboardProhibited ? 'ON' : 'OFF'}</span>
-                  </button>
+                    Step {activePopoverMeta.step}
+                  </span>
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 700, fontSize: '13px', color: '#f0f6fc' }}>
+                        {activePopoverMeta.fullName}
+                      </span>
+                      <span
+                        className={`dag-hover-status-pill ${
+                          activeLiveStatus.isRunning ? 'active' : activeLiveStatus.isError ? 'error' : activeLiveStatus.isDone ? 'done' : 'idle'
+                        }`}
+                      >
+                        {activeLiveStatus.isRunning ? 'ACTIVE' : activeLiveStatus.statusLabel || 'READY'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '10.5px', color: '#8b949e', marginTop: '1px' }}>
+                      {activePopoverMeta.subhead}
+                    </div>
+                  </div>
                 </div>
                 <button
                   type="button"
-                  className="btn btn-sm btn-primary"
-                  onClick={handleSaveNodeParams}
-                  disabled={isSavingParams}
-                  style={{ padding: '3px 10px', fontSize: '10.5px' }}
+                  className="modal-close-btn"
+                  onClick={() => setPopoverNodeId(null)}
+                  aria-label="Close node modal"
                 >
-                  <span>{isSavingParams ? 'Saving...' : 'Apply Params'}</span>
+                  <X size={14} />
                 </button>
               </div>
-            </div>
-          </details>
 
-          {nodeActionFeedback && (
-            <div
-              style={{
-                marginTop: '8px',
-                padding: '4px 8px',
-                borderRadius: '4px',
-                background: 'rgba(56, 189, 248, 0.1)',
-                border: '1px solid rgba(56, 189, 248, 0.3)',
-                fontSize: '10.5px',
-                color: '#38bdf8',
-                fontFamily: 'var(--font-mono)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-              }}
-            >
-              <Activity size={11} />
-              <span>{nodeActionFeedback}</span>
+              {/* Tab Navigation */}
+              <div className="dag-detail-modal-tabs">
+                <button
+                  type="button"
+                  className={`dag-detail-tab-btn ${detailTab === 'details' ? 'active' : ''}`}
+                  onClick={() => setDetailTab('details')}
+                >
+                  <Activity size={11} />
+                  <span>Details &amp; Steps</span>
+                </button>
+                <button
+                  type="button"
+                  className={`dag-detail-tab-btn ${detailTab === 'config' ? 'active' : ''}`}
+                  onClick={() => setDetailTab('config')}
+                >
+                  <Sliders size={11} />
+                  <span>Configuration</span>
+                </button>
+                <button
+                  type="button"
+                  className={`dag-detail-tab-btn ${detailTab === 'connectors' ? 'active' : ''}`}
+                  onClick={() => setDetailTab('connectors')}
+                >
+                  <Network size={11} />
+                  <span>Connectors ({activePopoverEdges.length})</span>
+                </button>
+              </div>
+
+              {/* Modal Body */}
+              <div className="dag-detail-modal-body">
+                {detailTab === 'details' && (
+                  <>
+                    <p style={{ fontSize: '11.5px', color: '#c9d1d9', margin: '0 0 10px', lineHeight: 1.45 }}>
+                      {activePopoverMeta.desc}
+                    </p>
+
+                    {/* Live Status & Timing Metrics Strip */}
+                    <div className="dag-detail-metrics-strip">
+                      <div className="dag-detail-metric-cell">
+                        <span className="dag-detail-metric-k">Live Metric</span>
+                        <span className="dag-detail-metric-v" style={{ color: activeLiveStatus.isError ? '#fca5a5' : '#f0f6fc' }}>
+                          {activeLiveStatus.metricLabel || activePopoverMeta.subhead}
+                        </span>
+                      </div>
+                      <div className="dag-detail-metric-cell">
+                        <span className="dag-detail-metric-k">Duration</span>
+                        <span className="dag-detail-metric-v">
+                          {typeof activeNodeData.duration_ms === 'number'
+                            ? `${activeNodeData.duration_ms}ms`
+                            : activeNodeData.started_at || 'Idle'}
+                        </span>
+                      </div>
+                      <div className="dag-detail-metric-cell">
+                        <span className="dag-detail-metric-k">Group</span>
+                        <span className="dag-detail-metric-v" style={{ color: activePopoverMeta.accentColor }}>
+                          {activePopoverMeta.group.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                    </div>
+
+                    {timings && (
+                      <div className="dag-detail-timings-grid">
+                        <div><span>TOTAL</span><strong>{timings.duration_ms ?? 0}ms</strong></div>
+                        <div><span>PRECHECK</span><strong>{timings.precheck_ms ?? 0}ms</strong></div>
+                        <div><span>ACTION</span><strong>{timings.action_ms ?? 0}ms</strong></div>
+                        <div><span>HEALING</span><strong style={{ color: (timings.healing_ms || 0) > 0 ? '#fbbf24' : undefined }}>{timings.healing_ms ?? 0}ms</strong></div>
+                      </div>
+                    )}
+
+                    {(activeNodeData.error || traceInsights.length > 0) && (
+                      <div className="dag-detail-error-box">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontWeight: 700, color: '#fca5a5', marginBottom: '4px' }}>
+                          <AlertTriangle size={12} />
+                          <span>Diagnostic Alert</span>
+                        </div>
+                        {activeNodeData.error && (
+                          <div style={{ fontSize: '11px', color: '#fecaca', lineHeight: 1.4 }}>{activeNodeData.error}</div>
+                        )}
+                        {traceInsights.slice(0, 3).map((ins, i) => (
+                          <div key={i} style={{ fontSize: '10px', color: '#e2e8f0', fontFamily: 'var(--font-mono)', marginTop: '3px' }}>
+                            • {ins}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Dedicated Inspector for Node T: 5-Step Troubleshooting Pathway & Teams PIN 2992 Lockout Guard */}
+                    {popoverNodeId === 'troubleshoot_recovery' && (
+                      <div className="dag-popover-section" data-testid="troubleshoot-inspector" style={{ marginBottom: '10px' }}>
+                        {/* Teams PIN 2992 Lockout Circuit Breaker Card */}
+                        <div className={`dag-pin-guard-card ${isTroubleshootLockout ? 'locked' : 'armed'}`}>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                              {isTroubleshootLockout ? (
+                                <ShieldAlert size={15} color="#f87171" />
+                              ) : (
+                                <ShieldCheck size={15} color="#34d399" />
+                              )}
+                              <div>
+                                <div style={{ fontSize: '11.5px', fontWeight: 700, color: isTroubleshootLockout ? '#fca5a5' : '#6ee7b7' }}>
+                                  Teams PIN (2992) Lockout Guard: {isTroubleshootLockout ? 'TRIPPED (NO AUTO-RETRY)' : 'ARMED (MAX 1 ATTEMPT)'}
+                                </div>
+                                <div style={{ fontSize: '10px', color: 'var(--text-secondary)', fontFamily: 'var(--font-mono)' }}>
+                                  Attempts: {teamsPinGuard?.attempts_this_incident ?? 0}/{teamsPinGuard?.max_auto_attempts ?? 1}
+                                  {' · '}Outcome: {teamsPinGuard?.last_outcome || 'idle'}
+                                  {teamsPinGuard?.last_display_target ? ` · Display: ${teamsPinGuard.last_display_target}` : ''}
+                                </div>
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${isTroubleshootLockout ? 'btn-primary' : 'btn-outline'}`}
+                              onClick={handleResetTeamsPinGuard}
+                              disabled={isResettingPinGuard}
+                              data-testid="reset-teams-pin-guard-btn"
+                              style={{ padding: '3px 9px', fontSize: '10.5px' }}
+                              title="Reset lockout circuit breaker after manually verifying Corporate Portal on Phone Display #0"
+                            >
+                              <RotateCw size={10} className={isResettingPinGuard ? 'spin' : ''} />
+                              <span>{isResettingPinGuard ? 'Resetting...' : 'Reset PIN Guard'}</span>
+                            </button>
+                          </div>
+                          {teamsPinGuard?.failure_reason && (
+                            <div style={{ marginTop: '6px', fontSize: '10.5px', color: '#fecaca', lineHeight: 1.35 }}>
+                              {teamsPinGuard.failure_reason}
+                            </div>
+                          )}
+                          <div style={{ marginTop: '6px', display: 'flex', gap: '10px', fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', flexWrap: 'wrap' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Smartphone size={10} /> Display #0: OS Keyguard (1213) vs Corporate Portal PIN (2992)
+                            </span>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                              <Monitor size={10} /> Desktop: Blank-White Auth vs Editor Gutter
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* 5-Step Troubleshooting Pathway Stepper */}
+                        <div className="dag-popover-section-title" style={{ marginTop: '10px', display: 'flex', justifyContent: 'space-between' }}>
+                          <span>5-Step Troubleshooting &amp; Auth Recovery Pathway</span>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#fbbf24' }}>
+                            {troubleshootNodeState.trigger_source ? `Triggered by: ${troubleshootNodeState.trigger_source}` : 'Standby / Armed'}
+                          </span>
+                        </div>
+                        <div className="dag-troubleshoot-steps-list" data-testid="troubleshoot-steps-list">
+                          {troubleshootSteps.map((ts) => {
+                            const isGood = ts.status === 'passed' || ts.status === 'healed';
+                            const isBad = ts.status === 'blocked' || ts.status === 'failed';
+                            const isRun = ts.status === 'running';
+                            return (
+                              <div key={ts.id} className={`dag-troubleshoot-step-row ${ts.status}`}>
+                                <div className="dag-ts-step-icon">
+                                  {isRun ? (
+                                    <RotateCw size={12} className="spin" color="#f59e0b" />
+                                  ) : isGood ? (
+                                    <CheckCircle2 size={12} color="#34d399" />
+                                  ) : isBad ? (
+                                    <XCircle size={12} color="#f87171" />
+                                  ) : (
+                                    <Circle size={11} color="#64748b" />
+                                  )}
+                                </div>
+                                <div style={{ flex: 1, minWidth: 0 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                                    <span style={{ fontSize: '11px', fontWeight: 700, color: '#f0f6fc' }}>
+                                      {ts.step}. {ts.label}
+                                    </span>
+                                    <span className={`dag-ts-status-tag ${ts.status}`}>
+                                      {ts.status.toUpperCase()}
+                                      {ts.duration_ms ? ` · ${ts.duration_ms}ms` : ''}
+                                    </span>
+                                  </div>
+                                  <div style={{ fontSize: '10px', color: isBad ? '#fecaca' : 'var(--text-secondary)', marginTop: '2px', lineHeight: 1.35 }}>
+                                    {ts.detail || ts.description || 'Ready'}
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Dedicated Inspector for Node 0b: Multi-Part Analyzer Header Metadata & Retry Status */}
+                    {popoverNodeId === 'part_metadata_scan' && (
+                      <div className="dag-popover-section" data-testid="part-metadata-inspector" style={{ marginBottom: '10px' }}>
+                        <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span>Analyzer Header Metadata (**Generated by Analyzer**)</span>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#c084fc' }}>
+                            {partMetadataNodeState.verified_parts_count || 0}/{partMetadataNodeState.total_parts || 1} Verified
+                            {partMetadataNodeState.total_retries ? ` · ${partMetadataNodeState.total_retries} Retries` : ''}
+                          </span>
+                        </div>
+                        {Array.isArray(partMetadataNodeState.parts_metadata) && partMetadataNodeState.parts_metadata.length > 0 ? (
+                          <div style={{ maxHeight: '160px', overflowY: 'auto', border: '1px solid var(--border-color)', borderRadius: '6px', background: 'var(--bg-main)' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10px', fontFamily: 'var(--font-mono)' }}>
+                              <thead>
+                                <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', textAlign: 'left' }}>
+                                  <th style={{ padding: '4px 6px' }}>Part</th>
+                                  <th style={{ padding: '4px 6px' }}>Files</th>
+                                  <th style={{ padding: '4px 6px' }}>Size</th>
+                                  <th style={{ padding: '4px 6px' }}>Lines</th>
+                                  <th style={{ padding: '4px 6px' }}>Chars</th>
+                                  <th style={{ padding: '4px 6px' }}>Tries</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {partMetadataNodeState.parts_metadata.map((pt: any) => (
+                                  <tr key={`pm_row_${pt.part_number}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                                    <td style={{ padding: '4px 6px', color: pt.header_verified ? '#00ff9d' : '#e3b341', fontWeight: 700 }}>
+                                      {pt.part_label || `${pt.part_number} of ${pt.total_parts || '?'}`}
+                                    </td>
+                                    <td style={{ padding: '4px 6px', color: '#f0f6fc' }}>{pt.files_in_part ?? 0}</td>
+                                    <td style={{ padding: '4px 6px', color: '#c9d1d9' }}>{pt.part_size_label || `${pt.part_size_kb ?? 0} KB`}</td>
+                                    <td style={{ padding: '4px 6px', color: '#58a6ff' }}>{Number(pt.declared_lines || 0).toLocaleString()}</td>
+                                    <td style={{ padding: '4px 6px', color: '#8b949e' }}>{Number(pt.declared_chars || 0).toLocaleString()}</td>
+                                    <td style={{ padding: '4px 6px', color: (pt.attempts || 1) > 1 ? '#ffa657' : '#8b949e' }}>{pt.attempts || 1}x</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+                            {partMetadataNodeState.skipped
+                              ? 'Single-part markdown (1/1) — triggers automatically when Total Parts > 1.'
+                              : 'Run Phase 0 (Bundle Detect) or click "Run Node in Isolation" to OCR Analyzer header metadata across all bundle parts.'}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Dedicated Inspector for Node 5b: Live Bundle Page & CODESCAN_FILE_START Attributes */}
+                    {popoverNodeId === 'file_marker_detect' && (
+                      <div className="dag-popover-section" data-testid="file-marker-inspector" style={{ marginBottom: '10px' }}>
+                        <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span>Current Bundle Page &amp; Active CODESCAN_FILE_START</span>
+                          <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#22d3ee' }}>
+                            {fileMarkerNodeState.detected_files_count || 0}
+                            {fileMarkerNodeState.files_in_part ? ` / ${fileMarkerNodeState.files_in_part}` : ''} Files
+                          </span>
+                        </div>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                            padding: '6px 8px',
+                            borderRadius: '6px',
+                            background: 'rgba(34, 211, 238, 0.08)',
+                            border: '1px solid rgba(34, 211, 238, 0.28)',
+                            fontSize: '10.5px',
+                            fontFamily: 'var(--font-mono)',
+                            marginBottom: '8px',
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ color: '#f0f6fc', fontWeight: 700 }}>
+                            {liveScanPage
+                              ? `Part ${liveScanPage.part_number}/${liveScanPage.total_parts} · Page ${liveScanPage.page_index} (Ln ${liveScanPage.top_line}–${liveScanPage.bottom_line})`
+                              : 'Awaiting Phase II frame capture'}
+                          </span>
+                          {liveScanPage?.part_file_name && (
+                            <span style={{ color: '#22d3ee', fontSize: '10px' }}>{liveScanPage.part_file_name}</span>
+                          )}
+                        </div>
+                        {liveActiveFileMarker ? (
+                          <div
+                            data-testid="active-file-marker-card"
+                            style={{
+                              padding: '8px',
+                              borderRadius: '6px',
+                              background: 'var(--bg-main)',
+                              border: '1px solid var(--border-color)',
+                              marginBottom: '8px',
+                              fontSize: '10.5px',
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '6px' }}>
+                              <span style={{ fontWeight: 700, color: '#00ff9d', fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+                                {liveActiveFileMarker.file_number ? `### ${liveActiveFileMarker.file_number}. ` : ''}
+                                `{liveActiveFileMarker.path || liveActiveFileMarker.normalized_path}`
+                              </span>
+                              {liveActiveFileMarker.needs_ai_recheck && (
+                                <span className="ui-pill ui-pill-danger" style={{ fontSize: '9px', flexShrink: 0 }}>
+                                  AI Recheck Flagged
+                                </span>
+                              )}
+                            </div>
+                            <div
+                              style={{
+                                display: 'grid',
+                                gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                                gap: '6px',
+                                fontFamily: 'var(--font-mono)',
+                                fontSize: '10px',
+                              }}
+                            >
+                              <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
+                                <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>type</div>
+                                <div style={{ color: '#58a6ff', fontWeight: 700 }}>{liveActiveFileMarker.type || '—'}</div>
+                              </div>
+                              <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
+                                <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>size</div>
+                                <div style={{ color: '#f0f6fc', fontWeight: 700 }}>{Number(liveActiveFileMarker.size || 0).toLocaleString()} B</div>
+                              </div>
+                              <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
+                                <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>lines</div>
+                                <div style={{ color: '#00ff9d', fontWeight: 700 }}>{Number(liveActiveFileMarker.lines || 0).toLocaleString()}</div>
+                              </div>
+                              <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
+                                <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>chars</div>
+                                <div style={{ color: '#d2a8ff', fontWeight: 700 }}>{Number(liveActiveFileMarker.chars || 0).toLocaleString()}</div>
+                              </div>
+                            </div>
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)', marginBottom: '8px' }}>
+                            No `### &lt;num&gt;. &lt;path&gt;` / `CODESCAN_FILE_START` marker detected yet on current frames.
+                          </div>
+                        )}
+                        {Array.isArray(fileMarkerNodeState.detected_file_markers) && fileMarkerNodeState.detected_file_markers.length > 0 && (
+                          <div style={{ maxHeight: '140px', overflowY: 'auto', border: '1px solid var(--border-color)', borderRadius: '6px', background: 'var(--bg-main)' }}>
+                            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9.5px', fontFamily: 'var(--font-mono)' }}>
+                              <thead>
+                                <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', textAlign: 'left' }}>
+                                  <th style={{ padding: '4px 6px' }}>#</th>
+                                  <th style={{ padding: '4px 6px' }}>path</th>
+                                  <th style={{ padding: '4px 6px' }}>type</th>
+                                  <th style={{ padding: '4px 6px' }}>size</th>
+                                  <th style={{ padding: '4px 6px' }}>lines</th>
+                                  <th style={{ padding: '4px 6px' }}>Pg/Ln</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {fileMarkerNodeState.detected_file_markers.map((fm: any, idxFm: number) => (
+                                  <tr
+                                    key={`fm_cat_${fm.file_number || idxFm}_${fm.md_line || idxFm}`}
+                                    style={{
+                                      borderBottom: '1px solid rgba(255,255,255,0.04)',
+                                      background: liveActiveFileMarker && fm.path === liveActiveFileMarker.path ? 'rgba(34, 211, 238, 0.08)' : undefined,
+                                    }}
+                                  >
+                                    <td style={{ padding: '3px 6px', color: '#22d3ee', fontWeight: 700 }}>{fm.file_number || idxFm + 1}</td>
+                                    <td style={{ padding: '3px 6px', color: '#f0f6fc', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={fm.path}>
+                                      {fm.short_name || fm.path}
+                                    </td>
+                                    <td style={{ padding: '3px 6px', color: '#58a6ff' }}>{fm.type || '—'}</td>
+                                    <td style={{ padding: '3px 6px', color: '#c9d1d9' }}>{Number(fm.size || 0).toLocaleString()}</td>
+                                    <td style={{ padding: '3px 6px', color: '#00ff9d' }}>{Number(fm.lines || 0).toLocaleString()}</td>
+                                    <td style={{ padding: '3px 6px', color: '#8b949e' }}>P{fm.page_index || 1}:L{fm.md_line || 0}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Primary Execution Controls */}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '10px' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => handleRunNodeIsolated(popoverNodeId)}
+                        disabled={runningNodeId === popoverNodeId}
+                        style={{ padding: '5px 11px', fontSize: '11px' }}
+                      >
+                        {popoverNodeId === 'troubleshoot_recovery' ? <Wrench size={11} /> : <Play size={11} />}
+                        <span>
+                          {runningNodeId === popoverNodeId
+                            ? 'Running...'
+                            : popoverNodeId === 'troubleshoot_recovery'
+                            ? 'Run Troubleshooter Now'
+                            : 'Run Node in Isolation'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={() => setDetailTab('config')}
+                        style={{ padding: '5px 9px', fontSize: '11px' }}
+                      >
+                        <Sliders size={11} />
+                        <span>Configure Choices</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={() => setUniversalConfigNode(activePopoverMeta)}
+                        style={{ padding: '5px 9px', fontSize: '11px' }}
+                      >
+                        <Zap size={11} />
+                        <span>Observation Actions</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+
+                {detailTab === 'config' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                    {popoverNodeId === 'troubleshoot_recovery' && (
+                      <div className="dag-config-panel-card" data-testid="troubleshoot-config-panel">
+                        <div className="dag-popover-section-title">Troubleshooting &amp; PIN Lockout Guard Choices</div>
+                        <div className="dag-toggle-list">
+                          {(
+                            [
+                              {
+                                key: 'auto_trigger_on_tracking_loss',
+                                label: 'Auto-trigger when line-number or content tracking is lost',
+                                desc: 'Routes directly to Node T on 0-gutter non-editor frames, blank white desktop screens, or tracking dropouts.',
+                              },
+                              {
+                                key: 'check_phone_corporate_portal',
+                                label: 'Wake & inspect Phone Display #0 for Teams Corporate Portal PIN',
+                                desc: 'Checks Android OS Keyguard (1213 only) first, then checks Display #0 for Intune/Corporate Portal PIN or Biometric dialogs.',
+                              },
+                              {
+                                key: 'auto_submit_teams_pin',
+                                label: 'Allow single guarded auto-entry of Teams PIN (2992)',
+                                desc: 'Submits 2992 at most ONCE per incident only when a verified Teams/Corporate Portal PIN prompt is confirmed.',
+                              },
+                              {
+                                key: 'halt_on_pin_failure_lockout_guard',
+                                label: 'Trip lockout circuit breaker immediately if PIN attempt fails',
+                                desc: 'Verifies both displays after 2992; if rejected, persisted, or MFA requested, halts loop with zero retries to prevent account lockout.',
+                              },
+                              {
+                                key: 'restore_editor_surface',
+                                label: 'Restore Editor Window, Fullscreen, Edit Mode & Dark Mode',
+                                desc: 'Only switches Dark/Edit modes after confirming the screen is the Markdown editor (never on white auth screens).',
+                              },
+                              {
+                                key: 'align_to_frontier_line',
+                                label: 'Re-align viewport to capture frontier line after recovery',
+                                desc: 'Navigates back to the next expected line (e.g. Ln 99) before resuming the capture loop.',
+                              },
+                            ] as const
+                          ).map((item) => (
+                            <label key={item.key} className="dag-toggle-item">
+                              <input
+                                type="checkbox"
+                                checked={Boolean(troubleshootCfg[item.key])}
+                                onChange={(e) =>
+                                  handleSaveTroubleshootConfig({
+                                    ...troubleshootCfg,
+                                    [item.key]: e.target.checked,
+                                  })
+                                }
+                              />
+                              <div>
+                                <div className="dag-toggle-item-title">{item.label}</div>
+                                <div className="dag-toggle-item-desc">{item.desc}</div>
+                              </div>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {/* Loop & Capture Parameters */}
+                    <div className="dag-config-panel-card">
+                      <div className="dag-popover-section-title">Loop Parameters &amp; Quick Heal</div>
+                      <div className="dag-popover-params-grid">
+                        <label>
+                          <span>Lines / Page</span>
+                          <input
+                            type="number"
+                            value={linesPerPage}
+                            onChange={(e) => setLinesPerPage(Number(e.target.value) || 49)}
+                          />
+                        </label>
+                        <label>
+                          <span>Scroll Padding</span>
+                          <input
+                            type="number"
+                            value={scrollPaddingLines}
+                            onChange={(e) => setScrollPaddingLines(Number(e.target.value) || 0)}
+                          />
+                        </label>
+                        <label>
+                          <span>Settle Delay (ms)</span>
+                          <input
+                            type="number"
+                            value={settleDelayMs}
+                            onChange={(e) => setSettleDelayMs(Number(e.target.value) || 50)}
+                          />
+                        </label>
+                        <label>
+                          <span>Headless Mode</span>
+                          <button
+                            type="button"
+                            className={`btn btn-sm ${headlessMode ? 'btn-primary' : 'btn-outline'}`}
+                            onClick={() => setHeadlessMode((h) => !h)}
+                            style={{ height: '26px', padding: '0 8px', fontSize: '10.5px', justifyContent: 'center' }}
+                          >
+                            <Zap size={10} />
+                            <span>{headlessMode ? 'Enabled' : 'Disabled'}</span>
+                          </button>
+                        </label>
+                      </div>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '10px', gap: '6px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline"
+                            onClick={() => handleSelfHealAction('autofix_viewport')}
+                            style={{ padding: '3px 8px', fontSize: '10.5px' }}
+                          >
+                            <Sparkles size={10} color="var(--color-primary)" />
+                            <span>Heal Viewport</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline"
+                            onClick={() => handleSelfHealAction('prepare_editor')}
+                            style={{ padding: '3px 8px', fontSize: '10.5px' }}
+                          >
+                            <span>Maximize + Dark</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline"
+                            onClick={() => onToggleProhibitKeyboard?.(!desktopKeyboardProhibited)}
+                            style={{ padding: '3px 8px', fontSize: '10.5px' }}
+                          >
+                            <span>IME Guard: {desktopKeyboardProhibited ? 'ON' : 'OFF'}</span>
+                          </button>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm btn-primary"
+                          onClick={handleSaveNodeParams}
+                          disabled={isSavingParams}
+                          style={{ padding: '4px 11px', fontSize: '10.5px' }}
+                        >
+                          <span>{isSavingParams ? 'Saving...' : 'Apply Params'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline"
+                      onClick={() => setUniversalConfigNode(activePopoverMeta)}
+                      style={{ alignSelf: 'flex-start', padding: '5px 10px', fontSize: '11px' }}
+                    >
+                      <Sliders size={11} />
+                      <span>Open Full Node Config &amp; Attached Observation Actions</span>
+                    </button>
+                  </div>
+                )}
+
+                {detailTab === 'connectors' && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div className="dag-config-panel-card">
+                      <div className="dag-popover-section-title">Outgoing Edges from {activePopoverMeta.shortName}</div>
+                      {activePopoverEdges.length > 0 ? (
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                          {activePopoverEdges.map((edge) => {
+                            const enabled = edge.enabled !== false;
+                            return (
+                              <button
+                                key={`${edge.from}->${edge.to}`}
+                                type="button"
+                                className={`btn btn-sm ${enabled ? 'btn-outline' : 'btn-danger'}`}
+                                onClick={() => handleToggleOutgoingEdge(popoverNodeId, edge)}
+                                style={{ padding: '4px 9px', fontSize: '10.5px' }}
+                              >
+                                <span>
+                                  {edge.from} <ChevronRight size={10} /> {edge.to}
+                                  {edge.condition ? ` [${edge.condition}]` : ''} ({enabled ? 'ON' : 'OFF'})
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
+                          No outgoing edges configured for this node.
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="dag-config-panel-card">
+                      <div className="dag-popover-section-title">Pipeline Semaphore Gate</div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={() => handleToggleSemaphore('semaphore_group2_to_3')}
+                        style={{ padding: '5px 10px', fontSize: '11px' }}
+                      >
+                        {dagStatus?.dag?.semaphore_group2_to_3 !== false ? (
+                          <>
+                            <Unlock size={11} color="#00ff9d" />
+                            <span>Capture → Position Gate: OPEN</span>
+                          </>
+                        ) : (
+                          <>
+                            <Lock size={11} color="#f85149" />
+                            <span>Capture → Position Gate: PAUSED</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {nodeActionFeedback && (
+                  <div
+                    style={{
+                      marginTop: '10px',
+                      padding: '5px 9px',
+                      borderRadius: '5px',
+                      background: 'rgba(56, 189, 248, 0.1)',
+                      border: '1px solid rgba(56, 189, 248, 0.3)',
+                      fontSize: '10.5px',
+                      color: '#38bdf8',
+                      fontFamily: 'var(--font-mono)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <Activity size={11} />
+                    <span>{nodeActionFeedback}</span>
+                  </div>
+                )}
+              </div>
             </div>
-          )}
-        </div>
-      )}
+          </div>
+        );
+      })()}
 
       {/* Existing Capture Progress Modal (Replaces native window.confirm on Phase I Initialize) */}
       {showInitProgressGuardModal && (

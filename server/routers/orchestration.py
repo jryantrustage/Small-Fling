@@ -70,6 +70,9 @@ async def get_dag_status():
         target_tot = int(state.latest_telemetry.get("target_total_lines", 0) or state.dag_state["nodes"].get("init_end", {}).get("total_lines", 0) or 0)
     node_5 = state.dag_state["nodes"].get("verification_trigger", {})
     fm_node = state.dag_state["nodes"].get("file_marker_detect", {})
+    tr_node = state.dag_state["nodes"].get("troubleshoot_recovery", {})
+    from services.adb_service import get_teams_pin_lockout_guard
+    pin_guard = get_teams_pin_lockout_guard()
     return {
         "status": "success",
         "dag": state.dag_state,
@@ -82,6 +85,8 @@ async def get_dag_status():
         "trigger_decision": node_5.get("trigger_decision", {}),
         "current_scan_page": fm_node.get("current_scan_page") or state.latest_telemetry.get("current_scan_page"),
         "active_file_marker": fm_node.get("active_file_marker") or state.latest_telemetry.get("active_file_marker"),
+        "troubleshooting": tr_node,
+        "teams_pin_guard": pin_guard,
         "telemetry": state.get_fresh_telemetry(),
         "latest_telemetry": state.get_fresh_telemetry(),
         "capture_telemetry": state.latest_telemetry.get("capture_telemetry", {}),
@@ -200,7 +205,7 @@ async def update_batch_node_canvas_positions(payload: Dict[str, Any]):
     return {"status": "success", "positions": updated}
 @router.post("/api/dag/layout/clean")
 async def snap_to_clean_layout():
-    clean_coords = {"markdown_file_change": {"x": 60.0, "y": 140.0}, "part_metadata_scan": {"x": 240.0, "y": 140.0}, "init_end": {"x": 440.0, "y": 140.0}, "reset_home": {"x": 640.0, "y": 140.0}, "frame_acquire": {"x": 860.0, "y": 140.0}, "local_ai_ocr": {"x": 1080.0, "y": 140.0}, "frame_ocr": {"x": 1300.0, "y": 140.0}, "file_marker_detect": {"x": 1520.0, "y": 140.0}, "arrow_down": {"x": 1740.0, "y": 140.0}, "verification_trigger": {"x": 1960.0, "y": 140.0}, "document_assemble": {"x": 2180.0, "y": 140.0}, "batch_frames_ocr": {"x": 2400.0, "y": 140.0}, "markdown_tag_parser": {"x": 2620.0, "y": 140.0}, "ast_compiler_validator": {"x": 2840.0, "y": 140.0}, "sandbox_ide": {"x": 3060.0, "y": 140.0}}
+    clean_coords = {"markdown_file_change": {"x": 60.0, "y": 140.0}, "part_metadata_scan": {"x": 240.0, "y": 140.0}, "init_end": {"x": 440.0, "y": 140.0}, "reset_home": {"x": 640.0, "y": 140.0}, "frame_acquire": {"x": 860.0, "y": 140.0}, "local_ai_ocr": {"x": 1080.0, "y": 140.0}, "frame_ocr": {"x": 1300.0, "y": 140.0}, "file_marker_detect": {"x": 1520.0, "y": 140.0}, "arrow_down": {"x": 1740.0, "y": 140.0}, "verification_trigger": {"x": 1960.0, "y": 140.0}, "document_assemble": {"x": 2180.0, "y": 140.0}, "batch_frames_ocr": {"x": 2400.0, "y": 140.0}, "markdown_tag_parser": {"x": 2620.0, "y": 140.0}, "ast_compiler_validator": {"x": 2840.0, "y": 140.0}, "sandbox_ide": {"x": 3060.0, "y": 140.0}, "troubleshoot_recovery": {"x": 1080.0, "y": 280.0}}
     for nid, pos in clean_coords.items():
         if nid in state.dag_state.get("nodes", {}):
             state.dag_state["nodes"][nid]["position"] = dict(pos)
@@ -509,6 +514,8 @@ async def run_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]
         return await execute_dag_group_verify_assemble(serial=serial, payload=payload)
     elif group_id in {"post_capture_analyzer", "analyzer", "post_capture", "dag_5", "group_5"}:
         return await execute_dag_group_post_capture_analyzer(project_id=payload.get("project_id"), payload=payload)
+    elif group_id in {"troubleshooting", "troubleshoot", "troubleshoot_recovery", "recovery", "dag_t", "group_t"}:
+        return await execute_dag_group_troubleshooting(serial=serial, payload=payload)
     raise HTTPException(status_code=400, detail=f"Unknown DAG group: {group_id}")
 @router.get("/api/pipeline/mode")
 async def get_pipeline_mode():

@@ -1064,7 +1064,7 @@ async def inspect_opened_part_header_details(
         prepared_editor = True
         await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.5)
         await asyncio.sleep(0.55)
-        await dismiss_soft_keyboard_if_open(serial=ser, display_id=disp_id)
+        await dismiss_keyboard(ser, disp_id)
 
     snap_hdr = await capture_external_screenshot(ser, bypass_lock=True)
     snap_hdr = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_hdr, act_log)
@@ -1098,7 +1098,7 @@ async def inspect_opened_part_header_details(
         prepared_editor = True
         await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.5)
         await asyncio.sleep(0.65)
-        await dismiss_soft_keyboard_if_open(serial=ser, display_id=disp_id)
+        await dismiss_keyboard(ser, disp_id)
         snap_hdr2 = await capture_external_screenshot(ser, bypass_lock=True)
         snap_hdr2 = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_hdr2, act_log)
         if snap_hdr2:
@@ -1268,7 +1268,7 @@ async def inspect_part_header_with_retry(
             await asyncio.sleep(wait_s)
             if ser and "mock" not in str(ser).lower():
                 try:
-                    await dismiss_soft_keyboard_if_open(serial=ser, display_id=disp_id)
+                    await dismiss_keyboard(ser, disp_id)
                     await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.5)
                     await asyncio.sleep(0.55)
                 except Exception:

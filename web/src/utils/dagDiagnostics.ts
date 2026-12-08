@@ -59,7 +59,9 @@ export function filterNodeTelemetry(nodeId: string, ev: { message?: string; cate
     document_assemble: () => msg.includes('assemble') || msg.includes('markdown') || msg.includes('reconstruct') ||
       msg.includes('node 8') || msg.includes('complete'),
     batch_frames_ocr: () => msg.includes('batch') || msg.includes('rescan') || msg.includes('sequential') ||
-      msg.includes('node 9') || msg.includes('reconstructed.md')
+      msg.includes('node 9') || msg.includes('reconstructed.md'),
+    troubleshoot_recovery: () => msg.includes('troubleshoot') || msg.includes('lockout') || msg.includes('corporate portal') ||
+      msg.includes('2992') || msg.includes('tracking lost') || msg.includes('node t') || msg.includes('pin')
   };
 
   return matchers[nodeId] ? matchers[nodeId]() : true;
@@ -317,6 +319,42 @@ export function calculateNodeLiveStatus(
       statusLabel = isThisActive ? 'RESCANNING' : (isDone ? 'COMPLETE' : 'READY');
       defaultInsight = isDone ? 'All frames rescanned sequentially top-to-bottom' : 'Sequential frame OCR alignment';
       color = isThisActive ? '#00ff9d' : (isDone ? '#388bfd' : '#8b949e');
+      break;
+    }
+    case 'troubleshoot_recovery': {
+      const guard = nodeData.teams_pin_guard || dagStatus.teams_pin_guard || null;
+      const isLockout = Boolean(nodeData.lockout_protected || guard?.locked);
+      const isRecovered = !isError && !isLockout && nodeData.status === 'completed' && Boolean(nodeData.recovered);
+      const stepsArr = Array.isArray(nodeData.steps) ? nodeData.steps : [];
+      const activeStep = stepsArr.find((s: any) => s.status === 'running') || null;
+      const passedCount = stepsArr.filter((s: any) => s.status === 'passed' || s.status === 'healed').length;
+      isDone = isRecovered;
+      isError = Boolean(isLockout || hasError || nodeData.status === 'prevented');
+      defaultEvaluator = 'Tracking & Corporate Portal Auth Guard';
+      metricLabel = isLockout
+        ? 'PIN Lockout Guard'
+        : isThisActive
+        ? (activeStep ? `Step ${activeStep.step}/5` : 'Diagnosing...')
+        : isRecovered
+        ? `${passedCount}/${stepsArr.length || 5} Verified`
+        : 'Tracking Guard';
+      statusLabel = isLockout
+        ? 'LOCKED GUARD'
+        : isThisActive
+        ? 'HEALING'
+        : isError
+        ? 'ATTENTION'
+        : isRecovered
+        ? 'RECOVERED'
+        : 'ARMED';
+      defaultInsight = isLockout
+        ? (guard?.failure_reason || nodeData.error || 'Teams PIN 2992 lockout protection active — manual verification required')
+        : isThisActive
+        ? (activeStep?.detail || 'Checking tracking signal & Phone/Desktop Corporate Portal auth...')
+        : isRecovered
+        ? (telemetryInsight || 'Tracking restored and frontier realigned')
+        : 'Auto-triggers when line-number or wrapped content tracking is not in effect';
+      color = isLockout || isError ? '#ff7b72' : isThisActive ? '#f59e0b' : isRecovered ? '#00ff9d' : '#f59e0b';
       break;
     }
     case 'markdown_tag_parser': {

@@ -156,6 +156,8 @@ class FrameOcrNode(BaseDagNode):
                         f.write(snap)
                     content_hash = hashlib.sha256(snap).hexdigest()
                     lines_detected = []
+                if nav_res.get("character_tracking_mode") or nav_res.get("is_wrapped_continuation"):
+                    char_track_active = True
                 if nav_res.get("actual_top"):
                     t_det = int(nav_res["actual_top"])
                 if nav_res.get("actual_bottom"):
@@ -220,6 +222,8 @@ class FrameOcrNode(BaseDagNode):
                     with open(temp_calib, "wb") as f:
                         f.write(snap)
                     lines_detected = []
+                if nav_res.get("character_tracking_mode") or nav_res.get("is_wrapped_continuation"):
+                    char_track_active = True
                 if nav_res.get("actual_top"):
                     top_ln = int(nav_res["actual_top"])
                 if nav_res.get("actual_bottom"):
