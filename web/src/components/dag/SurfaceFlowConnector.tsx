@@ -46,10 +46,12 @@ export const SurfaceFlowConnector: React.FC<SurfaceFlowConnectorProps> = ({
   testId,
 }) => {
   const effectiveStroke = !isConnected
-    ? '#f85149'
+    ? '#f87171'
     : isActive
     ? accentColor
-    : '#3fb950';
+    : '#34d399';
+
+  const statusGlyph = isConnected ? '●' : '×';
 
   if (variant === 'navbar-surface') {
     return (
@@ -65,17 +67,20 @@ export const SurfaceFlowConnector: React.FC<SurfaceFlowConnectorProps> = ({
           } as React.CSSProperties
         }
       >
-        <span className="surface-nav-connector-icon">{isConnected ? '⚡' : '✂️'}</span>
-        <svg width="24" height="10" viewBox="0 0 24 10" style={{ overflow: 'visible', flexShrink: 0 }}>
+        <span className="surface-nav-connector-icon" style={{ color: effectiveStroke, fontSize: '8px' }}>
+          {statusGlyph}
+        </span>
+        <svg width="22" height="10" viewBox="0 0 22 10" style={{ overflow: 'visible', flexShrink: 0 }}>
           <path
-            d="M 1 5 L 17 5"
+            d="M 1 5 L 15 5"
             fill="none"
             stroke={effectiveStroke}
-            strokeWidth={isActive ? 2.1 : 1.6}
+            strokeWidth={isActive ? 1.8 : 1.4}
+            strokeOpacity={isActive ? 0.95 : 0.65}
             strokeDasharray={isConnected ? (isActive ? '4 2' : 'none') : '3 2'}
             className={isActive && isConnected ? 'dag-wire-active' : ''}
           />
-          <polygon points="17,1.5 23,5 17,8.5" fill={effectiveStroke} />
+          <polygon points="15,2 21,5 15,8" fill={effectiveStroke} fillOpacity={isActive ? 0.95 : 0.72} />
         </svg>
         {badgeText && <span className="surface-nav-connector-badge">{badgeText}</span>}
       </button>
@@ -97,18 +102,21 @@ export const SurfaceFlowConnector: React.FC<SurfaceFlowConnectorProps> = ({
           } as React.CSSProperties
         }
       >
-        <span className="surface-jump-icon">{isConnected ? '⚡' : '✂️'}</span>
+        <span className="surface-jump-icon" style={{ color: effectiveStroke, fontSize: '8px' }}>
+          {statusGlyph}
+        </span>
         <span className="surface-jump-from">{fromLabel}</span>
         <svg width="16" height="8" viewBox="0 0 16 8" style={{ overflow: 'visible', flexShrink: 0 }}>
           <path
             d="M 1 4 L 11 4"
             fill="none"
             stroke={effectiveStroke}
-            strokeWidth="1.6"
+            strokeWidth="1.4"
+            strokeOpacity={isActive ? 0.95 : 0.68}
             strokeDasharray={isActive ? '3 2' : 'none'}
             className={isActive ? 'dag-wire-active' : ''}
           />
-          <polygon points="11,1 15.5,4 11,7" fill={effectiveStroke} />
+          <polygon points="11,1.5 15.5,4 11,6.5" fill={effectiveStroke} fillOpacity={isActive ? 0.95 : 0.72} />
         </svg>
         <span className="surface-jump-to">{toLabel}</span>
         {badgeText && <span className="surface-jump-badge">{badgeText}</span>}
@@ -130,7 +138,7 @@ export const SurfaceFlowConnector: React.FC<SurfaceFlowConnectorProps> = ({
       {/* Top Route Tag */}
       <div className="dag-phase-bridge-route">
         <span>{fromLabel}</span>
-        <span className="dag-phase-bridge-arrow-char">➔</span>
+        <span className="dag-phase-bridge-arrow-char">→</span>
         <span>{toLabel}</span>
       </div>
 
@@ -148,7 +156,9 @@ export const SurfaceFlowConnector: React.FC<SurfaceFlowConnectorProps> = ({
         className="dag-phase-bridge-btn"
       >
         <div className="dag-phase-bridge-state-row">
-          <span className="dag-phase-bridge-glyph">{isConnected ? '⚡' : '✂️'}</span>
+          <span className="dag-phase-bridge-glyph" style={{ color: effectiveStroke, fontSize: '8px' }}>
+            {statusGlyph}
+          </span>
           <span className="dag-phase-bridge-state-text">
             {isConnected ? 'LINKED' : 'SEVERED'}
           </span>
@@ -158,23 +168,19 @@ export const SurfaceFlowConnector: React.FC<SurfaceFlowConnectorProps> = ({
         </span>
       </button>
 
-      {/* Directional Glowing SVG Flow Wire */}
+      {/* Directional SVG Flow Wire */}
       <div className="dag-phase-bridge-wire">
-        <svg width="38" height="10" viewBox="0 0 38 10" style={{ overflow: 'visible' }}>
+        <svg width="36" height="10" viewBox="0 0 36 10" style={{ overflow: 'visible' }}>
           <path
-            d="M 2 5 L 30 5"
+            d="M 2 5 L 28 5"
             fill="none"
             stroke={effectiveStroke}
-            strokeWidth={isConnected ? (isActive ? 2.4 : 1.9) : 1.5}
+            strokeWidth={isConnected ? (isActive ? 2 : 1.5) : 1.4}
+            strokeOpacity={isActive ? 0.95 : 0.65}
             strokeDasharray={isConnected ? (isActive ? '5 3' : 'none') : '3 2'}
             className={isActive && isConnected ? 'dag-wire-active' : ''}
           />
-          <polygon points="30,1.5 36.5,5 30,8.5" fill={effectiveStroke} />
-          {isActive && isConnected && (
-            <circle r="2.2" fill="#ffffff">
-              <animateMotion path="M 2 5 L 30 5" dur="0.9s" repeatCount="indefinite" />
-            </circle>
-          )}
+          <polygon points="28,2 34.5,5 28,8" fill={effectiveStroke} fillOpacity={isActive ? 0.95 : 0.72} />
         </svg>
       </div>
 

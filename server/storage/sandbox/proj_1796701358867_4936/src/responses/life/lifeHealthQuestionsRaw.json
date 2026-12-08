@@ -1,0 +1,415 @@
+{
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer":"1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": {
+    "productCode": "2024 MSIWLALB",
+    "stateAbbr": "W\"",
+    "questions":[
+        {
+            "questionId": "Q_Med_Tobacco",
+            "description": "Have you used tobacco or nicotine products within the past 12 months?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_Med_Reckless_Driving",
+            "description": "within the past 5 years have you had 2 or more convictions of reckless driving or driving under the influence?",
+            "isRequired": true,
+            "condition": "",
+            "answerType":"RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_Med_NormalActivities",
+"description": " Do you require assistance or supervision with activities of daily living such as dressing, bathing, cooking, cleaning, orshopping?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_Med_Requiredoxygen",
+            "description": "Have you been advised by a medical professional to use, or do you require the use of, oxygen?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_Med_Wheelchair",
+"description": "Have you been advised by a medical professional to use, or do you require permanent use of, a wheelchair or mobilityScooter?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_Med_Hospitalized",
+"description": "Are you currently, or within the past 3 months have you been advised by a medical professional to be confined in ahospital, nursing facility, or receive hospice care?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_Med_ReceivingDialysis",
+            "description": "Are you currently receiving dialysis?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_Med_Incomplete_Test",
+"description": "within the past 6 months, have you been advised by a medical professional to have surgery, diagnostic testing (other thanfor HIv), or any procedure which you have not completed, or the results are unknown?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_Med_Past5Years_A",
+"description": "within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment ormedication, or have you been hospitalized for any of the following:",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_SubMed_ALs",
+            "description": "ALS (Lou Gehrig's)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Dementia",
+            "description": "Alzheimer's Disease, Dementia or Memory Loss",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Cancer",
+            "description": "Cancer (excluding Basal or Squamous Cell Skin Cancer)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_CirrhosisLiver",
+            "description": "Cirrhosis of the Liver",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Alcohol_Drug",
+"description": "Drug or Alcohol Abuse, including having been advised by a medical professional to seek treatment or counseling which may ormay not have been completed",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Muscular_Dystrophy",
+            "description": "Muscular Dystrophy",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Schizophrenia",
+            "description":"Schizophrenia",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_SubMed_Suicide_Attempt",
+            "description": "Suicide Attempt",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Label_Med_Past5Years_B",
+"description": "within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment ormedication, or have you been hospitalized for any of the following:",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "FREE_TEXT"
+        },
+        {
+             "questionId": "Q_SubMed_Heart",
+            "description": "Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_SubMed_Heart_Attack",
+            "description": "Heart Attack, Heart Blockage, Bypass Graft, or Stent Placement",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Heart_Valve_Replacement",
+            "description": "Heart Valve Replacement",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+             "questionId":"Q_SubMed_Heart_Cardiomyopathy",
+            "description": "Cardiomyopathy or Congestive Heart Failure (CHF)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Heart_Pulmonary_Hypertension",
+            "description": "Pulmonary Hypertension",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Heart_Rhythm_Disorder",
+            "description": "Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia, Bradycardia)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Heart_Other",
+            "description": "other (please specify)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Heart_Other_Free_Text",
+            "description": "other free text",
+            "isRequired": true,
+            "condition": "",
+            "anSwerType": "FREE_TEXT"
+        },
+        {
+            "questionId": "Q_SubMed_Diabetes",
+            "description": "Diabetes (if yes, check all that apply)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_SubMed_Diabetes_Diet",
+            "description": "Diet or Exercise Control only (no medication)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Diabetes_Oral_Medication",
+            "description": "oral Medication (non-insulin)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Diabetes_Insulin",
+            "description": "Insulin (oral and/or injectable)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal",
+            "description": "Disorder of the Brain or Spinal Nerves (if yes, check all that apply)",
+            "isRequired": true,
+            "condition": "",
+            "answerType":"RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicBrain_Spinal_Epilepsy",
+            "description": "Epilepsy or other Seizure Disorder",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal_TIA",
+            "description": "Transient Ischemic Attack (TIA or Ministroke)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicBrain_Spinal_Stroke",
+            "description":"Stroke",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal_Multiple_Sclerosis",
+            "description": "Multiple Sclerosis",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal_Parkinson",
+            "description": "Parkinson's Disease",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal_Aneurysm",
+            "description": "Aneurysm or Tumor",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicBrain_Spinal_Other",
+            "description": "other (please specify)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal_Other_Free_Text",
+            "description": "other free text",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "FREE_TEXT"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLung",
+            "description": "Lung or Breathing Disorder (if yes, check all that apply)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLung_Asthma",
+            "description": "Asthma requiring daily treatment",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+             "questionId":"Q_SubMed_ChronicLung_CoPD",
+            "description": "CoPD or Emphysema",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+             "questionId": "Q_SubMed_ChronicLung_Fibrosis",
+            "description": "Sarcoidosis or Fibrosis",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLung_Other",
+            "description": "other (please specify)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLung_Other_Free_Text",
+            "description": "other free text",
+            "isRequired": true,
+            "condition": "",
+            "anSwerType": "FREE_TEXT"
+        },
+        {
+            "questionId":"Q_SubMed_Mental",
+            "description": "Mental Health Condition (if yes, check all that apply)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_SubMed_Mental_Depression",
+            "description": "Depression or Anxiety",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Mental_Bipolar",
+            "description": "Bipolar Disorder",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Mental_Other",
+            "description": "other (please specify)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Mental_other_Free_Text",
+            "description": "other free form text",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "FREE_TEXT"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLiver",
+            "description": "Liver Disease (if yes, check all that apply)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLiver_Hepatitis",
+            "description": "Hepatitis",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLiver_Hemochromotosis",
+            "description":"Hemochromotosis",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLiver_Other",
+            "description": "other (please specify)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLiver_other_Free_Text",
+            "description": "other free form text",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "FREE_TEXT"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicKidney",
+            "description": "Chronic kidney disease",
+            "isRequired": false,
+            "condition": "",
+            "answerType":"RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_SubMed_HIVAIDS",
+            "description": "HIV or AIDs",
+            "helpText": "NA_FL",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        }
+    ]
+  }
+}

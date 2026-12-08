@@ -15,7 +15,7 @@ return (
 <div className={classes.defaultFontStyle + ' ' + classes.infoText}>
 {children}
 </div>
-  ];
+  );
 }
 
 Info.propTypes = {

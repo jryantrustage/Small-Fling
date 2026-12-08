@@ -29,12 +29,12 @@ payload: [
 { id: tenantId1, legalName: 'tenant1' },
 { id: 'Be498e54-ce66-4189-9c89-5aa072833edB', legalName: 'tenant2' },
 ],
-  }};
+  });
 
   beforeEach(() => {
 window.URL.createObjectURL = jest.fn().mockReturnValue('blobUrl');
 window.URL.revokeObjectURL = jest.fn();
-    [>
+    /*
 delete window.URL;
 window.URL = {
 createObjectURL: jest.fn(() => 'blobUrl'),
@@ -46,12 +46,12 @@ ok: true,
 json: () => {
 return mockTenantPromise;
 },
-    }};
-  }};
+    });
+  });
 
   afterAll(() => {
 window.URL = URL;
-  }};
+  });
 
   function wrapWithMockContext(component: any): any {
 const mockContext = {
@@ -74,14 +74,14 @@ loginErrorState: () => {},
 </UserContext.Provider>
 </AppContext.Provider>
 </AuthContext.Provider>
-    ];
+    );
 }
 
   test('Select and download reports', async () => {
 fetchSpy.mockResolvedValueOnce({
 ok: true,
 blob: async () => ({ type: 'app/excel' }),
-    }};
+    });
 
     jest.useFakeTimers();
 
@@ -92,7 +92,7 @@ render(wrapWithMockContext(<Reports {...props} />));
 
     const selectTenantCheckbox = await screen.findByTestId(
 `reports-tenant-${tenantId1}`,
-    ];
+    );
 fireEvent.click(selectTenantCheckbox);
 
     const checkAllButton = screen.getByRole('button', { name: 'Check All' });
@@ -100,7 +100,7 @@ fireEvent.click(checkAllButton);
 
     const downloadButton = screen.getByRole('button', {
 name: 'Download Reports',
-    }};
+    });
 fireEvent.click(downloadButton);
 
     await screen.findByText('Please Wait...');
@@ -109,10 +109,10 @@ fireEvent.click(downloadButton);
 jest.runOnlyPendingTimers();
 await waitFor(() =>
 expect(window.URL.revokeObjectURL).toHaveBeenCalledTimes(1),
-    ];
+    );
 expect(window.URL.revokeObjectURL).toHaveBeenCalledWith('blobUrl');
 jest.useRealTimers();
-  }};
+  });
 
   test('Handle getTenants server error test', async () => {
 fetchSpy
@@ -124,9 +124,9 @@ render(wrapWithMockContext(<Reports {...props} />));
 
     const errorLabel = await screen.findByText(
 'Unable to process request at this time. Please try again later. If problem continues, please contact support.',
-    ];
+    );
 expect(errorLabel);
-  }};
+  });
 
   test('Handle downloadReports server error test', async () => {
 //act
@@ -136,17 +136,17 @@ const reports = render(wrapWithMockContext(<Reports {...props} />));
 
     const downloadButton = screen.getByRole('button', {
 name: 'Download Reports',
-    }};
+    });
 
     fetchSpy.mockResolvedValueOnce({
 ok: false,
 statusText: 'DownloadReports: network error',
-    }};
+    });
 fireEvent.click(downloadButton);
 
     const errorLabel = await reports.findByText(
 'Unable to process request at this time. Please try again later. If problem continues, please contact support.',
-    ];
+    );
 expect(errorLabel);
-  }};
-}};
+  });
+});

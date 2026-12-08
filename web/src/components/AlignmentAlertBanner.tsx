@@ -35,6 +35,7 @@ export const AlignmentAlertBanner: React.FC<Props> = ({
   const [dock, setDock] = useState<'top' | 'bottom' | 'float'>('top');
   const [pos, setPos] = useState({ x: 20, y: 60 });
   const [isDragging, setIsDragging] = useState(false);
+  const [showPassedChecks, setShowPassedChecks] = useState(false);
   const dragRef = useRef({ mouseX: 0, mouseY: 0, startX: 0, startY: 0 });
   const bannerRef = useRef<HTMLDivElement>(null);
 
@@ -74,9 +75,9 @@ export const AlignmentAlertBanner: React.FC<Props> = ({
   if (isDeviceConnected && alignmentData.is_aligned) return null;
 
   const stylePos: React.CSSProperties = dock === 'float'
-    ? { position: 'fixed', left: `${pos.x}px`, top: `${pos.y}px`, width: 'calc(100vw - 40px)', maxWidth: '1200px', zIndex: 120, borderRadius: '10px', boxShadow: '0 12px 32px rgba(0,0,0,0.85), 0 0 16px rgba(239, 68, 68, 0.4)' }
+    ? { position: 'fixed', left: `${pos.x}px`, top: `${pos.y}px`, width: 'calc(100vw - 40px)', maxWidth: '1200px', zIndex: 120, borderRadius: '10px', boxShadow: '0 14px 36px rgba(0,0,0,0.65)' }
     : dock === 'bottom'
-    ? { position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 120, borderTop: '2px solid #ef4444', borderBottom: 'none', boxShadow: '0 -8px 24px rgba(0,0,0,0.6)' }
+    ? { position: 'fixed', bottom: 0, left: 0, right: 0, zIndex: 120, borderTop: '1px solid rgba(248, 113, 113, 0.5)', borderBottom: 'none', boxShadow: '0 -8px 24px rgba(0,0,0,0.45)' }
     : {};
 
   const activeDevName = deviceModel === 'pixel_8' ? 'Pixel 8' : 'Pixel 10';
@@ -91,11 +92,11 @@ export const AlignmentAlertBanner: React.FC<Props> = ({
           <div className="alignment-drag-handle" onMouseDown={startDrag} title="Drag to move alert bar"><GripHorizontal size={14} /></div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1 }}>
             <AlertTriangle size={15} color="#ff7b72" />
-            <span style={{ fontWeight: 800, fontSize: '12px', color: '#fca5a5' }}>
-              ⚠️ NO DEVICE CONNECTED ({activeDevName} Offline)
+            <span style={{ fontWeight: 700, fontSize: '12px', color: '#fca5a5' }}>
+              No Device Connected ({activeDevName} Offline)
             </span>
-            <span style={{ fontSize: '11px', color: '#fecaca', maxWidth: '360px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              Device connectivity required before Teams Markdown alignment check
+            <span style={{ fontSize: '11px', color: 'var(--text-secondary)', maxWidth: '360px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              Connect device before running Teams Markdown alignment check
             </span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -113,16 +114,16 @@ export const AlignmentAlertBanner: React.FC<Props> = ({
           <div className="alignment-alert-icon"><AlertTriangle size={22} color="#ff7b72" /></div>
           <div style={{ flex: 1 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <span className="alignment-alert-title">⚠️ NO ANDROID DEVICE CONNECTED</span>
-              <span style={{ fontSize: '11px', color: '#fca5a5' }}>
-                Device connection supersedes alignment check. Connect {activeDevName} via ADB or Wi-Fi to capture screens and verify Teams Markdown alignment.
+              <span className="alignment-alert-title">No Android Device Connected</span>
+              <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>
+                Connect {activeDevName} via ADB or Wi-Fi to capture screens and verify alignment.
               </span>
+              {knownIp && (
+                <span className="ui-pill">
+                  {activeDevName} &middot; {knownIp}
+                </span>
+              )}
             </div>
-            {knownIp && (
-              <div style={{ fontSize: '11px', color: '#e2e8f0', marginTop: '6px', fontFamily: 'var(--font-mono)' }}>
-                Target: <strong style={{ color: '#fff' }}>{activeDevName}</strong> &bull; Known Address: <strong style={{ color: '#58a6ff' }}>{knownIp}</strong>
-              </div>
-            )}
           </div>
         </div>
 
@@ -168,10 +169,10 @@ export const AlignmentAlertBanner: React.FC<Props> = ({
         <div className="alignment-drag-handle" onMouseDown={startDrag} title="Drag to move alert bar"><GripHorizontal size={14} /></div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1 }}>
           <AlertTriangle size={15} color="#ff7b72" />
-          <span style={{ fontWeight: 800, fontSize: '12px', color: '#fca5a5' }}>
-            ⚠️ NOT ALIGNED ({activeFails.length} failed{dismissedCount > 0 ? `, ${dismissedCount} ignored` : ''})
+          <span style={{ fontWeight: 700, fontSize: '12px', color: '#fca5a5' }}>
+            Not Aligned ({activeFails.length} failed{dismissedCount > 0 ? `, ${dismissedCount} ignored` : ''})
           </span>
-          <span style={{ fontSize: '11px', color: '#fecaca', maxWidth: '300px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <span style={{ fontSize: '11px', color: 'var(--text-secondary)', maxWidth: '300px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {alignmentData.reason || 'Verification area mismatch'}
           </span>
         </div>
@@ -190,39 +191,59 @@ export const AlignmentAlertBanner: React.FC<Props> = ({
         <div className="alignment-alert-icon"><AlertTriangle size={22} color="#ff7b72" /></div>
         <div style={{ flex: 1 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <span className="alignment-alert-title">⚠️ TEAMS MARKDOWN NOT ALIGNED</span>
-            <span style={{ fontSize: '11px', color: '#fca5a5' }}>{alignmentData.reason || 'Verification failed on one or more critical areas.'}</span>
+            <span className="alignment-alert-title">Teams Markdown Not Aligned</span>
+            <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{alignmentData.reason || 'Verification failed on one or more areas.'}</span>
             {dismissedCount > 0 && (
-              <span style={{ fontSize: '10px', background: 'rgba(255, 255, 255, 0.12)', padding: '1px 6px', borderRadius: '10px', color: '#e2e8f0' }}>
-                {dismissedCount} false positive{dismissedCount > 1 ? 's' : ''} ignored
+              <span className="ui-pill">
+                {dismissedCount} ignored
               </span>
             )}
           </div>
 
-          <div className="alignment-checks-grid">
-            {Object.entries(boxes).map(([key, b]) => {
-              const isIgnored = b.dismissed || dismissedItems.includes(key);
-              const isPassed = b.passed !== false || isIgnored;
+          <div className="alignment-checks-grid" style={{ marginTop: '6px' }}>
+            {Object.entries(boxes)
+              .filter(([key, b]) => {
+                const isIgnored = b.dismissed || dismissedItems.includes(key);
+                const isPassed = b.passed !== false || isIgnored;
+                return showPassedChecks || !isPassed || isIgnored;
+              })
+              .map(([key, b]) => {
+                const isIgnored = b.dismissed || dismissedItems.includes(key);
+                const isPassed = b.passed !== false || isIgnored;
+                return (
+                  <div key={key} className={`alignment-check-badge ${isIgnored ? 'dismissed' : isPassed ? 'passed' : 'failed'}`} onClick={onOpenModal}>
+                    <span style={{ color: isIgnored ? '#94a3b8' : b.hex || (isPassed ? '#34d399' : '#f87171') }}>●</span>
+                    <span style={{ fontWeight: 600 }}>{b.name.replace(' / Header', '').replace(' Number', '')}</span>
+                    <span className={`alignment-check-status-pill ${isIgnored ? 'dismissed' : ''}`}>{isIgnored ? 'IGNORED' : isPassed ? 'PASS' : 'FAIL'}</span>
+                    <span style={{ fontSize: '10px', opacity: 0.85, maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {b.detected_value || b.text || (isPassed ? 'OK' : 'Missing')}
+                    </span>
+                    {!isIgnored && !isPassed ? (
+                      <button type="button" className="badge-dismiss-action-btn" onClick={(e) => { e.stopPropagation(); onDismissItem?.(key, true); }} title={`Ignore "${b.name}"`}>
+                        <X size={10} /><span>Dismiss</span>
+                      </button>
+                    ) : isIgnored ? (
+                      <button type="button" className="badge-restore-action-btn" onClick={(e) => { e.stopPropagation(); onDismissItem?.(key, false); }} title={`Restore "${b.name}"`}>
+                        <Undo2 size={10} /><span>Restore</span>
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
+            {(() => {
+              const passedOnlyCount = Object.entries(boxes).filter(([key, b]) => !(b.dismissed || dismissedItems.includes(key)) && b.passed !== false).length;
+              if (passedOnlyCount === 0) return null;
               return (
-                <div key={key} className={`alignment-check-badge ${isIgnored ? 'dismissed' : isPassed ? 'passed' : 'failed'}`} onClick={onOpenModal}>
-                  <span style={{ color: isIgnored ? '#94a3b8' : b.hex || (isPassed ? '#22c55e' : '#ef4444') }}>●</span>
-                  <span style={{ fontWeight: 600 }}>{b.name.replace(' / Header', '').replace(' Number', '')}</span>
-                  <span className={`alignment-check-status-pill ${isIgnored ? 'dismissed' : ''}`}>{isIgnored ? 'IGNORED' : isPassed ? 'PASS' : 'FAIL'}</span>
-                  <span style={{ fontSize: '10px', opacity: 0.85, maxWidth: '120px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {b.detected_value || b.text || (isPassed ? 'OK' : 'Missing')}
-                  </span>
-                  {!isIgnored && !isPassed ? (
-                    <button type="button" className="badge-dismiss-action-btn" onClick={(e) => { e.stopPropagation(); onDismissItem?.(key, true); }} title={`Ignore "${b.name}"`}>
-                      <X size={10} /><span>Dismiss</span>
-                    </button>
-                  ) : isIgnored ? (
-                    <button type="button" className="badge-restore-action-btn" onClick={(e) => { e.stopPropagation(); onDismissItem?.(key, false); }} title={`Restore "${b.name}"`}>
-                      <Undo2 size={10} /><span>Restore</span>
-                    </button>
-                  ) : null}
-                </div>
+                <button
+                  type="button"
+                  className="ui-icon-btn"
+                  onClick={() => setShowPassedChecks(v => !v)}
+                  style={{ height: '26px' }}
+                >
+                  {showPassedChecks ? `Hide ${passedOnlyCount} passed` : `+${passedOnlyCount} passed`}
+                </button>
               );
-            })}
+            })()}
           </div>
 
           {classifierIssues.length > 0 && (

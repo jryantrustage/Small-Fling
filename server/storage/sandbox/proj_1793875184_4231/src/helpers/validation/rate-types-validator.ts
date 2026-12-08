@@ -24,7 +24,7 @@ import { indexOfCreditRangeGap } from '../../components/CoreProduct/Rates/utils/
 import { decimalUtils } from '../../components/CoreProduct/util/DecimalUtils';
 
 const categoryVariables = [
-  'creditRangeRateo',
+  'creditRangeRate0',
 'creditRangeRate1',
 'creditRangeRate2',
 'creditRangeRate3',
@@ -48,14 +48,14 @@ let errors = []; // accumulate errors
   if (
 ratesType !== RATES_TYPE_CARD &&
 rates &&
-rates.some(
-      [>} =>
-        !r !
-        !r.valuesJSON II
-        !r.valuesJSON.rateTables Il
-r.valuesJSON.rateTables.length === 0,
-    ]
-  ] {
+    rates.some(
+      (r) =>
+        !r ||
+        !r.valuesJSON ||
+        !r.valuesJSON.rateTables ||
+        r.valuesJSON.rateTables.length === 0,
+    )
+  ) {
 errors.push('- Missing data for at least 1 rate set');
 }
 
@@ -65,7 +65,7 @@ const tables = r?.valuesJSON?.rateTables || [];
 if (tables.some((t) => t.creditRanges.length === 0)) {
 errors.push('- Missing balance ranges for at least one rate set');
 }
-    }};
+    });
 
     rates.forEach((r) => {
 const tables = r?.valuesJSON?.rateTables || [];
@@ -74,14 +74,14 @@ if (t.isSingleValue) return;
 const ranges = t.creditRanges.map((cr) => ({
 low: decimalUtils.toDec(cr.low),
 high: decimalUtils.toDec(cr.high),
-        }]});
+        }));
 if (indexOfCreditRangeGap(t.creditRanges) !== undefined) {
 errors.push(
 `${t.rateTableName}: Gaps are present between balance ranges`,
-          };
+          );
 }
-      }];
-    }};
+      });
+    });
 }
 
   const hasInvalidData = checkForInvalidData(fieldErrorState);
@@ -98,24 +98,24 @@ errors = errors.concat(missingDataErrors);
 if (hasGreaterMaxCreditThanMin) {
 errors.push(
 '- Max Credit Limit(s) must be greater than the Min Credit Limit(s).',
-    ];
+    );
 }
 
   if (
 ratesType === RATES_TYPE_AUTO ||
 ratesType === RATES_TYPE_NON_AUTO ||
 ratesType === RATES_TYPE_PERSONAL_UNSECURED
-  ] {
+  ) {
 checkRateTypeDefaultIsSet(rates, errors);
 }
 
   const dateRanges = rates.map((rateSet) => {
 return { startDate: rateSet.startDate, endDate: rateSet.endDate };
-  }};
+  });
 
   const emptyEndDates = dateRanges.filter(
 (range) => !range.endDate || range.endDate === '',
-  ];
+  );
 
   if (ratesType !== RATES_TYPE_CARD && emptyEndDates.length > 1) {
 // ... only one rates set can have an unspecified end date
@@ -129,7 +129,7 @@ checkForActiveDateRange(
 dateRanges,
 errors,
 '- At least 1 rate set must include the current date in its range.',
-    ];
+    );
 } else {
 checkForActiveOrPendingDateRange(dateRanges, errors);
 }
@@ -149,11 +149,11 @@ const { terms } = table;
 const defaults = terms.filter((t) => t.isDefault);
 if (defaults.length < 1)
 errors.push(
-'Rate Set ${rate.displayOrder}, Table ${table.displayorder}: No default term length set',
-        };
+        `Rate Set ${rate.displayOrder}, Table ${table.displayOrder}: No default term length set`,
+        );
 // if (defaults.length > 1) errors.push('Rate Set ${rate.id), Table${table.displayorder}: Can only choose one default term length');
-    }};
-  }};
+    });
+  });
 };
 
 const checkCCRateTableDateRanges = (rates: Rates[], errors: string[]) => {
@@ -163,11 +163,11 @@ return;
 }
 const rtRanges = rate.rateTables.map((rt) => {
 return { startDate: rt.startDate || '', endDate: rt.endDate || '' };
-    }};
+    });
 
     const emptyEndDates = rtRanges.filter(
 (range) => !range.endDate || range.endDate === '',
-    ];
+    );
 
     if (emptyEndDates.length > 1) {
 // ... only one rates set can have an unspecified end date
@@ -178,10 +178,10 @@ errors.push('- Only 1 card type table can have an unspecified end date.');
 rtRanges,
 errors,
 '- At least 1 table for each card type must include the current date in its range.',
-    ];
+    );
 
     checkForRangeOverlaps(rtRanges, errors, 'Card Type Table');
-  }};
+  });
 };
 
 function checkForActiveDateRange(
@@ -210,7 +210,7 @@ const ed1 = endDate1Valid
 : Number.MAX_VALUE;
 
     return currentTime >= sd1 && currentTime < ed1;
-  }};
+  });
 
   if (!rateSetIsActive) {
 errors.push(errorText);
@@ -240,12 +240,12 @@ const ed1 = endDate1Valid
 : Number.MAX_VALUE;
 
     return currentTime <= sd1 || (currentTime >= sd1 && currentTime < ed1);
-  }};
+  });
 
   if (!rateSetIsActiveOrPending) {
 errors.push(
 '- At least 1 rate set must be currently active or active in the future.',
-    ];
+    );
 }
 }
 
@@ -275,23 +275,23 @@ const ed1 = endDate1Valid
     if (
 currentDate.startOf('day') >
 DateTime.fromFormat(range1.endDate, 'M/d/yyyy').startOf('day')
-    ] {
+    ) {
 // ... end date is before the current day's date
 errors.push(
 `- ${
 errorTitle + ': '
 }End date cannot be in past => (current date: ${currentDate.toFormat(
 'M/d/yyyy',
-)}, end date: ${range1.endDate})``,
-      ];
+)}, end date: ${range1.endDate})`,
+      );
 return;
 }
 
     if (sd1 >= ed1) {
 // ... start date is >= end date
 errors.push(
-'- ${errorTitle}start date is later than the end date => (start date: ${range1.startDate}, end date: ${range1.endDate})',
-      ];
+`- ${errorTitle}Start date is later than the end date => (start date: ${range1.startDate}, end date: ${range1.endDate})`,
+      );
 return;
 }
 
@@ -316,17 +316,17 @@ const ed2 = endDate2Valid
 
       if (Math.max(sd1, sd2) <= Math.min(ed1, ed2)) {
 errors.push(
-`- ${errorTitle}Date ranges overlap: (${range1.startDate), ${
+`- ${errorTitle}Date ranges overlap: (${range1.startDate}, ${
 endDate1Valid ? range1.endDate : 'Indefinite'
 }) and (${range2.startDate}, ${
 endDate2Valid ? range2.endDate : 'Indefinite'
 })`,
-        };
+        );
 overlapsSet.add(idx1 + ',' + idx2);
 overlapsSet.add(idx2 + ',' + idx1);
 }
-    }};
-  }};
+    });
+  });
 }
 
 export function checkFieldsForMissingData(
@@ -337,9 +337,9 @@ const fieldsWithMissingData: {
 [key: string]: { isInvalid: boolean; message: string };
 } = {};
 
-  [>>
+  /**
 * @todo make this a reuseable util so we have a SSOT
-   >[
+    */
 const rateTypeFields =
 ratesType === RATES_TYPE_AUTO
 ? AUTO_RATE_FIELDS
@@ -355,9 +355,9 @@ ratesType === RATES_TYPE_AUTO
 for (const [key, value] of Object.entries(rates)) {
 // Determine if the value for each input is empty
 if (
-        !value Il
+        !value ||
 (Array.isArray(value) && value.length === 0 && key !== 'dlxPurpose')
-      ] {
+      ) {
 // Using the list of fields for configuring a product's rates,
 // determine if any match the field values input
 const field = rateTypeFields.find((field) => field.id === key);
@@ -391,7 +391,7 @@ key === 'discountDescription' &&
 !value &&
 rates.valuesJSON &&
 rates.valuesJSON.discountedApr
-            } {
+            ) {
 fieldsWithMissingData[`${rates.displayOrder}-${key}-input`] = {
 isInvalid: true,
 message: 'Required',
@@ -429,7 +429,7 @@ message: 'Required',
 }
 }
 }
-        }];
+        });
 }
 
       // TODO Make this dynamic instead of hard coding the table
@@ -438,7 +438,7 @@ if (rates.rateTables) {
 rates.rateTables.forEach((rt) => {
 const startField = rateTypeFields.find(
 (field) => field.id === 'rateTableStartDate',
-          };
+          );
 if (startField && startField.required && rt.startDate === '') {
 fieldsWithMissingData[
 `${rates.displayOrder}-${startField.id}-${rt.displayOrder}-input`
@@ -447,7 +447,7 @@ isInvalid: true,
 message: 'Required',
 };
 }
-        }];
+        });
 }
 
       // Special comparisons (usually required for comparing across two fields)
@@ -456,7 +456,7 @@ if (
 key === 'dlxPurpose' &&
 (!value || (Array.isArray(value) && value.length === 0)) &&
 !rates.dlxCustomPurpose
-      ] {
+      ) {
 fieldsWithMissingData[`${rates.displayOrder}-${key}-input`] = {
 isInvalid: true,
 message: 'Required',
@@ -466,7 +466,7 @@ if (
 key === 'minMonthlyPaymentDollarsString' &&
 !value &&
 !rates.minMonthlyPaymentPercentString
-      ] {
+      ) {
 fieldsWithMissingData[
 `${rates.displayOrder}-minMonthlyPaymentDollars-input`
 ] = {
@@ -475,7 +475,7 @@ message: 'Minimum monthly payment dollars and/or percent required',
 };
 }
 }
-  }};
+  });
 return fieldsWithMissingData;
 }
 
@@ -504,7 +504,7 @@ errorFields.push('cardNetwork');
 if (
 !rateSet.minMonthlyPaymentDollarsString &&
 !rateSet.minMonthlyPaymentPercentString
-    ] {
+    ) {
 errorFields.push('minMonthlyPaymentDollarsString');
 }
 if (!rateSet.minCreditLimitString) {
@@ -542,12 +542,12 @@ errorFields.push('rateDisclaimer');
 const errorFieldLabels = errorFields.map((ef) => {
 const field = CARD_RATE_FIELDS.find((crf) => crf.value === ef);
 return field?.label ?? ef;
-      }];
+      });
 errors.push(
 `${cardName}: Required Fields Missing - ${errorFieldLabels.join(', ')}`,
-      ];
+      );
 }
-  }};
+  });
 return errors;
 };
 
@@ -567,7 +567,7 @@ if (
 ratesType === RATES_TYPE_AUTO &&
 rates.valuesJSON &&
 rates.valuesJSON.rateTables
-    ] {
+    ) {
 if (!rates.startDate) return defaultError;
 
       result = rates.valuesJSON.rateTables.some((rateTable) => {
@@ -579,9 +579,9 @@ const value = term[category];
 if (value === null || value === '') {
 return defaultError;
 }
-          }];
-        }];
-      }];
+          });
+        });
+      });
 if (result) return defaultError;
 }
 
@@ -589,12 +589,12 @@ if (result) return defaultError;
 ratesType === RATES_TYPE_PERSONAL_LOANS &&
 rates.valuesJSON &&
 rates.valuesJSON.rateTables
-    ] {
+    ) {
 if (!rates.startDate) return defaultError;
 if (
 !rates.valuesJSON.discountDescription &&
 rates.valuesJSON.discountedApr
-      ]
+      )
 return defaultError;
 result = rates.valuesJSON.rateTables.some((rateTable) => {
 return rateTable.terms.some((term) => {
@@ -603,9 +603,9 @@ const value = term[category];
 if (value === null || value === '') {
 return defaultError;
 }
-          }];
-        }];
-      }];
+          });
+        });
+      });
 if (result) return defaultError;
 }
 
@@ -614,7 +614,7 @@ if (!rates.startDate) return defaultError;
 if (
 !rates.valuesJSON.discountDescription &&
 rates.valuesJSON.discountedApr
-      ] {
+      ) {
 return defaultError;
 }
 result = rates.valuesJSON.rateTables.some((rateTable) => {
@@ -624,9 +624,9 @@ const value = creditRange[category];
 if (value === null || value === '') {
 return defaultError;
 }
-          }];
-        }];
-      }];
+          });
+        });
+      });
 if (result) return defaultError;
 }
 }
@@ -650,9 +650,9 @@ return rateSetsAsArray.some((rates) => {
 if (
 !isNaN(rates.maxCreditLimit) &&
 rates.maxCreditLimit <= rates.minCreditLimit
-    ]
+    )
 return true;
-  }};
+  });
 }
 
 export const cardTypesValidator = (
@@ -776,7 +776,7 @@ method: isEndDateInPast,
 validWhen: true,
 message: 'End date cannot be in past',
 },
-  ]};
+  ]);
 };
 
 export const personalLoanAndCreditTypesValidator = (
@@ -809,7 +809,7 @@ arg: 500,
 validWhen: true,
 message: 'Discount Description should be up to 500 characters',
 },
-  ]};
+  ]);
 };
 
 export const autoRateTypesValidator = (
@@ -841,16 +841,16 @@ method: isValidYear,
 validWhen: true,
 message: 'Invalid year',
 },
-    [>>
+    /**
 * @todo
 * end cannot be in past?
 * end date cannot be before start?
-     >[
+      */
 {
 field: `${ratesDisplayOrder}-modelYearEnd-${tableId}-input`,
 method: isValidYear,
 validWhen: true,
 message: 'Invalid year',
 },
-  ]};
+  ]);
 };

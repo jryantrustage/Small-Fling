@@ -1,27 +1,28 @@
--'typescript'
 /* istanbul ignore file */
 
-import React, { useContext, useEffect, usestate } from 'react';
-import { nonHookTypedTranslation  from 'i18n';
-import { DynamicNotification, ModalContext, NotificationContext, NotificationDisplay  from'commonui';
-import { InsuranceAppService  from 'api/InsuranceAppService';
+import React, { useContext, useEffect, useState } from 'react';
+import { nonHookTypedTranslation } from 'i18n';
+import { DynamicNotification, ModalContext, NotificationContext, NotificationDisplay } from 'commonui';
+import { InsuranceAppService } from 'api/InsuranceAppService';
 import { getCaptchaToken } from 'utils/recaptcha';
 import { ApiAppError } from 'types/customTypes';
-import { isJsonstring  from 'utils/isJsonstring';
+import { isJsonString } from 'utils/isJsonString';
 import { generatePath } from 'react-router';
 import { useNavigate } from 'react-router-dom';
 import {
-    addwindowEventOverrides,
+    addWindowEventOverrides,
     createPaymentEventListener,
     getChaseIframeLoadScript,
-    removewindowEventOverrides,
+    removeWindowEventOverrides,
 } from './utils';
-import { SCHeader, ScSubheader, SCNotificationwrap, SCIframe } from './styles';
+import { SCHeader, SCSubheader, SCNotificationWrap, SCIframe } from './styles';
 import { LoadingIcon } from '../LoadingIcon';
-import { ChasePaymentModalBodyProps  from './types';
+import { ChasePaymentModalBodyProps } from './types';
 import { ListedRoutes } from '../../Router/ListedRoutes';
 
-const MAX_CC_ATTEMPTS_STRING = import.meta.enV.REACT_APP_MAX_CC_ATTEMPTS;
+const MAX_CC_ATTEMPTS_STRING = (
+    import.meta as unknown as { env?: Record<string, string | undefined> }
+).env?.REACT_APP_MAX_CC_ATTEMPTS;
 const maxRetryAttempts = MAX_CC_ATTEMPTS_STRING ? +MAX_CC_ATTEMPTS_STRING : 5;
 
 const ChasePaymentModalBody = ({
@@ -32,19 +33,19 @@ const ChasePaymentModalBody = ({
     onGoBack,
     setMaxAttemptsReached,
     getChaseIframeUrl = InsuranceAppService.getCreditCardImageUrl,
-   ChasePaymentModalBodyProps): JSX.Element => {
+}: ChasePaymentModalBodyProps): JSX.Element => {
     const { addNotification, clearAllDisplayNotifications } = useContext(NotificationContext);
     const { close } = useContext(ModalContext);
 
-    const [url, setUrl] = usestate('');
-    const [uID, setUID] = usestate('');
+    const [url, setUrl] = useState('');
+    const [uID, setUID] = useState('');
 
-    const [scriptLoading, setScriptLoading] = usestate(true);
-    const [loadIframe, setLoadIframe] = usestate(false);
+    const [scriptLoading, setScriptLoading] = useState(true);
+    const [loadIframe, setLoadIframe] = useState(false);
     const [addEventListeners, setAddEventListeners] = useState(false);
-    const [iframeLoaded, setIframeLoaded] = usestate(false);
+    const [iframeLoaded, setIframeLoaded] = useState(false);
 
-    const [invalidPmtCounter, setInvalidPmtCounter] = useState(O);
+    const [invalidPmtCounter, setInvalidPmtCounter] = useState(0);
 
     const navigate = useNavigate();
 
@@ -53,7 +54,7 @@ const ChasePaymentModalBody = ({
     };
 
     useEffect(() => {
-        if (!scriptLoading){
+        if (!scriptLoading) {
             return;
         }
         // Load the external JavaScript file
@@ -64,26 +65,26 @@ const ChasePaymentModalBody = ({
             setScriptLoading(false);
             setLoadIframe(true);
         };
-},[scriptLoading])
+    }, [scriptLoading]);
 
     useEffect(() => {
-        if(!loadIframe){
+        if (!loadIframe) {
             return;
         }
         clearAllDisplayNotifications('GLOBAL');
-        const fetchurl = async () => {
+        const fetchUrl = async () => {
             try {
                 const captchaToken = await getCaptchaToken('payment');
                 const respUrl = await getChaseIframeUrl(insuranceAppId, captchaToken);
                 setUrl(respUrl);
                 setAddEventListeners(true);
-            } catch (e: unknown)
+            } catch (e: unknown) {
                 if (e instanceof Error) {
-                    const appResultError: ApiAppError = isJsonstring(e.message)
-                        ? JsoN.parse(e.message).payload?.appResult
-                         : undefined;
+                    const appResultError: ApiAppError | undefined = isJsonString(e.message)
+                        ? JSON.parse(e.message).payload?.appResult
+                        : undefined;
                     if (appResultError?.redirect) {
-                        navigate(generatePath(ListedRoutes.summary, { insuranceAppId:
+                        navigate(generatePath(ListedRoutes.summary, { insuranceAppId }));
                     }
                 }
                 setLoadIframe(false);
@@ -92,25 +93,25 @@ const ChasePaymentModalBody = ({
         };
 
         fetchUrl();
-}, [clearAllDisplayNotifications, getChaseIframeUrl, close, insuranceAppId, loadIframe,navigatel);
+    }, [clearAllDisplayNotifications, getChaseIframeUrl, close, insuranceAppId, loadIframe, navigate]);
 
     useEffect(() => {
-        if (!addEventListeners){
+        if (!addEventListeners) {
             return undefined;
         }
 
-        addwindowEventOverrides(window);
+        addWindowEventOverrides(window);
         const customEventListener = createPaymentEventListener(
-            { clearAllDisplayNotifications, addNotification ,
+            { clearAllDisplayNotifications, addNotification },
             setUID,
             hasPmtDetails,
             setHasPmtDetails,
             onGoBack,
             close,
             incrementAttempts
-        ];
+        );
 
-        window.addEventListener('message', customEventListener):
+        window.addEventListener('message', customEventListener);
 
         const errorListener = (event: ErrorEvent) => {
             // eslint-disable-next-line no-console
@@ -120,9 +121,9 @@ const ChasePaymentModalBody = ({
 
         setIframeLoaded(true);
 
-        // cleanup function when the component is unmounted
-        return ()=>{
-            removewindowEventoverrides(window);
+        // Cleanup function when the component is unmounted
+        return () => {
+            removeWindowEventOverrides(window);
             window.removeEventListener('message', customEventListener);
             window.removeEventListener('error', errorListener);
         };
@@ -134,19 +135,19 @@ const ChasePaymentModalBody = ({
         hasPmtDetails,
         onGoBack,
         setHasPmtDetails,
-    ]];
+    ]);
 
     useEffect(() => {
-        if(!uID){
+        if (!uID) {
             return;
         }
         const fetchPaymentDetails = async () => {
-const fields = await InsuranceAppService.getCreditCardProcessedPayment(insuranceAppId, uID);
+            const fields = await InsuranceAppService.getCreditCardProcessedPayment(insuranceAppId, uID);
             setPmtDetailsFormData(fields);
             close();
         };
         fetchPaymentDetails();
-     , [uID, close, setMaxAttemptsReached, insuranceAppId, setPmtDetailsFormData);
+    }, [uID, close, setMaxAttemptsReached, insuranceAppId, setPmtDetailsFormData]);
 
     useEffect(() => {
         if (invalidPmtCounter < maxRetryAttempts) {
@@ -154,26 +155,26 @@ const fields = await InsuranceAppService.getCreditCardProcessedPayment(insurance
         }
         setMaxAttemptsReached(true);
         close();
-      , [invalidPmtCounter, close, setMaxAttemptsReachedj);
+    }, [invalidPmtCounter, close, setMaxAttemptsReached]);
 
-    if (!iframeLoaded){
-        return <LoadingIcon backgroundColor='contrastwhite' fixedHeight={5oo} />;
+    if (!iframeLoaded) {
+        return <LoadingIcon backgroundColor='contrastWhite' fixedHeight={500} />;
     }
 
-    return(
-        >>
-            <sCNotificationwrap>
-                <DynamicNotification display={NotificationDisplay.GLoBAL} limit={5} />
+    return (
+        <>
+            <SCNotificationWrap>
+                <DynamicNotification display={NotificationDisplay.GLOBAL} limit={5} />
             </SCNotificationWrap>
             {!scriptLoading && url && (
-                >>
+                <>
                     <SCHeader>{nonHookTypedTranslation('CHASE_PAYMENT_MODAL_HEADER')}</SCHeader>
-<SCSubheader>{nonHookTypedTranslation('CHASE_PAYMENT_MODAL_SUBHEADER')}</SCSubheader>
-<ScIframe id='credit-card-payment-iframe' title='Chase Credit Card iframe' src={url} />
+                    <SCSubheader>{nonHookTypedTranslation('CHASE_PAYMENT_MODAL_SUBHEADER')}</SCSubheader>
+                    <SCIframe id='credit-card-payment-iframe' title='Chase Credit Card iframe' src={url} />
                 </>
-            ]}
-        >[>
-    };
+            )}
+        </>
+    );
 };
 
 export { ChasePaymentModalBody };

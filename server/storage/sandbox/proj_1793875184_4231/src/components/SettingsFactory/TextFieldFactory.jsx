@@ -25,8 +25,8 @@ isCustomSettingCode={customSettingCode == null ? false : true}
 settingName={`${templateSetting.settingCode}`}
 settingValue={currentValue}
 classes={this.classes}
-        [>
-      ];
+        />
+      );
 }
 
     let inputProps;
@@ -64,7 +64,7 @@ className={this.classes.labelHorizontal}
 styleType="textFieldFactory"
 required={templateSetting.required}
 label={templateSetting.label}
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={6} md={6}>
 <CustomInput
@@ -79,9 +79,9 @@ paddingBottom: '0px',
 }}
 inputProps={inputProps}
 helperText={errorState ? errorState : ''}
-          [>
+          />
 </GridItem>
 </GridContainer>
-    ];
+    );
 }
 }

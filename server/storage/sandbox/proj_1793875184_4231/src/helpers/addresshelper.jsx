@@ -11,8 +11,8 @@ return '';
   let rval = address
 ? `${address.line1}${
 address.line2 && address.line2 !== '' ? `, ${address.line2}` : ''
-}, ${address.city} ${address.state} ${address.postalCode}``
-    ; ` `;
+}, ${address.city} ${address.state} ${address.postalCode}`
+    : '';
 rval = rval.replace(', ,', '');
 return rval;
 };
@@ -29,12 +29,12 @@ const temp = [];
   if (isValidAddress(pa)) {
 temp.push(
 <Address key="pa" address={pa} type="Physical" classes={classes} />,
-    ];
+    );
 }
 if (isValidAddress(ma)) {
 temp.push(
 <Address key="ma" address={ma} type="Mailing" classes={classes} />,
-    ];
+    );
 }
 
   return <div style={{ paddingLeft: '24px' }}>{temp}</div>;
@@ -61,7 +61,7 @@ add1.county === add2.county &&
 add1.state === add2.state &&
 add1.postalCode === add2.postalCode &&
 add1.country === add2.country
-  ];
+  );
 };
 
 const copyAddresses = (data) => {

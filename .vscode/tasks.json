@@ -4,19 +4,31 @@
         {
             "label": "ports: clean",
             "type": "shell",
-            "command": "powershell -ExecutionPolicy Bypass -File scripts/free_ports.ps1 -Ports 8000,5173",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"${workspaceFolder}/scripts/free_ports.ps1\" -Ports 8000,5173",
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared"
+            },
             "problemMatcher": []
         },
         {
             "label": "ports: clean web",
             "type": "shell",
-            "command": "powershell -ExecutionPolicy Bypass -File scripts/free_ports.ps1 -Ports 5173",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"${workspaceFolder}/scripts/free_ports.ps1\" -Ports 5173",
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared"
+            },
             "problemMatcher": []
         },
         {
             "label": "ports: clean server",
             "type": "shell",
-            "command": "powershell -ExecutionPolicy Bypass -File scripts/free_ports.ps1 -Ports 8000",
+            "command": "powershell -NoProfile -ExecutionPolicy Bypass -File \"${workspaceFolder}/scripts/free_ports.ps1\" -Ports 8000",
+            "presentation": {
+                "reveal": "silent",
+                "panel": "shared"
+            },
             "problemMatcher": []
         },
         {
@@ -58,6 +70,9 @@
             "label": "adb: install and run",
             "type": "shell",
             "command": "adb -s 192.168.86.81:44605 install -r app/build/outputs/apk/debug/app-debug.apk && adb -s 192.168.86.81:44605 shell am start -n com.matrixcapture.app/.ui.MainActivity",
+            "windows": {
+                "command": "adb -s 192.168.86.81:44605 install -r app/build/outputs/apk/debug/app-debug.apk; if ($LASTEXITCODE -eq 0) { adb -s 192.168.86.81:44605 shell am start -n com.matrixcapture.app/.ui.MainActivity }"
+            },
             "dependsOn": [
                 "gradle: assembleDebug"
             ],
@@ -79,6 +94,12 @@
             "label": "server: run fastapi",
             "type": "shell",
             "command": "python server/main.py",
+            "options": {
+                "env": {
+                    "PYTHONUNBUFFERED": "1",
+                    "PYTHONIOENCODING": "utf-8"
+                }
+            },
             "dependsOn": [
                 "ports: clean server"
             ],
@@ -113,7 +134,7 @@
         {
             "label": "web: dev",
             "type": "shell",
-            "command": "npm run dev -- --host 0.0.0.0 --port 5173",
+            "command": "npm run dev -- --host 0.0.0.0 --port 5173 --strictPort",
             "options": {
                 "cwd": "${workspaceFolder}/web"
             },

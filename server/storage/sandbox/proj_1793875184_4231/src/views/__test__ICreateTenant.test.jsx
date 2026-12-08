@@ -26,7 +26,7 @@ jest.mock('react-router-dom', () => ({
 ...jest.requireActual('react-router-dom'),
 useNavigate: () => mockPush,
 useParams: jest.fn(),
-}}]);
+}));
 
 describe('CreateTenant', () => {
 const fetchSpy = jest.spyOn(window, 'fetch');
@@ -35,21 +35,21 @@ const tenantId = '1dd6b431-de32-4492-a78b-eeced1c5f881';
   beforeEach(() => {
 jest.spyOn(ReactRouter, 'useParams').mockReturnValue({
 tenantId,
-tenantType: 'ficusApiclient',
-    }};
-  }};
+tenantType: 'ficusApiClient',
+    });
+  });
 
   afterEach(() => {
 jest.clearAllMocks();
 jest.resetAllMocks();
-  }};
+  });
 
   const mockWindowFetchOnce = (isOk, responseObject) => {
 const mockJsonPromise = Promise.resolve(responseObject);
 fetchSpy.mockResolvedValueOnce({
 ok: isOk,
 json: () => mockJsonPromise,
-    }};
+    });
 };
 
   const updateField = (wrapper, fieldId, updatedValue) => {
@@ -92,7 +92,7 @@ jest.spyOn(APIClient, func).mockResolvedValueOnce({
 ok: isOk,
 status: status,
 json: () => Promise.resolve(responseObject),
-    }};
+    });
 };
 
   const mockGetExtAuthorizationRequest = (responseValue) => {
@@ -129,7 +129,7 @@ spyPostOrPutOnce((endpoint, config) => {
 const data = JSON.parse(config.body);
 expect(data.leagueMember).toBe(true);
 expect(data.charterType).toBe('Federal');
-    }};
+    });
 
     mockFetchResponseOnce(mockTenant);
 
@@ -143,7 +143,7 @@ clickRadioButton('Federal'); // charter type
 clickCheckBox('memberizationRequired'); // memberization required?
 
     clickElementWithDisplayText('Save Draft');
-  }};
+  });
 
   test('Successful save active tenant', async () => {
 const mockTenant = {
@@ -201,7 +201,7 @@ expect(legalName);
 
     clickElementWithDisplayText('Save');
 await waitFor(() => expect(mockPush).toHaveBeenCalled());
-  }};
+  });
 
   test('API Client', async () => {
 const mockAPITenant = {
@@ -228,7 +228,7 @@ const contactName = await screen.findByDisplayValue('Bob Appomattox');
 expect(contactName);
 clickElementWithDisplayText('Save');
 await waitFor(() => expect(mockPush).toHaveBeenCalled);
-  }};
+  });
 
   test('Form errors saving draft', async () => {
 jest
@@ -241,7 +241,7 @@ jest
 
     const formErrorsDialog = await screen.findByText('Form Errors');
 expect(formErrorsDialog);
-  }};
+  });
 
   test('Validation error on save draft', async () => {
 const mockTenant = {
@@ -287,7 +287,7 @@ timestamp: '01/25/2024 02:37',
 ],
 },
 },
-    }};
+    });
 
     renderWithMockContext(<CreateTenant />);
 
@@ -296,16 +296,16 @@ expect(legalName);
 
     const validationErrorDialogText = screen.queryByText(
 'There are errors in the form:',
-    ];
+    );
 expect(validationErrorDialogText).toBe(null);
 
     clickElementWithDisplayText('Save Draft');
 
     const validationErrorMessage = await screen.findByText(
 'Duplicate surviving contract number.',
-    ];
+    );
 expect(validationErrorMessage);
-  }};
+  });
 
   test('Duplication error on save draft', async () => {
 const mockTenant = {
@@ -317,7 +317,7 @@ survivingContractNumber: '12345678',
 addresses: [
 {
 addressType: 'Physical',
-            linel: null,
+            line1: null,
 line2: null,
 line3: null,
 city: null,
@@ -328,7 +328,7 @@ country: null,
 },
 {
 addressType: 'Mailing',
-            linel: null,
+            line1: null,
 line2: null,
 line3: null,
 city: null,
@@ -351,7 +351,7 @@ mockGetOnce(mockMerchant);
 false,
 mockTenant,
 process.env.REACT_APP_HTTP_RESPONSE_DUPLICATE_ERROR,
-    ];
+    );
 
     renderWithMockContext(<CreateTenant />);
 
@@ -360,16 +360,16 @@ expect(legalName);
 
     let validationErrorDialogText = screen.queryByText(
 'A tenant with the same legal name and contract number already exists.',
-    ];
+    );
 expect(validationErrorDialogText).toBe(null);
 
     fireEvent.click(screen.getByText('Save Draft'));
 
     validationErrorDialogText = await screen.findByText(
 'A tenant with the same legal name and contract number already exists.',
-    ];
+    );
 expect(validationErrorDialogText);
-  }};
+  });
 
   test('Service error on save draft', async () => {
 const mockTenant = {
@@ -390,7 +390,7 @@ mockGetOnce(mockMerchant);
 ok: false,
 status: '500',
 json: () => {},
-    }};
+    });
 
     mockAPICLient('client', false, mockTenant, '500');
 mockGetExtAuthorizationRequest(true);
@@ -408,7 +408,7 @@ expect(serviceErrorDialogText).toBe(null);
 
     serviceErrorDialogText = await screen.findByText('Service Error');
 expect(serviceErrorDialogText);
-  }};
+  });
 
   test('Discard form', async () => {
 jest
@@ -419,7 +419,7 @@ jest
 fireEvent.click(screen.getByRole('button', { name: 'Discard Changes' }));
 fireEvent.click(screen.getByRole('button', { name: 'Yes, Discard!' }));
 await waitFor(() => expect(mockPush).toHaveBeenCalled());
-  }};
+  });
 
   test.skip('Update fields', async () => {
 jest.spyOn(ReactRouter, 'useParams').mockReturnValue({});
@@ -462,7 +462,7 @@ fireEvent.click(operationalStatus);
 const operationalStatusInput = await getById(
 wrapper.container,
 'operational-status',
-    ];
+    );
 expect(operationalStatusInput);
 expect(operationalStatusInput.value).toBe('Open For Business');
 
@@ -494,32 +494,32 @@ updateField(wrapper, 'addZip', invalidEntry);
     let helperText = getById(wrapper.container, 'addLine1-text');
 expect(helperText.textContent).toBe(
 'Value cannot be more than 30 characters long.',
-    ];
+    );
 
     helperText = getById(wrapper.container, 'addLine2-text');
 expect(helperText.textContent).toBe(
 'Value cannot be more than 30 characters long.',
-    ];
+    );
 
     helperText = getById(wrapper.container, 'addLine3-text');
 expect(helperText.textContent).toBe(
 'Value cannot be more than 30 characters long.',
-    ];
+    );
 
     helperText = getById(wrapper.container, 'addCity-text');
 expect(helperText.textContent).toBe(
 'Value cannot be more than 25 characters long.',
-    ];
+    );
 
     helperText = getById(wrapper.container, 'addCounty-text');
 expect(helperText.textContent).toBe(
 'Value cannot be more than 25 characters long.',
-    ];
+    );
 
     helperText = getById(wrapper.container, 'addZip-text');
 expect(helperText.textContent).toBe(
 'Value cannot be more than 10 characters long.',
-    ];
+    );
 
     // trigger defaults error helper text
 updateField(wrapper, 'defaultZipCode', invalidEntry);
@@ -528,34 +528,34 @@ updateField(wrapper, 'tenantSchema', invalidEntry);
     helperText = getById(wrapper.container, 'defaultZipCode-text');
 expect(helperText.textContent).toBe(
 'Value cannot be more than 10 characters long.',
-    ];
+    );
 
     helperText = getById(wrapper.container, 'tenantSchema-text');
 expect(helperText.textContent).toBe(
-'Value cannot be more than 5o alphanumeric characters long and cannot start with a number.',
-    ];
+'Value cannot be more than 50 alphanumeric characters long and cannot start with a number.',
+    );
 
     updateField(wrapper, 'losMembershipRedirectUrlRefId', invalidEntry);
 helperText = getById(
 wrapper.container,
 'losMembershipRedirectUrlRefId-text',
-    ];
+    );
 expect(helperText.textContent).toBe(
 'Reference ID cannot be more than 35 characters long.',
-    ];
+    );
 
     updateField(
 wrapper,
 'losMembershipRedirectUrlRefId',
 'http://www.google.com',
-    ];
+    );
 helperText = getById(
 wrapper.container,
 'losMembershipRedirectUrlRefId-text',
-    ];
+    );
 expect(helperText.textContent).toBe(
 'Value must only contain alphanumeric characters.',
-    ];
+    );
 }, 20000);
 
   test.skip('Test tenant pending state in Edit mode', async () => {
@@ -580,7 +580,7 @@ payload: {
 ...mockTenant.payload,
 creationPending: false,
 },
-    }};
+    });
 mockWindowFetchOnce(true, mockMerchant);
 
     const props = {
@@ -599,13 +599,13 @@ tenantId: '1dd6b431-de32-4492-a78b-eeced1c5f881',
 
     await screen.findByText(
 'This tenant is still in the process of being created, and cannot be edited.',
-    ];
+    );
 
     jest.runOnlyPendingTimers();
 
     await screen.findByText(
 'This tenant is still in the process of being created, and cannot be edited.',
-    ];
+    );
 
     jest.runOnlyPendingTimers();
 
@@ -615,5 +615,5 @@ expect(legalName);
 
     // expect two fetches where the tenant was pending, followed by a third where it was not
 // expect(setTimeout).toHaveBeenCalledTimes(2);
-  }};
-}};
+  });
+});

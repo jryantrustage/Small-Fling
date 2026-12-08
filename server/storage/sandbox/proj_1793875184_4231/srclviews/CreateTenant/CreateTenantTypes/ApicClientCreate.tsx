@@ -36,7 +36,7 @@ tenantProps: ICreateTenantProps;
 
 const APIClientCreate: React.FunctionComponent<ICreateTenantPropsObject> = ({
 tenantProps,
-) = (
+}) => {
 const {
 viewMode,
 newTenant,
@@ -68,7 +68,7 @@ return {
 ...prev,
 [k]: v,
 };
-    }};
+    });
 };
 
   const [errors, setErrors] = React.useState({
@@ -81,7 +81,7 @@ apiServiceAccountName: '',
 apiServiceAccountPassword: '',
 apiContactName: '',
 apiContactEmail: '',
-  }};
+  });
 
   const setErrorField: (k: string, v: Error) => void = (
 k: string,
@@ -92,7 +92,7 @@ return {
 ...prev,
 [k]: v,
 };
-    }};
+    });
 };
 
   const [openErrorDialog, setOpenErrorDialog] = React.useState(false);
@@ -104,7 +104,7 @@ const saveData = reformatTenantData();
 const schemaIsValid = validation.validateTenantSchema(
 saveData.tenantSchema,
 setErrorField,
-    ];
+    );
 
     if (!schemaIsValid) {
 setOpenErrorDialog(true);
@@ -115,7 +115,7 @@ return;
 activatingTenant,
 newTenant,
 setErrorField,
-    ];
+    );
 
     if (tenantIsValid) {
 saveTenant(activatingTenant);
@@ -129,7 +129,7 @@ const tenantIsValid = validation.validateAllApiClientFields(
 activatingTenant,
 newTenant,
 setErrorField,
-    ];
+    );
 const { ...saveFicusApiData } = newTenant;
 if (tenantIsValid) {
 saveFicusApiData.recordState = activatingTenant ? 'Active' : 'Draft';
@@ -141,16 +141,16 @@ saveFicusApiData,
 setValidationErrors,
 setDuplicateEntryError,
 setServiceRequestError,
-      ];
-    else
-setOpenErrorDialog(true);
-}
+      );
+    } else {
+      setOpenErrorDialog(true);
+    }
 };
 
   const classes = useStyles();
 
   return (
-    >>
+    <>
 <GridContainer>
 {validationErrors.length !== 0 && (
 <GridItem xs={12} sm={12} md={12}>
@@ -171,8 +171,7 @@ width: '1em',
 top: '.125em',
 position: 'relative',
 }}
-                  [>
-
+                  />
                   <p
 style={{
 display: 'inline-block',
@@ -185,13 +184,13 @@ paddingLeft: '0px',
                   <ul data-testid="validation-errors-list">
 {validationErrors.map((errorText: string, i: number) => (
 <li key={i}>{errorText}</li>
-                    ]}}
+                    ))}
 </ul>
 </Danger>
 </CardBody>
 </Card>
 </GridItem>
-        }}
+        )}
 <GridItem xs={12} sm={12} md={6}>
 <GridContainer>
 <GridItem xs={12} sm={12} md={12}>
@@ -210,7 +209,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="createTenant"
 label="Legal Name"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -232,25 +231,25 @@ setField('postalName', event.target.value);
 validation.validatePostalName(
 event.target.value,
 setErrorField,
-                               };
+                               );
 }
 
 // update abbreviated name if it doesn't differ already from legal name
 if (
 newTenant.legalName === newTenant.abbreviatedName
-                             } {
+                             ) {
 setField('abbreviatedName', event.target.value);
 validation.validateAbbreviatedName(
 event.target.value,
 setErrorField,
-                               };
+                               );
 }
 
                             setField('legalName', event.target.value);
 validation.validateLegalName(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -258,17 +257,17 @@ errors.legalName.length !== 0
 ? errors.legalName
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
-                  >>
+                  <>
 <GridContainer>
 <GridItem xs={12} sm={2} md={4}>
 <CustomFormLabel
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Tenant Type"
-                        [>
+                        />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <div
@@ -291,7 +290,7 @@ error={errors.apiContactName.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="API Contact Name"
-                        [>
+                        />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -311,7 +310,7 @@ setField('apiContactName', event.target.value);
 validation.validateApiContactName(
 event.target.value,
 setErrorField,
-                               };
+                               );
 },
 }}
 helperText={
@@ -319,7 +318,7 @@ errors.apiContactName.length !== 0
 ? errors.apiContactName
 : undefined
 }
-                        [>
+                        />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -329,7 +328,7 @@ error={errors.apiContactEmail.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="API Contact Email"
-                        [>
+                        />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -349,7 +348,7 @@ setField('apiContactEmail', event.target.value);
 validation.validateApiContactEmail(
 event.target.value,
 setErrorField,
-                               };
+                               );
 },
 }}
 helperText={
@@ -357,7 +356,7 @@ errors.apiContactEmail.length !== 0
 ? errors.apiContactEmail
 : undefined
 }
-                        [>
+                        />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -368,7 +367,7 @@ required={true}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Contract Number"
-                        [>
+                        />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -388,7 +387,7 @@ setField('contractNumber', event.target.value);
 validation.validateContractNumber(
 event.target.value,
 setErrorField,
-                               };
+                               );
 },
 }}
 helperText={
@@ -396,10 +395,10 @@ errors.contractNumber.length === 0
 ? 'Must be 8 characters in length.'
 : errors.contractNumber
 }
-                        [>
+                        />
 </GridItem>
 </GridContainer>
-                  >[>
+                  </>
 </CardBody>
 </Card>
 </GridItem>
@@ -460,7 +459,7 @@ setOpenSchemaResponseDialog({
 isDialogOpen: false,
 responseMessage: '',
 activatingTenant: false,
-          }];
+          });
 }}
 aria-labelledby="schema-warning-title"
 open={openSchemaResponseDialog.isDialogOpen}
@@ -506,7 +505,7 @@ setOpenSchemaResponseDialog({
 isDialogOpen: false,
 responseMessage: '',
 activatingTenant: false,
-                }}
+                })
 }
 style={{
 display: 'inline',
@@ -538,12 +537,12 @@ setOpenSchemaResponseDialog({
 isDialogOpen: false,
 responseMessage: '',
 activatingTenant: false,
-                  }};
+                  });
 }}
 >
 Submit
 </Button>
-            }}
+            )}
 </div>
 </DialogContent>
 </Dialog>
@@ -672,7 +671,7 @@ An error occurred saving the tenant.
 </DialogContent>
 </Dialog>
 </>
-  ];
+  );
 };
 
 export default APIClientCreate;

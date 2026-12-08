@@ -16,7 +16,7 @@ translation: translations,
 },
 lng: 'en',
 keySeparator: false,
-}};
+});
 
 interface IUseTypedTranslation {
 t: (ns: TranslationType, options?: object) => string;
@@ -27,7 +27,7 @@ const { t } = useTranslation();
 const newT = useCallback(
 (ns: TranslationType, options?: object): string => t(ns, options),
 [t],
-  ];
+  );
 return {
 t: newT,
 };

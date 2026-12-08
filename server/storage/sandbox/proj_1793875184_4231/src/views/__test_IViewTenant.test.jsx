@@ -8,7 +8,7 @@ import { TenantContainer } from 'layouts/TenantContainer';
 jest.mock('react-router-dom', () => ({
 ...jest.requireActual('react-router-dom'),
 useParams: () => ({ tenantId: 'tenantId' }),
-}}]);
+}));
 
 describe('ViewTenant', () => {
 const fetchSpy = jest.spyOn(window, 'fetch');
@@ -18,12 +18,12 @@ const mockJsonPromise = Promise.resolve(responseObject);
     fetchSpy.mockResolvedValueOnce({
 ok: isOk,
 json: () => mockJsonPromise,
-    }};
-});
+    });
+};
 
   afterEach(() => {
 jest.clearAllMocks();
-  }};
+  });
 
   test('Test population of tenants read only page', async () => {
 const mockTenant = {
@@ -87,7 +87,7 @@ id: '1dd6b431-de32-4492-a78b-eeced1c5f881',
 <ViewTenant />
 </TenantContainer>,
 { wrapper: AppCtxProvider },
-    ];
+    );
 const legalName = await screen.findByText('legalName1');
 expect(legalName);
 
@@ -95,12 +95,12 @@ expect(legalName);
 expect(screen.getByRole('cuicCustomerNumber').textContent).toBe('0001');
 expect(screen.getByRole('survivingContractNumber').textContent).toBe(
 '87654321',
-    ];
+    );
 expect(screen.getByRole('tenantTypeName').textContent).toBe('Bank');
 expect(screen.getByRole('postalName').textContent).toBe('postalName1');
 expect(screen.getByRole('abbreviatedName').textContent).toBe(
 'abbreviatedName1',
-    ];
+    );
 expect(screen.getByRole('legalName').textContent).toBe('legalName1');
 expect(screen.getByRole('charterType').textContent).toBe('State');
 
@@ -111,14 +111,14 @@ expect(screen.getByRole('membershipClassCode').textContent).toBe('2');
 expect(screen.getByRole('membershipClassDesc').textContent).toBe('3');
 expect(screen.getByRole('losMembershipRedirectUrl').textContent).toBe(
 'https://member.creditunion.com',
-    ];
+    );
 expect(screen.getByRole('assetRank').textContent).toBe('4');
 expect(screen.getByRole('assetSize').textContent).toBe('5');
 
     expect(screen.getByRole('recordState').textContent).toBe('Active');
 expect(screen.getByRole('operationalStatus').textContent).toBe(
 'Open for Business',
-    ];
+    );
 
     expect(screen.getByRole('memberizationRequired').textContent).toBe('No');
 expect(screen.getByRole('leagueMember').textContent).toBe('Yes');
@@ -140,7 +140,7 @@ expect(mailingAddress.item(2).textContent).toBe('mailing line 2');
 expect(mailingAddress.item(3).textContent).toBe('mailingCity, IL 10000');
 
     expect(screen.getByRole('homeBanking').textContent).toBe('N/A');
-  }};
+  });
 
   test('Test population of leagueMember and memberizationReq options', async () => {
 const mockTenant = {
@@ -161,12 +161,12 @@ id: '1dd6b431-de32-4492-a78b-eeced1c5f881',
 <ViewTenant />
 </TenantContainer>,
 { wrapper: AppCtxProvider },
-    ];
+    );
 const legalName = await screen.findByText('legalName1');
 expect(legalName);
 expect(screen.getByRole('memberizationRequired').textContent).toBe('Yes');
 expect(screen.getByRole('leagueMember').textContent).toBe('No');
-  }};
+  });
 
   test('Test tenant pending state', async () => {
 const mockTenant = {
@@ -186,18 +186,18 @@ ok: true,
 json: () =>
 Promise.resolve({
 payload: { ...mockTenant.payload, creationPending: false },
-        }],
-    }};
+        }),
+    });
 
     fetchSpy.mockResolvedValueOnce({
 ok: true,
 json: () => Promise.resolve(mockTenant),
-    }};
+    });
 
     fetchSpy.mockResolvedValueOnce({
 ok: true,
 json: () => Promise.resolve(mockTenant),
-    }};
+    });
 
     jest.useFakeTimers();
 
@@ -206,32 +206,32 @@ json: () => Promise.resolve(mockTenant),
 <ViewTenant />
 </TenantContainer>,
 { wrapper: AppCtxProvider },
-    ];
+    );
 
     await screen.findByText(
 'This tenant is still in the process of being created, and cannot be edited.',
-    ];
+    );
 
     act(() => {
 jest.runOnlyPendingTimers();
-    }};
+    });
 
     await screen.findByText(
 'This tenant is still in the process of being created, and cannot be edited.',
-    ];
+    );
 
     act(() => {
 jest.runOnlyPendingTimers();
-    }};
+    });
 
     await waitFor(() =>
 expect(
 screen.queryByText(
 'This tenant is still in the process of being created, and cannot be edited.',
-        },
+        ),
 ).toBeInTheDocument(),
-    ];
+    );
 
     await screen.findByText('legalName1');
-  }};
-}};
+  });
+});

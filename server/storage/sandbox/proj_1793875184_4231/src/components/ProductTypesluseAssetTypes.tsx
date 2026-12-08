@@ -1,5 +1,5 @@
 import { makeStyles } from '@material-ui/core';
-import { default as styles  from 'assets/jss/material-dashboard-pro-react/views/regularFormsstyle';
+import { default as styles } from 'assets/jss/material-dashboard-pro-react/views/regularFormsStyle';
 import { useConfirmModal } from 'commonui';
 import { useAppContext } from 'context/app-context';
 import { v4 as uuid } from 'uuid';
@@ -22,7 +22,7 @@ const [assetCategories, setAssetCategories] = useState<AssetCategory[]>([]);
 const [expirations, setExpirations] = useState<Expiration[]>([]);
 const [originalAssetCategories, setOriginalAssetCategories] = useState<
 AssetCategory[]
-  >{[]];
+  >([]);
 const [productSubTypes, setProductSubTypes] = useState<string[]>([]);
 const [loading, setLoading] = useState(true);
 const [errorResponse, setErrorResponse] = useState(null);
@@ -57,7 +57,7 @@ result.push(category);
 }
 
       category.assetTypes.push(assetType);
-    }};
+    });
 return result;
 };
 
@@ -65,7 +65,7 @@ return result;
 if (
 JSON.stringify(assetCategories) ===
 JSON.stringify(originalAssetCategories)
-    ] {
+    ) {
 return true;
 }
 
@@ -79,7 +79,7 @@ const blocker = useBlocker(onRouteChange);
 return discardChangesWarningCompareLists(
 assetCategories,
 originalAssetCategories,
-    ];
+    );
 };
 
   useEffect(() => {
@@ -92,7 +92,7 @@ onCloseButtonClick: () => blocker.reset(),
 body: 'Your changes will be lost!',
 continueBtnText: 'Yes, Discard!',
 cancelBtnText: 'Cancel',
-      }];
+      });
 }
 }, [blocker.state]);
 
@@ -103,7 +103,7 @@ originalAssetCategories: AssetCategory[],
 if (
 JSON.stringify(assetCategories) ===
 JSON.stringify(originalAssetCategories)
-    ] {
+    ) {
 goToParentPage();
 return;
 }
@@ -113,7 +113,7 @@ onContinueBtnClick: () => goToParentPage(),
 body: 'Your changes will be lost!',
 continueBtnText: 'Yes, Discard!',
 cancelBtnText: 'Cancel',
-    }};
+    });
 };
 
   useEffect(() => {
@@ -123,34 +123,34 @@ if (tenant)
 titleList.set(
 `${tenant?.legalName} > `,
 `/admin/tenant/${tenantId}/view`,
-      ];
+      );
 titleList.set(
 `Task and Asset Configuration > `,
 `/admin/tenant/${tenantId}/product-types`,
-    ];
+    );
 titleList.set(
 `Asset Configuration for ${productType} products`,
 `/admin/tenant/${tenantId}/product-types/${productType}/asset-types`,
-    ];
+    );
 setPageTitle(titleList);
 Promise.all([
 client2(
 `${process.env.REACT_APP_RESOURCE_API_BASE_URL}resource-types/Loan Application`,
-      ],
+      ),
 client2(`${process.env.REACT_APP_RESOURCE_API_BASE_URL}expirations`),
 client2(
 `${process.env.REACT_APP_RESOURCE_API_BASE_URL}asset-types/${productType}`,
 'GET',
 { headers: { 'X-TENANT-ID': tenantId } },
-      ],
+      ),
 client2(
 `${process.env.REACT_APP_CORE_PRODUCTS_API_BASE_URL}tenant-core-product-templates`,
 'GET',
 { headers: { 'X-TENANT-ID': tenantId } },
-      ],
-    ]}
+      ),
+    ])
 .then(
-        [[
+        ([
 resourceTypesResponse,
 expirationsResponse,
 assetTypesResponse,
@@ -164,7 +164,7 @@ setResourceTypes([...resourceTypesResponse.payload]);
 setAssetCategories(groupedAssetTypes);
 setOriginalAssetCategories(
 JSON.parse(JSON.stringify(groupedAssetTypes)),
-          };
+          );
 
           const allProductTypes = tenantCoreProductTemplates.payload
 .filter((t: any) => t.type === productType)
@@ -172,16 +172,16 @@ JSON.parse(JSON.stringify(groupedAssetTypes)),
 const uniqueProductTypes = allProductTypes.filter(
 (value: any, index: number, array: string[]) =>
 array.indexOf(value) === index,
-          };
+          );
 setProductSubTypes(uniqueProductTypes);
 
           setLoading(false);
 },
-      ]
+      )
 .catch((e) => {
 setLoading(false);
 setErrorResponse(e);
-      }];
+      });
 }, []);
 
   const goToParentPage = (): void => {
@@ -194,7 +194,7 @@ assetType: AssetType,
 ): void => {
 resourceCategory.assetTypes = resourceCategory.assetTypes.filter(
 (e: AssetType) => e !== assetType,
-    ];
+    );
 setAssetCategories([...assetCategories]);
 };
 
@@ -202,7 +202,7 @@ setAssetCategories([...assetCategories]);
 const onContinue = () => {
 const res = assetCategories.filter(
 (e: AssetCategory) => e !== resourceCategory,
-      ];
+      );
 updateCategoriesNameAlreadyUsed(res);
 setAssetCategories([...res]);
 };
@@ -217,7 +217,7 @@ onContinueBtnClick: () => onContinue(),
 body: 'The category contains asset types. Would you like to delete it?',
 continueBtnText: 'Yes, Delete!',
 cancelBtnText: 'Cancel',
-      }];
+      });
 }
 };
 
@@ -228,8 +228,8 @@ isValidated: true,
 assetTypes: category.assetTypes.map((at) => ({
 ...at,
 isValidated: true,
-      }]},
-    }}];
+      })),
+    }));
 setAssetCategories([...validated]);
 if (
 assetCategories.find(
@@ -244,8 +244,8 @@ assetType.resourceTypeId === undefined ||
 assetType.expirationValueInvalid ||
 assetType.expirationValueRequired ||
 assetType.expirationIdRequired,
-        }
-    ] {
+        )
+    ) {
 return;
 }
 
@@ -269,7 +269,7 @@ const categoryIdsToDelete = originalAssetCategories
 assetCategories
 .map((t: AssetCategory) => t.id)
 .indexOf(assetTypeId) === -1,
-      ];
+      );
 
     const updateDeletePromises: Promise<void>[] = categoryIdsToDelete.map(
 (categoryId: string) => {
@@ -279,9 +279,9 @@ return client2(
 {
 headers: { 'X-TENANT-ID': tenantId },
 },
-        };
+        );
 },
-    ];
+    );
 
     // Delete removed categories
 await Promise.all(updateDeletePromises);
@@ -293,7 +293,7 @@ assetCategories
 .map((category) => {
 const originalCategory = originalAssetCategories.find(
 (t: AssetCategory) => t.id === category.id,
-          };
+          );
 
           if (
 originalCategory?.name !== category.name ||
@@ -302,8 +302,8 @@ category.productSubTypes.length !==
 originalCategory?.productSubTypes?.length ||
 category.productSubTypes.find(
 (item, index) => item !== originalCategory.productSubTypes[index],
-            }
-          } {
+            )
+          ) {
 return client2(
 `${process.env.REACT_APP_RESOURCE_API_BASE_URL}asset-categories/${category.id}`,
 'PUT',
@@ -311,10 +311,10 @@ return client2(
 body: category,
 headers: { 'X-TENANT-ID': tenantId },
 },
-            };
+            );
 }
-        }],
-    ];
+        }),
+    );
 
     // create new categories
 const createdCategories: AssetCategory[] = (
@@ -329,9 +329,9 @@ client2(
 body: category,
 headers: { 'X-TENANT-ID': tenantId },
 },
-            },
-          },
-      ]
+            ),
+          ),
+      )
 ).map((item: any) => item.payload);
 
     assetCategories
@@ -341,20 +341,20 @@ c.id = createdCategories.find(
 (createdCategory) => createdCategory.name === c.name,
 )?.id as string;
 c.assetTypes.forEach((a) => (a.assetCategoryId = c.id));
-      }];
+      });
 };
 
   const saveAssetTypeChanges = async () => {
 const originalAssetTypes = originalAssetCategories.flatMap(
 (c) => c.assetTypes,
-    ];
+    );
 const assetTypes = assetCategories.flatMap((c) => c.assetTypes);
 const assetTypeIdsToDelete = originalAssetTypes
 .map((t: AssetType) => t.id)
 .filter(
 (assetTypeId: string) =>
 assetTypes.map((t: AssetType) => t.id).indexOf(assetTypeId) === -1,
-      ];
+      );
 
     const promises: Promise<void>[] = assetTypeIdsToDelete.map(
 (assetTypeId: string) => {
@@ -364,9 +364,9 @@ return client2(
 {
 headers: { 'X-TENANT-ID': tenantId },
 },
-        };
+        );
 },
-    ];
+    );
 
     assetTypes.forEach((assetType: AssetType) => {
 if (isNewId(assetType.id)) {
@@ -378,12 +378,12 @@ client2(
 body: assetType,
 headers: { 'X-TENANT-ID': tenantId },
 },
-          },
-        };
+          ),
+        );
 } else {
 const originalAssetType = originalAssetTypes.find(
 (t: AssetType) => t.id === assetType.id,
-        };
+        );
 if (JSON.stringify(originalAssetType) !== JSON.stringify(assetType)) {
 promises.push(
 client2(
@@ -393,11 +393,11 @@ client2(
 body: assetType,
 headers: { 'X-TENANT-ID': tenantId },
 },
-            },
-          };
+            ),
+          );
 }
 }
-    }};
+    });
 await Promise.all(promises);
 };
 
@@ -446,11 +446,11 @@ if (
 categories.filter(
 (c) => c.name.toLowerCase() === category.name.toLowerCase(),
 ).length === 1
-        } {
+        ) {
 category.nameAlreadyUsed = false;
 }
 }
-    }};
+    });
 };
 
   return {

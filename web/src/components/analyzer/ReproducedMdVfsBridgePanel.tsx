@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   FileCode, CheckCircle2, AlertTriangle, RotateCw, Sparkles, ShieldCheck,
-  HardDrive, Wrench, Layers, Eye
+  Wrench, Eye
 } from 'lucide-react';
 import type {
   BundleAttributeAudit,
@@ -424,60 +424,69 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
 
   return (
     <div className="md-vfs-bridge-wrapper" data-testid="md-vfs-bridge-panel">
-      {/* 1. Bundle & Active File CODESCAN_FILE_START Attribute Comparison Strip */}
+      {/* 1. Unified Bundle & Active File Attribute Summary Bar */}
       <div className="bridge-attr-audit-bar" data-testid="bundle-attribute-audit-bar">
         <div className="bridge-attr-summary-left">
-          <span className="dag-phase-telemetry-chip cyan">
-            <Layers size={10} />
-            <span>
-              Bundle Files: {attributeAudit?.extracted_files_count ?? 0}/
-              {attributeAudit?.declared_total_project_files ?? 0}
-              {(attributeAudit?.missing_files_count ?? 0) > 0
-                ? ` (${attributeAudit?.missing_files_count} missing)`
-                : ' ✔'}
+          {activeFileAudit ? (
+            <>
+              <FileCode size={12} color="var(--color-cyan)" />
+              <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-main)' }}>
+                {activeFileAudit.file_path}
+              </strong>
+              <span className="ui-pill" style={{ fontSize: '9.5px' }} title={`Part ${activeFileAudit.part_number} · START L${activeFileAudit.tag_start_md_line} → END L${activeFileAudit.end_md_line}`}>
+                P{activeFileAudit.part_number} &middot; L{activeFileAudit.tag_start_md_line}&ndash;{activeFileAudit.end_md_line}
+              </span>
+              <span
+                className={`ui-pill ${activeFileAudit.size_matches && activeFileAudit.lines_matches && activeFileAudit.chars_matches ? 'ui-pill-primary' : 'ui-pill-warning'}`}
+                style={{ fontSize: '9.5px' }}
+                title={`Size: ${activeFileAudit.actual_size}/${activeFileAudit.expected_size}B (${activeFileAudit.size_delta >= 0 ? '+' : ''}${activeFileAudit.size_delta})\nLines: ${activeFileAudit.actual_lines}/${activeFileAudit.expected_lines} (${activeFileAudit.lines_delta >= 0 ? '+' : ''}${activeFileAudit.lines_delta})\nChars: ${activeFileAudit.actual_chars}/${activeFileAudit.expected_chars} (${activeFileAudit.chars_delta >= 0 ? '+' : ''}${activeFileAudit.chars_delta})`}
+              >
+                {activeFileAudit.lines_matches ? `${activeFileAudit.actual_lines}L OK` : `L ${activeFileAudit.actual_lines}/${activeFileAudit.expected_lines}`}
+                {' · '}
+                {activeFileAudit.size_matches ? 'Size OK' : `Δ${activeFileAudit.size_delta}B`}
+              </span>
+              {activeFileAudit.disk_matches_vfs && (
+                <span className="ui-pill ui-pill-primary" style={{ fontSize: '9.5px' }} title="Physical sandbox file on disk matches VFS byte-for-byte">
+                  <ShieldCheck size={9} /> Synced
+                </span>
+              )}
+            </>
+          ) : (
+            <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+              Bundle: {attributeAudit?.extracted_files_count ?? 0}/{attributeAudit?.declared_total_project_files ?? 0} files
             </span>
-          </span>
-          <span className="dag-phase-telemetry-chip emerald" title="Files whose line count matches CODESCAN_FILE_START lines attribute">
-            Lines Match: {attributeAudit?.lines_matched_count ?? 0}/{attributeAudit?.extracted_files_count ?? 0}
-          </span>
-          <span className="dag-phase-telemetry-chip" title="Files whose UTF-8 byte size matches CODESCAN_FILE_START size attribute">
-            Size Match: {attributeAudit?.size_matched_count ?? 0}/{attributeAudit?.extracted_files_count ?? 0}
-          </span>
-          <span className="dag-phase-telemetry-chip" title="Files whose character count matches CODESCAN_FILE_START chars attribute">
-            Chars Match: {attributeAudit?.chars_matched_count ?? 0}/{attributeAudit?.extracted_files_count ?? 0}
-          </span>
-          <span className="dag-phase-telemetry-chip purple" title="Physical sandbox files verified on disk">
-            <HardDrive size={9} />
-            <span>Disk Verified: {attributeAudit?.disk_verified_files_count ?? 0}</span>
-          </span>
-          <span
-            className="dag-phase-telemetry-chip"
-            style={{
-              color: (attributeAudit?.files_needing_correction_count ?? 0) > 0 ? '#fbbf24' : '#00ff9d',
-              borderColor:
-                (attributeAudit?.files_needing_correction_count ?? 0) > 0
-                  ? 'rgba(245,158,11,0.45)'
-                  : 'rgba(0,255,157,0.4)',
-              background:
-                (attributeAudit?.files_needing_correction_count ?? 0) > 0
-                  ? 'rgba(245,158,11,0.12)'
-                  : 'rgba(0,255,157,0.12)',
-            }}
-          >
-            Needs Correction: {attributeAudit?.files_needing_correction_count ?? 0}
-          </span>
+          )}
+          {attributeAudit && (
+            <span
+              style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}
+              title={`Bundle Files: ${attributeAudit.extracted_files_count}/${attributeAudit.declared_total_project_files}\nLines Match: ${attributeAudit.lines_matched_count}/${attributeAudit.extracted_files_count}\nSize Match: ${attributeAudit.size_matched_count}/${attributeAudit.extracted_files_count}\nChars Match: ${attributeAudit.chars_matched_count}/${attributeAudit.extracted_files_count}\nDisk Verified: ${attributeAudit.disk_verified_files_count}`}
+            >
+              ({attributeAudit.extracted_files_count}/{attributeAudit.declared_total_project_files} files
+              {(attributeAudit.files_needing_correction_count ?? 0) > 0 ? ` · ${attributeAudit.files_needing_correction_count} to fix` : ' · all matched'})
+            </span>
+          )}
         </div>
 
-        <button
-          type="button"
-          className="btn btn-sm btn-outline"
-          style={{ padding: '2px 8px', fontSize: '10px', flexShrink: 0 }}
-          onClick={() => setShowAttributeTable((v) => !v)}
-          data-testid="toggle-all-files-attr-audit-btn"
-        >
-          <Wrench size={10} />
-          <span>{showAttributeTable ? 'Hide All-Files Audit' : `All Files Attribute Audit (${attributeAudit?.per_file_audit?.length ?? 0})`}</span>
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+          {activeFileAudit && (
+            <button
+              type="button"
+              className="ui-icon-btn"
+              onClick={() => onOpenFileInDiff(activeFileAudit.file_path, effectiveLine)}
+            >
+              View Diff
+            </button>
+          )}
+          <button
+            type="button"
+            className="ui-icon-btn"
+            onClick={() => setShowAttributeTable((v) => !v)}
+            data-testid="toggle-all-files-attr-audit-btn"
+          >
+            <Wrench size={10} />
+            <span>{showAttributeTable ? 'Hide Audit' : `Audit (${attributeAudit?.per_file_audit?.length ?? 0})`}</span>
+          </button>
+        </div>
       </div>
 
       {/* Expandable All-Files CODESCAN Attribute Comparison Table */}
@@ -492,7 +501,7 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
                 <th>Lines (Actual / Expected)</th>
                 <th>Chars (Actual / Expected)</th>
                 <th>TS Errs</th>
-                <th>Status / Action</th>
+                <th>Status</th>
               </tr>
             </thead>
             <tbody>
@@ -505,72 +514,33 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
                   }}
                   style={{ cursor: 'pointer' }}
                 >
-                  <td className="mono-cell" style={{ color: '#f0f6fc', fontWeight: 700 }}>
+                  <td className="mono-cell" style={{ color: 'var(--text-main)', fontWeight: 600 }}>
                     {fa.file_path}
                   </td>
                   <td className="mono-cell">P{fa.part_number}</td>
-                  <td className="mono-cell" style={{ color: fa.size_matches ? '#00ff9d' : '#fbbf24' }}>
+                  <td className="mono-cell" style={{ color: fa.size_matches ? 'var(--color-primary)' : 'var(--color-warning)' }}>
                     {fa.actual_size.toLocaleString()} / {fa.expected_size.toLocaleString()}B ({fa.size_delta >= 0 ? '+' : ''}{fa.size_delta})
                   </td>
-                  <td className="mono-cell" style={{ color: fa.lines_matches ? '#00ff9d' : '#f85149' }}>
+                  <td className="mono-cell" style={{ color: fa.lines_matches ? 'var(--color-primary)' : 'var(--color-danger)' }}>
                     {fa.actual_lines} / {fa.expected_lines} ({fa.lines_delta >= 0 ? '+' : ''}{fa.lines_delta})
                   </td>
-                  <td className="mono-cell" style={{ color: fa.chars_matches ? '#00ff9d' : '#fbbf24' }}>
+                  <td className="mono-cell" style={{ color: fa.chars_matches ? 'var(--color-primary)' : 'var(--color-warning)' }}>
                     {fa.actual_chars.toLocaleString()} / {fa.expected_chars.toLocaleString()} ({fa.chars_delta >= 0 ? '+' : ''}{fa.chars_delta})
                   </td>
-                  <td className="mono-cell" style={{ color: fa.ts_errors_count === 0 ? '#00ff9d' : '#f85149', fontWeight: 800 }}>
+                  <td className="mono-cell" style={{ color: fa.ts_errors_count === 0 ? 'var(--color-primary)' : 'var(--color-danger)', fontWeight: 700 }}>
                     {fa.ts_errors_count}
                   </td>
                   <td className="mono-cell">
                     {fa.severity === 'matched' ? (
-                      <span className="dag-phase-telemetry-chip emerald">✔ Matched</span>
+                      <span className="ui-pill ui-pill-primary">Matched</span>
                     ) : (
-                      <span className="col0-risk-chip">{fa.reasons.slice(0, 2).join(' · ') || fa.severity}</span>
+                      <span className="ui-pill ui-pill-warning">{fa.reasons.slice(0, 2).join(' · ') || fa.severity}</span>
                     )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
-        </div>
-      )}
-
-      {/* Active File Attribute Delta Strip */}
-      {activeFileAudit && (
-        <div className="bridge-active-file-attrs">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            <FileCode size={12} color="#38bdf8" />
-            <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '11.5px', color: '#f0f6fc' }}>
-              {activeFileAudit.file_path}
-            </strong>
-            <span className="ocr-lineage-pill part">
-              Part {activeFileAudit.part_number} · START L{activeFileAudit.tag_start_md_line} → END L{activeFileAudit.end_md_line}
-            </span>
-            <span className={`bridge-attr-pill ${activeFileAudit.size_matches ? 'ok' : 'warn'}`}>
-              size: {activeFileAudit.actual_size}/{activeFileAudit.expected_size}B ({activeFileAudit.size_delta >= 0 ? '+' : ''}{activeFileAudit.size_delta})
-            </span>
-            <span className={`bridge-attr-pill ${activeFileAudit.lines_matches ? 'ok' : 'err'}`}>
-              lines: {activeFileAudit.actual_lines}/{activeFileAudit.expected_lines} ({activeFileAudit.lines_delta >= 0 ? '+' : ''}{activeFileAudit.lines_delta})
-            </span>
-            <span className={`bridge-attr-pill ${activeFileAudit.chars_matches ? 'ok' : 'warn'}`}>
-              chars: {activeFileAudit.actual_chars}/{activeFileAudit.expected_chars} ({activeFileAudit.chars_delta >= 0 ? '+' : ''}{activeFileAudit.chars_delta})
-            </span>
-            {activeFileAudit.disk_matches_vfs && (
-              <span className="bridge-attr-pill ok" title="Physical sandbox file on disk matches VFS byte-for-byte">
-                <ShieldCheck size={10} /> Disk Synced
-              </span>
-            )}
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              style={{ padding: '2px 7px', fontSize: '10px' }}
-              onClick={() => onOpenFileInDiff(activeFileAudit.file_path, effectiveLine)}
-            >
-              View File Diff
-            </button>
-          </div>
         </div>
       )}
 
@@ -639,38 +609,36 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
               window.requestAnimationFrame(recomputeBeam);
             }}
           >
-            {/* Pinned Above-the-Fold 4-Hop Root-Cause & Image Solution Strip */}
+            {/* Collapsible Pinned Root-Cause Strip (keeps VFS code aligned and unobstructed) */}
             {activeFileRootCauses.length > 0 && (() => {
               const pinnedRc =
                 rootCauseByLine.get(effectiveLine) || activeFileRootCauses[0];
               return (
-                <div
-                  className={`bridge-root-cause-card ${pinnedRc.resolved ? 'resolved' : 'unresolved'}`}
+                <details
+                  className={`ui-disclosure bridge-root-cause-card ${pinnedRc.resolved ? 'resolved' : 'unresolved'}`}
                   data-testid="bridge-pinned-root-cause"
-                  style={{ margin: '6px 8px 8px' }}
+                  style={{ margin: '5px 8px 6px', padding: 0 }}
                 >
-                  <div className="bridge-rc-top">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <summary className="ui-disclosure-summary" style={{ padding: '5px 8px', fontSize: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flexWrap: 'wrap' }}>
                       {pinnedRc.resolved ? (
-                        <CheckCircle2 size={11} color="#00ff9d" />
+                        <CheckCircle2 size={11} color="var(--color-primary)" />
                       ) : (
-                        <AlertTriangle size={11} color="#f59e0b" />
+                        <AlertTriangle size={11} color="var(--color-warning)" />
                       )}
                       <span className="bridge-rc-cat">{pinnedRc.root_cause_category}</span>
-                      <span className="ocr-lineage-pill bundle">
-                        {pinnedRc.code} • F{pinnedRc.file_line} • P{pinnedRc.part_number}:G{pinnedRc.image_gutter_line}
+                      <span className="ui-pill" style={{ fontSize: '9px' }}>
+                        {pinnedRc.code} &middot; F{pinnedRc.file_line} &middot; P{pinnedRc.part_number}:G{pinnedRc.image_gutter_line}
                       </span>
-                      {pinnedRc.image_exists_on_disk && (
-                        <span className="dag-phase-telemetry-chip cyan" style={{ fontSize: '8px' }}>
-                          PNG Verified
-                        </span>
+                      {activeFileRootCauses.length > 1 && (
+                        <span style={{ fontSize: '9.5px', color: 'var(--text-muted)' }}>+{activeFileRootCauses.length - 1} more</span>
                       )}
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
                       <button
                         type="button"
-                        className="btn btn-sm btn-outline"
-                        style={{ padding: '1px 6px', fontSize: '9px' }}
+                        className="ui-icon-btn"
+                        style={{ height: '20px', fontSize: '9px', padding: '0 5px' }}
                         onClick={() => onInspectLoupe(pinnedRc.bundle_line, pinnedRc.file_path, pinnedRc.file_line)}
                       >
                         <Eye size={9} /> Loupe
@@ -678,9 +646,9 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
                       {onInspectSourceGutter && (
                         <SurfaceFlowConnector
                           variant="surface-jump"
-                          fromLabel="Root Cause"
-                          toLabel={`OCR G${pinnedRc.image_gutter_line}`}
-                          accentColor="#00ff9d"
+                          fromLabel="RC"
+                          toLabel={`G${pinnedRc.image_gutter_line}`}
+                          accentColor="#34d399"
                           isActive={true}
                           testId="bridge-root-cause-ocr-jump"
                           onClick={() =>
@@ -693,22 +661,22 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
                         />
                       )}
                     </div>
-                  </div>
-                  <div className="bridge-rc-body">
+                  </summary>
+                  <div className="ui-disclosure-body bridge-rc-body" style={{ padding: '6px 9px' }}>
                     <div><strong>Root Cause:</strong> {pinnedRc.root_cause_summary}</div>
                     <div>
-                      <Sparkles size={10} color="#38bdf8" style={{ verticalAlign: 'middle', marginRight: 4 }} />
-                      <strong>{pinnedRc.resolved ? 'Solution Applied:' : 'Recommended Solution:'}</strong>{' '}
+                      <Sparkles size={10} color="var(--color-cyan)" style={{ verticalAlign: 'middle', marginRight: 4 }} />
+                      <strong>{pinnedRc.resolved ? 'Applied:' : 'Recommended:'}</strong>{' '}
                       {pinnedRc.solution_applied || pinnedRc.solution_proposed}
                     </div>
                     {activeFileRootCauses.length > 1 && (
-                      <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '4px' }}>
+                      <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap', marginTop: '5px' }}>
                         {activeFileRootCauses.slice(0, 6).map((rcItem) => (
                           <button
                             key={`${rcItem.file_line}-${rcItem.code}`}
                             type="button"
-                            className="ocr-lineage-pill file"
-                            style={{ cursor: 'pointer', fontSize: '9px' }}
+                            className="ui-icon-btn"
+                            style={{ height: '20px', fontSize: '9px', fontFamily: 'var(--font-mono)' }}
                             onClick={() => {
                               onFocusFileLine(rcItem.file_line);
                               onReproducedMdRowSelect?.(
@@ -737,13 +705,13 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
                               targetVfs?.scrollIntoView({ block: 'center', behavior: 'smooth' });
                             }}
                           >
-                            {rcItem.resolved ? '✔' : '⚠'} F{rcItem.file_line} ({rcItem.root_cause_category})
+                            F{rcItem.file_line} ({rcItem.root_cause_category})
                           </button>
                         ))}
                       </div>
                     )}
                   </div>
-                </div>
+                </details>
               );
             })()}
             {codeRows.map((row) => {
@@ -761,100 +729,49 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
                     <span className="bridge-col-code">{row.vfs_text ?? row.raw_text ?? ' '}</span>
                     <div className="bridge-row-actions">
                       {row.has_fix && !row.has_ts_error && (
-                        <span className="dag-phase-telemetry-chip emerald" style={{ fontSize: '8px', padding: '0 4px' }}>
+                        <span className="ui-pill ui-pill-primary" style={{ fontSize: '8px', padding: '0 4px' }}>
                           FIXED
                         </span>
                       )}
                       {row.has_ts_error && (
-                        <span className="col0-risk-chip" style={{ color: '#ff7b72', borderColor: 'rgba(248,81,73,0.5)', background: 'rgba(248,81,73,0.16)' }}>
+                        <span className="ui-pill ui-pill-danger" style={{ fontSize: '8px', padding: '0 4px' }}>
                           TS ERR
                         </span>
                       )}
+                      {rc && !row.has_ts_error && !row.has_fix && (
+                        <span className="ui-pill ui-pill-warning" style={{ fontSize: '8px', padding: '0 4px' }} title={rc.root_cause_summary}>
+                          {rc.root_cause_category}
+                        </span>
+                      )}
                       {onInspectSourceGutter && (
-                        <SurfaceFlowConnector
-                          variant="surface-jump"
-                          fromLabel={`F${fln}`}
-                          toLabel={`G${row.image_gutter_line}`}
-                          accentColor={row.has_ts_error ? '#f85149' : '#00ff9d'}
-                          isActive={isSelected}
-                          title={`Tie back to OCR Line Inspector: Frame ${row.frame_id || 'source'} · Gutter L${row.image_gutter_line}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onInspectSourceGutter(
-                              row.frame_id || '',
-                              row.image_gutter_line,
-                              `${normActive}:${fln} (P${row.part_number}:G${row.image_gutter_line})`
-                            );
-                          }}
-                        />
+                        <span className="bridge-row-hover-jump">
+                          <SurfaceFlowConnector
+                            variant="surface-jump"
+                            fromLabel={`F${fln}`}
+                            toLabel={`G${row.image_gutter_line}`}
+                            accentColor={row.has_ts_error ? '#f87171' : '#34d399'}
+                            isActive={isSelected}
+                            title={`Tie back to OCR Line Inspector: Frame ${row.frame_id || 'source'} · Gutter L${row.image_gutter_line}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onInspectSourceGutter(
+                                row.frame_id || '',
+                                row.image_gutter_line,
+                                `${normActive}:${fln} (P${row.part_number}:G${row.image_gutter_line})`
+                              );
+                            }}
+                          />
+                        </span>
                       )}
                     </div>
                   </div>
-
-                  {/* Inline 4-Hop Root-Cause & Image Solution Card */}
-                  {rc && (
-                    <div className={`bridge-root-cause-card ${rc.resolved ? 'resolved' : 'unresolved'}`}>
-                      <div className="bridge-rc-top">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                          {rc.resolved ? (
-                            <CheckCircle2 size={11} color="#00ff9d" />
-                          ) : (
-                            <AlertTriangle size={11} color="#f59e0b" />
-                          )}
-                          <span className="bridge-rc-cat">{rc.root_cause_category}</span>
-                          <span className="ocr-lineage-pill bundle">
-                            {rc.code} • P{rc.part_number}:G{rc.image_gutter_line} • {rc.frame_id || 'frame'}
-                          </span>
-                          {rc.image_exists_on_disk && (
-                            <span className="dag-phase-telemetry-chip cyan" style={{ fontSize: '8px' }}>
-                              PNG Verified
-                            </span>
-                          )}
-                        </div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline"
-                            style={{ padding: '1px 6px', fontSize: '9px' }}
-                            onClick={() => onInspectLoupe(rc.bundle_line, rc.file_path, rc.file_line)}
-                          >
-                            <Eye size={9} /> Loupe
-                          </button>
-                          {onInspectSourceGutter && (
-                            <SurfaceFlowConnector
-                              variant="surface-jump"
-                              fromLabel="Root Cause"
-                              toLabel={`OCR L${rc.image_gutter_line}`}
-                              accentColor="#00ff9d"
-                              isActive={true}
-                              onClick={() =>
-                                onInspectSourceGutter(
-                                  rc.frame_id,
-                                  rc.image_gutter_line,
-                                  `${rc.root_cause_category} • ${rc.file_path}:${rc.file_line}`
-                                )
-                              }
-                            />
-                          )}
-                        </div>
-                      </div>
-                      <div className="bridge-rc-body">
-                        <div><strong>Root Cause:</strong> {rc.root_cause_summary}</div>
-                        <div>
-                          <Sparkles size={10} color="#38bdf8" style={{ verticalAlign: 'middle', marginRight: 4 }} />
-                          <strong>{rc.resolved ? 'Solution Applied:' : 'Recommended Solution:'}</strong>{' '}
-                          {rc.solution_applied || rc.solution_proposed}
-                        </div>
-                      </div>
-                    </div>
-                  )}
                 </div>
               );
             })}
           </div>
         </div>
 
-        {/* Full-Stage Glowing SVG Overlay Beam: Reproduced Markdown Row <-> VFS File Row */}
+        {/* Clean SVG Overlay Beam: Reproduced Markdown Row <-> VFS File Row */}
         {beamCoords && beamCoords.width > 0 && beamCoords.height > 0 && (
           <svg
             className="ocr-overlay-beam-svg"
@@ -863,31 +780,15 @@ export const ReproducedMdVfsBridgePanel: React.FC<ReproducedMdVfsBridgePanelProp
             height={beamCoords.height}
             viewBox={`0 0 ${beamCoords.width} ${beamCoords.height}`}
           >
-            <defs>
-              <filter id="md-vfs-beam-glow" x="-20%" y="-20%" width="140%" height="140%">
-                <feGaussianBlur stdDeviation="3" result="blur" />
-                <feMerge>
-                  <feMergeNode in="blur" />
-                  <feMergeNode in="SourceGraphic" />
-                </feMerge>
-              </filter>
-            </defs>
             <path
               d={`M ${beamCoords.x1} ${beamCoords.y1} C ${beamCoords.x1 + 26} ${beamCoords.y1}, ${beamCoords.x2 - 26} ${beamCoords.y2}, ${beamCoords.x2} ${beamCoords.y2}`}
               fill="none"
-              stroke={beamCoords.isError ? '#f85149' : '#00ff9d'}
-              strokeWidth="5.5"
-              strokeOpacity="0.28"
-              filter="url(#md-vfs-beam-glow)"
+              stroke={beamCoords.isError ? '#f87171' : '#34d399'}
+              strokeWidth="1.75"
+              strokeOpacity="0.85"
             />
-            <path
-              d={`M ${beamCoords.x1} ${beamCoords.y1} C ${beamCoords.x1 + 26} ${beamCoords.y1}, ${beamCoords.x2 - 26} ${beamCoords.y2}, ${beamCoords.x2} ${beamCoords.y2}`}
-              fill="none"
-              stroke={beamCoords.isError ? '#ff7b72' : '#22ff88'}
-              strokeWidth="2.2"
-            />
-            <circle cx={beamCoords.x1} cy={beamCoords.y1} r="4" fill="#0d1117" stroke={beamCoords.isError ? '#ff7b72' : '#22ff88'} strokeWidth="2" />
-            <circle cx={beamCoords.x2} cy={beamCoords.y2} r="4" fill={beamCoords.isError ? '#ff7b72' : '#22ff88'} stroke="#0d1117" strokeWidth="1.5" />
+            <circle cx={beamCoords.x1} cy={beamCoords.y1} r="3.5" fill="#0b0e14" stroke={beamCoords.isError ? '#f87171' : '#34d399'} strokeWidth="1.75" />
+            <circle cx={beamCoords.x2} cy={beamCoords.y2} r="3.5" fill={beamCoords.isError ? '#f87171' : '#34d399'} stroke="#0b0e14" strokeWidth="1.25" />
           </svg>
         )}
       </div>

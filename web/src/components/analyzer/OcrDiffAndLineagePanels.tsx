@@ -26,10 +26,10 @@ export interface DualScoreDashboardBarProps {
 }
 
 function scoreColor(score: number): string {
-  if (score >= 95) return '#00ff9d';
-  if (score >= 85) return '#38bdf8';
-  if (score >= 70) return '#f59e0b';
-  return '#f85149';
+  if (score >= 95) return '#34d399';
+  if (score >= 85) return '#60a5fa';
+  if (score >= 70) return '#eab308';
+  return '#f87171';
 }
 
 export const DualScoreDashboardBar: React.FC<DualScoreDashboardBarProps> = ({
@@ -38,6 +38,8 @@ export const DualScoreDashboardBar: React.FC<DualScoreDashboardBarProps> = ({
   onSelectCategoryFilter,
   onJumpToDiff,
 }) => {
+  const [expanded, setExpanded] = useState(false);
+
   if (!scores || scores.raw_ocr_score_pct === undefined) {
     return null;
   }
@@ -47,133 +49,195 @@ export const DualScoreDashboardBar: React.FC<DualScoreDashboardBarProps> = ({
   const combCol = scoreColor(scores.combined_quality_score_pct);
   const sub = scores.sub_scores || ({} as OcrAndCorrectionScores['sub_scores']);
   const cnt = scores.counts || ({} as OcrAndCorrectionScores['counts']);
+  const categoriesCount = Array.isArray(scores.category_breakdown) ? scores.category_breakdown.length : 0;
 
   return (
     <div className="dual-score-dashboard" data-testid="dual-score-dashboard">
-      <div className="dual-score-cards-row">
-        {/* Card 1: Raw OCR Score */}
-        <div className="dual-score-card raw-ocr">
-          <div className="dual-score-card-top">
-            <span className="dual-score-label">RAW OCR QUALITY</span>
-            <span
-              className="dual-score-grade-pill"
-              style={{ color: rawCol, borderColor: `${rawCol}55`, background: `${rawCol}18` }}
-            >
+      {/* Compact Single-Row Summary Bar */}
+      <div className="dual-score-compact-row">
+        <div className="dual-score-compact-metrics">
+          <span className="dual-score-inline-stat" title="Pre-fix raw OCR baseline">
+            <span>Raw OCR</span>
+            <strong style={{ color: rawCol }}>{scores.raw_ocr_score_pct.toFixed(1)}%</strong>
+            <span className="dual-score-grade-pill" style={{ color: rawCol, borderColor: `${rawCol}55`, background: `${rawCol}14` }}>
               {scores.raw_ocr_grade}
             </span>
-          </div>
-          <div className="dual-score-value-row">
-            <span className="dual-score-big-num" style={{ color: rawCol }}>
-              {scores.raw_ocr_score_pct.toFixed(1)}%
-            </span>
-            <span className="dual-score-meta">Pre-fix baseline</span>
-          </div>
-          <div className="dual-score-submetrics">
-            <span title="Lines requiring no OCR repair">Clean: <strong>{(sub.clean_lines_pct ?? 100).toFixed(1)}%</strong></span>
-            <span title="Character-level similarity between raw OCR and corrected VFS">Char: <strong>{(sub.char_fidelity_pct ?? 100).toFixed(1)}%</strong></span>
-            <span title="CODESCAN tag & filename integrity before fix">Tags: <strong>{(sub.tag_boundary_fidelity_pct ?? 100).toFixed(1)}%</strong></span>
-            <span title="Lines without column-0 lost indentation">Indent: <strong>{(sub.indentation_integrity_pct ?? 100).toFixed(1)}%</strong></span>
-          </div>
-        </div>
-
-        {/* Connector Arrow between Raw OCR and Correction Score */}
-        <div className="dual-score-transition">
-          <Sparkles size={13} color="#38bdf8" />
-          <ArrowRight size={14} color="#00ff9d" />
-          <span className="dual-score-delta-badge">
-            +{(scores.correction_score_pct - scores.raw_ocr_score_pct >= 0 ? scores.correction_score_pct - scores.raw_ocr_score_pct : 0).toFixed(1)}%
           </span>
-        </div>
-
-        {/* Card 2: OCR Correction / Remediation Score */}
-        <div className="dual-score-card correction-score">
-          <div className="dual-score-card-top">
-            <span className="dual-score-label">OCR CORRECTION SCORE</span>
-            <span
-              className="dual-score-grade-pill"
-              style={{ color: corrCol, borderColor: `${corrCol}55`, background: `${corrCol}18` }}
-            >
+          <ArrowRight size={11} color="var(--text-faint)" />
+          <span className="dual-score-inline-stat" title={`${cnt.total_fixes_applied ?? 0} fixes (${cnt.pre_compile_fixes ?? 0} pre · ${cnt.ast_compile_heals ?? 0} AST)`}>
+            <span>Fix</span>
+            <strong style={{ color: corrCol }}>{scores.correction_score_pct.toFixed(1)}%</strong>
+            <span className="dual-score-grade-pill" style={{ color: corrCol, borderColor: `${corrCol}55`, background: `${corrCol}14` }}>
               {scores.correction_grade}
             </span>
-          </div>
-          <div className="dual-score-value-row">
-            <span className="dual-score-big-num" style={{ color: corrCol }}>
-              {scores.correction_score_pct.toFixed(1)}%
-            </span>
-            <span className="dual-score-meta">
-              {cnt.total_fixes_applied ?? 0} fixes ({cnt.pre_compile_fixes ?? 0} pre · {cnt.ast_compile_heals ?? 0} AST)
-            </span>
-          </div>
-          <div className="dual-score-submetrics">
-            <span title="Detected OCR & syntax issues automatically resolved">Resolved: <strong>{(sub.issue_resolution_rate_pct ?? 100).toFixed(1)}%</strong></span>
-            <span title="Reduction in compiler/syntax errors">Err Cut: <strong>{(sub.compile_error_reduction_pct ?? 100).toFixed(1)}%</strong></span>
-            <span title="VFS files passing TypeScript AST validation">Compile OK: <strong>{(sub.compilable_files_pct ?? 100).toFixed(1)}%</strong></span>
-          </div>
-        </div>
-
-        {/* Card 3: Combined Readiness Score */}
-        <div className="dual-score-card combined-score">
-          <div className="dual-score-card-top">
-            <span className="dual-score-label">COMBINED VFS SCORE</span>
-            <span
-              className="dual-score-grade-pill"
-              style={{ color: combCol, borderColor: `${combCol}55`, background: `${combCol}18` }}
-            >
+          </span>
+          <span style={{ color: 'var(--text-faint)' }}>&middot;</span>
+          <span className="dual-score-inline-stat" title={`${cnt.files_modified ?? 0}/${cnt.total_files ?? 0} files patched`}>
+            <span>Combined</span>
+            <strong style={{ color: combCol }}>{scores.combined_quality_score_pct.toFixed(1)}%</strong>
+            <span className="dual-score-grade-pill" style={{ color: combCol, borderColor: `${combCol}55`, background: `${combCol}14` }}>
               {scores.combined_grade}
             </span>
-          </div>
-          <div className="dual-score-value-row">
-            <span className="dual-score-big-num" style={{ color: combCol }}>
-              {scores.combined_quality_score_pct.toFixed(1)}%
-            </span>
-            <span className="dual-score-meta">
-              {cnt.files_modified ?? 0}/{cnt.total_files ?? 0} files patched
-            </span>
-          </div>
-          <div className="dual-score-submetrics">
-            <span>Renames: <strong>{cnt.filename_repairs ?? 0}</strong></span>
-            <span>Col-0: <strong>{cnt.col0_risk_lines ?? 0}</strong></span>
-            <span>TS Errs: <strong style={{ color: (cnt.remaining_compiler_errors ?? 0) === 0 ? '#00ff9d' : '#f85149' }}>{cnt.remaining_compiler_errors ?? 0}</strong></span>
-          </div>
+          </span>
+          <span style={{ color: 'var(--text-faint)' }}>&middot;</span>
+          <span className="dual-score-inline-stat">
+            <span>{(cnt.total_fixes_applied ?? 0).toLocaleString()} fixes</span>
+          </span>
+          <span className="dual-score-inline-stat">
+            <span>TS Errs:</span>
+            <strong style={{ color: (cnt.remaining_compiler_errors ?? 0) === 0 ? 'var(--color-primary)' : 'var(--color-danger)' }}>
+              {cnt.remaining_compiler_errors ?? 0}
+            </strong>
+          </span>
+          {activeCategoryFilter && (
+            <button
+              type="button"
+              className="ocr-filter-clear-pill"
+              onClick={() => onSelectCategoryFilter(null)}
+              style={{ fontSize: '9.5px', padding: '1px 6px' }}
+            >
+              <span>{activeCategoryFilter}</span>
+              <span>×</span>
+            </button>
+          )}
         </div>
+
+        <button
+          type="button"
+          className="ui-icon-btn"
+          onClick={() => setExpanded((v) => !v)}
+          style={{ height: '22px', fontSize: '10px' }}
+          title="Expand detailed OCR scorecards and category filter chips"
+        >
+          {expanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+          <span>{expanded ? 'Hide Breakdown' : `Breakdown${categoriesCount > 0 ? ` & Filters (${categoriesCount})` : ''}`}</span>
+        </button>
       </div>
 
-      {/* Category Breakdown Filter Chips */}
-      {Array.isArray(scores.category_breakdown) && scores.category_breakdown.length > 0 && (
-        <div className="dual-score-categories-row" data-testid="ocr-category-chips">
-          <span className="dual-score-cat-heading">Auto-Resolved Categories:</span>
-          <button
-            type="button"
-            className={`ocr-cat-chip ${activeCategoryFilter === null ? 'active' : ''}`}
-            onClick={() => onSelectCategoryFilter(null)}
-          >
-            All ({cnt.total_fixes_applied ?? 0})
-          </button>
-          {scores.category_breakdown.map((cat) => {
-            const isActive = activeCategoryFilter === cat.category;
-            return (
+      {/* Expandable Detailed Scorecards & Category Filter Chips */}
+      {expanded && (
+        <>
+          <div className="dual-score-cards-row">
+            {/* Card 1: Raw OCR Score */}
+            <div className="dual-score-card raw-ocr">
+              <div className="dual-score-card-top">
+                <span className="dual-score-label">RAW OCR QUALITY</span>
+                <span
+                  className="dual-score-grade-pill"
+                  style={{ color: rawCol, borderColor: `${rawCol}55`, background: `${rawCol}18` }}
+                >
+                  {scores.raw_ocr_grade}
+                </span>
+              </div>
+              <div className="dual-score-value-row">
+                <span className="dual-score-big-num" style={{ color: rawCol }}>
+                  {scores.raw_ocr_score_pct.toFixed(1)}%
+                </span>
+                <span className="dual-score-meta">Pre-fix baseline</span>
+              </div>
+              <div className="dual-score-submetrics">
+                <span title="Lines requiring no OCR repair">Clean: <strong>{(sub.clean_lines_pct ?? 100).toFixed(1)}%</strong></span>
+                <span title="Character-level similarity between raw OCR and corrected VFS">Char: <strong>{(sub.char_fidelity_pct ?? 100).toFixed(1)}%</strong></span>
+                <span title="CODESCAN tag & filename integrity before fix">Tags: <strong>{(sub.tag_boundary_fidelity_pct ?? 100).toFixed(1)}%</strong></span>
+                <span title="Lines without column-0 lost indentation">Indent: <strong>{(sub.indentation_integrity_pct ?? 100).toFixed(1)}%</strong></span>
+              </div>
+            </div>
+
+            {/* Connector Arrow between Raw OCR and Correction Score */}
+            <div className="dual-score-transition">
+              <Sparkles size={12} color="var(--color-cyan)" />
+              <ArrowRight size={13} color="var(--color-primary)" />
+              <span className="dual-score-delta-badge">
+                +{(scores.correction_score_pct - scores.raw_ocr_score_pct >= 0 ? scores.correction_score_pct - scores.raw_ocr_score_pct : 0).toFixed(1)}%
+              </span>
+            </div>
+
+            {/* Card 2: OCR Correction / Remediation Score */}
+            <div className="dual-score-card correction-score">
+              <div className="dual-score-card-top">
+                <span className="dual-score-label">OCR CORRECTION SCORE</span>
+                <span
+                  className="dual-score-grade-pill"
+                  style={{ color: corrCol, borderColor: `${corrCol}55`, background: `${corrCol}18` }}
+                >
+                  {scores.correction_grade}
+                </span>
+              </div>
+              <div className="dual-score-value-row">
+                <span className="dual-score-big-num" style={{ color: corrCol }}>
+                  {scores.correction_score_pct.toFixed(1)}%
+                </span>
+                <span className="dual-score-meta">
+                  {cnt.total_fixes_applied ?? 0} fixes ({cnt.pre_compile_fixes ?? 0} pre · {cnt.ast_compile_heals ?? 0} AST)
+                </span>
+              </div>
+              <div className="dual-score-submetrics">
+                <span title="Detected OCR & syntax issues automatically resolved">Resolved: <strong>{(sub.issue_resolution_rate_pct ?? 100).toFixed(1)}%</strong></span>
+                <span title="Reduction in compiler/syntax errors">Err Cut: <strong>{(sub.compile_error_reduction_pct ?? 100).toFixed(1)}%</strong></span>
+                <span title="VFS files passing TypeScript AST validation">Compile OK: <strong>{(sub.compilable_files_pct ?? 100).toFixed(1)}%</strong></span>
+              </div>
+            </div>
+
+            {/* Card 3: Combined Readiness Score */}
+            <div className="dual-score-card combined-score">
+              <div className="dual-score-card-top">
+                <span className="dual-score-label">COMBINED VFS SCORE</span>
+                <span
+                  className="dual-score-grade-pill"
+                  style={{ color: combCol, borderColor: `${combCol}55`, background: `${combCol}18` }}
+                >
+                  {scores.combined_grade}
+                </span>
+              </div>
+              <div className="dual-score-value-row">
+                <span className="dual-score-big-num" style={{ color: combCol }}>
+                  {scores.combined_quality_score_pct.toFixed(1)}%
+                </span>
+                <span className="dual-score-meta">
+                  {cnt.files_modified ?? 0}/{cnt.total_files ?? 0} files patched
+                </span>
+              </div>
+              <div className="dual-score-submetrics">
+                <span>Renames: <strong>{cnt.filename_repairs ?? 0}</strong></span>
+                <span>Col-0: <strong>{cnt.col0_risk_lines ?? 0}</strong></span>
+                <span>TS Errs: <strong style={{ color: (cnt.remaining_compiler_errors ?? 0) === 0 ? 'var(--color-primary)' : 'var(--color-danger)' }}>{cnt.remaining_compiler_errors ?? 0}</strong></span>
+              </div>
+            </div>
+          </div>
+
+          {/* Category Breakdown Filter Chips */}
+          {Array.isArray(scores.category_breakdown) && scores.category_breakdown.length > 0 && (
+            <div className="dual-score-categories-row" data-testid="ocr-category-chips">
+              <span className="dual-score-cat-heading">Categories:</span>
               <button
-                key={cat.category}
                 type="button"
-                className={`ocr-cat-chip ${isActive ? 'active' : ''}`}
-                style={{
-                  borderColor: isActive ? cat.color : `${cat.color}55`,
-                  color: isActive ? '#ffffff' : cat.color,
-                  background: isActive ? `${cat.color}38` : `${cat.color}14`,
-                }}
-                onClick={() => {
-                  onSelectCategoryFilter(isActive ? null : cat.category);
-                  onJumpToDiff?.();
-                }}
-                title={`Filter Diff View to ${cat.label} (${cat.auto_resolved_count} fixes)`}
+                className={`ocr-cat-chip ${activeCategoryFilter === null ? 'active' : ''}`}
+                onClick={() => onSelectCategoryFilter(null)}
               >
-                <span className="ocr-cat-dot" style={{ background: cat.color }} />
-                <span>{cat.label}</span>
-                <strong>{cat.auto_resolved_count}</strong>
+                All ({cnt.total_fixes_applied ?? 0})
               </button>
-            );
-          })}
-        </div>
+              {scores.category_breakdown.map((cat) => {
+                const isActive = activeCategoryFilter === cat.category;
+                return (
+                  <button
+                    key={cat.category}
+                    type="button"
+                    className={`ocr-cat-chip ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      onSelectCategoryFilter(isActive ? null : cat.category);
+                      onJumpToDiff?.();
+                    }}
+                    title={`Filter Diff View to ${cat.label} (${cat.auto_resolved_count} fixes)`}
+                  >
+                    <span className="ocr-cat-dot" style={{ background: cat.color }} />
+                    <span>{cat.label}</span>
+                    <strong>{cat.auto_resolved_count}</strong>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -337,18 +401,21 @@ export const OcrDiffViewPanel: React.FC<OcrDiffViewPanelProps> = ({
         </div>
       </div>
 
-      {/* Filename & Import Normalization Repairs */}
+      {/* Filename & Import Normalization Repairs (collapsible) */}
       {filenameRepairs.length > 0 && (
-        <div className="ocr-repairs-banner" data-testid="filename-repairs-banner">
-          <div className="ocr-repairs-banner-head">
-            <Wrench size={12} color="#a855f7" />
-            <span>Auto-Repaired OCR Filenames &amp; Paths ({filenameRepairs.length})</span>
-          </div>
-          <div className="ocr-repairs-list">
+        <details className="ui-disclosure" data-testid="filename-repairs-banner" style={{ marginBottom: '6px' }}>
+          <summary className="ui-disclosure-summary">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--color-purple)' }}>
+              <Wrench size={12} />
+              <span>Auto-Repaired Filenames &amp; Paths ({filenameRepairs.length})</span>
+            </span>
+            <span className="ui-pill">Expand</span>
+          </summary>
+          <div className="ui-disclosure-body ocr-repairs-list">
             {filenameRepairs.map((fr, idx) => (
               <div key={`${fr.old_path}-${idx}`} className="ocr-repair-row">
                 <code className="diff-char-del">{fr.old_path}</code>
-                <ArrowRight size={11} color="#a855f7" />
+                <ArrowRight size={11} color="var(--color-purple)" />
                 <code className="diff-char-ins">{fr.new_path}</code>
                 <span className="ocr-repair-meta">
                   ({fr.reason} · via {fr.matched_by})
@@ -358,7 +425,7 @@ export const OcrDiffViewPanel: React.FC<OcrDiffViewPanelProps> = ({
                     variant="surface-jump"
                     fromLabel="Tag"
                     toLabel={`Gutter L${fr.tag_start_md_line}`}
-                    accentColor="#a855f7"
+                    accentColor="#a78bfa"
                     onClick={() =>
                       onInspectSourceGutter(
                         fr.source_frame_ids?.[0] || '',
@@ -371,37 +438,33 @@ export const OcrDiffViewPanel: React.FC<OcrDiffViewPanelProps> = ({
               </div>
             ))}
           </div>
-        </div>
+        </details>
       )}
 
-      {/* Structural Anomalies Banner */}
+      {/* Structural Anomalies Banner (collapsible) */}
       {structuralAnomalies.length > 0 && (
-        <div className="ocr-anomalies-banner" data-testid="structural-anomalies-banner">
-          <div className="ocr-repairs-banner-head" style={{ color: '#f59e0b' }}>
-            <AlertTriangle size={12} color="#f59e0b" />
-            <span>Structural &amp; Boundary Audits ({structuralAnomalies.length})</span>
-          </div>
-          <div className="ocr-repairs-list">
+        <details className="ui-disclosure" data-testid="structural-anomalies-banner" style={{ marginBottom: '6px', borderColor: 'rgba(234, 179, 8, 0.32)' }}>
+          <summary className="ui-disclosure-summary">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', color: 'var(--color-warning)' }}>
+              <AlertTriangle size={12} />
+              <span>Structural &amp; Boundary Audits ({structuralAnomalies.length})</span>
+            </span>
+            <span className="ui-pill ui-pill-warning">Expand</span>
+          </summary>
+          <div className="ui-disclosure-body ocr-repairs-list">
             {structuralAnomalies.map((anom, idx) => (
               <div key={`${anom.file_path}-${idx}`} className="ocr-repair-row">
-                <span
-                  className="dag-phase-telemetry-chip"
-                  style={{
-                    color: anom.severity === 'critical' ? '#ff7b72' : '#f59e0b',
-                    borderColor: anom.severity === 'critical' ? 'rgba(248,81,73,0.5)' : 'rgba(245,158,11,0.45)',
-                    background: anom.severity === 'critical' ? 'rgba(248,81,73,0.14)' : 'rgba(245,158,11,0.12)',
-                  }}
-                >
+                <span className={`ui-pill ${anom.severity === 'critical' ? 'ui-pill-danger' : 'ui-pill-warning'}`} style={{ fontSize: '9px' }}>
                   {anom.severity.toUpperCase()}
                 </span>
-                <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: '#f0f6fc' }}>
+                <strong style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--text-main)' }}>
                   {anom.file_path}
                 </strong>
-                <span style={{ fontSize: '11px', color: '#c9d1d9' }}>{anom.detail}</span>
+                <span style={{ fontSize: '11px', color: 'var(--text-secondary)' }}>{anom.detail}</span>
               </div>
             ))}
           </div>
-        </div>
+        </details>
       )}
 
       {/* Diff File Cards */}

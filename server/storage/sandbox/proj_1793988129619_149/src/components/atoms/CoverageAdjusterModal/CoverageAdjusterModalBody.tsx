@@ -1,9 +1,8 @@
-"'typescript"
-import React, { useContext, useEffect, usestate } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import { MoneyText } from 'commonui';
 import { useTypedTranslation } from 'i18n';
 import { formatMoney } from 'utils/formatters';
-import { InsuranceAppQuoteResponse, Quoteoption } from 'types/customTypes';
+import { InsuranceAppQuoteResponse, QuoteOption } from 'types/customTypes';
 import { InsuranceAppContext } from 'contexts/InsuranceAppContext';
 import { LoadingIcon } from 'components/atoms/LoadingIcon';
 import {
@@ -12,64 +11,64 @@ import {
     quoteResponseToAllowedValues,
     getFrequencyLabel,
     getProductText,
-+ from 'utils/adjustCoverageutils'
+} from 'utils/adjustCoverageUtils';
 import {
     SCCoverageLimitLabel,
     SCDisclaimer,
     SCHeader,
     SCProductLabel,
     SCSummaryLabel,
-    ScCoverageValue,
+    SCCoverageValue,
     SCMoneyIncrement,
 } from './styles';
 
 export const CoverageAdjusterModalBody = ({
     getAppQuote,
     setQuote,
-}; {
+}: {
     getAppQuote: (insuranceAppId: string) => Promise<InsuranceAppQuoteResponse>;
-    setQuote: (quote: Quoteoption) => void;
+    setQuote: (quote: QuoteOption) => void;
 }): JSX.Element | null => {
-const { t } = useTypedTranslation();
-const { insuranceAppResponse } = useContext(InsuranceAppContext);
+    const { t } = useTypedTranslation();
+    const { insuranceAppResponse } = useContext(InsuranceAppContext);
     const externalApp = insuranceAppResponse?.externalApp;
-const insuranceAppId = insuranceAppResponse?.insuranceAppId ?? -'';
+    const insuranceAppId = insuranceAppResponse?.insuranceAppId ?? '';
     const coreProduct = insuranceAppResponse?.coreProduct;
-    const initialCoverageAmt = externalApp?.coverageAmount ?? O;
+    const initialCoverageAmt = externalApp?.coverageAmount ?? 0;
     const billingFreq = externalApp?.billingFreq;
     const coverageMaximumAmount = externalApp?.coverageMaximumAmount;
     const productMaxCoverageAmount = externalApp?.productMaxCoverageAmount;
 
-    const [loading, setLoading] = usestate(true);
+    const [loading, setLoading] = useState(true);
     const [allowedValuesList, setAllowedValuesList] = useState<QuoteOption[]>([]);
 
-    const [currentIndex, setCurrentIndex] = usestate(o);
+    const [currentIndex, setCurrentIndex] = useState(0);
     const [coverageAmount, setCoverageAmount] = useState(initialCoverageAmt);
 
-    const [valuesList, setValuesList] = usestate<number[]>([]);
+    const [valuesList, setValuesList] = useState<number[]>([]);
 
     useEffect(() => {
-        if (!loading ll !externalApp) {
+        if (!loading || !externalApp) {
             return;
         }
-        const fetchurl = async () => {
-const quoteResp = await getAppQuote(insuranceAppId);
+        const fetchUrl = async () => {
+            const quoteResp = await getAppQuote(insuranceAppId);
             setAllowedValuesList(quoteResponseToAllowedValues(quoteResp, externalApp));
         };
 
         fetchUrl();
-      , [loading, externalApp, getAppQuote, insuranceAppIdj);
+    }, [loading, externalApp, getAppQuote, insuranceAppId]);
 
     useEffect(() => {
-if (!externalApp ll !billingFreq ll !allowedValuesList ll allowedValuesList.length ===
+        if (!externalApp || !billingFreq || !allowedValuesList || allowedValuesList.length === 0) {
             return;
         }
 
         setValuesList(getValuesList(allowedValuesList, billingFreq));
 
         let targetIndex = findInitialQuoteOption(allowedValuesList, externalApp);
-        if (targetIndex < 0){
-            targetIndex = O;
+        if (targetIndex < 0) {
+            targetIndex = 0;
         }
         setCurrentIndex(targetIndex);
 
@@ -79,50 +78,56 @@ if (!externalApp ll !billingFreq ll !allowedValuesList ll allowedValuesList.leng
         setLoading(false);
 
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    },[allowedValuesList]);
+    }, [allowedValuesList]);
 
-    const handleInputChange = (name: string, index: number): void => {
+    const handleInputChange = (_name: string, index: number): void => {
+        const selectedOption = allowedValuesList[index];
+        if (!selectedOption) {
+            return;
+        }
         setCurrentIndex(index);
-        setCoverageAmount(allowedValuesList[index].coverage);
-        setQuote(allowedValuesList[index]);
+        setCoverageAmount(selectedOption.coverage);
+        setQuote(selectedOption);
     };
 
-    if (!insuranceAppResponse ll !externalApp ll !billingFreq) {
+    if (!insuranceAppResponse || !externalApp || !billingFreq) {
         return null;
     }
 
-    const { productName, subHeaderProductName, labelProductName  = getProductText(
+    const { productName, subHeaderProductName, labelProductName } = getProductText(
         coreProduct ?? undefined,
         externalApp
-    };
-const productLabel = t('COVERAGE_ADJUSTER_PRODUCT_INPUT_LABEL', { productName: labelProductName );
+    );
+    const productLabel = t('COVERAGE_ADJUSTER_PRODUCT_INPUT_LABEL', { productName: labelProductName });
 
-    if(loading){
+    if (loading) {
         return <LoadingIcon />;
     }
 
     const covSubHeaderText =
-coverageMaximumAmount && productMaxCoverageAmount && coverageMaximumAmount !== productMaxCoverageAmount
+        coverageMaximumAmount &&
+        productMaxCoverageAmount &&
+        coverageMaximumAmount !== productMaxCoverageAmount
             ? t('COVERAGE_ADJUSTER_DESCRIPTION_MAX_AMOUNT', {
                   subHeaderProductName,
                   coverageMaximumAmount: formatMoney(coverageMaximumAmount),
                   productMaxCoverageAmount: formatMoney(productMaxCoverageAmount),
-              }}
-               t('COVERAGE_ADJUSTER_DESCRIPTION');
+              })
+            : t('COVERAGE_ADJUSTER_DESCRIPTION');
 
     const frequencyLabel = getFrequencyLabel(billingFreq);
 
-    return(
-        >>
+    return (
+        <>
             <SCHeader>
-                {t('COVERAGE_ADJUSTER_HEADER',{
+                {t('COVERAGE_ADJUSTER_HEADER', {
                     initialCoverageAmount: formatMoney(initialCoverageAmt),
                     productName,
-                }}}
+                })}
             </SCHeader>
             <SCDisclaimer>{covSubHeaderText}</SCDisclaimer>
             <SCProductLabel>{productLabel}</SCProductLabel>
-            <ScSummaryLabel>{frequencyLabel}</ScSummaryLabel>
+            <SCSummaryLabel>{frequencyLabel}</SCSummaryLabel>
             <SCMoneyIncrement
                 id='tab-payment-slider-id'
                 name='tab-payment-slider'
@@ -130,15 +135,17 @@ coverageMaximumAmount && productMaxCoverageAmount && coverageMaximumAmount !== p
                 currentIndex={currentIndex}
                 valuesList={valuesList}
                 onChange={handleInputChange}
-            [>
-{currentIndex === 0 && <SCCoverageLimitLabel>{t('COVERAGE_MINIMUM_LIMIT_REACHED')}</SCCoverageLimitLabel>}
+            />
+            {currentIndex === 0 && (
+                <SCCoverageLimitLabel>{t('COVERAGE_MINIMUM_LIMIT_REACHED')}</SCCoverageLimitLabel>
+            )}
             {currentIndex === valuesList.length - 1 && (
-                <SCCoverageLimitLabel>{t('COVERAGE_MAXIMUM_LIMIT_REACHED')}
-            ]}
+                <SCCoverageLimitLabel>{t('COVERAGE_MAXIMUM_LIMIT_REACHED')}</SCCoverageLimitLabel>
+            )}
             <SCSummaryLabel>Coverage</SCSummaryLabel>
-            <scCoverageValue aria-live='polite' aria-atomic='true'>
+            <SCCoverageValue aria-live='polite' aria-atomic='true'>
                 <MoneyText dollarValue={coverageAmount} showDecimals />
-            </ScCoverageValue>
-        >[>
-    };
+            </SCCoverageValue>
+        </>
+    );
 };

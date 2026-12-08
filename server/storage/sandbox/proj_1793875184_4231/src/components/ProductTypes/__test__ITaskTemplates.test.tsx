@@ -11,9 +11,9 @@ jest.mock('react-router-dom', () => ({
 useParams: (): any => ({
 tenantId: 'Ae498e54-ce66-4189-9c89-5aa072833edA',
 productType: 'Auto',
-  }},
-useNavigate: () => mockPush,)
-}}];
+  }),
+useNavigate: () => mockPush,
+}));
 describe('TaskTemplates', () => {
 const fetchSpy = jest.spyOn(window, 'fetch');
 const tenantId = 'Ae498e54-ce66-4189-9c89-5aa072833edA';
@@ -35,8 +35,8 @@ mockedResponses.push({
 path,
 responsePromise: Promise.resolve(data),
 method,
-    }};
-});
+    });
+};
 
   const mockTaskTypeA = { id: 1, name: 'Become A Member' };
 const mockTaskTypeB = { id: 2, name: 'Funding' };
@@ -52,13 +52,13 @@ tenantId: 'tenantId',
   const mockTaskTypesFetch = (): void => {
 mockResponse('task-types?', {
 payload: [mockTaskTypeA, mockTaskTypeB],
-    }};
+    });
 };
 
   const mockTaskTemplatesFetch = (): void => {
 mockResponse('task-templates?productType=', {
 payload: [mockTaskTemplateA],
-    }};
+    });
 };
 
   const mockAllGetFetches = (): void => {
@@ -97,17 +97,17 @@ console.log(`Fetch request is not mocked ${config.method}: ${url}`);
 
       response.json = () => mockedResponse.responsePromise;
 return Promise.resolve(response);
-    }};
-  }};
+    });
+  });
 
   afterEach(() => {
 jest.clearAllMocks();
 mockPush.mockClear();
-  }};
+  });
 
   beforeAll(() => {
 Element.prototype.scrollTo = jest.fn();
-  }};
+  });
 
   const setInputValue = (input: HTMLElement, newValue: string): void => {
 fireEvent.change(input, { target: { value: newValue } });
@@ -119,7 +119,7 @@ render(<TaskTemplates />, { wrapper: MockContextWrapper });
 
     await screen.findByText('Please Wait...');
 await waitFor(() => expect(screen.queryAllByRole('row').length).toEqual(2));
-  }};
+  });
 
   it('Cancel changes', async () => {
 mockAllGetFetches();
@@ -137,7 +137,7 @@ fireEvent.click(discardButton);
 
     expect(mockPush).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-    ];
+    );
 }, 10000);
 
   it.skip('Cancel changes by navigating away', async () => {
@@ -145,7 +145,7 @@ mockAllGetFetches();
 
     render(<TaskTemplates />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -164,7 +164,7 @@ mockAllGetFetches();
 
     render(<TaskTemplates />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -173,8 +173,8 @@ fireEvent.click(cancelButton as HTMLElement);
 
     expect(mockPush).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-    ];
-  }};
+    );
+  });
 
   it('Update existing template', async () => {
 mockAllGetFetches();
@@ -184,11 +184,11 @@ mockResponse(
 payload: [{ saved: true }],
 },
 'PUT',
-    ];
+    );
 
     render(<TaskTemplates />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -203,9 +203,9 @@ fireEvent.click(saveButton as HTMLElement);
 await waitFor(() =>
 expect(mockPush).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-      ],
-    ];
-  }};
+      ),
+    );
+  });
 
   it('Add and save new template', async () => {
 mockAllGetFetches();
@@ -215,11 +215,11 @@ mockResponse(
 payload: [{ saved: true }],
 },
 'POST',
-    ];
+    );
 
     render(<TaskTemplates />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -238,9 +238,9 @@ fireEvent.click(saveButton as HTMLElement);
 expectFetchToBeCalledNTimes('task-templates', 'POST', 1);
 expect(capturedRequestConfigs[1].body).toBe(
 '{"id":"","title":"Some Title","typeId":"1","productType":"Auto"}',
-    ];
+    );
 expect(capturedRequestConfigs.length).toBe(2);
-  }};
+  });
 
   it('Validation error on template save', async () => {
 mockAllGetFetches();
@@ -250,11 +250,11 @@ mockResponse(
 payload: [{ saved: true }],
 },
 'POST',
-    ];
+    );
 
     const reports = render(<TaskTemplates />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -262,7 +262,7 @@ wrapper: MockContextWrapper,
 const buttons = await screen.findAllByRole('button');
 const addButton = buttons.find(
 ({ id }) => id === `add-task-template-button`,
-    ];
+    );
 expect(addButton);
 fireEvent.click(addButton as HTMLElement);
 
@@ -271,7 +271,7 @@ fireEvent.click(saveButton as HTMLElement);
 
     expectFetchToBeCalledNTimes('task-templates', 'POST', 1);
 expect(mockPush).toBeCalledTimes(0);
-  }};
+  });
 
   it('Delete existing template', async () => {
 mockAllGetFetches();
@@ -281,11 +281,11 @@ mockResponse(
 payload: [{ saved: true }],
 },
 'DELETE',
-    ];
+    );
 
     render(<TaskTemplates />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -300,26 +300,26 @@ fireEvent.click(saveButton as HTMLElement);
 await waitFor(() => expect(mockPush).toHaveBeenCalled());
 expect(mockPush).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-    ];
-  }};
+    );
+  });
 
   it('Handle no configured Task Types scenario', async () => {
 mockResponse('task-types?', {
 payload: [],
-    }};
+    });
 mockTaskTemplatesFetch();
 
     render(<TaskTemplates />, { wrapper: MockContextWrapper });
 await screen.findByText(
 'There are no Task Types configured for this product!',
-    ];
+    );
 
     const discardButton = await screen.findByText('OK');
 fireEvent.click(discardButton);
 
     expect(mockPush).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-    ];
+    );
 }, 3000);
 
   it('Handle server error test', async () => {
@@ -330,7 +330,7 @@ fetchSpy.mockRejectedValue(new Error('GetTaskTypes: network error'));
 
     const errorLabel = await screen.findByText(
 'Unable to process request at this time. Please try again later. If problem continues,please contact support.',
-    ];
+    );
 expect(errorLabel);
-  }};
-}};
+  });
+});

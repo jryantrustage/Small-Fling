@@ -15,10 +15,9 @@ import 'assets/scss/material-dashboard-pro-react.scss?v=1.8.0';
 import { TenantContainer } from 'layouts/TenantContainer';
 import { HomeContainer } from 'layouts/HomeContainer';
 
-[>>
->
-* @todo Update react router and adopt modern nested routes
->[
+/**
+ * @todo Update react router and adopt modern nested routes
+ */
 const RouterSwitch = (): JSX.Element => {
 const { routes, decisionRoutes } = useRoutes();
 const allRoutes = [...routes, ...decisionRoutes];
@@ -33,33 +32,33 @@ const otherRoutes = allRoutes.filter(({ isHomeRoute }) => !isHomeRoute);
 <Route path="/auth" Component={PingAuthHandler} />
 <Route path="/admin" Component={AdminLayout}>
 <Route path="/admin/home" Component={Home} />
-{homeRoutes.map(({ path, component: Component, props }) => (
-<Route
-path={path}
-Component={() => (
-<HomeContainer>
-<Component {...props} />
-</HomeContainer>
-            }}
-key={path}
-          [>
-        }]}
-{otherRoutes.map(
-({ path, component: Component, useTenantContainer, props }) => (
-<Route
-path={path}
-Component={() => (
-<TenantContainer useTenantContainer={useTenantContainer}>
-<Component {...props} />
-</TenantContainer>
-              }}
-key={path}
-/>
-          },
-        }}
+        {homeRoutes.map(({ path, component: Component, props }) => (
+          <Route
+            path={path}
+            Component={() => (
+              <HomeContainer>
+                <Component {...props} />
+              </HomeContainer>
+            )}
+            key={path}
+          />
+        ))}
+        {otherRoutes.map(
+          ({ path, component: Component, useTenantContainer, props }) => (
+            <Route
+              path={path}
+              Component={() => (
+                <TenantContainer useTenantContainer={useTenantContainer}>
+                  <Component {...props} />
+                </TenantContainer>
+              )}
+              key={path}
+            />
+          ),
+        )}
 </Route>
 </Routes>
-  ];
+  );
 };
 
 export { RouterSwitch };

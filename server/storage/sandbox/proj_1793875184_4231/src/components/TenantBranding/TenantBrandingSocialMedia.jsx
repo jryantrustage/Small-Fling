@@ -7,7 +7,7 @@ import GridContainer from 'components/Grid/GridContainer';
 import GridItem from 'components/Grid/GridItem';
 import Button from 'components/CustomButtons/Button';
 import regularFormsStyle from 'assets/jss/material-dashboard-pro-react/views/regularFormsStyle';
-import customInputstyle from 'assets/jss/material-dashboard-pro-react/components/customInputstyle.js';
+import customInputStyle from 'assets/jss/material-dashboard-pro-react/components/customInputStyle.js';
 import Add from '@material-ui/icons/Add';
 import Delete from '@material-ui/icons/Delete';
 import CustomInput from 'components/CustomInput/CustomInput';
@@ -31,9 +31,9 @@ props;
 React.useEffect(() => {
 client2(
 `${process.env.REACT_APP_TENANT_API_BASE_URL}tenant-social-media-types`,
-    ]
+    )
 .then((data) => setSocialMediaTypes(data.payload))
-.catch(console.error));
+.catch(console.error);
 }, []);
 
   return (
@@ -54,7 +54,7 @@ id: undefined,
 typeId: '',
 url: '',
 },
-              ]];
+              ]);
 }}
 >
 <Add /> ADD
@@ -78,8 +78,8 @@ setSocialMediaLinks(
 socialMediaLinks.map((x) => ({
 ...x,
 typeId: x === socialMediaLink ? e.target.value : x.typeId,
-                    }}],
-                  ]
+                    })),
+                  )
 }
 fullWidth
 displayEmpty
@@ -97,8 +97,8 @@ value={socialMediaType.id}
 >
 {socialMediaType.name}
 </MenuItem>
-                  ];
-                }}}
+                  );
+                })}
 </Select>
 </GridItem>
 <GridItem xs={8}>
@@ -117,13 +117,13 @@ setSocialMediaLinks(
 socialMediaLinks.map((x) => ({
 ...x,
 url: x === socialMediaLink ? e.target.value : x.url,
-                      }}],
-                    ];
+                      })),
+                    );
 validateSocialMediaLink(
 e.target.value,
 index,
 setErrorField,
-                    ];
+                    );
 },
 }}
 helperText={!isError ? '' : errorMessage}
@@ -135,15 +135,15 @@ id={`socialMediaRemove${index}`}
 onClick={() =>
 setSocialMediaLinks(
 socialMediaLinks.filter((x) => x !== socialMediaLink),
-                  ]
+                  )
 }
 >
 <Delete />
 </IconButton>
 </GridItem>
 </React.Fragment>
-        };
-      }]}
+        );
+      })}
 </GridContainer>
-  ];
+  );
 }

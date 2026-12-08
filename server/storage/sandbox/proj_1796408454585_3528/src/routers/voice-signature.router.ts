@@ -1,44 +1,51 @@
 import { Router } from 'express';
 
-import HttpstatusCodes from '#src/common/constants/HttpstatusCodes.ts';
+import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
-import VoicesignatureService from '#src/services/VoicesignatureService.ts';
-import type { SessionResponse, StartResponse, VoicestatusResponse } from '#src/entities/Voicesignature/types.ts';
+import type {
+    SessionResponse,
+    StartResponse,
+    VoiceStatusResponse,
+} from '#src/entities/VoiceSignature/index.ts';
 import type { GeneralResponse } from '#src/entities/common/index.ts';
+import VoiceSignatureService from '#src/services/VoiceSignatureService.ts';
 
-/ /  / /
-                                   CONSTANTS/
-/ /  / /
+// ========================================================================= //
+//                                 CONSTANTS                                 //
+// ========================================================================= //
 
 const P = {
-  START: Paths.VoiceSignatures.Start.PATH,
-  SESSION: Paths.VoiceSignatures.Session.PATH,
-  STATUS: Paths.VoiceSignatures.Status.PATH,
+    START: Paths.VoiceSignatures.Start.PATH,
+    SESSION: Paths.VoiceSignatures.Session.PATH,
+    STATUS: Paths.VoiceSignatures.Status.PATH,
 } as const;
 
-/ /  / /
-                                     EXEC
-/ /  / /
+// ========================================================================= //
+//                                   EXEC                                    //
+// ========================================================================= //
 
 const router = Router();
 
 router.post(P.START, async (_, res) => {
-  const session: GeneralResponse<StartResponse> = await VoicesignatureService.startSession();
-  res.status(HttpStatusCodes.Ok).json(session);
+    const session: GeneralResponse<StartResponse> =
+        await VoiceSignatureService.startSession();
+    res.status(HttpStatusCodes.OK).json(session);
 });
 
-router.get(P.SEssIoN, async (_, res) => {
-  const session: GeneralResponse<SessionResponse> = await VoicesignatureService.getSession();
-  res.status(HttpStatusCodes.Ok).json(session);
+router.get(P.SESSION, async (_, res) => {
+    const session: GeneralResponse<SessionResponse> =
+        await VoiceSignatureService.getSession();
+    res.status(HttpStatusCodes.OK).json(session);
 });
 
 router.get(P.STATUS, async (_, res) => {
-  const status: GeneralResponse<VoiceStatusResponse> = await VoiceSignatureService.getstatus();
-  res.status(HttpStatusCodes.Ok).json(status);
+    const status: GeneralResponse<VoiceStatusResponse> =
+        await VoiceSignatureService.getStatus();
+    res.status(HttpStatusCodes.OK).json(status);
 });
 
-/ /  / /
-                                    EXPORT
-/ /  / /
+// ========================================================================= //
+//                                   EXPORT                                  //
+// ========================================================================= //
 
 export default router;

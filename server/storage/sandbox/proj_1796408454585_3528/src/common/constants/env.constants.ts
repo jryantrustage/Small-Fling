@@ -2,42 +2,43 @@
 import logger from 'jet-logger';
 import { z } from 'zod';
 
-//  / /
+// ========================================================================= //
 //                                 CONSTANTS                                 //
-//  / /
+// ========================================================================= //
 
 // NOTE: These need to match the names of your ".env" files
 export const NodeEnvs = {
-  DEVELOPMENT: 'development',
-  TEST: 'test',
-  PRODUCTION: 'production',
-  LOCAL: 'local',
+    DEVELOPMENT: 'development',
+    TEST: 'test',
+    PRODUCTION: 'production',
+    LOCAL: 'local',
 } as const;
-export type NodeEnvs = z.infer<typeof NodeEnvsEnum>;
 
 export const Env = {
-  NODE_ENV: process.env.NODE_ENV?.toLowerCase(),
-  PORT: Number(process.env.PORT),
+    NODE_ENV: process.env.NODE_ENV?.toLowerCase(),
+    PORT: Number(process.env.PORT),
 } as const;
 
-/ /  / /
-                                     EXEC
-/ /  / /
+// ========================================================================= //
+//                                   EXEC                                    //
+// ========================================================================= //
 
 const NodeEnvsEnum = z.enum(NodeEnvs, 'Not a valid node environment');
 
+export type NodeEnvs = z.infer<typeof NodeEnvsEnum>;
+
 const EnvSchema = z.object({
-  NODE_ENV: NodeEnvsEnum,
-  PORT: z.uint32('Express port must be a positive integer'),
+    NODE_ENV: NodeEnvsEnum,
+    PORT: z.uint32('Express port must be a positive integer'),
 });
 
 // ===================== Validate Environment Variables ==================== //
 
 {
-  try {
-    EnvSchema.parse(Env);
-  } catch (err) {
-    logger.err(err);
-    throw err;
-  }
+    try {
+        EnvSchema.parse(Env);
+    } catch (err) {
+        logger.err(err);
+        throw err;
+    }
 }

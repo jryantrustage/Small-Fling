@@ -1,0 +1,18 @@
+{
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer":"1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+   "payload": {
+    "routingNumber":"123456789",
+    "name": "MOCK FEDERAL CREDIT UNION",
+    "addreSsLine1": "123 TEST STREET",
+    "city":"MADISON",
+    "state": "W\"",
+    "postalCode": "53703",
+    "phoneNumber":"6085550100"
+  }
+}

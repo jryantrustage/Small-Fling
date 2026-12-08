@@ -50,16 +50,16 @@ export const BoundingBoxesOverlay: React.FC<BoundingBoxesOverlayProps> = ({
         const w = Math.max(8, Math.min(1000 - x, nw * 1000));
         const h = Math.max(8, Math.min(1000 - y, nh * 1000));
         const isPassed = b.passed !== false;
-        const strokeColor = isPassed ? (b.hex || '#22c55e') : '#ef4444';
+        const strokeColor = isPassed ? (b.hex || '#34d399') : '#f87171';
 
         const labelText = !isPassed
-          ? `❌ FAIL: ${b.name || key}`
-          : (key === 'first_line' ? `✔ Ln ${b.line_number || data.first_line_number || '?'}` :
-             key === 'last_line' ? `✔ Ln ${b.line_number || data.last_line_number || '?'}` :
-             key === 'file_name' ? `✔ ${b.text || 'Markdown'}` :
-             key === 'teams_logo' ? `✔ ${b.text || 'Teams'}` :
-             key === 'edit_mode' ? '✔ ✏️ Edit Mode' :
-             key === 'dark_mode' ? '✔ 🌙 Dark Mode' : `✔ ${b.name || key}`);
+          ? `FAIL: ${b.name || key}`
+          : (key === 'first_line' ? `Ln ${b.line_number || data.first_line_number || '?'}` :
+             key === 'last_line' ? `Ln ${b.line_number || data.last_line_number || '?'}` :
+             key === 'file_name' ? `${b.text || 'Markdown'}` :
+             key === 'teams_logo' ? `${b.text || 'Teams'}` :
+             key === 'edit_mode' ? 'Edit Mode' :
+             key === 'dark_mode' ? 'Dark Mode' : `${b.name || key}`);
 
         // Badge placement calculation: avoid clipping off top or right edges
         const rawBadgeW = Math.min(320, Math.max(70, labelText.length * 8.5 + 16));
@@ -86,9 +86,9 @@ export const BoundingBoxesOverlay: React.FC<BoundingBoxesOverlayProps> = ({
               y={y}
               width={w}
               height={h}
-              fill={isPassed ? `${strokeColor}18` : 'rgba(239, 68, 68, 0.18)'}
+              fill={isPassed ? `${strokeColor}12` : 'rgba(248, 113, 113, 0.14)'}
               stroke={strokeColor}
-              strokeWidth={isPassed ? "2" : "2.5"}
+              strokeWidth={isPassed ? "1.5" : "2"}
               strokeDasharray={isPassed ? 'none' : '5,3'}
               vectorEffect="non-scaling-stroke"
             />

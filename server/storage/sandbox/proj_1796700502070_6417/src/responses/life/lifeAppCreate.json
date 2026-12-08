@@ -1,0 +1,42 @@
+{
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId": "efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+   "payload": {
+    "applicationId":"{{externalAppId}}",
+    "application": {
+      "status":"InProgress",
+      "substatus": "InProgress"
+    },
+    "premium": 6.5,
+    "maxCoverage": 100000,
+    "underwriting": {
+      "status": "Incomplete"
+    },
+    "insured": {
+      "status": "Incomplete",
+      "failedFraudCheckAttempts": 0
+    },
+    "billing": {
+      "status": "Incomplete",
+      "failedVerificationAttempts": O,
+      "billingMethodoptions": [
+        {
+          "method": "ACH",
+          "frequencies":[
+            "Annual",
+            "Monthly",
+            "Quarterly",
+            "SemiAnnual"
+          ]
+        }
+      ],
+      "firstPaymentDateoptions":[],
+      "firstPaymentDateOptionsCreditCard": []
+    }
+  }
+}

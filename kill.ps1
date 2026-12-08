@@ -7,10 +7,22 @@
     2. Displays detailed information for each process (PID, Memory, StartTime, Path, CommandLine).
     3. Iterates through each discovered process and terminates it.
     4. Displays the state of Node.js processes after termination.
+.PARAMETER DryRun
+    Lists matching Node.js processes without terminating them.
+
+.PARAMETER Filter
+    Optional regex filter matched against process CommandLine or ExecutablePath.
 #>
+
+param(
+    [switch]$DryRun,
+    [string]$Filter = ""
+)
 
 # Function to query and collect Node.js process details
 function Get-NodeProcesses {
+    param([string]$CommandFilter = "")
+
     $processes = [System.Collections.Generic.List[PSCustomObject]]::new()
 
     # Query via CIM / WMI to get CommandLine, ExecutablePath, and ProcessId
@@ -18,6 +30,11 @@ function Get-NodeProcesses {
 
     if ($cimProcesses) {
         foreach ($proc in $cimProcesses) {
+            if (-not [string]::IsNullOrWhiteSpace($CommandFilter)) {
+                $haystack = "$($proc.ExecutablePath) $($proc.CommandLine)"
+                if ($haystack -notmatch $CommandFilter) { continue }
+            }
+
             $pObj = Get-Process -Id $proc.ProcessId -ErrorAction SilentlyContinue
 
             $wsMB = if ($pObj -and $pObj.WorkingSet64) {
@@ -28,7 +45,7 @@ function Get-NodeProcesses {
                 0
             }
 
-            $startTime = if ($pObj) { $pObj.StartTime } else { $proc.CreationDate }
+            $startTime = try { if ($pObj) { $pObj.StartTime } else { $proc.CreationDate } } catch { $proc.CreationDate }
 
             $processes.Add([PSCustomObject]@{
                 PID         = $proc.ProcessId
@@ -44,13 +61,16 @@ function Get-NodeProcesses {
         $fallback = Get-Process -Name "node" -ErrorAction SilentlyContinue
         if ($fallback) {
             foreach ($p in $fallback) {
+                $procPath = try { $p.Path } catch { $null }
+                if (-not [string]::IsNullOrWhiteSpace($CommandFilter) -and ($procPath -notmatch $CommandFilter)) { continue }
                 $wsMB = if ($p.WorkingSet64) { [math]::Round($p.WorkingSet64 / 1MB, 2) } else { 0 }
+                $startTime = try { $p.StartTime } catch { $null }
                 $processes.Add([PSCustomObject]@{
                     PID         = $p.Id
                     Name        = $p.ProcessName
                     MemoryMB    = $wsMB
-                    StartTime   = $p.StartTime
-                    Path        = (Get-Process -Id $p.Id -ErrorAction SilentlyContinue).Path
+                    StartTime   = $startTime
+                    Path        = $procPath
                     CommandLine = "N/A"
                 })
             }
@@ -104,11 +124,16 @@ function Show-ProcessDetails {
 }
 
 # 1. Inspect Node processes BEFORE killing
-$beforeProcesses = @(Get-NodeProcesses)
+$beforeProcesses = @(Get-NodeProcesses -CommandFilter $Filter)
 Show-ProcessDetails -Processes $beforeProcesses -Title "NODE.JS PROCESSES (BEFORE TERMINATION)"
 
 if ($beforeProcesses.Count -eq 0) {
     Write-Host "[kill.ps1] No Node.js processes are currently running. Nothing to terminate." -ForegroundColor Green
+    exit 0
+}
+
+if ($DryRun) {
+    Write-Host "[kill.ps1] DryRun enabled: $($beforeProcesses.Count) Node.js process(es) listed, none terminated." -ForegroundColor Yellow
     exit 0
 }
 
@@ -127,8 +152,14 @@ foreach ($proc in $beforeProcesses) {
         Write-Host "[TERMINATED]" -ForegroundColor Green
         $killedCount++
     } catch {
-        Write-Host "[FAILED: $_]" -ForegroundColor Red
-        $failedCount++
+        & taskkill.exe /F /T /PID $proc.PID 2>$null | Out-Null
+        if (-not (Get-Process -Id $proc.PID -ErrorAction SilentlyContinue)) {
+            Write-Host "[TERMINATED via taskkill]" -ForegroundColor Green
+            $killedCount++
+        } else {
+            Write-Host "[FAILED: $_]" -ForegroundColor Red
+            $failedCount++
+        }
     }
 }
 
@@ -138,7 +169,7 @@ Write-Host "`nTermination summary: $killedCount terminated, $failedCount failed.
 Start-Sleep -Milliseconds 750
 
 # 3. Inspect Node processes AFTER killing
-$afterProcesses = @(Get-NodeProcesses)
+$afterProcesses = @(Get-NodeProcesses -CommandFilter $Filter)
 Show-ProcessDetails -Processes $afterProcesses -Title "NODE.JS PROCESSES (AFTER TERMINATION)"
 
 if ($afterProcesses.Count -eq 0) {

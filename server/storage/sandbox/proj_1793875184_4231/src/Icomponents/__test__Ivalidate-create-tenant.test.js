@@ -47,7 +47,7 @@ addCountry: '',
 defaultZipCode: '11111',
 homeBanking: '',
 };
-}};
+});
 
 test('Validate save draft', () => {
 const activatingTenant = false;
@@ -84,7 +84,7 @@ newTenant.contractNumber = '12345678';
   expect(
 validation.validateAllFields(activatingTenant, newTenant, mockSetter),
 ).toBe(false);
-}};
+});
 
 test('Validate save active tenant', () => {
 const activatingTenant = true;
@@ -158,25 +158,25 @@ newTenant.numberOfMembers = '1';
   expect(
 validation.validateAllFields(activatingTenant, newTenant, mockSetter),
 ).toBe(true);
-}};
+});
 
 test('Validate tenant type', () => {
 const activatingTenant = false;
 
   expect(validation.validateTenantType(activatingTenant, '', mockSetter)).toBe(
 true,
-  ];
+  );
 expect(validation.validateTenantType(!activatingTenant, '', mockSetter)).toBe(
 false,
-  ];
+  );
 
   expect(validation.validateTenantType(activatingTenant, '1', mockSetter)).toBe(
 true,
-  ];
+  );
 expect(
 validation.validateTenantType(!activatingTenant, '1', mockSetter),
 ).toBe(true);
-}};
+});
 
 test('Validate CUIC Customer Number', () => {
 const activatingTenant = false;
@@ -193,7 +193,7 @@ validation.validateCuicCustomerNumber(
 activatingTenant,
 '12345',
 mockSetter,
-    ],
+    ),
 ).toBe(true);
 
   // must be a number
@@ -203,7 +203,7 @@ validation.validateCuicCustomerNumber(!activatingTenant, 'abc', mockSetter),
 expect(
 validation.validateCuicCustomerNumber(activatingTenant, 'abc', mockSetter),
 ).toBe(false);
-}};
+});
 
 test('Validate number formatting', () => {
 expect(validation.validateAssetRank(null, mockSetter)).toBe(true); // optional
@@ -214,19 +214,19 @@ expect(validation.validateAssetRank('1.1', mockSetter)).toBe(false);
 
   // must be numeric
 expect(validation.validateAssetSize('abc', mockSetter)).toBe(false);
-}};
+});
 
 test('Validate character lengths', () => {
 expect(validation.validateSurvivingContractNumber('1234', mockSetter)).toBe(
 false,
-  ];
+  );
 expect(
 validation.validateSurvivingContractNumber('12345678', mockSetter),
 ).toBe(true);
 
   expect(validation.validateMembershipClassCode('12345678', mockSetter)).toBe(
 false,
-  ];
+  );
 expect(validation.validateMembershipClassCode('1234', mockSetter)).toBe(true);
 
   expect(
@@ -235,4 +235,4 @@ validation.validateCuicCustomerNumber(true, '1234567890123456', mockSetter),
 expect(
 validation.validateCuicCustomerNumber(true, '123456789012345', mockSetter),
 ).toBe(true);
-}};
+});

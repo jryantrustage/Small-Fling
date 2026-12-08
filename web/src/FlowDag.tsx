@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Play, Check, AlertTriangle, RotateCw, Sliders, Zap, Lock, Unlock,
-  ChevronRight, Sparkles, X, Activity, GitCompare, Network
+  ChevronRight, ChevronDown, ChevronUp, Sparkles, X, Activity, GitCompare, Network
 } from 'lucide-react';
 import type { ProjectData } from './types';
 import type {
@@ -63,13 +63,15 @@ export interface FlowDagProps {
 interface RibbonStepConfig {
   id: string;
   stepNum: number;
+  stepBadge?: string;
   label: string;
   phase: 0 | 1 | 2 | 3;
 }
 
 const RIBBON_STEPS: RibbonStepConfig[] = [
-  // Phase 0 — Bundle Detect (Part Content Details & Queue)
-  { id: 'markdown_file_change', stepNum: 0, label: '0. Bundle Detect', phase: 0 },
+  // Phase 0 — Bundle Detect (Queue & Triggered Multi-Part Header OCR)
+  { id: 'markdown_file_change', stepNum: 0, stepBadge: '0', label: '0. Bundle Detect', phase: 0 },
+  { id: 'part_metadata_scan', stepNum: 0.5, stepBadge: '0b', label: '0b. Part Metadata', phase: 0 },
   // Phase I — Initialize
   { id: 'init_end', stepNum: 1, label: '1. EOF Total Lines', phase: 1 },
   { id: 'reset_home', stepNum: 2, label: '2. Home Line 1', phase: 1 },
@@ -77,6 +79,7 @@ const RIBBON_STEPS: RibbonStepConfig[] = [
   { id: 'frame_acquire', stepNum: 3, label: '3. Screen Capture', phase: 2 },
   { id: 'local_ai_ocr', stepNum: 4, label: '4. AI OCR', phase: 2 },
   { id: 'frame_ocr', stepNum: 5, label: '5. Line Pos Verify', phase: 2 },
+  { id: 'file_marker_detect', stepNum: 5.5, stepBadge: '5b', label: '5b. File Marker', phase: 2 },
   { id: 'arrow_down', stepNum: 6, label: '6. Pacer Down', phase: 2 },
   { id: 'verification_trigger', stepNum: 7, label: '7. Trigger', phase: 2 },
   { id: 'document_assemble', stepNum: 8, label: '8. Assemble', phase: 2 },
@@ -96,6 +99,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   onRefresh,
   selectedNodeId,
   onSelectNodeId,
+  isMinimized = false,
+  onToggleMinimize,
   desktopKeyboardProhibited = true,
   onToggleProhibitKeyboard,
   onOpenAnalyzerSurface,
@@ -146,7 +151,17 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     return () => window.clearInterval(timer);
   }, [fetchDagStatus, activeProjectId]);
 
-  // Close compact popover on outside click
+  // Close init-progress-guard-modal on Escape
+  useEffect(() => {
+    if (!showInitProgressGuardModal) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowInitProgressGuardModal(false);
+    };
+    window.addEventListener('keydown', handleEsc);
+    return () => window.removeEventListener('keydown', handleEsc);
+  }, [showInitProgressGuardModal]);
+
+  // Close compact popover on outside click or Escape
   useEffect(() => {
     if (!popoverNodeId) return;
     const handleOutside = (e: MouseEvent) => {
@@ -154,8 +169,15 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         setPopoverNodeId(null);
       }
     };
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPopoverNodeId(null);
+    };
     document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
   }, [popoverNodeId]);
 
   const handleClickStep = (nodeId: string) => {
@@ -441,13 +463,21 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const isPhase2Active =
     runningPhase === 2 ||
     Boolean(loopDiag?.loop_running) ||
-    ['frame_acquire', 'local_ai_ocr', 'frame_ocr', 'arrow_down', 'verification_trigger', 'document_assemble', 'batch_frames_ocr'].some(
+    ['frame_acquire', 'local_ai_ocr', 'frame_ocr', 'file_marker_detect', 'arrow_down', 'verification_trigger', 'document_assemble', 'batch_frames_ocr'].some(
       (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
     );
   const isPhase1Active =
     runningPhase === 1 ||
     ['init_end', 'reset_home'].some((id) => getStepStatus(id).isRunning || getStepStatus(id).isActive);
-  const isPhase0Active = runningPhase === 0 || getStepStatus('markdown_file_change').isRunning;
+  const isPhase0Active =
+    runningPhase === 0 ||
+    ['markdown_file_change', 'part_metadata_scan'].some((id) => getStepStatus(id).isRunning || getStepStatus(id).isActive);
+
+  // Live Phase II active bundle page & CODESCAN_FILE_START details (always queryable during DAG 2 loop)
+  const fileMarkerNodeState = dagStatus?.dag?.nodes?.file_marker_detect || {};
+  const liveScanPage = fileMarkerNodeState.current_scan_page || dagStatus?.current_scan_page || null;
+  const liveActiveFileMarker = fileMarkerNodeState.active_file_marker || dagStatus?.active_file_marker || null;
+  const partMetadataNodeState = dagStatus?.dag?.nodes?.part_metadata_scan || {};
 
   const p0ToP1Linked = isEdgeConnected('markdown_file_change', 'init_end');
   const p1ToP2Linked = isEdgeConnected('reset_home', 'frame_acquire');
@@ -482,6 +512,27 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             >
               Resume Ln {autoResumeTopLine.toLocaleString()}
             </span>
+          )}
+          {phaseNum === 2 && (liveActiveFileMarker || liveScanPage) && (
+            <button
+              type="button"
+              className="dag-phase-mini-link-btn"
+              data-testid="live-file-marker-chip"
+              onClick={() => handleClickStep('file_marker_detect')}
+              title={
+                liveActiveFileMarker
+                  ? `Part ${liveScanPage?.part_number ?? liveActiveFileMarker.part_number ?? 1}/${liveScanPage?.total_parts ?? liveActiveFileMarker.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? liveActiveFileMarker.page_index ?? 1}\npath: ${liveActiveFileMarker.path}\ntype: ${liveActiveFileMarker.type} · size: ${liveActiveFileMarker.size} B · lines: ${liveActiveFileMarker.lines} · chars: ${liveActiveFileMarker.chars}\n(Click to inspect File Marker node 5b)`
+                  : `Part ${liveScanPage?.part_number ?? 1}/${liveScanPage?.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? 1} · Ln ${liveScanPage?.top_line ?? 1}–${liveScanPage?.bottom_line ?? 0}`
+              }
+              style={{ maxWidth: '250px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+            >
+              <span>
+                {liveScanPage ? `Pt ${liveScanPage.part_number}/${liveScanPage.total_parts} Pg ${liveScanPage.page_index}` : ''}
+                {liveActiveFileMarker
+                  ? ` · ${liveActiveFileMarker.file_number ? `#${liveActiveFileMarker.file_number} ` : ''}${liveActiveFileMarker.short_name || liveActiveFileMarker.path} (${liveActiveFileMarker.lines}L)`
+                  : ''}
+              </span>
+            </button>
           )}
           {phaseNum === 3 && phase3Scores && (
             <div className="dag-phase3-score-strip" data-testid="dag-phase3-score-strip">
@@ -571,16 +622,16 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                             : undefined
                         }
                       >
-                        {step.stepNum}
+                        {step.stepBadge || step.stepNum}
                       </span>
-                      <span className="dag-node-step-name">{step.label.replace(/^\d+\.\s*/, '')}</span>
+                      <span className="dag-node-step-name">{step.label.replace(/^\d+[a-z]?\.\s*/i, '')}</span>
                     </div>
                     {isRunning ? (
-                      <RotateCw size={10} className="spin" color="#ff9100" />
+                      <RotateCw size={10} className="spin" color="var(--color-warning)" />
                     ) : st.isError ? (
-                      <AlertTriangle size={10} color="#f85149" />
+                      <AlertTriangle size={10} color="var(--color-danger)" />
                     ) : st.isDone ? (
-                      <Check size={10} color="#00ff9d" />
+                      <Check size={10} color="var(--color-primary)" />
                     ) : null}
                   </div>
                   <div className="dag-node-bottom-row">
@@ -590,18 +641,18 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                     <span
                       style={{
                         fontSize: '8px',
-                        fontWeight: 800,
+                        fontWeight: 700,
                         letterSpacing: '0.3px',
                         color: isRunning
-                          ? '#ff9100'
+                          ? 'var(--color-warning)'
                           : st.isError
-                          ? '#f85149'
+                          ? 'var(--color-danger)'
                           : st.isDone
-                          ? '#00ff9d'
-                          : '#6e7681',
+                          ? 'var(--color-primary)'
+                          : 'var(--text-faint)',
                       }}
                     >
-                      {isRunning ? '🔥 ACTIVE' : st.statusLabel || 'IDLE'}
+                      {isRunning ? 'ACTIVE' : st.statusLabel || 'IDLE'}
                     </span>
                   </div>
                 </button>
@@ -622,16 +673,16 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                       <path
                         d="M 1 5 L 11 5"
                         fill="none"
-                        stroke={!intraConnected ? '#f85149' : isRunning ? '#ff9100' : phaseAccent}
-                        strokeWidth={isRunning ? 2 : 1.5}
-                        strokeOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.65}
+                        stroke={!intraConnected ? '#f87171' : isRunning ? '#eab308' : phaseAccent}
+                        strokeWidth={isRunning ? 1.8 : 1.4}
+                        strokeOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.55}
                         strokeDasharray={!intraConnected ? '2 2' : isRunning ? '3 2' : 'none'}
                         className={isRunning && intraConnected ? 'dag-wire-active' : ''}
                       />
                       <polygon
                         points="11,2 15.5,5 11,8"
-                        fill={!intraConnected ? '#f85149' : isRunning ? '#ff9100' : phaseAccent}
-                        fillOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.75}
+                        fill={!intraConnected ? '#f87171' : isRunning ? '#eab308' : phaseAccent}
+                        fillOpacity={!intraConnected ? 0.85 : isRunning ? 1 : 0.68}
                       />
                     </svg>
                   </button>
@@ -644,82 +695,153 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     );
   };
 
+  const activeRunningStep = RIBBON_STEPS.find((s) => {
+    const st = getStepStatus(s.id);
+    return runningNodeId === s.id || st.isRunning || st.isActive;
+  });
+  const activePopoverPhase = popoverNodeId
+    ? RIBBON_STEPS.find((s) => s.id === popoverNodeId)?.phase
+    : undefined;
+
   return (
-    <div className="dag-pipeline-ribbon-wrapper" data-testid="interactive-dag-ribbon">
-      <div className="dag-pipeline-ribbon">
-        {renderPhaseGroup(0, 'Phase 0 — Bundle Detect', '#d2a8ff')}
-        <SurfaceFlowConnector
-          variant="phase-bridge"
-          fromLabel="P0"
-          toLabel="P1"
-          isConnected={p0ToP1Linked}
-          isActive={isPhase0Active || isPhase1Active}
-          isToggling={togglingEdgeKey === 'markdown_file_change->init_end'}
-          accentColor="#a371f7"
-          onClick={() => handleToggleConnectorByPair('markdown_file_change', 'init_end', !p0ToP1Linked)}
-          testId="dag-bridge-p0-p1"
-        />
-        {renderPhaseGroup(1, 'Phase I — Initialize', '#58a6ff')}
-        <SurfaceFlowConnector
-          variant="phase-bridge"
-          fromLabel="P1"
-          toLabel="P2"
-          isConnected={p1ToP2Linked}
-          isActive={isPhase1Active || isPhase2Active}
-          isToggling={togglingEdgeKey === 'reset_home->frame_acquire'}
-          accentColor="#00ff9d"
-          onClick={() => handleToggleConnectorByPair('reset_home', 'frame_acquire', !p1ToP2Linked)}
-          testId="dag-bridge-p1-p2"
-        />
-        {renderPhaseGroup(2, 'Phase II — Capture & OCR Loop', '#00ff9d')}
-        <SurfaceFlowConnector
-          variant="phase-bridge"
-          fromLabel="P2 · OCR"
-          toLabel="P3 · FIX"
-          isConnected={p2ToP3Linked}
-          isActive={isPhase3Active || (isProjectCompleted && p2ToP3Linked)}
-          isToggling={togglingEdgeKey === 'document_assemble->markdown_tag_parser'}
-          accentColor="#38bdf8"
-          statusText={
-            !p2ToP3Linked
-              ? 'PAUSED'
-              : isPhase3Active
-              ? 'PRE-FIXING'
-              : isProjectCompleted
-              ? 'AUTO-LINK'
-              : 'PRE-CHECK'
-          }
-          title={
-            p2ToP3Linked
-              ? 'Phase II ➔ Phase III Handoff LINKED: When Phase II completes, auto-triggers Pre-Compile OCR Substitutions, Part→File→Gutter Correlation, Diff View & Dual Scoring. Click to sever.'
-              : 'Phase II ➔ Phase III Handoff SEVERED. Click to enable automatic pre-compile OCR validation upon Phase II completion.'
-          }
-          onClick={() =>
-            handleToggleConnectorByPair('document_assemble', 'markdown_tag_parser', !p2ToP3Linked)
-          }
-          secondaryActionLabel={
-            phase3Scores
-              ? `⚡ Diff (${phase3Scores.counts?.total_fixes_applied ?? 0})`
-              : isProjectCompleted
-              ? '▶ Pre-Fix'
-              : undefined
-          }
-          secondaryActionTitle={
-            phase3Scores
-              ? `Open OCR Diff View (Raw OCR ${phase3Scores.raw_ocr_score_pct}% ➔ Corrected ${phase3Scores.correction_score_pct}%)`
-              : 'Run Phase III Pre-Compile OCR Substitutions & Open Diff View'
-          }
-          onSecondaryAction={() => {
-            if (phase3Scores) {
-              onOpenAnalyzerSurface?.('diff');
-            } else {
-              handleRunPhase3AndOpenDiff();
-            }
-          }}
-          testId="dag-bridge-p2-p3"
-        />
-        {renderPhaseGroup(3, 'Phase III — Pre-Compile OCR, AST & Sandbox', '#38bdf8')}
-      </div>
+    <div
+      className={`dag-pipeline-ribbon-wrapper ${isMinimized ? 'minimized' : ''}`}
+      data-testid="interactive-dag-ribbon"
+    >
+      {isMinimized ? (
+        <div className="dag-ribbon-collapsed-bar">
+          <div className="dag-ribbon-collapsed-left">
+            <span
+              className="dag-phase-dot"
+              style={{
+                background: activeRunningStep
+                  ? 'var(--color-warning)'
+                  : isProjectCompleted
+                  ? 'var(--color-primary)'
+                  : 'var(--color-cyan)',
+              }}
+            />
+            <span style={{ fontWeight: 700, color: 'var(--text-main)' }}>Pipeline DAG</span>
+            <span style={{ color: 'var(--text-muted)' }}>
+              {activeRunningStep
+                ? `Active: ${activeRunningStep.label}`
+                : isProjectCompleted
+                ? 'Phase II Complete — 100% EOF'
+                : frontierBottomLine > 0
+                ? `Frontier Ln ${frontierBottomLine.toLocaleString()}${targetTotalLines > 0 ? ` / ${targetTotalLines.toLocaleString()}` : ''}`
+                : 'Ready (4 Phases · 15 Nodes)'}
+            </span>
+            {phase3Scores && (
+              <span className="dag-phase-telemetry-chip emerald">
+                OCR {phase3Scores.raw_ocr_score_pct.toFixed(1)}% → FIX {phase3Scores.correction_score_pct.toFixed(1)}%
+              </span>
+            )}
+          </div>
+          <div className="dag-ribbon-collapsed-right">
+            {onToggleMinimize && (
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={onToggleMinimize}
+                style={{ padding: '2px 8px', fontSize: '10.5px' }}
+                title="Expand full 4-phase DAG pipeline ribbon"
+              >
+                <ChevronDown size={12} />
+                <span>Expand DAG</span>
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
+          <div className="dag-pipeline-ribbon" style={{ flex: 1, minWidth: 0 }}>
+            {renderPhaseGroup(0, 'Phase 0 — Bundle Detect', '#a78bfa')}
+            <SurfaceFlowConnector
+              variant="phase-bridge"
+              fromLabel="P0"
+              toLabel="P1"
+              isConnected={p0ToP1Linked}
+              isActive={isPhase0Active || isPhase1Active}
+              isToggling={togglingEdgeKey === 'markdown_file_change->init_end'}
+              accentColor="#a78bfa"
+              onClick={() => handleToggleConnectorByPair('markdown_file_change', 'init_end', !p0ToP1Linked)}
+              testId="dag-bridge-p0-p1"
+            />
+            {renderPhaseGroup(1, 'Phase I — Initialize', '#60a5fa')}
+            <SurfaceFlowConnector
+              variant="phase-bridge"
+              fromLabel="P1"
+              toLabel="P2"
+              isConnected={p1ToP2Linked}
+              isActive={isPhase1Active || isPhase2Active}
+              isToggling={togglingEdgeKey === 'reset_home->frame_acquire'}
+              accentColor="#34d399"
+              onClick={() => handleToggleConnectorByPair('reset_home', 'frame_acquire', !p1ToP2Linked)}
+              testId="dag-bridge-p1-p2"
+            />
+            {renderPhaseGroup(2, 'Phase II — Capture & OCR Loop', '#34d399')}
+            <SurfaceFlowConnector
+              variant="phase-bridge"
+              fromLabel="P2 · OCR"
+              toLabel="P3 · FIX"
+              isConnected={p2ToP3Linked}
+              isActive={isPhase3Active || (isProjectCompleted && p2ToP3Linked)}
+              isToggling={togglingEdgeKey === 'document_assemble->markdown_tag_parser'}
+              accentColor="#60a5fa"
+              statusText={
+                !p2ToP3Linked
+                  ? 'PAUSED'
+                  : isPhase3Active
+                  ? 'PRE-FIXING'
+                  : isProjectCompleted
+                  ? 'AUTO-LINK'
+                  : 'PRE-CHECK'
+              }
+              title={
+                p2ToP3Linked
+                  ? 'Phase II ➔ Phase III Handoff LINKED: When Phase II completes, auto-triggers Pre-Compile OCR Substitutions, Part→File→Gutter Correlation, Diff View & Dual Scoring. Click to sever.'
+                  : 'Phase II ➔ Phase III Handoff SEVERED. Click to enable automatic pre-compile OCR validation upon Phase II completion.'
+              }
+              onClick={() =>
+                handleToggleConnectorByPair('document_assemble', 'markdown_tag_parser', !p2ToP3Linked)
+              }
+              secondaryActionLabel={
+                phase3Scores
+                  ? `Diff (${phase3Scores.counts?.total_fixes_applied ?? 0})`
+                  : isProjectCompleted
+                  ? 'Pre-Fix'
+                  : undefined
+              }
+              secondaryActionTitle={
+                phase3Scores
+                  ? `Open OCR Diff View (Raw OCR ${phase3Scores.raw_ocr_score_pct}% ➔ Corrected ${phase3Scores.correction_score_pct}%)`
+                  : 'Run Phase III Pre-Compile OCR Substitutions & Open Diff View'
+              }
+              onSecondaryAction={() => {
+                if (phase3Scores) {
+                  onOpenAnalyzerSurface?.('diff');
+                } else {
+                  handleRunPhase3AndOpenDiff();
+                }
+              }}
+              testId="dag-bridge-p2-p3"
+            />
+            {renderPhaseGroup(3, 'Phase III — Pre-Compile OCR, AST & Sandbox', '#60a5fa')}
+          </div>
+          {onToggleMinimize && (
+            <button
+              type="button"
+              className="ui-icon-btn"
+              onClick={onToggleMinimize}
+              style={{ flexShrink: 0, marginTop: '2px' }}
+              title="Collapse DAG ribbon to a compact 1-line summary bar"
+              aria-label="Collapse DAG ribbon"
+            >
+              <ChevronUp size={13} />
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Phase II Completed Post-Scan Handoff Panel -> Phase III (Generate Tree -> Pattern Fix-Up -> Compile & Image Root-Cause) */}
       {isProjectCompleted && loopDiag && !loopDiag.loop_running && (
@@ -736,32 +858,22 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               <span className="phase-handoff-stats">
                 {loopDiag.target_total_lines.toLocaleString()} lines • {loopDiag.captured_frames_count?.toLocaleString() || 0} frames
               </span>
-              {phase3Scores && (
-                <>
-                  <span className="dag-phase-telemetry-chip cyan">
-                    Raw OCR: {phase3Scores.raw_ocr_score_pct.toFixed(1)}% ({phase3Scores.raw_ocr_grade})
-                  </span>
-                  <span className="dag-phase-telemetry-chip emerald">
-                    Fix Score: {phase3Scores.correction_score_pct.toFixed(1)}% ({phase3Scores.correction_grade})
-                  </span>
-                </>
-              )}
             </div>
 
-            {/* Visual Next-Phase Pipeline Stepper explaining Phase III workflow */}
+            {/* Compact Phase III workflow stepper */}
             <div className="phase-handoff-next-flow" data-testid="phase3-next-steps-strip">
-              <span className="phase-handoff-next-lbl">NEXT · PHASE III:</span>
+              <span className="phase-handoff-next-lbl">PHASE III:</span>
               <span className={`phase-handoff-stage-pill ${phase3Scores ? 'done' : 'ready'}`}>
-                1. Bundle MD → VFS Tree &amp; Attr Check
+                1. VFS &amp; Attrs
               </span>
-              <span className="phase-handoff-arrow">➔</span>
+              <span className="phase-handoff-arrow">→</span>
               <span className={`phase-handoff-stage-pill ${phase3Scores && (phase3Scores.counts?.pre_compile_fixes ?? 0) > 0 ? 'done' : 'ready'}`}>
-                2. Pattern Fix-Up &amp; Heal
+                2. Pattern Fix
                 {phase3Scores ? ` (${(phase3Scores.counts?.pre_compile_fixes ?? 0).toLocaleString()})` : ''}
               </span>
-              <span className="phase-handoff-arrow">➔</span>
+              <span className="phase-handoff-arrow">→</span>
               <span className={`phase-handoff-stage-pill ${phase3Scores && (phase3Scores.counts?.remaining_compiler_errors ?? 1) === 0 ? 'done' : 'ready'}`}>
-                3. Compile &amp; Image Root-Cause Heal
+                3. Compile Heal
               </span>
             </div>
           </div>
@@ -773,15 +885,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               onClick={handleRunPhase3AndOpenDiff}
               disabled={runningPhase === 3}
               data-testid="run-phase3-preflight-btn"
-              style={{
-                padding: '5px 11px',
-                fontSize: '11px',
-                fontWeight: 800,
-                background: 'linear-gradient(135deg, #0284c7, #10b981)',
-                borderColor: '#38bdf8',
-                color: '#ffffff',
-                boxShadow: '0 0 12px rgba(56, 189, 248, 0.35)',
-              }}
+              style={{ padding: '4px 10px', fontSize: '11px' }}
               title="Run Phase III: Generate VFS files from stitched bundle markdown, compare CODESCAN size/lines/chars, apply OCR pattern fixes & image-backed compile heal"
             >
               {runningPhase === 3 ? <RotateCw size={11} className="spin" /> : <Sparkles size={11} />}
@@ -794,14 +898,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   className="btn btn-sm btn-outline"
                   onClick={() => onOpenAnalyzerSurface('bridge')}
                   data-testid="open-md-vfs-bridge-banner-btn"
-                  style={{
-                    padding: '4px 10px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    borderColor: 'rgba(0, 255, 157, 0.5)',
-                    color: '#00ff9d',
-                    background: 'rgba(0, 255, 157, 0.1)',
-                  }}
+                  style={{ padding: '4px 9px', fontSize: '11px' }}
                 >
                   <Network size={11} />
                   <span>MD ↔ VFS Bridge</span>
@@ -811,14 +908,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   className="btn btn-sm btn-outline"
                   onClick={() => onOpenAnalyzerSurface('diff')}
                   data-testid="open-ocr-diff-banner-btn"
-                  style={{
-                    padding: '4px 10px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    borderColor: '#38bdf8',
-                    color: '#7dd3fc',
-                    background: 'rgba(56, 189, 248, 0.12)',
-                  }}
+                  style={{ padding: '4px 9px', fontSize: '11px' }}
                 >
                   <GitCompare size={11} />
                   <span>OCR Diff &amp; Scores</span>
@@ -833,59 +923,41 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       {showAttentionBanner && loopDiag && (
         <div className="loop-attention-banner" data-testid="loop-attention-banner">
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
-            <AlertTriangle size={16} color="#ff7b72" style={{ flexShrink: 0 }} />
+            <AlertTriangle size={15} color="var(--color-danger)" style={{ flexShrink: 0 }} />
             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <span
-                  style={{
-                    fontSize: '10px',
-                    fontWeight: 800,
-                    padding: '1px 6px',
-                    borderRadius: '4px',
-                    background: 'rgba(248, 81, 73, 0.25)',
-                    border: '1px solid #f85149',
-                    color: '#ffa198',
-                    fontFamily: 'var(--font-mono)',
-                  }}
-                >
-                  ⚠ LOOP HALTED — ATTENTION / AUTO-RESUME READY
+                <span className="ui-pill ui-pill-danger" style={{ fontSize: '10px' }}>
+                  LOOP HALTED — AUTO-RESUME READY
                 </span>
-                <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#f0f6fc', fontFamily: 'var(--font-mono)' }}>
-                  Frontier: Ln {loopDiag.frontier_line.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} ({loopDiag.completion_percent}%) • Next Target: Ln {loopDiag.next_expected_top_line.toLocaleString()}
+                <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-main)', fontFamily: 'var(--font-mono)' }}>
+                  Frontier: Ln {loopDiag.frontier_line.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} ({loopDiag.completion_percent}%) · Next: Ln {loopDiag.next_expected_top_line.toLocaleString()}
                 </span>
               </div>
               <div
                 style={{
                   fontSize: '11px',
-                  color: '#e6edf3',
+                  color: 'var(--text-secondary)',
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
                 }}
                 title={loopDiag.halt_reason || loopDiag.recommended_action}
               >
-                <strong>Diagnosis:</strong> {loopDiag.halt_reason || 'Capture loop paused before reaching target total lines.'}
+                <strong style={{ color: 'var(--text-main)' }}>Diagnosis:</strong> {loopDiag.halt_reason || 'Capture loop paused before reaching target total lines.'}
               </div>
             </div>
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
             <button
               type="button"
               className="btn btn-sm btn-outline"
               onClick={() => handleResumeLoopFromBanner(true)}
               disabled={isResumingLoop}
-              style={{
-                padding: '4px 10px',
-                fontSize: '11px',
-                fontWeight: 700,
-                borderColor: '#38bdf8',
-                color: '#38bdf8',
-                background: 'rgba(56, 189, 248, 0.12)',
-              }}
+              style={{ padding: '4px 9px', fontSize: '11px' }}
               title="Dismiss any top notification banners, heal soft keyboard/viewport, and resume capture loop"
             >
-              <Sparkles size={12} />
+              <Sparkles size={11} />
               <span>Heal Viewport &amp; Resume</span>
             </button>
             <button
@@ -894,18 +966,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               onClick={() => handleResumeLoopFromBanner(false)}
               disabled={isResumingLoop}
               data-testid="resume-capture-loop-btn"
-              style={{
-                padding: '5px 12px',
-                fontSize: '11.5px',
-                fontWeight: 800,
-                background: 'linear-gradient(135deg, #059669, #10b981)',
-                borderColor: '#34d399',
-                color: '#022c22',
-                boxShadow: '0 0 12px rgba(16, 185, 129, 0.4)',
-              }}
+              style={{ padding: '4px 10px', fontSize: '11px' }}
             >
-              <Play size={12} />
-              <span>{isResumingLoop ? 'Resuming...' : `▶ Resume Capture Loop (Ln ${loopDiag.next_expected_top_line})`}</span>
+              <Play size={11} />
+              <span>{isResumingLoop ? 'Resuming...' : `Resume Capture Loop (Ln ${loopDiag.next_expected_top_line})`}</span>
             </button>
           </div>
         </div>
@@ -947,6 +1011,200 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           <p style={{ fontSize: '11px', color: '#c9d1d9', margin: '6px 0 10px', lineHeight: 1.4 }}>
             {activePopoverMeta.desc}
           </p>
+
+          {/* Dedicated Inspector for Node 0b: Multi-Part Analyzer Header Metadata & Retry Status */}
+          {popoverNodeId === 'part_metadata_scan' && (
+            <div className="dag-popover-section" data-testid="part-metadata-inspector" style={{ marginBottom: '10px' }}>
+              <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>Analyzer Header Metadata (**Generated by Analyzer**)</span>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#c084fc' }}>
+                  {partMetadataNodeState.verified_parts_count || 0}/{partMetadataNodeState.total_parts || 1} Verified
+                  {partMetadataNodeState.total_retries ? ` · ${partMetadataNodeState.total_retries} Retries` : ''}
+                </span>
+              </div>
+              {Array.isArray(partMetadataNodeState.parts_metadata) && partMetadataNodeState.parts_metadata.length > 0 ? (
+                <div style={{ maxHeight: '160px', overflowY: 'auto', border: '1px solid var(--border-color)', borderRadius: '6px', background: 'var(--bg-main)' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '10px', fontFamily: 'var(--font-mono)' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', textAlign: 'left' }}>
+                        <th style={{ padding: '4px 6px' }}>Part</th>
+                        <th style={{ padding: '4px 6px' }}>Files</th>
+                        <th style={{ padding: '4px 6px' }}>Size</th>
+                        <th style={{ padding: '4px 6px' }}>Lines</th>
+                        <th style={{ padding: '4px 6px' }}>Chars</th>
+                        <th style={{ padding: '4px 6px' }}>Tries</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {partMetadataNodeState.parts_metadata.map((pt: any) => (
+                        <tr key={`pm_row_${pt.part_number}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
+                          <td style={{ padding: '4px 6px', color: pt.header_verified ? '#00ff9d' : '#e3b341', fontWeight: 700 }}>
+                            {pt.part_label || `${pt.part_number} of ${pt.total_parts || '?'}`}
+                          </td>
+                          <td style={{ padding: '4px 6px', color: '#f0f6fc' }}>{pt.files_in_part ?? 0}</td>
+                          <td style={{ padding: '4px 6px', color: '#c9d1d9' }}>{pt.part_size_label || `${pt.part_size_kb ?? 0} KB`}</td>
+                          <td style={{ padding: '4px 6px', color: '#58a6ff' }}>{Number(pt.declared_lines || 0).toLocaleString()}</td>
+                          <td style={{ padding: '4px 6px', color: '#8b949e' }}>{Number(pt.declared_chars || 0).toLocaleString()}</td>
+                          <td style={{ padding: '4px 6px', color: (pt.attempts || 1) > 1 ? '#ffa657' : '#8b949e' }}>{pt.attempts || 1}x</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
+                  {partMetadataNodeState.skipped
+                    ? 'Single-part markdown (1/1) — triggers automatically when Total Parts > 1.'
+                    : 'Run Phase 0 (Bundle Detect) or click "Run Node in Isolation" to OCR Analyzer header metadata across all bundle parts.'}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Dedicated Inspector for Node 5b: Live Bundle Page & CODESCAN_FILE_START Attributes */}
+          {popoverNodeId === 'file_marker_detect' && (
+            <div className="dag-popover-section" data-testid="file-marker-inspector" style={{ marginBottom: '10px' }}>
+              <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <span>Current Bundle Page &amp; Active CODESCAN_FILE_START</span>
+                <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#22d3ee' }}>
+                  {fileMarkerNodeState.detected_files_count || 0}
+                  {fileMarkerNodeState.files_in_part ? ` / ${fileMarkerNodeState.files_in_part}` : ''} Files
+                </span>
+              </div>
+
+              {/* Current Part / Page Banner */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                  padding: '6px 8px',
+                  borderRadius: '6px',
+                  background: 'rgba(34, 211, 238, 0.08)',
+                  border: '1px solid rgba(34, 211, 238, 0.28)',
+                  fontSize: '10.5px',
+                  fontFamily: 'var(--font-mono)',
+                  marginBottom: '8px',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <span style={{ color: '#f0f6fc', fontWeight: 700 }}>
+                  {liveScanPage
+                    ? `Part ${liveScanPage.part_number}/${liveScanPage.total_parts} · Page ${liveScanPage.page_index} (Ln ${liveScanPage.top_line}–${liveScanPage.bottom_line})`
+                    : 'Awaiting Phase II frame capture'}
+                </span>
+                {liveScanPage?.part_file_name && (
+                  <span style={{ color: '#22d3ee', fontSize: '10px' }}>{liveScanPage.part_file_name}</span>
+                )}
+              </div>
+
+              {/* Active File CODESCAN_FILE_START Attributes Card */}
+              {liveActiveFileMarker ? (
+                <div
+                  data-testid="active-file-marker-card"
+                  style={{
+                    padding: '8px',
+                    borderRadius: '6px',
+                    background: 'var(--bg-main)',
+                    border: '1px solid var(--border-color)',
+                    marginBottom: '8px',
+                    fontSize: '10.5px',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '6px' }}>
+                    <span style={{ fontWeight: 700, color: '#00ff9d', fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}>
+                      {liveActiveFileMarker.file_number ? `### ${liveActiveFileMarker.file_number}. ` : ''}
+                      `{liveActiveFileMarker.path || liveActiveFileMarker.normalized_path}`
+                    </span>
+                    {liveActiveFileMarker.needs_ai_recheck && (
+                      <span className="ui-pill ui-pill-danger" style={{ fontSize: '9px', flexShrink: 0 }}>
+                        AI Recheck Flagged
+                      </span>
+                    )}
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
+                      gap: '6px',
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '10px',
+                    }}
+                  >
+                    <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
+                      <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>type</div>
+                      <div style={{ color: '#58a6ff', fontWeight: 700 }}>{liveActiveFileMarker.type || '—'}</div>
+                    </div>
+                    <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
+                      <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>size</div>
+                      <div style={{ color: '#f0f6fc', fontWeight: 700 }}>{Number(liveActiveFileMarker.size || 0).toLocaleString()} B</div>
+                    </div>
+                    <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
+                      <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>lines</div>
+                      <div style={{ color: '#00ff9d', fontWeight: 700 }}>{Number(liveActiveFileMarker.lines || 0).toLocaleString()}</div>
+                    </div>
+                    <div style={{ padding: '4px 6px', borderRadius: '4px', background: 'rgba(255,255,255,0.03)' }}>
+                      <div style={{ color: 'var(--text-muted)', fontSize: '9px' }}>chars</div>
+                      <div style={{ color: '#d2a8ff', fontWeight: 700 }}>{Number(liveActiveFileMarker.chars || 0).toLocaleString()}</div>
+                    </div>
+                  </div>
+                  <div style={{ marginTop: '6px', fontSize: '9.5px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px' }}>
+                    <span>path: {liveActiveFileMarker.path}</span>
+                    <span>
+                      Frame: {liveActiveFileMarker.frame_id || '—'} · Pg {liveActiveFileMarker.page_index || 1} · Ln {liveActiveFileMarker.md_line || liveActiveFileMarker.marker_md_line || '—'}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)', marginBottom: '8px' }}>
+                  {fileMarkerNodeState.pending_file_heading
+                    ? `Detected heading ### ${fileMarkerNodeState.pending_file_heading.file_number}. \`${fileMarkerNodeState.pending_file_heading.path}\` — capturing CODESCAN_FILE_START on next lines...`
+                    : 'No `### <num>. `<path>`` / `<!-- CODESCAN_FILE_START` marker detected yet on current frames.'}
+                </div>
+              )}
+
+              {/* Catalog of all detected file markers in this bundle part */}
+              {Array.isArray(fileMarkerNodeState.detected_file_markers) && fileMarkerNodeState.detected_file_markers.length > 0 && (
+                <div style={{ maxHeight: '140px', overflowY: 'auto', border: '1px solid var(--border-color)', borderRadius: '6px', background: 'var(--bg-main)' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '9.5px', fontFamily: 'var(--font-mono)' }}>
+                    <thead>
+                      <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', textAlign: 'left' }}>
+                        <th style={{ padding: '4px 6px' }}>#</th>
+                        <th style={{ padding: '4px 6px' }}>path</th>
+                        <th style={{ padding: '4px 6px' }}>type</th>
+                        <th style={{ padding: '4px 6px' }}>size</th>
+                        <th style={{ padding: '4px 6px' }}>lines</th>
+                        <th style={{ padding: '4px 6px' }}>chars</th>
+                        <th style={{ padding: '4px 6px' }}>Pg/Ln</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {fileMarkerNodeState.detected_file_markers.map((fm: any, idxFm: number) => (
+                        <tr
+                          key={`fm_cat_${fm.file_number || idxFm}_${fm.md_line || idxFm}`}
+                          style={{
+                            borderBottom: '1px solid rgba(255,255,255,0.04)',
+                            background: liveActiveFileMarker && fm.path === liveActiveFileMarker.path ? 'rgba(34, 211, 238, 0.08)' : undefined,
+                          }}
+                        >
+                          <td style={{ padding: '3px 6px', color: '#22d3ee', fontWeight: 700 }}>{fm.file_number || idxFm + 1}</td>
+                          <td style={{ padding: '3px 6px', color: '#f0f6fc', maxWidth: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={fm.path}>
+                            {fm.short_name || fm.path}
+                          </td>
+                          <td style={{ padding: '3px 6px', color: '#58a6ff' }}>{fm.type || '—'}</td>
+                          <td style={{ padding: '3px 6px', color: '#c9d1d9' }}>{Number(fm.size || 0).toLocaleString()}</td>
+                          <td style={{ padding: '3px 6px', color: '#00ff9d' }}>{Number(fm.lines || 0).toLocaleString()}</td>
+                          <td style={{ padding: '3px 6px', color: '#d2a8ff' }}>{Number(fm.chars || 0).toLocaleString()}</td>
+                          <td style={{ padding: '3px 6px', color: '#8b949e' }}>P{fm.page_index || 1}:L{fm.md_line || 0}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Primary Node Isolation & Connector Controls */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginBottom: '10px' }}>
@@ -1017,88 +1275,95 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             </div>
           )}
 
-          {/* Tunable Parameters Grid */}
-          <div className="dag-popover-section">
-            <div className="dag-popover-section-title">Node &amp; Loop Parameters</div>
-            <div className="dag-popover-params-grid">
-              <label>
-                <span>lines_per_page</span>
-                <input
-                  type="number"
-                  value={linesPerPage}
-                  onChange={(e) => setLinesPerPage(Number(e.target.value) || 49)}
-                />
-              </label>
-              <label>
-                <span>scroll_padding_lines</span>
-                <input
-                  type="number"
-                  value={scrollPaddingLines}
-                  onChange={(e) => setScrollPaddingLines(Number(e.target.value) || 0)}
-                />
-              </label>
-              <label>
-                <span>settle_delay_ms</span>
-                <input
-                  type="number"
-                  value={settleDelayMs}
-                  onChange={(e) => setSettleDelayMs(Number(e.target.value) || 50)}
-                />
-              </label>
-              <label>
-                <span>headless_mode</span>
+          {/* Tunable Parameters & Self-Heal (collapsed by default outside Phase II) */}
+          <details className="ui-disclosure" open={activePopoverPhase === 2} style={{ marginTop: '6px' }}>
+            <summary>
+              <span>Loop Parameters &amp; Quick Heal</span>
+              <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                {linesPerPage} ln/pg · {settleDelayMs}ms
+              </span>
+            </summary>
+            <div className="ui-disclosure-body">
+              <div className="dag-popover-params-grid">
+                <label>
+                  <span>Lines / Page</span>
+                  <input
+                    type="number"
+                    value={linesPerPage}
+                    onChange={(e) => setLinesPerPage(Number(e.target.value) || 49)}
+                  />
+                </label>
+                <label>
+                  <span>Scroll Padding</span>
+                  <input
+                    type="number"
+                    value={scrollPaddingLines}
+                    onChange={(e) => setScrollPaddingLines(Number(e.target.value) || 0)}
+                  />
+                </label>
+                <label>
+                  <span>Settle Delay (ms)</span>
+                  <input
+                    type="number"
+                    value={settleDelayMs}
+                    onChange={(e) => setSettleDelayMs(Number(e.target.value) || 50)}
+                  />
+                </label>
+                <label>
+                  <span>Headless Mode</span>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${headlessMode ? 'btn-primary' : 'btn-outline'}`}
+                    onClick={() => setHeadlessMode((h) => !h)}
+                    style={{ height: '24px', padding: '0 8px', fontSize: '10px', justifyContent: 'center' }}
+                  >
+                    <Zap size={10} />
+                    <span>{headlessMode ? 'Enabled' : 'Disabled'}</span>
+                  </button>
+                </label>
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', gap: '6px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    onClick={() => handleSelfHealAction('autofix_viewport')}
+                    style={{ padding: '2px 7px', fontSize: '10px' }}
+                    title="Self-heal: Dismiss Android soft keyboard and focus editor"
+                  >
+                    <Sparkles size={10} color="var(--color-primary)" />
+                    <span>Heal Viewport</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    onClick={() => handleSelfHealAction('prepare_editor')}
+                    style={{ padding: '2px 7px', fontSize: '10px' }}
+                    title="Self-heal: Maximize editor window in Edit + Dark Mode"
+                  >
+                    <span>Maximize + Dark</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    onClick={() => onToggleProhibitKeyboard?.(!desktopKeyboardProhibited)}
+                    style={{ padding: '2px 7px', fontSize: '10px' }}
+                  >
+                    <span>IME Guard: {desktopKeyboardProhibited ? 'ON' : 'OFF'}</span>
+                  </button>
+                </div>
                 <button
                   type="button"
-                  className={`btn btn-sm ${headlessMode ? 'btn-primary' : 'btn-outline'}`}
-                  onClick={() => setHeadlessMode((h) => !h)}
-                  style={{ height: '24px', padding: '0 8px', fontSize: '10px', justifyContent: 'center' }}
+                  className="btn btn-sm btn-primary"
+                  onClick={handleSaveNodeParams}
+                  disabled={isSavingParams}
+                  style={{ padding: '3px 10px', fontSize: '10.5px' }}
                 >
-                  <Zap size={10} />
-                  <span>{headlessMode ? 'Enabled' : 'Disabled'}</span>
-                </button>
-              </label>
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px' }}>
-              <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={() => handleSelfHealAction('autofix_viewport')}
-                  style={{ padding: '2px 7px', fontSize: '10px' }}
-                  title="Self-heal: Dismiss Android soft keyboard and focus editor"
-                >
-                  <Sparkles size={10} color="#00ff9d" />
-                  <span>Heal Viewport</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={() => handleSelfHealAction('prepare_editor')}
-                  style={{ padding: '2px 7px', fontSize: '10px' }}
-                  title="Self-heal: Maximize editor window in Edit + Dark Mode"
-                >
-                  <span>Maximize + Dark</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={() => onToggleProhibitKeyboard?.(!desktopKeyboardProhibited)}
-                  style={{ padding: '2px 7px', fontSize: '10px' }}
-                >
-                  <span>IME Guard: {desktopKeyboardProhibited ? 'ON' : 'OFF'}</span>
+                  <span>{isSavingParams ? 'Saving...' : 'Apply Params'}</span>
                 </button>
               </div>
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                onClick={handleSaveNodeParams}
-                disabled={isSavingParams}
-                style={{ padding: '3px 10px', fontSize: '10.5px' }}
-              >
-                <span>{isSavingParams ? 'Saving...' : 'Apply Params'}</span>
-              </button>
             </div>
-          </div>
+          </details>
 
           {nodeActionFeedback && (
             <div
@@ -1123,7 +1388,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         </div>
       )}
 
-      {/* Aesthetic Existing Capture Progress Modal (Replaces native window.confirm on Phase I Initialize) */}
+      {/* Existing Capture Progress Modal (Replaces native window.confirm on Phase I Initialize) */}
       {showInitProgressGuardModal && (
         <div
           className="modal-backdrop"
@@ -1133,8 +1398,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             position: 'fixed',
             inset: 0,
             zIndex: 9999,
-            background: 'rgba(6, 9, 15, 0.78)',
-            backdropFilter: 'blur(8px)',
+            background: 'rgba(5, 8, 14, 0.72)',
+            backdropFilter: 'blur(4px)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -1142,16 +1407,19 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Existing Capture Progress Detected"
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100%',
-              maxWidth: '500px',
-              borderRadius: '14px',
-              background: 'linear-gradient(180deg, #161b22 0%, #0d1117 100%)',
-              border: '1px solid rgba(56, 189, 248, 0.35)',
-              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04)',
+              maxWidth: '480px',
+              borderRadius: 'var(--radius-lg)',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-highlight)',
+              boxShadow: 'var(--shadow-lg)',
               overflow: 'hidden',
-              color: '#f0f6fc',
+              color: 'var(--text-main)',
             }}
           >
             {/* Modal Header */}
@@ -1160,55 +1428,49 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
-                padding: '14px 18px',
-                background: 'linear-gradient(90deg, rgba(16, 185, 129, 0.14) 0%, rgba(56, 189, 248, 0.1) 100%)',
-                borderBottom: '1px solid rgba(48, 54, 61, 0.85)',
+                padding: '13px 16px',
+                background: 'var(--bg-card)',
+                borderBottom: '1px solid var(--border-color)',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <div
                   style={{
-                    width: '32px',
-                    height: '32px',
-                    borderRadius: '8px',
-                    background: 'rgba(16, 185, 129, 0.18)',
-                    border: '1px solid rgba(16, 185, 129, 0.45)',
+                    width: '30px',
+                    height: '30px',
+                    borderRadius: 'var(--radius-sm)',
+                    background: 'var(--color-primary-soft)',
+                    border: '1px solid var(--color-primary-border)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    color: '#10b981',
+                    color: 'var(--color-primary)',
                   }}
                 >
-                  <Sparkles size={16} />
+                  <Sparkles size={15} />
                 </div>
                 <div>
-                  <div style={{ fontSize: '13.5px', fontWeight: 800, color: '#f0f6fc', letterSpacing: '0.2px' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>
                     Existing Capture Progress Detected
                   </div>
-                  <div style={{ fontSize: '11px', color: '#8b949e', fontFamily: 'var(--font-mono, monospace)' }}>
+                  <div style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
                     {activeProject?.part_file_name || activeProject?.name || 'Active Markdown Project'}
                   </div>
                 </div>
               </div>
               <button
                 type="button"
+                className="modal-close-btn"
                 onClick={() => setShowInitProgressGuardModal(false)}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: '#8b949e',
-                  cursor: 'pointer',
-                  padding: '4px',
-                  borderRadius: '6px',
-                }}
                 title="Close"
+                aria-label="Close"
               >
-                <X size={16} />
+                <X size={15} />
               </button>
             </div>
 
             {/* Modal Body */}
-            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div style={{ padding: '15px 16px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
               {(() => {
                 const effTarget =
                   activeProject?.target_total_lines ||
@@ -1219,20 +1481,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 const pct = effTarget > 0 ? Math.min(100, Math.round((frontierBottomLine / effTarget) * 100)) : 0;
                 const frameCnt = dagStatus?.loop_diagnosis?.captured_frames_count ?? activeProject?.frame_count ?? 0;
                 return (
-                  <div
-                    style={{
-                      padding: '12px 14px',
-                      borderRadius: '10px',
-                      background: 'rgba(13, 17, 23, 0.9)',
-                      border: '1px solid rgba(48, 54, 61, 0.9)',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '8px',
-                    }}
-                  >
+                  <div className="ui-section-card" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '11.5px' }}>
-                      <span style={{ color: '#8b949e', fontWeight: 600 }}>Captured Frontier</span>
-                      <span style={{ color: '#00ff9d', fontWeight: 800, fontFamily: 'var(--font-mono, monospace)' }}>
+                      <span style={{ color: 'var(--text-muted)', fontWeight: 600 }}>Captured Frontier</span>
+                      <span style={{ color: 'var(--color-primary)', fontWeight: 700, fontFamily: 'var(--font-mono)' }}>
                         Line 1 → Line {frontierBottomLine.toLocaleString()}
                         {effTarget > 0 ? ` / ${effTarget.toLocaleString()} (${pct}%)` : ''}
                       </span>
@@ -1241,9 +1493,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                       <div
                         style={{
                           width: '100%',
-                          height: '7px',
+                          height: '6px',
                           borderRadius: '999px',
-                          background: 'rgba(48, 54, 61, 0.7)',
+                          background: 'var(--bg-main)',
                           overflow: 'hidden',
                         }}
                       >
@@ -1252,7 +1504,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                             width: `${pct}%`,
                             height: '100%',
                             borderRadius: '999px',
-                            background: 'linear-gradient(90deg, #10b981 0%, #38bdf8 100%)',
+                            background: 'linear-gradient(90deg, var(--color-cyan), var(--color-primary))',
                           }}
                         />
                       </div>
@@ -1263,12 +1515,12 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                         alignItems: 'center',
                         justifyContent: 'space-between',
                         fontSize: '10.5px',
-                        color: '#8b949e',
-                        fontFamily: 'var(--font-mono, monospace)',
+                        color: 'var(--text-muted)',
+                        fontFamily: 'var(--font-mono)',
                       }}
                     >
-                      <span>📸 {frameCnt.toLocaleString()} Frames Captured</span>
-                      <span style={{ color: '#38bdf8', fontWeight: 700 }}>
+                      <span>{frameCnt.toLocaleString()} Frames Captured</span>
+                      <span style={{ color: 'var(--color-cyan)', fontWeight: 600 }}>
                         Next Target: Line {autoResumeTopLine.toLocaleString()}
                       </span>
                     </div>
@@ -1276,9 +1528,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 );
               })()}
 
-              <div style={{ fontSize: '12px', color: '#c9d1d9', lineHeight: 1.5 }}>
+              <div style={{ fontSize: '12px', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
                 This part already has captured lines up to{' '}
-                <strong style={{ color: '#00ff9d' }}>Line {frontierBottomLine.toLocaleString()}</strong>. How would you
+                <strong style={{ color: 'var(--color-primary)' }}>Line {frontierBottomLine.toLocaleString()}</strong>. How would you
                 like to proceed?
               </div>
 
@@ -1286,6 +1538,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <button
                   type="button"
+                  className="btn btn-primary"
                   data-testid="init-modal-resume-btn"
                   onClick={async () => {
                     setShowInitProgressGuardModal(false);
@@ -1293,31 +1546,23 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   }}
                   style={{
                     width: '100%',
-                    padding: '10px 14px',
-                    borderRadius: '8px',
-                    border: '1px solid #34d399',
-                    background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
-                    color: '#ffffff',
-                    fontSize: '12px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
+                    padding: '9px 12px',
                     justifyContent: 'space-between',
-                    boxShadow: '0 4px 14px rgba(16, 185, 129, 0.3)',
+                    fontSize: '12px',
                   }}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <Play size={14} fill="currentColor" />
+                    <Play size={13} fill="currentColor" />
                     <span>Resume Capture at Line {autoResumeTopLine.toLocaleString()} (Recommended)</span>
                   </span>
-                  <span style={{ fontSize: '10px', opacity: 0.9, fontFamily: 'var(--font-mono, monospace)' }}>
+                  <span style={{ fontSize: '10px', opacity: 0.85, fontFamily: 'var(--font-mono)' }}>
                     Keep {frontierBottomLine.toLocaleString()} lines
                   </span>
                 </button>
 
                 <button
                   type="button"
+                  className="btn btn-outline"
                   data-testid="init-modal-recalibrate-keep-btn"
                   onClick={async () => {
                     setShowInitProgressGuardModal(false);
@@ -1325,31 +1570,26 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   }}
                   style={{
                     width: '100%',
-                    padding: '9px 14px',
-                    borderRadius: '8px',
-                    border: '1px solid rgba(56, 189, 248, 0.45)',
-                    background: 'rgba(56, 189, 248, 0.12)',
-                    color: '#38bdf8',
-                    fontSize: '11.5px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
+                    padding: '8px 12px',
                     justifyContent: 'space-between',
+                    fontSize: '11.5px',
+                    color: 'var(--color-cyan)',
+                    borderColor: 'rgba(96, 165, 250, 0.35)',
                   }}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                    <RotateCw size={13} />
+                    <RotateCw size={12} />
                     <span>Align Viewport to Line {autoResumeTopLine.toLocaleString()} (Keep Progress)</span>
                   </span>
-                  <span style={{ fontSize: '10px', opacity: 0.85, fontFamily: 'var(--font-mono, monospace)' }}>
+                  <span style={{ fontSize: '10px', opacity: 0.85, fontFamily: 'var(--font-mono)' }}>
                     Phase I Safe Sync
                   </span>
                 </button>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '2px' }}>
                   <button
                     type="button"
+                    className="btn btn-danger"
                     data-testid="init-modal-reset-clear-btn"
                     onClick={async () => {
                       setShowInitProgressGuardModal(false);
@@ -1357,32 +1597,19 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                     }}
                     style={{
                       flex: 1,
-                      padding: '8px 12px',
-                      borderRadius: '8px',
-                      border: '1px solid rgba(248, 81, 73, 0.45)',
-                      background: 'rgba(248, 81, 73, 0.1)',
-                      color: '#ff7b72',
+                      padding: '7px 12px',
+                      justifyContent: 'center',
                       fontSize: '11px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
                     }}
                   >
-                    🗑️ Reset to Line 1 &amp; Clear {frontierBottomLine.toLocaleString()} Lines
+                    Reset to Line 1 &amp; Clear {frontierBottomLine.toLocaleString()} Lines
                   </button>
                   <button
                     type="button"
+                    className="btn btn-outline"
                     data-testid="init-modal-cancel-btn"
                     onClick={() => setShowInitProgressGuardModal(false)}
-                    style={{
-                      padding: '8px 16px',
-                      borderRadius: '8px',
-                      border: '1px solid #30363d',
-                      background: '#21262d',
-                      color: '#c9d1d9',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
+                    style={{ padding: '7px 14px', fontSize: '11px' }}
                   >
                     Cancel
                   </button>

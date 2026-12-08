@@ -41,7 +41,7 @@ const classes = useStyles();
 const { color, brandText } = props;
 const appBarClasses = cx({
 [' ' + classes[color]]: color,
-  }};
+  });
 const list = (
 <List className={classes.list}>
 <ListItem className={classes.listItem}>
@@ -51,7 +51,7 @@ const list = (
 primary={'Dashboard'}
 disableTypography={true}
 className={classes.listItemText}
-          [>
+          />
 </NavLink>
 </ListItem>
 <ListItem className={classes.listItem}>
@@ -59,14 +59,14 @@ className={classes.listItemText}
 to={'/auth/pricing-page'}
 className={cx(classes.navLink, {
 [classes.navLinkActive]: activeRoute('/auth/pricing-page'),
-          }]}
+          })}
 >
 <MonetizationOn className={classes.listItemIcon} />
 <ListItemText
 primary={'Pricing'}
 disableTypography={true}
 className={classes.listItemText}
-          [>
+          />
 </NavLink>
 </ListItem>
 <ListItem className={classes.listItem}>
@@ -74,14 +74,14 @@ className={classes.listItemText}
 to={'/auth/register-page'}
 className={cx(classes.navLink, {
 [classes.navLinkActive]: activeRoute('/auth/register-page'),
-          }]}
+          })}
 >
 <PersonAdd className={classes.listItemIcon} />
 <ListItemText
 primary={'Register'}
 disableTypography={true}
 className={classes.listItemText}
-          [>
+          />
 </NavLink>
 </ListItem>
 <ListItem className={classes.listItem}>
@@ -89,14 +89,14 @@ className={classes.listItemText}
 to={'/auth/login-page'}
 className={cx(classes.navLink, {
 [classes.navLinkActive]: activeRoute('/auth/login-page'),
-          }]}
+          })}
 >
 <Fingerprint className={classes.listItemIcon} />
 <ListItemText
 primary={'Login'}
 disableTypography={true}
 className={classes.listItemText}
-          [>
+          />
 </NavLink>
 </ListItem>
 <ListItem className={classes.listItem}>
@@ -104,18 +104,18 @@ className={classes.listItemText}
 to={'/auth/lock-screen-page'}
 className={cx(classes.navLink, {
 [classes.navLinkActive]: activeRoute('/auth/lock-screen-page'),
-          }]}
+          })}
 >
 <LockOpen className={classes.listItemIcon} />
 <ListItemText
 primary={'Lock'}
 disableTypography={true}
 className={classes.listItemText}
-          [>
+          />
 </NavLink>
 </ListItem>
 </List>
-  ];
+  );
 return (
 <AppBar position="static" className={classes.appBar + appBarClasses}>
 <Toolbar className={classes.container}>
@@ -165,7 +165,7 @@ keepMounted: true, // Better open performance on mobile.
 </Hidden>
 </Toolbar>
 </AppBar>
-  ];
+  );
 }
 
 AuthNavbar.propTypes = {

@@ -21,8 +21,8 @@ jest.mock('react-router-dom', () => ({
 useNavigate: () => mockPush,
 useParams: () => ({
 tenantId: 'tenantId',
-  }},
-}}];
+  }),
+}));
 
 const fetchedBranding = {
 payload: {
@@ -101,7 +101,7 @@ push: (v) => {},
   beforeEach(() => {
 fetchSpy.mockClear();
 fetchSpy.mockReset();
-  }};
+  });
 
   test.skip('Update color', async () => {
 const updateColor = jest.fn();
@@ -109,27 +109,27 @@ fetchSpy.mockImplementation((endpoint, config) => {
 if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-social-media-types') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve({ payload: [] }),
-        }];
+        });
 }
 
       if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-brandings/') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(fetchedBranding),
-        }];
+        });
 }
 
       if (
 config.method === 'PUT' &&
 endpoint.indexOf('/tenant-brandings/') >= 0
-      ] {
+      ) {
 const data = JSON.parse(Base64.decode(config.body.get('brandingInfo')));
 
         updateColor(data['primaryColorHex']);
@@ -137,14 +137,14 @@ const data = JSON.parse(Base64.decode(config.body.get('brandingInfo')));
         return Promise.resolve({
 ok: true,
 json: () => {},
-        }];
+        });
 }
 
       console.log(
 'Update color Unhandled fetch mockImplementation',
 endpoint,
 config,
-      ];
+      );
 
       return Promise.resolve({
 ok: false,
@@ -153,10 +153,10 @@ Promise.resolve(
 JSON.stringify({
 message: 'Invalid file format',
 statusCode: '500',
-            }],
-          },
-      }];
-    }};
+            }),
+          ),
+      });
+    });
 
     const props = {
 ...defaultProps,
@@ -171,7 +171,7 @@ push: jest.fn(),
     const wrapper = renderWithMockTenant(
 mockTenant,
 <TenantBranding {...props} />,
-    ];
+    );
 
     const saveButton = await screen.findByText('Save');
 
@@ -186,37 +186,37 @@ fireEvent.change(hexTextbox, { target: { value: 'aaaaaa' } });
 await waitFor(() =>
 expect(props.history.push).toHaveBeenCalledWith(
 `/admin/tenant/${mockTenant.id}/view`,
-      ],
-    ];
-  }};
+      ),
+    );
+  });
 
   test('Update favicon test', async () => {
 fetchSpy.mockImplementation((endpoint, config) => {
 if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-social-media-types') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve({ payload: [] }),
-        }];
+        });
 }
 
       if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-brandings/') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(fetchedBranding),
-        }];
+        });
 }
 
       console.log(
 'Update Favicon Unhandled fetch mockImplementation',
 endpoint,
 config,
-      ];
+      );
 
       return Promise.resolve({
 ok: false,
@@ -225,10 +225,10 @@ Promise.resolve(
 JSON.stringify({
 message: 'Invalid file format',
 statusCode: '500',
-            }],
-          },
-      }];
-    }};
+            }),
+          ),
+      });
+    });
 
     const props = {
 ...defaultProps,
@@ -242,19 +242,19 @@ pathname: `/admin/tenant/${mockTenant.id}/view`,
     const wrapper = renderWithMockTenant(
 mockTenant,
 <TenantBranding {...props} />,
-    ];
+    );
 
     const saveButton = await screen.findByText('Save');
 
     const tenantFaviconInput = getById(
 wrapper.container,
 'tenant-favicon-file-input',
-    ];
+    );
 
     const fs = require('fs');
 const faviconBitmap = fs.readFileSync(
 'src/components/TenantBranding/__test__/Astro_Logo.png',
-    ];
+    );
 
     const faviconFile = new Blob([faviconBitmap]);
 
@@ -263,40 +263,40 @@ const faviconBitmap = fs.readFileSync(
     fireEvent.click(saveButton);
 const alert = screen.getByText('The file must be an image.', {
 exact: false,
-    }};
+    });
 
     await waitFor(() => {
 expect(screen.queryByText(alert)).not.toBeInTheDocument();
-    }};
-  }};
+    });
+  });
 
   test('Invalid file format', async () => {
 fetchSpy.mockImplementation((endpoint, config) => {
 if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-social-media-types') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve({ payload: [] }),
-        }];
+        });
 }
 
       if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-brandings/') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(fetchedBranding),
-        }];
+        });
 }
 
       console.log(
 'Invalid file format Unhandled fetch mockImplementation',
 endpoint,
 config,
-      ];
+      );
 
       return Promise.resolve({
 ok: false,
@@ -305,10 +305,10 @@ Promise.resolve(
 JSON.stringify({
 message: 'Invalid file format',
 statusCode: '500',
-            }],
-          },
-      }];
-    }};
+            }),
+          ),
+      });
+    });
 
     const props = {
 ...defaultProps,
@@ -317,7 +317,7 @@ statusCode: '500',
     const wrapper = renderWithMockTenant(
 mockTenant,
 <TenantBranding {...props} />,
-    ];
+    );
 
     const saveButton = await screen.findByText('Save');
 
@@ -329,12 +329,12 @@ fireEvent.change(hexTextbox, { target: { value: 'aaaaaa' } });
     const fs = require('fs');
 const bitmap = fs.readFileSync(
 'src/components/TenantBranding/__test__/Astro_Logo.docx',
-    ];
+    );
 // const docxBase64 = new Buffer(bitmap).toString('base64');
 
     const file = new Blob([bitmap], {
 type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-    }};
+    });
 
     const imageInput = getById(wrapper.container, 'branding-logo-file-input');
 fireEvent.change(imageInput, { target: { files: [file] } });
@@ -345,11 +345,11 @@ fireEvent.change(imageInput, { target: { files: [file] } });
 //wrapper.queryAllBy
 const alert = screen.getByText('The file must be an image.', {
 exact: false,
-    }};
+    });
 expect(alert);
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  }};
+  });
 
   test('Fetch provides no data', async () => {
 const serviceResponse = {
@@ -370,7 +370,7 @@ message: 'Cannot find branding for the specified tenant.',
 fetchSpy.mockResolvedValue({
 ok: false,
 text: () => mockJsonPromise,
-    }};
+    });
 
     const props = {
 ...defaultProps,
@@ -386,7 +386,7 @@ text: () => mockJsonPromise,
 expect(alert);
 
     fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-  }};
+  });
 
   test('Should display and hide discard message', async () => {
 const props = {
@@ -402,7 +402,7 @@ pathname: `/admin/tenant/${mockTenant.id}/tenant-branding`,
 fetchSpy.mockResolvedValue({
 ok: true,
 json: () => mockJsonPromise,
-    }};
+    });
 
     const dom = renderWithMockTenant(mockTenant, <TenantBranding {...props} />);
 
@@ -412,8 +412,8 @@ const confirmButton = await dom.findByText('Yes, Discard!');
 fireEvent.click(confirmButton);
 expect(mockPush).toHaveBeenCalledWith(
 `/admin/tenant/${mockTenant.id}/view`,
-    ];
-  }};
+    );
+  });
 
   test('Should display and cancel discard message', async () => {
 const props = {
@@ -432,7 +432,7 @@ fail(); // should not be called
 fetchSpy.mockResolvedValue({
 ok: true,
 json: () => mockJsonPromise,
-    }};
+    });
 
     renderWithMockTenant(mockTenant, <TenantBranding {...props} />);
 
@@ -444,8 +444,8 @@ await waitFor(() => {
 expect(
 screen.queryByText('Your changes will be lost!'),
 ).not.toBeInTheDocument();
-    }};
-  }};
+    });
+  });
 
   test('Fetch returns error', async () => {
 fetchSpy.mockResolvedValue({
@@ -453,8 +453,8 @@ ok: false,
 text: () =>
 Promise.resolve(
 JSON.stringify({ message: 'error message', statusCode: '500' }),
-        },
-    }};
+        ),
+    });
 
     const props = {
 ...defaultProps,
@@ -465,7 +465,7 @@ JSON.stringify({ message: 'error message', statusCode: '500' }),
     const errorNotification = await screen.findByRole('full-page-status-error');
 expect(errorNotification);
 await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-  }};
+  });
 
   /* TODO
 test('Put returns error', async () => {
@@ -524,35 +524,35 @@ act(() => {
 fireEvent.click(closeButton);
   }};
 }};
->[
+*/
 
   test('Notification Link URL input elements render with helper text.', async () => {
 fetchSpy.mockImplementation((endpoint, config) => {
 if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-social-media-types') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve({ payload: [] }),
-        }];
+        });
 }
 
       if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-brandings/') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(fetchedBranding),
-        }];
+        });
 }
 
       return Promise.resolve({
 ok: false,
 json: () => Promise.resolve(undefined),
-      }];
-    }};
+      });
+    });
 
     const props = {
 ...defaultProps,
@@ -570,39 +570,39 @@ fail();
 
     await screen.findByText(
 'URL for LOX Home. Must be up to 500 characters in length.',
-    ];
+    );
 await screen.findByText(
 'Base URL for CDX. Must be up to 500 characters in length.',
-    ];
-  }};
+    );
+  });
 
-test('Notification Link URL input elements fail length validation 5oo+ characters.', async ()
+test('Notification Link URL input elements fail length validation 500+ characters.', async () => {
 fetchSpy.mockImplementation((endpoint, config) => {
 if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-social-media-types') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve({ payload: [] }),
-        }];
+        });
 }
 
       if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-brandings/') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(fetchedBranding),
-        }];
+        });
 }
 
       return Promise.resolve({
 ok: false,
 json: () => Promise.resolve(undefined),
-      }];
-    }};
+      });
+    });
 
     const props = {
 ...defaultProps,
@@ -620,10 +620,10 @@ fail();
 
     const loxHomeHelperTextEle = await screen.findByText(
 'URL for LOX Home. Must be up to 500 characters in length.',
-    ];
+    );
 const cdxBaseUrlHelperTextEle = await screen.findByText(
 'Base URL for CDX. Must be up to 500 characters in length.',
-    ];
+    );
 
     let bigString = '';
 for (let i = 0; i < 1000; i++) {
@@ -641,38 +641,38 @@ expect(relatedInput).toHaveAttribute('id', textElement.id.slice(0, -5));
 
         expect(textElement).toHaveTextContent(
 'Value must be less than 500 characters long.',
-        };
+        );
 },
-    ];
-  }};
+    );
+  });
 
-test('Notification Link URL input elements fail required validation with no input.', async ()
+test('Notification Link URL input elements fail required validation with no input.', async () => {
 fetchSpy.mockImplementation((endpoint, config) => {
 if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-social-media-types') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve({ payload: [] }),
-        }];
+        });
 }
 
       if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-brandings/') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(fetchedBranding),
-        }];
+        });
 }
 
       return Promise.resolve({
 ok: false,
 json: () => Promise.resolve(undefined),
-      }];
-    }};
+      });
+    });
 
     const props = {
 ...defaultProps,
@@ -690,39 +690,39 @@ fail();
 
     const loxHomeHelperTextEle = await screen.findByText(
 'URL for LOX Home. Must be up to 500 characters in length.',
-    ];
+    );
 const cdxBaseUrlHelperTextEle = await screen.findByText(
 'Base URL for CDX. Must be up to 500 characters in length.',
-    ];
+    );
 
     [loxHomeHelperTextEle, cdxBaseUrlHelperTextEle].forEach(
 async (textElement) => {
 const relatedInput = textElement.parentElement.querySelector('input');
 
-I/ Input element related to helper text should have same id, minus the "-text" at the end.
+// Input element related to helper text should have same id, minus the "-text" at the end.
 expect(relatedInput).toHaveAttribute('id', textElement.id.slice(0, -5));
 
         fireEvent.change(relatedInput);
 
         await waitFor(() => {
 expect(textElement).toHaveTextContent('A value must be provided.');
-        }];
+        });
 },
-    ];
-  }};
+    );
+  });
 
   test('Validate all fields succeeds when data is valid.', () => {
 const result = allFieldsValid(brandingInfoData, (k, v) => {
 console.log(`${k} key failed validation with error ${v}.`);
-    }};
+    });
 expect(result).toBeTruthy();
-  }};
+  });
 
   test('Validate all fields fails when required URLs are invalid.', () => {
 const validate = (dataToValidate) => {
 return allFieldsValid(dataToValidate, (k, v) => {
 //console.log(`${k} key failed validation with error ${v}.`);
-      }];
+      });
 };
 
     let data = Object.assign({}, brandingInfoData);
@@ -769,13 +769,13 @@ data.marketingSimRedirectUrl = 'A'.repeat(500);
 expect(validate(data)).toBeTruthy();
 data.marketingSimRedirectUrl = 'A'.repeat(501);
 expect(validate(data)).toBeFalsy();
-  }};
+  });
 
   test('Validate vanity url field fails when there is a trailing slash.', () => {
 const validate = (dataToValidate) => {
 return allFieldsValid(dataToValidate, (k, v) => {
 console.log(`${k} key failed validation with error ${v}.`);
-      }];
+      });
 };
 
     const data = Object.assign({}, brandingInfoData);
@@ -783,13 +783,13 @@ expect(validate(data)).toBeTruthy();
 data.vanityUrl = 'https://link.com/';
 data.isDlxLicensed = true;
 expect(validate(data)).toBeFalsy();
-  }};
+  });
 
   test('Validate Offers vanity url field fails when there is a trailing slash.', () => {
 const validate = (dataToValidate) => {
 return allFieldsValid(dataToValidate, (k, v) => {
 console.log(`${k} key failed validation with error ${v}.`);
-      }];
+      });
 };
 
     const data = Object.assign({}, brandingInfoData);
@@ -797,7 +797,7 @@ expect(validate(data)).toBeTruthy();
 data.offersLandingPageVanityUrl = 'https://link.com/';
 data.isCnxLicensed = true;
 expect(validate(data)).toBeFalsy();
-  }};
+  });
 
   test.skip('Should display social media section', async () => {
 const props = {
@@ -836,28 +836,28 @@ fiLoginPageUrl: 'https://login.mycu.com',
 if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-social-media-types') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve({ payload: [] }),
-        }];
+        });
 }
 
       if (
 config.method === 'GET' &&
 endpoint.indexOf('/tenant-brandings/') >= 0
-      ] {
+      ) {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(fetchedBranding),
-        }];
+        });
 }
 
       return Promise.resolve({
 ok: false,
 json: () => Promise.resolve(undefined),
-      }];
-    }};
+      });
+    });
 
     renderWithMockTenant(mockTenant, <TenantBranding {...props} />);
 const socialMedia = await screen.findByText('ADD');
@@ -866,12 +866,12 @@ const socialMedia = await screen.findByText('ADD');
 
     const discardButton = screen.getByRole('button', {
 name: 'Discard Changes',
-    }};
+    });
 fireEvent.click(discardButton);
 const confirmButton = await screen.findByText('Yes, Discard!');
 fireEvent.click(confirmButton);
 expect(mockPush).toHaveBeenCalledWith(
 `/admin/tenant/${mockTenant.id}/view`,
-    ];
-  }};
-}};
+    );
+  });
+});

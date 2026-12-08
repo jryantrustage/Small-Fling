@@ -36,7 +36,7 @@ stages:
 
             echo "NPM_CONFIG_USERCONFIG=$NPM_CONFIG_USERCONFIG"
 
-            1s - $NPM_CONFIG_USERCONFIG
+            ls -la $NPM_CONFIG_USERCONFIG
           displayName: 'Set NPM_CONFIG_USERCONFIG'
         - task: UseNode@1
           displayName: 'Use Node ${{ parameters.nodeVersion }}'

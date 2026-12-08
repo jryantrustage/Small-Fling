@@ -39,12 +39,12 @@ style={{ height: '100vh', overflowY: 'scroll' }}
 <AdminNavbar />
 <div className={classes.content}>
 <div className={isHomeRoute() ? classes.home : classes.container}>
-            <0utlet />
+            <Outlet />
 </div>
 </div>
 </div>
 </SCContainer>
-  ];
+  );
 };
 
 // TODO -> this approach does not account for expiring access tokens

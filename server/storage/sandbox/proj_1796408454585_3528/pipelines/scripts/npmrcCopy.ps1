@@ -3,8 +3,7 @@ param(
     [string]$sourceDir,
     [Parameter(Mandatory = $true)]
     [string]$tempDir
-
-}
+)
 
 Write-Host "Build.SourcesDirectory=$sourceDir"
 Write-Host "Agent.TempDirectory=$tempDir"

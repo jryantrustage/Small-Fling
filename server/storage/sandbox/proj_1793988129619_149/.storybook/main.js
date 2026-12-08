@@ -1,9 +1,6 @@
-**javascript
-const path = require('path');
-
 module.exports = {
     stories: ['../src/**/*.stories.@(ts|tsx)'],
-    staticDirs: ['../public','../src/mocks/mock-public'],
+    staticDirs: ['../public', '../src/mocks/mock-public'],
     addons: ['@storybook/addon-docs'],
 
     framework: {
@@ -12,10 +9,10 @@ module.exports = {
     },
 
     viteFinal: async (config) => ({
-...config.
+        ...config,
         define: {
-...config.define,
-'process.env.PUBLIC_URL': JSON.stringify(''),
+            ...config.define,
+            'process.env.PUBLIC_URL': JSON.stringify(''),
         },
-    }],
+    }),
 };

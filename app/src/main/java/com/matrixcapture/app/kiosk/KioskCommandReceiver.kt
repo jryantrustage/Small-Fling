@@ -49,10 +49,12 @@ class KioskCommandReceiver : BroadcastReceiver() {
             }
 
             ACTION_QUERY_STATUS -> {
+                KioskManager.initialize(context)
                 KioskManager.refreshConnectedDisplays()
             }
 
             ACTION_AUTO_REFRESH_DISPLAY -> {
+                KioskManager.initialize(context)
                 val displayId = intent.getIntExtra(EXTRA_DISPLAY_ID, -1)
                 val resolvedId = if (displayId > 0) displayId else KioskManager.findExternalDisplayId()
                 KioskManager.triggerAutoRefreshOnReconnect(resolvedId)

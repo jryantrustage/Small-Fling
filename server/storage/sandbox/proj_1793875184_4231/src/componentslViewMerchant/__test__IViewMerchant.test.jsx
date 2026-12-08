@@ -17,7 +17,7 @@ describe('ViewMerchant', () => {
 const fetchSpy = jest.spyOn(window, 'fetch');
 afterEach(() => {
 jest.clearAllMocks();
-  }};
+  });
 
   test('Should load ViewMerchant with values populated', async () => {
 // mock out window.fetch for the test
@@ -85,7 +85,7 @@ const mockJsonPromise = Promise.resolve(mockMerchant);
     fetchSpy.mockResolvedValueOnce({
 ok: true,
 json: () => mockJsonPromise,
-    }};
+    });
 
     const getById = queryByAttribute.bind(null, 'id');
 const getByName = queryByAttribute.bind(null, 'name');
@@ -112,15 +112,15 @@ legalName: 'Test Tenant',
 expect(pw);
 await waitFor(() =>
 expect(getById(dom.container, 'operationalStatus_div')).not.toBeNull(),
-    ];
+    );
 //const tenantList = await dom.getByText('Tenant Information')
 //console.log(dom.container)
 //console.log(line1)
 expect(getById(dom.container, 'operationalStatus_div')).toHaveTextContent(
 'Open for Business',
-    ];
+    );
 // expect(setPageTitleMock).toBeCalledWith('Test Tenant: Aurora Credit Union 1')
-  }};
+  });
 
   test('Should load ViewMerchant with values populated', async () => {
 // mock out window.fetch for the test
@@ -185,7 +185,7 @@ const mockJsonPromise = Promise.resolve(mockMerchant);
     fetchSpy.mockResolvedValueOnce({
 ok: true,
 json: () => mockJsonPromise,
-    }};
+    });
 
     const getById = queryByAttribute.bind(null, 'id');
 const getByName = queryByAttribute.bind(null, 'name');
@@ -212,16 +212,16 @@ legalName: 'Test Tenant',
 expect(pw);
 await waitFor(() =>
 expect(getById(dom.container, 'postalName_div')).not.toBeNull(),
-    ];
+    );
 
     const endDate = getById(dom.container, 'endDate_div');
 expect(getById(dom.container, 'postalName_div')).toHaveTextContent(
 'Aurora Credit Union 1',
-    ];
+    );
 expect(endDate).toHaveTextContent('');
 expect(dom.getByText('Auto Dealer'));
 // expect(setPageTitleMock).toBeCalledWith('Aurora Credit Union 1')
-  }};
+  });
 
   test('Should display default id if type not found', async () => {
 // mock out window.fetch for the test
@@ -286,7 +286,7 @@ const mockJsonPromise = Promise.resolve(mockMerchant);
     fetchSpy.mockResolvedValueOnce({
 ok: true,
 json: () => mockJsonPromise,
-    }};
+    });
 
     const getById = queryByAttribute.bind(null, 'id');
 const getByName = queryByAttribute.bind(null, 'name');
@@ -313,8 +313,8 @@ legalName: 'Test Tenant',
 expect(pw);
 await waitFor(() =>
 expect(getById(dom.container, 'merchantType_div')).not.toBeNull(),
-    ];
+    );
 
     expect(getById(dom.container, 'merchantType_div')).toHaveTextContent('10');
-  }};
-}};
+  });
+});

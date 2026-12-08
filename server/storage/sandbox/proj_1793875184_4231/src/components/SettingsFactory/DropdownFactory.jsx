@@ -24,7 +24,7 @@ const currentValue = customSettingCode
 : context.getSettingValue(templateSetting.settingCode);
 let displayValue = templateSetting.options.find(
 (option) => option.value === currentValue,
-    ];
+    );
 
     displayValue = displayValue == null ? '' : displayValue.displayValue;
 
@@ -44,8 +44,8 @@ isCustomSettingCode={customSettingCode == null ? false : true}
 settingName={`${templateSetting.settingCode}`}
 settingValue={displayValue}
 classes={this.classes}
-        [>
-      ];
+        />
+      );
 }
 
 // sort options by display order
@@ -63,10 +63,10 @@ classes={{
         >
           {opt.displayValue}
          </MenuItem>
-      ];
-    }};
+      );
+    });
 
-    const errorMessage = context.getErrorstate(templateSetting.settingCode);
+    const errorMessage = context.getErrorState(templateSetting.settingCode);
 const hasError = !!errorMessage;
 
     return (
@@ -77,7 +77,7 @@ className={this.classes.labelHorizontal}
 styleType="dropDownFactory"
 required={templateSetting.required}
 label={templateSetting.label}
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={6} md={6}>
 <FormControl
@@ -96,7 +96,7 @@ onChange={(event) => {
 context.notifyChange(
 templateSetting.settingCode,
 event.target.value,
-                };
+                );
 }}
 SelectDisplayProps={{
 'aria-label': templateSetting.label,
@@ -116,15 +116,15 @@ value=""
 >
 Choose {templateSetting.label}
 </MenuItem>
-              }}
+              )}
 {optionComponents}
 </Select>
 {hasError && (
 <FormHelperText error={true}>{errorMessage}</FormHelperText>
-            }}
+            )}
 </FormControl>
 </GridItem>
 </GridContainer>
-    ];
+    );
 }
 }

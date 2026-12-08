@@ -23,18 +23,20 @@ def _get_cv_img(ctx: ClassifierContext) -> Optional[np.ndarray]:
 
 def _get_box_center(ctx: ClassifierContext, key: str) -> Optional[Tuple[int, int]]:
     b = (ctx.alignment_data or {}).get("boxes", {}).get(key, {}).get("box_px")
-    return (int(b[0] + b[2] / 2), int(b[1] + b[3] / 2)) if b else None
+    if b and len(b) >= 4:
+        return (int(round(b[0] + b[2] / 2)), int(round(b[1] + b[3] / 2)))
+    return None
 
-async def _tap_coords(serial: str, disp_id: int, coords: Tuple[int, int], delay: float = 0.4):
-    x, y = coords
-    if disp_id > 0:
+async def _tap_coords(serial: str, disp_id: Optional[int], coords: Tuple[int, int], delay: float = 0.4):
+    x, y = int(round(coords[0])), int(round(coords[1]))
+    if disp_id and disp_id > 0:
         await run_adb_shell(f"input -d {disp_id} tap {x} {y}", serial)
     else:
         await run_adb_shell(f"input tap {x} {y}", serial)
     if delay:
         await asyncio.sleep(delay)
 
-async def _recheck_classifier(classifier: BaseClassifier, serial: str, disp_id: int) -> Optional[ClassificationResult]:
+async def _recheck_classifier(classifier: BaseClassifier, serial: str, disp_id: Optional[int]) -> Optional[ClassificationResult]:
     snap = await capture_external_screenshot(serial)
     return await classifier.detect(ClassifierContext(serial=serial, display_id=disp_id, image_bytes=snap)) if snap else None
 
@@ -86,7 +88,7 @@ class TeamsMarkdownVisibleClassifier(BaseClassifier):
         center_crop = img[int(h * 0.35):int(h * 0.65), int(w * 0.2):int(w * 0.8)]
         mean_bgr = np.mean(center_crop, axis=(0, 1)) if center_crop.size > 0 else [0, 0, 0]
         # Standby frame: B ~ 23, G ~ 17, R ~ 13
-        is_standby = (abs(mean_bgr[0] - 23) < 10 and abs(mean_bgr[1] - 17) < 10 and abs(mean_bgr[2] - 13) < 10)
+        is_standby = bool(abs(mean_bgr[0] - 23) < 10 and abs(mean_bgr[1] - 17) < 10 and abs(mean_bgr[2] - 13) < 10)
 
         disp_id = context.display_id or await detect_external_display_id(serial)
         is_teams_focused = False
@@ -153,9 +155,10 @@ class TeamsMarkdownVisibleClassifier(BaseClassifier):
             issue_detected=False,
             issue_name=self.issue_description,
             fix_name=self.fix_description,
-            details="Teams markdown editor is visible on external display (header and gutter verified)",
+            severity=self.severity,
+            details="Teams markdown editor visible on external display (header and gutter verified)",
             target_coordinates=_get_box_center(context, "teams_logo") or (int(w * 0.1), int(h * 0.05)),
-            metadata={"file_name": align.get("file_name", "")}
+            metadata={"file_name": align.get("file_name", ""), "display_id": disp_id}
         )
 
     async def fix(self, context: ClassifierContext) -> FixResult:
@@ -180,7 +183,7 @@ class TeamsMarkdownVisibleClassifier(BaseClassifier):
         teams_already_open = "com.microsoft.teams" in focus_out
 
         if not teams_already_open:
-            if disp_id > 0:
+            if disp_id and disp_id > 0:
                 await run_adb_shell(f"am start -n com.microsoft.teams/com.microsoft.skype.teams.Launcher --display {disp_id}", serial, timeout=2.0)
                 actions.append(f"Dispatched am start for Teams on display {disp_id}")
             else:
@@ -197,18 +200,17 @@ class TeamsMarkdownVisibleClassifier(BaseClassifier):
         await ensure_adb_keyboard_closed(serial)
         actions.append("Suppressed on-screen keyboard")
 
-        # 4. Brief settle
-        await asyncio.sleep(0.2)
-        await asyncio.sleep(0.8)
+        # 4. Brief settle before recheck
+        await asyncio.sleep(1.0)
         re_detect = await _recheck_classifier(self, serial, disp_id)
         success = bool(re_detect and not re_detect.issue_detected)
 
         return FixResult(
             classifier_id=self.id,
             success=success,
-            message="Teams markdown editor is now visible and focused on external display ✔" if success else "Launched Teams on external display; verify editor is open",
+            message="Teams markdown editor is visible and focused on external display" if success else "Launched Teams on external display; verify editor is open",
             actions_taken=actions,
-            metadata={"recheck": re_detect.to_dict() if re_detect else None}
+            metadata={"recheck": re_detect.to_dict() if re_detect else None, "display_id": disp_id}
         )
 
 
@@ -221,12 +223,26 @@ class LightModeClassifier(BaseClassifier):
     async def detect(self, context: ClassifierContext) -> ClassificationResult:
         dm = (context.alignment_data or {}).get("boxes", {}).get("dark_mode", {})
         if dm.get("dismissed"):
-            return ClassificationResult(classifier_id=self.id, issue_detected=False, issue_name=self.issue_description,
-                                        fix_name=self.fix_description, details="Dark mode check dismissed by user (false positive ignored)")
+            return ClassificationResult(
+                classifier_id=self.id,
+                issue_detected=False,
+                issue_name=self.issue_description,
+                fix_name=self.fix_description,
+                severity=self.severity,
+                details="Dark mode check dismissed by user",
+                metadata={"dismissed": True}
+            )
         if dm.get("passed") is True or dm.get("icon") == "moon":
-            return ClassificationResult(classifier_id=self.id, issue_detected=False, issue_name=self.issue_description,
-                                        fix_name=self.fix_description, severity=self.severity, details="Dark mode is active (moon icon verified)",
-                                        target_coordinates=_get_box_center(context, "dark_mode"))
+            return ClassificationResult(
+                classifier_id=self.id,
+                issue_detected=False,
+                issue_name=self.issue_description,
+                fix_name=self.fix_description,
+                severity=self.severity,
+                details="Dark mode active (moon icon verified)",
+                target_coordinates=_get_box_center(context, "dark_mode"),
+                metadata={"dark_mode_verified": True}
+            )
 
         img = _get_cv_img(context)
         if img is None:
@@ -248,23 +264,31 @@ class LightModeClassifier(BaseClassifier):
             crop_tb = img[y1_tb:y2_tb, x1_tb:w]
             if crop_tb.size > 0:
                 _, _, _, max_loc = cv2.minMaxLoc(cv2.cvtColor(crop_tb, cv2.COLOR_BGR2GRAY))
-                target_coords = (x1_tb + max_loc[0], y1_tb + max_loc[1])
+                target_coords = (int(x1_tb + max_loc[0]), int(y1_tb + max_loc[1]))
             else:
                 target_coords = (int(w * 0.89), int(h * 0.08))
 
+        lum_rounded = round(mean_lum, 1)
         return ClassificationResult(
-            classifier_id=self.id, issue_detected=is_light, issue_name=self.issue_description, fix_name=self.fix_description,
-            severity=self.severity, details=f"Screen luminance is {round(mean_lum, 1)} (>= 55.0 indicates light mode)" if is_light else f"Dark mode active (luminance {round(mean_lum, 1)} < 55.0)",
-            target_coordinates=target_coords, metadata={"mean_luminance": round(mean_lum, 1)}
+            classifier_id=self.id,
+            issue_detected=is_light,
+            issue_name=self.issue_description,
+            fix_name=self.fix_description,
+            severity=self.severity,
+            details=f"Light mode detected (luminance {lum_rounded} >= 55.0)" if is_light else f"Dark mode active (luminance {lum_rounded} < 55.0)",
+            target_coordinates=target_coords,
+            metadata={"mean_luminance": lum_rounded}
         )
 
     async def fix(self, context: ClassifierContext) -> FixResult:
         serial = await get_active_adb_serial(context.serial)
+        if not serial:
+            return FixResult(classifier_id=self.id, success=False, message="No active Android device connected via ADB", actions_taken=[])
         disp_id = context.display_id or await detect_external_display_id(serial)
         from services.ui_automator_service import select_dark_mode
 
         res = await select_dark_mode(serial=serial, display_id=disp_id)
-        success = res.get("success", False)
+        success = bool(res.get("success", False))
 
         re_detect = await _recheck_classifier(self, serial, disp_id)
         if re_detect and not re_detect.issue_detected:
@@ -273,7 +297,7 @@ class LightModeClassifier(BaseClassifier):
         return FixResult(
             classifier_id=self.id,
             success=success,
-            message="Successfully switched to Dark Mode from theme pull-down menu ✔" if success else res.get("message", "Theme pull-down menu tapped; verify dark mode"),
+            message="Switched to Dark Mode via theme menu" if success else res.get("message", "Theme menu tapped; verify dark mode"),
             actions_taken=res.get("actions", []),
             metadata={"recheck": re_detect.to_dict() if re_detect else None, "luminance": res.get("luminance")}
         )
@@ -289,10 +313,20 @@ class EditModeClassifier(BaseClassifier):
         em = (context.alignment_data or {}).get("boxes", {}).get("edit_mode", {})
         from services.state import dismissed_alignment_items
         dismissed_set = set(dismissed_alignment_items)
-        if em.get("dismissed") or self.id in dismissed_set or "edit_mode" in dismissed_set or "view_mode" in dismissed_set:
+        if (
+            em.get("dismissed")
+            or self.id in dismissed_set
+            or f"classifier_{self.id}" in dismissed_set
+            or any(k in dismissed_set for k in ("edit_mode", "view_mode", "classifier_edit_mode", "classifier_view_mode"))
+        ):
             return ClassificationResult(
-                classifier_id=self.id, issue_detected=False, issue_name=self.issue_description,
-                fix_name=self.fix_description, details="Edit mode check dismissed by user (false positive ignored)"
+                classifier_id=self.id,
+                issue_detected=False,
+                issue_name=self.issue_description,
+                fix_name=self.fix_description,
+                severity=self.severity,
+                details="Edit mode check dismissed by user",
+                metadata={"dismissed": True}
             )
 
         img = _get_cv_img(context)
@@ -426,7 +460,7 @@ class EditModeClassifier(BaseClassifier):
         return FixResult(
             classifier_id=self.id,
             success=success,
-            message="Successfully switched Teams to single-pane edit mode (split screen eliminated) ✔" if success else res.get("message", "Tapped edit button; verify edit mode is active"),
+            message="Switched Teams to single-pane edit mode" if success else res.get("message", "Tapped edit button; verify edit mode is active"),
             actions_taken=res.get("actions", []),
             metadata={"recheck": re_detect.to_dict() if re_detect else None}
         )
@@ -448,6 +482,16 @@ class KeyboardOpenClassifier(BaseClassifier):
 
     async def detect(self, context: ClassifierContext) -> ClassificationResult:
         serial = await get_active_adb_serial(context.serial)
+        if not serial:
+            return ClassificationResult(
+                classifier_id=self.id,
+                issue_detected=False,
+                issue_name=self.issue_description,
+                fix_name=self.fix_description,
+                severity=self.severity,
+                details="No active Android device connected via ADB",
+                metadata={"connected": False, "ime_visible": False}
+            )
         ime_open = await is_ime_visible(serial)
         if ime_open:
             # Completely automated: auto-dismiss the keyboard immediately in background
@@ -458,19 +502,24 @@ class KeyboardOpenClassifier(BaseClassifier):
             classifier_id=self.id, issue_detected=ime_open, issue_name=self.issue_description,
             fix_name=self.fix_description, severity=self.severity,
             details="Keyboard auto-suppressed/hidden" if not ime_open else "Soft keyboard suppressed via automated policy",
-            metadata={"ime_visible": ime_open}
+            metadata={"ime_visible": bool(ime_open)}
         )
 
     async def fix(self, context: ClassifierContext) -> FixResult:
         serial = await get_active_adb_serial(context.serial)
+        if not serial:
+            return FixResult(classifier_id=self.id, success=False, message="No active Android device connected via ADB", actions_taken=[])
         disp_id = context.display_id or await detect_external_display_id(serial)
         closed = await dismiss_keyboard(serial, disp_id)
         still_open = not closed
 
-        return FixResult(classifier_id=self.id, success=not still_open,
-                         message="Keyboard closed successfully ✔" if not still_open else "Dispatched keyboard dismiss",
-                         actions_taken=["Dismissed soft keyboard via system IME back handler & enforced hardware keyboard policy"],
-                         metadata={"ime_still_visible": still_open})
+        return FixResult(
+            classifier_id=self.id,
+            success=not still_open,
+            message="Keyboard closed successfully" if not still_open else "Dispatched keyboard dismiss",
+            actions_taken=["Dismissed soft keyboard via system IME back handler & enforced hardware keyboard policy"],
+            metadata={"ime_still_visible": still_open}
+        )
 
 
 class ModalOverlayClassifier(BaseClassifier):
@@ -488,7 +537,9 @@ class ModalOverlayClassifier(BaseClassifier):
                 issue_detected=False,
                 issue_name=self.issue_description,
                 fix_name=self.fix_description,
-                details="No image available for modal check"
+                severity=self.severity,
+                details="No image available for modal check",
+                metadata={"image_available": False}
             )
 
         # 1. Check for Teams floating mini-modal / toast pop-ups (offloaded off event loop)
@@ -515,8 +566,11 @@ class ModalOverlayClassifier(BaseClassifier):
         mini_res, has_modal, details, target_coords = await asyncio.to_thread(_detect_modals_sync, img)
         if mini_res.get("detected"):
             popups = mini_res.get("popups", [])
-            first_close = tuple(popups[0]["close_button"]) if popups else None
-            coords_desc = ", ".join([f"X@({p['close_button'][0]},{p['close_button'][1]}) [bbox={p['bbox']}]" for p in popups])
+            first_btn = popups[0].get("close_button") if popups else None
+            first_close = (int(round(first_btn[0])), int(round(first_btn[1]))) if (first_btn and len(first_btn) >= 2) else None
+            coords_desc = ", ".join(
+                [f"X@({p['close_button'][0]},{p['close_button'][1]}) [bbox={p.get('bbox')}]" for p in popups if p.get("close_button")]
+            )
             return ClassificationResult(
                 classifier_id=self.id,
                 issue_detected=True,
@@ -544,6 +598,8 @@ class ModalOverlayClassifier(BaseClassifier):
     async def fix(self, context: ClassifierContext) -> FixResult:
         from services.adb_service import resolve_and_dismiss_mini_modals
         serial = await get_active_adb_serial(context.serial)
+        if not serial:
+            return FixResult(classifier_id=self.id, success=False, message="No active Android device connected via ADB", actions_taken=[])
         disp_id = context.display_id or await detect_external_display_id(serial)
 
         # 1. Invoke precision 'X' close button resolver for floating mini-modals / toast pop-ups
@@ -560,7 +616,7 @@ class ModalOverlayClassifier(BaseClassifier):
             return FixResult(
                 classifier_id=self.id,
                 success=bool(modal_res.get("resolved")),
-                message=f"Dismissed {modal_res.get('popups_dismissed', 0)}/{modal_res.get('popups_detected', 0)} mini-modal pop-up(s) via 'X' close button ✔",
+                message=f"Dismissed {modal_res.get('popups_dismissed', 0)}/{modal_res.get('popups_detected', 0)} mini-modal pop-up(s) via 'X' close button",
                 actions_taken=modal_res.get("actions_taken", []),
                 metadata={"clicks_dispatched": modal_res.get("clicks_dispatched", [])}
             )
@@ -580,12 +636,18 @@ class ModalOverlayClassifier(BaseClassifier):
             )
         if disp_id and disp_id > 0:
             await run_adb_shell(f"input -d {disp_id} keyevent 111", serial)
-        await asyncio.sleep(0.3)
+            await asyncio.sleep(0.3)
+            return FixResult(
+                classifier_id=self.id,
+                success=True,
+                message="Sent Escape to dismiss modal dialog",
+                actions_taken=[f"Dispatched KEYCODE_ESCAPE (111) on display #{disp_id} to dismiss modal"]
+            )
         return FixResult(
             classifier_id=self.id,
-            success=True,
-            message="Sent Escape to dismiss modal dialog",
-            actions_taken=["Dispatched KEYCODE_ESCAPE (111) to dismiss modal"]
+            success=False,
+            message="No external display detected for modal Escape dispatch",
+            actions_taken=[]
         )
 
 
@@ -598,8 +660,15 @@ class MatrixAppOverlayClassifier(BaseClassifier):
     async def detect(self, context: ClassifierContext) -> ClassificationResult:
         img = _get_cv_img(context)
         if img is None:
-            return ClassificationResult(classifier_id=self.id, issue_detected=False, issue_name=self.issue_description,
-                                        fix_name=self.fix_description, details="No image available for overlay check")
+            return ClassificationResult(
+                classifier_id=self.id,
+                issue_detected=False,
+                issue_name=self.issue_description,
+                fix_name=self.fix_description,
+                severity=self.severity,
+                details="No image available for overlay check",
+                metadata={"image_available": False}
+            )
 
         h, w = img.shape[:2]
         hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
@@ -608,7 +677,10 @@ class MatrixAppOverlayClassifier(BaseClassifier):
         is_overlapping = green_pixel_count > 120
 
         return ClassificationResult(
-            classifier_id=self.id, issue_detected=is_overlapping, issue_name=self.issue_description, fix_name=self.fix_description,
+            classifier_id=self.id,
+            issue_detected=is_overlapping,
+            issue_name=self.issue_description,
+            fix_name=self.fix_description,
             severity=self.severity,
             details=f"Matrix Capture overlay detected over editor ({green_pixel_count} green pixels)" if is_overlapping else "Matrix Capture overlay not obscuring editor text",
             metadata={"green_pixel_count": green_pixel_count}
@@ -616,13 +688,23 @@ class MatrixAppOverlayClassifier(BaseClassifier):
 
     async def fix(self, context: ClassifierContext) -> FixResult:
         serial = await get_active_adb_serial(context.serial)
+        if not serial:
+            return FixResult(classifier_id=self.id, success=False, message="No active Android device connected via ADB", actions_taken=[])
         disp_id = context.display_id or await detect_external_display_id(serial)
-        if disp_id > 0:
+        if disp_id and disp_id > 0:
             await run_adb_shell(f"input -d {disp_id} tap 500 120", serial)
-        await run_adb_shell("input tap 500 120", serial)
+            action_msg = f"Tapped Teams title bar on display #{disp_id} to re-focus editor"
+        else:
+            await run_adb_shell("input tap 500 120", serial)
+            action_msg = "Tapped Teams title bar to re-focus editor"
         await asyncio.sleep(0.3)
-        return FixResult(classifier_id=self.id, success=True, message="Re-focused Teams window to clear overlay",
-                         actions_taken=["Tapped Teams window title bar to re-focus editor"])
+        return FixResult(
+            classifier_id=self.id,
+            success=True,
+            message="Re-focused Teams window to clear overlay",
+            actions_taken=[action_msg],
+            metadata={"display_id": disp_id}
+        )
 
 
 class OcrDegradedClassifier(BaseClassifier):
@@ -635,10 +717,17 @@ class OcrDegradedClassifier(BaseClassifier):
         from services import state
         frames = list(state.captured_frames.values())
         if not frames:
-            return ClassificationResult(classifier_id=self.id, issue_detected=False, issue_name=self.issue_description,
-                                        fix_name=self.fix_description, details="No previous frames captured yet (healthy)")
+            return ClassificationResult(
+                classifier_id=self.id,
+                issue_detected=False,
+                issue_name=self.issue_description,
+                fix_name=self.fix_description,
+                severity=self.severity,
+                details="No previous frames captured yet (healthy)",
+                metadata={"frame_count": 0}
+            )
 
-        sorted_f = sorted(frames, key=lambda x: (x.get("page_index", 0) or 0, x.get("created_at", "")))
+        sorted_f = sorted(frames, key=lambda x: (x.get("page_index", 0) or 0, x.get("created_at") or ""))
         last_frame = sorted_f[-1]
         status, extracted_cnt = last_frame.get("status", ""), last_frame.get("extracted_line_count", 0)
         is_error = status.startswith("error")
@@ -651,15 +740,26 @@ class OcrDegradedClassifier(BaseClassifier):
         elif extracted_cnt == 0 and status == "processed":
             is_degraded, reason = True, f"0 lines extracted from page {last_frame.get('page_index')}"
 
-        return ClassificationResult(classifier_id=self.id, issue_detected=is_degraded, issue_name=self.issue_description,
-                                    fix_name=self.fix_description, severity=self.severity, details=reason,
-                                    metadata={"last_extracted_count": extracted_cnt, "status": status})
+        return ClassificationResult(
+            classifier_id=self.id,
+            issue_detected=is_degraded,
+            issue_name=self.issue_description,
+            fix_name=self.fix_description,
+            severity=self.severity,
+            details=reason,
+            metadata={
+                "last_extracted_count": extracted_cnt,
+                "status": status,
+                "frame_id": last_frame.get("frame_id"),
+                "page_index": last_frame.get("page_index"),
+            }
+        )
 
     async def fix(self, context: ClassifierContext) -> FixResult:
         from services import state
         frames = list(state.captured_frames.values())
         if frames:
-            last_frame = sorted(frames, key=lambda x: (x.get("page_index", 0) or 0, x.get("created_at", "")))[-1]
+            last_frame = sorted(frames, key=lambda x: (x.get("page_index", 0) or 0, x.get("created_at") or ""))[-1]
             last_frame["status"] = "queued"
             state.recapture_queue.append({"line_number": last_frame.get("top_line", 1), "page_index": last_frame.get("page_index", 1)})
         return FixResult(classifier_id=self.id, success=True, message="Queued previous frame for re-capture and re-OCR",
@@ -676,8 +776,13 @@ class Line1StuckClassifier(BaseClassifier):
         img = _get_cv_img(context)
         if img is None:
             return ClassificationResult(
-                classifier_id=self.id, issue_detected=False, issue_name=self.issue_description,
-                fix_name=self.fix_description, details="No image available for line 1 check"
+                classifier_id=self.id,
+                issue_detected=False,
+                issue_name=self.issue_description,
+                fix_name=self.fix_description,
+                severity=self.severity,
+                details="No image available for line 1 check",
+                metadata={"image_available": False}
             )
 
         top_line = 0
@@ -695,7 +800,7 @@ class Line1StuckClassifier(BaseClassifier):
                 top_line = t
             if not top_line and gutter:
                 top_line = gutter[0][1]
-        except Exception as e:
+        except Exception:
             top_line = 0
 
         # Check if line 1 or top line <= 5 is visible in gutter
@@ -707,7 +812,7 @@ class Line1StuckClassifier(BaseClassifier):
             is_stuck = has_line_1
         elif context.alignment_data:
             # Fallback check against alignment data top line
-            at = context.alignment_data.get("top_line", 0)
+            at = int(context.alignment_data.get("top_line") or context.alignment_data.get("first_line_number") or 0)
             if 0 < at <= 5:
                 is_stuck = True
                 top_line = at
@@ -732,9 +837,12 @@ class Line1StuckClassifier(BaseClassifier):
 
     async def fix(self, context: ClassifierContext) -> FixResult:
         serial = await get_active_adb_serial(context.serial)
+        if not serial:
+            return FixResult(classifier_id=self.id, success=False, message="No active Android device connected via ADB", actions_taken=[])
         disp_id = context.display_id or await detect_external_display_id(serial)
+        disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
         await ensure_adb_keyboard_closed(serial)
-        await run_adb_shell(f"for i in 1 2 3 4 5 6 7 8 9 10; do input -d {disp_id} swipe 960 950 960 150 40; done", serial)
+        await run_adb_shell(f"for i in 1 2 3 4 5 6 7 8 9 10; do input {disp_pfx}swipe 960 950 960 150 40; done", serial)
         await asyncio.sleep(0.6)
 
         re_detect = await _recheck_classifier(self, serial, disp_id)
@@ -742,7 +850,7 @@ class Line1StuckClassifier(BaseClassifier):
         return FixResult(
             classifier_id=self.id,
             success=success,
-            message="Successfully navigated away from Line 1 using screen inertial flings" if success else "Re-attempted EOF navigation; editor still displays Line 1",
+            message="Navigated away from Line 1 using screen inertial flings" if success else "Re-attempted EOF navigation; editor still displays Line 1",
             actions_taken=[f"Dispatched screen inertial flings on display {disp_id}"],
             metadata={"recheck": re_detect.to_dict() if re_detect else None}
         )
@@ -825,7 +933,8 @@ class EditorCursorFocusedClassifier(BaseClassifier):
                 issue_detected=False,
                 issue_name=self.issue_description,
                 fix_name=self.fix_description,
-                details=f"Cursor is present and focus is on Teams markdown editor (intrinsic: window={is_window_focused}, input={is_preview_served or has_input_connection}, visual caret={is_visual_caret_found})",
+                severity=self.severity,
+                details=f"Editor focused (window={is_window_focused}, input={is_preview_served or has_input_connection}, caret={is_visual_caret_found})",
                 target_coordinates=target_coords,
                 metadata={
                     "window_focused": is_window_focused,
@@ -837,13 +946,14 @@ class EditorCursorFocusedClassifier(BaseClassifier):
                 }
             )
 
-        details = "Editor cursor is missing or focus is lost: "
+        missing_reasons = []
         if not is_window_focused:
-            details += "Teams window does not have active window focus; "
+            missing_reasons.append("Teams window unfocused")
         if not (is_preview_served or has_input_connection):
-            details += "MAMWebView preview_host_view input connection is not bound; "
+            missing_reasons.append("MAMWebView input connection unbound")
         if not is_visual_caret_found:
-            details += "No visual blinking vertical caret detected in document body."
+            missing_reasons.append("no visual caret detected")
+        details = f"Editor cursor missing or focus lost: {'; '.join(missing_reasons)}" if missing_reasons else "Editor cursor missing or focus lost"
 
         return ClassificationResult(
             classifier_id=self.id,
@@ -851,13 +961,14 @@ class EditorCursorFocusedClassifier(BaseClassifier):
             issue_name=self.issue_description,
             fix_name=self.fix_description,
             severity=self.severity,
-            details=details.strip(),
+            details=details,
             target_coordinates=target_coords,
             metadata={
                 "window_focused": is_window_focused,
                 "preview_served": is_preview_served,
                 "input_connection": has_input_connection,
                 "visual_caret_found": is_visual_caret_found,
+                "caret_location": caret_location,
                 "display_id": disp_id
             }
         )
@@ -885,7 +996,6 @@ class EditorCursorFocusedClassifier(BaseClassifier):
             pass
 
         # Dismiss on-screen keyboard policy cleanly without disturbing foreground content
-        disp_id = context.display_id or await detect_external_display_id(serial)
         await dismiss_keyboard(serial, disp_id)
         actions.append("Suppressed soft keyboard policy (show_ime_with_hard_keyboard=0)")
 
@@ -893,7 +1003,8 @@ class EditorCursorFocusedClassifier(BaseClassifier):
             classifier_id=self.id,
             success=True,
             message="Ensured Teams task is in front and suppressed virtual keyboard without screen taps",
-            actions_taken=actions
+            actions_taken=actions,
+            metadata={"display_id": disp_id}
         )
 
 
@@ -938,7 +1049,8 @@ class MarkdownFullScreenClassifier(BaseClassifier):
             issue_detected=False,
             issue_name=self.issue_description,
             fix_name=self.fix_description,
-            details="Markdown editor is verified running in full screen mode",
+            severity=self.severity,
+            details="Markdown editor verified in full screen mode",
             target_coordinates=None,
             metadata=fs_status
         )
@@ -956,12 +1068,13 @@ class MarkdownFullScreenClassifier(BaseClassifier):
             "Brought markdown editor task to front",
             "Suppressed soft keyboard on desktop and primary displays"
         ]
-        is_fs = fix_res.get("is_fullscreen", True)
+        is_fs = bool(fix_res.get("is_fullscreen", True))
         return FixResult(
             classifier_id=self.id,
             success=is_fs,
             message="Auto-fixed viewport and maximized markdown editor to full screen" if is_fs else "Auto-fix applied; editor may still be transitioning",
-            actions_taken=actions
+            actions_taken=actions,
+            metadata={"display_id": disp_id, "auto_fix": fix_res}
         )
 
 
@@ -1053,8 +1166,7 @@ class PinCodeRequestedClassifier(BaseClassifier):
         )
 
     async def fix(self, context: ClassifierContext) -> FixResult:
-        import config
-        pin = getattr(config, "DEVICE_PIN", "2992") or "2992"
+        pin = str(getattr(config, "DEVICE_PIN", "2992") or "2992").strip()
         auto_pin_enabled = getattr(config, "AUTO_ENTER_PIN", False)
         force_entry = bool(context.metadata.get("force_enter_pin", False))
 
@@ -1066,6 +1178,16 @@ class PinCodeRequestedClassifier(BaseClassifier):
                 message="Username/Password prompt detected. Automated PIN entry is prohibited to prevent entering PIN into username field.",
                 actions_taken=["Suppressed automated PIN entry: username/password present"],
                 metadata={"blocked_by_credential_presence": True}
+            )
+
+        # SAFETY LOCK: Never send Phone Unlock PIN (1213) to Teams Passcode prompt (2992)
+        if pin == "1213":
+            return FixResult(
+                classifier_id=self.id,
+                success=False,
+                message="Refused to submit Phone Unlock PIN (1213) to Teams Desktop passcode prompt; expected Teams Passcode (2992).",
+                actions_taken=["Blocked mismatched PIN (1213) on Teams Desktop prompt"],
+                metadata={"blocked_mismatched_pin": True}
             )
 
         # SAFETY LOCK: If Auto Enter PIN is disabled and not explicitly triggered by user, halt without sending keys!
@@ -1094,6 +1216,14 @@ class PinCodeRequestedClassifier(BaseClassifier):
         from services.adb_service import auto_handle_pin_authentication
         raw_disp = context.display_id if context.display_id is not None else await detect_external_display_id(serial)
         disp_id = raw_disp if (isinstance(raw_disp, int) and 0 < raw_disp <= 255) else 0
+        if disp_id <= 0:
+            return FixResult(
+                classifier_id=self.id,
+                success=False,
+                message="No external Desktop display detected; refusing to submit Teams PIN to Display #0.",
+                actions_taken=["Blocked Teams PIN submission without active external Desktop display"],
+                metadata={"blocked_display_zero": True}
+            )
 
         pin_res = await auto_handle_pin_authentication(
             serial=serial,
@@ -1117,10 +1247,10 @@ class PinCodeRequestedClassifier(BaseClassifier):
 
         return FixResult(
             classifier_id=self.id,
-            success=pin_res.get("pin_submitted", False) or pin_res.get("keyguard_unlocked", False),
+            success=bool(pin_res.get("pin_submitted", False) or pin_res.get("keyguard_unlocked", False)),
             message=f"Supplied PIN {pin} to authentication prompt and unlocked editor" if pin_res.get("pin_submitted") else pin_res.get("message", "PIN handling completed"),
             actions_taken=actions or [f"Submitted PIN {pin} to authentication prompt"],
-            metadata={"pin_length": len(pin), "pin_res": pin_res}
+            metadata={"pin_length": len(pin), "display_id": disp_id, "pin_res": pin_res}
         )
 
 

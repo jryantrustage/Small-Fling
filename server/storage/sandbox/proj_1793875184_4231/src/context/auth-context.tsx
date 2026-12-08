@@ -42,7 +42,7 @@ login: () => {},
 logout: () => {},
 logoutRequested: false,
 loginErrorState: () => {},
-}};
+});
 
 interface Props {
 className?: string;
@@ -52,14 +52,14 @@ children?: React.ReactNode;
 const AuthProvider: FunctionComponent<Props> = ({ children }) => {
 const [data, setData] = useState<{ user: PingIdentityUser | null }>({
 user: null,
-  }};
+  });
 const [loginError, setloginError] = useState(false);
 const [logoutRequested, setLogoutRequested] = useState(false);
 
   const login: (signinResult: PingIdentityUser) => void = (signinResult) => {
 setData({
 user: signinResult,
-    }};
+    });
 setloginError(false);
 };
 
@@ -72,7 +72,7 @@ const mgr = getManager();
 await client2(
 `${process.env.REACT_APP_TOKEN_API_BASE_URL}oauth2/token`,
 'DELETE',
-        };
+        );
 console.log('signed out');
 localStorage.removeItem('astro_user');
 localStorage.removeItem('astro_token');
@@ -81,15 +81,15 @@ localStorage.removeItem('astro_token');
 
         setData({
 user: null,
-        }];
+        });
 location.replace(
 mgr.settings.post_logout_redirect_uri ??
 `${process.env.REACT_APP_REDIRECT_URL}/?logout=true`,
-        };
-      }]
+        );
+      })
 .catch((err: Error) => {
 console.log(err);
-      }];
+      });
 };
 
   const loginErrorState: () => boolean = () => loginError;
@@ -100,7 +100,7 @@ value={{ data, login, logout, logoutRequested, loginErrorState }}
 >
 {children}
 </AuthContext.Provider>
-  ];
+  );
 };
 
 const useAuth: () => Context = () => useContext(AuthContext);

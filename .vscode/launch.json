@@ -28,7 +28,8 @@
             "subProcess": true,
             "preLaunchTask": "ports: clean server",
             "env": {
-                "PYTHONUNBUFFERED": "1"
+                "PYTHONUNBUFFERED": "1",
+                "PYTHONIOENCODING": "utf-8"
             }
         },
         {
@@ -37,6 +38,7 @@
             "request": "launch",
             "url": "http://localhost:5173",
             "webRoot": "${workspaceFolder}/web",
+            "sourceMaps": true,
             "preLaunchTask": "web: dev"
         }
     ],

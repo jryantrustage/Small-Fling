@@ -8,7 +8,7 @@ export default function configureUserRules(productTemplate, context) {
 // filter template sections that use pre-built components
 const sectionsWithSettings = productTemplate.sections.filter(
 (section) => section.settings,
-  ];
+  );
 
   sectionsWithSettings.forEach((section) => {
 section.settings.forEach((setting) => {
@@ -28,7 +28,7 @@ return;
 }
 
         factory.createValidator(setting, rule, context);
-      }];
-    }};
-  }};
+      });
+    });
+  });
 }

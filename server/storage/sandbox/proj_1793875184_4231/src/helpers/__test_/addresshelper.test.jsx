@@ -32,11 +32,11 @@ country: 'USA',
 ];
 
   expect(addressSame(addresses[0], addresses[1])).toBeTruthy;
-}};
+});
 
 test('should return empty formatted address if null', () => {
 expect(getFormattedAddresses(null, null)).toEqual(<div />);
-}};
+});
 
 test('should return only Mailing Address if physical is absent', async () => {
 const addresses = [
@@ -60,7 +60,7 @@ staticFormGroup: 'test',
 render(getFormattedAddresses(addresses, props));
 expect(screen.findAllByText('Mailing'));
 expect(screen.queryByText('Physical')).toBeNull();
-}};
+});
 
 test('should return only Physical Address if mailing is absent', async () => {
 const addresses = [
@@ -84,4 +84,4 @@ staticFormGroup: 'test',
 render(getFormattedAddresses(addresses, props));
 expect(screen.findAllByText('Physical'));
 expect(screen.queryByText('Mailing')).toBeNull();
-}};
+});

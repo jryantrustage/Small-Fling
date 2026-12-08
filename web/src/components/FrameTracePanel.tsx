@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { X, Copy, Check, Keyboard, Filter, ChevronRight, ChevronDown, ArrowDown, AlertTriangle, Timer } from 'lucide-react';
 import type { TelemetryEvent } from '../TelemetryToaster';
 import type { FrameData } from '../types';
@@ -19,7 +19,7 @@ const DAG_OPTIONS: Array<{ id: DagFilter; label: string }> = [
 const catOf = (ev: TelemetryEvent): CatKey => (ev.data?.key_event ? 'KEY' : (ev.category as CatKey));
 
 const catColor: Record<CatKey, string> = {
-  KEY: '#d2a8ff', FRAME: '#00ff9d', OCR: '#58a6ff', PACER: '#e3b341', SYSTEM: '#8b949e', ERROR: '#ff7b72', WS: '#79c0ff',
+  KEY: '#a78bfa', FRAME: '#34d399', OCR: '#60a5fa', PACER: '#eab308', SYSTEM: '#8b949e', ERROR: '#f87171', WS: '#93c5fd',
 };
 
 interface Props {
@@ -50,6 +50,12 @@ export const FrameTracePanel: React.FC<Props> = ({ frame, eventsLog, onClose }) 
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   const windowEvents = useMemo(() => getFrameTraceWindow(frame.frame_id, eventsLog), [frame.frame_id, eventsLog]);
 
@@ -120,69 +126,74 @@ export const FrameTracePanel: React.FC<Props> = ({ frame, eventsLog, onClose }) 
     try { await navigator.clipboard.writeText(lines.join('\n')); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch {}
   };
 
-  const chip = (active: boolean, color = '#58a6ff'): React.CSSProperties => ({
-    padding: '2px 9px', fontSize: '10px', fontWeight: 700, borderRadius: '10px', cursor: 'pointer',
-    border: `1px solid ${active ? color : '#30363d'}`, background: active ? `${color}26` : 'transparent',
-    color: active ? color : '#8b949e', transition: 'all .15s',
+  const chip = (active: boolean, color = '#60a5fa'): React.CSSProperties => ({
+    padding: '2px 8px', fontSize: '10px', fontWeight: 600, borderRadius: '4px', cursor: 'pointer',
+    border: `1px solid ${active ? `${color}88` : 'var(--border-color)'}`, background: active ? `${color}1e` : 'transparent',
+    color: active ? color : 'var(--text-muted)', transition: 'all .14s',
   });
-
-  const statBox = (icon: React.ReactNode, label: string, value: string, accent = '#e6edf3') => (
-    <div style={{ flex: '1 1 110px', background: '#0d1117', border: '1px solid #21262d', borderRadius: '8px', padding: '7px 10px' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '9px', color: '#8b949e', fontWeight: 700 }}>{icon}<span>{label}</span></div>
-      <div style={{ fontSize: '16px', fontWeight: 800, color: accent, marginTop: '2px' }}>{value}</div>
-    </div>
-  );
 
   return (
     <div
       id="frame-trace-overlay"
+      className="frame-trace-overlay"
       onClick={onClose}
-      style={{ position: 'fixed', inset: 0, background: 'rgba(1,4,9,0.72)', backdropFilter: 'blur(3px)', zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Capture Trace for Frame ${frame.frame_id.slice(0, 8)}`}
     >
-      <div
-        onClick={e => e.stopPropagation()}
-        style={{ width: 'min(860px, 94vw)', maxHeight: '88vh', display: 'flex', flexDirection: 'column', background: 'linear-gradient(180deg,#131923,#0d1117)', border: '1.5px solid #00ff9d55', borderRadius: '12px', boxShadow: '0 20px 60px rgba(0,0,0,.85)', overflow: 'hidden' }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 14px', borderBottom: '1px solid #21262d' }}>
-          <Keyboard size={16} color="#00ff9d" />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: '13px', fontWeight: 800, color: '#f0f6fc' }}>Capture Trace &mdash; Frame {frame.frame_id.slice(0, 8)}</div>
-            <div style={{ fontSize: '10px', color: '#8b949e' }}>Pg {frame.page_index} &bull; Ln {frame.top_line} &rarr; {frame.bottom_line} &bull; events since the previous captured frame</div>
+      <div className="frame-trace-dialog" onClick={e => e.stopPropagation()}>
+        <div className="modal-header" style={{ padding: '10px 14px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
+            <Keyboard size={15} color="var(--color-primary)" />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>Capture Trace &mdash; Frame {frame.frame_id.slice(0, 8)}</div>
+              <div style={{ fontSize: '10.5px', color: 'var(--text-muted)' }}>Pg {frame.page_index} &middot; Ln {frame.top_line} &rarr; {frame.bottom_line} &middot; events since previous frame</div>
+            </div>
           </div>
-          <button type="button" className="btn btn-sm btn-outline" onClick={handleCopy} style={{ fontSize: '10px', padding: '2px 8px' }}>
-            {copied ? <Check size={11} color="#00ff9d" /> : <Copy size={11} />}<span style={{ marginLeft: 4 }}>{copied ? 'Copied' : 'Copy trace'}</span>
-          </button>
-          <button type="button" className="win-btn" onClick={onClose} title="Close"><X size={12} /></button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button type="button" className="ui-icon-btn" onClick={handleCopy}>
+              {copied ? <Check size={11} color="var(--color-primary)" /> : <Copy size={11} />}<span>{copied ? 'Copied' : 'Copy trace'}</span>
+            </button>
+            <button type="button" className="modal-close-btn" onClick={onClose} title="Close" aria-label="Close"><X size={15} /></button>
+          </div>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', padding: '10px 14px' }}>
-          {statBox(<ArrowDown size={10} />, 'DOWN-ARROW PRESSES', String(stats.downs), '#00ff9d')}
-          {statBox(<Keyboard size={10} />, 'KEY DISPATCHES', `${stats.keyDispatches}${stats.pageDowns ? ` (+${stats.pageDowns} PgDn)` : ''}`)}
-          {statBox(<Timer size={10} />, 'KEY TIME', `${Math.round(stats.keyMs)}ms`)}
-          {statBox(<Timer size={10} />, 'TRACE SPAN', `${(stats.spanMs / 1000).toFixed(1)}s`)}
-          {statBox(<AlertTriangle size={10} />, 'ERRORS / NAV-AWAY', `${stats.errors} / ${stats.navAway}`, stats.errors + stats.navAway > 0 ? '#ff7b72' : '#e6edf3')}
+        <div style={{ padding: '8px 14px 4px' }}>
+          <div className="ui-kpi-strip">
+            <div className="ui-kpi-item"><ArrowDown size={10} color="var(--text-muted)" /><span className="ui-kpi-label">Down Keys</span><span className="ui-kpi-val accent-primary">{stats.downs}</span></div>
+            <div className="ui-kpi-item"><Keyboard size={10} color="var(--text-muted)" /><span className="ui-kpi-label">Dispatches</span><span className="ui-kpi-val">{stats.keyDispatches}{stats.pageDowns ? ` (+${stats.pageDowns} PgDn)` : ''}</span></div>
+            <div className="ui-kpi-item"><Timer size={10} color="var(--text-muted)" /><span className="ui-kpi-label">Key Time</span><span className="ui-kpi-val">{Math.round(stats.keyMs)}ms</span></div>
+            <div className="ui-kpi-item"><Timer size={10} color="var(--text-muted)" /><span className="ui-kpi-label">Span</span><span className="ui-kpi-val">{(stats.spanMs / 1000).toFixed(1)}s</span></div>
+            <div className="ui-kpi-item"><AlertTriangle size={10} color="var(--text-muted)" /><span className="ui-kpi-label">Err / Nav-Away</span><span className={`ui-kpi-val ${stats.errors + stats.navAway > 0 ? 'accent-danger' : ''}`}>{stats.errors} / {stats.navAway}</span></div>
+          </div>
         </div>
 
-        <div style={{ padding: '0 14px 8px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+        <div style={{ padding: '6px 14px 8px', display: 'flex', flexDirection: 'column', gap: '6px', borderBottom: '1px solid var(--border-color)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-            <Filter size={11} color="#8b949e" />
-            {DAG_OPTIONS.map(o => (
-              <button key={o.id} id={`trace-dag-${o.id}`} type="button" style={chip(dagFilter === o.id, '#00ff9d')} onClick={() => setDagFilter(o.id)}>{o.label}</button>
-            ))}
-            <span style={{ width: 1, height: 14, background: '#30363d', margin: '0 2px' }} />
-            {CATS.map(c => (
-              <button key={c} type="button" style={chip(cats.has(c), catColor[c])} onClick={() => toggleCat(c)}>{c}</button>
-            ))}
+            <Filter size={11} color="var(--text-muted)" />
+            <div className="ui-segmented">
+              {DAG_OPTIONS.map(o => (
+                <button key={o.id} id={`trace-dag-${o.id}`} type="button" className={`ui-segmented-btn ${dagFilter === o.id ? 'active' : ''}`} style={{ padding: '2px 7px', fontSize: '10px' }} onClick={() => setDagFilter(o.id)}>{o.label}</button>
+              ))}
+            </div>
             <input
               id="trace-search"
               value={query}
               onChange={e => setQuery(e.target.value)}
               placeholder="Search trace..."
-              style={{ marginLeft: 'auto', background: '#0d1117', border: '1px solid #30363d', borderRadius: '6px', color: '#e6edf3', fontSize: '11px', padding: '3px 8px', width: '150px' }}
+              className="search-input"
+              style={{ marginLeft: 'auto', flex: '0 1 180px', padding: '4px 8px' }}
             />
           </div>
-          <div id="trace-filter-summary" style={{ fontSize: '10px', color: '#8b949e' }}>
-            Showing <strong style={{ color: '#e6edf3' }}>{filtered.length}</strong> of {windowEvents.length} events &bull; {filterSummary}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
+              {CATS.map(c => (
+                <button key={c} type="button" style={chip(cats.has(c), catColor[c])} onClick={() => toggleCat(c)}>{c}</button>
+              ))}
+            </div>
+            <div id="trace-filter-summary" style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
+              Showing <strong style={{ color: 'var(--text-main)' }}>{filtered.length}</strong> of {windowEvents.length} &middot; {filterSummary}
+            </div>
           </div>
         </div>
 

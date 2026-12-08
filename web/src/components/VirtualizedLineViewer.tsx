@@ -517,7 +517,7 @@ export const VirtualizedLineViewer: React.FC<VirtualizedLineViewerProps> = ({
                   />
                 </th>
                 <th className="th-line-num">Line #</th>
-                <th className="th-line-text">text</th>
+                <th className="th-line-text">Text</th>
               </tr>
             </thead>
             <tbody>
@@ -585,8 +585,8 @@ export const VirtualizedLineViewer: React.FC<VirtualizedLineViewerProps> = ({
                             fontWeight: 600,
                           }}
                         >
-                          <AlertCircle size={11} color="#f85149" />
-                          <span>[GAP: Line #{line.line_number} Missing — Not Captured in Paging]</span>
+                          <AlertCircle size={11} color="var(--color-danger)" />
+                          <span>Missing line #{line.line_number} (not captured)</span>
                         </span>
                       ) : (
                         <pre className="table-code-text">

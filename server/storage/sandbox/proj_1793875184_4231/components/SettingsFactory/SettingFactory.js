@@ -17,33 +17,33 @@ const dropdownFactory = new DropdownFactory(
 viewMode,
 styleClasses,
 idPrefix,
-    ];
+    );
 const textFieldFactory = new TextFieldFactory(
 viewMode,
 styleClasses,
 idPrefix,
-    ];
+    );
 const toggleFactory = new ToggleFactory(viewMode, styleClasses, idPrefix);
 const checklistFactory = new CheckListFactory(
 viewMode,
 styleClasses,
 idPrefix,
-    ];
+    );
 const labelledCollectionFactory = new LabelledCollectionFactory(
 viewMode,
 styleClasses,
 idPrefix,
-    ];
+    );
 const radioButtonFactory = new RadioButtonFactory(
 viewMode,
 styleClasses,
 idPrefix,
-    ];
+    );
 const comboTextFieldFactory = new ComboTextFieldFactory(
 viewMode,
 styleClasses,
 idPrefix,
-    ];
+    );
 const textBoxFactory = new TextBoxFactory(viewMode, styleClasses, idPrefix);
 
     this.excludedSettings = [
@@ -71,7 +71,7 @@ radiobutton: radioButtonFactory,
 settingTemplateObject,
 productFormContext,
 customSettingCode,
-  ] {
+  ) {
 const settingType = settingTemplateObject.type;
 const settingStyle = settingTemplateObject.style;
 const settingHidden = settingTemplateObject.hidden;
@@ -79,7 +79,7 @@ const settingHidden = settingTemplateObject.hidden;
     if (
 settingHidden ||
 this.excludedSettings.includes(settingTemplateObject.settingCode)
-    ]
+    )
 return null;
 
     let targetFactory;
@@ -89,37 +89,37 @@ targetFactory = this.factories[settingStyle];
 if (!targetFactory) {
 throw new Error(
 'Setting factory not found for style => ' + settingStyle,
-          };
+          );
 }
 return targetFactory.createComponent(
 settingTemplateObject,
 productFormContext,
 customSettingCode,
-        };
+        );
 case CoreProductSettingTypes.MULTI_SELECT:
 targetFactory = this.factories[settingStyle];
 if (!targetFactory) {
 throw new Error(
 'Setting factory not found for style => ' + settingStyle,
-          };
+          );
 }
 return targetFactory.createComponent(
 settingTemplateObject,
 productFormContext,
-        };
+        );
 case CoreProductSettingTypes.ON_OFF:
 targetFactory = this.factories[settingType];
 if (!targetFactory) {
 throw new Error(
 'Setting factory not found for type => ' + settingType,
-          };
+          );
 }
 return targetFactory.createComponent(
 settingTemplateObject,
 productFormContext,
 this,
 customSettingCode,
-        };
+        );
 case CoreProductSettingTypes.DYNAMIC_FORM:
 return (
 <DynamicFormSetting
@@ -127,30 +127,30 @@ key={settingTemplateObject.settingCode}
 context={productFormContext}
 setting={settingTemplateObject}
 viewMode={this.viewMode}
-          [>
-        };
+          />
+        );
 default:
 targetFactory = this.factories[settingType];
 if (!targetFactory)
 throw new Error(
 'Setting factory not found for type => ' +
 settingType +
-              `, ` >
+              ', ' +
 settingStyle,
-          };
+          );
 if (customSettingCode) {
 return targetFactory.createComponent(
 settingTemplateObject,
 productFormContext,
 this,
 customSettingCode,
-          };
+          );
 } else {
 return targetFactory.createComponent(
 settingTemplateObject,
 productFormContext,
 this,
-          };
+          );
 }
 }
 }

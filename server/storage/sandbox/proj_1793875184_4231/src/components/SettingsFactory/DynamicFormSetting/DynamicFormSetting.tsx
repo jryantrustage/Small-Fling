@@ -23,7 +23,7 @@ externalFormData,
 context,
 setting,
 viewMode,
-  }};
+  });
 
 // used for https://dev.azure.com/cunamutual/H2IC/_sprints/taskboard/Bolt/H2IC/Sprint%20136?workitem=2937805
 // remove once temenos/sync1 integrations are complete.
@@ -38,10 +38,10 @@ dataFields: fieldGroup.dataFields
 ? fieldGroup.dataFields.filter(
 (dataField) =>
 dataField.fieldCode !== 'INTEGRATIONS-LOS-PRODUCT-ID',
-          }
+          )
 : [],
 };
-  }};
+  });
 if (loading) {
 return <Spinner></Spinner>;
 }
@@ -61,9 +61,9 @@ formLayoutColumns={3}
 onError={() => {}}
 mode={DisplayMode.LIGHT}
 style={{}}
-      [>
+      />
 </SCDynamicFormSetting>
-  ];
+  );
 };
 
 export { DynamicFormSetting };

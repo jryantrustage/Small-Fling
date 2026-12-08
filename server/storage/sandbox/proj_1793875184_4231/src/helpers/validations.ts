@@ -70,9 +70,9 @@ const result = await isArrayEmpty.isValid(optionalMultiValuesArg);
 return result;
 };
 
-[>>
+/**
 * Copied from https://urlregex.com/
->[
+ */
 const URL_REGEX =
 /((([A-Za-z]3,9}:(?:\/\/)?)(?:[1-; :&=\+\$, Iw]+@)?[A-Za-z0-9\.1-]+I(?:www\.I[\-;:&=\+\$, Iw]+@)[A-Za-z0-9\.1-]+)((?:\/[\+~%\/\.Iw\-_]*)?\??(?:[\-\+=&;%@1. Iw_]*)#?(?:[1.1!\/\1lw]*))?)/;
 

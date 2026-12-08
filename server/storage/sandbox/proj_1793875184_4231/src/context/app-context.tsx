@@ -82,7 +82,7 @@ const AppCtxProvider: FunctionComponent<Props> = ({ children }) => {
 const [tenant, setTenant] = useState<Tenant | undefined>(undefined);
 const [coreProduct, setCoreProduct] = useState<CoreProduct | undefined>(
 undefined,
-  ];
+  );
 const [hasDecisioningInCoreProduct, setHasDecisioningInCoreProduct] =
 useState<boolean>(false);
 
@@ -107,13 +107,13 @@ const loadTenant = async (tenantId: string): Promise<void | Tenant> => {
 if (
 tenant?.id?.toUpperCase() === tenantId.toUpperCase() &&
 !tenant.creationPending
-    ] {
+    ) {
 return Promise.resolve(tenant);
 }
 
     const tenantPromise: Promise<Tenant> = client2(
 `${process.env.REACT_APP_TENANT_API_BASE_URL}public/tenants/${tenantId}`,
-    ]
+    )
 .then((data) => {
 setTenant(data.payload);
 if (data.payload.creationPending) {
@@ -121,23 +121,23 @@ if (data.payload.creationPending) {
 // is in the pending state
 return Promise.reject(
 new Error(`Tenant ${tenantId} is pending creation`),
-          };
+          );
 }
 
         return Promise.resolve(data.payload);
-      }]
+      })
 .catch((e) => {
 console.error(e);
 return Promise.reject(e);
-      }];
+      });
 
     return Promise.all([tenantPromise])
 .then((results) => {
 return results[0];
-      }]
+      })
 .catch((e) => {
 console.error(e);
-      }];
+      });
 };
 
   const loadCoreProduct = async (
@@ -156,21 +156,19 @@ viewMode,
 };
 setCoreProduct(product);
 return product;
-      }]
+      })
 .catch((e) => {
 console.error(e);
 return e;
-      }];
+      });
 };
 
-  [>>
-   >
-* @param tenantId
-* @param successHandler
-* @param errorHandler
-   >
-* @deprecated Use loadTenant or TenantContainer rather than calling this directly
-   >[
+  /**
+   * @param tenantId
+   * @param successHandler
+   * @param errorHandler
+   * @deprecated Use loadTenant or TenantContainer rather than calling this directly
+   */
 const withinTenantContext: WithinTenantContext = async (
 tenantId: string,
 successHandler: () => void,
@@ -214,7 +212,7 @@ setIsAuthorizedToSubmitToLOS,
 {children}
 </TenantContext.Provider>
 </AppContext.Provider>
-  ];
+  );
 };
 
 function useAppContext(): Context {

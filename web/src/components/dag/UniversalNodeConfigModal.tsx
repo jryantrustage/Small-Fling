@@ -483,244 +483,146 @@ export const UniversalNodeConfigModal: React.FC<UniversalNodeConfigModalProps> =
       onClose={onClose}
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Settings size={18} color="#58a6ff" />
+          <Settings size={16} color="var(--color-cyan)" />
           <span>Configure Node: {nodeTitle || nodeId}</span>
         </div>
       }
-      subtitle={`Configure autonomous observation/workaround action plugins and execution parameters for ${nodeId}`}
+      subtitle={`Workaround plugins and execution parameters for ${nodeId}`}
       confirmText={isSaving ? 'Saving...' : 'Save Configuration & Actions'}
       cancelText="Cancel"
       onConfirm={handleSave}
       disabled={isSaving}
       maxWidth="720px"
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', color: '#e6edf3' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', color: 'var(--text-main)' }}>
         {/* Tab Navigation */}
         <div style={{
           display: 'flex',
-          borderBottom: '1px solid #30363d',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          borderBottom: '1px solid var(--border-color)',
+          paddingBottom: '8px',
           gap: '8px',
-          paddingBottom: '2px'
+          flexWrap: 'wrap'
         }}>
-          <button
-            type="button"
-            onClick={() => setActiveTab('actions')}
-            style={{
-              background: activeTab === 'actions' ? '#21262d' : 'transparent',
-              color: activeTab === 'actions' ? '#ffa657' : '#8b949e',
-              border: 'none',
-              borderBottom: activeTab === 'actions' ? '2px solid #ffa657' : '2px solid transparent',
-              padding: '6px 12px',
-              fontSize: '12px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <Zap size={14} color="#ffa657" />
-            <span>Observation & Workarounds</span>
-            <span style={{
-              background: attachedActions.length > 0 ? 'rgba(255, 166, 87, 0.2)' : 'rgba(110, 118, 129, 0.2)',
-              color: attachedActions.length > 0 ? '#ffa657' : '#8b949e',
-              borderRadius: '10px',
-              padding: '1px 7px',
-              fontSize: '10px',
-              fontWeight: 800
-            }}>
-              {attachedActions.length} Active
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('params')}
-            style={{
-              background: activeTab === 'params' ? '#21262d' : 'transparent',
-              color: activeTab === 'params' ? '#58a6ff' : '#8b949e',
-              border: 'none',
-              borderBottom: activeTab === 'params' ? '2px solid #58a6ff' : '2px solid transparent',
-              padding: '6px 12px',
-              fontSize: '12px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px'
-            }}
-          >
-            <Sliders size={14} />
-            <span>Node Parameters</span>
-          </button>
+          <div className="ui-segmented">
+            <button
+              type="button"
+              className={`ui-segmented-btn ${activeTab === 'actions' ? 'active' : ''}`}
+              onClick={() => setActiveTab('actions')}
+            >
+              <Zap size={12} />
+              <span>Observation &amp; Workarounds ({attachedActions.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`ui-segmented-btn ${activeTab === 'params' ? 'active' : ''}`}
+              onClick={() => setActiveTab('params')}
+            >
+              <Sliders size={12} />
+              <span>Node Parameters</span>
+            </button>
+          </div>
+          <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+            <ShieldCheck size={13} color="var(--color-primary)" />
+            <span>{attachedActions.length} of {allActions.length} guards active</span>
+          </span>
         </div>
 
         {/* TAB 1: OBSERVATION & WORKAROUND ACTIONS */}
         {activeTab === 'actions' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '480px', overflowY: 'auto', paddingRight: '4px' }}>
-            {/* Informative Guidance Banner */}
-            <div style={{
-              background: 'linear-gradient(180deg, rgba(56, 139, 253, 0.08) 0%, rgba(13, 17, 23, 0.6) 100%)',
-              border: '1px solid rgba(56, 139, 253, 0.25)',
-              borderRadius: '8px',
-              padding: '10px 14px',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '6px'
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
-                  <ShieldCheck size={16} color="#58a6ff" />
-                  <span style={{ fontSize: '12px', fontWeight: 800, color: '#f0f6fc' }}>
-                    Autonomous Self-Healing Workarounds
-                  </span>
-                </div>
-                <div style={{
-                  fontSize: '10px',
-                  fontWeight: 800,
-                  color: attachedActions.length > 0 ? '#3fb950' : '#8b949e',
-                  background: attachedActions.length > 0 ? 'rgba(63, 185, 80, 0.15)' : 'rgba(110, 118, 129, 0.15)',
-                  padding: '2px 8px',
-                  borderRadius: '12px',
-                  border: `1px solid ${attachedActions.length > 0 ? 'rgba(63, 185, 80, 0.4)' : '#30363d'}`
-                }}>
-                  {attachedActions.length} of {allActions.length} Workarounds Active
-                </div>
-              </div>
-              <div style={{ fontSize: '10.5px', color: '#8b949e', lineHeight: 1.4 }}>
-                Attached workarounds run automatically before or after this node. If a disruption occurs (virtual keyboard pops up, editor slips into view mode, light theme activates, or line numbers are obscured), the workaround instantly heals the environment so the DAG loop never halts.
-              </div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', maxHeight: '480px', overflowY: 'auto', paddingRight: '4px' }}>
+            {/* Compact Actions Toolbar */}
+            <div className="ui-compact-bar" style={{ borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)', padding: '6px 10px' }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={handleEnableStandard}
+                style={{ padding: '3px 9px', fontSize: '10.5px' }}
+                title="Enable the 5 standard self-healing guards (Keyboard, Edit Mode, Dark Theme, Top Line, Bottom Line)"
+              >
+                <Zap size={11} />
+                <span>Enable Standard (5)</span>
+              </button>
 
-              {/* Quick Actions Bar */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '4px', paddingTop: '6px', borderTop: '1px solid rgba(255, 255, 255, 0.06)' }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={handleAttachAll}
+                style={{ padding: '3px 8px', fontSize: '10.5px' }}
+                title="Attach all registered workaround plugins"
+              >
+                Attach All ({allActions.length})
+              </button>
+
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={handleClearAll}
+                style={{ padding: '3px 8px', fontSize: '10.5px' }}
+                title="Detach all workarounds from this node"
+              >
+                Clear All
+              </button>
+
+              <div style={{ marginLeft: 'auto' }}>
                 <button
                   type="button"
-                  onClick={handleEnableStandard}
-                  style={{
-                    background: 'rgba(63, 185, 80, 0.2)',
-                    color: '#3fb950',
-                    border: '1px solid rgba(63, 185, 80, 0.5)',
-                    borderRadius: '5px',
-                    padding: '4px 10px',
-                    fontSize: '10px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px'
-                  }}
-                  title="Enable the 5 standard self-healing guards (Keyboard, Edit Mode, Dark Theme, Top Line, Bottom Line)"
+                  className="btn btn-sm btn-outline"
+                  onClick={handleRunScan}
+                  disabled={isScanning}
+                  style={{ padding: '3px 9px', fontSize: '10.5px', color: 'var(--color-cyan)', borderColor: 'rgba(96, 165, 250, 0.35)' }}
+                  title="Diagnose active device display for anomalies"
                 >
-                  <Zap size={11} />
-                  <span>Enable Standard (5)</span>
+                  <Sparkles size={11} className={isScanning ? 'spin' : ''} />
+                  <span>{isScanning ? 'Scanning...' : 'Live Scan'}</span>
                 </button>
-
-                <button
-                  type="button"
-                  onClick={handleAttachAll}
-                  style={{
-                    background: '#21262d',
-                    color: '#c9d1d9',
-                    border: '1px solid #30363d',
-                    borderRadius: '5px',
-                    padding: '4px 8px',
-                    fontSize: '10px',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                  title="Attach all registered workaround plugins"
-                >
-                  Attach All ({allActions.length})
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleClearAll}
-                  style={{
-                    background: '#21262d',
-                    color: '#8b949e',
-                    border: '1px solid #30363d',
-                    borderRadius: '5px',
-                    padding: '4px 8px',
-                    fontSize: '10px',
-                    fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                  title="Detach all workarounds from this node"
-                >
-                  Clear All
-                </button>
-
-                <div style={{ marginLeft: 'auto' }}>
-                  <button
-                    type="button"
-                    onClick={handleRunScan}
-                    disabled={isScanning}
-                    style={{
-                      background: isScanning ? '#21262d' : 'rgba(88, 166, 255, 0.15)',
-                      color: isScanning ? '#8b949e' : '#58a6ff',
-                      border: '1px solid rgba(88, 166, 255, 0.4)',
-                      borderRadius: '5px',
-                      padding: '4px 10px',
-                      fontSize: '10px',
-                      fontWeight: 800,
-                      cursor: isScanning ? 'not-allowed' : 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '5px'
-                    }}
-                    title="Diagnose active device display for anomalies"
-                  >
-                    <Sparkles size={11} className={isScanning ? 'spin' : ''} />
-                    <span>{isScanning ? 'Scanning Display...' : 'Diagnose Screen (Live Scan)'}</span>
-                  </button>
-                </div>
               </div>
             </div>
 
             {/* Scan Results Banner */}
             {scanResults && (
               <div style={{
-                background: scanResults.detected.length > 0 ? 'rgba(248, 81, 73, 0.1)' : 'rgba(35, 134, 54, 0.15)',
-                border: `1px solid ${scanResults.detected.length > 0 ? '#f85149' : '#238636'}`,
-                borderRadius: '8px',
-                padding: '10px 12px',
+                background: scanResults.detected.length > 0 ? 'var(--color-danger-soft)' : 'var(--color-primary-soft)',
+                border: `1px solid ${scanResults.detected.length > 0 ? 'rgba(248, 113, 113, 0.4)' : 'var(--color-primary-border)'}`,
+                borderRadius: 'var(--radius-sm)',
+                padding: '9px 11px',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '8px'
               }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11.5px', fontWeight: 800, color: scanResults.detected.length > 0 ? '#f85149' : '#3fb950' }}>
-                    {scanResults.detected.length > 0 ? <AlertTriangle size={15} /> : <CheckCircle2 size={15} />}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '11px', fontWeight: 700, color: scanResults.detected.length > 0 ? 'var(--color-danger)' : 'var(--color-primary)' }}>
+                    {scanResults.detected.length > 0 ? <AlertTriangle size={14} /> : <CheckCircle2 size={14} />}
                     <span>
                       {scanResults.detected.length > 0
-                        ? `Live Scan Found ${scanResults.detected.length} Environmental Anomaly(ies):`
-                        : 'Display Invariants Clean: No keyboard, dark mode active, edit mode confirmed, gutter OCR clean.'}
+                        ? `Live Scan found ${scanResults.detected.length} environmental anomaly(ies)`
+                        : 'Display invariants clean: no keyboard, dark mode active, edit mode confirmed.'}
                     </span>
                   </div>
-                  {scanResults.detected.length > 0 && (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    {scanResults.detected.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={handleAutoAttachRecommended}
+                        style={{ padding: '2px 8px', fontSize: '10px' }}
+                        title="Attach all detected and recommended workarounds to this DAG node"
+                      >
+                        <Zap size={10} />
+                        <span>Auto-Attach</span>
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={handleAutoAttachRecommended}
-                      style={{
-                        background: 'rgba(0, 255, 157, 0.2)',
-                        color: '#00ff9d',
-                        border: '1px solid #00ff9d',
-                        borderRadius: '5px',
-                        padding: '3px 8px',
-                        fontSize: '9.5px',
-                        fontWeight: 800,
-                        cursor: 'pointer',
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '4px'
-                      }}
-                      title="Attach all detected and recommended workarounds to this DAG node"
+                      className="ui-icon-btn"
+                      onClick={() => setScanResults(null)}
+                      title="Dismiss scan results"
+                      aria-label="Dismiss scan results"
                     >
-                      <Zap size={10} />
-                      <span>Auto-Attach Workarounds</span>
+                      <X size={12} />
                     </button>
-                  )}
+                  </div>
                 </div>
 
                 {scanResults.detected.map(issue => (
@@ -852,10 +754,11 @@ export const UniversalNodeConfigModal: React.FC<UniversalNodeConfigModalProps> =
                     <div
                       key={action.action_id}
                       style={{
-                        background: 'rgba(88, 166, 255, 0.05)',
-                        border: '1.5px solid rgba(88, 166, 255, 0.45)',
-                        borderRadius: '8px',
-                        padding: '10px 12px',
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border-highlight)',
+                        borderLeft: '3px solid var(--color-cyan)',
+                        borderRadius: 'var(--radius-sm)',
+                        padding: '9px 11px',
                         display: 'flex',
                         flexDirection: 'column',
                         gap: '8px'
@@ -1076,10 +979,10 @@ export const UniversalNodeConfigModal: React.FC<UniversalNodeConfigModalProps> =
                     <div
                       key={action.action_id}
                       style={{
-                        background: '#161b22',
-                        border: '1px solid #30363d',
-                        borderRadius: '8px',
-                        padding: '9px 12px',
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: 'var(--radius-sm)',
+                        padding: '8px 11px',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',

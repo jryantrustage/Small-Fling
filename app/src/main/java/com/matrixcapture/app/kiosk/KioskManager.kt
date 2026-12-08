@@ -1,5 +1,6 @@
 package com.matrixcapture.app.kiosk
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityOptions
 import android.content.Context
@@ -9,13 +10,15 @@ import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.Display
+import com.matrixcapture.app.service.DesktopPaginationService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import com.matrixcapture.app.service.DesktopPaginationService
+import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
 
 enum class KioskLockStatus {
     UNLOCKED,
@@ -62,15 +65,20 @@ object KioskManager {
     private val _telemetryState = MutableStateFlow(KioskTelemetryState())
     val telemetryState: StateFlow<KioskTelemetryState> = _telemetryState.asStateFlow()
 
+    @SuppressLint("StaticFieldLeak")
     private var appContext: Context? = null
     private var displayManager: DisplayManager? = null
     private var isListenerRegistered = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val kioskScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private var currentKioskActivity: Activity? = null
+    private var currentKioskActivityRef: WeakReference<Activity>? = null
+
+    private fun activeKioskActivity(): Activity? =
+        currentKioskActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
 
     fun setKioskActivity(activity: Activity?) {
-        currentKioskActivity = activity
+        currentKioskActivityRef = activity?.let(::WeakReference)
     }
 
     private val displayListener = object : DisplayManager.DisplayListener {
@@ -83,7 +91,7 @@ object KioskManager {
             val state = _telemetryState.value
             if (state.lockStatus != KioskLockStatus.UNLOCKED && (state.targetDisplayId == displayId || state.targetDisplayId == -1)) {
                 Log.i(TAG, "Re-binding kiosk to reconnected display $displayId")
-                val ctx = currentKioskActivity ?: appContext
+                val ctx = activeKioskActivity() ?: appContext
                 ctx?.let { act ->
                     lockExternalDisplay(
                         context = act,
@@ -123,11 +131,11 @@ object KioskManager {
         mainHandler.postDelayed({
             try {
                 Log.i(TAG, "Executing Auto-Refresh step for external display #$displayId")
-                val ctx = currentKioskActivity ?: appContext
+                val ctx = activeKioskActivity() ?: appContext
 
                 // 1. Invoke AccessibilityService reflow if active
                 DesktopPaginationService.instance?.let { paginationService ->
-                    CoroutineScope(Dispatchers.Main).launch {
+                    kioskScope.launch {
                         paginationService.autoRefreshDisplayViewport(displayId)
                     }
                 }
@@ -229,7 +237,7 @@ object KioskManager {
         if (isOwner) {
             KioskAdminReceiver.configureLockTaskPolicies(
                 context = context,
-                packagesToAllow = listOf(packageId, context.packageName)
+                packagesToAllow = listOf(packageId, context.packageName).filter { it.isNotBlank() }
             )
             KioskAdminReceiver.setPeripheralRestrictions(
                 context = context,
@@ -297,7 +305,7 @@ object KioskManager {
     fun releaseLock(context: Context): Boolean {
         Log.i(TAG, "Releasing Kiosk Lock Task Mode")
         try {
-            currentKioskActivity?.stopLockTask()
+            activeKioskActivity()?.stopLockTask()
 
             if (KioskAdminReceiver.isDeviceOwner(context)) {
                 KioskAdminReceiver.clearLockTaskPolicies(context)

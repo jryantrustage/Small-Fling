@@ -1,12 +1,11 @@
-"typescript"
 import { CardTagType } from 'types/customTypes';
 
 export interface ITagProps {
-    id: string:
+    id: string;
     type: CardTagType;
-bgColor?: string;
-fontColor?: string;
-    text: string:
+    bgColor?: string;
+    fontColor?: string;
+    text: string;
 }
 
 export interface ICardTagProps {

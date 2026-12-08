@@ -1,0 +1,69 @@
+parameters:
+- name: stageName
+  type: string
+  default: 'Build'
+- name: nodeVersion
+  type: string
+  default: '22.x'
+- name: useLinting
+  type: boolean
+  default: true
+
+stages:
+  - stage: ${{ parameters.stageName }}
+    pool:
+      vmImage: ubuntu-latest
+    variables:
+      - group: Cherwell
+      - template: ../variables/Release.yaml
+    jobs:
+      - job: QualityAndTest
+        displayName: Quality and Test
+        steps:
+        - task: AzurePowerShell@5
+          displayName: 'Copy .npmrc to temp directory in agent'
+          inputs:
+            azureSubscription: '${{ variables.AZURE_SUBSCRIPTION }}'
+            ScriptPath: $(System.DefaultWorkingDirectory)/pipelines/scripts/npmrcCopy.ps1
+            ScriptArguments: '"$(Build.SourcesDirectory)" "$(Agent.TempDirectory)"'
+            azurePowerShellVersion: LatestVersion
+        - task: npmAuthenticate@0
+          displayName: 'npm Authenticate .npmrc'
+          inputs:
+            workingFile: '$(Agent.TempDirectory)/authenticated.npmrc'
+        - script: |
+            echo "##vso[task.setvariable variable=NPM_CONFIG_USERCONFIG]$(Agent.TempDirectory)/authenticated.npmrc"
+
+            echo "NPM_CONFIG_USERCONFIG=$NPM_CONFIG_USERCONFIG"
+
+            ls -la $NPM_CONFIG_USERCONFIG
+          displayName: 'Set NPM_CONFIG_USERCONFIG'
+        - task: UseNode@1
+          displayName: 'Use Node ${{ parameters.nodeVersion }}'
+          inputs:
+            version: ${{ parameters.nodeVersion }}
+        - task: Npm@1
+          displayName: 'npm install'
+          inputs:
+            command: custom
+            verbose: false
+            customCommand: 'install --ignore-scripts'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+        - task: Npm@1
+          displayName: 'npm run lint:vso'
+          inputs:
+            command: custom
+            verbose: false
+            customCommand: 'run lint:vso'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+          condition: and(succeeded(), eq(${{ parameters.useLinting }}, 'true'))
+        - task: Npm@1
+          displayName: 'npm build'
+          inputs:
+            command: custom
+            verbose: false
+            customCommand: 'run build'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'

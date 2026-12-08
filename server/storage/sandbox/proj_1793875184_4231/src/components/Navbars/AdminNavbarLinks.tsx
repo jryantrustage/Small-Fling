@@ -15,7 +15,7 @@ const { user } = data;
 logout
 </CoreButton>
 </div>
-  ];
+  );
 };
 
 export default HeaderLinks;

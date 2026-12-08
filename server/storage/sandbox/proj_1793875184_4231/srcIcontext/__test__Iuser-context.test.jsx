@@ -18,10 +18,10 @@ const user = useUser();
 const { login } = useAuth();
 React.useEffect(() => {
 login({ firstname: 'astrouser', lastname: 'bb' });
-    },[};
+    }, []);
 const x = user ? user.firstname : '';
 return <div role="userdata">{x}</div>;
-});
+};
 
   const wrapper = render(
 <AuthProvider>
@@ -29,12 +29,12 @@ return <div role="userdata">{x}</div>;
 <TestComponent />
 </UserProvider>
 </AuthProvider>,
-  ];
+  );
 //await wrapper.getByText('astrouser')
 // expect(wrapper.container.toHaveTextContent('astrouser'))
 const user = await wrapper.getByRole('userdata');
 expect(user).toHaveTextContent('astrouser');
-}};
+});
 
 test('should throw exception when called without context', async () => {
 const TestComponent = () => {
@@ -44,4 +44,4 @@ return <div role="userdata">{user}</div>;
 expect(() => {
 render(<TestComponent />);
 }).toThrow();
-}};
+});

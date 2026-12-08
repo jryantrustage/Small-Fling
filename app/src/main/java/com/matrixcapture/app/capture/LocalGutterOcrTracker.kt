@@ -14,6 +14,7 @@ class LocalGutterOcrTracker(
     scope: CoroutineScope,
     context: Context? = null
 ) : GutterOcrTracker(scope, context, MlKitOcrEngine()) {
+    private val streamLock = Any()
     private var streamJob: Job? = null
 
     init {
@@ -21,17 +22,20 @@ class LocalGutterOcrTracker(
     }
 
     fun connectFrameStream(stream: SharedFlow<Bitmap>) {
-        if (streamJob?.isActive == true) return
-        streamJob?.cancel()
-        streamJob = scope.launch(Dispatchers.Default) {
-            stream.collect { bmp -> onFrameCaptured(bmp) }
+        synchronized(streamLock) {
+            if (streamJob?.isActive == true) return
+            streamJob = scope.launch(Dispatchers.Default) {
+                stream.collect { bmp -> onFrameCaptured(bmp) }
+            }
         }
         Log.i(TAG, "Connected LocalGutterOcrTracker to DisplayCaptureManager frame emission stream")
     }
 
     fun disconnectFrameStream() {
-        streamJob?.cancel()
-        streamJob = null
+        synchronized(streamLock) {
+            streamJob?.cancel()
+            streamJob = null
+        }
     }
 
     override fun close() {

@@ -20,7 +20,7 @@ const [taskTypes, setTaskTypes] = useState<TaskType[]>([]);
 const [taskTemplates, setTaskTemplates] = useState<TaskTemplate[]>([]);
 const [originalTaskTemplates, setOriginalTaskTemplates] = useState<
 TaskTemplate[]
-  >{[]];
+  >([]);
 const [validate, setValidate] = React.useState<boolean>(false);
 const [loading, setLoading] = useState(true);
 const [errorResponse, setErrorResponse] = useState(null);
@@ -35,7 +35,7 @@ const tenantId = (params as any).tenantId;
   const onRouteChange: BlockerFunction = (): boolean => {
 if (
 JSON.stringify(taskTemplates) === JSON.stringify(originalTaskTemplates)
-    ] {
+    ) {
 return true;
 }
 
@@ -49,7 +49,7 @@ const blocker = useBlocker(onRouteChange);
 return discardChangesWarningCompareLists(
 taskTemplates,
 originalTaskTemplates,
-    ];
+    );
 };
 
   useEffect(() => {
@@ -62,7 +62,7 @@ onCloseButtonClick: () => blocker.reset(),
 body: 'Your changes will be lost!',
 continueBtnText: 'Yes, Discard!',
 cancelBtnText: 'Cancel',
-      }];
+      });
 }
 }, [blocker.state]);
 
@@ -72,7 +72,7 @@ originalTaskTemplates: TaskTemplate[],
 ): void => {
 if (
 JSON.stringify(taskTemplates) === JSON.stringify(originalTaskTemplates)
-    ] {
+    ) {
 goToParentPage();
 return;
 }
@@ -82,7 +82,7 @@ onContinueBtnClick: () => goToParentPage(),
 body: 'Your changes will be lost!',
 continueBtnText: 'Yes, Discard!',
 cancelBtnText: 'Cancel',
-    }};
+    });
 };
 
   useEffect(() => {
@@ -92,26 +92,26 @@ if (tenant)
 titleList.set(
 `${tenant?.legalName} > `,
 `/admin/tenant/${tenantId}/view`,
-      ];
+      );
 titleList.set(
 `Task and Asset Configuration > `,
 `/admin/tenant/${tenantId}/product-types`,
-    ];
+    );
 titleList.set(
 `Task Templates for ${productType} products`,
 `/admin/tenant/${tenantId}/product-types/${productType}/task-templates`,
-    ];
+    );
 setPageTitle(titleList);
 Promise.all([
 client2(
 `${process.env.REACT_APP_TASK_API_BASE_URL}task-types?productType=${productType}`,
-      ],
+      ),
 client2(
 `${process.env.REACT_APP_TASK_API_BASE_URL}task-templates?productType=${productType}`,
 'GET',
 { headers: { 'X-TENANT-ID': tenantId } },
-      ],
-    ]}
+      ),
+    ])
 .then(([taskTypesResponse, taskTemplatesResponse]) => {
 setTaskTypes([...taskTypesResponse.payload]);
 if (taskTypesResponse.payload.length === 0) {
@@ -120,13 +120,13 @@ noConfiguredTaskTypesWarning();
 setTaskTemplates([...taskTemplatesResponse.payload]);
 setOriginalTaskTemplates([
 ...JSON.parse(JSON.stringify(taskTemplatesResponse.payload)),
-        ]];
+        ]);
 setLoading(false);
-      }]
+      })
 .catch((e) => {
 setLoading(false);
 setErrorResponse(e);
-      }];
+      });
 }, []);
 
   const noConfiguredTaskTypesWarning = (): void => {
@@ -135,7 +135,7 @@ title: 'No configured tasks',
 body: 'There are no Task Types configured for this product!',
 onContinueBtnClick: () => goToParentPage(),
 continueBtnText: 'OK',
-    }};
+    });
 };
 
   const goToParentPage = (): void => {
@@ -160,7 +160,7 @@ const promises: Promise<void>[] = originalTaskTemplates
 .filter(
 (taskTemplateId) =>
 taskTemplates.map((t) => t.id).indexOf(taskTemplateId) === -1,
-      ]
+      )
 .map((taskTemplateId) => {
 return client2(
 `${process.env.REACT_APP_TASK_API_BASE_URL}task-templates/${taskTemplateId}`,
@@ -168,8 +168,8 @@ return client2(
 {
 headers: { 'X-TENANT-ID': tenantId },
 },
-        };
-      }];
+        );
+      });
 
     taskTemplates.forEach((taskTemplate) => {
 if (taskTemplate.id === templateNewId) {
@@ -181,15 +181,15 @@ client2(
 body: taskTemplate,
 headers: { 'X-TENANT-ID': tenantId },
 },
-          },
-        };
+          ),
+        );
 } else {
 const originalTaskTemplate = originalTaskTemplates.find(
 (t) => t.id === taskTemplate.id,
-        };
+        );
 if (
 JSON.stringify(originalTaskTemplate) !== JSON.stringify(taskTemplate)
-        } {
+        ) {
 promises.push(
 client2(
 `${process.env.REACT_APP_TASK_API_BASE_URL}task-templates/${taskTemplate.id}`,
@@ -198,11 +198,11 @@ client2(
 body: taskTemplate,
 headers: { 'X-TENANT-ID': tenantId },
 },
-            },
-          };
+            ),
+          );
 }
 }
-    }};
+    });
 
     try {
 await Promise.all(promises);

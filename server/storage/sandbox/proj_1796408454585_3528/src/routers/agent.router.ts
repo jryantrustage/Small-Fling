@@ -1,40 +1,40 @@
 import { Router } from 'express';
 
-import HttpstatusCodes from '#src/common/constants/HttpstatusCodes.ts';
+import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
 import AgentService from '#src/services/AgentService.ts';
 
-//  / /
-                                   CONSTANTS
-//  / /
+// ========================================================================= //
+//                                 CONSTANTS                                 //
+// ========================================================================= //
 
 // Shorthand for the path strings
 const P = {
-  LICENSE_GET: Paths.Agents.LicenseInfoGet.PATH,
-  LICENSE_STATES_GET: Paths.Agents.LicenseStatesGet.PATH,
+    LICENSE_GET: Paths.Agents.LicenseInfoGet.PATH,
+    LICENSE_STATES_GET: Paths.Agents.LicenseStatesGet.PATH,
 } as const;
 
-//  / /
-                                     EXEC
-/ /  / /
+// ========================================================================= //
+//                                   EXEC                                    //
+// ========================================================================= //
 
 const router = Router();
 
 // Get license info by agent id
 router.get<{ agentId: string }>(P.LICENSE_GET, async (req, res) => {
-  const { agentId } = req.params;
-  const licenseInfo = await AgentService.getLicenseInfo(agentId);
-  res.status(HttpStatusCodes.Ok).json(licenseInfo);
+    const { agentId } = req.params;
+    const licenseInfo = await AgentService.getLicenseInfo(agentId);
+    res.status(HttpStatusCodes.OK).json(licenseInfo);
 });
 
 router.get<{ agentId: string }>(P.LICENSE_STATES_GET, async (req, res) => {
-  const { agentId } = req.params;
-  const licensestates = await AgentService.getLicensestates(agentId);
-  res.status(HttpStatusCodes.Ok).json(licensestates);
+    const { agentId } = req.params;
+    const licenseStates = await AgentService.getLicenseStates(agentId);
+    res.status(HttpStatusCodes.OK).json(licenseStates);
 });
 
-/ /  / /
-                                    EXPORT
-/ /  / /
+// ========================================================================= //
+//                                   EXPORT                                  //
+// ========================================================================= //
 
 export default router;

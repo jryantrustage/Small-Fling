@@ -22,13 +22,13 @@ process.env.REACT_APP_MEMBER_GROUPS?.split(',') || [];
 if (allowedGroups.length == 0) {
 console.log(
 'AstroUI must have configured REACT_APP_MEMBER_GROUPS setting',
-            };
+            );
 return;
 }
 
           const isMember = allowedGroups.some((group) =>
 memberOfGroups.toString().includes(group),
-          };
+          );
 
           if (!isMember) {
 console.log('user not a member of allowed AstroUI groups');
@@ -43,11 +43,11 @@ localStorage.setItem('astro_token', result.access_token);
 login(result);
 console.log('push admin home');
 push('/admin/home');
-        }]
+        })
 .catch((err) => {
 console.log('error with authentication');
 console.log(err);
-        }];
+        });
 }
 }, []);
 

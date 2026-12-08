@@ -138,12 +138,14 @@ class BaseDagNode(ABC):
     title: str = "Base Node"
     short_name: str = "Base"
     category: str = "general"
-    accent_color: str = "#58a6ff"
+    accent_color: str = "#60a5fa"
     default_position: Dict[str, float] = {"x": 100.0, "y": 100.0}
     config: Dict[str, Any] = {}
     default_config: Dict[str, Any] = {}
 
     def __init__(self):
+        # Per-instance config copy prevents shared mutable class-dict contamination
+        self.config: Dict[str, Any] = dict(self.default_config)
         # Default attached observation actions: only safe keyboard dismissal to prevent disruptive blind taps
         self.attached_actions: List[str] = [
             "keyboard_detected_close",
@@ -322,14 +324,15 @@ class BaseDagNode(ABC):
 
                     finish_dt = datetime.now()
                     if self.id in state.dag_state.get("nodes", {}):
+                        retry_status = "prevented" if res.status == "prevented" else ("completed" if res.status == "success" else res.status)
                         state.dag_state["nodes"][self.id].update({
-                            "status": "completed" if res.status == "success" else res.status,
+                            "status": retry_status,
                             "is_active": False,
                             "finished_at": finish_dt.strftime("%H:%M:%S"),
                             "duration_ms": res.duration_ms,
                             "timings": timings,
                             "actions_run": actions_run,
-                            "error": None
+                            "error": res.error if res.status == "error" else None
                         })
                     return res
                 except Exception as retry_err:
@@ -364,7 +367,8 @@ class BaseDagNode(ABC):
 
         total_ms = round((time.perf_counter() - t0) * 1000, 2)
         res.duration_ms = total_ms
-        res.actions_run.extend(actions_run)
+        merged_actions = list(dict.fromkeys([*actions_run, *(res.actions_run or [])]))
+        res.actions_run = merged_actions
         res.timings = timings
 
         finish_dt = datetime.now()
@@ -376,7 +380,8 @@ class BaseDagNode(ABC):
                 "finished_at": finish_dt.strftime("%H:%M:%S"),
                 "duration_ms": total_ms,
                 "timings": timings,
-                "actions_run": actions_run
+                "actions_run": merged_actions,
+                "error": res.error if res.status == "error" else None
             })
         return res
 

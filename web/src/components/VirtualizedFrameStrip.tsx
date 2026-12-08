@@ -742,14 +742,14 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '6px',
-                marginTop: '3px',
-                padding: '3px 7px',
-                borderRadius: '5px',
-                background: 'rgba(0, 255, 157, 0.12)',
-                border: '1px solid rgba(0, 255, 157, 0.4)',
-                fontSize: '10px',
+                marginTop: '2px',
+                padding: '2px 7px',
+                borderRadius: '4px',
+                background: 'var(--color-primary-soft)',
+                border: '1px solid var(--color-primary-border)',
+                fontSize: '9.5px',
                 fontFamily: 'var(--font-mono, monospace)',
-                color: '#00ff9d',
+                color: 'var(--color-primary)',
                 cursor: 'pointer',
               }}
               onClick={() => {
@@ -758,21 +758,21 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
               title="Click to center the currently selected frame in the Captured Frames list"
               data-testid="selected-frame-status-pill"
             >
-              <span style={{ fontWeight: 800, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                ✓ Selected: Pg {selectedFrameInfo.pageNum}/{totalCount} • Ln {selectedFrameInfo.frame.top_line}→{selectedFrameInfo.frame.bottom_line}
+              <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                Pg {selectedFrameInfo.pageNum}/{totalCount} &middot; Ln {selectedFrameInfo.frame.top_line}&rarr;{selectedFrameInfo.frame.bottom_line}
               </span>
               <span
                 style={{
                   fontSize: '9px',
-                  fontWeight: 700,
-                  padding: '1px 5px',
+                  fontWeight: 600,
+                  padding: '0 4px',
                   borderRadius: '3px',
-                  background: 'rgba(0, 255, 157, 0.2)',
-                  color: '#f0f6fc',
+                  background: 'rgba(11, 14, 20, 0.5)',
+                  color: 'var(--text-main)',
                   flexShrink: 0,
                 }}
               >
-                Center ⌖
+                Center
               </span>
             </div>
           )}

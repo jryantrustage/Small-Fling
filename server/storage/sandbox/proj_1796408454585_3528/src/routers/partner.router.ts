@@ -1,49 +1,45 @@
 import { Router } from 'express';
 
-import HttpstatusCodes from '#src/common/constants/HttpstatusCodes.ts';
+import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
 import PartnerService from '#src/services/PartnerService.ts';
 
-/ /  / /
-                                   CONSTANTS
-//  / /
+// ========================================================================= //
+//                                 CONSTANTS                                 //
+// ========================================================================= //
 
 const P = {
-  FINANCIAL_INSTITUTIONS: Paths.Partner.FinancialInstitutions.PATH,
-  METADATA: Paths.Partner.Metadata.PATH,
-  CARRIERS: Paths.Partner.Carriers.PATH,
-  as const;
+    FINANCIAL_INSTITUTIONS: Paths.Partner.FinancialInstitutions.PATH,
+    METADATA: Paths.Partner.Metadata.PATH,
+    CARRIERS: Paths.Partner.Carriers.PATH,
+} as const;
 
-/ /  / /
-                                     EXEC
-/ /  / /
+// ========================================================================= //
+//                                   EXEC                                    //
+// ========================================================================= //
 
 const router = Router();
 
 router.get<{ routingNumber: string }>(P.FINANCIAL_INSTITUTIONS, async (req, res) => {
-  const response = await PartnerService.getFinancialInstitution(
-    req.params.routingNumber
-  };
-  res.status(HttpStatusCodes.Ok).json(response);
+    const response = await PartnerService.getFinancialInstitution(
+        req.params.routingNumber,
+    );
+    res.status(HttpStatusCodes.OK).json(response);
 });
 
 router.get<{ partnercode: string }>(P.METADATA, async (req, res) => {
-  const response = await PartnerService.getMetadata(
-    req.params.partnercode
-  };
-  res.status(HttpStatusCodes.Ok).json(response);
+    const response = await PartnerService.getMetadata(req.params.partnercode);
+    res.status(HttpStatusCodes.OK).json(response);
 });
 
 // Get all carriers
-router.get(P.CARRIERS, async (reg, res) => {
-  const carriers = await PartnerService.getCarriers();
-  res.status(HttpStatusCodes.Ok).json(carriers);
+router.get(P.CARRIERS, async (_req, res) => {
+    const carriers = await PartnerService.getCarriers();
+    res.status(HttpStatusCodes.OK).json(carriers);
 });
 
-
-
-/ /  / /
-                                    EXPORT
-/ /  / /
+// ========================================================================= //
+//                                   EXPORT                                  //
+// ========================================================================= //
 
 export default router;

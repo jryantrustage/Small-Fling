@@ -41,7 +41,7 @@ setExternalApiAuthorizationLoaded(false);
 if (!isTenantLoaded) {
 getTenant();
 }
-    ,[};
+  }, []);
 
   if (!tenant && error) {
 return <FullPageStatus errorResponse={new Error(error)} />;
@@ -52,7 +52,7 @@ return (
 <SCLoading>
 <Spinner />
 </SCLoading>
-    ];
+    );
 }
 
   return <>{children}</>;

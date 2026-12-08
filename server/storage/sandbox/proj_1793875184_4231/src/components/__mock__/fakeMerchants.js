@@ -83,14 +83,14 @@ window.localStorage.setItem(this.localStorageKey, JSON.stringify([]));
   getMerchants(tenantId) {
 return JSON.parse(window.localStorage.getItem(this.localStorageKey)).filter(
 (m) => m.tenantId.toString() === tenantId,
-    ];
+    );
 //return []
 }
 
   findMerchant(id) {
 return JSON.parse(window.localStorage.getItem(this.localStorageKey)).filter(
 (m) => m.id.toString() === id,
-    ];
+    );
 }
 
   async saveMerchant(merchant) {
@@ -117,6 +117,6 @@ const r = (Math.random() * 16) | 0,
 v = c === 'x' ? r : (r & 0x3) | 0x8;
 return v.toString(16);
 },
-    ];
+    );
 }
 }

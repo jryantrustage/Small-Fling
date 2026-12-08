@@ -15,7 +15,7 @@ return (
 <div className={classes.defaultFontStyle + ' ' + classes.mutedText}>
 {children}
 </div>
-  ];
+  );
 }
 
 Muted.propTypes = {

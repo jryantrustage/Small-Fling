@@ -181,8 +181,8 @@ const rateSet2 = getDefaultAutoRates(toString(sd2), toString(ed2));
 
   validateRates([rateSet1, rateSet2], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(0);
-  }};
-}};
+  });
+});
 
 test('Start date < end date', () => {
 const sd1 = DateTime.now().plus({ days: 1 });
@@ -197,8 +197,8 @@ errors.filter((err) =>
 err.includes('Start date is later than the end date'),
 ).length,
 ).toBe(2);
-  }};
-}};
+  });
+});
 
 test('Draft state requires at least 1 pending or active rate set', () => {
 // 1 expired rate set
@@ -213,10 +213,10 @@ expect(
 errors.filter((err) =>
 err.includes(
 'At least 1 rate set must be currently active or active in the future.',
-        },
+        ),
 ).length,
 ).toBe(1);
-  }};
+  });
 
   // 1 pending rate set
 sd1 = DateTime.now().plus({ days: 2 });
@@ -226,8 +226,8 @@ ed1 = sd1.plus({ days: 1 });
 
   validateRates([rateSet], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(0);
-  }};
-}};
+  });
+});
 
 test('Active state requires at least 1 active rate set', () => {
 // 1 expired rate set
@@ -242,10 +242,10 @@ expect(
 errors.filter((err) =>
 err.includes(
 'At least 1 rate set must include the current date in its range.',
-        },
+        ),
 ).length,
 ).toBe(1);
-  }};
+  });
 
   // 1 pending rate set
 sd1 = DateTime.now().plus({ days: 2 });
@@ -259,10 +259,10 @@ expect(
 errors.filter((err) =>
 err.includes(
 'At least 1 rate set must include the current date in its range.',
-        },
+        ),
 ).length,
 ).toBe(1);
-  }};
+  });
 
   // 1 active rate set
 sd1 = DateTime.now().minus({ days: 1 });
@@ -272,8 +272,8 @@ ed1 = sd1.plus({ days: 3 });
 
   validateRates([rateSet], 'Auto', 'Active', {}, (errors) => {
 expect(errors.length).toBe(0);
-  }};
-}};
+  });
+});
 
 test('Overlap - set #2 start date = set #1 end date', () => {
 const sd1 = DateTime.now();
@@ -288,8 +288,8 @@ const rateSet2 = getDefaultAutoRates(toString(sd2), toString(ed2));
   validateRates([rateSet1, rateSet2], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
 expect(errors[0].includes('Date ranges overlap')).toBe(true);
-  }};
-}};
+  });
+});
 
 test("Overlap - set within the other set's range", () => {
 const sd2 = DateTime.now();
@@ -304,14 +304,14 @@ const rateSet2 = getDefaultAutoRates(toString(sd2), toString(ed2));
   validateRates([rateSet1, rateSet2], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
 expect(errors[0].includes('Date ranges overlap')).toBe(true);
-  }};
+  });
 
   // check if order matters
 validateRates([rateSet2, rateSet1], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
 expect(errors[0].includes('Date ranges overlap')).toBe(true);
-  }};
-}};
+  });
+});
 
 test('Overlap - overlap with start date', () => {
 const sd1 = DateTime.now();
@@ -326,14 +326,14 @@ const rateSet2 = getDefaultAutoRates(toString(sd2), toString(ed2));
   validateRates([rateSet1, rateSet2], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
 expect(errors[0].includes('Date ranges overlap')).toBe(true);
-  }};
+  });
 
   // check if order matters
 validateRates([rateSet2, rateSet1], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
 expect(errors[0].includes('Date ranges overlap')).toBe(true);
-  }};
-}};
+  });
+});
 
 test('Overlap - overlap with end date', () => {
 const sd2 = DateTime.now();
@@ -348,14 +348,14 @@ const rateSet2 = getDefaultAutoRates(toString(sd2), toString(ed2));
   validateRates([rateSet1, rateSet2], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
 expect(errors[0].includes('Date ranges overlap')).toBe(true);
-  }};
+  });
 
   // check if order matters
 validateRates([rateSet2, rateSet1], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
 expect(errors[0].includes('Date ranges overlap')).toBe(true);
-  }};
-}};
+  });
+});
 
 test('Date ranges are identical', () => {
 const sd1 = DateTime.now();
@@ -367,8 +367,8 @@ const ed1 = sd1;
 validateRates([rateSet, rateSet], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
 expect(errors[0].includes('Date ranges overlap')).toBe(true);
-  }};
-}};
+  });
+});
 
 test('Max credit limit less than minimum credit limit and required field(s) highlightedmissing',()=>{
 const sd1 = DateTime.now();
@@ -385,8 +385,8 @@ rateSet1.minCreditLimit = 2;
 
   validateRates([rateSet1, rateSet2], 'Card', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(3);
-  }};
-}};
+  });
+});
 
 test('Results in no errors for credit card products', () => {
 const sd1 = DateTime.now();
@@ -411,8 +411,8 @@ rateSet1.losPurpose = 'Test LOS Purpose';
 
   validateRates([rateSet1], 'Card', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(0);
-  }};
-}};
+  });
+});
 
 test('Results in required field(s) highlighted missing message if credit card rate table hasmissing term data null',() => {
 const sd1 = DateTime.now();
@@ -442,8 +442,8 @@ creditRangeRate4: null,
 
   validateRates([rateSet1], 'Card', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
-  }};
-}};
+  });
+});
 
 test('Results in required field(s) highlighted missing message if credit card rate table has missing term data empty string', () => {
 const sd1 = DateTime.now();
@@ -473,8 +473,8 @@ creditRangeRate4: '',
 
   validateRates([rateSet1], 'Card', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
-  }};
-}};
+  });
+});
 
 test('Results in no errors for personal line of credit products', () => {
 const sd1 = DateTime.now();
@@ -483,7 +483,7 @@ const ed1 = sd1; // same as start date (should be ok)
   const rateSet1 = getDefaultPersonalLineOfCreditRates(
 toString(sd1),
 toString(ed1),
-  ];
+  );
 
   validateRates(
 [rateSet1],
@@ -493,8 +493,8 @@ toString(ed1),
 (errors) => {
 expect(errors.length).toBe(0);
 },
-  ];
-}};
+  );
+});
 
 test('Results in required field(s) highlighted missing message if personal line of credit ratetable has missing term data', () => {
 const sd1 = DateTime.now();
@@ -503,7 +503,7 @@ const ed1 = sd1; // same as start date (should be ok)
   const rateSet1 = getDefaultPersonalLineOfCreditRates(
 toString(sd1),
 toString(ed1),
-  ];
+  );
 
   rateSet1.valuesJSON.rateTables[0].creditRanges[0] = {
 title: '1 to 2',
@@ -524,8 +524,8 @@ creditRangeRate4: null,
 (errors) => {
 expect(errors.length).toBe(1);
 },
-  ];
-}};
+  );
+});
 
 test('Results in required field(s) highlighted missing message if personal line of credit hasdiscounted apr checked but no discount description', () => {
 const sd1 = DateTime.now();
@@ -534,7 +534,7 @@ const ed1 = sd1; // same as start date (should be ok)
   const rateSet1 = getDefaultPersonalLineOfCreditRates(
 toString(sd1),
 toString(ed1),
-  ];
+  );
 
   rateSet1.valuesJSON.discountDescription = '';
 
@@ -546,8 +546,8 @@ toString(ed1),
 (errors) => {
 expect(errors.length).toBe(1);
 },
-  ];
-}};
+  );
+});
 
 test('Results in required field(s) highlighted missing message if personal loan rate table hasmissing term data',() => {
 const sd1 = DateTime.now();
@@ -569,8 +569,8 @@ creditRangeRate4: null,
 
   validateRates([rateSet1], 'Personal Loans', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
-  }};
-}};
+  });
+});
 
 test('Results in required field(s) highlighted missing message if auto loan rate set table hasmissing term data',() => {
 const sd1 = DateTime.now();
@@ -590,8 +590,8 @@ isDefault: true,
 
   validateRates([rateSet1], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
-  }};
-}};
+  });
+});
 
 test('Results in required field messages for modelYearStart and modelYearEnd auto loan ratefields',()=>{
 const sd1 = DateTime.now();
@@ -604,11 +604,11 @@ rateSet1.modelYearEnd = '';
   const fieldsWithMissingData = checkFieldsForMissingData('Auto', [rateSet1]);
 expect(fieldsWithMissingData['1-modelYearEnd-input'].message).toBe(
 'Required',
-  ];
+  );
 expect(fieldsWithMissingData['1-modelYearStart-input'].message).toBe(
 'Required',
-  ];
-}};
+  );
+});
 
 test('Results in required field messages for card type table start date', () => {
 const sd1 = DateTime.now();
@@ -622,8 +622,8 @@ rateSet1.rateTables[0].startDate = '';
   const fieldsWithMissingData = checkFieldsForMissingData('Card', [rateSet1]);
 expect(fieldsWithMissingData['1-rateTableStartDate-1-input'].message).toBe(
 'Required',
-  ];
-}};
+  );
+});
 
 function toString(date) {
 return date.toFormat('M/d/yyyy');
@@ -647,5 +647,5 @@ isDefault: false,
 
   validateRates([rateSet1], 'Auto', 'Draft', {}, (errors) => {
 expect(errors.length).toBe(1);
-  }};
-}};
+  });
+});

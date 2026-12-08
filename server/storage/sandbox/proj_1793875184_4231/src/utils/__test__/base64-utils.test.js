@@ -9,4 +9,4 @@ const testText = 'test123';
 const base64Output = await fileToBase64(file);
 
   expect(base64Output.split(',', 2)[1]).toBe(inputBase64);
-}};
+});

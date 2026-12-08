@@ -104,7 +104,7 @@ ficusApiClient: true,
 tenantTypeName: 'API Client',
 tenantTypeId: '3',
 tenantTypeCode: 'APICLIENT',
-        }]};
+        }));
 } else {
 setIsFicusApiClient(false);
 setPageTitle(`New ${displayType} Tenant`);
@@ -115,7 +115,7 @@ return;
 
     const tenantPromise = client2(
 `${process.env.REACT_APP_TENANT_API_BASE_URL}public/tenants/${tenantId}`,
-    ]
+    )
 .then(async (data) => {
 const { payload: tenantData }: Tenant = data;
 const tenantName = tenantData.legalName;
@@ -128,14 +128,14 @@ setIsFicusApiClient(true);
 
         const authorizeToSubmitToLOS = await loadExitApiAuth(
 tenantData.contractNumber,
-        };
+        );
 
         setNewTenant({
 ...baseTenant(),
 ...reformatFetchedTenant(tenantData),
 isMailingSameAddress: false,
 isAuthorizeToSubmitToLOS: authorizeToSubmitToLOS,
-        }];
+        });
 
         setTenantPending(tenantData.creationPending);
 
@@ -145,25 +145,25 @@ return;
 }
 
         setTenantContext(tenantData); // create Merchants list in sidebar for this tenant
-      }]
+      })
 .catch((error) => {
 setErrorResponse(error);
 return;
-      }];
+      });
 
     const merchantPromise = client2(
 `${process.env.REACT_APP_MERCHANT_API_BASE_URL}/merchants?tenantId=${tenantId}`,
-    ]
+    )
 .then((data) => {
 setMerchantList(data.payload);
-      }]
+      })
 .catch(() => {
 setMerchantList([]);
-      }];
+      });
 
     Promise.all([tenantPromise, merchantPromise]).then(() => {
 setLoading(false);
-    }};
+    });
 }, [newTenant]);
 
   // effect hook to see if tenant pending status has changed
@@ -172,7 +172,7 @@ if (!checkForUpdate) return;
 
     client2(
 `${process.env.REACT_APP_TENANT_API_BASE_URL}public/tenants/${tenantId}`,
-    ]
+    )
 .then((data) => {
 const { payload: tenantData }: Tenant = data;
 
@@ -187,19 +187,19 @@ setTenantContext(tenantData); // display sidebar options for this tenant
 
         client2(
 `${process.env.REACT_APP_MERCHANT_API_BASE_URL}/merchants?tenantId=${tenantId}`,
-        }
+        )
 .then((data) => {
 setMerchantList(data.payload);
-          }]
+          })
 .catch(() => {
 setMerchantList([]);
-          }];
-      }]
+          });
+      })
 .catch((error) => {
 setCheckForUpdate(null);
 setErrorResponse(error);
 return;
-      }];
+      });
 }, [checkForUpdate]);
 
   const discardChangesWarning: () => void = () => {
@@ -228,7 +228,7 @@ state: newTenant.physicalAddress.addState,
 postalCode: newTenant.physicalAddress.addZip,
 county: newTenant.physicalAddress.addCounty,
 country: newTenant.physicalAddress.addCountry,
-    }};
+    });
 
     if (!newTenant.isMailingSameAddress) {
 newTenant.addresses.push({
@@ -241,13 +241,13 @@ state: newTenant.mailingAddress.addState,
 postalCode: newTenant.mailingAddress.addZip,
 county: newTenant.mailingAddress.addCounty,
 country: newTenant.mailingAddress.addCountry,
-      }];
-    else
-newTenant.addresses.push(
-JSON.parse(JSON.stringify(newTenant.addresses[0])),
-      ];
-newTenant.addresses[1].addressType = 'Mailing';
-}
+      });
+    } else {
+      newTenant.addresses.push(
+        JSON.parse(JSON.stringify(newTenant.addresses[0])),
+      );
+      newTenant.addresses[1].addressType = 'Mailing';
+    }
 
     // omit saving the internal format of the addresses
 const { ...saveData } = newTenant;
@@ -256,7 +256,7 @@ const { ...saveData } = newTenant;
 saveData.numberOfMembers &&
 typeof saveData.numberOfMembers !== 'number' &&
 saveData.numberOfMembers.length === 0
-    ] {
+    ) {
 saveData.numberOfMembers = null;
 }
 
@@ -345,7 +345,7 @@ setTenantContext(updatedTenant);
       await updateAuthorizationAPIRequest(
 updatedTenant.contractNumber,
 saveData.isAuthorizeToSubmitToLOS,
-      ];
+      );
 setExternalApiAuthorizationLoaded(false);
 
       navigate(`/admin/tenant/${responseJSON.payload.id}/view`);
@@ -390,10 +390,10 @@ message="This tenant is still in the process of being created, and cannot be edi
 close={false}
 color="warning"
 closeNotification={() => {}}
-          [>
+          />
 </GridItem>
 </GridContainer>
-    ];
+    );
 }
 
   if (loading || errorResponse) {
@@ -433,13 +433,13 @@ showCancel
 >
 <h3>Your changes will be lost!</h3>
 </SweetAlert>
-      ]}
+      )}
 <div style={{ width: '100%' }}>
 {!isFicusApiClient && <CreditUnionCreate tenantProps={tenantProps} />}
 {isFicusApiClient && <APIClientCreate tenantProps={tenantProps} />}
 </div>
 </GridContainer>
-  ];
+  );
 };
 
 export default CreateTenant;

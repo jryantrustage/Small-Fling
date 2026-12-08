@@ -57,21 +57,21 @@ const url = `${process.env.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL}roles
     client2(url).then((data) => {
 setSystemRoles(data.payload);
 setLoading(false);
-    }};
+    });
 // eslint-disable-next-line react-hooks/exhaustive-deps
 }, [loading]);
 
   const removeRole = (deleteRowId) => {
-const url ='${process.enV.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL}roles/${deleteRowId}';
+const url = `${process.env.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL}roles/${deleteRowId}`;
 return client2(url, 'DELETE')
 .then((data) => {
 console.log(`Deleted Role ID= ${deleteRowId}`);
 setLoading(true);
-      }]
+      })
 .catch((error) => {
 console.log(error);
 setLoading(true);
-      }];
+      });
 };
 
   const formatdata = (iconClasses, data) =>
@@ -83,11 +83,11 @@ status:
 <Success>
 <b>{row.status}</b>
 </Success>
-          } ; {
+          ) : (
 <Primary>
 <b>{row.status}</b>
 </Primary>
-          },
+          ),
 actions: (
 <div className="actions-left showOnHover">
 <Button
@@ -133,12 +133,12 @@ className="copy"
 <Add className={iconClasses.gridIcon} /> Copy
 </SCActionButtonLink>{' '}
 </div>
-        },
-};
-    }};
+        ),
+      };
+    });
 
   return (
-    >>
+    <>
 <GridContainer role="system-roles-container">
 <GridItem xs={12}>
 <Card>
@@ -166,7 +166,7 @@ id="systemRolesList"
 data={formatdata(
 iconClasses,
 systemRoles.sort((a, b) => a.name.localeCompare(b.name)),
-                }}
+                )}
 filterable={false}
 sortable={false}
 minRows={0}
@@ -268,5 +268,5 @@ Yes
 </Dialog>
 </GridContainer>
 </>
-  ];
+  );
 }

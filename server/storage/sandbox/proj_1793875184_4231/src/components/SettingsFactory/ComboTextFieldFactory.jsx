@@ -1,4 +1,4 @@
-[>
+/*
 
 example template definition:
 
@@ -22,7 +22,7 @@ example template definition:
 "secondRequired": false
 }
 
->[
+*/
 import CustomInput from 'components/CustomInput/CustomInput';
 import GridContainer from 'components/Grid/GridContainer';
 import GridItem from 'components/Grid/GridItem';
@@ -43,10 +43,10 @@ this.idPrefix = idPrefix;
 if (this.viewMode === ViewMode.View) {
 const firstSettingValue = context.getSettingValue(
 templateSetting.firstSettingCode,
-      ];
+      );
 const secondSettingValue = context.getSettingValue(
 templateSetting.secondSettingCode,
-      ];
+      );
 
       return (
 <div>
@@ -58,7 +58,7 @@ settingName={`${templateSetting.firstSettingCode}`}
 settingValue={firstSettingValue}
 classes={this.classes}
 />
-          }}
+          )}
 {secondSettingValue && (
 <ViewSetting
 label={templateSetting.secondSettingDisplayLabel}
@@ -66,23 +66,23 @@ settingName={`${templateSetting.secondSettingCode}`}
 settingValue={secondSettingValue}
 classes={this.classes}
 />
-          }}
+          )}
 </div>
-      ];
+      );
 }
 
     const firstErrorState = context.getErrorState(
 templateSetting.firstSettingCode,
-    ];
+    );
 const secondErrorState = context.getErrorState(
 templateSetting.secondSettingCode,
-    ];
+    );
 
     const errorState = firstErrorState
 ? firstErrorState
 : secondErrorState
 ? secondErrorState
-      ; ``;
+      : '';
 
     return (
 <GridContainer>
@@ -134,13 +134,13 @@ inputProps={{
 disabled: templateSetting.disabled,
 value: context.getSettingValue(
 templateSetting.firstSettingCode,
-                },
+                ),
 type: 'text',
 onChange: (event) => {
 context.notifyChange(
 templateSetting.firstSettingCode,
 event.target.value,
-                  ];
+                  );
 },
 }}
 />
@@ -168,13 +168,13 @@ inputProps={{
 disabled: templateSetting.disabled,
 value: context.getSettingValue(
 templateSetting.secondSettingCode,
-                },
+                ),
 type: 'text',
 onChange: (event) => {
 context.notifyChange(
 templateSetting.secondSettingCode,
 event.target.value,
-                  ];
+                  );
 },
 }}
 />
@@ -185,6 +185,6 @@ event.target.value,
 {errorState && <Danger>{errorState}</Danger>}
 </GridItem>
 </GridContainer>
-    ];
+    );
 }
 }

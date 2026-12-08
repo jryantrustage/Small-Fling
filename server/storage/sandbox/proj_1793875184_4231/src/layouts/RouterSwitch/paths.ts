@@ -1,6 +1,6 @@
 export enum Paths {
-CoreProductLoanAppForm = ‘/admin/tenant/:tenantId/loan-app-forms/:templateId/:coreProductId/:viewMode'',
-  UpgradeLoanAppForm = ‘/admin/tenant/:tenantId/loan-app-
+CoreProductLoanAppForm = '/admin/tenant/:tenantId/loan-app-forms/:templateId/:coreProductId/:viewMode',
+UpgradeLoanAppForm = '/admin/tenant/:tenantId/loan-app-forms/:templateId/:coreProductId/upgrade/:formId',
 CoreProductAssociation = `/admin/tenant/:tenantId/map-core-product-templates`,
 CoreProductTemplate = `/admin/tenant/:tenantId/core-products/:templateId/:viewMode`,
 CoreProducts = `/admin/tenant/:tenantId/core-products`,
@@ -46,7 +46,7 @@ TenantCreate = `/admin/tenant/create/:tenantType`,
 TenantDocuments = `/admin/tenant/:tenantId/documents`,
 TenantEdit = `/admin/tenant/:tenantId/edit`,
 TenantIntegrationProfiles = `/admin/tenant/:tenantId/tenant-integration-profiles`,
-TenantIntegrationProfileManage = ‘/admin/tenant/:tenantId/tenant-integration-profiles/:templateId/:viewMode'',
+TenantIntegrationProfileManage = '/admin/tenant/:tenantId/tenant-integration-profiles/:templateId/:viewMode',
 TenantRoles = `/admin/tenant/:tenantId/tenant-roles`,
 TenantView = `/admin/tenant/:tenantId/view`,
 }

@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import React, { createContext, useContext, useState, useRef, useEffect, useCallback, type ReactNode } from 'react';
+import React, { createContext, useContext, useId, useState, useRef, useEffect, useCallback, type ReactNode } from 'react';
 import { X, Check, AlertTriangle, AlertCircle, Info, Trash2, type LucideIcon } from 'lucide-react';
 
 export type ModalVariant = 'default' | 'danger' | 'warning' | 'info' | 'success';
@@ -33,6 +33,7 @@ export const Modal: React.FC<ModalProps> = ({
   cancelIcon: CancelIcon, disabled = false, loading = false, width, maxWidth, bodyStyle, showCloseButton = true,
   autoFocus, children,
 }) => {
+  const titleId = useId();
   const confirmBtnRef = useRef<HTMLButtonElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const [isConfirmPressed, setIsConfirmPressed] = useState(false);
@@ -79,14 +80,13 @@ export const Modal: React.FC<ModalProps> = ({
     : ['info', 'success'].includes(effectiveVariant) ? <Info size={18} /> : null;
 
   return (
-    <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }} role="dialog" aria-modal="true">
+    <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) onClose(); }} role="dialog" aria-modal="true" aria-labelledby={titleId}>
       <div className={`modal-card modal-variant-${effectiveVariant}`} onClick={e => e.stopPropagation()} style={{ ...(width && { width }), ...(maxWidth && { maxWidth }) }}>
-        <div className={`modal-glow-bar modal-glow-${effectiveVariant}`} />
         <div className="modal-header">
           <div className="modal-header-title-wrap">
             {HeaderIcon && <div className={`modal-header-icon-badge modal-badge-${effectiveVariant}`}>{HeaderIcon}</div>}
             <div className="modal-header-text">
-              <span className="modal-title-text">{title}</span>
+              <span id={titleId} className="modal-title-text">{title}</span>
               {subtitle && <span className="modal-subtitle-text">{subtitle}</span>}
             </div>
           </div>
@@ -101,8 +101,8 @@ export const Modal: React.FC<ModalProps> = ({
           <div className="modal-footer">
             {cancelText && (
               <button ref={cancelBtnRef} type="button" className="btn btn-outline modal-btn-cancel" onClick={onClose} disabled={loading}>
-                {CancelIcon && <CancelIcon size={14} style={{ marginRight: '6px' }} />}
-                {cancelText}
+                {CancelIcon && <CancelIcon size={14} />}
+                <span>{cancelText}</span>
               </button>
             )}
             {onConfirm && (
@@ -114,7 +114,7 @@ export const Modal: React.FC<ModalProps> = ({
                 onClick={triggerConfirm}
                 disabled={disabled || loading}
               >
-                {loading ? <span className="modal-spinner" /> : ConfirmIcon ? <ConfirmIcon size={14} style={{ marginRight: '6px' }} /> : null}
+                {loading ? <span className="modal-spinner" /> : ConfirmIcon ? <ConfirmIcon size={14} /> : null}
                 <span>{confirmText}</span>
               </button>
             )}
@@ -172,7 +172,6 @@ export const ConfirmProvider: React.FC<{ children: ReactNode }> = ({ children })
   }, []);
 
   const closeWith = (val: boolean) => {
-    console.log('[ConfirmModal] closeWith called with:', val);
     dialog?.resolve(val);
     setDialog(null);
   };

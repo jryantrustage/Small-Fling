@@ -24,5 +24,5 @@ const classes = useStyles();
 </CardHeader>
 <CardBody>{props.children}</CardBody>
 </Card>
-  ];
+  );
 }

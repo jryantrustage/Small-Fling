@@ -21,8 +21,8 @@ render(
 <Sidebar logo={'Test Sidebar'} />
 </Router>
 </AppContext.Provider>,
-    ];
+    );
 
     expect(screen.getByText('Integration Templates')).toBeInTheDocument();
-  }};
-}};
+  });
+});

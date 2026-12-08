@@ -1,0 +1,29 @@
+{
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors":[]
+  },
+  "payload": {
+    "id": 57642,
+    "status": "Completed",
+    "substatus": "AllPartiesRecorded",
+    "phoneNumber":"5551234567",
+    "accessCode": "123456",
+    "expirationUTcTimestamp": "2027-05-22T09:14:17-05:00",
+    "metadata":[
+      {
+        "policyNumber":"12345678",
+        "applicationId":"54275464352",
+        "productCode": "2024 MSIWLALB",
+        "issuestate": "IL"
+      }
+    ],
+    "callback":{
+      "url": "https: / /api.example.com/voice/callback"
+    },
+     "requestingSystem": "FIcus eApp"
+  }
+}

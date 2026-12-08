@@ -4,7 +4,7 @@ const reader = new FileReader();
 reader.readAsDataURL(file);
 reader.onload = () => resolve(reader.result);
 reader.onerror = (error) => reject(error);
-  }};
+  });
 }
 
 export function b64toBlob(b64Data, contentType = '', sliceSize = 512) {

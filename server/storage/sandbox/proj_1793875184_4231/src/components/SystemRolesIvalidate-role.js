@@ -18,7 +18,7 @@ return true;
   setErrorField(
 errorFieldName,
 `Value must be less than ${length} characters long.`,
-  ];
+  );
 return false;
 }
 
@@ -46,6 +46,6 @@ validateLength(
 fieldMaxLength.description,
 value,
 setErrorField,
-  ];
+  );
 export const validateCategory = (value, setErrorField) =>
 validateRequired('roleCategoryId', value, setErrorField);

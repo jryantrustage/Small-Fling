@@ -1292,60 +1292,61 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         className="ocr-canvas-pane"
         style={{ flex: `${leftSplitPct} 1 0`, minWidth: '280px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
-        <div className="panel-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span>
-              Source Frame Canvas{' '}
-              {activeFrame ? `• Pg ${activeFrame.page_index} (Ln ${activeFrame.top_line}–${activeFrame.bottom_line})` : ''}
+        <div className="panel-header" style={{ flexWrap: 'wrap', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0 }}>
+            <span style={{ color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
+              {activeFrame ? `Pg ${activeFrame.page_index} · Ln ${activeFrame.top_line}–${activeFrame.bottom_line}` : 'Source Canvas'}
             </span>
             {inspectData?.is_cross_part && (
-              <span className="dag-phase-telemetry-chip purple" style={{ fontSize: '9.5px' }}>
-                Cross-Part Bundle Frame
+              <span className="ui-pill" style={{ fontSize: '9px', color: 'var(--color-purple)' }}>
+                Cross-Part
               </span>
             )}
-            {isLoadingInspect && <RotateCw size={11} className="spin" color="#58a6ff" />}
+            {isLoadingInspect && <RotateCw size={11} className="spin" color="var(--color-cyan)" />}
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
             <button
               type="button"
-              className={`btn btn-sm ${showYBandOverlay ? 'btn-primary' : 'btn-outline'}`}
+              className="ui-icon-btn"
               onClick={() => setShowYBandOverlay((v) => !v)}
-              style={{ padding: '2px 8px', fontSize: '10.5px' }}
+              style={showYBandOverlay ? { color: 'var(--color-primary)', borderColor: 'var(--color-primary-border)', background: 'var(--color-primary-soft)' } : undefined}
               title="Toggle Horizontal Y-Band Gutter & Row Overlays"
             >
               {showYBandOverlay ? <Eye size={11} /> : <EyeOff size={11} />}
               <span>Y-Bands</span>
             </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => setCanvasZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
-              style={{ padding: '2px 6px' }}
-              title="Zoom Out"
-            >
-              <ZoomOut size={11} />
-            </button>
-            <span style={{ fontSize: '10px', color: '#8b949e' }}>{Math.round(canvasZoom * 100)}%</span>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => setCanvasZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
-              style={{ padding: '2px 6px' }}
-              title="Zoom In"
-            >
-              <ZoomIn size={11} />
-            </button>
+            <div className="ui-segmented" style={{ gap: 0 }}>
+              <button
+                type="button"
+                className="ui-segmented-btn"
+                onClick={() => setCanvasZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}
+                style={{ padding: '2px 5px' }}
+                title="Zoom Out"
+              >
+                <ZoomOut size={11} />
+              </button>
+              <span style={{ fontSize: '10px', color: 'var(--text-muted)', padding: '0 4px', fontFamily: 'var(--font-mono)' }}>{Math.round(canvasZoom * 100)}%</span>
+              <button
+                type="button"
+                className="ui-segmented-btn"
+                onClick={() => setCanvasZoom((z) => Math.min(2.5, Number((z + 0.25).toFixed(2))))}
+                style={{ padding: '2px 5px' }}
+                title="Zoom In"
+              >
+                <ZoomIn size={11} />
+              </button>
+            </div>
             {activeFrame && (
               <button
                 type="button"
-                className="btn btn-sm btn-outline"
+                className="ui-icon-btn"
                 onClick={() => fetchFrameInspect(activeFrame.frame_id, true)}
                 disabled={isLoadingInspect}
-                style={{ padding: '2px 8px', fontSize: '10.5px', color: '#00ff9d', borderColor: '#00ff9d55' }}
+                style={{ color: 'var(--color-primary)' }}
                 title="Re-run deterministic gutter grid & pixel energy OCR on this frame"
               >
                 <RotateCw size={11} className={isLoadingInspect ? 'spin' : ''} />
-                <span>Rescan Frame</span>
+                <span>Rescan</span>
               </button>
             )}
           </div>
@@ -1408,23 +1409,23 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                       : 0;
                     const hasPreFix = lineFixCount > 0;
                     const strokeColor = hasMismatch
-                      ? '#f85149'
+                      ? '#f87171'
                       : isSelected
-                      ? '#00ff9d'
+                      ? '#34d399'
                       : hasPreFix
-                      ? '#38bdf8'
+                      ? 'rgba(96, 165, 250, 0.5)'
                       : line.blank_locked
-                      ? '#58a6ff'
-                      : 'rgba(0, 255, 157, 0.38)';
+                      ? 'rgba(96, 165, 250, 0.28)'
+                      : 'rgba(52, 211, 153, 0.22)';
                     const fillColor = hasMismatch
-                      ? 'rgba(248, 81, 73, 0.16)'
+                      ? 'rgba(248, 113, 113, 0.14)'
                       : isSelected
-                      ? 'rgba(0, 255, 157, 0.2)'
+                      ? 'rgba(52, 211, 153, 0.16)'
                       : hasPreFix
-                      ? 'rgba(56, 189, 248, 0.14)'
+                      ? 'rgba(96, 165, 250, 0.08)'
                       : line.blank_locked
-                      ? 'rgba(88, 166, 255, 0.06)'
-                      : 'rgba(0, 255, 157, 0.04)';
+                      ? 'rgba(96, 165, 250, 0.04)'
+                      : 'rgba(52, 211, 153, 0.02)';
 
                     return (
                       <g
@@ -1485,17 +1486,19 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                           stroke={strokeColor}
                           strokeWidth={isSelected ? 2 : 1}
                         />
-                        {/* Synthetic [L{ln}] tag */}
-                        <text
-                          x={Math.max(4, gbox.x + 4)}
-                          y={cbox.y + Math.min(16, cbox.height - 4)}
-                          fill="#00ff9d"
-                          fontSize="12"
-                          fontFamily="JetBrains Mono, monospace"
-                          fontWeight="bold"
-                        >
-                          L{line.line_number}
-                        </text>
+                        {/* Synthetic [L{ln}] tag (shown on active, mismatched, or every 5th line to avoid clutter) */}
+                        {(isSelected || hasMismatch || idx % 5 === 0) && (
+                          <text
+                            x={Math.max(4, gbox.x + 4)}
+                            y={cbox.y + Math.min(16, cbox.height - 4)}
+                            fill={hasMismatch ? '#fca5a5' : isSelected ? '#34d399' : 'rgba(182, 194, 207, 0.72)'}
+                            fontSize="11"
+                            fontFamily="JetBrains Mono, monospace"
+                            fontWeight={isSelected ? '700' : '600'}
+                          >
+                            L{line.line_number}
+                          </text>
+                        )}
                       </g>
                     );
                   })}
@@ -1524,41 +1527,40 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         style={{ flex: `${100 - leftSplitPct} 1 0`, minWidth: '380px', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}
       >
         <div className="panel-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <span>Line-by-Line OCR &amp; Fidelity Table ({totalCount.toLocaleString()} lines)</span>
-            <div style={{ display: 'inline-flex', background: '#0d1117', borderRadius: '4px', border: '1px solid #30363d', padding: '1px' }}>
+          <div className="ocr-header-title-group">
+            <span className="ocr-header-title-text">OCR Lines ({totalCount.toLocaleString()})</span>
+            <div className="ui-segmented">
               <button
                 type="button"
-                className={`btn btn-sm ${viewScope === 'frame' ? 'btn-primary' : ''}`}
+                className={`ui-segmented-btn ${viewScope === 'frame' ? 'active' : ''}`}
                 onClick={() => setViewScope('frame')}
-                style={{ padding: '1px 7px', fontSize: '10px' }}
+                style={{ padding: '2px 7px', fontSize: '10px' }}
               >
-                Active Frame ({inspectData?.lines?.length || 0})
+                Frame ({inspectData?.lines?.length || 0})
               </button>
               <button
                 type="button"
-                className={`btn btn-sm ${viewScope === 'document' ? 'btn-primary' : ''}`}
+                className={`ui-segmented-btn ${viewScope === 'document' ? 'active' : ''}`}
                 onClick={() => setViewScope('document')}
-                style={{ padding: '1px 7px', fontSize: '10px' }}
+                style={{ padding: '2px 7px', fontSize: '10px' }}
               >
-                All Document ({totalLines})
+                Doc ({totalLines})
               </button>
             </div>
           </div>
 
           {/* Reference Markdown Ingestion & Inline Reproduced MD Toggle */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div className="ocr-header-controls-row">
             <button
               type="button"
-              className={`btn btn-sm ${showInlineMdDrawer ? 'btn-primary' : 'btn-outline'}`}
+              className="ui-icon-btn"
               onClick={() => setShowInlineMdDrawer((v) => !v)}
               data-testid="toggle-ocr-inline-md-btn"
-              style={{
-                padding: '2px 8px',
-                fontSize: '10px',
-                color: showInlineMdDrawer ? undefined : '#00ff9d',
-                borderColor: showInlineMdDrawer ? undefined : 'rgba(0, 255, 157, 0.45)',
-              }}
+              style={
+                showInlineMdDrawer
+                  ? { color: 'var(--color-primary)', borderColor: 'var(--color-primary-border)', background: 'var(--color-primary-soft)' }
+                  : { color: 'var(--color-primary)' }
+              }
               title="Toggle inline Reproduced Markdown & VFS code preview below the OCR table without switching views"
             >
               <FileText size={11} />
@@ -1571,7 +1573,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                 toLabel={`Diff (${analyzerScores.counts?.total_fixes_applied ?? 0})`}
                 isConnected={true}
                 isActive={true}
-                accentColor="#38bdf8"
+                accentColor="#60a5fa"
                 badgeText={`Fix ${analyzerScores.correction_score_pct.toFixed(0)}%`}
                 title="Jump to Analyzer OCR Diff View & Dual Scoring Breakdown"
                 onClick={() => onJumpToAnalyzer({ viewMode: 'diff' })}
@@ -1590,9 +1592,9 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             />
             <button
               type="button"
-              className="btn btn-sm btn-outline"
+              className="ui-icon-btn"
               onClick={() => refUploadInputRef.current?.click()}
-              style={{ padding: '2px 8px', fontSize: '10px', color: '#58a6ff', borderColor: '#58a6ff55' }}
+              style={{ color: 'var(--color-cyan)' }}
               title="Upload Ground-Truth Reference Markdown (.md) to score line & character fidelity"
             >
               <Upload size={11} />
@@ -1601,17 +1603,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             {gtScore && (
               <>
                 <span
-                  style={{
-                    fontSize: '10px',
-                    padding: '2px 7px',
-                    borderRadius: '4px',
-                    background: gtScore.exact_line_match_rate >= 98 ? 'rgba(0,255,157,0.12)' : 'rgba(227,179,65,0.15)',
-                    color: gtScore.exact_line_match_rate >= 98 ? '#00ff9d' : '#e3b341',
-                    border: '1px solid rgba(0,255,157,0.3)',
-                  }}
+                  className={`ui-pill ${gtScore.exact_line_match_rate >= 98 ? 'ui-pill-primary' : 'ui-pill-warning'}`}
                   title={`Exact Match: ${gtScore.exact_line_match_rate}% • CER: ${(gtScore.cer * 100).toFixed(2)}% • Indent: ${gtScore.indentation_accuracy}%`}
                 >
-                  Match {gtScore.exact_line_match_rate.toFixed(1)}% • CER {(gtScore.cer * 100).toFixed(2)}%
+                  Match {gtScore.exact_line_match_rate.toFixed(1)}% &middot; CER {(gtScore.cer * 100).toFixed(2)}%
                 </span>
                 {gtScore.mismatched_lines_count > 0 && (
                   <button
@@ -1619,7 +1614,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                     className="btn btn-sm btn-primary"
                     onClick={handleAutoHealMismatches}
                     disabled={isAutoHealingGt}
-                    style={{ padding: '2px 8px', fontSize: '10px' }}
+                    style={{ padding: '2px 8px', fontSize: '10px', height: '24px' }}
                     title="Auto-crop and re-OCR all mismatched lines from their source PNG frames"
                   >
                     <Sparkles size={11} />
@@ -1632,8 +1627,8 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         </div>
 
         {/* Search & Filter Sub-Bar */}
-        <div className="filter-bar" style={{ gap: '8px', padding: '6px 12px' }}>
-          <Search size={13} color="#8b949e" />
+        <div className="filter-bar" style={{ gap: '8px', padding: '5px 10px', flexWrap: 'wrap' }}>
+          <Search size={12} color="var(--text-muted)" />
           <input
             type="text"
             className="search-input"
@@ -1642,39 +1637,41 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             onChange={(e) => setSearchQuery(e.target.value)}
             style={{ padding: '4px 8px' }}
           />
-          <button
-            type="button"
-            className={`btn btn-sm ${rowFilter === 'all' ? 'btn-primary' : 'btn-outline'}`}
-            onClick={() => setRowFilter('all')}
-            style={{ padding: '2px 7px', fontSize: '10px' }}
-          >
-            All
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${rowFilter === 'blank_locked' ? 'btn-primary' : 'btn-outline'}`}
-            onClick={() => setRowFilter('blank_locked')}
-            style={{ padding: '2px 7px', fontSize: '10px' }}
-          >
-            Blank Locked
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${rowFilter === 'mismatches' ? 'btn-primary' : 'btn-outline'}`}
-            onClick={() => setRowFilter('mismatches')}
-            style={{ padding: '2px 7px', fontSize: '10px' }}
-          >
-            Mismatches ({gtScore?.mismatched_lines_count ?? 0})
-          </button>
-          <button
-            type="button"
-            className={`btn btn-sm ${rowFilter === 'pre_fixed' ? 'btn-primary' : 'btn-outline'}`}
-            onClick={() => setRowFilter('pre_fixed')}
-            style={{ padding: '2px 7px', fontSize: '10px', borderColor: rowFilter === 'pre_fixed' ? undefined : 'rgba(56, 189, 248, 0.4)', color: rowFilter === 'pre_fixed' ? undefined : '#38bdf8' }}
-            title="Filter lines that received Pre-Compile OCR substitutions"
-          >
-            Pre-Fixed ({analyzerScores?.counts?.changed_lines ?? 0})
-          </button>
+          <div className="ui-segmented">
+            <button
+              type="button"
+              className={`ui-segmented-btn ${rowFilter === 'all' ? 'active' : ''}`}
+              onClick={() => setRowFilter('all')}
+              style={{ padding: '2px 7px', fontSize: '10px' }}
+            >
+              All
+            </button>
+            <button
+              type="button"
+              className={`ui-segmented-btn ${rowFilter === 'blank_locked' ? 'active' : ''}`}
+              onClick={() => setRowFilter('blank_locked')}
+              style={{ padding: '2px 7px', fontSize: '10px' }}
+            >
+              Blank
+            </button>
+            <button
+              type="button"
+              className={`ui-segmented-btn ${rowFilter === 'mismatches' ? 'active' : ''}`}
+              onClick={() => setRowFilter('mismatches')}
+              style={{ padding: '2px 7px', fontSize: '10px' }}
+            >
+              Mismatches ({gtScore?.mismatched_lines_count ?? 0})
+            </button>
+            <button
+              type="button"
+              className={`ui-segmented-btn ${rowFilter === 'pre_fixed' ? 'active' : ''}`}
+              onClick={() => setRowFilter('pre_fixed')}
+              style={{ padding: '2px 7px', fontSize: '10px' }}
+              title="Filter lines that received Pre-Compile OCR substitutions"
+            >
+              Pre-Fixed ({analyzerScores?.counts?.changed_lines ?? 0})
+            </button>
+          </div>
         </div>
 
         {/* Cross-Surface Correlation Banner when jumped from Analyzer/Diff */}
@@ -1743,10 +1740,10 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             <table className="clean-lines-table">
               <thead>
                 <tr>
-                  <th className="th-line-num" style={{ width: '68px' }}>Gutter #</th>
-                  <th style={{ width: '165px' }}>Image Crop Preview</th>
+                  <th className="th-line-num" style={{ width: '58px' }}>Line</th>
+                  <th style={{ width: '138px' }}>Crop</th>
                   <th className="th-line-text">Extracted Text</th>
-                  <th style={{ width: '190px', textAlign: 'right' }}>Reference Diff / Actions</th>
+                  <th style={{ width: '158px', textAlign: 'right' }}>Status / Actions</th>
                 </tr>
               </thead>
               <tbody>
@@ -1776,11 +1773,11 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                       key={ln}
                       data-gutter-row={ln}
                       style={{ height: `${rowHeight}px` }}
-                      className={`table-line-row ${isSelected ? 'selected' : ''} ${mismatch ? 'flagged' : ''}`}
+                      className={`table-line-row ocr-line-row ${isSelected ? 'selected' : ''} ${mismatch ? 'flagged' : ''}`}
                       onClick={() => handleUserSelectLine(ln)}
                     >
                       {/* Gutter # */}
-                      <td className="td-line-num" style={{ fontWeight: 700, color: isSelected ? '#00ff9d' : '#8b949e' }}>
+                      <td className="td-line-num" style={{ fontWeight: 700, color: isSelected ? 'var(--color-primary)' : 'var(--text-muted)' }}>
                         <span>{line.gutter_number || ln}</span>
                         {line.blank_locked && (
                           <span title="Blank-Locked by Pixel Energy Gate (ink_px < 10)" style={{ marginLeft: '4px', color: '#58a6ff' }}>
@@ -1937,34 +1934,34 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
                             <span className="status-badge overlap" title="Blank-line pixel energy gate locked">
                               LOCKED
                             </span>
-                          ) : (
-                            <span className="status-badge ok">✔ OK</span>
-                          )}
+                          ) : null}
 
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingLineNum(ln);
-                              setEditingText(line.text || '');
-                            }}
-                            style={{ padding: '2px 5px' }}
-                            title="Inline edit line text"
-                          >
-                            <Edit3 size={10} />
-                          </button>
+                          <span className="ocr-row-hover-actions">
+                            <button
+                              type="button"
+                              className="ui-icon-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setEditingLineNum(ln);
+                                setEditingText(line.text || '');
+                              }}
+                              style={{ height: '20px', padding: '0 4px' }}
+                              title="Inline edit line text"
+                            >
+                              <Edit3 size={10} />
+                            </button>
 
-                          <button
-                            type="button"
-                            className="btn btn-sm btn-outline"
-                            onClick={(e) => handleRescanRow(ln, e)}
-                            disabled={isRescanning}
-                            style={{ padding: '2px 6px', color: '#00ff9d', borderColor: '#00ff9d44' }}
-                            title="1-Click Re-Crop & Rescan this line from source PNG frame"
-                          >
-                            <RotateCw size={10} className={isRescanning ? 'spin' : ''} />
-                          </button>
+                            <button
+                              type="button"
+                              className="ui-icon-btn"
+                              onClick={(e) => handleRescanRow(ln, e)}
+                              disabled={isRescanning}
+                              style={{ height: '20px', padding: '0 5px', color: 'var(--color-primary)' }}
+                              title="1-Click Re-Crop & Rescan this line from source PNG frame"
+                            >
+                              <RotateCw size={10} className={isRescanning ? 'spin' : ''} />
+                            </button>
+                          </span>
                         </div>
                       </td>
                     </tr>
@@ -2119,7 +2116,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         )}
       </section>
 
-      {/* Live Glowing SVG Overlay Beam: Source Frame Canvas Y-Band -> Exact Gutter # Table Row */}
+      {/* Clean SVG Overlay Beam: Source Frame Canvas Y-Band -> Exact Gutter # Table Row */}
       {overlayBeam && overlayBeam.width > 0 && overlayBeam.height > 0 && (
         <svg
           className="ocr-overlay-beam-svg"
@@ -2128,76 +2125,18 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           height={overlayBeam.height}
           viewBox={`0 0 ${overlayBeam.width} ${overlayBeam.height}`}
         >
-          <defs>
-            <filter id="ocr-beam-glow" x="-20%" y="-20%" width="140%" height="140%">
-              <feGaussianBlur stdDeviation="3.2" result="blur" />
-              <feMerge>
-                <feMergeNode in="blur" />
-                <feMergeNode in="SourceGraphic" />
-              </feMerge>
-            </filter>
-          </defs>
-          {/* Ambient neon bloom */}
           <line
             x1={overlayBeam.x1}
             y1={overlayBeam.y1}
             x2={overlayBeam.x2}
             y2={overlayBeam.y2}
-            stroke="#00ff9d"
-            strokeWidth="6"
-            strokeOpacity="0.28"
-            strokeLinecap="round"
-            filter="url(#ocr-beam-glow)"
-          />
-          {/* Crisp core beam connecting Source Canvas line -> Gutter row */}
-          <line
-            x1={overlayBeam.x1}
-            y1={overlayBeam.y1}
-            x2={overlayBeam.x2}
-            y2={overlayBeam.y2}
-            stroke="#22ff88"
-            strokeWidth="2.2"
+            stroke="#34d399"
+            strokeWidth="1.75"
+            strokeOpacity="0.82"
             strokeLinecap="round"
           />
-          {/* Animated data pulse traveling along the beam */}
-          <circle r="3.2" fill="#ffffff" filter="url(#ocr-beam-glow)">
-            <animateMotion
-              path={`M ${overlayBeam.x1} ${overlayBeam.y1} L ${overlayBeam.x2} ${overlayBeam.y2}`}
-              dur="1.4s"
-              repeatCount="indefinite"
-            />
-          </circle>
-          {/* Anchor nodes at Source Frame Y-Band and Gutter # Row */}
-          <circle cx={overlayBeam.x1} cy={overlayBeam.y1} r="4.5" fill="#0d1117" stroke="#22ff88" strokeWidth="2.2" />
-          <circle cx={overlayBeam.x2} cy={overlayBeam.y2} r="4.5" fill="#22ff88" stroke="#0d1117" strokeWidth="1.5" />
-          {/* Floating correlation pill near midpoint */}
-          {overlayBeam.label && (
-            <g
-              transform={`translate(${(overlayBeam.x1 + overlayBeam.x2) * 0.5}, ${(overlayBeam.y1 + overlayBeam.y2) * 0.5 - 14})`}
-            >
-              <rect
-                x={-Math.min(135, overlayBeam.label.length * 3.6 + 12)}
-                y={-10}
-                width={Math.min(270, overlayBeam.label.length * 7.2 + 24)}
-                height={19}
-                rx={5}
-                fill="rgba(9, 15, 24, 0.92)"
-                stroke="#22ff88"
-                strokeWidth="1"
-              />
-              <text
-                x={0}
-                y={3}
-                textAnchor="middle"
-                fill="#7effc4"
-                fontSize="9.5"
-                fontWeight="800"
-                fontFamily="JetBrains Mono, monospace"
-              >
-                {overlayBeam.label}
-              </text>
-            </g>
-          )}
+          <circle cx={overlayBeam.x1} cy={overlayBeam.y1} r="3.5" fill="#0b0e14" stroke="#34d399" strokeWidth="1.75" />
+          <circle cx={overlayBeam.x2} cy={overlayBeam.y2} r="3.5" fill="#34d399" stroke="#0b0e14" strokeWidth="1.25" />
         </svg>
       )}
     </div>

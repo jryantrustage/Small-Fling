@@ -6,30 +6,30 @@ import { ISidebarEntry } from './types';
 import { SCSidebarEntry, SCIcon } from './styles';
 
 export const SidebarEntry = ({
-entryLabel,
-links,
+  entryLabel,
+  links,
 }: ISidebarEntry): JSX.Element => {
-if (links.length === 1) {
-const { name, isNested = false, path, icon } = links[0];
+  if (links.length === 1) {
+    const { name, isNested = false, path, icon } = links[0];
 
     return (
-<SCSidebarEntry isNested={isNested} navDepth={1}>
-<NavLink
-to={path}
-className={({ isActive }) => (isActive ? 'active' : '')}
->
-{icon === 'Key' && (
-<SCIcon>
-<Key />
-</SCIcon>
-          }}
-<span>{name}</span>
-</NavLink>
-</SCSidebarEntry>
-    ];
-}
+      <SCSidebarEntry isNested={isNested} navDepth={1}>
+        <NavLink
+          to={path}
+          className={({ isActive }) => (isActive ? 'active' : '')}
+        >
+          {icon === 'Key' && (
+            <SCIcon>
+              <Key />
+            </SCIcon>
+          )}
+          <span>{name}</span>
+        </NavLink>
+      </SCSidebarEntry>
+    );
+  }
 
   return (
-<SidebarRecursiveDropdown entryLabel={entryLabel} links={links} depth={1} />
-  ];
+    <SidebarRecursiveDropdown entryLabel={entryLabel} links={links} depth={1} />
+  );
 };

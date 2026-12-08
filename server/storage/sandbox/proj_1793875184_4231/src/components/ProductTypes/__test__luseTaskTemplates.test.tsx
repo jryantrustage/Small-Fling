@@ -30,7 +30,7 @@ tenantId,
 title: 'Task Template Title 1',
 description: 'Task Template description 1',
 productType: 'Account',
-  }};
+  });
 
   mockTaskTemplates.push({
 id: uniqueId(),
@@ -39,16 +39,16 @@ tenantId,
 title: 'Task Template Title 2',
 description: 'Task Template description 2',
 productType: 'Account',
-  }};
+  });
 
   mockTaskTypes.push({
 id: 1,
 name: 'Task Type 1',
-  }};
+  });
 mockTaskTypes.push({
 id: 2,
 name: 'Task Type 2',
-  }};
+  });
 
   const wrapper = wrapWithMockTenant({ id: tenantId });
 
@@ -58,7 +58,7 @@ client2Mock.mockResolvedValueOnce({ payload: mockTaskTypes });
 
     const { result } = renderHook(() => useTaskTemplates(), {
 wrapper,
-    }};
+    });
 
     await waitFor(() => expect(result.current.loading).toEqual(false));
 
@@ -66,5 +66,5 @@ wrapper,
 
     expect(taskTemplates.length).toEqual(mockTaskTemplates.length);
 expect(taskTypes.length).toEqual(mockTaskTypes.length);
-  }};
-}};
+  });
+});

@@ -1,4 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">MatrixCapture</string>
     <string name="accessibility_service_desc">Automates document pagination, gesture dispatching, and gutter pitch calibration on external desktop displays for MatrixCapture.</string>
+    <string name="hud_launch">Launch HUD</string>
+    <string name="hud_close">Close HUD</string>
 </resources>

@@ -15,7 +15,7 @@ return (
 <div className={classes.defaultFontStyle + ' ' + classes.warningText}>
 {children}
 </div>
-  ];
+  );
 }
 
 Warning.propTypes = {

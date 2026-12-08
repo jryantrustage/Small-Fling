@@ -34,9 +34,9 @@ it('recursiveActiveLinkCheck with match', () => {
 expect(
 recursiveActiveLinkCheck('/admin/integration-templates', links),
 ).toEqual(links[0].path);
-  }};
+  });
 
   it('recursiveActiveLinkCheck without match', () => {
 expect(recursiveActiveLinkCheck('/non/existant/path', links)).toEqual('');
-  }};
-}};
+  });
+});

@@ -16,20 +16,20 @@ const mockAssetTypes: AssetType[] = [];
   mockResourceTypes.push({
 resourceTypeid: 1,
 name: 'Resource Type 1',
-  }};
+  });
 mockResourceTypes.push({
 resourceTypeid: 2,
 name: 'Resource Type 2',
-  }};
+  });
 
   mockExpirations.push({
 id: 1,
 name: 'Resource Expiration 1',
-  }};
+  });
 mockExpirations.push({
 id: 2,
 name: 'Resource Expiration 2',
-  }};
+  });
 
   mockAssetTypes.push({
 id: uniqueId(),
@@ -45,7 +45,7 @@ assetCategoryId: '1',
 assetCategory: '1',
 assetCategoryDescription: 'Description 1',
 assetCategoryProductSubTypes: [],
-  }};
+  });
 
   mockAssetTypes.push({
 id: uniqueId(),
@@ -61,7 +61,7 @@ assetCategoryId: '2',
 assetCategory: '2',
 assetCategoryDescription: 'Description 2',
 assetCategoryProductSubTypes: [],
-  }};
+  });
 
   const wrapper = wrapWithMockTenant({ id: tenantId });
 
@@ -72,7 +72,7 @@ client2Mock.mockResolvedValueOnce({ payload: mockAssetTypes });
 
     const { result } = renderHook(() => useAssetTypes(), {
 wrapper,
-    }};
+    });
 
     await waitFor(() => expect(result.current.loading).toEqual(false));
 
@@ -81,5 +81,5 @@ wrapper,
     expect(resourceTypes.length).toEqual(mockResourceTypes.length);
 expect(expirations.length).toEqual(mockExpirations.length);
 expect(assetCategories.length).toEqual(mockAssetTypes.length);
-  }};
-}};
+  });
+});

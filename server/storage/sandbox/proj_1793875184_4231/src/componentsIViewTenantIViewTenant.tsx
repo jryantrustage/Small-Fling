@@ -71,12 +71,12 @@ if (tenant && tenant.creationPending) {
 setCheckForUpdate(null);
 timeoutId = window.setTimeout(() => setCheckForUpdate(true), 10000);
 }
-      }]
+      })
 .catch((error) => {
 setCheckForUpdate(null);
 setErrorResponse(error);
 timeoutId = window.setTimeout(() => setCheckForUpdate(true), 10000);
-      }];
+      });
 
     return () => {
 if (timeoutId) {
@@ -94,10 +94,10 @@ client2(
 `${process.env.REACT_APP_MERCHANT_API_BASE_URL}/merchants/${tenant.defaultMerchantId}`,
 ).then((data) => {
 setMerchantName(data.payload.legalName || 'None');
-      }];
-    else
-setMerchantName('None');
-}
+      });
+    } else {
+      setMerchantName('None');
+    }
 }, [tenant]);
 
   if (!hasExternalApiAuthorizationLoaded) {
@@ -123,11 +123,11 @@ closeNotification={() => {}}
 />
 </GridItem>
 </GridContainer>
-      ]}
+      )}
 {!isFicusApiClient && (
 <ViewCreditUnionTenant merchantName={merchantName} />
-      ]}
+      )}
 {isFicusApiClient && <ViewApiClient />}
 </div>
-  ];
+  );
 }

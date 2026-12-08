@@ -1,4 +1,3 @@
-typescript
 import { Add } from '@material-ui/icons';
 import { DynamicInputField, Icon, ICON_TYPES, Table } from 'commonui';
 import { CardSection } from 'components/Card/CardSection';
@@ -49,8 +48,8 @@ onChange={(_, newValue) => {
 taskTemplate.title = newValue;
 setTaskTemplates([...taskTemplates]);
 }}
-          [>
-        },
+          />
+        ),
 description: (
 <DynamicInputField
 dataField={{
@@ -64,8 +63,8 @@ onChange={(_, newValue) => {
 taskTemplate.description = newValue;
 setTaskTemplates([...taskTemplates]);
 }}
-          [>
-        },
+          />
+        ),
 type: (
 <DynamicInputField
 dataField={{
@@ -75,7 +74,7 @@ fieldCode: `type-select-${index}`,
 options: taskTypes.map((taskType) => ({
 value: `${taskType.id}`,
 label: taskType.name,
-              }]},
+              })),
 }}
 error={validate && !taskTemplate.typeId ? 'Required' : undefined}
 validateAllFields
@@ -86,8 +85,8 @@ taskTemplate.typeId = validationUtils.validateIsNumber(newValue)
 : undefined;
 setTaskTemplates([...taskTemplates]);
 }}
-          [>
-        },
+          />
+        ),
 actions: (
 <SCActions>
 <SCActionButton
@@ -101,9 +100,9 @@ aria-label="Delete Task Template"
 <Icon size={10} name={ICON_TYPES.SMALL_RED_X} />
 </SCActionButton>
 </SCActions>
-        },
+        ),
 };
-    }};
+    });
 
   const staticColumn = {
 filterable: false,
@@ -113,7 +112,7 @@ sortable: false,
   return (
 <div>
 <CardSection title="Task Templates">
-        >>
+        <>
 <SCButton
 id="add-task-template-button"
 color="success"
@@ -158,7 +157,7 @@ showPaginationBottom={true}
 className="-highlight"
 />
 </SCTableOverride>
-        >[>
+        </>
 </CardSection>
 <SCActionsContainer>
 <SCCancelButton
@@ -174,9 +173,9 @@ Save
 </SCActionsContainer>
 {(loading || errorResponse) && (
 <FullPageStatus errorResponse={errorResponse} />
-      ]}
+      )}
 </div>
-  ];
+  );
 };
 
 export default TaskTemplates;

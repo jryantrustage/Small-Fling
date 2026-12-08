@@ -10,8 +10,8 @@ jest.mock('react-router-dom', () => ({
 ...jest.requireActual('react-router-dom'),
 useParams: (): any => ({
 tenantId: '3aecf597-8d77-4f71-8a55-ef26073813b',
-  }},
-}}];
+  }),
+}));
 describe('ProductTypes', () => {
 const tenantId = 'Ae498e54-ce66-4189-9c89-5aa072833edA';
 const mockCoreProductTemplatesFetch = (): any => {
@@ -21,7 +21,7 @@ payload: [
 { type: 'Auto', subtype: 'Refinence' },
 { type: 'Test' },
 ],
-    }};
+    });
 
     jest.spyOn(window, 'fetch').mockImplementationOnce(() => {
 const response = new Response();
@@ -30,7 +30,7 @@ response.json = () => {
 return mockCoreProductTemplatePromise;
 };
 return Promise.resolve(response);
-    }};
+    });
 };
 
   beforeAll(() => {});
@@ -44,7 +44,7 @@ render(wrapWithMockContext(tenantId, <ProductTypes />));
 
     await screen.findByText('Please Wait...');
 await waitFor(() => expect(screen.queryAllByRole('row').length).toEqual(3));
-  }};
+  });
 
   it('Handle server error test', async () => {
 jest
@@ -56,9 +56,9 @@ render(wrapWithMockContext(tenantId, <ProductTypes />));
 
     const errorLabel = await screen.findByText(
 'Unable to process request at this time. Please try again later. If problem continues,please contact support.',
-    ];
+    );
 expect(errorLabel);
-  }};
+  });
 function wrapWithMockContext(tenantId: any, component: any): JSX.Element {
 const mockContext = {
 tenant: { id: tenantId },
@@ -84,6 +84,6 @@ loginErrorState: () => {},
 </AppContext.Provider>
 </AuthContext.Provider>
 </BrowserRouter>
-    ];
+    );
 }
-}};
+});

@@ -1,32 +1,32 @@
-import type { OrganizationInfoResponse } from '#src/entities/organization/types.ts';
-import * as MockRepo from '#src/repos/MockRepo.ts';
 import path from 'node:path';
 
-/ /  / /
-                                   CONSTANTS/
-/ /  / /
+import type { OrganizationInfoResponse } from '#src/entities/Organization/index.ts';
+import * as MockRepo from '#src/repos/MockRepo.ts';
 
+// ========================================================================= //
+//                                 CONSTANTS                                 //
+// ========================================================================= //
 
-const REsPONSE_DIR = path.join(
-  import.meta.dirname,
-    ./responses/organization'',
-};
+const RESPONSE_DIR = path.join(import.meta.dirname, '../responses/organization');
 
-/ /  / /
-                                    FUNCTIONS
-/ /  / /
+// ========================================================================= //
+//                                 FUNCTIONS                                 //
+// ========================================================================= //
 
 /**
-   Get all users.
-*/
-function getone(_organizationNumber: string): Promise<OrganizationInfoResponse> {
-    return MockRepo.readResponse(RESPONSE_DIR, 'getOrganizationInfo.json');
+ * Get organization info by contract number.
+ */
+function getOne(_organizationNumber: string): Promise<OrganizationInfoResponse> {
+    return MockRepo.readResponse<OrganizationInfoResponse>(
+        RESPONSE_DIR,
+        'getOrganizationInfo.json',
+    );
 }
 
-/ /  / /
-                                    EXPORT
-/ /  / /
+// ========================================================================= //
+//                                   EXPORT                                  //
+// ========================================================================= //
 
 export default {
-  getone,
-  as const;
+    getOne,
+} as const;

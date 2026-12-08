@@ -9,10 +9,14 @@ from .editor_classifiers import (
     EditModeClassifier,
     ViewModeClassifier,
     KeyboardOpenClassifier,
+    ModalOverlayClassifier,
+    MatrixAppOverlayClassifier,
+    OcrDegradedClassifier,
     Line1StuckClassifier,
     TeamsMarkdownVisibleClassifier,
     EditorCursorFocusedClassifier,
     MarkdownFullScreenClassifier,
+    PinCodeRequestedClassifier,
 )
 
 __all__ = [
@@ -27,10 +31,14 @@ __all__ = [
     "EditModeClassifier",
     "ViewModeClassifier",
     "KeyboardOpenClassifier",
+    "ModalOverlayClassifier",
+    "MatrixAppOverlayClassifier",
+    "OcrDegradedClassifier",
     "Line1StuckClassifier",
     "TeamsMarkdownVisibleClassifier",
     "EditorCursorFocusedClassifier",
     "MarkdownFullScreenClassifier",
+    "PinCodeRequestedClassifier",
 ]
 
 

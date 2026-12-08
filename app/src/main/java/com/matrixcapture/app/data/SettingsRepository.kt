@@ -57,7 +57,9 @@ class SettingsRepository private constructor(context: Context) {
     val engineMode: StateFlow<EngineMode> = _engineMode.asStateFlow()
 
     private val _serverHost = MutableStateFlow(
-        prefs.getString(KEY_SERVER_HOST, "192.168.86.83:8000") ?: "192.168.86.83:8000"
+        (prefs.getString(KEY_SERVER_HOST, DEFAULT_SERVER_HOST) ?: DEFAULT_SERVER_HOST)
+            .trim()
+            .ifEmpty { DEFAULT_SERVER_HOST }
     )
     val serverHost: StateFlow<String> = _serverHost.asStateFlow()
 
@@ -93,13 +95,15 @@ class SettingsRepository private constructor(context: Context) {
     }
 
     fun setServerHost(host: String) {
-        if (_serverHost.value != host) {
-            _serverHost.value = host
-            prefs.edit().putString(KEY_SERVER_HOST, host).apply()
+        val normalized = host.trim()
+        if (normalized.isNotEmpty() && _serverHost.value != normalized) {
+            _serverHost.value = normalized
+            prefs.edit().putString(KEY_SERVER_HOST, normalized).apply()
         }
     }
 
     companion object {
+        const val DEFAULT_SERVER_HOST = "192.168.86.83:8000"
         private const val PREFS_NAME = "matrix_capture_prefs"
         private const val KEY_PIPELINE_MODE = "pipeline_mode"
         private const val KEY_ENGINE_MODE = "engine_mode"

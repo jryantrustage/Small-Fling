@@ -35,6 +35,7 @@ class GeminiApiService(private val apiKeyProvider: () -> String) {
     ): String = withContext(Dispatchers.IO) {
         val apiKey = apiKeyProvider().trim()
         if (apiKey.isEmpty()) throw IllegalStateException("Gemini API Key is not set.")
+        if (bitmap.isRecycled) throw IllegalStateException("Source bitmap was recycled.")
 
         val baos = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.JPEG, 90, baos)
@@ -73,7 +74,7 @@ class GeminiApiService(private val apiKeyProvider: () -> String) {
                 mobileCandidatesTokens.addAndGet(it.candidatesTokenCount)
                 mobileTotalTokens.addAndGet(it.totalTokenCount)
             }
-            res.candidates?.firstOrNull()?.content?.parts?.joinToString("\n") { it.text ?: "" } ?: ""
+            res.candidates?.firstOrNull()?.content?.parts?.mapNotNull { it.text }?.joinToString("\n") ?: ""
         }
     }
 

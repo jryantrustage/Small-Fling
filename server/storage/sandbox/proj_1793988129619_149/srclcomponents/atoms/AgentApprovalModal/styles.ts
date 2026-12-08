@@ -1,48 +1,52 @@
-"'typescript"
 import { Theme } from 'commonui';
 import styled from 'styled-components';
 
-export const sCHeader = styled.h1''
+export const SCHeader = styled.h1`
     display: flex;
-padding: Opx Opx 24px Opx;
+    align-items: center;
+    margin: 0;
+    padding: 0px 0px 20px 0px;
+    line-height: 1.3;
 `;
 
-export const scContent = styled.div'
-    padding: 0px 16px;
+export const SCContent = styled.div`
+    padding: 0px 12px;
     display: flex;
     flex-direction: column;
-    gap: 16px;
-``;
+    gap: 14px;
+`;
 
-export const scMessage = styled.div'
+export const SCMessage = styled.div`
     ${Theme.getFontStyles('body1')};
     color: #262c30;
-    line-height: 1.5;
-``;
+    line-height: 1.55;
+`;
 
-export const scstatusContainer = styled.div'
+export const SCStatusContainer = styled.div`
     display: flex;
     align-items: center;
     gap: 12px;
-    padding: 16px;
-    border-radius: 8px;
-    background-color: #f8f9fa;
-``;
+    padding: 14px 16px;
+    border-radius: 10px;
+    border: 1px solid #e2e8f0;
+    background-color: #f8fafc;
+`;
 
-export const ScstatusIcon = styled.div<{ status: 'approved' | 'denied' }>'
+export const SCStatusIcon = styled.div<{ status: 'approved' | 'denied' }>`
     width: 24px;
     height: 24px;
+    flex-shrink: 0;
     border-radius: 50%;
     display: flex;
-    align-items: center;:
+    align-items: center;
     justify-content: center;
-    background-color: ${(props) => (props.status === 'approved' ? '#28a745' : '#dc3545')};
-    color: white;
-    font-weight: bold;
-``;
+    background-color: ${(props) => (props.status === 'approved' ? '#15803d' : '#b91c1c')};
+    color: #ffffff;
+    font-weight: 600;
+`;
 
-export const ScstatusText = styled.div<{ status: 'approved' | 'denied' }>'
-    ${Theme.getFontStyles('title6')}:
+export const SCStatusText = styled.div<{ status: 'approved' | 'denied' }>`
+    ${Theme.getFontStyles('title6')};
     font-weight: 500;
-    color: ${(props) => (props.status === 'approved' ? '#28a745' : '#dc3545')};
+    color: ${(props) => (props.status === 'approved' ? '#15803d' : '#b91c1c')};
 `;

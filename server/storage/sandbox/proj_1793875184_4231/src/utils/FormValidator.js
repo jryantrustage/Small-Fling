@@ -8,7 +8,7 @@ this.validations = validations;
 // for each validation rule, get everything that doesn't need 'required'.
 const rules = this.validations.filter(
 (rule) => rule.field === field && !rule.hasOwnProperty('required'),
-    ];
+    );
 let rule;
 for (rule of rules) {
 const field_value = value.toString();
@@ -48,7 +48,7 @@ const validation_method = validationRule.method;
 if (
 (await validation_method(field_value, validationRule.arg, state)) !==
 validationRule.validWhen
-        } {
+        ) {
 validation[validationRule.field] = {
 isInvalid: true,
 message: validationRule.message,
@@ -68,7 +68,7 @@ const validation = this.valid();
     // for each validation rule
 this.validations = this.validations.filter((rule) =>
 rule.hasOwnProperty('required') ? rule.required !== 'Active' : true,
-    ];
+    );
 for (const validationRule of this.validations) {
 // if the field hasn't already been marked invalid by an earlier rule
 if (!validation[validationRule.field].isInvalid) {
@@ -85,7 +85,7 @@ const validation_method = validationRule.method;
 if (
 (await validation_method(field_value, validationRule.arg, state)) !==
 validationRule.validWhen
-        } {
+        ) {
 validation[validationRule.field] = {
 isInvalid: true,
 message: validationRule.message,
@@ -103,7 +103,7 @@ const validation = {};
 
     this.validations.map(
 (rule) => (validation[rule.field] = { isInvalid: false, message: '' }),
-    ];
+    );
 
     return { isValid: true, ...validation };
 }

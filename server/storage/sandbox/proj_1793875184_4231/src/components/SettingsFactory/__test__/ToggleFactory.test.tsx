@@ -19,8 +19,8 @@ selected: false,
   const mockCreateComponent = jest.fn(
 ({ label }: any, context: any, settingCode: string) => (
 <div>{`${label}-${settingCode}`}</div>
-    ],
-  ];
+    ),
+  );
 
   const mockSettingsFactory = {
 createComponent: mockCreateComponent,
@@ -34,7 +34,7 @@ getSettingValue: () => true,
 
   afterEach(() => {
 mockCreateComponent.mockClear();
-  }};
+  });
 it('should generate a toggle component in view mode', async () => {
 const factory = new ToggleFactory(ViewMode.View, '', 'test-prefix');
 
@@ -44,12 +44,12 @@ mockTemplate,
 mockContext,
 mockSettingsFactory,
 null,
-      ],
-    ];
+      ),
+    );
 
     expect(screen.getByText('Desired Credit Limit')).toBeInTheDocument();
 expect(screen.queryByText('Displayed')).not.toBeInTheDocument();
-  }};
+  });
 
   it('should generate a toggle component in edit mode', () => {
 const factory = new ToggleFactory(ViewMode.Edit, '', 'test-prefix');
@@ -59,10 +59,10 @@ mockTemplate,
 mockContext,
 mockSettingsFactory,
 null,
-      ],
-    ];
+      ),
+    );
 
     expect(screen.getByText('Desired Credit Limit')).toBeInTheDocument();
 expect(screen.getByText('Displayed')).toBeInTheDocument();
-  }};
-}};
+  });
+});

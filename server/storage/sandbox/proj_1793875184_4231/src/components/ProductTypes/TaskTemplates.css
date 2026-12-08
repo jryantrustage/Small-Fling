@@ -1,7 +1,8 @@
-   'css'
 .requiredFieldHelperText {
-position: absolute;
-top: 3px;
-z-index: 0;
-pointer-events: none;
+  position: absolute;
+  top: 3px;
+  z-index: 0;
+  pointer-events: none;
+  font-size: 12px;
+  line-height: 1.4;
 }

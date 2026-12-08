@@ -79,7 +79,7 @@ const debouncedSearch = debounce(setSearchValue, 1000);
 roleName: '',
 roleDescription: '',
 roleCategoryId: '',
-  }};
+  });
 
   const [openErrorDialog, setOpenErrorDialog] = useState(false);
 
@@ -89,7 +89,7 @@ return {
 ...prev,
 [k]: v,
 };
-    }};
+    });
 };
 
   const [loading, setLoading] = useState(true);
@@ -121,7 +121,7 @@ const url = `${process.env.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL}roles
 
     client2(url).then((data) => {
 setSystemRoles(data.payload);
-    }};
+    });
 }, []);
 
   useEffect(() => {
@@ -129,17 +129,17 @@ if (!searchValue || permissions.find((perm) => perm.name == searchValue))
 return;
 
     permissionsLoading = true;
-const url = '${process.enV.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL}permissions?search=${searchValue}}';
+const url = `${process.env.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL}permissions?search=${searchValue}`;
 client2(url)
 .then((data) => {
 setPermissions(data.payload);
 permissionsLoading = false;
-      }]
+      })
 .catch((error) => {
 setPermissions([]);
 permissionsLoading = false;
 setErrorResponse(error);
-      }];
+      });
 }, [searchValue]);
 
   // fetch branding for tenant
@@ -161,7 +161,7 @@ categoryId: null,
 state: 'Draft',
 isDefaultForCategory: false,
 permissions: [],
-      }];
+      });
 setLoading(false);
 return;
 }
@@ -171,15 +171,15 @@ client2(
 `${process.env.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL}roles/${pathRoleId}`,
 'GET',
 config,
-    ]
+    )
 .then((data) => {
 setRoleContext(data.payload);
-      }]
+      })
 .catch((error) => {
 console.log(error);
 setLoading(false);
 setErrorResponse(error);
-      }];
+      });
 };
 
   const parsePath = () => {
@@ -190,102 +190,102 @@ setPageViewMode(viewMode);
 };
 
   const saveClicked = async (active) => {
-const url = `${
-process.env.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL
-}roles${viewMode == 'edit' ? '/' + pathRoleId : ''}``;
+    const url = `${
+      process.env.REACT_APP_AUTHORIZATION_MANAGEMENT_API_BASE_URL
+    }roles${viewMode == 'edit' ? '/' + pathRoleId : ''}`;
 
     const data = {
-id: roleId,
-name: roleName,
-description: roleDescription,
-categoryId: 1, // Loan Officer Category ID
-state: active ? 'Active' : 'Draft',
-isDefaultForCategory: isDefaultRoleForCategory,
-permissions: rolePermissions.map((perm) => {
-return {
-id: perm.id,
-};
-      }],
-};
+      id: roleId,
+      name: roleName,
+      description: roleDescription,
+      categoryId: 1, // Loan Officer Category ID
+      state: active ? 'Active' : 'Draft',
+      isDefaultForCategory: isDefaultRoleForCategory,
+      permissions: rolePermissions.map((perm) => {
+        return {
+          id: perm.id,
+        };
+      }),
+    };
 
     if (
-!validation.allFieldsValid(data, setErrorField) ||
-!validateNameIsUnique()
-    ] {
-setOpenErrorDialog(true);
-return;
-}
+      !validation.allFieldsValid(data, setErrorField) ||
+      !validateNameIsUnique()
+    ) {
+      setOpenErrorDialog(true);
+      return;
+    }
 
     console.log(data);
-const config = {
-body: data,
-};
+    const config = {
+      body: data,
+    };
 
     client2(url, viewMode == 'edit' ? 'PUT' : 'POST', config)
-.then(() => {
-push(-1);
-      }]
-.catch((error) => {
-setErrorResponse(error);
-      }];
-};
+      .then(() => {
+        push(-1);
+      })
+      .catch((error) => {
+        setErrorResponse(error);
+      });
+  };
 
   const validateNameIsUnique = () => {
-if (!roleName) return;
-const rez = !systemRoles.find(
-(role) => role.name === roleName && role.id !== roleId,
-    ];
-if (!rez) {
-setErrorField('roleName', 'The value must be unique.');
-}
-return rez;
-};
+    if (!roleName) return;
+    const rez = !systemRoles.find(
+      (role) => role.name === roleName && role.id !== roleId,
+    );
+    if (!rez) {
+      setErrorField('roleName', 'The value must be unique.');
+    }
+    return rez;
+  };
 
   const discardChangesWarning = () => {
-setAlert(
-<SweetAlert
-// warning
-style={{ display: 'block', marginTop: '-100px' }}
-title=""
-onConfirm={() => discardChanges()}
-onCancel={() => setAlert(null)}
-confirmBtnCssClass={classes2.button + ' ' + classes2.success}
-cancelBtnCssClass={classes2.button + ' ' + classes2.danger}
-confirmBtnText="Yes, Discard!"
-cancelBtnText="Cancel"
-showCancel
->
-<h3>Your changes will be lost!</h3>
-</SweetAlert>,
-    ];
-};
+    setAlert(
+      <SweetAlert
+        // warning
+        style={{ display: 'block', marginTop: '-100px' }}
+        title=""
+        onConfirm={() => discardChanges()}
+        onCancel={() => setAlert(null)}
+        confirmBtnCssClass={classes2.button + ' ' + classes2.success}
+        cancelBtnCssClass={classes2.button + ' ' + classes2.danger}
+        confirmBtnText="Yes, Discard!"
+        cancelBtnText="Cancel"
+        showCancel
+      >
+        <h3>Your changes will be lost!</h3>
+      </SweetAlert>,
+    );
+  };
 
   const discardChanges = () => {
-setAlert(null);
-push(-1);
-};
+    setAlert(null);
+    push(-1);
+  };
 
   const associateSelectedPermission = () => {
-if (!selectedPermission) return;
+    if (!selectedPermission) return;
 
     if (
-!rolePermissions.find((perm) => perm.name === selectedPermission.name)
-    ] {
-setRolePermissions([...rolePermissions, selectedPermission]);
-}
-};
+      !rolePermissions.find((perm) => perm.name === selectedPermission.name)
+    ) {
+      setRolePermissions([...rolePermissions, selectedPermission]);
+    }
+  };
 
   const removePermission = (index) => {
-const perms = [...rolePermissions];
-perms.splice(index, 1);
-setRolePermissions(perms);
-};
+    const perms = [...rolePermissions];
+    perms.splice(index, 1);
+    setRolePermissions(perms);
+  };
 
   setDisplayCreateButton(false);
 
   const helpTextClasses = classNames({
-[regularFormsClasses.labelRootError]: errors.roleCategoryId.length > 0,
-  }};
+    [regularFormsClasses.labelRootError]: errors.roleCategoryId.length > 0,
+  });
 
   if (loading || errorResponse) {
 return <FullPageStatus errorResponse={errorResponse} />;
@@ -314,8 +314,7 @@ errorMessage={errors.roleName}
 validateValue={(value) =>
 validation.validateName(value, setErrorField)
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="role-Description"
 title="Role Description"
@@ -329,7 +328,7 @@ errorMessage={errors.roleDescription}
 validateValue={(value) =>
 validation.validateDescription(value, setErrorField)
 }
-                      [>
+                      />
 <React.Fragment>
 <GridItem xs={12} sm={4}>
 <FormLabel
@@ -349,7 +348,7 @@ disabled={pageViewMode === 'view'}
 onChange={(event) =>
 setIsDefaultRoleForCategory(
 event.target.checked,
-                                 }
+                                 )
 }
 classes={{
 switchBase: classes.switchBase,
@@ -357,7 +356,7 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 </div>
 </GridItem>
 </React.Fragment>
@@ -397,7 +396,7 @@ option.name === value.name
 getOptionDisabled={(option) =>
 !!rolePermissions.find(
 (perm) => perm.name === option.name,
-                             }
+                             )
 }
 getOptionLabel={(option) => option.name}
 options={permissions}
@@ -419,15 +418,15 @@ endAdornment: (
 <CircularProgress
 color="inherit"
 size={20}
-                                       [>
-                                     ):nully
+                                       />
+                                     ) : null}
 {params.InputProps.endAdornment}
 </React.Fragment>
-                                 },
+                                 ),
 }}
-                            [>
-                          }}
-                        [>
+                            />
+                          )}
+                        />
 </GridItem>
 <GridItem xs={2}>
 <Button
@@ -480,7 +479,7 @@ removePermission(index);
 </IconButton>
 </ListItemSecondaryAction>
 </ListItem>
-                          }]}
+                          ))}
 </List>
 </GridItem>
 </GridContainer>
@@ -595,8 +594,8 @@ message={
 open={!!notificationMessage}
 closeNotification={() => showNotification(false)}
 close
-        [>
+        />
 </GridContainer>
 </div>
-  ];
+  );
 }

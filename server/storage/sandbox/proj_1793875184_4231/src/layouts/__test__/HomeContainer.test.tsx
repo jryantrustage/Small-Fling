@@ -10,8 +10,8 @@ render(
 <AppContext.Provider value={{ setTenant } as any}>
 <HomeContainer>Test</HomeContainer>
 </AppContext.Provider>,
-    ];
+    );
 
     expect(setTenant).toHaveBeenCalledWith(undefined);
-  }};
-}};
+  });
+});

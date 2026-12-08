@@ -301,13 +301,7 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
       className={`frame-card ${isActive ? 'active' : ''}`}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
-      style={{
-        cursor: 'pointer',
-        borderColor: isActive ? '#00ff9d' : undefined,
-        borderWidth: isActive ? '2px' : undefined,
-        boxShadow: isActive ? '0 0 14px rgba(0, 255, 157, 0.35)' : undefined,
-        background: isActive ? 'rgba(0, 255, 157, 0.08)' : undefined,
-      }}
+      style={{ cursor: 'pointer' }}
       title="Click to select & view frame in active tab • Double-click to inspect in OCR Inspector"
     >
       <div className="frame-card-preview">
@@ -340,10 +334,10 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
         ) : (
           <div className="frame-card-placeholder">
             <div className="placeholder-shimmer">
-              <ImageIcon size={14} color="#30363d" />
+              <ImageIcon size={14} color="var(--text-faint)" />
             </div>
-            <span style={{ fontSize: '9px', color: '#484f58', fontFamily: 'monospace' }}>
-              Pg {displayPageNum} • Ln {frame.top_line}→{frame.bottom_line}
+            <span style={{ fontSize: '9px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+              Pg {displayPageNum} &middot; Ln {frame.top_line}&rarr;{frame.bottom_line}
             </span>
           </div>
         )}
@@ -353,16 +347,15 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           style={
             isActive
               ? {
-                  background: '#00ff9d',
-                  color: '#090d13',
-                  fontWeight: 900,
-                  border: '1px solid #00ff9d',
-                  boxShadow: '0 0 10px rgba(0, 255, 157, 0.6)',
+                  background: 'var(--color-primary)',
+                  color: '#041d15',
+                  fontWeight: 800,
+                  border: '1px solid var(--color-primary)',
                 }
               : undefined
           }
         >
-          {isActive ? `✓ Pg ${displayPageNum} • SELECTED` : `Pg ${displayPageNum}`}
+          {isActive ? `Pg ${displayPageNum}` : `Pg ${displayPageNum}`}
         </span>
         {frame.token_usage && frame.token_usage.total_tokens ? (
           <span className="frame-token-badge">
@@ -372,20 +365,20 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
       </div>
 
       <div className="frame-card-info">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
           <span className="frame-lines-badge">
-            Ln {frame.top_line} → {frame.bottom_line}
+            Ln {frame.top_line}&ndash;{frame.bottom_line}
           </span>
           {displayPageNum > 1 && (
             <span
               className="frame-arrows-badge"
               style={{
-                fontSize: '10px',
-                color: '#00ff9d',
-                background: 'rgba(0, 255, 157, 0.12)',
-                border: '1px solid rgba(0, 255, 157, 0.25)',
-                padding: '1px 5px',
-                borderRadius: '4px',
+                fontSize: '9.5px',
+                color: 'var(--text-muted)',
+                background: 'var(--bg-subtle)',
+                border: '1px solid var(--border-color)',
+                padding: '0 4px',
+                borderRadius: '3px',
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '2px',
@@ -393,12 +386,12 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
               }}
               title={`${frame.arrow_count ?? 0} down-arrow key presses to reach page`}
             >
-              <ArrowDown size={10} color="#00ff9d" /> {frame.arrow_count ?? 0}
+              <ArrowDown size={9} /> {frame.arrow_count ?? 0}
             </span>
           )}
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
           <span
             className={`frame-status-dot ${
               frame.status === 'processed'
@@ -430,9 +423,9 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           )}
         </div>
 
-        <div className="frame-card-actions-group" onClick={(e) => e.stopPropagation()}>
+        <div className="frame-card-actions-group frame-card-secondary-controls" onClick={(e) => e.stopPropagation()}>
           <div className="frame-position-controls" style={{ margin: 0 }} title="Nudge offset (px)">
-            <MoveVertical size={10} color="#8b949e" />
+            <MoveVertical size={10} color="var(--text-muted)" />
             <button className="nudge-btn" onClick={() => onUpdatePosition(-1)}>
               ▲
             </button>

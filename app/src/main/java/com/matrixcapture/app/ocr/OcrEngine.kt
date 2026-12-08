@@ -89,15 +89,20 @@ data class OcrEngineConfig(
 class MlKitOcrEngine : OcrEngine {
     override val engineType: OcrEngineType = OcrEngineType.MLKIT
     @Volatile private var recognizer: com.google.mlkit.vision.text.TextRecognizer? = null
+    @Volatile private var isClosed: Boolean = false
+    private var warmupJob: kotlinx.coroutines.Job? = null
 
     private suspend fun obtainRecognizer(): com.google.mlkit.vision.text.TextRecognizer = withContext(Dispatchers.Default) {
         recognizer ?: synchronized(this@MlKitOcrEngine) {
+            check(!isClosed) { "MlKitOcrEngine has been closed" }
             recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also { recognizer = it }
         }
     }
 
     init {
-        kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch { obtainRecognizer() }
+        warmupJob = CoroutineScope(Dispatchers.Default).launch {
+            runCatching { obtainRecognizer() }
+        }
     }
 
     override suspend fun getEngineType(): EngineType = OcrEngineType.MLKIT
@@ -114,6 +119,7 @@ class MlKitOcrEngine : OcrEngine {
     }
 
     override suspend fun recognizeText(bitmap: Bitmap): OcrResult = withContext(Dispatchers.Default) {
+        check(!bitmap.isRecycled) { "Source bitmap was recycled" }
         val client = obtainRecognizer()
         val image = InputImage.fromBitmap(bitmap, 0)
         suspendCancellableCoroutine { cont ->
@@ -136,19 +142,26 @@ class MlKitOcrEngine : OcrEngine {
     }
 
     override fun close() {
-        recognizer?.close()
-        recognizer = null
+        warmupJob?.cancel()
+        warmupJob = null
+        synchronized(this) {
+            isClosed = true
+            recognizer?.close()
+            recognizer = null
+        }
     }
 }
 
 class ServerOcrEngine(var serverHost: String = "192.168.86.83:8000") : OcrEngine {
     override val engineType: OcrEngineType = OcrEngineType.FASTAPI_SERVER
+    private val uploadClient = FrameUploadClient(serverHost)
 
     override suspend fun getEngineType(): EngineType = OcrEngineType.FASTAPI_SERVER
 
+    private fun activeClient(): FrameUploadClient = uploadClient.apply { this.serverHost = this@ServerOcrEngine.serverHost }
+
     override suspend fun extractText(bitmap: Bitmap, topLine: Int, bottomLine: Int): Result<String> = runCatching {
-        val client = FrameUploadClient(serverHost)
-        val res = client.uploadFrame(bitmap = bitmap, topLine = topLine, bottomLine = bottomLine, pageIndex = 1, sync = true)
+        val res = activeClient().uploadFrame(bitmap = bitmap, topLine = topLine, bottomLine = bottomLine, pageIndex = 1, sync = true)
         if (!res.success && res.message.isBlank()) {
             throw IllegalStateException("Server OCR failed: ${res.message}")
         }
@@ -156,8 +169,7 @@ class ServerOcrEngine(var serverHost: String = "192.168.86.83:8000") : OcrEngine
     }
 
     override suspend fun recognizeText(bitmap: Bitmap): OcrResult {
-        val client = FrameUploadClient(serverHost)
-        val res = client.uploadFrame(bitmap = bitmap, topLine = 0, bottomLine = 0, pageIndex = 1, sync = true)
+        val res = activeClient().uploadFrame(bitmap = bitmap, topLine = 0, bottomLine = 0, pageIndex = 1, sync = true)
         val dummyLines = if (res.topLine > 0 && res.bottomLine >= res.topLine) {
             (res.topLine..res.bottomLine).map { OcrLine(it.toString(), it) }
         } else emptyList()
@@ -277,7 +289,7 @@ class OllamaLocalEngine(
                 performOllamaExtraction(bitmap, topLine, bottomLine).getOrThrow()
             }.let { Result.success(it) }
         } catch (e: Exception) {
-            Log.w(TAG, "Ollama local execution failed or timed out (>5s: ${e.message}). Triggering fallback...")
+            Log.w(TAG, "Ollama local execution failed or timed out (>${timeoutSeconds}s: ${e.message}). Triggering fallback...")
             if (isGeminiConfigured()) {
                 Log.i(TAG, "Falling back to Gemini Cloud API")
                 cloudFallback.extractText(bitmap, topLine, bottomLine)
@@ -290,6 +302,7 @@ class OllamaLocalEngine(
 
     private suspend fun performOllamaExtraction(bitmap: Bitmap, topLine: Int, bottomLine: Int): Result<String> = runCatching {
         withContext(Dispatchers.IO) {
+            check(!bitmap.isRecycled) { "Source bitmap was recycled" }
             val baos = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 85, baos)
             val base64Img = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
@@ -311,10 +324,11 @@ class OllamaLocalEngine(
                 })
             }
 
-            val targetUrl = if (ollamaHost.startsWith("http://") || ollamaHost.startsWith("https://")) {
-                "${ollamaHost.trimEnd('/')}/api/generate"
+            val normalizedHost = ollamaHost.trim().trimEnd('/')
+            val targetUrl = if (normalizedHost.startsWith("http://") || normalizedHost.startsWith("https://")) {
+                "$normalizedHost/api/generate"
             } else {
-                "http://${ollamaHost.trimEnd('/')}/api/generate"
+                "http://$normalizedHost/api/generate"
             }
 
             val request = Request.Builder()
@@ -330,21 +344,22 @@ class OllamaLocalEngine(
                 }
 
                 val stream = resp.body?.byteStream() ?: throw IOException("Empty response body")
-                val reader = BufferedReader(InputStreamReader(stream))
-                var line: String?
-                while (reader.readLine().also { line = it } != null) {
-                    val trimmed = line?.trim() ?: continue
-                    if (trimmed.isEmpty()) continue
-                    try {
-                        val chunk = JSONObject(trimmed)
-                        val token = chunk.optString("response", "")
-                        if (token.isNotEmpty()) {
-                            fullTextBuilder.append(token)
-                        }
-                        if (chunk.optBoolean("done", false)) {
-                            break
-                        }
-                    } catch (_: Exception) {}
+                BufferedReader(InputStreamReader(stream)).use { reader ->
+                    var line: String?
+                    while (reader.readLine().also { line = it } != null) {
+                        val trimmed = line?.trim() ?: continue
+                        if (trimmed.isEmpty()) continue
+                        try {
+                            val chunk = JSONObject(trimmed)
+                            val token = chunk.optString("response", "")
+                            if (token.isNotEmpty()) {
+                                fullTextBuilder.append(token)
+                            }
+                            if (chunk.optBoolean("done", false)) {
+                                break
+                            }
+                        } catch (_: Exception) {}
+                    }
                 }
             }
 
@@ -384,7 +399,7 @@ class OllamaLocalEngine(
                 )
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Ollama local recognizeText failed or timed out (>5s: ${e.message}). Triggering fallback...")
+            Log.w(TAG, "Ollama local recognizeText failed or timed out (>${timeoutSeconds}s: ${e.message}). Triggering fallback...")
             if (isGeminiConfigured()) {
                 Log.i(TAG, "Falling back to Gemini Cloud API for recognizeText")
                 cloudFallback.recognizeText(bitmap)
@@ -406,6 +421,7 @@ class OllamaLocalEngine(
 }
 
 class OcrEngineSelector(initialConfig: OcrEngineConfig = OcrEngineConfig()) {
+    private val configLock = Any()
     private val _config = MutableStateFlow(initialConfig)
     val config = _config.asStateFlow()
 
@@ -414,16 +430,27 @@ class OcrEngineSelector(initialConfig: OcrEngineConfig = OcrEngineConfig()) {
         private set
 
     fun updateConfig(newConfig: OcrEngineConfig) {
-        if (_config.value != newConfig) {
-            activeEngine.close()
-            activeEngine = createEngine(newConfig)
-            _config.value = newConfig
+        synchronized(configLock) {
+            if (_config.value != newConfig) {
+                activeEngine.close()
+                activeEngine = createEngine(newConfig)
+                _config.value = newConfig
+            }
         }
     }
 
     fun setEngineType(type: OcrEngineType) = updateConfig(_config.value.copy(type = type))
     fun setEngineMode(mode: EngineMode) = setEngineType(mode.toOcrEngineType())
-    fun setServerHost(host: String) = updateConfig(_config.value.copy(serverHost = host, ollamaHost = "${host.substringBefore(":")}:11434"))
+    fun setServerHost(host: String) {
+        val trimmed = host.trim()
+        val hostOnly = trimmed
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .substringBefore("/")
+            .substringBefore(":")
+            .ifEmpty { "192.168.86.83" }
+        updateConfig(_config.value.copy(serverHost = trimmed, ollamaHost = "$hostOnly:11434"))
+    }
 
     companion object {
         fun createEngine(config: OcrEngineConfig): OcrEngine = when (config.type) {

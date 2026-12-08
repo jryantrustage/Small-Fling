@@ -20,8 +20,8 @@ const useStyles = makeStyles(styles);
 
 const fixDateString = async (dateString, setter) => {
 const formattedDate = (await isEmptyString.isValid(dateString))
-    ?--
-: DateTime.fromISO(dateString).toFormat('MM/dd/yyyy');
+    ? ''
+    : DateTime.fromISO(dateString).toFormat('MM/dd/yyyy');
 
   setter(formattedDate);
 };
@@ -58,7 +58,7 @@ setLoading(true);
 //setLoading(false);
 client2(
 `${process.env.REACT_APP_MERCHANT_API_BASE_URL}/merchants/${merchantId}`,
-    ]
+    )
 .then((data) => {
 console.log(data);
 const merchantName = data.payload.legalName;
@@ -66,12 +66,12 @@ if (tenant)
 titleList.set(
 `${tenant?.legalName} > `,
 `/admin/tenant/${tenant?.id}/view`,
-          };
+          );
 titleList.set(`Merchants > `, `/admin/tenant/${tenant?.id}/merchant`);
 titleList.set(
 merchantName,
 `/admin/tenant/${tenant?.id}/merchant/${merchantId}/view`,
-        };
+        );
 setPageTitle(titleList);
 setData(data.payload);
 setLoading(false);
@@ -83,11 +83,11 @@ fixDateString(data.payload.startDate, setFormattedStartDate);
         if (data.payload.endDate) {
 fixDateString(data.payload.endDate, setFormattedEndDate);
 }
-      }]
+      })
 .catch((error) => {
 setLoading(false);
 setErrorResponse(error);
-      }];
+      });
 }, []);
 
   setDisplayCreateButton(false);
@@ -115,7 +115,7 @@ return <FullPageStatus errorResponse={errorResponse} />;
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="Legal Name"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <div
@@ -137,7 +137,7 @@ className={classes.staticFormControl}
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="Postal Name"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <div
@@ -160,7 +160,7 @@ className={classes.staticFormControl}
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="Branch Number"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <div
@@ -185,7 +185,7 @@ className={classes.staticFormControl}
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="Phone Number"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <div
@@ -207,7 +207,7 @@ className={classes.staticFormControl}
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="CUIC Customer Number"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <div
@@ -229,7 +229,7 @@ className={classes.staticFormControl}
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="Type"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <div
@@ -252,7 +252,7 @@ className={classes.staticFormControl}
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="Start Date"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <div
@@ -274,7 +274,7 @@ className={classes.staticFormControl}
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="End Date"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <div
@@ -312,7 +312,7 @@ className={classes.staticFormControl}
 className={classes.viewlabelHorizontal}
 styleType="viewMerchant"
 label="System Status"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4} md={4}>
 <div
@@ -334,7 +334,7 @@ className={classes.staticFormControl}
 styleType="viewMerchantStatus"
 className={classes.viewlabelHorizontal}
 label="Legal Status"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={8} md={5}>
 <div className={classes.staticFormGroup}>
@@ -353,7 +353,7 @@ className={classes.staticFormControl}
 styleType="viewMerchantStatus"
 className={classes.viewlabelHorizontal}
 label="Operational Status"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={8} md={5}>
 <div
@@ -388,5 +388,5 @@ className={classes.staticFormControl}
 </GridItem>
 </GridContainer>
 </GridContainer>
-  ];
+  );
 }

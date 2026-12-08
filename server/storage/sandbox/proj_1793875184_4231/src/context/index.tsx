@@ -10,6 +10,6 @@ const AppProviders: React.FunctionComponent<Props> = ({ children }) => (
 <AuthProvider>
 <UserProvider>{children}</UserProvider>
 </AuthProvider>
-];
+);
 
 export default AppProviders;

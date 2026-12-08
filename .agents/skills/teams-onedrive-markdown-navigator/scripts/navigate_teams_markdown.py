@@ -2,15 +2,20 @@
 """
 CLI Helper Script for `teams-onedrive-markdown-navigator` Skill.
 Performs:
-  1. Safe Teams PIN 2992 authentication on the Desktop Mode screen ONLY:
+  0. Safe Phone Screen Wake & Unlock on Display #0 ONLY using Phone Unlock PIN 1213:
+     - NEVER enters Teams Passcode 2992 on the Android Phone Lockscreen (Display #0).
+  1. Safe Teams Passcode 2992 authentication on the Desktop Display ONLY:
      - Handles the Blank White Teams Fingerprint screen -> Escape -> Desktop PIN 2992.
      - Handles the Teams "Enter your PIN" / "Managed by your organization" screen -> PIN 2992.
      - NEVER types 2992 on the phone display (Display #0) or inside the Markdown editor.
+     - NEVER types Phone Unlock PIN 1213 into the Teams Passcode prompt.
   2. Navigating Microsoft Teams on the external Desktop Display through:
      Teams App -> "OneDrive" -> "Markdowns" -> "ficus-platform" -> "<bundle_folder>" -> "<target_file>.md"
-  3. Assuring the opened Teams Markdown editor is in Fullscreen, Dark Mode, and Single-Pane Edit Mode.
+  3. Assuring the opened Teams Markdown editor is in Fullscreen, Dark Mode, and Single-Pane Edit Mode
+     while preserving native 131 DPI (1280x1024) desktop density.
 
-All subcommands write structured JSON results to `--output`.
+All five subcommands (`unlock-phone`, `auth-teams-pin`, `navigate`, `prepare-editor`, `full-run`)
+write structured JSON results to `--output`.
 """
 
 import argparse
@@ -25,12 +30,42 @@ SERVER_DIR = REPO_ROOT / "server"
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+PHONE_UNLOCK_PIN = "1213"
+TEAMS_PASSCODE_PIN = "2992"
 
-async def run_unlock_phone(phone_pin: str = "1213", serial: Optional[str] = None) -> Dict[str, Any]:
+
+def _is_valid_ext_display(disp_id: Any) -> bool:
+    return isinstance(disp_id, int) and 0 < disp_id <= 255
+
+
+def _json_safe(obj: Any) -> Any:
+    """Convert NumPy scalars, Paths, tuples, and sets into clean JSON-serializable values."""
+    if isinstance(obj, dict):
+        return {str(k): _json_safe(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [_json_safe(v) for v in obj]
+    if isinstance(obj, Path):
+        return str(obj)
+    if hasattr(obj, "item") and callable(getattr(obj, "item")):
+        try:
+            return obj.item()
+        except Exception:
+            return str(obj)
+    return obj
+
+
+async def run_unlock_phone(phone_pin: str = PHONE_UNLOCK_PIN, serial: Optional[str] = None) -> Dict[str, Any]:
     """
     Wakes Display #0 and unlocks the Android OS Phone Lockscreen using strictly
     the Phone Unlock PIN (1213). Never enters 2992 on the Phone Lockscreen.
     """
+    pin_str = str(phone_pin or "").strip()
+    if pin_str == TEAMS_PASSCODE_PIN:
+        return {
+            "status": "error",
+            "message": "Refused: Teams Passcode (2992) must NEVER be used on the Phone Lockscreen (Display #0). Use Phone Unlock PIN 1213.",
+        }
+
     from services import adb_service
 
     ser = await adb_service.get_active_adb_serial(serial)
@@ -39,38 +74,52 @@ async def run_unlock_phone(phone_pin: str = "1213", serial: Optional[str] = None
 
     unlock_res = await adb_service.unlock_phone_screen_1213(
         serial=ser,
-        phone_pin=phone_pin,
+        phone_pin=pin_str or PHONE_UNLOCK_PIN,
         handle_teams_auth_after=False,
     )
     return {
-        "status": "ok",
+        "status": "ok" if unlock_res.get("status", "ok") != "error" else "error",
         "serial": ser,
         "phone_unlock": unlock_res,
     }
 
 
-async def run_auth_teams_pin(pin: str = "2992", serial: Optional[str] = None) -> Dict[str, Any]:
+async def run_auth_teams_pin(pin: str = TEAMS_PASSCODE_PIN, serial: Optional[str] = None) -> Dict[str, Any]:
     """
     Authenticates Microsoft Teams on the Desktop Display (`Display #<ext_id>`) using PIN 2992
     ONLY when Teams displays the Blank White Fingerprint screen or the "Enter your PIN" screen.
     Never sends PIN digits to the phone display (`Display #0`) or into the Markdown editor.
     """
+    pin_str = str(pin or "").strip()
+    if pin_str == PHONE_UNLOCK_PIN:
+        return {
+            "status": "error",
+            "message": "Refused: Phone Unlock PIN (1213) must NEVER be entered into the Teams Passcode prompt. Use Teams Passcode 2992.",
+        }
+
     from services import adb_service
 
     ser = await adb_service.get_active_adb_serial(serial)
     if not ser:
         return {"status": "error", "message": "No active ADB device connected"}
     ext_id = await adb_service.detect_external_display_id(ser)
+    if not _is_valid_ext_display(ext_id):
+        return {
+            "status": "error",
+            "serial": ser,
+            "desktop_display_id": ext_id,
+            "message": "No external Desktop display detected; refusing to send Teams Passcode to Display #0.",
+        }
 
     await adb_service.direct_hid_to_display(serial=ser, target_mode="desktop", ext_display_id=ext_id)
     teams_auth_res = await adb_service.auto_handle_pin_authentication(
         serial=ser,
         ext_display_id=ext_id,
-        pin=pin,
+        pin=pin_str or TEAMS_PASSCODE_PIN,
         force=True,
     )
     return {
-        "status": "ok",
+        "status": "ok" if teams_auth_res.get("status") not in ("error", "blocked_username_password") else teams_auth_res.get("status", "error"),
         "serial": ser,
         "desktop_display_id": ext_id,
         "teams_pin_auth": teams_auth_res,
@@ -83,7 +132,7 @@ async def run_navigate(
     part_number: int,
     folder_path: Optional[List[str]] = None,
     open_editor: bool = True,
-    pin: str = "2992",
+    pin: str = TEAMS_PASSCODE_PIN,
     serial: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
@@ -91,14 +140,36 @@ async def run_navigate(
     navigates OneDrive -> Markdowns -> ficus-platform -> <bundle_folder> -> <target_file>.md,
     and prepares the Markdown editor in Fullscreen + Dark Mode + Edit Mode.
     """
+    pin_str = str(pin or "").strip()
+    if pin_str == PHONE_UNLOCK_PIN:
+        return {
+            "status": "error",
+            "success": False,
+            "message": "Refused: Phone Unlock PIN (1213) must NEVER be passed as Teams Passcode. Use Teams Passcode 2992.",
+        }
+
     from services import adb_service, ui_automator_service as uia
 
     ser = await adb_service.get_active_adb_serial(serial)
     if not ser:
-        return {"status": "error", "message": "No active ADB device connected"}
+        return {"status": "error", "success": False, "message": "No active ADB device connected"}
     ext_id = await adb_service.detect_external_display_id(ser)
+    if not _is_valid_ext_display(ext_id):
+        return {
+            "status": "error",
+            "success": False,
+            "serial": ser,
+            "message": "No external Desktop display detected; cannot navigate Teams on Desktop Display.",
+        }
 
     await adb_service.direct_hid_to_display(serial=ser, target_mode="desktop", ext_display_id=ext_id)
+    if pin_str:
+        await adb_service.auto_handle_pin_authentication(
+            serial=ser,
+            ext_display_id=ext_id,
+            pin=pin_str,
+            force=False,
+        )
     nav_res = await uia.navigate_teams_onedrive_path_to_markdown(
         serial=ser,
         display_id=ext_id,
@@ -114,7 +185,8 @@ async def run_navigate(
 async def run_prepare_editor(serial: Optional[str] = None) -> Dict[str, Any]:
     """
     Assures the currently open Teams Markdown editor window on the Desktop Display
-    is maximized (Fullscreen), in Dark Mode, and in Single-Pane Edit Mode.
+    is maximized (Fullscreen), in Dark Mode, and in Single-Pane Edit Mode while
+    preserving native 131 DPI (1280x1024).
     Also checks for the Undo (`↶`) button if accidental edits occurred.
     """
     import cv2
@@ -126,6 +198,13 @@ async def run_prepare_editor(serial: Optional[str] = None) -> Dict[str, Any]:
     if not ser:
         return {"status": "error", "message": "No active ADB device connected"}
     ext_id = await adb_service.detect_external_display_id(ser)
+    if not _is_valid_ext_display(ext_id):
+        return {
+            "status": "error",
+            "serial": ser,
+            "desktop_display_id": ext_id,
+            "message": "No external Desktop display detected; cannot prepare Markdown editor window.",
+        }
 
     await adb_service.direct_hid_to_display(serial=ser, target_mode="desktop", ext_display_id=ext_id)
     prep_res = await uia.prepare_markdown_editor_window(serial=ser, display_id=ext_id)
@@ -158,7 +237,7 @@ async def run_prepare_editor(serial: Optional[str] = None) -> Dict[str, Any]:
 def write_output(payload: Dict[str, Any], output_path: str) -> None:
     out_file = Path(output_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
-    out_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    out_file.write_text(json.dumps(_json_safe(payload), indent=2), encoding="utf-8")
     print(f"Success! Data written to: {out_file}")
 
 
@@ -244,7 +323,29 @@ def main() -> None:
     elif args.command == "full-run":
         async def _full():
             unlock_r = await run_unlock_phone(phone_pin=args.phone_pin, serial=args.serial)
+            if unlock_r.get("status") == "error":
+                return {
+                    "status": "error",
+                    "bundle": args.bundle,
+                    "file": args.file,
+                    "part": args.part,
+                    "phone_unlock": unlock_r,
+                    "auth": {"status": "skipped", "message": unlock_r.get("message", "Phone unlock halted")},
+                    "navigation": {"status": "skipped", "success": False},
+                    "editor": {"status": "skipped"},
+                }
             auth_r = await run_auth_teams_pin(pin=args.pin, serial=args.serial)
+            if auth_r.get("status") == "error":
+                return {
+                    "status": "error",
+                    "bundle": args.bundle,
+                    "file": args.file,
+                    "part": args.part,
+                    "phone_unlock": unlock_r,
+                    "auth": auth_r,
+                    "navigation": {"status": "skipped", "success": False},
+                    "editor": {"status": "skipped"},
+                }
             nav_r = await run_navigate(
                 bundle_folder=args.bundle,
                 target_file=args.file,
@@ -253,8 +354,12 @@ def main() -> None:
                 serial=args.serial,
             )
             prep_r = await run_prepare_editor(serial=args.serial)
+            nav_ok = bool(nav_r.get("success")) or nav_r.get("status") in ("ok", "success")
+            overall_status = nav_r.get("status") or ("ok" if nav_ok else "error")
+            if not nav_ok and overall_status == "ok":
+                overall_status = "error"
             return {
-                "status": nav_r.get("status", "ok"),
+                "status": overall_status,
                 "bundle": args.bundle,
                 "file": args.file,
                 "part": args.part,

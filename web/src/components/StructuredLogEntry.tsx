@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Terminal, Copy, Check, Code, Eye, Smartphone, Sparkles, ArrowRight } from 'lucide-react';
+import { Terminal, Copy, Check, Code, Eye, Smartphone, Sparkles } from 'lucide-react';
 import type { TelemetryEvent } from '../types';
 import { tryParseLogPayload } from '../utils/logParser';
 import { copyToClipboard } from '../utils/dagDiagnostics';
@@ -51,6 +51,13 @@ export const StructuredLogEntry: React.FC<StructuredLogEntryProps> = ({
 
   const detectedDevice = resolveDevice();
   const nodeId = parsed?.nodeId || ev.nodeId || (ev.dag === 'initialize' ? 'init_end' : undefined);
+  const dagLabel = ev.dag === 'initialize'
+    ? 'DAG 1'
+    : ev.dag === 'position_navigation'
+      ? 'DAG 3'
+      : ev.dag === 'verify_assemble'
+        ? 'DAG 4'
+        : 'DAG 2';
 
   const handleCopyRaw = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -132,17 +139,8 @@ export const StructuredLogEntry: React.FC<StructuredLogEntryProps> = ({
 
         {/* DAG Process Flow Badge */}
         {ev.dag && ev.dag !== 'all' && (
-          <span style={{
-            fontSize: '8.5px',
-            fontWeight: 800,
-            padding: '1px 5px',
-            borderRadius: '3px',
-            background: ev.dag === 'initialize' ? 'rgba(88, 166, 255, 0.15)' : 'rgba(0, 255, 157, 0.15)',
-            color: ev.dag === 'initialize' ? '#58a6ff' : '#00ff9d',
-            border: `1px solid ${ev.dag === 'initialize' ? 'rgba(88, 166, 255, 0.3)' : 'rgba(0, 255, 157, 0.3)'}`,
-            flexShrink: 0
-          }}>
-            {ev.dag === 'initialize' ? 'DAG 1' : 'DAG 2'}
+          <span className={`ui-pill ${ev.dag === 'initialize' ? 'ui-pill-info' : 'ui-pill-primary'}`} style={{ fontSize: '8.5px', padding: '0 5px', flexShrink: 0 }}>
+            {dagLabel}
           </span>
         )}
 
@@ -221,18 +219,9 @@ export const StructuredLogEntry: React.FC<StructuredLogEntryProps> = ({
           )}
 
           {/* DAG Process Flow Badge */}
-          {ev.dag && (
-            <span style={{
-              fontSize: '8.5px',
-              fontWeight: 800,
-              padding: '1px 6px',
-              borderRadius: '3px',
-              background: ev.dag === 'initialize' ? 'rgba(88, 166, 255, 0.2)' : 'rgba(0, 255, 157, 0.2)',
-              color: ev.dag === 'initialize' ? '#58a6ff' : '#00ff9d',
-              border: `1px solid ${ev.dag === 'initialize' ? 'rgba(88, 166, 255, 0.45)' : 'rgba(0, 255, 157, 0.45)'}`,
-              flexShrink: 0
-            }}>
-              {ev.dag === 'initialize' ? 'DAG 1' : 'DAG 2'}
+          {ev.dag && ev.dag !== 'all' && (
+            <span className={`ui-pill ${ev.dag === 'initialize' ? 'ui-pill-info' : 'ui-pill-primary'}`} style={{ fontSize: '8.5px', padding: '0 5px', flexShrink: 0 }}>
+              {dagLabel}
             </span>
           )}
 
@@ -244,18 +233,12 @@ export const StructuredLogEntry: React.FC<StructuredLogEntryProps> = ({
 
           {nodeId && (
             <span className="node-badge">
-              NODE: {nodeId}
+              {nodeId}
             </span>
           )}
 
           <span className="structured-card-title" title={parsed?.message || ev.message}>
-            {(() => {
-              const fullMsg = parsed?.message || ev.message || 'Diagnostic Payload';
-              if (detectedDevice && !fullMsg.toLowerCase().startsWith(detectedDevice.toLowerCase())) {
-                return `${detectedDevice}: ${fullMsg}`;
-              }
-              return fullMsg;
-            })()}
+            {parsed?.message || ev.message || 'Diagnostic Payload'}
           </span>
         </div>
 
@@ -323,68 +306,44 @@ export const StructuredLogEntry: React.FC<StructuredLogEntryProps> = ({
         </div>
       )}
 
-      {/* Trace Insights Box */}
+      {/* Collapsible Trace Insights & Troubleshooting */}
       {parsed?.traceInsights && parsed.traceInsights.length > 0 && (
-        <div className="structured-insights-box">
-          <div className="insights-title">
-            <Terminal size={10} color="#58a6ff" />
-            <span>Trace Insights:</span>
+        <details className="ui-disclosure" onClick={(e) => e.stopPropagation()}>
+          <summary className="ui-disclosure-summary" style={{ padding: '4px 8px', fontSize: '9.5px' }}>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', color: 'var(--color-cyan)' }}>
+              <Terminal size={10} />
+              <span>Trace Insights ({parsed.traceInsights.length})</span>
+            </span>
+          </summary>
+          <div className="ui-disclosure-body" style={{ padding: '6px 8px' }}>
+            <ul className="insights-list">
+              {parsed.traceInsights.map((insight: any, idx: number) => (
+                <li key={idx}><code>{insight}</code></li>
+              ))}
+            </ul>
           </div>
-          <ul className="insights-list">
-            {parsed.traceInsights.map((insight: any, idx: number) => (
-              <li key={idx}><code>{insight}</code></li>
-            ))}
-          </ul>
-
-          {/* Interactive banner directing user to full resolution prompt */}
-          {onOpenPromptModal && nodeId && (
-            <div
-              onClick={(e) => {
-                e.stopPropagation();
-                onOpenPromptModal(nodeId);
-              }}
-              style={{
-                marginTop: '6px',
-                padding: '4px 8px',
-                borderRadius: '4px',
-                background: 'rgba(255, 166, 87, 0.12)',
-                border: '1px solid rgba(255, 166, 87, 0.35)',
-                color: '#ffa657',
-                fontSize: '8.5px',
-                fontWeight: 700,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                cursor: 'pointer'
-              }}
-              title="Open full interactive resolution prompt and diagnostics"
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                <Sparkles size={10} />
-                <span>Click here to open System Performance Degradation Resolution Prompt for AI</span>
-              </div>
-              <ArrowRight size={10} />
-            </div>
-          )}
-        </div>
+        </details>
       )}
 
-      {/* Troubleshooting Recommendations */}
       {parsed?.troubleshootingSteps && parsed.troubleshootingSteps.length > 0 && !compact && (
-        <div className="structured-steps-box">
-          <div className="steps-title">Troubleshooting Recommendations:</div>
-          <div className="steps-grid">
-            {parsed.troubleshootingSteps.map((st: any) => (
-              <div key={st.step} className="step-card">
-                <span className="step-num">{st.step}</span>
-                <div className="step-text">
-                  <strong>{st.title}</strong>
-                  <p>{st.description}</p>
+        <details className="ui-disclosure" onClick={(e) => e.stopPropagation()}>
+          <summary className="ui-disclosure-summary" style={{ padding: '4px 8px', fontSize: '9.5px', color: 'var(--color-warning)' }}>
+            <span>Troubleshooting Steps ({parsed.troubleshootingSteps.length})</span>
+          </summary>
+          <div className="ui-disclosure-body" style={{ padding: '6px 8px' }}>
+            <div className="steps-grid">
+              {parsed.troubleshootingSteps.map((st: any) => (
+                <div key={st.step} className="step-card">
+                  <span className="step-num">{st.step}</span>
+                  <div className="step-text">
+                    <strong>{st.title}</strong>
+                    <p>{st.description}</p>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
-        </div>
+        </details>
       )}
 
       {/* Expandable Raw Payload View */}

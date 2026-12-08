@@ -55,8 +55,8 @@ mockedResponses.push({
 path,
 responsePromise: Promise.resolve(data),
 method,
-    }};
-});
+    });
+};
 
   const mockResourceTypes: ResourceType[] = [];
 const mockExpirations: Expiration[] = [];
@@ -65,20 +65,20 @@ const mockAssetTypes: AssetType[] = [];
   mockResourceTypes.push({
 resourceTypeid: 1,
 name: 'Resource Type 1',
-  }};
+  });
 mockResourceTypes.push({
 resourceTypeid: 2,
 name: 'Resource Type 2',
-  }};
+  });
 
   mockExpirations.push({
 id: 1,
 name: 'Resource Expiration 1',
-  }};
+  });
 mockExpirations.push({
 id: 2,
 name: 'Resource Expiration 2',
-  }};
+  });
 
   mockAssetTypes.push({
 id: uniqueId(),
@@ -94,7 +94,7 @@ assetCategoryId: '1',
 assetCategory: '1',
 assetCategoryDescription: 'Description 1',
 assetCategoryProductSubTypes: [],
-  }};
+  });
 
   mockAssetTypes.push({
 id: uniqueId(),
@@ -110,12 +110,12 @@ assetCategoryId: '2',
 assetCategory: '2',
 assetCategoryDescription: 'Description 2',
 assetCategoryProductSubTypes: [],
-  }};
+  });
 
   const mockAssetTypesFetch = (): void => {
 mockResponse('asset-types', {
 payload: mockAssetTypes,
-    }};
+    });
 };
 
   const mockAllGetFetches = (): void => {
@@ -123,15 +123,15 @@ mockAssetTypesFetch();
 
     mockResponse('resource-types', {
 payload: mockResourceTypes,
-    }};
+    });
 
     mockResponse('expirations', {
 payload: mockExpirations,
-    }};
+    });
 
     mockResponse('tenant-core-product-templates', {
 payload: [{ type: 'Auto', subtype: 'New' }],
-    }};
+    });
 };
 
   const expectFetchToBeCalledNTimes = (
@@ -165,19 +165,19 @@ console.warn(`Fetch request is not mocked ${config.method}: ${url}`);
 
       response.json = () => mockedResponse.responsePromise;
 return Promise.resolve(response);
-    }};
-  }};
+    });
+  });
 
   afterEach(() => {
 jest.clearAllMocks();
 pushMock.mockClear();
-  }};
+  });
 
   beforeAll(() => {
 jest.clearAllMocks();
 pushMock.mockClear();
 Element.prototype.scrollTo = jest.fn();
-  }};
+  });
 
   const setInputValue = (input: HTMLElement, newValue: string): void => {
 fireEvent.change(input, { target: { value: newValue } });
@@ -191,7 +191,7 @@ render(<AssetTypes {...props} />, { wrapper: MockContextWrapper });
 await screen.findAllByRole('table');
 
     await waitFor(() => expect(screen.queryAllByRole('row').length).toEqual(4));
-  }};
+  });
 
   it('Cancel changes', async () => {
 mockAllGetFetches();
@@ -209,7 +209,7 @@ fireEvent.click(discardButton);
 
     expect(pushMock).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-    ];
+    );
 }, 10000);
 
   it('Cancel changes by navigating away', async () => {
@@ -217,7 +217,7 @@ mockAllGetFetches();
 
     const historyPushMock = jest.fn().mockImplementation((path: string) => {
 if (storedBlockHandler !== undefined) storedBlockHandler(path, 'PUSH');
-    }};
+    });
 
     const testProps: any = {
 ...props,
@@ -229,13 +229,13 @@ push: historyPushMock,
 
     render(<AssetTypes {...testProps} />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
     const titleInput = await screen.findAllByPlaceholderText(
 'Enter asset type title',
-    ];
+    );
 
     setInputValue(titleInput[0] as HTMLElement, 'New Title');
 
@@ -253,7 +253,7 @@ mockAllGetFetches();
 
     render(<AssetTypes {...props} />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -262,8 +262,8 @@ fireEvent.click(cancelButton as HTMLElement);
 
     expect(pushMock).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-    ];
-  }};
+    );
+  });
 
   it('Update existing asset type', async () => {
 mockAllGetFetches();
@@ -273,11 +273,11 @@ mockResponse(
 payload: [{ saved: true }],
 },
 'PUT',
-    ];
+    );
 
     const reports = render(<AssetTypes {...props} />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -291,9 +291,9 @@ fireEvent.click(saveButton as HTMLElement);
 await waitFor(() =>
 expect(pushMock).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-      ],
-    ];
-  }};
+      ),
+    );
+  });
 
   it('Add and save new asset type', async () => {
 mockAllGetFetches();
@@ -303,29 +303,29 @@ mockResponse(
 payload: [{ saved: true }],
 },
 'POST',
-    ];
+    );
 
     const reports = render(<AssetTypes {...props} />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
     const addButton = await screen.findAllByRole('button', {
 name: 'Add Asset',
-    }};
+    });
 fireEvent.click(addButton[0] as HTMLElement);
 
     const titleInput = await getById(reports.container, `title-input-0-1`);
 setInputValue(titleInput as HTMLElement, 'Some Title Row 3');
 fireEvent.click(
 screen.getAllByRole('radio', { name: 'Resource Type 2' })[1],
-    ];
+    );
 
     const singleUseInput = await getById(
 reports.container,
 'single-use-switch-0-1',
-    ];
+    );
 fireEvent.click(singleUseInput as HTMLElement);
 const saveButton = screen.getByRole('button', { name: 'Save' });
 fireEvent.click(saveButton as HTMLElement);
@@ -334,8 +334,8 @@ fireEvent.click(saveButton as HTMLElement);
 await waitFor(() =>
 expect(pushMock).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-      ],
-    ];
+      ),
+    );
 expect(capturedRequestConfigs.length).toBe(5);
 expect(JSON.parse(capturedRequestConfigs[4].body)).toEqual(
 expect.objectContaining({
@@ -346,9 +346,9 @@ isSingleUse: true,
 productType: 'Auto',
 assetCategory: '',
 tenantId: '',
-      }],
-    ];
-  }};
+      }),
+    );
+  });
 
   it('Validation error on asset type save', async () => {
 mockAllGetFetches();
@@ -358,11 +358,11 @@ mockResponse(
 payload: [{ saved: true }],
 },
 'POST',
-    ];
+    );
 
     const reports = render(<AssetTypes {...props} />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -370,7 +370,7 @@ wrapper: MockContextWrapper,
 
     const addButton = await screen.findAllByRole('button', {
 name: 'Add Asset',
-    }};
+    });
 fireEvent.click(addButton[0] as HTMLElement);
 
     const saveButton = await getById(reports.container, `save-asset-types`);
@@ -378,7 +378,7 @@ fireEvent.click(saveButton as HTMLElement);
 
     expectFetchToBeCalledNTimes('asset-types', 'POST', 1);
 expect(pushMock).toBeCalledTimes(0);
-  }};
+  });
 
   it('Delete existing asset type', async () => {
 mockAssetTypes.push({
@@ -395,7 +395,7 @@ assetCategoryId: '1',
 assetCategory: '1',
 assetCategoryDescription: 'Description 1',
 assetCategoryProductSubTypes: [],
-    }};
+    });
 mockAllGetFetches();
 mockResponse(
 'asset-types',
@@ -403,11 +403,11 @@ mockResponse(
 payload: [{ saved: true }],
 },
 'DELETE',
-    ];
+    );
 
     render(<AssetTypes {...props} />, {
 wrapper: MockContextWrapper,
-    }};
+    });
 
     await screen.findByText('Please Wait...');
 
@@ -422,8 +422,8 @@ fireEvent.click(saveButton);
 await waitFor(() => expect(pushMock).toHaveBeenCalled());
 expect(pushMock).toHaveBeenCalledWith(
 `/admin/tenant/${tenantId}/product-types/`,
-    ];
-  }};
+    );
+  });
 
   it('Handle server error test', async () => {
 jest.spyOn(console, 'log').mockImplementation(() => {});
@@ -433,7 +433,7 @@ fetchSpy.mockRejectedValue(new Error('GetAssetTypes: network error'));
 
     const errorLabel = await screen.findByText(
 'Unable to process request at this time. Please try again later. If problem continues,please contact support.',
-    ];
+    );
 expect(errorLabel);
-  }};
-}};
+  });
+});

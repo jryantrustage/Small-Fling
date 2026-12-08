@@ -76,7 +76,7 @@ class LocalAiOcrNode(BaseDagNode):
     title = "4. Local AI Model Transcription"
     short_name = "MiniCPM-V"
     category = "capture_entire_markdown"
-    accent_color = "#388bfd"
+    accent_color = "#60a5fa"
     default_position = {"x": 720.0, "y": 140.0}
     default_config = {
         "model": "MiniCPM-V (Ollama)",
@@ -90,14 +90,17 @@ class LocalAiOcrNode(BaseDagNode):
         cfg = blackboard.config or self.get_config()
 
         if cfg.get("bypass_live_ocr") or (blackboard.payload and blackboard.payload.get("bypass_live_ocr")) or state.dag_state.get("bypass_live_ocr"):
-            state.dag_state["nodes"].setdefault("local_ai_ocr", {}).update({
+            bypass_msg = "Live AI OCR bypassed · deferred to batch rescan"
+            state.dag_state.setdefault("nodes", {}).setdefault("local_ai_ocr", {}).update({
                 "status": "completed",
-                "telemetry_insight": "Live AI OCR bypassed (fast capture mode; deferred to batch sequential rescan)"
+                "evaluator": "Live AI OCR Bypass",
+                "telemetry_insight": bypass_msg,
+                "error": None
             })
             return NodeExecutionResult(
                 status="success",
                 node_id=self.node_id,
-                message="Live AI OCR bypassed (fast capture mode; deferred to batch sequential rescan)",
+                message=bypass_msg,
                 data={"bypassed": True, "lines_count": 0}
             )
 
@@ -281,7 +284,9 @@ class LocalAiOcrNode(BaseDagNode):
                 blackboard.lines_count = lines_count
                 blackboard.char_count = char_count
 
-                state.dag_state["nodes"]["local_ai_ocr"].update({
+                ver_cnt = ver_report.get("verified_lines_count", lines_count)
+                headless_msg = f"Headless {ver_cnt}/{lines_count} lines · {char_count:,} chars · {dur_ms}ms"
+                state.dag_state.setdefault("nodes", {}).setdefault("local_ai_ocr", {}).update({
                     "status": "completed",
                     "extracted_text": extracted_text,
                     "preview_text": blackboard.preview_text,
@@ -297,14 +302,14 @@ class LocalAiOcrNode(BaseDagNode):
                     "bounding_boxes": raw_bboxes,
                     "line_position_verification": ver_report,
                     "evaluator": "Headless RapidOCR Position-Verified Evaluator",
-                    "telemetry_insight": f"Headless scan: {lines_count}/{lines_count} lines pos-verified ({char_count} chars) in {dur_ms}ms ✔",
+                    "telemetry_insight": headless_msg,
                     "error": None
                 })
 
                 return NodeExecutionResult(
                     status="success",
                     node_id=self.node_id,
-                    message=f"Headless RapidOCR extracted & position-verified {lines_count} lines ({char_count} chars in {dur_ms}ms) ✔",
+                    message=headless_msg,
                     data={
                         "lines_count": lines_count,
                         "char_count": char_count,
@@ -366,10 +371,17 @@ class LocalAiOcrNode(BaseDagNode):
                     print(f"[LocalAiOcrNode bg worker] error: {ex}")
 
             asyncio.create_task(_bg_worker(temp_calib, exp_top))
+            bg_msg = "Dispatched Local AI OCR to background worker"
+            state.dag_state.setdefault("nodes", {}).setdefault("local_ai_ocr", {}).update({
+                "status": "completed",
+                "evaluator": "Background MiniCPM-V Worker",
+                "telemetry_insight": bg_msg,
+                "error": None,
+            })
             return NodeExecutionResult(
                 status="success",
                 node_id=self.node_id,
-                message="Dispatched Local AI OCR to background task ✔",
+                message=bg_msg,
                 data={"background_worker": True}
             )
 
@@ -399,6 +411,35 @@ class LocalAiOcrNode(BaseDagNode):
         lines_count = scan_res.get("lines_count", len(lines_detected))
         char_count = len(extracted_text)
         engine_name = scan_res.get("model_used", "MiniCPM-V (Ollama)")
+
+        if scan_res.get("status") == "error" and not lines_detected:
+            scan_err = str(scan_res.get("error") or "Local AI OCR invocation failed")
+            state.dag_state.setdefault("nodes", {}).setdefault("local_ai_ocr", {}).update({
+                "status": "error",
+                "lines_count": 0,
+                "char_count": 0,
+                "model_used": engine_name,
+                "image_id": temp_calib.stem,
+                "image_name": temp_calib.name,
+                "evaluator": "Multimodal Vision + Row-Position Evaluator",
+                "telemetry_insight": f"OCR failed: {scan_err}",
+                "error": scan_err,
+            })
+            return NodeExecutionResult(
+                status="error",
+                node_id=self.node_id,
+                message=f"Local AI OCR failed: {scan_err}",
+                error=scan_err,
+                data={
+                    "lines_count": 0,
+                    "char_count": 0,
+                    "extracted_text": "",
+                    "model_used": engine_name,
+                    "image_id": temp_calib.stem,
+                    "image_name": temp_calib.name,
+                    "image_url": f"/api/frames/{temp_calib.stem}/image",
+                },
+            )
 
         det_fn = scan_res.get("detected_filename")
         if det_fn:
@@ -505,7 +546,8 @@ class LocalAiOcrNode(BaseDagNode):
         blackboard.lines_count = lines_count
         blackboard.char_count = char_count
 
-        state.dag_state["nodes"]["local_ai_ocr"].update({
+        sync_msg = f"{lines_count} lines · {char_count:,} chars · {engine_name}"
+        state.dag_state.setdefault("nodes", {}).setdefault("local_ai_ocr", {}).update({
             "status": "completed",
             "extracted_text": extracted_text,
             "preview_text": blackboard.preview_text,
@@ -521,14 +563,14 @@ class LocalAiOcrNode(BaseDagNode):
             "bounding_boxes": scan_res.get("bounding_boxes", {}),
             "line_position_verification": scan_res.get("line_position_verification"),
             "evaluator": "Multimodal Vision + Row-Position Evaluator",
-            "telemetry_insight": f"Extracted & pos-verified {lines_count} lines ({char_count} chars) via {engine_name}",
+            "telemetry_insight": sync_msg,
             "error": None
         })
 
         return NodeExecutionResult(
             status="success",
             node_id=self.node_id,
-            message=f"Local AI OCR extracted & position-verified {lines_count} lines ({char_count} chars) ✔",
+            message=sync_msg,
             data={
                 "lines_count": lines_count,
                 "char_count": char_count,

@@ -1,0 +1,205 @@
+{
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer":"1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": {
+    "quotes":[
+      {
+        "productCode": "2024 MSIWLALB",
+        "calculatedIssueAge": 34,
+        "isEligible": true,
+        "ineligibleReason": null,
+        "lineofBusiness": "Life",
+        "systemProductCode": "ISWLM2o",
+        "coverageoptions":[
+          {
+            "billingMethod": "ACH",
+            "billingFrequency":"Monthly",
+            "underwritingClassCode": "sT",
+            "underwritingDescription": "Preferred Non-Tobacco",
+            "coveragePremiums":[
+              {
+                "coverage": 5000,
+                "premium": 4.5
+              },
+              {
+                "coverage": 10000,
+                "premium": 6.5
+              }
+            ]
+          },
+          {
+            "billingMethod":"ACH",
+            "billingFrequency":"Quarterly",
+            "underwritingClassCode": "sT",
+            "underwritingDescription": "Preferred Non-Tobacco",
+            "coveragePremiums":[
+              {
+                "coverage": 5000,
+                "premium": 13.5
+              },
+              {
+                "coverage": 10000,
+                 "premium": 19.5
+              }
+            ]
+          },
+          {
+            "billingMethod": "ACH",
+            "billingFrequency": "Semiannual",
+            "underwritingClassCode": "sT",
+            "underwritingDescription": "Preferred Non-Tobacco",
+            "coveragePremiums":[
+              {
+                "coverage": 5000,
+                 "premium": 27.0
+              },
+              {
+                "coverage": 10000,
+                "premium": 39.0
+              }
+            ]
+          },
+          {
+            "billingMethod": "ACH",
+            "billingFrequency":"Annual",
+            "underwritingClassCode": "sT",
+            "underwritingDescription": "Preferred Non-Tobacco",
+            "coveragePremiums":[
+              {
+                "coverage": 5000,
+                "premium": 54.0
+              },
+              {
+                "coverage": 10000.
+                "premium": 78.0
+              }
+            ]
+          }
+        ],
+        "riders":[
+          {
+            "productCode":"ISRDADB24",
+            "type":"ADB",
+            "description": "Accidental Death Benefit",
+            "minimumIssueAge": 18,
+            "maximumIssueAge": 63,
+            "minimumCoverageAmount": 5000,
+            "maximumCoverageAmount": 100000,
+            "isEligible": true,
+            "coverageoptions":[
+              {
+                "billingMethod": "ACH",
+                "billingFrequency":"Monthly",
+                "underwritingClassCode": "sT",
+                "underwritingDescription": "Preferred Non-Tobacco",
+                "coveragePremiums":[
+                  {
+                    "coverage": 5000,
+                    "premium": 1.0
+                  },
+                  {
+                    "coverage": 10000,
+                     "premium": 2.0
+                  }
+                ]
+              },
+              {
+                "billingMethod": "ACH",
+                "billingFrequency":"Quarterly",
+                "underwritingClassCode": "ST",
+                "underwritingDescription": "Preferred Non-Tobacco",
+                "coveragePremiums":[
+                  {
+                    "coverage": 5000,
+                    "premium": 3.0
+                  },
+                  {
+                    "coverage": 10000,
+                     "premium": 6.0
+                  }
+                ]
+              },
+              {
+                "billingMethod":"ACH",
+                "billingFrequency": "Semiannual",
+                "underwritingClassCode": "sT",
+                "underwritingDescription": "Preferred Non-Tobacco",
+                "coveragePremiums":[
+                  {
+                    "coverage": 5000,
+                    "premium": 6.0
+                  },
+                  {
+                    "coverage": 10000,
+                    "premium": 12.0
+                  }
+                ]
+              },
+              {
+                "billingMethod": "ACH",
+                "billingFrequency":"Annual",
+                "underwritingClassCode": "sT",
+                "underwritingDescription": "Preferred Non-Tobacco",
+                "coveragePremiums":[
+                  {
+                    "coverage": 5000,
+                     "premium": 12.0
+                  },
+                  {
+                    "coverage": 10000,
+                     "premium": 24.0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+        "billingoptions":[
+          {
+            "billingMethod": "ACH",
+            "billingFrequencies":[
+              "Monthly",
+              "Quarterly",
+              "Semiannual",
+              "Annual"
+            ]
+          },
+          {
+            "billingMethod":"CreditCard",
+            "billingFrequencies":[
+              "Monthly",
+              "Quarterly",
+              "Semiannual",
+              "Annual"
+            ]
+          }
+        ],
+        "coverageOptionsRidersMap":[
+          {
+            "riderName":"ADB",
+            "rideroptions":[
+              {
+                "baseCoverage": 5000,
+                "minimumCoverageAllowed": 5000,
+                "maximumCoverageAllowed": 100000
+              }
+            ]
+          }
+        ],
+        "isDollarDeviated": false,
+        "dollarDeviatedAmount": O,
+        "perLifeMaxCoverage": 1000000,
+        "minimumIssueAge": 18,
+        "maximumIssueAge": 63,
+        "minimumCoverageAmount": 5000,
+        "maximumCoverageAmount": 100000,
+         "incrementAmount": 1000
+      }
+    ]
+  }
+}

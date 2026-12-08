@@ -59,6 +59,7 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
   const [phoneKeypadStatus, setPhoneKeypadStatus] = useState<string>('Ready • Routes strictly to Phone Display #0');
   const [isSendingPhoneKey, setIsSendingPhoneKey] = useState<boolean>(false);
   const [phoneStreamBurstTick, setPhoneStreamBurstTick] = useState<number>(0);
+  const [showPhoneKeypad, setShowPhoneKeypad] = useState<boolean>(true);
 
   // Synchronize internal live mode with controlled prop or allow local toggle
   const [internalLiveMode, setInternalLiveMode] = useState<'desktop' | 'phone'>(liveMode);
@@ -184,7 +185,7 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
   const topBarH = isFullscreen ? 0 : 32;
   const bottomBarH = (!isFullscreen && bottomCallout && showBoundingBoxes) ? 28 : 0;
   const calloutOffsetH = topBarH + bottomBarH;
-  const keypadReserveW = isPhoneMode && containerSize.width > 460 ? 276 : 0;
+  const keypadReserveW = isPhoneMode && showPhoneKeypad && containerSize.width > 460 ? 276 : 0;
   const availW = Math.max(120, containerSize.width - keypadReserveW);
   const availH = Math.max(80, containerSize.height - calloutOffsetH);
   let stagePixelWidth = availW;
@@ -478,30 +479,28 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: '5px',
-                background: 'rgba(15, 23, 42, 0.75)',
-                border: '1px solid rgba(255, 255, 255, 0.14)',
-                borderRadius: '12px',
-                padding: '1px 8px',
+                background: 'var(--bg-card)',
+                border: '1px solid var(--border-color)',
+                borderRadius: '4px',
+                padding: '1px 7px',
                 fontFamily: 'var(--font-mono, monospace)',
                 fontSize: '9.5px',
-                color: '#e6edf3',
+                color: 'var(--text-secondary)',
               }}
-              title="Click anywhere on the Live Screen below to tap that exact coordinate on the active display"
+              title="Click anywhere on the live screen below to send a touch tap"
             >
               <span
                 style={{
                   width: '6px',
                   height: '6px',
                   borderRadius: '50%',
-                  background: '#00ff9d',
-                  boxShadow: '0 0 6px #00ff9d',
+                  background: 'var(--color-primary)',
                 }}
               />
-              <span style={{ fontWeight: 700 }}>
-                LIVE • {effectiveLiveMode.toUpperCase()} ({orientationLabel})
+              <span style={{ fontWeight: 700, color: 'var(--text-main)' }}>
+                {effectiveLiveMode.toUpperCase()} ({orientationLabel})
               </span>
-              <span style={{ color: '#58a6ff', fontWeight: 700 }}>{resolutionDisplay}</span>
-              <span style={{ color: '#38bdf8' }}>• Click Screen to Tap</span>
+              <span style={{ color: 'var(--color-cyan)', fontWeight: 600 }}>{resolutionDisplay}</span>
             </div>
           </div>
 
@@ -575,6 +574,18 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                 </div>
               )}
 
+              {isPhoneMode && (
+                <button
+                  type="button"
+                  className="ui-icon-btn"
+                  onClick={() => setShowPhoneKeypad(p => !p)}
+                  title={showPhoneKeypad ? 'Hide Phone HID Keypad' : 'Show Phone HID Keypad'}
+                  style={{ height: '22px', fontSize: '9.5px', color: showPhoneKeypad ? 'var(--color-cyan)' : undefined }}
+                >
+                  <span>{showPhoneKeypad ? 'Hide Keypad' : 'Keypad'}</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 className="btn btn-xs btn-outline live-view-toggle-btn"
@@ -584,9 +595,9 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                   height: '22px',
                   padding: '1px 7px',
                   fontSize: '9.5px',
-                  background: 'rgba(15, 23, 42, 0.85)',
-                  borderColor: 'rgba(255, 255, 255, 0.2)',
-                  color: viewMode === 'fill' ? '#00ff9d' : '#e6edf3',
+                  background: 'var(--bg-card)',
+                  borderColor: 'var(--border-color)',
+                  color: viewMode === 'fill' ? 'var(--color-primary)' : 'var(--text-secondary)',
                 }}
               >
                 <ZoomIn size={10} />
@@ -694,7 +705,7 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
             }}
             title="Switch between Desktop and Phone display"
           >
-            {effectiveLiveMode === 'desktop' ? '📱 Phone' : '🖥️ Desktop'}
+            {effectiveLiveMode === 'desktop' ? 'Phone' : 'Desktop'}
           </button>
           <button
             type="button"
@@ -839,7 +850,7 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                   }}
                   title="Temporarily unmask and view live screen stream"
                 >
-                  Peek Screen 👁️
+                  Peek Screen
                 </button>
                 {onToggleHeadlessMode && (
                   <button
@@ -942,50 +953,41 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
         </div>
 
         {/* Dedicated Phone HID Numeric Keypad placed in the extra width beside the Portrait Phone Screen */}
-        {isPhoneMode && (
+        {isPhoneMode && showPhoneKeypad && (
           <div
             className="phone-hid-side-keypad"
             style={{
-              width: '256px',
+              width: '248px',
               maxHeight: '100%',
               overflowY: 'auto',
-              background: 'linear-gradient(180deg, #0f172a 0%, #090d16 100%)',
-              border: '1px solid rgba(56, 189, 248, 0.35)',
-              borderRadius: '10px',
-              padding: '10px 12px',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border-highlight)',
+              borderRadius: '8px',
+              padding: '10px',
               display: 'flex',
               flexDirection: 'column',
               gap: '8px',
-              boxShadow: '0 8px 24px rgba(0, 0, 0, 0.75)',
+              boxShadow: 'var(--shadow-md)',
               flexShrink: 0,
             }}
           >
             {/* Header & Target Guarantee */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid rgba(255,255,255,0.08)', paddingBottom: '6px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '6px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <Smartphone size={13} color="#38bdf8" />
-                <span style={{ fontSize: '11px', fontWeight: 800, color: '#f0f6fc', fontFamily: 'monospace' }}>
+                <Smartphone size={13} color="var(--color-cyan)" />
+                <span style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-main)', fontFamily: 'var(--font-mono)' }}>
                   PHONE HID KEYPAD
                 </span>
               </div>
-              <span style={{
-                fontSize: '9px',
-                fontWeight: 800,
-                padding: '1px 6px',
-                borderRadius: '4px',
-                background: 'rgba(56, 189, 248, 0.18)',
-                color: '#38bdf8',
-                border: '1px solid rgba(56, 189, 248, 0.4)',
-                fontFamily: 'monospace',
-              }}>
-                DISPLAY #0 ONLY
+              <span className="ui-pill ui-pill-info" style={{ fontSize: '8.5px', padding: '1px 5px' }}>
+                DISP #0
               </span>
             </div>
 
             {/* Live Digit Readout & Status */}
             <div style={{
-              background: '#05080f',
-              border: '1px solid #1e293b',
+              background: 'var(--bg-main)',
+              border: '1px solid var(--border-color)',
               borderRadius: '6px',
               padding: '6px 8px',
               display: 'flex',
@@ -993,30 +995,30 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
               gap: '3px',
             }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '9.5px', color: '#64748b', fontFamily: 'monospace', fontWeight: 700 }}>
-                  TYPED ON PHONE #0:
+                <span style={{ fontSize: '9px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>
+                  TYPED ON PHONE #0
                 </span>
                 {phoneDigitsBuffer && (
                   <button
                     type="button"
                     onClick={() => setPhoneDigitsBuffer('')}
-                    style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '9px', cursor: 'pointer', padding: 0 }}
+                    style={{ background: 'none', border: 'none', color: 'var(--text-muted)', fontSize: '9px', cursor: 'pointer', padding: 0 }}
                   >
                     Clear
                   </button>
                 )}
               </div>
               <div style={{
-                fontSize: '16px',
-                fontWeight: 800,
-                fontFamily: 'monospace',
-                color: '#38bdf8',
+                fontSize: '15px',
+                fontWeight: 700,
+                fontFamily: 'var(--font-mono)',
+                color: 'var(--color-cyan)',
                 letterSpacing: '3px',
-                minHeight: '22px',
+                minHeight: '20px',
               }}>
                 {phoneDigitsBuffer || '••••'}
               </div>
-              <div style={{ fontSize: '9.5px', color: '#94a3b8', lineHeight: 1.3 }}>
+              <div style={{ fontSize: '9.5px', color: 'var(--text-muted)', lineHeight: 1.3 }}>
                 {phoneKeypadStatus}
               </div>
             </div>
@@ -1033,25 +1035,11 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                     'Sending Teams PIN (2992) + Enter to Phone #0...'
                   );
                 }}
-                style={{
-                  width: '100%',
-                  padding: '6px 8px',
-                  borderRadius: '6px',
-                  background: 'rgba(245, 158, 11, 0.2)',
-                  border: '1px solid rgba(251, 191, 36, 0.55)',
-                  color: '#fbbf24',
-                  fontSize: '10.5px',
-                  fontWeight: 800,
-                  fontFamily: 'monospace',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '5px',
-                }}
+                className="btn btn-outline btn-sm"
+                style={{ width: '100%', justifyContent: 'center', fontFamily: 'var(--font-mono)', fontSize: '10px', color: '#fbbf24', borderColor: 'rgba(234, 179, 8, 0.4)', background: 'var(--color-warning-soft)' }}
                 title="Focuses the Teams PIN box on Phone Display #0, enters 2992, and submits with Enter + OK"
               >
-                🔑 Teams PIN (2992) + ↵ Enter
+                Teams PIN (2992) + Enter
               </button>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px' }}>
@@ -1065,20 +1053,11 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                       'Unlocking Phone OS (1213) on #0...'
                     );
                   }}
-                  style={{
-                    padding: '5px 6px',
-                    borderRadius: '5px',
-                    background: 'rgba(14, 165, 233, 0.16)',
-                    border: '1px solid rgba(56, 189, 248, 0.45)',
-                    color: '#38bdf8',
-                    fontSize: '9.5px',
-                    fontWeight: 700,
-                    fontFamily: 'monospace',
-                    cursor: 'pointer',
-                  }}
+                  className="btn btn-outline btn-sm"
+                  style={{ justifyContent: 'center', fontFamily: 'var(--font-mono)', fontSize: '9.5px', padding: '4px 5px' }}
                   title="Wakes Phone Display #0 and unlocks Android OS Lockscreen using 1213"
                 >
-                  🔓 OS Unlock (1213)
+                  Unlock OS (1213)
                 </button>
 
                 <button
@@ -1090,20 +1069,11 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                       'Focused Teams PIN box on Phone #0'
                     );
                   }}
-                  style={{
-                    padding: '5px 6px',
-                    borderRadius: '5px',
-                    background: 'rgba(168, 85, 247, 0.16)',
-                    border: '1px solid rgba(192, 132, 252, 0.45)',
-                    color: '#e9d5ff',
-                    fontSize: '9.5px',
-                    fontWeight: 700,
-                    fontFamily: 'monospace',
-                    cursor: 'pointer',
-                  }}
+                  className="btn btn-outline btn-sm"
+                  style={{ justifyContent: 'center', fontFamily: 'var(--font-mono)', fontSize: '9.5px', padding: '4px 5px' }}
                   title="Taps the Teams 'PIN' input field on Phone Display #0 (540, 1035) so digits go into Teams PIN"
                 >
-                  🎯 Focus PIN Box
+                  Focus PIN Box
                 </button>
               </div>
             </div>
@@ -1112,7 +1082,7 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
             <div style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(3, 1fr)',
-              gap: '6px',
+              gap: '5px',
             }}>
               {['1', '2', '3', '4', '5', '6', '7', '8', '9'].map(digit => (
                 <button
@@ -1126,14 +1096,14 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                     );
                   }}
                   style={{
-                    height: '36px',
+                    height: '34px',
                     borderRadius: '6px',
-                    background: '#1e293b',
-                    border: '1px solid rgba(148, 163, 184, 0.28)',
-                    color: '#f8fafc',
-                    fontSize: '15px',
-                    fontWeight: 800,
-                    fontFamily: 'monospace',
+                    background: 'var(--bg-card)',
+                    border: '1px solid var(--border-color)',
+                    color: 'var(--text-main)',
+                    fontSize: '14px',
+                    fontWeight: 700,
+                    fontFamily: 'var(--font-mono)',
                     cursor: 'pointer',
                   }}
                   title={`Send digit ${digit} strictly to Phone Display #0`}
@@ -1148,23 +1118,23 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                   setPhoneDigitsBuffer(prev => prev.slice(0, -1));
                   handleSendPhoneKeypad(
                     { action: 'key', key: 'BACKSPACE' },
-                    'Sent Backspace (⌫) to Phone Display #0'
+                    'Sent Backspace to Phone Display #0'
                   );
                 }}
                 style={{
-                  height: '36px',
+                  height: '34px',
                   borderRadius: '6px',
-                  background: 'rgba(239, 68, 68, 0.18)',
-                  border: '1px solid rgba(248, 113, 113, 0.4)',
+                  background: 'var(--color-danger-soft)',
+                  border: '1px solid rgba(248, 113, 113, 0.35)',
                   color: '#fca5a5',
-                  fontSize: '13px',
-                  fontWeight: 800,
-                  fontFamily: 'monospace',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  fontFamily: 'var(--font-mono)',
                   cursor: 'pointer',
                 }}
                 title="Send Backspace (KEYCODE_DEL 67) to Phone Display #0"
               >
-                ⌫ DEL
+                DEL
               </button>
 
               <button
@@ -1177,14 +1147,14 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                   );
                 }}
                 style={{
-                  height: '36px',
+                  height: '34px',
                   borderRadius: '6px',
-                  background: '#1e293b',
-                  border: '1px solid rgba(148, 163, 184, 0.28)',
-                  color: '#f8fafc',
-                  fontSize: '15px',
-                  fontWeight: 800,
-                  fontFamily: 'monospace',
+                  background: 'var(--bg-card)',
+                  border: '1px solid var(--border-color)',
+                  color: 'var(--text-main)',
+                  fontSize: '14px',
+                  fontWeight: 700,
+                  fontFamily: 'var(--font-mono)',
                   cursor: 'pointer',
                 }}
                 title="Send digit 0 strictly to Phone Display #0"
@@ -1197,24 +1167,23 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                 onClick={() => {
                   handleSendPhoneKeypad(
                     { action: 'key', key: 'ENTER', tap_ok: true },
-                    'Sent ENTER (↵) + OK to Phone Display #0'
+                    'Sent ENTER + OK to Phone Display #0'
                   );
                 }}
                 style={{
-                  height: '36px',
+                  height: '34px',
                   borderRadius: '6px',
-                  background: 'linear-gradient(180deg, #10b981 0%, #059669 100%)',
-                  border: '1px solid #34d399',
-                  color: '#022c22',
-                  fontSize: '12px',
-                  fontWeight: 900,
-                  fontFamily: 'monospace',
+                  background: 'var(--color-primary-soft)',
+                  border: '1px solid var(--color-primary-border)',
+                  color: 'var(--color-primary)',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  fontFamily: 'var(--font-mono)',
                   cursor: 'pointer',
-                  boxShadow: '0 0 10px rgba(16, 185, 129, 0.35)',
                 }}
                 title="Send ENTER (KEYCODE_ENTER 66) and tap OK on Phone Display #0"
               >
-                ↵ ENTER
+                ENTER
               </button>
             </div>
 
@@ -1228,20 +1197,11 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                     'Sent ESCAPE (111) to Phone Display #0'
                   );
                 }}
-                style={{
-                  padding: '5px 6px',
-                  borderRadius: '5px',
-                  background: '#161b22',
-                  border: '1px solid #30363d',
-                  color: '#c9d1d9',
-                  fontSize: '9.5px',
-                  fontWeight: 700,
-                  fontFamily: 'monospace',
-                  cursor: 'pointer',
-                }}
+                className="btn btn-outline btn-sm"
+                style={{ justifyContent: 'center', fontFamily: 'var(--font-mono)', fontSize: '9.5px', padding: '4px 5px' }}
                 title="Send ESCAPE (keyevent 111) to Phone Display #0 to switch biometric prompt to PIN"
               >
-                ⎋ Esc Biometric
+                Esc Biometric
               </button>
 
               <button
@@ -1254,26 +1214,17 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                       headers: { 'Content-Type': 'application/json' },
                       body: JSON.stringify({ serial: deviceInfo?.active_serial, open_editor: true }),
                     });
-                    setPhoneKeypadStatus('Re-opened active Markdown in Teams ✔');
+                    setPhoneKeypadStatus('Re-opened active Markdown in Teams');
                     if (onRefreshStream) onRefreshStream();
                   } catch {
                     setPhoneKeypadStatus('Failed to navigate Teams OneDrive');
                   }
                 }}
-                style={{
-                  padding: '5px 6px',
-                  borderRadius: '5px',
-                  background: 'rgba(16, 185, 129, 0.14)',
-                  border: '1px solid rgba(52, 211, 153, 0.4)',
-                  color: '#34d399',
-                  fontSize: '9.5px',
-                  fontWeight: 700,
-                  fontFamily: 'monospace',
-                  cursor: 'pointer',
-                }}
+                className="btn btn-outline btn-sm"
+                style={{ justifyContent: 'center', fontFamily: 'var(--font-mono)', fontSize: '9.5px', padding: '4px 5px', color: 'var(--color-primary)', borderColor: 'var(--color-primary-border)' }}
                 title="Automatically navigates Teams -> OneDrive -> Markdowns -> ficus-platform -> Bundle Folder -> Active Part .md"
               >
-                📂 Re-Open MD
+                Re-Open MD
               </button>
             </div>
           </div>

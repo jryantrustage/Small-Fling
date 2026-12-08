@@ -429,55 +429,46 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
 
       {/* Compact Unified Header */}
       <div className="inline-md-scan-header">
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flexWrap: 'wrap' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '7px', minWidth: 0, flexWrap: 'wrap' }}>
           <span className="inline-md-scan-title">
-            <FileText size={11} color="#38bdf8" />
-            <span>Reproduced MD</span>
-            <span style={{ color: '#00ff9d' }}>↔</span>
-            <ScanLine size={11} color="#00ff9d" />
-            <span>Scanned Line</span>
+            <FileText size={11} color="var(--color-cyan)" />
+            <span>MD</span>
+            <span style={{ color: 'var(--text-faint)' }}>&harr;</span>
+            <ScanLine size={11} color="var(--color-primary)" />
+            <span>Scan</span>
           </span>
-          <span className="ocr-lineage-pill bundle">
+          <span
+            className="ui-pill"
+            style={{ fontSize: '9.5px' }}
+            title={`${effectiveFrameId ? `${inspectData?.page_index ? `Pg ${inspectData.page_index} · ` : ''}${effectiveFrameId}` : ''}${inspectData ? ` (Ln ${inspectData.top_line}–${inspectData.bottom_line})` : ''}`}
+          >
             P{partNumber}:G{gutterLine || bundleLine}
             {shortFile && fileLine ? ` · ${shortFile}:${fileLine}` : ''}
-            {bundleLine > 0 && bundleLine !== gutterLine ? ` · Bundle L${bundleLine}` : ''}
           </span>
-          {effectiveFrameId && (
-            <span
-              style={{
-                fontSize: '10px',
-                fontFamily: 'var(--font-mono)',
-                color: '#8b949e',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-              title={effectiveFrameId}
-            >
-              {inspectData?.page_index ? `Pg ${inspectData.page_index} · ` : ''}
-              <strong style={{ color: '#58a6ff' }}>{effectiveFrameId}</strong>
-              {inspectData ? ` (Ln ${inspectData.top_line}–${inspectData.bottom_line})` : ''}
+          {hasVfsDiff && (
+            <span className="ui-pill ui-pill-warning" style={{ fontSize: '8.5px', padding: '0 4px' }}>
+              DIFF VS VFS
             </span>
           )}
-          {(isLoadingFrame || isLoadingLoupe) && <RotateCw size={11} className="spin" color="#38bdf8" />}
+          {(isLoadingFrame || isLoadingLoupe) && <RotateCw size={11} className="spin" color="var(--color-cyan)" />}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
-          <div className="ocr-seg-control" style={{ height: '21px' }}>
+          <div className="ui-segmented">
             <button
               type="button"
-              className={`ocr-seg-btn ${scanViewMode === 'context' ? 'active' : ''}`}
+              className={`ui-segmented-btn ${scanViewMode === 'context' ? 'active' : ''}`}
               onClick={() => onChangeScanViewMode('context')}
               style={{ padding: '1px 6px', fontSize: '9.5px' }}
               title="Zoomed focus around the active scanned line Y-band"
               data-testid="inline-scan-mode-context"
             >
               <Maximize2 size={9} />
-              <span>Focused Line</span>
+              <span>Focused</span>
             </button>
             <button
               type="button"
-              className={`ocr-seg-btn ${scanViewMode === 'full' ? 'active' : ''}`}
+              className={`ui-segmented-btn ${scanViewMode === 'full' ? 'active' : ''}`}
               onClick={() => onChangeScanViewMode('full')}
               style={{ padding: '1px 6px', fontSize: '9.5px' }}
               title="Fit full scanned screenshot frame"
@@ -489,22 +480,22 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
           </div>
 
           {scanViewMode === 'context' && (
-            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '2px' }}>
+            <div className="ui-segmented" style={{ gap: 0 }}>
               <button
                 type="button"
-                className="btn btn-sm btn-outline"
+                className="ui-segmented-btn"
                 style={{ padding: '1px 4px' }}
                 onClick={() => setScanZoom((z) => Math.max(0.85, Number((z - 0.25).toFixed(2))))}
                 title="Zoom Out Scanned Frame"
               >
                 <ZoomOut size={10} />
               </button>
-              <span style={{ fontSize: '9.5px', fontFamily: 'var(--font-mono)', color: '#8b949e', minWidth: '32px', textAlign: 'center' }}>
+              <span style={{ fontSize: '9.5px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', minWidth: '30px', textAlign: 'center' }}>
                 {Math.round(scanZoom * 100)}%
               </span>
               <button
                 type="button"
-                className="btn btn-sm btn-outline"
+                className="ui-segmented-btn"
                 style={{ padding: '1px 4px' }}
                 onClick={() => setScanZoom((z) => Math.min(2.6, Number((z + 0.25).toFixed(2))))}
                 title="Zoom In Scanned Frame"
@@ -517,10 +508,10 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
           {onReOcrCrop && (
             <button
               type="button"
-              className="btn btn-sm btn-outline"
+              className="ui-icon-btn"
               onClick={onReOcrCrop}
               disabled={isLoadingLoupe}
-              style={{ padding: '1px 6px', fontSize: '9.5px', color: '#58a6ff', borderColor: '#58a6ff44' }}
+              style={{ height: '21px', fontSize: '9.5px', color: 'var(--color-cyan)' }}
               title="Re-OCR cropped scanned line strip"
             >
               <RotateCw size={9} className={isLoadingLoupe ? 'spin' : ''} />
@@ -533,7 +524,7 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
               type="button"
               className="btn btn-sm btn-primary"
               onClick={onApplyReOcrPatch}
-              style={{ padding: '1px 6px', fontSize: '9.5px' }}
+              style={{ padding: '1px 6px', fontSize: '9.5px', height: '21px' }}
               title="Apply Re-OCR patch to VFS line"
             >
               <Sparkles size={9} />
@@ -546,7 +537,7 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
               variant="surface-jump"
               fromLabel={`G${gutterLine || bundleLine}`}
               toLabel="Full OCR"
-              accentColor="#00ff9d"
+              accentColor="#34d399"
               isActive={true}
               onClick={onJumpToOcrInspector}
               title="Open this exact frame & line in full OCR Line Inspector tab"
@@ -555,9 +546,9 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
 
           <button
             type="button"
-            className="btn btn-sm btn-outline"
+            className="ui-icon-btn"
             onClick={onClose}
-            style={{ padding: '1px 4px' }}
+            style={{ height: '21px', width: '21px', padding: 0 }}
             title="Hide inline Reproduced MD & Scanned Line viewer"
             data-testid="inline-md-scan-close-btn"
           >
@@ -570,15 +561,6 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
       <div ref={stageRef} className="inline-md-scan-stage">
         {/* LEFT COLUMN: Reproduced Markdown Lines */}
         <div className="inline-md-scan-col left">
-          <div className="inline-md-scan-subhead">
-            <span>Reproduced Markdown (Raw Captured Lines {inspectData ? `G${inspectData.top_line}–G${inspectData.bottom_line}` : ''})</span>
-            {hasVfsDiff && (
-              <span className="dag-phase-telemetry-chip amber" style={{ fontSize: '8.5px', padding: '0 4px' }}>
-                DIFF VS VFS
-              </span>
-            )}
-          </div>
-
           <div
             ref={mdScrollRef}
             className="inline-md-scan-scroll"
@@ -735,9 +717,9 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
                             y={cbox.y}
                             width={gbox.width}
                             height={cbox.height}
-                            fill={isSel ? 'rgba(0, 255, 157, 0.28)' : 'rgba(88, 166, 255, 0.08)'}
-                            stroke={isSel ? '#00ff9d' : 'rgba(88, 166, 255, 0.3)'}
-                            strokeWidth={isSel ? 2.5 : 1}
+                            fill={isSel ? 'rgba(52, 211, 153, 0.22)' : 'rgba(96, 165, 250, 0.05)'}
+                            stroke={isSel ? '#34d399' : 'rgba(96, 165, 250, 0.22)'}
+                            strokeWidth={isSel ? 2 : 1}
                           />
                           <rect
                             data-inline-yband-line={lnItem.line_number}
@@ -745,16 +727,16 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
                             y={cbox.y}
                             width={cbox.width}
                             height={cbox.height}
-                            fill={isSel ? 'rgba(0, 255, 157, 0.2)' : 'rgba(0, 255, 157, 0.025)'}
-                            stroke={isSel ? '#00ff9d' : 'rgba(0, 255, 157, 0.28)'}
-                            strokeWidth={isSel ? 2.5 : 1}
+                            fill={isSel ? 'rgba(52, 211, 153, 0.16)' : 'rgba(52, 211, 153, 0.015)'}
+                            stroke={isSel ? '#34d399' : 'rgba(52, 211, 153, 0.16)'}
+                            strokeWidth={isSel ? 2 : 1}
                           />
                           {isSel && (
                             <text
                               x={Math.max(4, gbox.x + 4)}
                               y={cbox.y + Math.min(16, cbox.height - 3)}
-                              fill="#00ff9d"
-                              fontSize="13"
+                              fill="#34d399"
+                              fontSize="12"
                               fontFamily="JetBrains Mono, monospace"
                               fontWeight="bold"
                             >
@@ -771,7 +753,7 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
           </div>
         </div>
 
-        {/* Glowing SVG Overlay Beam connecting Reproduced MD Row <-> Scanned Line Y-Band */}
+        {/* Clean SVG Overlay Beam connecting Reproduced MD Row <-> Scanned Line Y-Band */}
         {beamCoords && beamCoords.width > 0 && beamCoords.height > 0 && (
           <svg
             className="ocr-overlay-beam-svg"
@@ -783,18 +765,12 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
             <path
               d={`M ${beamCoords.x1} ${beamCoords.y1} C ${beamCoords.x1 + 22} ${beamCoords.y1}, ${beamCoords.x2 - 22} ${beamCoords.y2}, ${beamCoords.x2} ${beamCoords.y2}`}
               fill="none"
-              stroke="#00ff9d"
-              strokeWidth="5"
-              strokeOpacity="0.24"
+              stroke="#34d399"
+              strokeWidth="1.75"
+              strokeOpacity="0.85"
             />
-            <path
-              d={`M ${beamCoords.x1} ${beamCoords.y1} C ${beamCoords.x1 + 22} ${beamCoords.y1}, ${beamCoords.x2 - 22} ${beamCoords.y2}, ${beamCoords.x2} ${beamCoords.y2}`}
-              fill="none"
-              stroke="#22ff88"
-              strokeWidth="2"
-            />
-            <circle cx={beamCoords.x1} cy={beamCoords.y1} r="3.5" fill="#0d1117" stroke="#22ff88" strokeWidth="2" />
-            <circle cx={beamCoords.x2} cy={beamCoords.y2} r="3.5" fill="#22ff88" stroke="#0d1117" strokeWidth="1.5" />
+            <circle cx={beamCoords.x1} cy={beamCoords.y1} r="3" fill="#0b0e14" stroke="#34d399" strokeWidth="1.75" />
+            <circle cx={beamCoords.x2} cy={beamCoords.y2} r="3" fill="#34d399" stroke="#0b0e14" strokeWidth="1.25" />
           </svg>
         )}
       </div>

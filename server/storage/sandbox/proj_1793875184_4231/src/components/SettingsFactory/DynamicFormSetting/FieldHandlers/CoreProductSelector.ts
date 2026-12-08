@@ -3,11 +3,11 @@ import { IDynamicFieldHandlerContext } from './types';
 
 type IDataField = Core.LoanApplicationEntities.IDataField;
 
-[>>
+/**
 >
 * @deprecated
 * Remove after core product upgrades,
->[
+ */
 const CoreProductSelectorFieldHandler = async (
 context: IDynamicFieldHandlerContext,
 dataField: IDataField,

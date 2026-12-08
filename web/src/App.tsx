@@ -296,6 +296,7 @@ function AppContent() {
   const sidebarImportInputRef = useRef<HTMLInputElement>(null);
   const [showInspectorMetaPopover, setShowInspectorMetaPopover] = useState(false);
   const [showHierarchyDetails, setShowHierarchyDetails] = useState(false);
+  const [showLinesWindowBar, setShowLinesWindowBar] = useState(false);
   const [isInfoHovered, setIsInfoHovered] = useState(false);
   const [reprocessingFrameId, setReprocessingFrameId] = useState<string | null>(null);
   const [pipelineMode, setPipelineMode] = useState<'cloud' | 'local'>('local');
@@ -1683,7 +1684,10 @@ function AppContent() {
           file_name: fileName,
           bundle_id: bundleId,
           bundle_name: bundleName,
-          total_parts: totalParts
+          total_parts: totalParts,
+          serial: deviceInfo?.active_serial,
+          switch_device_file: true,
+          resume_scan_if_running: true
         })
       });
       if (res.ok) {
@@ -1724,6 +1728,9 @@ function AppContent() {
         }
         if (data?.multipart_state) {
           setMultipartState(prev => ({ ...prev, ...data.multipart_state }));
+        }
+        if (data?.message) {
+          addTelemetryEvent('SYSTEM', data.message, null, 'markdown_file_change');
         }
       }
     } catch (e) {
@@ -3563,30 +3570,22 @@ function AppContent() {
                   width: '7px',
                   height: '7px',
                   borderRadius: '50%',
-                  background: isCurrentDeviceConnected ? '#00ff9d' : '#ef4444',
-                  boxShadow: isCurrentDeviceConnected ? '0 0 6px #00ff9d' : 'none'
+                  background: isCurrentDeviceConnected ? 'var(--color-primary)' : 'var(--color-danger)',
                 }}
               />
-              <Smartphone size={12} color={isCurrentDeviceConnected ? '#00ff9d' : '#ef4444'} />
+              <Smartphone size={12} color={isCurrentDeviceConnected ? 'var(--color-primary)' : 'var(--color-danger)'} />
               <span>{deviceModel === 'pixel_8' ? 'Pixel 8' : 'Pixel 10'}</span>
-              <span style={{ color: '#8b949e', fontSize: '10px' }}>({devLines}L)</span>
+              <span style={{ color: 'var(--text-muted)', fontSize: '10px' }}>({devLines}L)</span>
               {disableDeviceFallback && (
                 <span
-                  style={{
-                    fontSize: '9px',
-                    padding: '1px 4px',
-                    borderRadius: '3px',
-                    background: 'rgba(63, 185, 80, 0.2)',
-                    color: '#3fb950',
-                    border: '1px solid rgba(63, 185, 80, 0.45)',
-                    fontWeight: 700
-                  }}
+                  className="ui-pill ui-pill-primary"
+                  style={{ fontSize: '8.5px', padding: '0 4px' }}
                   title="Dedicated Device Mode: Auto-fallback to other devices is disabled"
                 >
                   DEDICATED
                 </span>
               )}
-              <Lock size={11} color={lockDeviceInput || disableDeviceFallback ? '#e3b341' : '#8b949e'} />
+              <Lock size={11} color={lockDeviceInput || disableDeviceFallback ? 'var(--color-warning)' : 'var(--text-muted)'} />
             </button>
           </div>
         </div>
@@ -3600,7 +3599,7 @@ function AppContent() {
             className={`workspace-mode-pill ${workspaceMode === 'capture_dag' ? 'active' : ''}`}
             onClick={() => setWorkspaceMode('capture_dag')}
           >
-            <span>⚡ 1. Capture &amp; DAG Flow</span>
+            <span>1. Capture &amp; DAG Flow</span>
           </button>
           <SurfaceFlowConnector
             variant="navbar-surface"
@@ -3608,9 +3607,9 @@ function AppContent() {
             toLabel="OCR Inspector"
             isConnected={true}
             isActive={isCaptureLoopRunning || workspaceMode === 'ocr_inspector'}
-            accentColor="#00ff9d"
+            accentColor="#34d399"
             badgeText={frames.length > 0 ? `${frames.length}f` : undefined}
-            title="Correlated flow: Captured Source Frames ➔ OCR Line Inspector"
+            title="Correlated flow: Captured Source Frames -> OCR Line Inspector"
             onClick={() => {
               setWorkspaceMode('ocr_inspector');
               setShowStudioDrawer(false);
@@ -3627,7 +3626,7 @@ function AppContent() {
               setShowStudioDrawer(false);
             }}
           >
-            <span>🔍 2. OCR Line Inspector</span>
+            <span>2. OCR Line Inspector</span>
           </button>
           <SurfaceFlowConnector
             variant="navbar-surface"
@@ -3635,13 +3634,13 @@ function AppContent() {
             toLabel="VFS & Diff"
             isConnected={true}
             isActive={workspaceMode === 'analyzer_sandbox' || Boolean(liveAnalyzerScores)}
-            accentColor="#38bdf8"
+            accentColor="#60a5fa"
             badgeText={
               liveAnalyzerScores
                 ? `${Math.round(liveAnalyzerScores.correction_score_pct)}%`
                 : undefined
             }
-            title="Correlated flow: OCR Line Inspector Gutter ➔ Pre-Compile VFS, Diff View & Dual Scores"
+            title="Correlated flow: OCR Line Inspector Gutter -> Pre-Compile VFS, Diff View & Dual Scores"
             onClick={() => {
               setPendingAnalyzerTarget({ viewMode: liveAnalyzerScores ? 'diff' : 'editor' });
               setWorkspaceMode('analyzer_sandbox');
@@ -3659,7 +3658,7 @@ function AppContent() {
               setShowStudioDrawer(false);
             }}
           >
-            <span>🛠️ 3. Analyzer &amp; Sandbox IDE</span>
+            <span>3. Analyzer &amp; Sandbox IDE</span>
           </button>
         </div>
 
@@ -3671,14 +3670,14 @@ function AppContent() {
               className={`exec-mode-btn headless ${headlessMode ? 'active' : ''}`}
               onClick={() => { if (!headlessMode) handleToggleHeadlessMode(); }}
             >
-              <span>⚡ Headless Speed</span>
+              <span>Headless</span>
             </button>
             <button
               type="button"
               className={`exec-mode-btn live ${!headlessMode ? 'active' : ''}`}
               onClick={() => { if (headlessMode) handleToggleHeadlessMode(); }}
             >
-              <span>👁️ Live Monitor</span>
+              <span>Live</span>
             </button>
           </div>
 
@@ -3688,11 +3687,11 @@ function AppContent() {
             style={{ cursor: 'pointer' }}
             title="Click to toggle telemetry & event drawer"
           >
-            <span style={{ color: '#00ff9d' }}>Ln {globalCurrentLine}</span>
-            <span style={{ color: '#8b949e' }}>/</span>
+            <span style={{ color: 'var(--color-primary)' }}>Ln {globalCurrentLine}</span>
+            <span style={{ color: 'var(--text-muted)' }}>/</span>
             <span>{globalTargetLines || '—'}</span>
-            <span style={{ color: '#8b949e' }}>•</span>
-            <span style={{ color: '#58a6ff' }}>{globalPercent}%</span>
+            <span style={{ color: 'var(--text-muted)' }}>&middot;</span>
+            <span style={{ color: 'var(--color-cyan)' }}>{globalPercent}%</span>
           </div>
 
           <button
@@ -3715,10 +3714,10 @@ function AppContent() {
           >
             <span>
               {isCaptureLoopRunning
-                ? '⏹ Stop'
+                ? 'Stop'
                 : globalCurrentLine > 0 && (globalTargetLines <= 0 || globalCurrentLine < globalTargetLines)
-                  ? `▶ Resume (Ln ${globalCurrentLine + 1})`
-                  : '▶ Run Pipeline'}
+                  ? `Resume (Ln ${globalCurrentLine + 1})`
+                  : 'Run Pipeline'}
             </span>
           </button>
 
@@ -4127,41 +4126,28 @@ function AppContent() {
                             marginBottom: '4px',
                             padding: '3px 6px',
                             borderRadius: '5px',
-                            background: 'rgba(0, 255, 157, 0.1)',
-                            border: '1px solid rgba(0, 255, 157, 0.35)',
+                            background: 'var(--color-primary-soft)',
+                            border: '1px solid var(--color-primary-border)',
                             display: 'flex',
                             alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: '6px',
+                            gap: '5px',
                             fontSize: '9.5px'
                           }}
                           title={`Active markdown file being scanned: ${activeScanningFileName}`}
                         >
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', minWidth: 0, flex: 1 }}>
-                            <span style={{ color: '#00ff9d', fontWeight: 800, flexShrink: 0 }}>ACTIVE ●</span>
-                            <span
-                              style={{
-                                color: '#f0f6fc',
-                                fontWeight: 700,
-                                fontFamily: 'var(--font-mono, monospace)',
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap'
-                              }}
-                            >
-                              {activeScanningFileName}
-                            </span>
-                          </div>
+                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--color-primary)', flexShrink: 0 }} />
                           <span
                             style={{
-                              flexShrink: 0,
-                              color: '#00ff9d',
-                              fontWeight: 800,
+                              color: 'var(--text-main)',
+                              fontWeight: 600,
                               fontFamily: 'var(--font-mono, monospace)',
-                              fontSize: '9px'
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              flex: 1
                             }}
                           >
-                            MD {curActivePartNum}/{expectedTotal}
+                            {activeScanningFileName}
                           </span>
                         </div>
 
@@ -4169,44 +4155,41 @@ function AppContent() {
                         <div className="bundle-metrics-grid">
                           <div className="bundle-metric-chip" data-testid="bundle-metric-parts">
                             <span className="metric-label">Parts / MDs</span>
-                            <span className="metric-val" style={{ color: '#d2a8ff' }}>
+                            <span className="metric-val" style={{ color: 'var(--color-purple)' }}>
                               {expectedTotal > 1 ? `MD ${curActivePartNum} / ${expectedTotal}` : group.total_parts_count}
                             </span>
                           </div>
                           <div className="bundle-metric-chip" data-testid="bundle-metric-captures">
                             <span className="metric-label">Image Captures</span>
-                            <span className="metric-val" style={{ color: '#58a6ff' }}>{group.total_frames.toLocaleString()}</span>
+                            <span className="metric-val" style={{ color: 'var(--color-cyan)' }}>{group.total_frames.toLocaleString()}</span>
                           </div>
                           <div className="bundle-metric-chip" data-testid="bundle-metric-total-lines">
                             <span className="metric-label">Total Lines</span>
-                            <span className="metric-val" style={{ color: '#f0f6fc' }}>{group.total_lines.toLocaleString()}</span>
+                            <span className="metric-val" style={{ color: 'var(--text-main)' }}>{group.total_lines.toLocaleString()}</span>
                           </div>
                           <div className="bundle-metric-chip" data-testid="bundle-metric-verified-lines">
                             <span className="metric-label">Verified Lines</span>
-                            <span className="metric-val" style={{ color: '#00ff9d' }}>{group.verified_lines.toLocaleString()}</span>
+                            <span className="metric-val" style={{ color: 'var(--color-primary)' }}>{group.verified_lines.toLocaleString()}</span>
                           </div>
                         </div>
 
-                        {/* Detected Teams / OneDrive Folder Files Summary */}
-                        {predeterminedList.length > 0 && (
+                        {/* Detected Teams / OneDrive Folder Files Summary (shown when bundle is expanded to reduce sidebar clutter) */}
+                        {isExpanded && predeterminedList.length > 0 && (
                           <div
                             data-testid="bundle-card-detected-files"
                             style={{
                               marginTop: '6px',
                               padding: '4px 6px',
                               borderRadius: '5px',
-                              background: 'rgba(13, 17, 23, 0.78)',
-                              border: '1px solid rgba(163, 113, 247, 0.25)',
+                              background: 'var(--bg-main)',
+                              border: '1px solid var(--border-color)',
                               fontSize: '9.5px',
-                              color: '#c9d1d9'
+                              color: 'var(--text-secondary)'
                             }}
                           >
                             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
-                              <span style={{ color: '#d2a8ff', fontWeight: 800 }}>
-                                📂 Teams / OneDrive Folder Queue ({predeterminedList.length} files)
-                              </span>
-                              <span style={{ color: '#00ff9d', fontWeight: 700, fontFamily: 'var(--font-mono, monospace)' }}>
-                                MD {curActivePartNum} / {expectedTotal}
+                              <span style={{ color: 'var(--color-purple)', fontWeight: 700 }}>
+                                Folder Queue ({predeterminedList.length} files)
                               </span>
                             </div>
                             <div
@@ -4214,39 +4197,50 @@ function AppContent() {
                                 display: 'flex',
                                 flexDirection: 'column',
                                 gap: '1px',
-                                maxHeight: isExpanded ? '68px' : '36px',
+                                maxHeight: '72px',
                                 overflowY: 'auto',
                                 fontFamily: 'var(--font-mono, monospace)',
                                 fontSize: '9px',
-                                color: '#8b949e'
+                                color: 'var(--text-muted)'
                               }}
                             >
                               {predeterminedList.map(pt => (
                                 <div
                                   key={`folder_file_${pt.part_number}`}
+                                  onClick={e => {
+                                    e.stopPropagation();
+                                    handleActivateBundlePart(
+                                      pt.part_number,
+                                      pt.file_name,
+                                      group.bundle_id,
+                                      group.bundle_name,
+                                      expectedTotal
+                                    );
+                                  }}
                                   style={{
                                     display: 'flex',
                                     alignItems: 'center',
                                     justifyContent: 'space-between',
                                     gap: '4px',
-                                    color: pt.part_number === curActivePartNum ? '#00ff9d' : '#c9d1d9'
+                                    cursor: 'pointer',
+                                    color: pt.part_number === curActivePartNum ? 'var(--color-primary)' : 'var(--text-secondary)'
                                   }}
                                   title={
                                     pt.files_in_part || pt.declared_lines
-                                      ? `${pt.file_name} • Files: ${pt.files_in_part ?? 0} | Size: ${pt.part_size_kb ?? 0} KB | Lines: ${(pt.declared_lines ?? 0).toLocaleString()} | Chars: ${(pt.declared_chars ?? 0).toLocaleString()}`
-                                      : pt.file_name
+                                      ? `Click to switch & resume ${pt.file_name} • Files: ${pt.files_in_part ?? 0} | Size: ${pt.part_size_kb ?? 0} KB | Lines: ${(pt.declared_lines ?? 0).toLocaleString()} | Chars: ${(pt.declared_chars ?? 0).toLocaleString()}`
+                                      : `Click to switch & resume ${pt.file_name}`
                                   }
                                 >
                                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    • {pt.file_name}
+                                    {pt.file_name}
                                     {Boolean(pt.files_in_part || pt.part_size_kb) && (
-                                      <span style={{ color: '#8b949e', marginLeft: '4px' }}>
-                                        ({pt.files_in_part ?? 0}f • {pt.part_size_kb ?? 0}KB{pt.declared_chars ? ` • ${(pt.declared_chars).toLocaleString()}ch` : ''})
+                                      <span style={{ color: 'var(--text-muted)', marginLeft: '4px' }}>
+                                        ({pt.files_in_part ?? 0}f · {pt.part_size_kb ?? 0}KB)
                                       </span>
                                     )}
                                   </span>
-                                  <span style={{ flexShrink: 0, color: '#a371f7', fontWeight: 700 }}>
-                                    MD {pt.part_number} / {expectedTotal}
+                                  <span style={{ flexShrink: 0, color: 'var(--color-purple)', fontWeight: 700 }}>
+                                    P{pt.part_number}/{expectedTotal}
                                   </span>
                                 </div>
                               ))}
@@ -4383,7 +4377,16 @@ function AppContent() {
                                   data-testid="bundle-part-card"
                                   data-part-id={part.id}
                                   data-part-number={partNum}
-                                  onClick={() => handleSwitchProject(part.id)}
+                                  onClick={() =>
+                                    handleActivateBundlePart(
+                                      partNum,
+                                      partFileLabel,
+                                      group.bundle_id,
+                                      group.bundle_name,
+                                      expectedTotal
+                                    )
+                                  }
+                                  title={`Click to switch to ${scopeLabel} (${partFileLabel}) and resume where it last left off`}
                                 >
                                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
@@ -5327,10 +5330,11 @@ function AppContent() {
             ) : (
               <main className="frame-inspector-panel" style={{ flex: inspectorMaximized ? '1 1 100%' : `${inspectorPercent} 1 0`, minWidth: '220px' }}>
               <div className="panel-header">
-                <div style={{ display: 'flex', gap: '3px', background: '#0d1117', padding: '2px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                  <button className={`btn btn-sm ${inspectorMode === 'live' ? 'btn-primary' : ''}`} onClick={() => { setInspectorMode('live'); setLiveMode('desktop'); setStreamKey(Date.now()); }} style={{ fontSize: '11px', padding: '3px 8px' }}><Monitor size={11} style={{ marginRight: '4px' }} /><span>Live Desktop</span></button>
+                <div className="ui-segmented">
+                  <button type="button" className={`ui-segmented-btn ${inspectorMode === 'live' ? 'active' : ''}`} onClick={() => { setInspectorMode('live'); setLiveMode('desktop'); setStreamKey(Date.now()); }} style={{ fontSize: '11px', padding: '3px 8px' }}><Monitor size={11} /><span>Live Desktop</span></button>
                   <button
-                    className={`btn btn-sm ${inspectorMode === 'single' ? 'btn-primary' : ''}`}
+                    type="button"
+                    className={`ui-segmented-btn ${inspectorMode === 'single' ? 'active' : ''}`}
                     onClick={() => {
                       if (ocrInspectImageId && ocrInspectImageId !== 'dag_node3_capture_temp') {
                         setSelectedFrameId(ocrInspectImageId);
@@ -5342,9 +5346,10 @@ function AppContent() {
                     Single Frame{activeFrame ? ` (Pg ${activeFramePageNum})` : ''}
                   </button>
                   <button
-                    className={`btn btn-sm ${inspectorMode === 'ocr_inspect' ? 'btn-primary' : ''}`}
+                    type="button"
+                    className={`ui-segmented-btn ${inspectorMode === 'ocr_inspect' ? 'active' : ''}`}
                     onClick={() => handleOpenInlineOcrInspector(effectiveSelectedFrameId || (sortedFrames.length > 0 ? sortedFrames[sortedFrames.length - 1].frame_id : 'dag_node3_capture_temp'))}
-                    style={{ fontSize: '11px', padding: '3px 8px', display: 'flex', alignItems: 'center', gap: '4px' }}
+                    style={{ fontSize: '11px', padding: '3px 8px' }}
                     title="Open OCR Full Inspector inline (Double-click any captured frame to inspect directly)"
                   >
                     <FileText size={11} />
@@ -5510,175 +5515,102 @@ function AppContent() {
 
                 return (
                   <div style={{
-                    background: '#0d1117',
-                    borderBottom: '1px solid #21262d',
-                    padding: '3px 10px',
+                    background: 'var(--bg-surface)',
+                    borderBottom: '1px solid var(--border-color)',
+                    padding: '4px 10px',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '2px',
+                    gap: '4px',
                     fontSize: '10px',
                     fontFamily: 'var(--font-mono, monospace)',
                     lineHeight: 1.35,
                   }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', flexWrap: 'wrap' }}>
-                      {/* Level 1: Bundle / Part Header Ground-Truth Driver */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flexWrap: 'wrap' }}>
-                        <span style={{
-                          background: isMultipart ? 'rgba(56, 189, 248, 0.14)' : 'rgba(0, 255, 157, 0.12)',
-                          border: `1px solid ${isMultipart ? 'rgba(56, 189, 248, 0.4)' : 'rgba(0, 255, 157, 0.35)'}`,
-                          color: isMultipart ? '#38bdf8' : '#00ff9d',
-                          padding: '0px 5px',
-                          borderRadius: '3px',
-                          fontWeight: 700,
-                          whiteSpace: 'nowrap'
-                        }}>
-                          {isMultipart ? `BUNDLE Pt ${partNum}/${totalParts}` : 'SINGLE MD'}
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                      {/* Concise single-line summary */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flexWrap: 'wrap' }}>
+                        <span className={`ui-pill ${isMultipart ? 'ui-pill-info' : 'ui-pill-primary'}`} style={{ fontSize: '9.5px', padding: '0 5px' }}>
+                          {isMultipart ? `Pt ${partNum}/${totalParts}` : 'Single MD'}
                         </span>
-                        <span style={{ color: '#e6edf3', fontWeight: 700, maxWidth: '170px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={bundleName}>
+                        <span style={{ color: 'var(--text-main)', fontWeight: 600, maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={bundleName}>
                           {bundleName}
                         </span>
-                        {(filesDeclared > 0 || filesCaptured > 0 || totalProjectFiles > 0) && (
-                          <span style={{ color: '#8b949e' }} title="Files in this part (and Total Project Files across bundle)">
-                            • Files: <strong style={{ color: '#c9d1d9' }}>{filesCaptured}/{filesDeclared || filesCaptured}</strong>
-                            {totalProjectFiles > 0 ? ` (Proj: ${bundleFilesCaptured}/${totalProjectFiles})` : ''}
-                          </span>
-                        )}
-                        {(sizeKbDeclared > 0 || totalBundleSizeKb > 0) && (
-                          <span style={{ color: '#8b949e' }} title="Captured vs Declared Part Size (KB) and Total Bundle Size">
-                            • Size: <strong style={{ color: '#c9d1d9' }}>{sizeKbCaptured}/{sizeKbDeclared}KB</strong>
-                            {isMultipart && totalBundleSizeKb > 0 ? ` (Tot:${totalBundleSizeKb}KB)` : ''}
-                          </span>
-                        )}
-                        <span style={{ color: '#8b949e' }} title="Captured vs Declared Part Lines">
-                          • Ln: <strong style={{ color: '#00ff9d' }}>{linesCaptured.toLocaleString()}/{linesDeclared ? linesDeclared.toLocaleString() : '—'}</strong>
+                        <span style={{ color: 'var(--text-muted)' }}>
+                          Ln <strong style={{ color: 'var(--color-primary)' }}>{linesCaptured.toLocaleString()}/{linesDeclared ? linesDeclared.toLocaleString() : '—'}</strong>
                         </span>
-                        {(charsDeclared > 0 || totalBundleChars > 0) && (
-                          <span style={{ color: '#8b949e' }} title="Captured vs Declared Part Characters">
-                            • Chars: <strong style={{ color: '#c9d1d9' }}>{charsCaptured.toLocaleString()}/{(charsDeclared || totalBundleChars).toLocaleString()}</strong>
+                        {af && af.path && (
+                          <span
+                            style={{ color: 'var(--color-cyan)', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer' }}
+                            title={`Active file: ${af.path}`}
+                            onClick={() => setShowHierarchyDetails(p => !p)}
+                          >
+                            &middot; {af.short_name || af.path}
                           </span>
                         )}
                       </div>
 
-                      {/* Level 2: Active File Task (CODESCAN_FILE_START path, type, size, lines, chars) & Process Accuracy */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flexWrap: 'wrap' }}>
-                        {af && af.path ? (
-                          <>
-                            <ChevronRight size={11} color="#58a6ff" />
-                            <span style={{
-                              background: 'rgba(88, 166, 255, 0.14)',
-                              border: '1px solid rgba(88, 166, 255, 0.4)',
-                              color: '#58a6ff',
-                              padding: '0px 5px',
-                              borderRadius: '3px',
-                              fontWeight: 700,
-                              whiteSpace: 'nowrap'
-                            }} title={`Active File #${af.index || 1} of ${af.total_in_part || filesDeclared || 1}`}>
-                              File #{af.index || 1}/{af.total_in_part || filesDeclared || 1} {af.type ? `[${af.type}]` : ''}
-                            </span>
-                            <span
-                              style={{ color: '#f0f6fc', fontWeight: 700, maxWidth: '210px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', cursor: 'pointer' }}
-                              title={`Full Path: ${af.path}\nClick to toggle per-process accuracy, steering & frame correlation details`}
-                              onClick={() => setShowHierarchyDetails(p => !p)}
-                            >
-                              {af.short_name || af.path}
-                            </span>
-                            <span style={{ color: '#8b949e' }} title={`File byte size: actual ${af.actual_size ?? 0} / expected ${af.expected_size ?? 0}`}>
-                              Sz:<strong style={{ color: af.expected_size && af.actual_size === af.expected_size ? '#00ff9d' : '#e6edf3' }}>{af.actual_size ?? 0}/{af.expected_size ?? 0}B</strong>
-                            </span>
-                            <span style={{ color: '#8b949e' }} title={`File lines: actual ${af.actual_lines ?? 0} / expected ${af.expected_lines ?? 0}`}>
-                              Ln:<strong style={{ color: af.expected_lines && af.actual_lines === af.expected_lines ? '#00ff9d' : '#e6edf3' }}>{af.actual_lines ?? 0}/{af.expected_lines ?? 0}</strong>
-                            </span>
-                            <span style={{ color: '#8b949e' }} title={`File chars: actual ${af.actual_chars ?? 0} / expected ${af.expected_chars ?? 0}`}>
-                              Ch:<strong style={{ color: af.expected_chars && af.actual_chars === af.expected_chars ? '#00ff9d' : '#e6edf3' }}>{af.actual_chars ?? 0}/{af.expected_chars ?? 0}</strong>
-                            </span>
-                            <span
-                              style={{
-                                padding: '0px 5px',
-                                borderRadius: '3px',
-                                fontWeight: 700,
-                                background: fileAcc >= 99.9 ? 'rgba(0, 255, 157, 0.14)' : 'rgba(255, 166, 87, 0.16)',
-                                color: fileAcc >= 99.9 ? '#00ff9d' : '#ffa657',
-                                border: `1px solid ${fileAcc >= 99.9 ? 'rgba(0, 255, 157, 0.4)' : 'rgba(255, 166, 87, 0.45)'}`
-                              }}
-                              title={
-                                procAcc
-                                  ? `Per-Process Marker Accuracy — Capture: ${procAcc.capture_accuracy_pct ?? 100}% | OCR: ${procAcc.ocr_accuracy_pct ?? 100}% | Line Pos: ${procAcc.position_accuracy_pct ?? 100}% | Assemble: ${procAcc.assembly_accuracy_pct ?? 100}%`
-                                  : 'Content marker accuracy'
-                              }
-                            >
-                              {Number(fileAcc).toFixed(1)}%
-                            </span>
-                          </>
-                        ) : (
-                          <span style={{ color: '#8b949e' }}>
-                            Proc Acc: <strong style={{ color: partAcc >= 99 ? '#00ff9d' : '#ffa657' }}>{Number(partAcc).toFixed(1)}%</strong>
-                          </span>
-                        )}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                        <span className={`ui-pill ${(af ? fileAcc : partAcc) >= 99 ? 'ui-pill-primary' : 'ui-pill-warning'}`} style={{ fontSize: '9.5px', padding: '0 5px' }}>
+                          {Number(af ? fileAcc : partAcc).toFixed(1)}% acc
+                        </span>
                         <button
                           type="button"
                           onClick={() => setShowHierarchyDetails(p => !p)}
-                          style={{
-                            background: showHierarchyDetails ? 'rgba(192, 132, 252, 0.2)' : 'rgba(48, 54, 61, 0.5)',
-                            border: `1px solid ${showHierarchyDetails ? '#c084fc' : '#30363d'}`,
-                            color: showHierarchyDetails ? '#c084fc' : '#8b949e',
-                            borderRadius: '3px',
-                            padding: '0px 5px',
-                            fontSize: '9.5px',
-                            fontWeight: 700,
-                            cursor: 'pointer'
-                          }}
-                          title="Toggle full hierarchical path, per-process accuracy, correlated source frames, and OCR steering guide"
+                          className="ui-icon-btn"
+                          style={{ height: '20px', fontSize: '9.5px' }}
+                          title="Toggle bundle metrics, per-process accuracy, correlated captures, and OCR steering details"
                         >
-                          {showHierarchyDetails ? '▾ Steering' : `▸ Steering${rescanTargets.length > 0 ? ` (${rescanTargets.length})` : ''}`}
+                          {showHierarchyDetails ? 'Hide details' : `Details${rescanTargets.length > 0 ? ` (${rescanTargets.length})` : ''}`}
                         </button>
                       </div>
                     </div>
 
                     {showHierarchyDetails && (
                       <div style={{
-                        marginTop: '2px',
-                        padding: '5px 8px',
-                        background: '#161b22',
-                        border: '1px solid #30363d',
-                        borderRadius: '4px',
+                        padding: '6px 8px',
+                        background: 'var(--bg-card)',
+                        border: '1px solid var(--border-color)',
+                        borderRadius: '6px',
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: '3px',
+                        gap: '4px',
                         fontSize: '9.5px',
-                        color: '#c9d1d9'
+                        color: 'var(--text-secondary)'
                       }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap', color: 'var(--text-muted)' }}>
+                          {(filesDeclared > 0 || filesCaptured > 0 || totalProjectFiles > 0) && (
+                            <span>Files: <strong style={{ color: 'var(--text-main)' }}>{filesCaptured}/{filesDeclared || filesCaptured}</strong>{totalProjectFiles > 0 ? ` (${bundleFilesCaptured}/${totalProjectFiles} total)` : ''}</span>
+                          )}
+                          {(sizeKbDeclared > 0 || totalBundleSizeKb > 0) && (
+                            <span>Size: <strong style={{ color: 'var(--text-main)' }}>{sizeKbCaptured}/{sizeKbDeclared}KB</strong>{isMultipart && totalBundleSizeKb > 0 ? ` (${totalBundleSizeKb}KB bundle)` : ''}</span>
+                          )}
+                          {(charsDeclared > 0 || totalBundleChars > 0) && (
+                            <span>Chars: <strong style={{ color: 'var(--text-main)' }}>{charsCaptured.toLocaleString()}/{(charsDeclared || totalBundleChars).toLocaleString()}</strong></span>
+                          )}
+                        </div>
                         {procAcc && (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', color: '#93c5fd' }}>
-                            <strong style={{ color: '#d2a8ff' }}>Process Accuracy (Marker-Driven):</strong>
-                            <span>Capture: <strong>{procAcc.capture_accuracy_pct ?? 100}%</strong></span>
-                            <span>• OCR: <strong>{procAcc.ocr_accuracy_pct ?? 100}%</strong></span>
-                            <span>• Line Pos: <strong>{procAcc.position_accuracy_pct ?? 100}%</strong></span>
-                            <span>• Assemble: <strong>{procAcc.assembly_accuracy_pct ?? 100}%</strong></span>
-                            <span>• Overall: <strong style={{ color: '#00ff9d' }}>{procAcc.overall_accuracy_pct ?? 100}%</strong></span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', color: 'var(--text-secondary)' }}>
+                            <strong style={{ color: 'var(--color-purple)' }}>Accuracy:</strong>
+                            <span>Capture <strong>{procAcc.capture_accuracy_pct ?? 100}%</strong></span>
+                            <span>&middot; OCR <strong>{procAcc.ocr_accuracy_pct ?? 100}%</strong></span>
+                            <span>&middot; Pos <strong>{procAcc.position_accuracy_pct ?? 100}%</strong></span>
+                            <span>&middot; Asm <strong>{procAcc.assembly_accuracy_pct ?? 100}%</strong></span>
                           </div>
                         )}
                         {af && af.path && (
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
                             <span>
-                              <strong style={{ color: '#58a6ff' }}>Active CODESCAN_START:</strong> <code>{af.path}</code> (type=<code>{af.type || 'unknown'}</code>, size=<strong>{af.expected_size ?? 0}</strong>, lines=<strong>{af.expected_lines ?? 0}</strong>, chars=<strong>{af.expected_chars ?? 0}</strong>) • MD Ln {af.start_md_line ?? af.md_line ?? '?'}{af.end_md_line ? `..${af.end_md_line}` : '+'} • Status: <strong>{af.lifecycle_status || af.status || 'ACTIVE'}</strong>
+                              <strong style={{ color: 'var(--color-cyan)' }}>Active File #{af.index || 1}/{af.total_in_part || filesDeclared || 1}:</strong> <code>{af.path}</code> &middot; {af.actual_size ?? 0}/{af.expected_size ?? 0}B &middot; {af.actual_lines ?? 0}/{af.expected_lines ?? 0} ln &middot; {af.actual_chars ?? 0}/{af.expected_chars ?? 0} ch
                             </span>
                             {af.source_frame_ids && af.source_frame_ids.length > 0 && (
                               <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-                                <strong style={{ color: '#a371f7' }}>Correlated Captures:</strong>
+                                <strong style={{ color: 'var(--color-purple)' }}>Frames:</strong>
                                 {af.source_frame_ids.slice(-5).map((fid: string) => (
                                   <button
                                     key={fid}
                                     type="button"
                                     onClick={() => { setSelectedFrameId(fid); setInspectorMode('single'); }}
-                                    style={{
-                                      background: 'rgba(163, 113, 247, 0.15)',
-                                      border: '1px solid rgba(163, 113, 247, 0.4)',
-                                      color: '#d2a8ff',
-                                      borderRadius: '3px',
-                                      padding: '0px 4px',
-                                      fontSize: '9px',
-                                      cursor: 'pointer'
-                                    }}
+                                    className="ui-icon-btn"
+                                    style={{ height: '18px', fontSize: '9px', padding: '0 4px' }}
                                     title={`Open correlated screen capture ${fid}`}
                                   >
                                     {fid}
@@ -5689,8 +5621,8 @@ function AppContent() {
                           </div>
                         )}
                         {steering?.steering_prompt_hint && (
-                          <div style={{ color: '#8b949e', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={steering.steering_prompt_hint}>
-                            <strong style={{ color: '#00ff9d' }}>Instance Steering Guide:</strong> {steering.steering_prompt_hint}
+                          <div style={{ color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={steering.steering_prompt_hint}>
+                            <strong style={{ color: 'var(--color-primary)' }}>Steering:</strong> {steering.steering_prompt_hint}
                           </div>
                         )}
                       </div>
@@ -5705,73 +5637,34 @@ function AppContent() {
               >
                 {inspectorMode === 'live' ? (
                   <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', position: 'relative' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '6px 14px', background: '#161b22', borderBottom: '1px solid #30363d', gap: '8px', flexWrap: 'wrap' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        {liveMode === 'desktop' ? <Monitor size={14} color="#00ff9d" /> : <Smartphone size={14} color="#58a6ff" />}
-                        <span style={{ fontSize: '11px', color: liveMode === 'desktop' ? '#00ff9d' : '#58a6ff', fontFamily: 'monospace', fontWeight: 700 }}>
-                          LIVE {liveMode.toUpperCase()} · {liveMode === 'desktop' ? 'MARKDOWN VIEW' : 'MIRROR VIEW'}
-                        </span>
-
+                    <div className="ui-compact-bar" style={{ padding: '4px 10px', flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                         {/* Stream Display Mode Switcher Pill */}
-                        <div
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            background: '#0d1117',
-                            border: '1px solid #30363d',
-                            borderRadius: '4px',
-                            padding: '1px',
-                            marginLeft: '4px',
-                          }}
-                        >
+                        <div className="ui-segmented">
                           <button
                             type="button"
-                            className={`btn btn-xs ${liveMode === 'desktop' ? 'btn-primary' : 'btn-ghost'}`}
+                            className={`ui-segmented-btn ${liveMode === 'desktop' ? 'active' : ''}`}
                             onClick={() => handleSwitchLiveMode('desktop')}
                             title="Switch to External Desktop Mode Display (16:9 1080p landscape)"
-                            style={{
-                              padding: '2px 8px',
-                              height: '22px',
-                              fontSize: '10px',
-                              fontWeight: liveMode === 'desktop' ? 700 : 500,
-                              background: liveMode === 'desktop' ? '#2563eb' : 'transparent',
-                              color: liveMode === 'desktop' ? '#fff' : '#8b949e',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              border: 'none',
-                              cursor: 'pointer',
-                            }}
+                            style={{ padding: '2px 7px', fontSize: '10px' }}
                           >
-                            <Monitor size={11} />
-                            DESKTOP
+                            <Monitor size={10} />
+                            <span>Desktop</span>
                           </button>
                           <button
                             type="button"
-                            className={`btn btn-xs ${liveMode === 'phone' ? 'btn-primary' : 'btn-ghost'}`}
+                            className={`ui-segmented-btn ${liveMode === 'phone' ? 'active' : ''}`}
                             onClick={() => handleSwitchLiveMode('phone')}
                             title="Switch to Phone Display (9:20 portrait mirror)"
-                            style={{
-                              padding: '2px 8px',
-                              height: '22px',
-                              fontSize: '10px',
-                              fontWeight: liveMode === 'phone' ? 700 : 500,
-                              background: liveMode === 'phone' ? '#2563eb' : 'transparent',
-                              color: liveMode === 'phone' ? '#fff' : '#8b949e',
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '4px',
-                              border: 'none',
-                              cursor: 'pointer',
-                            }}
+                            style={{ padding: '2px 7px', fontSize: '10px' }}
                           >
-                            <Smartphone size={11} />
-                            PHONE
+                            <Smartphone size={10} />
+                            <span>Phone</span>
                           </button>
                         </div>
                         <button
                           type="button"
-                          className="btn btn-xs"
+                          className="ui-icon-btn"
                           onClick={async () => {
                             try {
                               await fetch(`${API_BASE}/api/device/unlock-phone`, {
@@ -5787,24 +5680,13 @@ function AppContent() {
                             } catch {}
                           }}
                           title="Wake Phone Screen (Display #0) & Unlock Android OS Lockscreen using Phone PIN 1213 (Never 2992)"
-                          style={{
-                            padding: '2px 8px',
-                            height: '22px',
-                            fontSize: '10px',
-                            fontWeight: 600,
-                            background: 'rgba(14, 165, 233, 0.16)',
-                            border: '1px solid rgba(56, 189, 248, 0.45)',
-                            color: '#38bdf8',
-                            borderRadius: '4px',
-                            marginLeft: '4px',
-                            cursor: 'pointer',
-                          }}
+                          style={{ height: '22px', fontSize: '10px', color: 'var(--color-cyan)' }}
                         >
-                          🔓 Unlock Phone (1213)
+                          Unlock Phone (1213)
                         </button>
                         <button
                           type="button"
-                          className="btn btn-xs"
+                          className="ui-icon-btn"
                           onClick={async () => {
                             try {
                               const res = await fetch(`${API_BASE}/api/device/auto-pin`, {
@@ -5850,42 +5732,27 @@ function AppContent() {
                             } catch {}
                           }}
                           title="Authenticate Microsoft Teams Passcode using Teams PIN 2992 (Dismisses biometric prompt -> enters 2992 on Teams PIN screen)"
-                          style={{
-                            padding: '2px 8px',
-                            height: '22px',
-                            fontSize: '10px',
-                            fontWeight: 600,
-                            background: 'rgba(245, 158, 11, 0.16)',
-                            border: '1px solid rgba(251, 191, 36, 0.45)',
-                            color: '#fbbf24',
-                            borderRadius: '4px',
-                            marginLeft: '4px',
-                            cursor: 'pointer',
-                          }}
+                          style={{ height: '22px', fontSize: '10px', color: '#fbbf24' }}
                         >
-                          🔑 Teams PIN (2992)
+                          Teams PIN (2992)
                         </button>
                       </div>
 
-                      {/* Yellow Arrow 1 Target: Actuator Progress */}
-                      <div className="actuator-progress-bar">
-                        <Activity size={12} color="#00ff9d" />
-                        <span>Actuator Progress:</span>
-                        <strong style={{ color: '#ffa657' }}>
-                          Capturing page {telemetry.current_page || frames.length || 1} (Target Top: Ln {telemetry.current_bottom_line ? telemetry.current_bottom_line + 1 : (documentData.max_line ? documentData.max_line + 1 : 50)} of {activeProject?.target_total_lines || telemetry.target_total_lines || 9953})
-                        </strong>
-                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <div className="actuator-progress-bar" style={{ fontSize: '10px' }}>
+                          <Activity size={11} color="var(--color-primary)" />
+                          <span style={{ color: 'var(--text-muted)' }}>Pg {telemetry.current_page || frames.length || 1} &middot; Target Ln {telemetry.current_bottom_line ? telemetry.current_bottom_line + 1 : (documentData.max_line ? documentData.max_line + 1 : 50)}/{activeProject?.target_total_lines || telemetry.target_total_lines || 9953}</span>
+                        </div>
 
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <button
                           type="button"
                           className={`live-ai-boxes-btn ${showBoundingBoxes ? 'active' : ''}`}
                           onClick={() => setShowBoundingBoxes(p => !p)}
-                          style={{ padding: '2px 8px', height: '24px', fontSize: '10px' }}
+                          style={{ padding: '2px 7px', height: '22px', fontSize: '10px' }}
                           title="Toggle Content Framing Overlays"
                         >
                           {showBoundingBoxes ? <Eye size={10} /> : <EyeOff size={10} />}
-                          <span>CONTENT FRAMING</span>
+                          <span>Framing</span>
                         </button>
                       </div>
                     </div>
@@ -6070,229 +5937,240 @@ function AppContent() {
                 />
               </div>
 
-              <div className="panel-sub-bar">
-                <button className={`btn btn-sm ${filterMode === 'all' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilterMode('all')} style={{ padding: '2px 8px', fontSize: '10.5px' }}>All ({documentData.total_lines})</button>
-                <button className={`btn btn-sm ${filterMode === 'issues' ? 'btn-primary' : 'btn-outline'}`} onClick={() => setFilterMode('issues')} style={{ padding: '2px 8px', fontSize: '10.5px' }}>Issues ({documentData.issue_count})</button>
-                <button
-                  type="button"
-                  className="btn-download-action variant-markdown"
-                  onClick={() => handleExportMarkdown()}
-                  disabled={isExportingMarkdown || documentData.total_lines === 0}
-                  title={`Save entire contents of verified lines as Markdown (.md) file • Downloaded ${activeProject?.markdown_download_count ?? 0} time(s)`}
-                  style={{ padding: '2px 8px', fontSize: '10.5px' }}
-                >
-                  <Download size={11} color="#00ff9d" />
-                  <span>{isExportingMarkdown ? 'Saving...' : 'Save MD'}</span>
-                  <span className="download-counter-badge">{activeProject?.markdown_download_count ?? 0}</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={() => setIsOcrReportOpen(true)}
-                  title="Open OCR Verified Lines & Precision Diagnostics Report Modal"
-                  style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '2px 8px', fontSize: '10.5px', color: '#58a6ff', borderColor: '#58a6ff55' }}
-                >
-                  <FileText size={11} color="#58a6ff" />
-                  <span>OCR Report</span>
-                </button>
+              {/* Consolidated Filter, Search & Actions Toolbar */}
+              <div className="panel-sub-bar" style={{ justifyContent: 'space-between', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flex: 1, minWidth: '180px' }}>
+                  <div className="ui-segmented">
+                    <button type="button" className={`ui-segmented-btn ${filterMode === 'all' ? 'active' : ''}`} onClick={() => setFilterMode('all')} style={{ padding: '2px 7px', fontSize: '10.5px' }}>All ({documentData.total_lines})</button>
+                    <button type="button" className={`ui-segmented-btn ${filterMode === 'issues' ? 'active' : ''}`} onClick={() => setFilterMode('issues')} style={{ padding: '2px 7px', fontSize: '10.5px' }}>Issues ({documentData.issue_count})</button>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flex: 1, minWidth: '100px' }}>
+                    <Search size={12} color="var(--text-muted)" />
+                    <input type="text" className="search-input" placeholder="Search lines..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} style={{ padding: '3px 7px', fontSize: '10.5px' }} />
+                  </div>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className={`ui-icon-btn ${showLinesWindowBar ? 'active' : ''}`}
+                    onClick={() => setShowLinesWindowBar(p => !p)}
+                    title="Toggle line window pagination and follow controls"
+                    style={{ height: '22px', fontSize: '10px', fontFamily: 'var(--font-mono)' }}
+                  >
+                    <span>Ln {lazyFromLine}–{lazyToLine}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-download-action variant-markdown"
+                    onClick={() => handleExportMarkdown()}
+                    disabled={isExportingMarkdown || documentData.total_lines === 0}
+                    title={`Save entire contents of verified lines as Markdown (.md) file • Downloaded ${activeProject?.markdown_download_count ?? 0} time(s)`}
+                    style={{ padding: '2px 7px', fontSize: '10px' }}
+                  >
+                    <Download size={10} />
+                    <span>{isExportingMarkdown ? 'Saving...' : 'Save MD'}</span>
+                    <span className="download-counter-badge">{activeProject?.markdown_download_count ?? 0}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-icon-btn"
+                    onClick={() => setIsOcrReportOpen(true)}
+                    title="Open OCR Verified Lines & Precision Diagnostics Report Modal"
+                    style={{ height: '22px', fontSize: '10px', color: 'var(--color-cyan)' }}
+                  >
+                    <FileText size={10} />
+                    <span>Report</span>
+                  </button>
+                </div>
               </div>
 
-                    {/* Lazy Loaded Lines Window Bar */}
-                    <div style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      background: 'rgba(15, 23, 42, 0.75)',
-                      borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-                      padding: '4px 10px',
-                      fontSize: '11px',
-                      gap: '8px',
-                      flexWrap: 'wrap'
-                    }}>
-                      {/* Left: Window Range Jump & Inputs */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span style={{ color: '#8b949e', fontWeight: 600, fontSize: '10px' }}>WINDOW:</span>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '2px', color: '#c9d1d9' }}>
-                          <span style={{ fontSize: '10px', color: '#8b949e' }}>From</span>
-                          <input
-                            type="number"
-                            value={lazyFromInput}
-                            onChange={e => setLazyFromInput(e.target.value)}
-                            onKeyDown={e => {
-                              if (e.key === 'Enter') {
-                                const f = parseInt(lazyFromInput);
-                                const t = parseInt(lazyToInput);
-                                if (!isNaN(f)) {
-                                  setFollowCurrentProcess(false);
-                                  fetchLazyLines(f, !isNaN(t) ? t : f + lazyWindowSize - 1, false);
-                                }
-                              }
-                            }}
-                            style={{
-                              width: '58px', height: '20px', padding: '1px 4px',
-                              background: '#0d1117', border: '1px solid #30363d',
-                              borderRadius: '3px', color: '#58a6ff', fontSize: '11px',
-                              fontFamily: 'monospace', fontWeight: 600
-                            }}
-                            title="Start line number to lazy load from local DB"
-                          />
-                        </label>
-                        <label style={{ display: 'flex', alignItems: 'center', gap: '2px', color: '#c9d1d9' }}>
-                          <span style={{ fontSize: '10px', color: '#8b949e' }}>To</span>
-                          <input
-                            type="number"
-                            value={lazyToInput}
-                            onChange={e => setLazyToInput(e.target.value)}
-                            onKeyDown={e => {
-                              if (e.key === 'Enter') {
-                                const f = parseInt(lazyFromInput);
-                                const t = parseInt(lazyToInput);
-                                if (!isNaN(t)) {
-                                  setFollowCurrentProcess(false);
-                                  fetchLazyLines(!isNaN(f) ? f : Math.max(1, t - lazyWindowSize + 1), t, false);
-                                }
-                              }
-                            }}
-                            style={{
-                              width: '58px', height: '20px', padding: '1px 4px',
-                              background: '#0d1117', border: '1px solid #30363d',
-                              borderRadius: '3px', color: '#3fb950', fontSize: '11px',
-                              fontFamily: 'monospace', fontWeight: 600
-                            }}
-                            title="End line number to lazy load from local DB"
-                          />
-                        </label>
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-outline"
-                          onClick={() => {
-                            const f = parseInt(lazyFromInput);
-                            const t = parseInt(lazyToInput);
+              {/* Collapsible Lazy Loaded Lines Window Bar */}
+              {showLinesWindowBar && (
+              <div style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                background: 'var(--bg-surface)',
+                borderBottom: '1px solid var(--border-color)',
+                padding: '4px 10px',
+                fontSize: '10.5px',
+                gap: '8px',
+                flexWrap: 'wrap'
+              }}>
+                {/* Left: Window Range Jump & Inputs */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                  <span style={{ color: 'var(--text-muted)', fontWeight: 600, fontSize: '10px' }}>WINDOW:</span>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '3px', color: 'var(--text-secondary)' }}>
+                    <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>From</span>
+                    <input
+                      type="number"
+                      value={lazyFromInput}
+                      onChange={e => setLazyFromInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          const f = parseInt(lazyFromInput);
+                          const t = parseInt(lazyToInput);
+                          if (!isNaN(f)) {
                             setFollowCurrentProcess(false);
-                            fetchLazyLines(!isNaN(f) ? f : 1, !isNaN(t) ? t : 50, false);
-                          }}
-                          style={{ height: '20px', padding: '0 6px', fontSize: '10px', color: '#58a6ff', borderColor: '#58a6ff44' }}
-                          title="Load lines from local database"
-                        >
-                          Go
-                        </button>
-                        <select
-                          value={lazyWindowSize}
-                          onChange={e => {
-                            const newSz = parseInt(e.target.value) || 50;
-                            setLazyWindowSize(newSz);
-                            fetchLazyLines(lazyFromLine, lazyFromLine + newSz - 1, false);
-                          }}
-                          style={{
-                            height: '20px', padding: '0 4px', fontSize: '10px',
-                            background: '#0d1117', border: '1px solid #30363d',
-                            borderRadius: '3px', color: '#8b949e', cursor: 'pointer'
-                          }}
-                          title="Number of lines per lazy window"
-                        >
-                          <option value="25">25 lines</option>
-                          <option value="50">50 lines</option>
-                          <option value="100">100 lines</option>
-                        </select>
-                      </div>
+                            fetchLazyLines(f, !isNaN(t) ? t : f + lazyWindowSize - 1, false);
+                          }
+                        }
+                      }}
+                      style={{
+                        width: '56px', height: '20px', padding: '1px 4px',
+                        background: 'var(--bg-main)', border: '1px solid var(--border-color)',
+                        borderRadius: '3px', color: 'var(--color-cyan)', fontSize: '10.5px',
+                        fontFamily: 'var(--font-mono)', fontWeight: 600
+                      }}
+                      title="Start line number to lazy load from local DB"
+                    />
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '3px', color: 'var(--text-secondary)' }}>
+                    <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>To</span>
+                    <input
+                      type="number"
+                      value={lazyToInput}
+                      onChange={e => setLazyToInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          const f = parseInt(lazyFromInput);
+                          const t = parseInt(lazyToInput);
+                          if (!isNaN(t)) {
+                            setFollowCurrentProcess(false);
+                            fetchLazyLines(!isNaN(f) ? f : Math.max(1, t - lazyWindowSize + 1), t, false);
+                          }
+                        }
+                      }}
+                      style={{
+                        width: '56px', height: '20px', padding: '1px 4px',
+                        background: 'var(--bg-main)', border: '1px solid var(--border-color)',
+                        borderRadius: '3px', color: 'var(--color-primary)', fontSize: '10.5px',
+                        fontFamily: 'var(--font-mono)', fontWeight: 600
+                      }}
+                      title="End line number to lazy load from local DB"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="ui-icon-btn"
+                    onClick={() => {
+                      const f = parseInt(lazyFromInput);
+                      const t = parseInt(lazyToInput);
+                      setFollowCurrentProcess(false);
+                      fetchLazyLines(!isNaN(f) ? f : 1, !isNaN(t) ? t : 50, false);
+                    }}
+                    style={{ height: '20px', fontSize: '10px' }}
+                    title="Load lines from local database"
+                  >
+                    Go
+                  </button>
+                  <select
+                    value={lazyWindowSize}
+                    onChange={e => {
+                      const newSz = parseInt(e.target.value) || 50;
+                      setLazyWindowSize(newSz);
+                      fetchLazyLines(lazyFromLine, lazyFromLine + newSz - 1, false);
+                    }}
+                    style={{
+                      height: '20px', padding: '0 4px', fontSize: '10px',
+                      background: 'var(--bg-main)', border: '1px solid var(--border-color)',
+                      borderRadius: '3px', color: 'var(--text-muted)', cursor: 'pointer'
+                    }}
+                    title="Number of lines per lazy window"
+                  >
+                    <option value="25">25 lines</option>
+                    <option value="50">50 lines</option>
+                    <option value="100">100 lines</option>
+                  </select>
+                </div>
 
-                      {/* Center: Navigation Pagers */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-outline"
-                          onClick={() => {
-                            setFollowCurrentProcess(false);
-                            const nextFrom = Math.max(1, lazyFromLine - lazyWindowSize);
-                            const nextTo = Math.max(lazyWindowSize, lazyToLine - lazyWindowSize);
-                            fetchLazyLines(nextFrom, nextTo, false);
-                          }}
-                          disabled={lazyFromLine <= (documentData.min_line || 1)}
-                          style={{ height: '20px', padding: '0 6px', fontSize: '10px' }}
-                          title="Previous page slice from local DB"
-                        >
-                          ◀ Prev {lazyWindowSize}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-outline"
-                          onClick={() => {
-                            setFollowCurrentProcess(false);
-                            const nextFrom = lazyFromLine + lazyWindowSize;
-                            const nextTo = lazyToLine + lazyWindowSize;
-                            fetchLazyLines(nextFrom, nextTo, false);
-                          }}
-                          disabled={lazyToLine >= (documentData.max_line || 1)}
-                          style={{ height: '20px', padding: '0 6px', fontSize: '10px' }}
-                          title="Next page slice from local DB"
-                        >
-                          Next {lazyWindowSize} ▶
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-ghost"
-                          onClick={() => {
-                            setFollowCurrentProcess(false);
-                            const minL = documentData.min_line || 1;
-                            fetchLazyLines(minL, minL + lazyWindowSize - 1, false);
-                          }}
-                          style={{ height: '20px', padding: '0 5px', fontSize: '10px', color: '#8b949e' }}
-                          title="Jump to first line in project"
-                        >
-                          Top
-                        </button>
-                        <button
-                          type="button"
-                          className="btn btn-xs btn-ghost"
-                          onClick={() => {
-                            setFollowCurrentProcess(false);
-                            const maxL = documentData.max_line || 1;
-                            fetchLazyLines(Math.max(1, maxL - lazyWindowSize + 1), maxL, false);
-                          }}
-                          style={{ height: '20px', padding: '0 5px', fontSize: '10px', color: '#8b949e' }}
-                          title="Jump to latest line in project"
-                        >
-                          End
-                        </button>
-                      </div>
+                {/* Center: Navigation Pagers */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <button
+                    type="button"
+                    className="ui-icon-btn"
+                    onClick={() => {
+                      setFollowCurrentProcess(false);
+                      const nextFrom = Math.max(1, lazyFromLine - lazyWindowSize);
+                      const nextTo = Math.max(lazyWindowSize, lazyToLine - lazyWindowSize);
+                      fetchLazyLines(nextFrom, nextTo, false);
+                    }}
+                    disabled={lazyFromLine <= (documentData.min_line || 1)}
+                    style={{ height: '20px', fontSize: '10px' }}
+                    title="Previous page slice from local DB"
+                  >
+                    Prev {lazyWindowSize}
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-icon-btn"
+                    onClick={() => {
+                      setFollowCurrentProcess(false);
+                      const nextFrom = lazyFromLine + lazyWindowSize;
+                      const nextTo = lazyToLine + lazyWindowSize;
+                      fetchLazyLines(nextFrom, nextTo, false);
+                    }}
+                    disabled={lazyToLine >= (documentData.max_line || 1)}
+                    style={{ height: '20px', fontSize: '10px' }}
+                    title="Next page slice from local DB"
+                  >
+                    Next {lazyWindowSize}
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-icon-btn"
+                    onClick={() => {
+                      setFollowCurrentProcess(false);
+                      const minL = documentData.min_line || 1;
+                      fetchLazyLines(minL, minL + lazyWindowSize - 1, false);
+                    }}
+                    style={{ height: '20px', fontSize: '10px' }}
+                    title="Jump to first line in project"
+                  >
+                    Top
+                  </button>
+                  <button
+                    type="button"
+                    className="ui-icon-btn"
+                    onClick={() => {
+                      setFollowCurrentProcess(false);
+                      const maxL = documentData.max_line || 1;
+                      fetchLazyLines(Math.max(1, maxL - lazyWindowSize + 1), maxL, false);
+                    }}
+                    style={{ height: '20px', fontSize: '10px' }}
+                    title="Jump to latest line in project"
+                  >
+                    End
+                  </button>
+                </div>
 
-                      {/* Right: Follow Current Capture & Loading Status */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <button
-                          type="button"
-                          className={`btn btn-xs ${followCurrentProcess ? 'btn-primary' : 'btn-outline'}`}
-                          onClick={() => {
-                            const nextFollow = !followCurrentProcess;
-                            setFollowCurrentProcess(nextFollow);
-                            if (nextFollow) fetchLazyLines(undefined, undefined, true);
-                          }}
-                          style={{
-                            height: '20px', padding: '0 7px', fontSize: '10px', fontWeight: 600,
-                            display: 'flex', alignItems: 'center', gap: '4px',
-                            background: followCurrentProcess ? 'rgba(0, 255, 157, 0.18)' : undefined,
-                            borderColor: followCurrentProcess ? '#00ff9d88' : undefined,
-                            color: followCurrentProcess ? '#00ff9d' : '#8b949e'
-                          }}
-                          title={followCurrentProcess
-                            ? "Auto-following active capture position (showing current frame's lines from local DB). Click to detach."
-                            : "Manual window viewing. Click to auto-follow active capture / rescan position."}
-                        >
-                          <span style={{
-                            width: '6px', height: '6px', borderRadius: '50%',
-                            background: followCurrentProcess ? '#00ff9d' : '#8b949e',
-                            boxShadow: followCurrentProcess ? '0 0 6px #00ff9d' : 'none'
-                          }} />
-                          <span>{followCurrentProcess ? 'FOLLOWING PROCESS' : 'FOLLOW PROCESS'}</span>
-                        </button>
-                        {isLoadingLazyLines && (
-                          <RefreshCw size={10} color="#58a6ff" className="spin" />
-                        )}
-                        <span style={{ fontSize: '10px', color: '#8b949e', fontFamily: 'monospace' }}>
-                          Ln {lazyFromLine}–{lazyToLine} of {documentData.total_lines}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="filter-bar"><Search size={14} color="#8b949e" /><input type="text" className="search-input" placeholder="Search lines..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)} /></div>
+                {/* Right: Follow Current Capture & Loading Status */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <button
+                    type="button"
+                    className={`ui-pill ${followCurrentProcess ? 'ui-pill-primary' : ''}`}
+                    onClick={() => {
+                      const nextFollow = !followCurrentProcess;
+                      setFollowCurrentProcess(nextFollow);
+                      if (nextFollow) fetchLazyLines(undefined, undefined, true);
+                    }}
+                    style={{ cursor: 'pointer', fontSize: '9.5px' }}
+                    title={followCurrentProcess
+                      ? "Auto-following active capture position (showing current frame's lines from local DB). Click to detach."
+                      : "Manual window viewing. Click to auto-follow active capture / rescan position."}
+                  >
+                    <span style={{
+                      width: '5px', height: '5px', borderRadius: '50%',
+                      background: followCurrentProcess ? 'var(--color-primary)' : 'var(--text-muted)'
+                    }} />
+                    <span>{followCurrentProcess ? 'Following' : 'Follow'}</span>
+                  </button>
+                  {isLoadingLazyLines && (
+                    <RefreshCw size={10} color="var(--color-cyan)" className="spin" />
+                  )}
+                </div>
+              </div>
+              )}
                     <VirtualizedLineViewer
                       apiBase={API_BASE}
                       projectId={activeProject?.id}
@@ -6424,21 +6302,17 @@ function AppContent() {
               </div>
 
               {/* Right: Screen Preparation (Maximize + Edit + Dark) & 1-Click Project Creation */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
                   className="btn btn-sm btn-outline"
                   onClick={handlePrepareMarkdownEditor}
                   disabled={isPreparingScreen}
-                  title="Maximizes floating markdown editor window (□), switches to Edit Mode (pencil) and Dark Mode (moon)"
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: '5px',
-                    padding: '5px 10px', fontSize: '11px', fontWeight: 700,
-                    borderColor: '#c084fc', color: '#e9d5ff', background: 'rgba(168, 85, 247, 0.14)'
-                  }}
+                  title="Maximizes floating markdown editor window, switches to Edit Mode and Dark Mode"
+                  style={{ padding: '4px 9px', fontSize: '11px' }}
                 >
-                  <Maximize2 size={12} color="#c084fc" />
-                  <span>{isPreparingScreen ? 'Preparing Screen...' : '□ Maximize + Edit + Dark Mode'}</span>
+                  <Maximize2 size={11} color="var(--color-purple)" />
+                  <span>{isPreparingScreen ? 'Preparing...' : 'Maximize + Edit + Dark'}</span>
                 </button>
 
                 <button
@@ -6446,49 +6320,42 @@ function AppContent() {
                   className="btn btn-sm btn-outline"
                   onClick={() => handleTransitionNextPart(false)}
                   disabled={isTransitioningNextPart}
-                  title="Clicks top-left Back Arrow (<-) to return to Teams folder list, opens the next part in sequence, and maximizes editor in Edit + Dark Mode"
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: '5px',
-                    padding: '5px 10px', fontSize: '11px', fontWeight: 700,
-                    borderColor: '#38bdf8', color: '#38bdf8', background: 'rgba(56, 189, 248, 0.1)'
-                  }}
+                  title="Clicks top-left Back Arrow to return to Teams folder list, opens the next part in sequence, and maximizes editor in Edit + Dark Mode"
+                  style={{ padding: '4px 9px', fontSize: '11px' }}
                 >
-                  <span>{isTransitioningNextPart ? 'Opening Next Part...' : '← Exit & Open Next Part'}</span>
+                  <span>{isTransitioningNextPart ? 'Opening Next...' : 'Exit & Next Part'}</span>
                 </button>
 
                 {/* Inline Project Name & 1-Click Create / Create & Start Loop */}
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#0d1117', border: '1px solid #30363d', borderRadius: '6px', padding: '3px 6px' }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', padding: '2px 5px' }}>
                   <input
                     type="text"
                     value={startupProjectName}
                     onChange={e => { setStartupProjectName(e.target.value); setStartupNameTouched(true); }}
                     placeholder={alignmentData.file_name || 'Project Name (e.g. part1.md)...'}
                     style={{
-                      width: '220px', background: 'transparent', border: 'none', color: '#f0f6fc',
-                      fontSize: '11.5px', fontFamily: 'monospace', outline: 'none'
+                      width: '190px', background: 'transparent', border: 'none', color: 'var(--text-main)',
+                      fontSize: '11px', fontFamily: 'var(--font-mono)', outline: 'none'
                     }}
                   />
                   <button
                     type="button"
                     className="btn btn-sm btn-outline"
                     onClick={() => handleCreateProject(startupProjectName || alignmentData.file_name || 'Markdown_Capture_Part1.md', false)}
-                    style={{ padding: '4px 10px', fontSize: '11px', fontWeight: 700, color: '#58a6ff', borderColor: '#58a6ff66' }}
+                    style={{ padding: '3px 8px', fontSize: '10.5px' }}
                   >
-                    <Plus size={12} />
-                    <span>Create Project</span>
+                    <Plus size={11} />
+                    <span>Create</span>
                   </button>
                   <button
                     type="button"
                     className="btn btn-sm btn-primary"
                     onClick={() => handleCreateProject(startupProjectName || alignmentData.file_name || 'Markdown_Capture_Part1.md', true)}
-                    style={{
-                      padding: '4px 12px', fontSize: '11px', fontWeight: 700,
-                      background: '#059669', borderColor: '#10b981', display: 'flex', alignItems: 'center', gap: '5px'
-                    }}
+                    style={{ padding: '3px 9px', fontSize: '10.5px' }}
                     title="Creates project for current markdown file and immediately starts continuous capture loop (with automatic multi-part progression)"
                   >
-                    <Zap size={12} />
-                    <span>Create &amp; Run Loop</span>
+                    <Zap size={11} />
+                    <span>Create &amp; Run</span>
                   </button>
                 </div>
 
@@ -6500,7 +6367,7 @@ function AppContent() {
                   title="Toggle Content Framing Overlays on Live Mobile View"
                 >
                   {showBoundingBoxes ? <Eye size={11} /> : <EyeOff size={11} />}
-                  <span>FRAMING</span>
+                  <span>Framing</span>
                 </button>
               </div>
             </div>

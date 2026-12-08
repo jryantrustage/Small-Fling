@@ -74,7 +74,10 @@ enum class DeviceModel(
         fun fromString(str: String?): DeviceModel {
             val s = (str ?: "").trim().lowercase()
             return entries.firstOrNull {
-                it.id == s || it.name.equals(s, ignoreCase = true) || (s.contains("pixel_8") || s.contains("pixel 8")) && it == PIXEL_8 || (s.contains("pixel_10") || s.contains("pixel 10")) && it == PIXEL_10
+                it.id == s ||
+                    it.name.equals(s, ignoreCase = true) ||
+                    ((s.contains("pixel_8") || s.contains("pixel 8")) && it == PIXEL_8) ||
+                    ((s.contains("pixel_10") || s.contains("pixel 10")) && it == PIXEL_10)
             } ?: AUTO
         }
     }

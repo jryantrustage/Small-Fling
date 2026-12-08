@@ -76,22 +76,19 @@ Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/device/navigate-o
 
 ## Utility Scripts
 
-The CLI script [scripts/navigate_teams_markdown.py](./scripts/navigate_teams_markdown.py) provides four subcommands (all writing structured JSON results to `--output`):
+The CLI script [scripts/navigate_teams_markdown.py](./scripts/navigate_teams_markdown.py) provides five subcommands (all writing structured, JSON-safe results to `--output` and enforcing strict `1213` vs `2992` PIN separation):
 
-### 1. `full-run`
-Opens Teams on the Desktop Display, handles the Teams PIN `2992` prompt if shown, navigates `"OneDrive"` $\rightarrow$ `"Markdowns"` $\rightarrow$ `"ficus-platform"` $\rightarrow$ `<bundle>` $\rightarrow$ `<file>`, and assures the Markdown editor is in Fullscreen + Dark Mode + Edit Mode.
+### 1. `unlock-phone`
+Wakes Phone Screen (`Display #0`) and unlocks the Android OS Phone Lockscreen strictly with Phone Unlock PIN `1213` (refuses `2992`).
 
 ```powershell
-python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py full-run `
-  --bundle "DIXUI_impact_26-11-05-9-43pm" `
-  --file "DIXUI_impact_26-11-05-9-43pm_part5.md" `
-  --part 5 `
-  --pin 2992 `
-  --output storage/nav_full_run.json
+python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py unlock-phone `
+  --phone-pin 1213 `
+  --output storage/phone_unlock.json
 ```
 
 ### 2. `auth-teams-pin`
-Checks the Desktop Display screenshot via `detect_teams_auth_or_fingerprint_screen_cv` and, if Teams is prompting for authentication (Blank White Teams Fingerprint screen or `"Enter your PIN"`), sends `Escape` (if needed) and enters PIN `2992` on the Desktop Display.
+Checks the Desktop Display screenshot via `detect_teams_auth_or_fingerprint_screen_cv` and, if Teams is prompting for authentication (Blank White Teams Fingerprint screen or `"Enter your PIN"`), sends `Escape` (if needed) and enters Teams Passcode `2992` strictly on the external Desktop Display (refuses `1213` and refuses `Display #0`).
 
 ```powershell
 python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py auth-teams-pin `
@@ -100,32 +97,46 @@ python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_m
 ```
 
 ### 3. `navigate`
-Navigates from the Teams app through `"OneDrive"` $\rightarrow$ `"Markdowns"` $\rightarrow$ `"ficus-platform"` $\rightarrow$ `<bundle>` $\rightarrow$ `<file>`, handling any Teams PIN `2992` prompt along the way.
+Navigates from the Teams app on the external Desktop Display through `"OneDrive"` $\rightarrow$ `"Markdowns"` $\rightarrow$ `"ficus-platform"` $\rightarrow$ `<bundle>` $\rightarrow$ `<file>`, handling any Teams PIN `2992` prompt along the way.
 
 ```powershell
 python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py navigate `
   --bundle "DIXUI_impact_26-11-05-9-43pm" `
   --file "DIXUI_impact_26-11-05-9-43pm_part5.md" `
   --part 5 `
+  --pin 2992 `
   --output storage/nav_only.json
 ```
 
 ### 4. `prepare-editor`
-Verifies and enforces that the open Teams Markdown editor on the Desktop Display is maximized to **Fullscreen**, switched to **Dark Mode**, and in **Single-Pane Edit Mode** (and checks the Undo `↶` button state).
+Verifies and enforces that the open Teams Markdown editor on the Desktop Display is maximized to **Fullscreen**, switched to **Dark Mode**, and in **Single-Pane Edit Mode** (checking Undo `↶` button state while preserving native `131` DPI on `1280x1024`).
 
 ```powershell
 python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py prepare-editor `
   --output storage/prepare_editor.json
 ```
 
+### 5. `full-run`
+Runs the complete end-to-end sequence: Phone Wake/Unlock (`1213` on `Display #0`) $\rightarrow$ Teams Passcode auth (`2992` on Desktop Display if prompted) $\rightarrow$ OneDrive path navigation (`"OneDrive"` $\rightarrow$ `"Markdowns"` $\rightarrow$ `"ficus-platform"` $\rightarrow$ `<bundle>` $\rightarrow$ `<file>`) $\rightarrow$ Fullscreen + Dark Mode + Single-Pane Edit Mode assurance.
+
+```powershell
+python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py full-run `
+  --bundle "DIXUI_impact_26-11-05-9-43pm" `
+  --file "DIXUI_impact_26-11-05-9-43pm_part5.md" `
+  --part 5 `
+  --phone-pin 1213 `
+  --pin 2992 `
+  --output storage/nav_full_run.json
+```
+
 ---
 
 ## Key Codebase References
 
-- [`navigate_teams_onedrive_path_to_markdown`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py#L1697-L1995): Core OCR + UI Automator multi-hop navigator in [`server/services/ui_automator_service.py`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py).
-- [`prepare_markdown_editor_window`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py#L465-L610): Enforces Fullscreen, Dark Mode, and Single-Pane Edit Mode.
-- [`detect_teams_auth_or_fingerprint_screen_cv`](file:///c:/Projects/Small-Fling/server/services/adb_service.py#L809-L968) & [`auto_handle_pin_authentication`](file:///c:/Projects/Small-Fling/server/services/adb_service.py#L1099-L1272): Safe Teams PIN `2992` handler in [`server/services/adb_service.py`](file:///c:/Projects/Small-Fling/server/services/adb_service.py).
-- [`MarkdownFileChangeNode`](file:///c:/Projects/Small-Fling/server/dag_nodes/markdown_file_change_node.py#L23-L190): DAG Node 0 (`0. Markdown File Change`) that orchestrates folder scanning and automatic multi-part transitions.
+- [`navigate_teams_onedrive_path_to_markdown`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py#L2328-L2632): Core OCR + UI Automator multi-hop navigator in [`server/services/ui_automator_service.py`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py).
+- [`prepare_markdown_editor_window`](file:///c:/Projects/Small-Fling/server/services/ui_automator_service.py#L464-L610): Enforces Fullscreen, Dark Mode, and Single-Pane Edit Mode without altering native `131` DPI.
+- [`detect_teams_auth_or_fingerprint_screen_cv`](file:///c:/Projects/Small-Fling/server/services/adb_service.py#L1196-L1355), [`auto_handle_pin_authentication`](file:///c:/Projects/Small-Fling/server/services/adb_service.py#L1584-L1760), & [`unlock_phone_screen_1213`](file:///c:/Projects/Small-Fling/server/services/adb_service.py#L1962-L2120): Safe dual-PIN handlers (`1213` on Display #0 vs `2992` on Desktop Display) in [`server/services/adb_service.py`](file:///c:/Projects/Small-Fling/server/services/adb_service.py).
+- [`MarkdownFileChangeNode`](file:///c:/Projects/Small-Fling/server/dag_nodes/markdown_file_change_node.py#L24-L306): DAG Node 0 (`0. Markdown File Change`) that orchestrates folder scanning and automatic multi-part transitions.
 
 ---
 

@@ -1,9 +1,9 @@
-```>>>
 body {
     font-family: "GTAmerica", "Helvetica", sans-serif;
     font-size: 14px;
-    margin: O;
+    margin: 0;
     overflow-x: hidden;
+    color: #262c30;
 }
 
 .hps-row {
@@ -12,115 +12,146 @@ body {
 
 .hps-submit-row {
     padding-right: 24px;
-    display: block;
-    justify-content: space-evenly;
-    gap: 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-top: 16px;
     margin-bottom: 12px;
+}
 
-    @media ((max-width: 374px) {
+@media (max-width: 374px) {
+    .hps-submit-row {
         flex-direction: column;
-        gap: Opx;
+        gap: 8px;
     }
 }
 
 .hps-custom-first-row {
-  padding-top: Opx;
+    padding-top: 0px;
 }
-.hps-custom {
-  display: flex;
-  flex-direction: column;
 
-  ＆ label {
-    padding-top: Opx;
-  }
+.hps-custom {
+    display: flex;
+    flex-direction: column;
 }
+
+.hps-custom label {
+    padding-top: 0px;
+}
+
 .hps-custom-multifield {
-  display: block;
-  flex-wrap: wrap;
-  gap: 0px 16px;
-  margin-right: 48px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0px 16px;
+    margin-right: 24px;
 }
 
 .hps-row-month-wrap {
-  overflow: visible;
-  width: 225px;
+    display: flex;
+    align-items: center;
+    overflow: visible;
+    width: 225px;
 }
 
-.creNameLabel, .creTypeLabel, .creNumberLabel, .creCVV2Label, .creExpirationLabel, .creZipCodeLabel {
+.creNameLabel,
+.creTypeLabel,
+.creNumberLabel,
+.creCVV2Label,
+.creExpirationLabel,
+.creZipCodeLabel {
     color: #576975;
-    margin-bottom: 8px;
-    padding-top: 24px;
+    margin-bottom: 6px;
+    padding-top: 16px;
     padding-right: 12px;
-    font-size: 14px;
+    font-size: 13px;
+    font-weight: 500;
 }
 
-.creNameField, .creNumberField, .creCVV2Field, .creZipCodeField {
+.creNameField,
+.creNumberField,
+.creCVV2Field,
+.creZipCodeField {
     font-family: "GTAmerica", "Helvetica", sans-serif;
     font-size: 14px;
-    background-color: #f3f5f5;
-    border: 1px solid #677178;
+    background-color: #f8fafc;
+    border: 1px solid #cbd5e1;
     border-radius: 10px;
-    padding-left: 12px;
-    padding-right: 12px;
-    margin-top: 8px;
-    height: 38px;
+    padding: 0px 12px;
+    margin-top: 4px;
+    height: 40px;
     color: #262c30;
-    padding-bottom: Opx;
-    padding-top: Opx;
-
-    &:focus {
-        outline: none;
-        border-color: #131515;
-        box-shadow: rgba(230, 234, 235, 0.2) -1px -4px 6px 0px inset;
-    }
-
-    &::placeholder {
-      color: #576975;
-    }
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
 
-.creTypeField, .creExpirationMonthField, .creExpirationYearField {
+.creNameField:focus,
+.creNumberField:focus,
+.creCVV2Field:focus,
+.creZipCodeField:focus {
+    outline: none;
+    background-color: #ffffff;
+    border-color: #193062;
+    box-shadow: 0 0 0 3px rgba(25, 48, 98, 0.12);
+}
+
+.creNameField::placeholder,
+.creNumberField::placeholder,
+.creCVV2Field::placeholder,
+.creZipCodeField::placeholder {
+    color: #64748b;
+}
+
+.creTypeField,
+.creExpirationMonthField,
+.creExpirationYearField {
     font-family: "GTAmerica", "Helvetica", sans-serif;
     appearance: none;
-    padding: 10px 12px;
+    padding: 8px 34px 8px 12px;
     border-radius: 10px;
     color: #262c30;
-    border: 1px solid #677178;
-    background-color: #f3f5f5;
+    border: 1px solid #cbd5e1;
+    background-color: #f8fafc;
     line-height: 20px;
     font-size: 14px;
-    padding-right: 34px;
-background-image:url('data:image/svg+xml,%3Csvg%20width%3D%2216%22%20height%3D%228%22%20viewB0x%3D%220%200%2016%208%22%20fi11%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.0rg%2F2000%2Fsvg%22%3E%0A%3Cpath%20d%3D%22M8.00122%205.50466L1.56015%200.337912L0.370117%201.56944L7.38694%207.1978L7.3882%207.1988L8.00092%207.6838L8.61431%207.19616L8.61516%207.19548L15.6324%201.56678L14.4452%200.337891L8.00122%205.50466Z%22%20fi11%3D%22%23262C30%22%2F%3E%0A%3C%2FsVg%3E');
+    background-image: url("data:image/svg+xml,%3Csvg%20width%3D%2216%22%20height%3D%228%22%20viewBox%3D%220%200%2016%208%22%20fill%3D%22none%22%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%3E%3Cpath%20d%3D%22M8.00122%205.50466L1.56015%200.337912L0.370117%201.56944L7.38694%207.1978L7.3882%207.1988L8.00092%207.6838L8.61431%207.19616L8.61516%207.19548L15.6324%201.56678L14.4452%200.337891L8.00122%205.50466Z%22%20fill%3D%22%23262C30%22%2F%3E%3C%2Fsvg%3E");
     background-repeat: no-repeat;
     background-position-x: calc(100% - 10px);
     background-position-y: 15px;
     height: 40px;
+    box-sizing: border-box;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+}
 
-    &:focus
-        outline: none;
-        border-color: #131515;
-        box-shadow: rgba(230, 234, 235, 0.2) -1px -4px 6px 0px inset;
-    }
+.creTypeField:focus,
+.creExpirationMonthField:focus,
+.creExpirationYearField:focus {
+    outline: none;
+    background-color: #ffffff;
+    border-color: #193062;
+    box-shadow: 0 0 0 3px rgba(25, 48, 98, 0.12);
 }
 
 .creCVV2whatLink {
     color: #576975;
-    margin-left: 2px;
+    margin-left: 4px;
 }
 
 .creExpirationMonthField {
-    margin-right: 16px;
+    margin-right: 12px;
+}
 
-    @media (max-width: 374px) {
-      margin-right: 8px;
+@media (max-width: 374px) {
+    .creExpirationMonthField {
+        margin-right: 8px;
     }
 }
 
 .creNameLabel {
-    padding-top: Opx;
+    padding-top: 0px;
 }
 
-.creNameField, .CcreNumberField {
+.creNameField,
+.creNumberField {
     width: 100%;
     max-width: calc(100vw - 48px);
 }
@@ -132,24 +163,30 @@ background-image:url('data:image/svg+xml,%3Csvg%20width%3D%2216%22%20height%3D%2
 .creZipCodeField {
     max-width: calc(100vw - 132px);
     width: 160px;
-    margin-top: Opx;
+    margin-top: 0px;
+}
 
-    @media (max-width: 374px){
-      max-width: unset;
+@media (max-width: 374px) {
+    .creZipCodeField {
+        max-width: unset;
+        width: 100%;
     }
 }
 
 .creCVV2Field {
-  margin-top: Opx;
-  max-width: calc(100vw - 12px);
-  width: 100%;
+    margin-top: 0px;
+    max-width: calc(100vw - 12px);
+    width: 100%;
 }
 
 .mainTable {
     width: 100%;
 }
 
-.creAmountRow, .creAmountLabel, .orderIdRow, .creOrderIdBlock {
+.creAmountRow,
+.creAmountLabel,
+.orderIdRow,
+.creOrderIdBlock {
     display: none;
 }
 
@@ -157,30 +194,47 @@ background-image:url('data:image/svg+xml,%3Csvg%20width%3D%2216%22%20height%3D%2
     font-family: "GTAmerica", "Helvetica", sans-serif;
     background-color: #193062;
     color: #ffffff;
-    padding: 10px 40px;
+    padding: 11px 32px;
     border-radius: 43px;
     border: 1px solid transparent;
     width: 100%;
     font-size: 14px;
-    margin-top: 24px;
+    font-weight: 600;
+    margin-top: 8px;
     text-transform: uppercase;
+    letter-spacing: 0.03em;
     cursor: pointer;
+    transition: background-color 0.15s ease;
+}
 
-    @media (max-width: 374px) {
-      margin-top: 12px;
+.completeButton:hover {
+    background-color: #14264e;
+}
+
+@media (max-width: 374px) {
+    .completeButton {
+        margin-top: 4px;
     }
 }
 
 .cancelButton {
-    font-family: "GTAmerica","Helvetica", sans-serif;
+    font-family: "GTAmerica", "Helvetica", sans-serif;
     background-color: transparent;
     color: #262c30;
     padding: 10px 20px;
     border-radius: 43px;
-    border: 1px solid #262c30;
+    border: 1px solid #cbd5e1;
     width: 100%;
     font-size: 14px;
-    margin-top: 16px;
+    font-weight: 500;
+    margin-top: 0px;
     text-transform: uppercase;
+    letter-spacing: 0.03em;
     cursor: pointer;
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.cancelButton:hover {
+    border-color: #64748b;
+    background-color: #f8fafc;
 }

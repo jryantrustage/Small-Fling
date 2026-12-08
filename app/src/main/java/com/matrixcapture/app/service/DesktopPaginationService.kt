@@ -7,7 +7,6 @@ import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.hardware.display.DisplayManager
-import android.os.Build
 import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.util.Log
@@ -16,18 +15,21 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import androidx.core.content.ContextCompat
 import com.matrixcapture.app.capture.GutterOcrTracker
-import com.matrixcapture.app.ocr.MlKitOcrEngine
 import com.matrixcapture.app.data.DeviceModel
+import com.matrixcapture.app.data.SettingsRepository
+import com.matrixcapture.app.ocr.MlKitOcrEngine
 import kotlin.coroutines.resume
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import java.util.concurrent.atomic.AtomicBoolean
-import java.net.Socket
 import java.io.PrintWriter
-import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import java.net.Socket
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -39,13 +41,24 @@ class DesktopPaginationService : AccessibilityService() {
     private val isPaginating = AtomicBoolean(false)
     private val isPaused = AtomicBoolean(false)
     private var wakeLock: PowerManager.WakeLock? = null
+    private val shellFallbackHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .writeTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
 
+    @Suppress("DEPRECATION")
     private fun acquireWakeLock() = runCatching {
         if (wakeLock == null) {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE or PowerManager.ACQUIRE_CAUSES_WAKEUP, "MatrixCapture:PaginationWakeLock")
+            wakeLock = pm.newWakeLock(
+                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+                "MatrixCapture:PaginationWakeLock"
+            )
         }
-        if (wakeLock?.isHeld == false) wakeLock?.acquire()
+        if (wakeLock?.isHeld == false) wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
     }
 
     private fun releaseWakeLock() = runCatching { if (wakeLock?.isHeld == true) wakeLock?.release() }
@@ -67,11 +80,7 @@ class DesktopPaginationService : AccessibilityService() {
         }
         runCatching {
             val filter = android.content.IntentFilter("com.matrixcapture.app.ACTION_CLOSE_KEYBOARD")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                registerReceiver(keyboardReceiver, filter, Context.RECEIVER_EXPORTED)
-            } else {
-                registerReceiver(keyboardReceiver, filter)
-            }
+            ContextCompat.registerReceiver(this, keyboardReceiver, filter, ContextCompat.RECEIVER_EXPORTED)
         }
     }
 
@@ -92,7 +101,6 @@ class DesktopPaginationService : AccessibilityService() {
         releaseWakeLock()
         setSoftKeyboardHidden(false)
         serviceScope.cancel()
-        latestCapturedBitmap?.recycle()
         latestCapturedBitmap = null
         instance = null
         _isServiceActive.value = false
@@ -125,44 +133,51 @@ class DesktopPaginationService : AccessibilityService() {
         ok
     }
 
+    private fun copyHardwareScreenshot(res: ScreenshotResult): Bitmap? {
+        return try {
+            Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { res.hardwareBuffer.close() }
+        }
+    }
+
     suspend fun captureScreenshot(targetDisplayId: Int? = null): Bitmap? {
         ensureKeyboardClosed(targetDisplayId)
         return suspendCancellableCoroutine { cont ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val dispId = resolveTargetDisplayId(targetDisplayId)
-                val cb = object : TakeScreenshotCallback {
-                    override fun onSuccess(res: ScreenshotResult) {
-                        val bmp = runCatching {
-                            Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false).also { res.hardwareBuffer.close() }
-                        }.getOrNull()
-                        if (bmp != null) latestCapturedBitmap = bmp
-                        if (cont.isActive) cont.resume(bmp)
-                    }
-                    override fun onFailure(err: Int) {
-                        if (dispId != Display.DEFAULT_DISPLAY) {
-                            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
-                                override fun onSuccess(res: ScreenshotResult) {
-                                    val bmp = runCatching { Bitmap.wrapHardwareBuffer(res.hardwareBuffer, res.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false).also { res.hardwareBuffer.close() } }.getOrNull()
-                                    if (bmp != null) latestCapturedBitmap = bmp
-                                    if (cont.isActive) cont.resume(bmp)
-                                }
-                                override fun onFailure(e: Int) { if (cont.isActive) cont.resume(null) }
-                            })
-                        } else if (cont.isActive) cont.resume(null)
+            val dispId = resolveTargetDisplayId(targetDisplayId)
+            val cb = object : TakeScreenshotCallback {
+                override fun onSuccess(res: ScreenshotResult) {
+                    val bmp = copyHardwareScreenshot(res)
+                    if (bmp != null) latestCapturedBitmap = bmp
+                    if (cont.isActive) cont.resume(bmp)
+                }
+                override fun onFailure(err: Int) {
+                    if (dispId != Display.DEFAULT_DISPLAY) {
+                        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                            override fun onSuccess(res: ScreenshotResult) {
+                                val bmp = copyHardwareScreenshot(res)
+                                if (bmp != null) latestCapturedBitmap = bmp
+                                if (cont.isActive) cont.resume(bmp)
+                            }
+                            override fun onFailure(e: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        })
+                    } else if (cont.isActive) {
+                        cont.resume(null)
                     }
                 }
-                runCatching { takeScreenshot(dispId, mainExecutor, cb) }.onFailure { if (cont.isActive) cont.resume(null) }
-            } else if (cont.isActive) cont.resume(null)
+            }
+            runCatching { takeScreenshot(dispId, mainExecutor, cb) }.onFailure { if (cont.isActive) cont.resume(null) }
         }
     }
 
     fun findTargetWindow(displayId: Int): AccessibilityWindowInfo? {
         val myPkg = packageName ?: "com.matrixcapture.app"
-        val allWindows: List<AccessibilityWindowInfo> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+        val allWindows: List<AccessibilityWindowInfo> =
             windowsOnAllDisplays.get(displayId) ?: windows.filter { it.displayId == displayId }
-        } else {
-            windows
-        }
         if (allWindows.isEmpty()) return null
 
         // 1. Explicit Teams window match (by package name or window title)
@@ -201,15 +216,12 @@ class DesktopPaginationService : AccessibilityService() {
             val dm = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
             val display = dm?.getDisplay(displayId)
             if (display != null) {
-                // Avoid global device metrics which default to the primary phone screen.
-                // On Android 11+ (API 30+), resolve WindowMetrics via a DisplayContext tied to target displayId.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    val displayCtx = createDisplayContext(display)
-                    val wm = displayCtx.getSystemService(WindowManager::class.java)
-                    val wmBounds = wm?.currentWindowMetrics?.bounds
-                    if (wmBounds != null && wmBounds.width() > 0 && wmBounds.height() > 0) {
-                        return Rect(wmBounds)
-                    }
+                // Resolve WindowMetrics via a DisplayContext tied to target displayId.
+                val displayCtx = createDisplayContext(display)
+                val wm = displayCtx.getSystemService(WindowManager::class.java)
+                val wmBounds = wm?.currentWindowMetrics?.bounds
+                if (wmBounds != null && wmBounds.width() > 0 && wmBounds.height() > 0) {
+                    return Rect(wmBounds)
                 }
                 val metrics = DisplayMetrics()
                 @Suppress("DEPRECATION") display.getRealMetrics(metrics)
@@ -231,14 +243,24 @@ class DesktopPaginationService : AccessibilityService() {
         }.getOrDefault(false)
         if (socketOk) return@withContext true
 
-        val host = applicationContext.getSharedPreferences("matrix_capture_prefs", Context.MODE_PRIVATE).getString("server_host", "192.168.86.83:8000") ?: "192.168.86.83:8000"
+        val rawHost = applicationContext
+            .getSharedPreferences("matrix_capture_prefs", Context.MODE_PRIVATE)
+            .getString("server_host", SettingsRepository.DEFAULT_SERVER_HOST)
+            ?.trim()
+            ?.ifEmpty { SettingsRepository.DEFAULT_SERVER_HOST }
+            ?: SettingsRepository.DEFAULT_SERVER_HOST
+        val baseUrl = if (rawHost.startsWith("http://") || rawHost.startsWith("https://")) {
+            rawHost.trimEnd('/')
+        } else {
+            "http://${rawHost.trimEnd('/')}"
+        }
         runCatching {
             val json = JSONObject().put("command", cmd)
             val req = Request.Builder()
-                .url("http://$host/api/adb/command")
-                .post(json.toString().toRequestBody("application/json".toMediaTypeOrNull()))
+                .url("$baseUrl/api/adb/command")
+                .post(json.toString().toRequestBody(JSON_MEDIA_TYPE))
                 .build()
-            OkHttpClient().newCall(req).execute().use { it.isSuccessful }
+            shellFallbackHttpClient.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
 
@@ -280,9 +302,12 @@ class DesktopPaginationService : AccessibilityService() {
         val totalLines = if (endSnap != null) {
             val pid = client.fetchActiveProjectId() ?: "active"
             client.calibrateProjectEnd(pid, endSnap).getOrNull()
-                ?: endSnap.let { detectGutterState(it)?.currentBottomLine }
+                ?: detectGutterState(endSnap)?.currentBottomLine
+                ?: getGutterMetrics?.invoke()?.lowestLineNumber
                 ?: 0
-        } else 0
+        } else {
+            getGutterMetrics?.invoke()?.lowestLineNumber ?: 0
+        }
 
         _calibrationState.value = "Calibrating: Total $totalLines lines. Snapping to Line 1 via Ctrl+Home..."
         _telemetry.value = _telemetry.value.copy(targetTotalLines = totalLines, statusMessage = "Detected $totalLines lines. Snapping to Line 1...")
@@ -321,7 +346,7 @@ class DesktopPaginationService : AccessibilityService() {
         setSoftKeyboardHidden(true)
         val targetDevice = _deviceModel.value.resolve()
         val arrowCount = targetDevice.arrowCountForPage(pageIndex)
-        val (targetTop, targetBot) = targetDevice.expectedBounds(pageIndex + 1)
+        val (targetTop, _) = targetDevice.expectedBounds(pageIndex + 1)
 
         _telemetry.value = _telemetry.value.copy(
             activeStep = "PRECISION_SCROLL",
@@ -381,12 +406,12 @@ class DesktopPaginationService : AccessibilityService() {
     private suspend fun dispatchSwipe(startX: Float, startY: Float, endX: Float, endY: Float, durationMs: Long = 450L, holdDurationMs: Long = 200L, displayId: Int = 0): Boolean = suspendCancellableCoroutine { cont ->
         val p1 = Path().apply { moveTo(startX, startY); lineTo(endX, endY) }
         val s1 = GestureDescription.StrokeDescription(p1, 0L, durationMs, true)
-        val b1 = GestureDescription.Builder().addStroke(s1).apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setDisplayId(displayId) }
+        val b1 = GestureDescription.Builder().addStroke(s1).setDisplayId(displayId)
         val d1 = dispatchGesture(b1.build(), object : GestureResultCallback() {
             override fun onCompleted(g: GestureDescription?) {
                 val p2 = Path().apply { moveTo(endX, endY); lineTo(endX, endY) }
                 val s2 = s1.continueStroke(p2, 0L, holdDurationMs, false)
-                val b2 = GestureDescription.Builder().addStroke(s2).apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setDisplayId(displayId) }
+                val b2 = GestureDescription.Builder().addStroke(s2).setDisplayId(displayId)
                 val d2 = dispatchGesture(b2.build(), object : GestureResultCallback() {
                     override fun onCompleted(g2: GestureDescription?) { if (cont.isActive) cont.resume(true) }
                     override fun onCancelled(g2: GestureDescription?) { if (cont.isActive) cont.resume(false) }
@@ -423,7 +448,7 @@ class DesktopPaginationService : AccessibilityService() {
     suspend fun performPageDown(displayId: Int = 0) = dispatchKeyEvents(displayId, 20, _deviceModel.value.resolve().linesPerPage)
     suspend fun performPageUp(displayId: Int = 0) = dispatchKeyEvents(displayId, 19, _deviceModel.value.resolve().linesPerPage)
 
-    suspend fun alignAndCaptureNextPage(targetTopLine: Int? = null, targetDisplayId: Int = 0): Bitmap? {
+    suspend fun alignAndCaptureNextPage(@Suppress("UNUSED_PARAMETER") targetTopLine: Int? = null, targetDisplayId: Int = 0): Bitmap? {
         val resolved = resolveTargetDisplayId(targetDisplayId)
         ensureKeyboardClosed(resolved)
 
@@ -457,6 +482,7 @@ class DesktopPaginationService : AccessibilityService() {
         return snapshot
     }
 
+    @Suppress("unused")
     private fun performScrollFallback(window: AccessibilityWindowInfo?) {
         (window?.root ?: rootInActiveWindow)?.let { findFirstScrollableNode(it) }?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
     }
@@ -517,6 +543,8 @@ class DesktopPaginationService : AccessibilityService() {
 
     companion object {
         private const val TAG = "DesktopPaginationService"
+        private const val WAKE_LOCK_TIMEOUT_MS = 60L * 60L * 1000L
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         const val DWELL_TIME_MS = 1500L
         @Volatile var instance: DesktopPaginationService? = null; private set
         @Volatile var latestCapturedBitmap: Bitmap? = null

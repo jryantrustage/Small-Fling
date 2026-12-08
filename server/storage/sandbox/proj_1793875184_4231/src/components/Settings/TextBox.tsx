@@ -59,7 +59,7 @@ className={classes.labelHorizontal}
 styleType="textFieldFactory"
 required={props.required}
 label={props.label}
-          [>
+          />
 </GridItem>
 <GridItem
 xs={gridWidths.xs}
@@ -82,9 +82,9 @@ type: 'textarea',
 style: { border: '1px solid #495057' },
 }}
 helperText={props.helperText}
-          [>
+          />
 </GridItem>
 </GridContainer>
 </div>
-  ];
+  );
 };

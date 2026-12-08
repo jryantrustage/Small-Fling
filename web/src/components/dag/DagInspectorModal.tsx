@@ -49,9 +49,9 @@ export const DagInspectorModal: React.FC<DagInspectorModalProps> = ({
 
   if (!isOpen) return null;
 
-  const severityColor = diagnosis.severity === 'critical' ? '#f85149' : (diagnosis.severity === 'warning' ? '#ffa657' : '#00ff9d');
-  const severityBg = diagnosis.severity === 'critical' ? 'rgba(248, 81, 73, 0.15)' : (diagnosis.severity === 'warning' ? 'rgba(255, 166, 87, 0.15)' : 'rgba(0, 255, 157, 0.12)');
-  const severityBorder = diagnosis.severity === 'critical' ? '#f85149' : (diagnosis.severity === 'warning' ? '#ffa65788' : '#00ff9d44');
+  const severityColor = diagnosis.severity === 'critical' ? 'var(--color-danger)' : (diagnosis.severity === 'warning' ? 'var(--color-warning)' : 'var(--color-primary)');
+  const severityBg = diagnosis.severity === 'critical' ? 'var(--color-danger-soft)' : (diagnosis.severity === 'warning' ? 'var(--color-warning-soft)' : 'var(--color-primary-soft)');
+  const severityBorder = diagnosis.severity === 'critical' ? 'rgba(248, 113, 113, 0.4)' : (diagnosis.severity === 'warning' ? 'rgba(234, 179, 8, 0.35)' : 'var(--color-primary-border)');
 
   const handleCopyPrompt = async () => {
     const ok = await copyToClipboard(diagnosis.markdown_prompt);
@@ -172,47 +172,42 @@ export const DagInspectorModal: React.FC<DagInspectorModalProps> = ({
 
         {/* Real-time Execution Timings & Node State */}
         <div style={{
-          background: liveStatus.isActive ? 'radial-gradient(ellipse at 50% 0%, rgba(255, 107, 37, 0.15) 0%, #0d1117 80%)' : '#0d1117',
-          border: `1.5px solid ${liveStatus.isActive ? '#ff6b25' : '#21262d'}`,
-          borderRadius: '8px', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '6px'
+          background: 'var(--bg-main)',
+          border: `1px solid ${liveStatus.isActive ? 'rgba(234, 179, 8, 0.5)' : 'var(--border-color)'}`,
+          borderRadius: 'var(--radius-md)', padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: '8px'
         }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ fontSize: '10px', fontWeight: 800, color: liveStatus.isActive ? '#ffa657' : '#58a6ff', letterSpacing: '0.4px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-              <Clock size={11} color={liveStatus.isActive ? '#ff6b25' : '#58a6ff'} />
-              <span>NODE EXECUTION TIMINGS & STATE</span>
+            <div style={{ fontSize: '10px', fontWeight: 700, color: liveStatus.isActive ? 'var(--color-warning)' : 'var(--text-secondary)', letterSpacing: '0.4px', display: 'flex', alignItems: 'center', gap: '5px' }}>
+              <Clock size={11} color={liveStatus.isActive ? 'var(--color-warning)' : 'var(--color-cyan)'} />
+              <span>NODE EXECUTION TIMINGS &amp; STATE</span>
             </div>
-            <span style={{
-              fontSize: '9px', fontWeight: 800, padding: '2px 7px', borderRadius: '4px',
-              background: liveStatus.isActive ? 'rgba(255, 107, 37, 0.25)' : (liveStatus.isDone ? 'rgba(0, 255, 157, 0.15)' : '#161b22'),
-              color: liveStatus.isActive ? '#ffa657' : (liveStatus.isDone ? '#00ff9d' : '#8b949e'),
-              border: `1px solid ${liveStatus.isActive ? '#ff6b2588' : 'transparent'}`
-            }}>
-              {liveStatus.isActive ? '♨️ HEAT LAMP ACTIVE' : (liveStatus.isDone ? 'COMPLETED ✔' : 'IDLE')}
+            <span className={`ui-pill ${liveStatus.isActive ? 'ui-pill-warning' : liveStatus.isDone ? 'ui-pill-primary' : 'ui-pill-neutral'}`}>
+              {liveStatus.isActive ? 'ACTIVE' : (liveStatus.isDone ? 'COMPLETED' : 'IDLE')}
             </span>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', fontSize: '10.5px', marginTop: '2px' }}>
-            <div style={{ background: '#161b22', padding: '6px 8px', borderRadius: '5px', border: '1px solid #30363d' }}>
-              <div style={{ fontSize: '8.5px', color: '#8b949e', fontWeight: 700 }}>STARTED AT</div>
-              <div style={{ fontWeight: 800, color: liveStatus.startedAt ? '#f0f6fc' : '#6e7681', marginTop: '2px', fontFamily: 'var(--font-mono, monospace)' }}>
+            <div style={{ background: 'var(--bg-card)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontSize: '8.5px', color: 'var(--text-muted)', fontWeight: 700 }}>STARTED AT</div>
+              <div style={{ fontWeight: 700, color: liveStatus.startedAt ? 'var(--text-main)' : 'var(--text-faint)', marginTop: '2px', fontFamily: 'var(--font-mono)' }}>
                 {liveStatus.startedAt || '--:--:--'}
               </div>
             </div>
-            <div style={{ background: '#161b22', padding: '6px 8px', borderRadius: '5px', border: '1px solid #30363d' }}>
-              <div style={{ fontSize: '8.5px', color: '#8b949e', fontWeight: 700 }}>FINISHED AT</div>
-              <div style={{ fontWeight: 800, color: liveStatus.isActive ? '#ffa657' : (liveStatus.finishedAt ? '#00ff9d' : '#6e7681'), marginTop: '2px', fontFamily: 'var(--font-mono, monospace)' }}>
-                {liveStatus.isActive ? '⚡ Running...' : (liveStatus.finishedAt || '--:--:--')}
+            <div style={{ background: 'var(--bg-card)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontSize: '8.5px', color: 'var(--text-muted)', fontWeight: 700 }}>FINISHED AT</div>
+              <div style={{ fontWeight: 700, color: liveStatus.isActive ? 'var(--color-warning)' : (liveStatus.finishedAt ? 'var(--color-primary)' : 'var(--text-faint)'), marginTop: '2px', fontFamily: 'var(--font-mono)' }}>
+                {liveStatus.isActive ? 'Running...' : (liveStatus.finishedAt || '--:--:--')}
               </div>
             </div>
-            <div style={{ background: '#161b22', padding: '6px 8px', borderRadius: '5px', border: '1px solid #30363d' }}>
-              <div style={{ fontSize: '8.5px', color: '#8b949e', fontWeight: 700 }}>ELAPSED DURATION</div>
-              <div style={{ fontWeight: 800, color: liveStatus.durationMs !== null ? '#58a6ff' : '#6e7681', marginTop: '2px' }}>
+            <div style={{ background: 'var(--bg-card)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontSize: '8.5px', color: 'var(--text-muted)', fontWeight: 700 }}>ELAPSED DURATION</div>
+              <div style={{ fontWeight: 700, color: liveStatus.durationMs !== null ? 'var(--color-cyan)' : 'var(--text-faint)', marginTop: '2px', fontFamily: 'var(--font-mono)' }}>
                 {liveStatus.durationMs !== null ? `${(liveStatus.durationMs / 1000).toFixed(2)}s (${liveStatus.durationMs}ms)` : (liveStatus.isActive ? 'Measuring...' : '--')}
               </div>
             </div>
-            <div style={{ background: '#161b22', padding: '6px 8px', borderRadius: '5px', border: '1px solid #30363d' }}>
-              <div style={{ fontSize: '8.5px', color: '#8b949e', fontWeight: 700 }}>CURRENT METRIC</div>
-              <div style={{ fontWeight: 800, color: liveStatus.color, marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <div style={{ background: 'var(--bg-card)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontSize: '8.5px', color: 'var(--text-muted)', fontWeight: 700 }}>CURRENT METRIC</div>
+              <div style={{ fontWeight: 700, color: liveStatus.color, marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {liveStatus.metricLabel || '--'}
               </div>
             </div>
@@ -220,62 +215,37 @@ export const DagInspectorModal: React.FC<DagInspectorModalProps> = ({
 
           {/* Evaluator & Healing Cards */}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', fontSize: '10.5px' }}>
-            <div style={{ background: '#161b22', padding: '6px 8px', borderRadius: '5px', border: '1px solid #30363d' }}>
-              <div style={{ fontSize: '8.5px', color: '#8b949e', fontWeight: 700 }}>GENERAL EVALUATOR</div>
-              <div style={{ fontWeight: 800, color: '#58a6ff', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <div style={{ background: 'var(--bg-card)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontSize: '8.5px', color: 'var(--text-muted)', fontWeight: 700 }}>GENERAL EVALUATOR</div>
+              <div style={{ fontWeight: 700, color: 'var(--color-cyan)', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                 {liveStatus.evaluator || 'Standard Gutter Evaluator'}
               </div>
             </div>
-            <div style={{ background: '#161b22', padding: '6px 8px', borderRadius: '5px', border: '1px solid #30363d' }}>
-              <div style={{ fontSize: '8.5px', color: '#8b949e', fontWeight: 700 }}>HEALING ACTION</div>
-              <div style={{ fontWeight: 800, color: liveStatus.healingStep ? '#ffa657' : '#00ff9d', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                {liveStatus.healingStep ? <><RefreshCw size={9} className="spin" /> {liveStatus.healingStep}</> : '✔ Optimal / Ready'}
+            <div style={{ background: 'var(--bg-card)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+              <div style={{ fontSize: '8.5px', color: 'var(--text-muted)', fontWeight: 700 }}>HEALING ACTION</div>
+              <div style={{ fontWeight: 700, color: liveStatus.healingStep ? 'var(--color-warning)' : 'var(--color-primary)', marginTop: '2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                {liveStatus.healingStep ? <><RefreshCw size={9} className="spin" /> {liveStatus.healingStep}</> : 'Optimal / Ready'}
               </div>
             </div>
           </div>
 
-          {/* Detailed Timings Breakdown */}
-          {liveStatus.timings && (
-            <div style={{ background: '#161b22', border: '1px solid #30363d', borderRadius: '6px', padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <div style={{ fontSize: '8.5px', color: '#58a6ff', fontWeight: 800, letterSpacing: '0.4px' }}>DETAILED EVENT TIMINGS BREAKDOWN</div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px', fontSize: '9.5px' }}>
-                <div>
-                  <div style={{ color: '#8b949e', fontSize: '8px' }}>TOTAL</div>
-                  <div style={{ fontWeight: 800, color: '#58a6ff' }}>{liveStatus.timings.duration_ms}ms</div>
-                </div>
-                <div>
-                  <div style={{ color: '#8b949e', fontSize: '8px' }}>PRECHECK</div>
-                  <div style={{ fontWeight: 800, color: '#a371f7' }}>{liveStatus.timings.precheck_ms}ms</div>
-                </div>
-                <div>
-                  <div style={{ color: '#8b949e', fontSize: '8px' }}>NODE ACTION</div>
-                  <div style={{ fontWeight: 800, color: '#00ff9d' }}>{liveStatus.timings.action_ms}ms</div>
-                </div>
-                <div>
-                  <div style={{ color: '#8b949e', fontSize: '8px' }}>AUTO-HEALING</div>
-                  <div style={{ fontWeight: 800, color: liveStatus.timings.healing_ms > 0 ? '#ffa657' : '#8b949e' }}>{liveStatus.timings.healing_ms}ms</div>
-                </div>
-              </div>
-            </div>
-          )}
-
           {/* Real-time Root Cause & Performance Diagnostics */}
           <div style={{
-            background: '#0d1117',
-            border: `1.5px solid ${severityBorder}`,
-            borderRadius: '8px',
+            background: 'var(--bg-card)',
+            border: `1px solid ${severityBorder}`,
+            borderRadius: 'var(--radius-sm)',
             padding: '10px 12px',
             display: 'flex',
             flexDirection: 'column',
             gap: '8px'
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10.5px', fontWeight: 800, color: severityColor, letterSpacing: '0.4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '10.5px', fontWeight: 700, color: severityColor, letterSpacing: '0.4px' }}>
                 <Sparkles size={12} color={severityColor} />
-                <span>ROOT CAUSE & PERFORMANCE DIAGNOSTICS</span>
+                <span>ROOT CAUSE &amp; PERFORMANCE DIAGNOSTICS</span>
               </div>
               <span style={{
-                fontSize: '9px', fontWeight: 800, padding: '2px 7px', borderRadius: '4px',
+                fontSize: '9px', fontWeight: 700, padding: '2px 7px', borderRadius: '4px',
                 background: severityBg, color: severityColor, border: `1px solid ${severityBorder}`
               }}>
                 {diagnosis.category.replace(/_/g, ' ')}
@@ -283,92 +253,63 @@ export const DagInspectorModal: React.FC<DagInspectorModalProps> = ({
             </div>
 
             <div style={{
-              background: '#161b22',
+              background: 'var(--bg-main)',
               borderLeft: `3px solid ${severityColor}`,
               borderRadius: '4px',
               padding: '6px 10px',
               fontSize: '10px',
-              color: '#c9d1d9',
+              color: 'var(--text-secondary)',
               lineHeight: 1.4
             }}>
-              <div style={{ fontWeight: 800, color: severityColor, marginBottom: '2px' }}>{diagnosis.title}</div>
+              <div style={{ fontWeight: 700, color: severityColor, marginBottom: '2px' }}>{diagnosis.title}</div>
               <div>{diagnosis.summary}</div>
             </div>
 
             {/* Latency & Phase Breakdown Bar */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '8.5px', color: '#8b949e', fontWeight: 700 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '8.5px', color: 'var(--text-muted)', fontWeight: 700 }}>
                 <span>LATENCY PHASE DISTRIBUTION</span>
                 <span>Total: {diagnosis.metrics.duration_ms}ms</span>
               </div>
               <div style={{
-                display: 'flex', height: '8px', borderRadius: '4px', overflow: 'hidden',
-                background: '#21262d', border: '1px solid #30363d'
+                display: 'flex', height: '7px', borderRadius: '4px', overflow: 'hidden',
+                background: 'var(--bg-main)', border: '1px solid var(--border-color)'
               }}>
-                <div style={{ width: `${diagnosis.metrics.precheck_pct}%`, background: '#a371f7' }} title={`Precheck: ${diagnosis.metrics.precheck_ms}ms (${diagnosis.metrics.precheck_pct}%)`} />
-                <div style={{ width: `${diagnosis.metrics.action_pct}%`, background: '#00ff9d' }} title={`Action: ${diagnosis.metrics.action_ms}ms (${diagnosis.metrics.action_pct}%)`} />
-                <div style={{ width: `${diagnosis.metrics.healing_pct}%`, background: diagnosis.metrics.healing_ms > 2000 ? '#f85149' : '#ffa657' }} title={`Auto-Healing: ${diagnosis.metrics.healing_ms}ms (${diagnosis.metrics.healing_pct}%)`} />
+                <div style={{ width: `${diagnosis.metrics.precheck_pct}%`, background: 'var(--color-purple)' }} title={`Precheck: ${diagnosis.metrics.precheck_ms}ms (${diagnosis.metrics.precheck_pct}%)`} />
+                <div style={{ width: `${diagnosis.metrics.action_pct}%`, background: 'var(--color-primary)' }} title={`Action: ${diagnosis.metrics.action_ms}ms (${diagnosis.metrics.action_pct}%)`} />
+                <div style={{ width: `${diagnosis.metrics.healing_pct}%`, background: diagnosis.metrics.healing_ms > 2000 ? 'var(--color-danger)' : 'var(--color-warning)' }} title={`Auto-Healing: ${diagnosis.metrics.healing_ms}ms (${diagnosis.metrics.healing_pct}%)`} />
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '8px', color: '#6e7681', marginTop: '1px' }}>
-                <span style={{ color: '#a371f7' }}>● Precheck ({diagnosis.metrics.precheck_ms}ms)</span>
-                <span style={{ color: '#00ff9d' }}>● Action ({diagnosis.metrics.action_ms}ms)</span>
-                <span style={{ color: diagnosis.metrics.healing_ms > 0 ? '#ffa657' : '#6e7681' }}>● Healing ({diagnosis.metrics.healing_ms}ms)</span>
-                <span style={{ color: '#58a6ff' }}>OCR: {diagnosis.metrics.ocr_latency_ms}ms</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '8.5px', color: 'var(--text-muted)', marginTop: '1px', fontFamily: 'var(--font-mono)' }}>
+                <span style={{ color: 'var(--color-purple)' }}>● Precheck ({diagnosis.metrics.precheck_ms}ms)</span>
+                <span style={{ color: 'var(--color-primary)' }}>● Action ({diagnosis.metrics.action_ms}ms)</span>
+                <span style={{ color: diagnosis.metrics.healing_ms > 0 ? 'var(--color-warning)' : 'var(--text-muted)' }}>● Healing ({diagnosis.metrics.healing_ms}ms)</span>
+                <span style={{ color: 'var(--color-cyan)' }}>OCR: {diagnosis.metrics.ocr_latency_ms}ms</span>
               </div>
             </div>
 
             {/* Evidence Checklist */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '9px' }}>
-              <div style={{ color: '#8b949e', fontWeight: 700, fontSize: '8.5px' }}>DIAGNOSTIC EVIDENCE:</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '3px', fontSize: '9.5px' }}>
+              <div style={{ color: 'var(--text-muted)', fontWeight: 700, fontSize: '8.5px' }}>DIAGNOSTIC EVIDENCE:</div>
               {diagnosis.evidence.slice(0, 3).map((ev, idx) => (
-                <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', color: '#f0f6fc' }}>
+                <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '5px', color: 'var(--text-main)' }}>
                   <span style={{ color: severityColor, flexShrink: 0 }}>•</span>
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ev}</span>
                 </div>
               ))}
             </div>
 
-            {/* Actions Toolbar */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '4px', paddingTop: '6px', borderTop: '1px solid #21262d' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <button
-                  type="button"
-                  onClick={() => onOpenPromptModal(selectedNodeMeta.id)}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: '4px',
-                    background: 'rgba(255, 166, 87, 0.2)',
-                    border: '1px solid #ffa657',
-                    borderRadius: '5px',
-                    padding: '4px 9px',
-                    color: '#ffa657',
-                    fontSize: '9.5px', fontWeight: 800,
-                    cursor: 'pointer'
-                  }}
-                  title="Open interactive AI resolution prompt modal"
-                >
-                  <Sparkles size={11} color="#ffa657" />
-                  <span>View AI Resolution Prompt ↗</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={handleCopyPrompt}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: '4px',
-                    background: copiedPrompt ? 'rgba(0, 255, 157, 0.2)' : '#161b22',
-                    border: `1px solid ${copiedPrompt ? '#00ff9d' : '#30363d'}`,
-                    borderRadius: '5px',
-                    padding: '4px 8px',
-                    color: copiedPrompt ? '#00ff9d' : '#c9d1d9',
-                    fontSize: '9.5px', fontWeight: 700,
-                    cursor: 'pointer'
-                  }}
-                  title="Copy Markdown Prompt for AI"
-                >
-                  {copiedPrompt ? <Check size={11} color="#00ff9d" /> : <Copy size={11} />}
-                  <span>{copiedPrompt ? 'Copied Prompt!' : 'Copy Prompt'}</span>
-                </button>
-              </div>
+            {/* Compact Prompt Export Footer (avoids duplicating top bar View AI Prompt) */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '2px', paddingTop: '6px', borderTop: '1px solid var(--border-color)' }}>
+              <button
+                type="button"
+                className="btn btn-sm btn-outline"
+                onClick={handleCopyPrompt}
+                style={{ padding: '3px 8px', fontSize: '10px' }}
+                title="Copy Markdown Prompt for AI"
+              >
+                {copiedPrompt ? <Check size={11} color="var(--color-primary)" /> : <Copy size={11} />}
+                <span>{copiedPrompt ? 'Copied Prompt' : 'Copy Resolution Prompt'}</span>
+              </button>
 
               <a
                 href={diagnosis.promptDataUri}
@@ -376,15 +317,14 @@ export const DagInspectorModal: React.FC<DagInspectorModalProps> = ({
                 rel="noopener noreferrer"
                 download={`ai-performance-resolution-prompt-${selectedNodeMeta.id}.md`}
                 style={{
-                  display: 'inline-flex', alignItems: 'center', gap: '3px',
-                  color: '#58a6ff', fontSize: '9px', fontWeight: 700,
-                  textDecoration: 'none', padding: '3px 6px', borderRadius: '4px',
-                  background: 'rgba(88, 166, 255, 0.1)', border: '1px solid rgba(88, 166, 255, 0.3)'
+                  display: 'inline-flex', alignItems: 'center', gap: '4px',
+                  color: 'var(--color-cyan)', fontSize: '10px', fontWeight: 600,
+                  textDecoration: 'none'
                 }}
                 title="Direct link to view raw markdown prompt or save file"
               >
                 <ExternalLink size={10} />
-                <span>Markdown View Prompt ↗</span>
+                <span>Download .md</span>
               </a>
             </div>
           </div>
@@ -392,60 +332,25 @@ export const DagInspectorModal: React.FC<DagInspectorModalProps> = ({
           {/* Trace & Diagnostics Card for Issues */}
           {(liveStatus.traceInsights || liveStatus.dagContext) && (
             <div style={{
-              background: 'rgba(248, 81, 73, 0.12)',
-              border: '1.5px solid #f85149',
-              borderRadius: '6px',
+              background: 'var(--color-danger-soft)',
+              border: '1px solid rgba(248, 113, 113, 0.4)',
+              borderLeft: '3px solid var(--color-danger)',
+              borderRadius: 'var(--radius-sm)',
               padding: '8px 10px',
               display: 'flex',
               flexDirection: 'column',
               gap: '6px'
             }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#ff7b72', fontWeight: 800, fontSize: '10.5px' }}>
-                  <AlertTriangle size={14} color="#ff7b72" />
-                  <span>UNRESOLVED PIPELINE ISSUE — TRACE & DIAGNOSTICS</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--color-danger)', fontWeight: 700, fontSize: '10.5px' }}>
+                  <AlertTriangle size={13} color="var(--color-danger)" />
+                  <span>UNRESOLVED PIPELINE ISSUE — TRACE &amp; DIAGNOSTICS</span>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <button
-                    type="button"
-                    onClick={() => onCopyNodeForAi(selectedNodeMeta.id)}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: '4px',
-                      background: copiedNodeId === selectedNodeMeta.id ? 'rgba(0, 255, 157, 0.2)' : 'rgba(248, 81, 73, 0.25)',
-                      border: `1px solid ${copiedNodeId === selectedNodeMeta.id ? '#00ff9d' : '#f85149'}`,
-                      borderRadius: '4px',
-                      padding: '2px 7px',
-                      color: copiedNodeId === selectedNodeMeta.id ? '#00ff9d' : '#f0f6fc',
-                      fontSize: '9px', fontWeight: 800, cursor: 'pointer'
-                    }}
-                    title="Copy unresolved issue trace and diagnostics in Markdown for AI"
-                  >
-                    {copiedNodeId === selectedNodeMeta.id ? <Check size={10} color="#00ff9d" /> : <Copy size={10} />}
-                    <span>{copiedNodeId === selectedNodeMeta.id ? 'Copied Details!' : 'Copy details for AI'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenPromptModal(selectedNodeMeta.id)}
-                    style={{
-                      display: 'flex', alignItems: 'center', gap: '4px',
-                      background: 'rgba(255, 166, 87, 0.25)',
-                      border: '1px solid #ffa657',
-                      borderRadius: '4px',
-                      padding: '2px 7px',
-                      color: '#ffa657',
-                      fontSize: '9px', fontWeight: 800, cursor: 'pointer'
-                    }}
-                    title="View AI Resolution Prompt in Markdown"
-                  >
-                    <Sparkles size={10} color="#ffa657" />
-                    <span>AI Prompt ↗</span>
-                  </button>
-                  {liveStatus.dagContext && (
-                    <span style={{ fontSize: '8.5px', color: '#8b949e', background: '#0d1117', padding: '2px 6px', borderRadius: '4px', border: '1px solid #30363d' }}>
-                      Display: {liveStatus.dagContext.display_id ?? 'default'} • Serial: {liveStatus.dagContext.serial || 'active'}
-                    </span>
-                  )}
-                </div>
+                {liveStatus.dagContext && (
+                  <span style={{ fontSize: '9px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                    Display: {liveStatus.dagContext.display_id ?? 'default'} · Serial: {liveStatus.dagContext.serial || 'active'}
+                  </span>
+                )}
               </div>
 
               {liveStatus.traceInsights && liveStatus.traceInsights.length > 0 && (

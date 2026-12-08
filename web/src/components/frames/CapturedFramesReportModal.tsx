@@ -128,130 +128,86 @@ export const CapturedFramesReportModal: React.FC<CapturedFramesReportModalProps>
       onClose={onClose}
       title={
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <Camera size={18} color="#00ff9d" />
-          <span>Captured Frames & Viewport Coverage Report</span>
+          <Camera size={16} color="var(--color-primary)" />
+          <span>Captured Frames &amp; Viewport Coverage Report</span>
         </div>
       }
-      subtitle="Physical screen capture analysis, sequential viewport line coverage, and frame-to-frame continuity diagnostics"
+      subtitle="Sequential viewport line coverage and frame-to-frame continuity diagnostics"
       maxWidth="860px"
       cancelText="Close"
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '16px', color: '#e6edf3', fontSize: '13px' }}>
-        
-        {/* Top Header Metrics Cards */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '10px' }}>
-          <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid #30363d', borderRadius: '8px', padding: '10px 14px' }}>
-            <div style={{ fontSize: '11px', color: '#8b949e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Total Frames</div>
-            <div style={{ fontSize: '20px', fontWeight: 700, color: '#00ff9d', marginTop: '4px' }}>{sortedFrames.length}</div>
-          </div>
-          <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid #30363d', borderRadius: '8px', padding: '10px 14px' }}>
-            <div style={{ fontSize: '11px', color: '#8b949e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Viewport Span</div>
-            <div style={{ fontSize: '18px', fontWeight: 700, color: '#58a6ff', marginTop: '4px' }}>
-              {sortedFrames.length > 0 ? `Ln ${sortedFrames[0].top_line} → ${sortedFrames[sortedFrames.length - 1].bottom_line}` : 'None'}
-            </div>
-          </div>
-          <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid #30363d', borderRadius: '8px', padding: '10px 14px' }}>
-            <div style={{ fontSize: '11px', color: '#8b949e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Verified Lines</div>
-            <div style={{ fontSize: '20px', fontWeight: 700, color: '#f0883e', marginTop: '4px' }}>{totalVerifiedLines}</div>
-          </div>
-          <div style={{ background: 'rgba(255,255,255,0.03)', border: '1px solid #30363d', borderRadius: '8px', padding: '10px 14px' }}>
-            <div style={{ fontSize: '11px', color: '#8b949e', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Frame Gaps</div>
-            <div style={{ fontSize: '20px', fontWeight: 700, color: detectedGaps.length === 0 ? '#39d353' : '#ff7b72', marginTop: '4px' }}>
-              {detectedGaps.length === 0 ? '0 (Continuous)' : `${detectedGaps.length} Gaps`}
-            </div>
-          </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', color: 'var(--text-main)', fontSize: '12.5px' }}>
+        {/* Compact Single-Row KPI Strip */}
+        <div className="ui-kpi-strip">
+          <div className="ui-kpi-item"><span className="ui-kpi-label">Frames</span><span className="ui-kpi-val accent-primary">{sortedFrames.length}</span></div>
+          <div className="ui-kpi-item"><span className="ui-kpi-label">Span</span><span className="ui-kpi-val accent-cyan">{sortedFrames.length > 0 ? `Ln ${sortedFrames[0].top_line} → ${sortedFrames[sortedFrames.length - 1].bottom_line}` : 'None'}</span></div>
+          <div className="ui-kpi-item"><span className="ui-kpi-label">Verified Lines</span><span className="ui-kpi-val">{totalVerifiedLines}</span></div>
+          <div className="ui-kpi-item"><span className="ui-kpi-label">Frame Gaps</span><span className={`ui-kpi-val ${detectedGaps.length === 0 ? 'accent-primary' : 'accent-danger'}`}>{detectedGaps.length === 0 ? '0 (Continuous)' : `${detectedGaps.length} Gaps`}</span></div>
         </div>
 
-        {/* View Mode Toolbar */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid #30363d', paddingBottom: '8px' }}>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button
-              type="button"
-              className={`btn btn-sm ${viewMode === 'visual' ? 'btn-primary' : 'btn-outline'}`}
-              onClick={() => setViewMode('visual')}
-              style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
-            >
-              <Eye size={12} />
-              <span>Interactive Table</span>
+        {/* View Mode & Export Toolbar */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderBottom: '1px solid var(--border-color)', paddingBottom: '8px', flexWrap: 'wrap', gap: '8px' }}>
+          <div className="ui-segmented">
+            <button type="button" className={`ui-segmented-btn ${viewMode === 'visual' ? 'active' : ''}`} onClick={() => setViewMode('visual')}>
+              <Eye size={12} /><span>Interactive Table</span>
             </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${viewMode === 'markdown' ? 'btn-primary' : 'btn-outline'}`}
-              onClick={() => setViewMode('markdown')}
-              style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
-            >
-              <FileText size={12} />
-              <span>Raw Markdown</span>
+            <button type="button" className={`ui-segmented-btn ${viewMode === 'markdown' ? 'active' : ''}`} onClick={() => setViewMode('markdown')}>
+              <FileText size={12} /><span>Raw Markdown</span>
             </button>
           </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={fetchReport}
-              disabled={loading}
-              title="Refresh report data"
-              style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
-            >
-              <RefreshCw size={12} className={loading ? 'spin' : ''} />
-              <span>Refresh</span>
+          <div style={{ display: 'flex', gap: '6px' }}>
+            <button type="button" className="ui-icon-btn" onClick={fetchReport} disabled={loading} title="Refresh report data">
+              <RefreshCw size={11} className={loading ? 'spin' : ''} /><span>Refresh</span>
             </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${copied ? 'btn-success' : 'btn-outline'}`}
-              onClick={handleCopy}
-              style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
-            >
-              {copied ? <Check size={12} color="#00ff9d" /> : <Copy size={12} />}
-              <span>{copied ? 'Copied' : 'Copy Markdown'}</span>
+            <button type="button" className="ui-icon-btn" onClick={handleCopy}>
+              {copied ? <Check size={11} color="var(--color-primary)" /> : <Copy size={11} />}<span>{copied ? 'Copied' : 'Copy MD'}</span>
             </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={handleDownload}
-              style={{ display: 'flex', alignItems: 'center', gap: '5px' }}
-            >
-              <Download size={12} />
-              <span>Download</span>
+            <button type="button" className="ui-icon-btn" onClick={handleDownload}>
+              <Download size={11} /><span>Download</span>
             </button>
           </div>
         </div>
 
-        {/* Detected Gaps Warning Banner */}
+        {/* Collapsible Detected Gaps Warning */}
         {detectedGaps.length > 0 && (
-          <div style={{ background: 'rgba(255, 123, 114, 0.1)', border: '1px solid #ff7b7266', borderRadius: '6px', padding: '10px 14px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#ff7b72', fontWeight: 600 }}>
-              <AlertTriangle size={15} />
-              <span>Viewport Continuity Warning: {detectedGaps.length} Frame Gap(s) Detected</span>
+          <details className="ui-disclosure" style={{ borderColor: 'rgba(248, 113, 113, 0.35)' }}>
+            <summary className="ui-disclosure-summary" style={{ color: '#fca5a5' }}>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                <AlertTriangle size={13} />
+                <span>Viewport Continuity Warning: {detectedGaps.length} Frame Gap(s)</span>
+              </span>
+              <span className="ui-pill ui-pill-danger">Expand details</span>
+            </summary>
+            <div className="ui-disclosure-body">
+              <ul style={{ margin: '0 0 0 18px', padding: 0, color: 'var(--text-secondary)', fontSize: '11.5px', lineHeight: 1.5 }}>
+                {detectedGaps.map((g, idx) => (
+                  <li key={idx}>
+                    Page {g.prevPage} &rarr; {g.page}: Missing Ln {g.fromLine} &rarr; {g.toLine} ({g.count} lines)
+                  </li>
+                ))}
+              </ul>
             </div>
-            <ul style={{ margin: '6px 0 0 20px', padding: 0, color: '#f0f6fc', fontSize: '12px' }}>
-              {detectedGaps.map((g, idx) => (
-                <li key={idx} style={{ marginTop: '2px' }}>
-                  Between Page {g.prevPage} and Page {g.page}: Missing Ln {g.fromLine} → {g.toLine} ({g.count} lines missing from viewport capture)
-                </li>
-              ))}
-            </ul>
-          </div>
+          </details>
         )}
 
         {/* Tab 1: Interactive Breakdown Table */}
         {viewMode === 'visual' && (
-          <div style={{ overflowX: 'auto', border: '1px solid #30363d', borderRadius: '6px' }}>
+          <div style={{ maxHeight: '380px', overflow: 'auto', border: '1px solid var(--border-color)', borderRadius: '6px' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '12px' }}>
-              <thead>
-                <tr style={{ background: 'rgba(255,255,255,0.04)', borderBottom: '1px solid #30363d', color: '#8b949e' }}>
+              <thead style={{ position: 'sticky', top: 0, zIndex: 2, background: 'var(--bg-card)' }}>
+                <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)' }}>
                   <th style={{ padding: '8px 12px' }}>Page</th>
                   <th style={{ padding: '8px 12px' }}>Viewport Bounds</th>
-                  <th style={{ padding: '8px 12px' }}>Lines Visible</th>
+                  <th style={{ padding: '8px 12px' }}>Lines</th>
                   <th style={{ padding: '8px 12px' }}>Down Arrows</th>
-                  <th style={{ padding: '8px 12px' }}>Continuity Status</th>
-                  <th style={{ padding: '8px 12px' }}>Capture Status</th>
+                  <th style={{ padding: '8px 12px' }}>Continuity</th>
+                  <th style={{ padding: '8px 12px' }}>Status</th>
                 </tr>
               </thead>
               <tbody>
                 {frameBreakdown.length === 0 ? (
                   <tr>
-                    <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: '#8b949e' }}>
+                    <td colSpan={6} style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)' }}>
                       No captured frames available.
                     </td>
                   </tr>
@@ -260,31 +216,31 @@ export const CapturedFramesReportModal: React.FC<CapturedFramesReportModalProps>
                     const isGap = row.flags.some((f: string) => f.startsWith('GAP'));
                     const isContinuous = row.flags.includes('CONTINUOUS') || row.flags.includes('START');
                     return (
-                      <tr key={row.frameId} style={{ borderBottom: '1px solid #21262d', background: isGap ? 'rgba(255, 123, 114, 0.05)' : 'transparent' }}>
-                        <td style={{ padding: '8px 12px', fontWeight: 600, color: '#58a6ff' }}>
+                      <tr key={row.frameId} style={{ borderBottom: '1px solid var(--border-color)', background: isGap ? 'rgba(248, 113, 113, 0.05)' : 'transparent' }}>
+                        <td style={{ padding: '7px 12px', fontWeight: 600, color: 'var(--color-cyan)' }}>
                           Page {row.pageIndex}
                         </td>
-                        <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: '#00ff9d' }}>
-                          Ln {row.topLine} → {row.bottomLine}
+                        <td style={{ padding: '7px 12px', fontFamily: 'var(--font-mono)', color: 'var(--text-main)' }}>
+                          Ln {row.topLine} &rarr; {row.bottomLine}
                         </td>
-                        <td style={{ padding: '8px 12px' }}>
-                          {row.span} lines
+                        <td style={{ padding: '7px 12px', color: 'var(--text-secondary)' }}>
+                          {row.span}
                         </td>
-                        <td style={{ padding: '8px 12px', fontFamily: 'monospace', color: '#00ff9d' }}>
-                          {row.pageIndex === 1 ? '0 (Start)' : `${row.arrowCount ?? 0} ↓`}
+                        <td style={{ padding: '7px 12px', fontFamily: 'var(--font-mono)', color: 'var(--text-secondary)' }}>
+                          {row.pageIndex === 1 ? '0 (Start)' : `${row.arrowCount ?? 0}`}
                         </td>
-                        <td style={{ padding: '8px 12px' }}>
+                        <td style={{ padding: '7px 12px' }}>
                           {isContinuous ? (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#39d353', background: 'rgba(57, 211, 83, 0.1)', padding: '2px 6px', borderRadius: '4px', fontSize: '11px' }}>
-                              <CheckCircle2 size={11} /> Continuous
+                            <span className="ui-pill ui-pill-primary">
+                              <CheckCircle2 size={10} /> Continuous
                             </span>
                           ) : (
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', color: '#ff7b72', background: 'rgba(255, 123, 114, 0.15)', padding: '2px 6px', borderRadius: '4px', fontSize: '11px', fontWeight: 600 }}>
-                              <AlertTriangle size={11} /> {row.flags.join(' ')}
+                            <span className="ui-pill ui-pill-danger">
+                              <AlertTriangle size={10} /> {row.flags.join(' ')}
                             </span>
                           )}
                         </td>
-                        <td style={{ padding: '8px 12px', textTransform: 'capitalize', color: row.status.startsWith('error') ? '#ff7b72' : '#8b949e' }}>
+                        <td style={{ padding: '7px 12px', textTransform: 'capitalize', color: row.status.startsWith('error') ? 'var(--color-danger)' : 'var(--text-muted)' }}>
                           {row.status}
                         </td>
                       </tr>
@@ -300,15 +256,15 @@ export const CapturedFramesReportModal: React.FC<CapturedFramesReportModalProps>
         {viewMode === 'markdown' && (
           <div style={{ position: 'relative' }}>
             <pre style={{
-              background: '#0d1117',
-              border: '1px solid #30363d',
+              background: 'var(--bg-main)',
+              border: '1px solid var(--border-color)',
               borderRadius: '6px',
-              padding: '14px',
-              fontSize: '12px',
+              padding: '12px',
+              fontSize: '11.5px',
               lineHeight: '1.5',
-              fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-              color: '#c9d1d9',
-              maxHeight: '400px',
+              fontFamily: 'var(--font-mono)',
+              color: 'var(--text-secondary)',
+              maxHeight: '380px',
               overflowY: 'auto',
               whiteSpace: 'pre-wrap',
               margin: 0
@@ -317,7 +273,6 @@ export const CapturedFramesReportModal: React.FC<CapturedFramesReportModalProps>
             </pre>
           </div>
         )}
-
       </div>
     </Modal>
   );

@@ -28,10 +28,13 @@ google-services.json
 # Python Backend (FastAPI / Server)
 # ==========================================
 __pycache__/
+**/__pycache__/
 *.py[cod]
 *$py.class
 *.so
 .Python
+.pytest_cache/
+**/.pytest_cache/
 
 # Virtual Environments
 .venv/

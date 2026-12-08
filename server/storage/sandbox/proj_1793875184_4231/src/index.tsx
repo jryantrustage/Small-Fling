@@ -1,4 +1,4 @@
-[>;
+/*!
 
 =========================================================
 * Material Dashboard PRO React - v1.8.0
@@ -11,9 +11,9 @@
 
 =========================================================
 
-* The above copyright notice and this permission notice shall be included in all copies orsubstantial portions of the Software.
+* The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
->[
+ */
 import * as ReactDOMClient from 'react-dom/client';
 import 'assets/scss/material-dashboard-pro-react.scss?v=1.8.0';
 import React from 'react';

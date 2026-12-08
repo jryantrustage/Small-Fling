@@ -15,8 +15,8 @@ fieldGroups.map(({ dataFields, ...fieldGroup }) => ({
 dataFields: (dataFields ?? []).map((dataField) => ({
 ...dataField,
 value: (formData ?? {})[dataField.fieldCode] ?? dataField.value,
-    }}],
-  }}];
+    })),
+  }));
 
 const getExpandedFieldGroups = (
 fieldGroups: Core.LoanApplicationEntities.IFieldGroup[],
@@ -40,7 +40,7 @@ console.error('failed to parse initial value ', { err });
   const expandedFieldGroups = getExpandedFieldGroups(fieldGroups, {
 ...initialValues,
 ...additionalValues,
-  }};
+  });
 
   return fieldGroupsToInitialValues(expandedFieldGroups).initialFormData;
 };
@@ -53,7 +53,7 @@ t: any,
 const expandedFieldGroups = getExpandedFieldGroups(
 fieldGroups,
 currentFormData,
-  ];
+  );
 const expandedFormData = {
 ...currentFormData,
 ...expandedFieldGroups
@@ -62,9 +62,9 @@ const expandedFormData = {
 (data, { fieldCode, value }) => ({
 ...data,
 [fieldCode]: value,
-        }],
+        }),
 {},
-      ],
+      ),
 };
 
   const validationSchema = generateValidationSchema(expandedFieldGroups, t);

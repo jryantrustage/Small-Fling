@@ -1,8 +1,8 @@
-[>>
+/**
 * The core product setting types
 >
 * ! This list may not be complete. !
->[
+ */
 enum CoreProductSettingTypes {
 DYNAMIC_FORM = 'dynamic-form',
 TEXT_ENTRY = 'text-entry',
@@ -15,11 +15,11 @@ COMBOX_TEXT = 'combo-text-field',
 ADD_OPTION = 'add-option',
 }
 
-[>>
+/**
 * The core product setting value types
 >
 * ! This list may not be complete. !
->[
+ */
 enum CoreProductSettingValueTypes {
 BOOLEAN = 'boolean',
 CODE = 'code',

@@ -38,11 +38,20 @@ if ($Action -in @("pixel_8", "pixel_10", "auto")) {
 }
 
 $cacheDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$projectRoot = Split-Path -Parent $cacheDir
 $cacheFile = Join-Path $cacheDir ".devices_cache.json"
+
+if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
+    Write-Host "[!] 'adb' was not found on PATH. Ensure Android Platform-Tools are installed." -ForegroundColor Red
+    exit 1
+}
 
 function Load-DeviceCache {
     if (Test-Path $cacheFile) {
-        try { return (Get-Content $cacheFile -Raw | ConvertFrom-Json) } catch { return @{} }
+        try {
+            $parsed = Get-Content $cacheFile -Raw | ConvertFrom-Json
+            if ($null -ne $parsed) { return $parsed }
+        } catch {}
     }
     return [PSCustomObject]@{}
 }
@@ -151,8 +160,8 @@ function Get-ConnectedAdbDevices {
     return $devList
 }
 
-# If Address was specified, connect upfront
-if (![string]::IsNullOrWhiteSpace($Address)) {
+# If Address was specified on a non-connect action, connect upfront
+if ($Action -ne "connect" -and ![string]::IsNullOrWhiteSpace($Address)) {
     Write-Host "Connecting wirelessly to $Address..." -ForegroundColor Cyan
     $res = adb connect $Address 2>&1
     Write-Host $res
@@ -164,7 +173,7 @@ if (![string]::IsNullOrWhiteSpace($Address)) {
 
 # 1. Query ADB devices
 Write-Host "`n[1/4] Scanning ADB devices (Wireless & USB)..." -ForegroundColor Yellow
-$devices = Get-ConnectedAdbDevices
+$devices = @(Get-ConnectedAdbDevices)
 
 # If no devices are found, try reconnecting to cached address
 if ($devices.Count -eq 0) {
@@ -173,7 +182,7 @@ if ($devices.Count -eq 0) {
         Write-Host "Attempting auto-reconnect to cached address $($cached.last_address)..." -ForegroundColor Cyan
         $null = adb connect $($cached.last_address) 2>$null
         Start-Sleep -Milliseconds 800
-        $devices = Get-ConnectedAdbDevices
+        $devices = @(Get-ConnectedAdbDevices)
     }
 }
 
@@ -195,7 +204,7 @@ if ($devices.Count -eq 0) {
             if ($res -match "connected to") {
                 Save-DeviceCache "last_address" $answer
                 Start-Sleep -Milliseconds 600
-                $devices = Get-ConnectedAdbDevices
+                $devices = @(Get-ConnectedAdbDevices)
             }
         }
     }
@@ -230,10 +239,11 @@ if ($null -eq $targetDevice) {
 $chosenSerial = $targetDevice.Serial
 $isP8 = ($targetDevice.Model -match "Pixel_8|Pixel 8") -or ($Target -in @("pixel_8", "8"))
 $devLabel = if ($isP8) { "Pixel 8" } else { "Pixel 10" }
-$lpp = if ($isP8) { 31 } else { 49 }
+# Synchronized with DeviceProfile.kt (49 lines/page, 99 initial / 48 step arrows)
+$lpp = 49
 
 Write-Host "`n>> Targeted: $devLabel (Model: $($targetDevice.Model), Serial: $chosenSerial)" -ForegroundColor Green
-Write-Host ">> Active Viewport: $lpp lines/page (Arrow navigation: $(if ($isP8) { "63 init / 30 step" } else { "99 init / 48 step" }))" -ForegroundColor DarkCyan
+Write-Host ">> Active Viewport: $lpp lines/page (Arrow navigation: 99 init / 48 step)" -ForegroundColor DarkCyan
 
 if ($targetDevice.IsWireless) {
     Save-DeviceCache "last_address" $chosenSerial
@@ -246,16 +256,30 @@ if ($Action -in @("detect", "connect")) {
 }
 
 # 3. Build & Install APK
-$apkPath = "app\build\outputs\apk\debug\app-debug.apk"
+$apkPath = Join-Path $projectRoot "app\build\outputs\apk\debug\app-debug.apk"
+$gradlewPath = Join-Path $projectRoot "gradlew.bat"
 if ($Action -in @("install", "all")) {
     Write-Host "`n[2/4] Verifying APK build..." -ForegroundColor Yellow
     if (!(Test-Path $apkPath)) {
         Write-Host "Building debug APK with gradle..." -ForegroundColor Cyan
-        .\gradlew.bat assembleDebug
+        Push-Location $projectRoot
+        try {
+            & $gradlewPath assembleDebug
+            if ($LASTEXITCODE -ne 0) {
+                Write-Host "[!] Gradle assembleDebug failed (exit $LASTEXITCODE)." -ForegroundColor Red
+                exit $LASTEXITCODE
+            }
+        } finally {
+            Pop-Location
+        }
     }
 
     Write-Host "`n[3/4] Installing APK over Wi-Fi to $chosenSerial ($devLabel)..." -ForegroundColor Yellow
     adb -s $chosenSerial install -r $apkPath
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "[!] APK install failed (exit $LASTEXITCODE)." -ForegroundColor Red
+        exit $LASTEXITCODE
+    }
 
     Write-Host "Configuring overlay permissions..." -ForegroundColor Cyan
     adb -s $chosenSerial shell appops set com.matrixcapture.app SYSTEM_ALERT_WINDOW allow
@@ -270,5 +294,5 @@ if ($Action -in @("launch", "all")) {
 # 5. Stream Logcat if requested
 if ($Action -in @("logs", "all")) {
     Write-Host "`n[+] Wireless debugging active! Streaming logcat for $devLabel (Press Ctrl+C to stop)..." -ForegroundColor Green
-    adb -s $chosenSerial logcat -v time -s "MatrixCapture:*" "DesktopPaginationService:*" "FloatingOverlayService:*" "CaptureViewModel:*"
+    adb -s $chosenSerial logcat -v time -s "MatrixCapture:*" "DesktopPaginationService:*" "FloatingOverlayService:*" "CaptureViewModel:*" "SegmentRecorderService:*" "KioskManager:*"
 }

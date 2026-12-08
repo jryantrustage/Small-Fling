@@ -29,7 +29,7 @@ class MarkdownFileChangeNode(BaseDagNode):
     title = "0. Bundle Detect (Part Content Details & Queue)"
     short_name = "Bundle Detect"
     category = "markdown_file_change"
-    accent_color = "#d2a8ff"
+    accent_color = "#a78bfa"
     default_position = {"x": 20.0, "y": 40.0}
     default_config = {
         "mode": "auto",  # "scan_folder" | "switch_next" | "navigate_to_part" | "auto"
@@ -65,14 +65,14 @@ class MarkdownFileChangeNode(BaseDagNode):
 
         if mode == "auto":
             # If we are at 100% EOF on the current document and have a multipart queue, switch to next
-            total_target = int(state.dag_state["nodes"]["init_end"].get("total_lines") or 0)
+            total_target = int(state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines") or 0)
             max_cap = max(state.document_lines.keys()) if state.document_lines else 0
             if total_target > 0 and max_cap >= total_target:
                 mode = "switch_next"
             else:
                 mode = "scan_folder"
 
-        node_state = state.dag_state["nodes"].setdefault("markdown_file_change", {})
+        node_state = state.dag_state.setdefault("nodes", {}).setdefault("markdown_file_change", {})
 
         if mode == "switch_next":
             from routers.dag_helpers import transition_to_next_multipart_project
@@ -90,13 +90,29 @@ class MarkdownFileChangeNode(BaseDagNode):
 
             part_label = f"MD {cur_part} / {tot_parts}" if tot_parts > 0 else f"MD {cur_part}"
             detected_files = [str(p.get("file_name") or "") for p in predetermined if p.get("file_name")]
+            active_fn = trans_res.get("next_file_name") or mp_state.get("next_file_name") or active_proj.get("part_file_name") or active_proj.get("name")
+
+            passed = trans_res.get("status") in ("success", "bundle_completed")
+            detail = (
+                f"Bundle complete ({part_label}) — ready for Phase III Analyzer"
+                if bundle_done
+                else f"Switched to {active_fn or part_label} (Fullscreen + Dark Mode)"
+                if passed
+                else f"File switch {trans_res.get('status')}: {trans_res.get('message', '')}".strip(": ")
+            )
+            switch_eval_obj = {
+                "type": "markdown_file_change_switch",
+                "passed": passed,
+                "expected": "Next bundle markdown opened in Fullscreen + Dark Mode or Bundle EOF",
+                "actual": detail,
+            }
 
             node_state.update({
                 "mode": "switch_next",
                 "current_part": cur_part,
                 "total_parts": tot_parts,
                 "part_progress_label": part_label,
-                "active_file_name": trans_res.get("next_file_name") or mp_state.get("next_file_name") or active_proj.get("part_file_name") or active_proj.get("name"),
+                "active_file_name": active_fn,
                 "next_file_name": mp_state.get("next_file_name"),
                 "detected_files": detected_files,
                 "predetermined_parts": predetermined,
@@ -108,16 +124,12 @@ class MarkdownFileChangeNode(BaseDagNode):
                 "bundle_completed": bundle_done,
                 "fullscreen_verified": True,
                 "dark_mode_verified": True,
+                "evaluator": "Bundle Switch Evaluator",
+                "evaluator_details": switch_eval_obj,
+                "telemetry_insight": detail,
+                "error": None if passed else detail,
             })
 
-            passed = trans_res.get("status") in ("success", "bundle_completed")
-            detail = (
-                f"All {tot_parts} bundle files completed ({part_label}) -> Handing off to Phase III Analyzer & Sandbox"
-                if bundle_done
-                else f"Switched to {trans_res.get('next_file_name') or part_label} (Fullscreen + Dark Mode) -> Handing off to Phase I Initialize"
-                if passed
-                else f"File switch status: {trans_res.get('status')} ({trans_res.get('message', '')})"
-            )
             return NodeExecutionResult(
                 status="success" if passed else "error",
                 node_id=self.node_id,
@@ -125,12 +137,8 @@ class MarkdownFileChangeNode(BaseDagNode):
                 error=None if passed else detail,
                 data={
                     "passed": passed,
-                    "evaluator": {
-                        "type": "markdown_file_change_switch",
-                        "passed": passed,
-                        "expected": "Next bundle markdown opened in Fullscreen + Dark Mode or Bundle EOF",
-                        "actual": detail,
-                    },
+                    "evaluator": switch_eval_obj,
+                    "evaluator_label": "Bundle Switch Evaluator",
                     "mode": "switch_next",
                     "current_part": cur_part,
                     "total_parts": tot_parts,
@@ -147,7 +155,9 @@ class MarkdownFileChangeNode(BaseDagNode):
 
         # Default: mode == "scan_folder" or "navigate_to_part"
         reopen_editor = bool(cfg.get("reopen_editor", True))
-        inspect_contents = bool(cfg.get("inspect_part_contents", True))
+        # Node 0 detects the bundle manifest & currently open part header immediately;
+        # multi-part per-file header inspection with retry runs in triggered Node 0b (`part_metadata_scan`).
+        inspect_contents = bool(cfg.get("inspect_part_contents_inline", False))
         if mode == "navigate_to_part":
             scan_res = await navigate_teams_onedrive_path_to_markdown(
                 serial=serial,
@@ -166,7 +176,7 @@ class MarkdownFileChangeNode(BaseDagNode):
                 force_rescan=True,
                 inspect_part_contents=inspect_contents,
             )
-            if scan_res.get("status") != "success" and not scan_res.get("predetermined_parts"):
+            if scan_res.get("status") not in ("success", "cached") and not scan_res.get("predetermined_parts"):
                 nav_fallback = await navigate_teams_onedrive_path_to_markdown(
                     serial=serial,
                     display_id=disp_id,
@@ -202,8 +212,36 @@ class MarkdownFileChangeNode(BaseDagNode):
         tot_lines = int(bundle_totals.get("total_bundle_lines") or 0)
         tot_chars = int(bundle_totals.get("total_bundle_chars") or 0)
 
+        passed = bool(
+            scan_res.get("success")
+            or scan_res.get("status") in ("success", "cached", "single_file")
+            or len(detected_files) > 0
+        )
+        metrics_parts = []
+        if tot_proj_files > 0:
+            metrics_parts.append(f"{tot_proj_files:,} files")
+        if tot_size_kb > 0:
+            metrics_parts.append(f"{tot_size_kb:,.1f} KB")
+        if tot_lines > 0:
+            metrics_parts.append(f"{tot_lines:,} lines")
+        if tot_chars > 0:
+            metrics_parts.append(f"{tot_chars:,} chars")
+        metrics_suffix = f" · {' · '.join(metrics_parts)}" if metrics_parts else ""
+        detail = (
+            f"{part_label} · {len(detected_files)} part(s) queued{metrics_suffix}"
+            if detected_files
+            else f"Folder scan {scan_res.get('status', 'done')}{metrics_suffix}"
+        )
+
+        evaluator_obj = {
+            "type": "markdown_file_change_scan_folder",
+            "passed": passed,
+            "expected": ">= 1 markdown part inspected with header detail attributes in Teams/OneDrive queue",
+            "actual": f"{len(detected_files)} files inspected ({part_label}){metrics_suffix}",
+        }
+        effective_mode = "navigate_to_part" if mode == "navigate_to_part" else "scan_folder"
         node_state.update({
-            "mode": "scan_folder",
+            "mode": effective_mode,
             "current_part": cur_part,
             "total_parts": tot_parts,
             "part_progress_label": part_label,
@@ -219,29 +257,11 @@ class MarkdownFileChangeNode(BaseDagNode):
             "bundle_completed": False,
             "fullscreen_verified": bool(reopen_editor),
             "dark_mode_verified": bool(reopen_editor),
+            "evaluator": "Bundle Detect & Part Header Evaluator",
+            "evaluator_details": evaluator_obj,
+            "telemetry_insight": detail,
+            "error": None if passed else detail,
         })
-
-        passed = bool(scan_res.get("status") in ("success", "cached", "single_file") or len(detected_files) > 0)
-        metrics_suffix = (
-            f" | Project Files: {tot_proj_files:,} • Size: {tot_size_kb:,.1f} KB • Lines: {tot_lines:,} • Chars: {tot_chars:,}"
-            if (tot_proj_files > 0 or tot_lines > 0 or tot_chars > 0)
-            else ""
-        )
-        detail = (
-            f"Bundle Detect inspected {len(detected_files)} markdown part(s) ({part_label}): {', '.join(detected_files[:4])}"
-            + (f" (+{len(detected_files) - 4} more)" if len(detected_files) > 4 else "")
-            + metrics_suffix
-            if detected_files
-            else f"Bundle Detect scan completed ({scan_res.get('status', 'done')}){metrics_suffix}"
-        )
-
-        evaluator_obj = {
-            "type": "markdown_file_change_scan_folder",
-            "passed": passed,
-            "expected": ">= 1 markdown part inspected with header detail attributes in Teams/OneDrive queue",
-            "actual": f"{len(detected_files)} files inspected ({part_label}){metrics_suffix}",
-        }
-        node_state["evaluator"] = evaluator_obj
 
         try:
             all_projs_now = db.get_projects()
@@ -268,7 +288,8 @@ class MarkdownFileChangeNode(BaseDagNode):
             data={
                 "passed": passed,
                 "evaluator": evaluator_obj,
-                "mode": "scan_folder",
+                "evaluator_label": "Bundle Detect & Part Header Evaluator",
+                "mode": effective_mode,
                 "current_part": cur_part,
                 "total_parts": tot_parts,
                 "part_progress_label": part_label,

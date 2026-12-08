@@ -23,7 +23,7 @@ style={{ margin: 0, fontSize: 'small' }}
 >
 {props.address.line3}
 </p>
-        }}
+        )}
 <p
 id={props.type + '-city-state-zip'}
 style={{ margin: 0, fontSize: 'small' }}
@@ -37,7 +37,7 @@ style={{ margin: 0, fontSize: 'small' }}
 >
 County: {props.address.county}
 </p>
-        }}
+        )}
 {props.address.country && props.address.country !== '' && (
 <p
 id={props.type + '-country'}
@@ -45,10 +45,10 @@ style={{ margin: 0, fontSize: 'small' }}
 >
 Country: {props.address.country}
 </p>
-        }}
+        )}
 </div>
 </div>
-  ];
+  );
 };
 
 export default Address;

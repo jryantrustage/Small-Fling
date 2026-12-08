@@ -56,9 +56,9 @@ render(
 entryLabel={'Test Dropdown'}
 links={testLinks}
 depth={1}
-        [>
+        />
 </Router>,
-    ];
+    );
 
     expect(screen.getByText('linkOne')).toBeInTheDocument();
 expect(screen.getByText('linkOneSubone')).toBeInTheDocument();
@@ -75,5 +75,5 @@ expect(screen.getByText('linkThreeSuboneSubone')).toBeInTheDocument();
     fireEvent.click(screen.getByText('linkOne'));
 
     expect(screen.getByText('linkOneSubone')).toBeInTheDocument();
-  }};
-}};
+  });
+});

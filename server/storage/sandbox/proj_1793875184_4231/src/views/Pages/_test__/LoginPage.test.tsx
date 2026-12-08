@@ -8,8 +8,8 @@ const { getByText } = render(
 <Router>
 <LoginPage />
 </Router>,
-  ];
+  );
 
   const linkElement = getByText(/Sign In/i);
 expect(linkElement).toBeInTheDocument();
-}};
+});

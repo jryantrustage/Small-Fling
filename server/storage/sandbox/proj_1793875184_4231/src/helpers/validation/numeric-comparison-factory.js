@@ -41,7 +41,7 @@ return;
 }
 
       context.updateError(settingName, violationMessage);
-    }};
+    });
 
     // add it to both settings in the comparison, so that this rule is run
 // if either of the setting values change
@@ -67,7 +67,7 @@ return;
 }
 
       context.updateError(settingName, violationMessage);
-    }};
+    });
 };
 }
 

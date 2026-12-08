@@ -3,21 +3,21 @@ import logger from 'jet-logger';
 import { Env } from './common/constants/env.constants.ts';
 import server from './server.ts';
 
-/ /  / /
-                                   CONSTANTS/
-/ /  / /
+// ========================================================================= //
+//                                 CONSTANTS                                 //
+// ========================================================================= //
 
-const SERVER_START_MESSAGE = `Express server started on port: ${EnV.PORT}`;
+const SERVER_START_MESSAGE = `Express server started on port: ${Env.PORT}`;
 
-/ /  / /
-                                     EXEC
-/ /  / /
+// ========================================================================= //
+//                                   EXEC                                    //
+// ========================================================================= //
 
 // Start the server
-server.listen(Env.PORT, (err) => {
-  if(!!err){
-    logger.err(err.message);
-  else
-    logger.info(SERVER_START_MESSAGE);
-  }
+server.listen(Env.PORT, (err?: Error) => {
+    if (err) {
+        logger.err(err.message);
+    } else {
+        logger.info(SERVER_START_MESSAGE);
+    }
 });

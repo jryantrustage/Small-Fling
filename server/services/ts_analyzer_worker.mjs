@@ -251,7 +251,7 @@ function validateCssContent(meta) {
         continue;
       }
 
-      if (!inSingleQuote && !inDoubleQuote && ch === "/" && next === "/") {
+      if (!inSingleQuote && !inDoubleQuote && ch === "/" && next === "/" && (j === 0 || line[j - 1] !== ":")) {
         break;
       }
 
@@ -435,7 +435,7 @@ function normalizeFilesInput(rawFiles) {
           ? fileVal.source_frame_ids
           : [];
       normalizedList.push({
-        rawPath: fileKey,
+        rawPath: (isObj && fileVal.raw_path) || fileKey,
         normRel,
         ext: ext.startsWith(".") || !ext ? ext : "." + ext,
         content,

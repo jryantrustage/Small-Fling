@@ -1,52 +1,49 @@
-  'typescript'
 import {
-  Dimension,
-  DimensionName,
-  DimensionSpecification,
-DimensionUnits,
+    Dimension,
+    DimensionSpecification,
 } from '../dimensions/Dimensions';
-import  ProductTableColumnDictionary } from '../dimensions/ProductTableColumnDictionary';
+import { ProductTableColumnDictionary } from '../dimensions/ProductTableColumnDictionary';
 
-export type ServiceobjectVersion = 1 I 2;
+export type ServiceObjectVersion = 1 | 2;
 
-export interface RatesMgmtServiceObjv1 {
-  type: string;
-  productId: string;
-  recordstate: string;
-  startDate: string;
-  endDate?: string;
-  valuesJSON: any;
-  specificationJsoN: any;
-  metadataJSON: any;
-  source: string;
+export interface RatesMgmtServiceObjV1 {
+    type: string;
+    productId: string;
+    recordState: string;
+    startDate: string;
+    endDate?: string;
+    valuesJSON: any;
+    specificationJSON: any;
+    metadataJSON: any;
+    source: string;
 }
 
 export interface ValuesJSONTableV2 {
-  displayorder: number;
-  dimensions: Dimension[];
-  columnType: string;
-  rows: Array<keyof ProductTableColumnDictionary>;
-  columns: ProductTableColumnDictionary[];
+    displayOrder: number;
+    dimensions: Dimension[];
+    columnType: string;
+    rows: Array<keyof ProductTableColumnDictionary>;
+    columns: ProductTableColumnDictionary[];
+}
 
-
-interface ValuesJSONV2 {
-[sectionSetFieldKey: string]: any;
-tables: ValuesJSONTableV2[];
+export interface ValuesJSONV2 {
+    [sectionSetFieldKey: string]: any;
+    tables: ValuesJSONTableV2[];
 }
 
 export interface RatesMgmtServiceObjV2 {
-type: string;
-productId: string;
-recordState: string;
-startDate: string;
-endDate?: string;
-valuesJSON: ValuesJSONV2;
-specificationJSON: any;
-metadataJSON: {
-version: 2;
-dimensionSpec: DimensionSpecification;
-};
-source: 'Manually Entered';
+    type: string;
+    productId: string;
+    recordState: string;
+    startDate: string;
+    endDate?: string;
+    valuesJSON: ValuesJSONV2;
+    specificationJSON: any;
+    metadataJSON: {
+        version: 2;
+        dimensionSpec: DimensionSpecification;
+    };
+    source: 'Manually Entered';
 }
 
 export type RatesMgmtServiceObj = RatesMgmtServiceObjV1 | RatesMgmtServiceObjV2;

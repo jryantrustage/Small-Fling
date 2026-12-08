@@ -22,8 +22,8 @@ helpText={templateSetting.helpText}
 settingName={`${templateSetting.settingCode}`}
 settingValue={context.getSettingValue(templateSetting.settingCode)}
 classes={this.classes}
-        [>
-      ];
+        />
+      );
 }
 
     const inputProps = {
@@ -52,7 +52,7 @@ styleType="textFieldFactory"
 required={templateSetting.required}
 label={templateSetting.label}
 helpText={templateSetting.helpText}
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={6} md={6}>
 <CustomInput
@@ -67,9 +67,9 @@ paddingBottom: '0px',
 }}
 inputProps={inputProps}
 helperText={errorExists ? errorState : ''}
-          [>
+          />
 </GridItem>
 </GridContainer>
-    ];
+    );
 }
 }

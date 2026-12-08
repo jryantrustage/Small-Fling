@@ -15,8 +15,8 @@ payload: 'Hello World',
 return Promise.resolve({
 ok: true,
 json: () => mockJsonPromise,
-    }};
-  }};
+    });
+  });
 
   client2('fetch url');
 
@@ -24,4 +24,4 @@ json: () => mockJsonPromise,
 expect(args.headers['content-type']).toBe('application/json');
 expect(args.headers.Authorization).toBe('Bearer Astro_Token');
 expect(args.method).toBe('GET');
-}};
+});

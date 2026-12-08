@@ -37,7 +37,7 @@ return (
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Legal Name"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -56,7 +56,7 @@ className={classes.staticFormGroup}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Tenant Type"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -78,7 +78,7 @@ role="tenantType"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Contact Name"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -100,7 +100,7 @@ role="ContactName"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Contact Email"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -122,7 +122,7 @@ role="ContactName"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Contract Number"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -144,5 +144,5 @@ role="contractNumber"
 </GridContainer>
 </GridItem>
 </GridContainer>
-  ];
+  );
 }

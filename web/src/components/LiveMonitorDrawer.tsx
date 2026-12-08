@@ -55,6 +55,7 @@ export const LiveMonitorDrawer: React.FC<Props> = ({
   const [pairCode, setPairCode] = useState('');
   const menuRef = useRef<HTMLDivElement>(null);
   const [showInfo, setShowInfo] = useState(false);
+  const [showAiStrip, setShowAiStrip] = useState(false);
   const { secondsAgo: agoSec } = useAgoTimer(streamKey);
 
   useEffect(() => {
@@ -152,15 +153,26 @@ export const LiveMonitorDrawer: React.FC<Props> = ({
 
           {liveMode === 'desktop' && (
             <button type="button" className={`live-ai-boxes-btn ${showBoundingBoxes ? 'active' : ''}`} onClick={onToggleBoundingBoxes} title="Toggle AI Bounding Boxes">
-              {showBoundingBoxes ? <Eye size={11} /> : <EyeOff size={11} />}<span>CONTENT FRAMING</span>
+              {showBoundingBoxes ? <Eye size={11} /> : <EyeOff size={11} />}<span>FRAMING</span>
             </button>
           )}
 
-          <div className="live-refreshed-badge"><span className="dot" /><span>{agoSec <= 1 ? 'LIVE' : `${agoSec}s ago`}</span></div>
+          {liveMode === 'desktop' && alignmentData.boxes && (
+            <button
+              type="button"
+              className={`ui-icon-btn ${showAiStrip ? 'active' : ''}`}
+              onClick={() => setShowAiStrip(p => !p)}
+              title="Toggle AI Verification Area Chips"
+            >
+              <span>Areas ({Object.values(alignmentData.boxes).filter(b => b.passed !== false).length}/{Object.keys(alignmentData.boxes).length})</span>
+            </button>
+          )}
+
+          <div className="live-refreshed-badge"><span className="dot" /><span>{agoSec <= 1 ? 'LIVE' : `${agoSec}s`}</span></div>
 
           <button type="button" className={`live-info-btn ${showInfo ? 'active' : ''}`} onClick={() => setShowInfo(p => !p)} title="Inspect Live Metadata"><Info size={11} /><span>INFO</span></button>
           {onOpenDeviceConfig && (
-            <button type="button" className="live-info-btn" onClick={onOpenDeviceConfig} title="External Desktop Kiosk Lockdown"><Shield size={11} color="#00ff9d" /><span>KIOSK</span></button>
+            <button type="button" className="live-info-btn" onClick={onOpenDeviceConfig} title="External Desktop Kiosk Lockdown"><Shield size={11} color="var(--color-primary)" /><span>KIOSK</span></button>
           )}
         </div>
 
@@ -171,16 +183,16 @@ export const LiveMonitorDrawer: React.FC<Props> = ({
         </div>
       </div>
 
-      {liveMode === 'desktop' && (
+      {liveMode === 'desktop' && showAiStrip && (
         <div className="alignment-diagnostics-strip">
-          <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 700, letterSpacing: '0.4px', cursor: 'pointer' }} onClick={onOpenAlignmentModal}>AI AREAS:</span>
+          <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 700, letterSpacing: '0.4px', cursor: 'pointer' }} onClick={onOpenAlignmentModal}>AREAS:</span>
           {alignmentData.boxes && Object.entries(alignmentData.boxes).map(([key, b]) => {
             const isPassed = b.passed !== false;
-            const label = key === 'first_line' ? `Ln ${b.line_number || alignmentData.first_line_number || '?'} (Top)` : key === 'last_line' ? `Ln ${b.line_number || alignmentData.last_line_number || '?'} (Bottom)` : key === 'file_name' ? b.text || 'Filename' : key === 'teams_logo' ? b.text || 'Teams Logo' : key === 'edit_mode' ? 'Edit Mode (✏️)' : key === 'dark_mode' ? 'Dark Mode (🌙)' : b.name;
+            const label = key === 'first_line' ? `Ln ${b.line_number || alignmentData.first_line_number || '?'} (Top)` : key === 'last_line' ? `Ln ${b.line_number || alignmentData.last_line_number || '?'} (Bottom)` : key === 'file_name' ? b.text || 'Filename' : key === 'teams_logo' ? b.text || 'Teams Logo' : key === 'edit_mode' ? 'Edit Mode' : key === 'dark_mode' ? 'Dark Mode' : b.name;
             return (
               <div key={key} className={`alignment-chip ${isPassed ? 'passed' : 'failed'}`} onClick={onOpenAlignmentModal} style={{ cursor: 'pointer' }}>
-                <span style={{ color: b.hex || (isPassed ? '#22c55e' : '#ef4444') }}>●</span><span>{label}</span>
-                {!isPassed && <span style={{ fontSize: '9px', fontWeight: 800, color: '#ff7b72', marginLeft: '2px' }}>[FAIL]</span>}
+                <span style={{ color: b.hex || (isPassed ? 'var(--color-primary)' : 'var(--color-danger)') }}>●</span><span>{label}</span>
+                {!isPassed && <span style={{ fontSize: '9px', fontWeight: 700, color: '#fca5a5', marginLeft: '2px' }}>FAIL</span>}
               </div>
             );
           })}

@@ -45,7 +45,7 @@ const [alert, setAlert] = useState(null);
 
   const [primaryColor, setPrimaryColor] = useState({
 hex: '#576775',
-  }};
+  });
 
   const [imageInfo, setImageInfo] = useState(null);
 const [alternateImageInfo, setAlternateImageInfo] = useState(null);
@@ -97,7 +97,7 @@ loxHomeLink: '',
 aoxBoHomeLink: '',
 cnxBoHomeLink: '',
 cdxBaseUrl: '',
-  }};
+  });
 
   const [openErrorDialog, setOpenErrorDialog] = useState(false);
 const push = useNavigate();
@@ -109,7 +109,7 @@ return {
 ...prev,
 [k]: v,
 };
-    }};
+    });
 };
 const [loading, setLoading] = useState(true);
 const [errorResponse, setErrorResponse] = useState(null);
@@ -129,17 +129,17 @@ headers: { 'X-TENANT-ID': tenantId },
 titleList.set(
 `${tenant?.legalName} > `,
 `/admin/tenant/${tenantId}/view`,
-      ];
+      );
 titleList.set(
 `Tenant Branding `,
 `/admin/tenant/${tenantId}/tenant-branding`,
-    ];
+    );
 setPageTitle(titleList);
 client2(
 `${process.env.REACT_APP_TENANT_API_BASE_URL}public/tenant-brandings/${tenantId}`,
 'GET',
 config,
-    ]
+    )
 .then((data) => {
 // console.log(data);
 
@@ -179,7 +179,7 @@ setCdxBaseUrl(branding.cdxBaseUrl);
         setSocialMediaLinks(branding.socialMediaLinks || []);
 
         setLoading(false);
-      }]
+      })
 .catch((error) => {
 console.log(error);
 
@@ -205,7 +205,7 @@ console.error('Error in catch: ', exception);
 
         setErrorResponse(error);
 setLoading(false);
-      }];
+      });
 }, [loading]);
 
   const saveClicked = async () => {
@@ -254,7 +254,7 @@ id: link.id,
 typeId: link.typeId,
 url: link.url,
 };
-      }],
+      }),
 };
 
     //The json is passed as base64-encoded, to workaround AKS OWASP XSS rule 941
@@ -286,10 +286,10 @@ isJson: false,
     client2(url, 'PUT', config)
 .then(() => {
 push(`/admin/tenant/${tenant.id}/view`);
-      }]
+      })
 .catch((error) => {
 setErrorResponse(error);
-      }];
+      });
 };
 
   const discardChangesWarning = () => {
@@ -308,7 +308,7 @@ showCancel
 >
 <h3>Your changes will be lost!</h3>
 </SweetAlert>,
-    ];
+    );
 };
 
   const discardChanges = () => {
@@ -337,14 +337,14 @@ return <FullPageStatus errorResponse={errorResponse} />;
 styleType="tenantBranding"
 className={classes.labelHorizontal}
 label="Primary Color"
-                        [>
+                        />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div id="branding-color-picker">
 <ColorPicker
 color={primaryColor}
 setColor={setPrimaryColor}
-                          [>
+                          />
 </div>
 </GridItem>
 
@@ -354,24 +354,21 @@ id="branding-logo"
 showNotification={showNotification}
 imageInfo={imageInfo}
 setImageInfo={setImageInfo}
-                      [>
-
+                      />
                       <TenantBrandingLogo
 title="Alternate Logo"
 id="branding-alternate-logo"
 showNotification={showNotification}
 imageInfo={alternateImageInfo}
 setImageInfo={setAlternateImageInfo}
-                      [>
-
+                      />
                       <TenantBrandingLogo
 title="Favicon"
 id="tenant-favicon"
 showNotification={showNotification}
 imageInfo={faviconImageInfo}
 setImageInfo={setfaviconImageInfo}
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-link"
 title="Link (for email and application)"
@@ -382,8 +379,7 @@ errorMessage={errors.link}
 validateValue={(value) =>
 validation.validateLink(value, setErrorField)
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-footer"
 title="Footer"
@@ -396,8 +392,7 @@ errorMessage={errors.footer}
 validateValue={(value) =>
 validation.validateFooter(value, setErrorField)
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-vanity-url-link"
 title="Lending Vanity URL"
@@ -411,10 +406,9 @@ validation.validateVanityUrl(
 value,
 tenant.isDlxLicensed,
 setErrorField,
-                          }
+                          )
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-offers-vanity-url-link"
 title="Offers Landing Page Vanity URL"
@@ -428,10 +422,9 @@ validation.validateOffersLandingPageVanityUrl(
 value,
 tenant.isCnxLicensed,
 setErrorField,
-                          }
+                          )
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-fi-login-page-url-link"
 title="FI Login Page URL"
@@ -444,10 +437,9 @@ validateValue={(value) =>
 validation.validateFiLoginPageUrl(
 value,
 setErrorField,
-                          }
+                          )
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-marketing-sim-redirect-url"
 title="Marketing Sim Redirect URL"
@@ -460,9 +452,9 @@ validateValue={(value) =>
 validation.validateMarketingSimRedirectUrl(
 value,
 setErrorField,
-                          }
+                          )
 }
-                      [>
+                      />
 </GridContainer>
 </Section>
 </GridItem>
@@ -473,7 +465,7 @@ socialMediaLinks={socialMediaLinks}
 setSocialMediaLinks={setSocialMediaLinks}
 errors={errors}
 setErrorField={setErrorField}
-                    [>
+                    />
 </Section>
 </GridItem>
 </GridContainer>
@@ -500,10 +492,9 @@ validateValue={(value) =>
 validation.validateEmailSignature(
 value,
 setErrorField,
-                          }
+                          )
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-disclaimer"
 title="Email Notification Disclaimer"
@@ -515,10 +506,9 @@ validateValue={(value) =>
 validation.validateEmailDisclaimer(
 value,
 setErrorField,
-                          }
+                          )
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 required
 id="branding-from-email"
@@ -531,10 +521,9 @@ validateValue={(value) =>
 validation.validateEmailFromAddress(
 value,
 setErrorField,
-                          }
+                          )
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-display-name"
 title="Email Notification Display Name"
@@ -546,9 +535,9 @@ validateValue={(value) =>
 validation.validateEmailDisplayName(
 value,
 setErrorField,
-                          }
+                          )
 }
-                      [>
+                      />
 <CustomInputLayout
 id="branding-lox-home-link"
 title="LOX Home"
@@ -561,7 +550,7 @@ helperText="URL for LOX Home. Must be up to 500 characters in length."
 validateValue={(value) =>
 validation.validateLoxHomeLink(value, setErrorField)
 }
-                      [>
+                      />
 <CustomInputLayout
 id="branding-aox-bo-home-link"
 title="AOX BO Home"
@@ -570,11 +559,11 @@ setValue={setAoxBoHomeLink}
 errorMessage={errors.aoxBoHomeLink}
 maxLength={validation.fieldMaxLength.socialMediaLink}
 required={false}
-helperText="URL for Aox Bo Home. Must be up to 5o0 characters in length."
+helperText="URL for Aox Bo Home. Must be up to 500 characters in length."
 validateValue={(value) =>
 validation.validateAoxBoHomeLink(value, setErrorField)
 }
-                      [>
+                      />
 <CustomInputLayout
 id="branding-cnx-bo-home-link"
 value={cnxBoHomeLink}
@@ -583,11 +572,11 @@ setValue={setCnxBoHomeLink}
 errorMessage={errors.cnxBoHomeLink}
 maxLength={validation.fieldMaxLength.socialMediaLink}
 required={false}
-helperText="URL for CNX Bo Home. Must be up to 5oo characters in length."
+helperText="URL for CNX Bo Home. Must be up to 500 characters in length."
 validateValue={(value) =>
 validation.validateCnxBoHomeLink(value, setErrorField)
 }
-                      [>
+                      />
 <CustomInputLayout
 id="branding-cdx-base-url"
 title="CDX Base URL"
@@ -600,7 +589,7 @@ helperText="Base URL for CDX. Must be up to 500 characters in length."
 validateValue={(value) =>
 validation.validateCdxBaseUrl(value, setErrorField)
 }
-                      [>
+                      />
 </GridContainer>
 </Section>
 </GridItem>
@@ -617,8 +606,7 @@ errorMessage={errors.contactPhone}
 validateValue={(value) =>
 validation.validateContactPhone(value, setErrorField)
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-contact-email"
 title="Email"
@@ -629,8 +617,7 @@ errorMessage={errors.contactEmail}
 validateValue={(value) =>
 validation.validateContactEmail(value, setErrorField)
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-contact-locations"
 title="Locations"
@@ -642,10 +629,9 @@ validateValue={(value) =>
 validation.validateContactLocations(
 value,
 setErrorField,
-                          }
+                          )
 }
-                      [>
-
+                      />
                       <CustomInputLayout
 id="branding-contact-feedback"
 title="Feedback"
@@ -657,9 +643,9 @@ validateValue={(value) =>
 validation.validateContactFeedback(
 value,
 setErrorField,
-                          }
+                          )
 }
-                      [>
+                      />
 </GridContainer>
 </Section>
 </GridItem>
@@ -735,8 +721,8 @@ message={
 open={!!notificationMessage}
 closeNotification={() => showNotification(false)}
 close
-        [>
+        />
 </GridContainer>
 </div>
-  ];
+  );
 }

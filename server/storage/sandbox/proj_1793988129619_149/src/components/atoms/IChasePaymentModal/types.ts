@@ -1,4 +1,3 @@
-   'typescript'
 export interface ChaseTransactionErrorEvent {
     field: string;
     status_code: number;

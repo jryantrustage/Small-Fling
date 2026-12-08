@@ -8,7 +8,7 @@ import { v4 as uuid } from 'uuid';
 describe('app-context', () => {
 beforeEach(() => {
 sessionStorage.clear();
-  }};
+  });
 
   test('should throw error when called without context', () => {
 const TestComponent = () => {
@@ -19,7 +19,7 @@ return <div role="userdata">{pageTitle}</div>;
     expect(() => {
 render(<TestComponent />);
 }).toThrow();
-  }};
+  });
 
   test('Test tenant fetch', done => {
 const tenantId = uuid();
@@ -40,7 +40,7 @@ setLoading(false);
 () => {
 fail('Tenant fetch should not fail.');
 },
-        };
+        );
 }, [loading]);
 
       if (loading) {
@@ -58,22 +58,22 @@ jest.spyOn(window, 'fetch').mockImplementationOnce(() => {
 return Promise.resolve({
 ok: true,
 json: () => mockJsonPromise,
-      }];
-    }};
+      });
+    });
 
     jest.spyOn(window, 'fetch').mockImplementationOnce(() => {
 return Promise.resolve({
 ok: true,
 json: () => mockJsonPromise,
-      }];
-    }};
+      });
+    });
 
     render(
 <AppCtxProvider>
 <TestComponent />
 </AppCtxProvider>,
-    ];
-  }};
+    );
+  });
 
   test('Tenant already available through context', done => {
 const tenantId = uuid();
@@ -97,7 +97,7 @@ done(); // ... make sure this code runs
 () => {
 fail('Tenant fetch should not fail.');
 },
-        };
+        );
 }, [tenant]);
 
       if (loading) {
@@ -113,8 +113,8 @@ return <div key={1} />;
 <AppCtxProvider>
 <TestComponent />
 </AppCtxProvider>,
-    ];
-  }};
+    );
+  });
 
   test('Tenant already retrieved and in pending state should trigger error handler', done => {
 const tenantId = uuid();
@@ -138,7 +138,7 @@ fail('Tenant success handler should not be called.');
 setLoading(false);
 done(); // ... make sure this code runs
 },
-        };
+        );
 }, [tenant]);
 
       if (loading) {
@@ -154,8 +154,8 @@ return <div key={1} />;
 <AppCtxProvider>
 <TestComponent />
 </AppCtxProvider>,
-    ];
-  }};
+    );
+  });
 
   test('Tenant fetched in pending state should trigger error handler', done => {
 const tenantId = uuid();
@@ -176,7 +176,7 @@ fail('Tenant success handler should not be called.');
 done(); // ... make sure this code runs
 setLoading(false);
 },
-        };
+        );
 }, [loading]);
 
       if (loading) {
@@ -209,20 +209,20 @@ cnxApiPassword: 'forTheMoney',
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(mockTenant),
-      }];
-    }};
+      });
+    });
 
     jest.spyOn(window, 'fetch').mockImplementationOnce(() => {
 return Promise.resolve({
 ok: true,
 json: () => Promise.resolve(mockApi),
-      }];
-    }};
+      });
+    });
 
     render(
 <AppCtxProvider>
 <TestComponent />
 </AppCtxProvider>,
-    ];
-  }};
-}};
+    );
+  });
+});

@@ -1,0 +1,33 @@
+{
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload":[
+    {
+      "name": "PROGRAMMABLE VOICE US1",
+      "description": "",
+      "status": "operational",
+      "components":[
+        {
+          "name": "Recording Us1",
+          "description":"Recording",
+          "status": "operational"
+        },
+        {
+          "name": "TwiML US1",
+          "description": "",
+          "status": "operational"
+        },
+        {
+          "name": "Voice REST API US1",
+          "description": "",
+          "status": "operational"
+        }
+      ]
+    }
+  ]
+}

@@ -12,7 +12,7 @@ const useStyles = makeStyles(styles);
 
 export const tenantTypes = new Map([
 ['Credit Union', { id: 1, name: 'Credit Union', code: 'CU' }],
-]};
+]);
 
 export default function TenantType(props: any) {
 const classes = useStyles();
@@ -31,8 +31,8 @@ value={tenantType.name}
 >
 {tenantType.name}
 </MenuItem>,
-    ];
-  }};
+    );
+  });
 
   return (
 <Select
@@ -55,7 +55,7 @@ props.setField('tenantTypeCode', tenantEntry?.code);
 false,
 value.toString(),
 props.setErrorField,
-        };
+        );
 }}
 inputProps={{
 name: 'tenantType',
@@ -72,5 +72,5 @@ Choose Type
 </MenuItem>
 {listItems}
 </Select>
-  ];
+  );
 }

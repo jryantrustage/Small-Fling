@@ -16,7 +16,7 @@ return (
 <p className={classes.quoteText}>{text}</p>
 <small className={classes.quoteAuthor}>{author}</small>
 </blockquote>
-  ];
+  );
 }
 
 Quote.propTypes = {

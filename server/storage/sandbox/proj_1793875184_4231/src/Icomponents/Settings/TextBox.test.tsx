@@ -19,9 +19,9 @@ it('should render', () => {
 render(<TextBox {...defaultProps} />);
 fireEvent.change(screen.getByRole('textbox'), {
 target: { value: 'test' },
-    }};
+    });
 expect(defaultProps.inputProps.onChange).toHaveBeenCalled();
-  }};
+  });
 it('should render disabed', () => {
 const props = {
 ...defaultProps,
@@ -32,5 +32,5 @@ disabled: true,
 };
 render(<TextBox {...props} />);
 expect(screen.getByRole('textbox')).toBeDisabled();
-  }};
-}};
+  });
+});

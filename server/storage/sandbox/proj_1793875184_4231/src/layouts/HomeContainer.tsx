@@ -1,10 +1,10 @@
 import { useAppContext } from 'context/app-context';
 import React, { useEffect } from 'react';
 
-[>>
+/**
 * @summary
 * Removes the users tenant selection
->[
+ */
 const HomeContainer = ({
 children,
 }: {

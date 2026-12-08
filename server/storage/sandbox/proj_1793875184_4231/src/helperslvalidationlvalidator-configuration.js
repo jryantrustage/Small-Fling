@@ -10,7 +10,7 @@ export default function configureValidators(
 productTemplate = defaultProductTemplate,
 productConfig,
 productFormContext,
-] {
+) {
 const productTemplateWithDefault = {
 ...defaultProductTemplate,
 ...productTemplate,
@@ -22,5 +22,5 @@ configureUserRules(productTemplateWithDefault, productFormContext);
 createComboTextFieldValidators(
 productTemplateWithDefault,
 productFormContext,
-  ];
+  );
 }

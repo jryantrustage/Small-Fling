@@ -42,7 +42,7 @@ const classes = useStyles();
   const isError = (errorMessage && errorMessage.length !== 0) || false;
 
   return (
-    >>
+    <>
 <GridItem xs={12} sm={4}>
 <FormLabel
 style={{ paddingTop: '35px', fontWeight: 'bold' }}
@@ -72,10 +72,10 @@ if (validateValue) validateValue(event.target.value);
 },
 }}
 helperText={isError ? errorMessage : helperText}
-        [>
+        />
 </GridItem>
 </>
-  ];
+  );
 };
 
 export default CustomInputLayout;

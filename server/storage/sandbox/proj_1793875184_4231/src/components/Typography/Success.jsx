@@ -15,7 +15,7 @@ return (
 <div className={classes.defaultFontStyle + ' ' + classes.successText}>
 {children}
 </div>
-  ];
+  );
 }
 
 Success.propTypes = {

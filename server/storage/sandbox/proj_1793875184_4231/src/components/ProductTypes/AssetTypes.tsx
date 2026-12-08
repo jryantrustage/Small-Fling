@@ -71,7 +71,7 @@ fieldCode: `resource-type-select-${key}`,
 options: resourceTypes.map((resourceType: ResourceType) => ({
 value: `${resourceType.resourceTypeid}`,
 label: resourceType.name,
-              }]},)
+                })),
 }}
 error={
 isValidated && !assetType.resourceTypeId ? 'Required' : undefined
@@ -81,13 +81,13 @@ value={`${assetType.resourceTypeId}`}
 onChange={(_, newValue) => {
 assetType.resourceTypeId = validationUtils.validateIsNumber(
 newValue,
-              }
+              )
 ? parseInt(newValue)
 : undefined;
 setAssetCategories([...assetCategories]);
 }}
-          [>
-        },
+          />
+        ),
 title: (
 <DynamicInputField
 dataField={{
@@ -103,8 +103,8 @@ onChange={(_, newValue) => {
 assetType.title = newValue;
 setAssetCategories([...assetCategories]);
 }}
-          [>
-        },
+          />
+        ),
 isSingleUse: (
 <Switch
 id={`single-use-switch-${key}`}
@@ -128,8 +128,8 @@ assetType.expirationIdRequired =
 setAssetCategories([...assetCategories]);
 }}
 value={assetType.isSingleUse}
-          [>
-        },
+          />
+        ),
 expiration: (
 <SCValueInputContainer>
 <DynamicInputField
@@ -149,13 +149,13 @@ validateAllFields
 value={
 assetType.expirationValueStr ||
 assetType.expirationValue?.toString() ||
-                ` `
+                ''
 }
 onChange={(_, newValue) => {
 assetType.expirationValueStr = newValue;
 assetType.expirationValue = validationUtils.validateIsNumber(
 newValue,
-                }
+                )
 ? parseFloat(newValue)
 : undefined;
 assetType.expirationValueInvalid =
@@ -179,7 +179,7 @@ fieldCode: `expiration-select-${key}`,
 options: expirations.map((expiration: Expiration) => ({
 value: `${expiration.id}`,
 label: expiration.name,
-                }}],
+                })),
 }}
 error={
 isValidated && !assetType.isSingleUse && !assetType.expirationId
@@ -191,7 +191,7 @@ value={`${assetType.expirationId}`}
 onChange={(_, newValue) => {
 assetType.expirationId = validationUtils.validateIsNumber(
 newValue,
-                }
+                )
 ? parseInt(newValue)
 : undefined;
 assetType.expirationIdRequired =
@@ -200,7 +200,7 @@ setAssetCategories([...assetCategories]);
 }}
 />
 </SCValueInputContainer>
-        },
+        ),
 actions: (
 <SCActions>
 <SCActionButton
@@ -215,9 +215,9 @@ aria-label="Delete Asset Type"
 <Icon size={10} name={ICON_TYPES.SMALL_RED_X} />
 </SCActionButton>
 </SCActions>
-        },
+        ),
 };
-    }};
+    });
 
   const staticColumn = {
 filterable: false,
@@ -227,13 +227,13 @@ sortable: false,
   const formatProductSubTypesForComboBox = (values: string[]): IOption[] => {
 return values.map((v) => {
 return { label: v, value: v } as IOption;
-    }};
+    });
 };
 
   return (
 <SCCard>
 <CardSection title="Asset Configuration">
-        >>
+        <>
 <SCRightAlignedButton
 id="category-add-button"
 color="success"
@@ -285,10 +285,10 @@ category.name = newValue;
 updateCategoriesNameAlreadyUsed(
 assetCategories,
 category.id,
-                          };
+                          );
 setAssetCategories([...assetCategories]);
 }}
-                      [>
+                      />
 </div>
 </SCCategoryHeaderItem>
 <SCCategoryHeaderItem>
@@ -309,7 +309,7 @@ onChange={(_, newValue) => {
 category.description = newValue;
 setAssetCategories([...assetCategories]);
 }}
-                      [>
+                      />
 </div>
 </SCCategoryHeaderItem>
 <SCCategoryHeaderItem>
@@ -322,14 +322,14 @@ id={`category-product-subtypes-select-${index}`}
 name={`category-product-subtypes-select-${index}`}
 options={formatProductSubTypesForComboBox(
 productSubTypes,
-                        ]}
+                        )}
 initialSelectedItems={formatProductSubTypesForComboBox(
 category.productSubTypes,
-                        ]}
+                        )}
 onChange={(selectedItems: IOption[]): void => {
 category.productSubTypes = selectedItems.map(
 (si) => si.value,
-                          };
+                          );
 setAssetCategories([...assetCategories]);
 }}
 placeholder="Product SubTypes"
@@ -385,12 +385,12 @@ accessor: 'actions',
 showPaginationTop={false}
 showPaginationBottom={false}
 className="-highlight"
-                  [>
+                  />
 </SCTableOverride>
 </SCCategoryContainer>
-            };
-          }]}
-        >[>
+            );
+          })}
+        </>
 </CardSection>
 <SCActionsContainer>
 <SCCancelButton
@@ -406,9 +406,9 @@ Save
 </SCActionsContainer>
 {(loading || errorResponse) && (
 <FullPageStatus errorResponse={errorResponse} />
-      ]}
+      )}
 </SCCard>
-  ];
+  );
 };
 
 export default AssetTypes;

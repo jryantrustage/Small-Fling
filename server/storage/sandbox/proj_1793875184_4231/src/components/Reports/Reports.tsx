@@ -1,6 +1,6 @@
 import React, { useEffect } from 'react';
 import { useAppContext } from 'context/app-context';
-oo import Card from 'components/Card/Card'
+import Card from 'components/Card/Card';
 import CardHeader from 'components/Card/CardHeader';
 import CardText from 'components/Card/CardText';
 import CardBody from 'components/Card/CardBody';
@@ -41,14 +41,14 @@ client2(`${process.env.REACT_APP_TENANT_API_BASE_URL}tenants`, 'GET')
 .then((data) => {
 console.log(data);
 setModel(data.payload);
-      }]
+      })
 .catch((error) => {
 console.log(error);
 setErrorResponse(error);
-      }]
+      })
 .then(() => {
 setLoading(false);
-      }];
+      });
 }, []);
 
   const checkAll = () => {
@@ -72,13 +72,13 @@ const url = `${process.env.REACT_APP_REPORTING_API_BASE_URL}reports-export`;
     generalFetch(url, 'POST', {
 body: tenantIds,
 headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    }}
+    })
 .then(function (response) {
 if (!response.ok) {
 throw Error(response.statusText);
 }
 return response;
-      }]
+      })
 .then(async (r) => {
 const blobInfo = await r.blob();
 const blob = new Blob([blobInfo], { type: blobInfo.type });
@@ -98,13 +98,13 @@ link.click();
 setTimeout(function () {
 window.URL.revokeObjectURL(objectUrl);
 }, 1000);
-      }]
+      })
 .catch((error) => {
 setErrorResponse(error);
-      }]
+      })
 .then(() => {
 setLoading(false);
-      }];
+      });
 };
 
   return (
@@ -151,12 +151,12 @@ checkTenant(item.id, event.target.checked);
 }}
 classes={{ checked: classes.checked }}
 name={item.legalName}
-                      [>
+                      />
 }
 label={item.legalName}
-                  [>
+                  />
 </GridItem>
-              }]}
+              ))}
 </GridItem>
 </GridContainer>
 </CardBody>
@@ -175,7 +175,7 @@ Download Reports
 </GridContainer>
 {(loading || errorResponse) && (
 <FullPageStatus errorResponse={errorResponse} />
-      ]}
+      )}
 </div>
-  ];
+  );
 }

@@ -28,11 +28,11 @@ className={classes.viewlabelHorizontal}
 styleType="viewSetting"
 label={!isCustomSettingCode ? label : ''}
 helpText={helpText}
-        [>
+        />
 </GridItem>
-    ] ; [
-      ` `
-    ]}
+    ) : (
+      ''
+    )}
 <GridItem xs={6}>
 <p
 className={classes.staticFormControl}
@@ -43,6 +43,6 @@ role={`${settingName}-view`}
 </p>
 </GridItem>
 </GridContainer>
-];
+);
 
 export { ViewSetting };

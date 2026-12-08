@@ -38,23 +38,23 @@ initialEntries={[`/admin/tenant/testId/map-loan-templates`]}
 {children}
 </MemoryRouter>
 </AppContext.Provider>
-      ];
-});
+      );
+};
 
   beforeEach(() => {
 jest.spyOn(window.sessionStorage.__proto__, 'setItem').mockImplementation();
-  }};
+  });
 
   it('Should return tenant routes enabled', () => {
 const { container } = render(<TestContainer />, {
 wrapper: wrapper(mockTenant),
-    }};
+    });
 expect(container).toMatchSnapshot();
-  }};
+  });
 it('Should return tenant routes hidden', () => {
 const { container } = render(<TestContainer />, {
 wrapper: wrapper(undefined),
-    }};
+    });
 expect(container).toMatchSnapshot();
-  }};
-}};
+  });
+});

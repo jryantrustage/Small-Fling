@@ -22,24 +22,19 @@ export const MicroConnectingArrow: React.FC<MicroConnectingArrowProps> = ({
 
   let gradientId = 'dag-flow-emerald';
   let markerId = 'dag-arrowhead-green';
-  let strokeFallback = '#00ff9d';
 
   if (isHeat) {
     gradientId = 'dag-flow-heat';
     markerId = 'dag-arrowhead-heat';
-    strokeFallback = '#ff6b25';
   } else if (isInit) {
     gradientId = 'dag-flow-blue';
     markerId = 'dag-arrowhead-blue';
-    strokeFallback = '#58a6ff';
   } else if (isAi) {
     gradientId = 'dag-flow-purple';
     markerId = 'dag-arrowhead-purple';
-    strokeFallback = '#a371f7';
   } else if (isAmber) {
     gradientId = 'dag-flow-amber';
     markerId = 'dag-arrowhead-amber';
-    strokeFallback = '#ffa657';
   }
 
   const y = 16;
@@ -61,31 +56,16 @@ export const MicroConnectingArrow: React.FC<MicroConnectingArrowProps> = ({
       }}
     >
       <svg width={width} height="32" style={{ overflow: 'visible' }}>
-        {isActive && (
-          <path
-            d={pathD}
-            fill="none"
-            stroke={strokeFallback}
-            strokeWidth="5"
-            strokeOpacity="0.4"
-            filter="url(#dag-wire-glow)"
-          />
-        )}
         <path
           d={pathD}
           fill="none"
           stroke={`url(#${gradientId})`}
-          strokeWidth={isActive ? 2.4 : 1.8}
-          strokeOpacity={isActive ? 1 : 0.75}
+          strokeWidth={isActive ? 2 : 1.5}
+          strokeOpacity={isActive ? 0.95 : 0.65}
           strokeDasharray={isActive ? '5 3' : 'none'}
           className={isActive ? 'dag-wire-active' : ''}
           markerEnd={`url(#${markerId})`}
         />
-        {isActive && (
-          <circle r="2.5" fill="#ffffff" filter="url(#dag-wire-glow)">
-            <animateMotion path={pathD} dur="0.8s" repeatCount="indefinite" />
-          </circle>
-        )}
       </svg>
     </div>
   );
@@ -219,25 +199,22 @@ export const InteractiveDagConnector: React.FC<InteractiveDagConnectorProps> = (
             padding: '3px 6px',
             borderRadius: '6px',
             background: isConnected
-              ? (isActive ? 'rgba(0, 255, 157, 0.25)' : 'rgba(35, 134, 54, 0.2)')
-              : 'rgba(218, 54, 51, 0.25)',
-            border: `1.5px solid ${isConnected ? (isActive ? accentColor : '#3fb950') : '#f85149'}`,
-            color: isConnected ? (isActive ? accentColor : '#3fb950') : '#ff7b72',
+              ? (isActive ? 'var(--color-primary-soft)' : 'rgba(52, 211, 153, 0.08)')
+              : 'var(--color-danger-soft)',
+            border: `1px solid ${isConnected ? (isActive ? accentColor : 'var(--color-primary-border)') : 'rgba(248, 113, 113, 0.45)'}`,
+            color: isConnected ? (isActive ? accentColor : 'var(--color-primary)') : 'var(--color-danger)',
             cursor: 'pointer',
-            boxShadow: isConnected
-              ? (isActive ? `0 0 10px ${accentColor}66` : '0 0 8px rgba(63, 185, 80, 0.35)')
-              : '0 0 10px rgba(248, 81, 73, 0.55)',
-            transition: 'all 0.2s cubic-bezier(0.4, 0, 0.2, 1)',
+            transition: 'border-color 0.15s ease, background 0.15s ease',
             minWidth: '58px'
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
-            <span style={{ fontSize: '9px' }}>{isConnected ? '⚡' : '✂️'}</span>
-            <span style={{ fontSize: '8.5px', fontWeight: 900, letterSpacing: '0.4px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+            <span style={{ fontSize: '8px' }}>{isConnected ? '●' : '×'}</span>
+            <span style={{ fontSize: '8.5px', fontWeight: 700, letterSpacing: '0.4px' }}>
               {isConnected ? 'LINKED' : 'SEVERED'}
             </span>
           </div>
-          <span style={{ fontSize: '7px', fontWeight: 800, color: isConnected ? '#8b949e' : '#ff7b72', letterSpacing: '0.2px' }}>
+          <span style={{ fontSize: '7px', fontWeight: 700, color: isConnected ? 'var(--text-muted)' : 'var(--color-danger)', letterSpacing: '0.2px' }}>
             {isConnected ? (isActive ? 'FLOWING' : 'READY') : 'PAUSED'}
           </span>
         </button>
@@ -369,19 +346,18 @@ export const InteractiveLoopbackConnector: React.FC<InteractiveLoopbackConnector
           padding: '2px 8px',
           borderRadius: '12px',
           background: isConnected
-            ? (isCaptureRunning ? 'rgba(0, 255, 157, 0.2)' : 'rgba(35, 134, 54, 0.18)')
-            : 'rgba(218, 54, 51, 0.22)',
-          border: `1px solid ${isConnected ? (isCaptureRunning ? '#00ff9d' : '#3fb950') : '#f85149'}`,
-          color: isConnected ? (isCaptureRunning ? '#00ff9d' : '#3fb950') : '#ff7b72',
+            ? (isCaptureRunning ? 'var(--color-primary-soft)' : 'rgba(52, 211, 153, 0.08)')
+            : 'var(--color-danger-soft)',
+          border: `1px solid ${isConnected ? 'var(--color-primary-border)' : 'rgba(248, 113, 113, 0.45)'}`,
+          color: isConnected ? 'var(--color-primary)' : 'var(--color-danger)',
           fontSize: '7.5px',
-          fontWeight: 800,
-          fontFamily: 'var(--font-mono, monospace)',
+          fontWeight: 700,
+          fontFamily: 'var(--font-mono)',
           cursor: 'pointer',
-          boxShadow: isConnected ? '0 0 8px rgba(0, 255, 157, 0.2)' : '0 0 8px rgba(248, 81, 73, 0.4)',
-          transition: 'all 0.2s ease'
+          transition: 'all 0.15s ease'
         }}
       >
-        <span>{isConnected ? '⚡' : '✂️'}</span>
+        <span>{isConnected ? '●' : '×'}</span>
         <span>{isConnected ? 'LOOPBACK TRACK: CONNECTED' : 'LOOPBACK TRACK: DISCONNECTED'}</span>
       </button>
     </div>

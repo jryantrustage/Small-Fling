@@ -1,8 +1,8 @@
-import type { ResultInfo } from "../common/index.ts";
+import type { ResultInfo } from '../common/index.ts';
 
-/ /  / /
-                                     TYPES
-//  / /
+// ========================================================================= //
+//                                   TYPES                                   //
+// ========================================================================= //
 
 export type LicenseInfo = {
     recordId: string;
@@ -17,7 +17,7 @@ export type LicenseInfo = {
 export type LicenseInfoResponse = {
     resultInfo: ResultInfo;
     payload: LicenseInfo[];
-}
+};
 
 export type LicenseStatesResponse = {
     result: ResultInfo;

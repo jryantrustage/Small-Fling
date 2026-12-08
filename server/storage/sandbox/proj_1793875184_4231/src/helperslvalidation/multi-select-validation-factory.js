@@ -5,16 +5,16 @@ export default function createMultiSelectValidators(productTemplate, context) {
 // filter template sections that use pre-built components
 const sectionsWithSettings = productTemplate.sections.filter(
 (section) => section.settings,
-  ];
+  );
 
   let multiSelectSettings = [];
 sectionsWithSettings.forEach((section) => {
 const multiSelects = section.settings.filter(
 ({ type }) => type === CoreProductSettingTypes.MULTI_SELECT,
-    ];
+    );
 if (multiSelects.length === 0) return;
 multiSelectSettings = multiSelectSettings.concat(multiSelects);
-  }};
+  });
 
   const customInputPopulated = (value, delimiter) => {
 if (!value) {
@@ -44,7 +44,7 @@ if (settingName === updatedSetting) return false;
         const isChecked = context.getSettingValue(settingName);
 
         return isChecked;
-      }];
+      });
 };
 
     setting.options.forEach((option) => {
@@ -65,11 +65,11 @@ const customSettingCode =
 settingValueResolver.getCustomInputSettingCode(setting);
 const customInputDelimiter = setting.customInputDelimiter
 ? setting.customInputDelimiter
-              ; `,`;
+              : ',';
 const customIsPopulated = customInputPopulated(
 context.getSettingValue(customSettingCode),
 customInputDelimiter,
-            };
+            );
 
             if (customIsPopulated) {
 context.updateError(settingCode, '');
@@ -85,8 +85,8 @@ return;
 
           context.updateError(settingCode, '');
 },
-      ];
-    }};
+      );
+    });
 
     if (setting.customInput) {
 const customSettingCode =
@@ -96,11 +96,11 @@ customSettingCode,
 (context, value) => {
 const customInputDelimiter = setting.customInputDelimiter
 ? setting.customInputDelimiter
-            ; `,`;
+            : ',';
 const customIsPopulated = customInputPopulated(
 value,
 customInputDelimiter,
-          };
+          );
 
           if (customIsPopulated) {
 context.updateError(settingCode, '');
@@ -115,7 +115,7 @@ return;
 
           context.updateError(settingCode, '');
 },
-      ];
+      );
 }
-  }};
+  });
 }

@@ -3,17 +3,17 @@ import path from 'node:path';
 import type { InfoResponse } from '#src/entities/Health/index.ts';
 import * as MockRepo from '#src/repos/MockRepo.ts';
 
-/ /  / /
-                                   CONSTANTS/
-//  / /
+// ========================================================================= //
+//                                 CONSTANTS                                 //
+// ========================================================================= //
 
-const REsPONSE_DIR = path.join(import.meta.dirname, '../responses/health');
+const RESPONSE_DIR = path.join(import.meta.dirname, '../responses/health');
 
-//  / /
-                                   FUNCTIONS
-/ /  / /
+// ========================================================================= //
+//                                 FUNCTIONS                                 //
+// ========================================================================= //
 
-  / Get service information
+// Get service information
 function getInfo(): Promise<InfoResponse> {
     return MockRepo.readResponse<InfoResponse>(RESPONSE_DIR, 'info.json');
 }
@@ -23,9 +23,9 @@ function getHealth(): Promise<string> {
     return MockRepo.readResponse<string>(RESPONSE_DIR, 'health.json');
 }
 
-/ /  / /
-                                    EXPORT
-/ /  / /
+// ========================================================================= //
+//                                   EXPORT                                  //
+// ========================================================================= //
 
 export default {
     getInfo,

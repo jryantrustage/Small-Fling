@@ -69,7 +69,40 @@ async def get_dag_status():
     else:
         target_tot = int(state.latest_telemetry.get("target_total_lines", 0) or state.dag_state["nodes"].get("init_end", {}).get("total_lines", 0) or 0)
     node_5 = state.dag_state["nodes"].get("verification_trigger", {})
-    return {"status": "success", "dag": state.dag_state, "target_total_lines": target_tot, "current_top_line": state.latest_telemetry.get("current_top_line", 0), "current_bottom_line": diag.get("frontier_line", state.latest_telemetry.get("current_bottom_line", 0)), "current_page": state.latest_telemetry.get("current_page", 1), "active_node": state.dag_state.get("current_active_node"), "node_5_config": node_5.get("config", {}), "trigger_decision": node_5.get("trigger_decision", {}), "telemetry": state.get_fresh_telemetry(), "latest_telemetry": state.get_fresh_telemetry(), "capture_telemetry": state.latest_telemetry.get("capture_telemetry", {}), "loop_diagnosis": diag, "capture_loop_running": bool(getattr(state, "capture_loop_running", False))}
+    fm_node = state.dag_state["nodes"].get("file_marker_detect", {})
+    return {
+        "status": "success",
+        "dag": state.dag_state,
+        "target_total_lines": target_tot,
+        "current_top_line": state.latest_telemetry.get("current_top_line", 0),
+        "current_bottom_line": diag.get("frontier_line", state.latest_telemetry.get("current_bottom_line", 0)),
+        "current_page": state.latest_telemetry.get("current_page", 1),
+        "active_node": state.dag_state.get("current_active_node"),
+        "node_5_config": node_5.get("config", {}),
+        "trigger_decision": node_5.get("trigger_decision", {}),
+        "current_scan_page": fm_node.get("current_scan_page") or state.latest_telemetry.get("current_scan_page"),
+        "active_file_marker": fm_node.get("active_file_marker") or state.latest_telemetry.get("active_file_marker"),
+        "telemetry": state.get_fresh_telemetry(),
+        "latest_telemetry": state.get_fresh_telemetry(),
+        "capture_telemetry": state.latest_telemetry.get("capture_telemetry", {}),
+        "loop_diagnosis": diag,
+        "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
+    }
+@router.get("/api/dag/file-markers/current")
+async def get_current_file_marker_status():
+    """Returns live bundle page and active CODESCAN_FILE_START attributes (`path`/`patth`, `type`, `size`, `lines`, `chars`) at any time during DAG 2."""
+    fm_node = state.dag_state.get("nodes", {}).get("file_marker_detect", {}) or {}
+    return {
+        "status": "success",
+        "current_scan_page": fm_node.get("current_scan_page") or state.latest_telemetry.get("current_scan_page"),
+        "active_file_marker": fm_node.get("active_file_marker") or state.latest_telemetry.get("active_file_marker"),
+        "pending_file_heading": fm_node.get("pending_file_heading"),
+        "in_file_contents_section": bool(fm_node.get("in_file_contents_section", False)),
+        "files_in_part": int(fm_node.get("files_in_part") or state.latest_telemetry.get("files_in_part") or 0),
+        "detected_files_count": int(fm_node.get("detected_files_count") or 0),
+        "needs_ai_recheck_count": int(fm_node.get("needs_ai_recheck_count") or 0),
+        "detected_file_markers": list(fm_node.get("detected_file_markers") or []),
+    }
 @router.get("/api/dag/nodes/metadata")
 async def get_all_dag_nodes_metadata():
     return {"status": "success", "nodes": [n.get_metadata() for n in dag_node_registry.get_all_nodes()]}
@@ -167,7 +200,7 @@ async def update_batch_node_canvas_positions(payload: Dict[str, Any]):
     return {"status": "success", "positions": updated}
 @router.post("/api/dag/layout/clean")
 async def snap_to_clean_layout():
-    clean_coords = {"init_end": {"x": 60.0, "y": 140.0}, "reset_home": {"x": 280.0, "y": 140.0}, "frame_acquire": {"x": 500.0, "y": 140.0}, "local_ai_ocr": {"x": 720.0, "y": 140.0}, "frame_ocr": {"x": 940.0, "y": 140.0}, "arrow_down": {"x": 1160.0, "y": 140.0}, "verification_trigger": {"x": 1380.0, "y": 140.0}, "document_assemble": {"x": 1600.0, "y": 140.0}, "batch_frames_ocr": {"x": 1820.0, "y": 140.0}, "markdown_tag_parser": {"x": 2040.0, "y": 140.0}, "ast_compiler_validator": {"x": 2260.0, "y": 140.0}, "sandbox_ide": {"x": 2480.0, "y": 140.0}}
+    clean_coords = {"markdown_file_change": {"x": 60.0, "y": 140.0}, "part_metadata_scan": {"x": 240.0, "y": 140.0}, "init_end": {"x": 440.0, "y": 140.0}, "reset_home": {"x": 640.0, "y": 140.0}, "frame_acquire": {"x": 860.0, "y": 140.0}, "local_ai_ocr": {"x": 1080.0, "y": 140.0}, "frame_ocr": {"x": 1300.0, "y": 140.0}, "file_marker_detect": {"x": 1520.0, "y": 140.0}, "arrow_down": {"x": 1740.0, "y": 140.0}, "verification_trigger": {"x": 1960.0, "y": 140.0}, "document_assemble": {"x": 2180.0, "y": 140.0}, "batch_frames_ocr": {"x": 2400.0, "y": 140.0}, "markdown_tag_parser": {"x": 2620.0, "y": 140.0}, "ast_compiler_validator": {"x": 2840.0, "y": 140.0}, "sandbox_ide": {"x": 3060.0, "y": 140.0}}
     for nid, pos in clean_coords.items():
         if nid in state.dag_state.get("nodes", {}):
             state.dag_state["nodes"][nid]["position"] = dict(pos)
@@ -664,14 +697,15 @@ async def api_predetermine_multipart_folder(payload: Optional[Dict[str, Any]] = 
 async def api_activate_multipart_part(payload: Optional[Dict[str, Any]] = None):
     payload = payload or {}
     part_num = int(payload.get("part_number") or 1)
-    ref = payload.get("bundle_name") or payload.get("bundle_id") or payload.get("file_name")
-    if ref:
-        state.clear_deleted_bundle_suppression(ref, part_number=part_num)
-    return await state.activate_or_create_bundle_part_project(
+    return await switch_active_bundle_part_and_resume(
         part_number=part_num,
         file_name=payload.get("file_name"),
         bundle_id=payload.get("bundle_id"),
         bundle_name=payload.get("bundle_name"),
         total_parts=payload.get("total_parts"),
-        broadcast=True,
+        serial=payload.get("serial"),
+        display_id=payload.get("display_id"),
+        switch_device_file=bool(payload.get("switch_device_file", True)),
+        resume_scan_if_running=bool(payload.get("resume_scan_if_running", True)),
+        align_viewport_if_idle=bool(payload.get("align_viewport_if_idle", False)),
     )

@@ -8,12 +8,11 @@ import hashlib
 import time
 import struct
 from datetime import datetime
-from typing import Dict, Any, Optional, List
-from pathlib import Path
+from typing import Dict, Any
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services.adb_service import (
     get_active_adb_serial, detect_external_display_id, capture_external_screenshot,
-    dismiss_keyboard, fetch_current_display_dpi_factor, navigate_to_target_top_line, resolve_and_dismiss_mini_modals,
+    fetch_current_display_dpi_factor, navigate_to_target_top_line, resolve_and_dismiss_mini_modals,
     DEVICE_PROFILES, current_device_model
 )
 from services import state
@@ -27,7 +26,7 @@ class FrameAcquireNode(BaseDagNode):
     title = "3. Screen Capture & Acquisition"
     short_name = "Screen Capture"
     category = "capture_entire_markdown"
-    accent_color = "#00ff9d"
+    accent_color = "#34d399"
     default_position = {"x": 500.0, "y": 140.0}
     default_config = {
         "mode": "desktop",
@@ -84,6 +83,8 @@ class FrameAcquireNode(BaseDagNode):
             f.write(snap)
 
         dpi_factor, active_dpi = await fetch_current_display_dpi_factor(serial, disp_id)
+        blackboard.dpi_factor = dpi_factor
+        blackboard.active_dpi = active_dpi
         t_det, b_det = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
 
         # 5. Determine line bounds and page index
@@ -150,12 +151,12 @@ class FrameAcquireNode(BaseDagNode):
             )
         )
         if needs_range_recovery:
-            state.dag_state["nodes"]["frame_acquire"].update({
+            state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
                 "evaluator": "Auto-Resume Precision Viewport Aligner" if is_auto_resume else "Gutter Range Recovery Evaluator",
                 "telemetry_insight": (
-                    f"Auto-Resume: Aligning top of capture from Ln {t_det or '?'} → Ln {expected_top} (last line + 1)..."
+                    f"Auto-resume aligning Ln {t_det or '?'} -> Ln {expected_top}"
                     if is_auto_resume
-                    else f"Gutter at Ln {t_det}..{b_det} != expected Ln {expected_top} • Navigating via PageUp/PageDown + Arrows..."
+                    else f"Recovering viewport Ln {t_det}..{b_det} -> Ln {expected_top}"
                 )
             })
             nav_res = await navigate_to_target_top_line(
@@ -190,12 +191,13 @@ class FrameAcquireNode(BaseDagNode):
                 blackboard.total_lines = corr_tot
                 blackboard.top_line = t_det or 1
                 blackboard.bottom_line = corr_tot
-                msg_eof = f"EOF verified at Line {corr_tot:,} (corrected DAG 1 total lines to {corr_tot:,}) — project completed ✔"
-                state.dag_state["nodes"]["frame_acquire"].update({
+                msg_eof = f"EOF verified at Ln {corr_tot:,} — capture complete"
+                state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
                     "status": "completed",
                     "is_active": False,
                     "top_line": t_det or 1,
                     "bottom_line": corr_tot,
+                    "evaluator": "EOF Verification Evaluator",
                     "telemetry_insight": msg_eof,
                     "error": None,
                 })
@@ -288,56 +290,12 @@ class FrameAcquireNode(BaseDagNode):
         state.orchestration_state["last_acquired_frame_id"] = fid
         pid = blackboard.project_id or state.get_current_project_id()
 
-        # 6a. Detect part header detail attributes & CODESCAN_FILE_START / END markers during image capture
+        # 6a. Bundle part-header discovery belongs in Phase 0 (`markdown_file_change` + `part_metadata_scan`),
+        # and file heading / `CODESCAN_FILE_START` marker extraction belongs in Phase II Node 5b (`file_marker_detect`)
+        # right after `frame_ocr` (5. Line Pos Verify). Preserve response contract keys cleanly here.
         cap_part_header: Dict[str, Any] = {}
-        cap_codescan_starts = []
-        cap_codescan_ends = []
-        try:
-            from dag_nodes.markdown_tag_parser_node import extract_capture_image_metadata_markers
-            fallback_fn = str(state.latest_alignment_status.get("file_name") or "")
-            cap_meta = await asyncio.to_thread(
-                extract_capture_image_metadata_markers,
-                str(frame_path),
-                top_ln,
-                fallback_fn,
-                fid,
-                page_idx,
-            )
-            if isinstance(cap_meta, dict):
-                cap_codescan_starts = list(cap_meta.get("codescan_starts") or [])
-                cap_codescan_ends = list(cap_meta.get("codescan_ends") or [])
-                if cap_meta.get("has_part_header") and isinstance(cap_meta.get("detected_part_header"), dict):
-                    cap_part_header = dict(cap_meta["detected_part_header"])
-                    state.update_part_metadata_driver_in_trace(cap_part_header)
-                    state.latest_telemetry["part_header_metadata"] = cap_part_header
-                    if pid:
-                        try:
-                            db.update_project_part_header_details(pid, cap_part_header, update_target_lines=False)
-                        except Exception:
-                            pass
-                for cs_start in cap_codescan_starts:
-                    state.record_code_scan_start_trace(
-                        cs_start,
-                        frame_id=fid,
-                        page_index=page_idx,
-                        md_line=cs_start.get("md_line"),
-                        source_node="frame_acquire",
-                        persist=True,
-                    )
-                    state.latest_telemetry["active_codescan_file"] = {
-                        "path": cs_start.get("path", ""),
-                        "short_name": cs_start.get("short_name", ""),
-                        "type": cs_start.get("type", ""),
-                        "size": int(cs_start.get("size") or 0),
-                        "lines": int(cs_start.get("lines") or 0),
-                        "chars": int(cs_start.get("chars") or 0),
-                        "md_line": int(cs_start.get("md_line") or 0),
-                        "frame_id": fid,
-                        "page_index": page_idx,
-                        "status": "scanning_active",
-                    }
-        except Exception as cm_err:
-            print(f"[FrameAcquireNode] capture metadata marker detection note: {cm_err}")
+        cap_codescan_starts: List[Dict[str, Any]] = []
+        cap_codescan_ends: List[Dict[str, Any]] = []
 
         # 6b. Save to Database
         if pid:
@@ -382,8 +340,7 @@ class FrameAcquireNode(BaseDagNode):
         }
         state.captured_frames[fid] = frame_info
 
-        # 8. Update Telemetry
-        dpi_factor, active_dpi = await fetch_current_display_dpi_factor(serial, disp_id)
+        # 8. Update Telemetry (reuse dpi_factor/active_dpi already fetched above)
         disp_title = "MB16AMTR" if ("mb16amtr" in str(disp_id).lower() or len(str(disp_id)) > 10) else f"Display #{disp_id}"
         total_caps = state.latest_telemetry.get("capture_telemetry", {}).get("total_captures", 0) + 1
 
@@ -413,12 +370,14 @@ class FrameAcquireNode(BaseDagNode):
         marker_note = ""
         if cap_codescan_starts:
             first_cs = cap_codescan_starts[0]
-            marker_note = f" • CODESCAN_START {first_cs.get('short_name') or first_cs.get('path', '')} ({first_cs.get('lines', 0)} ln / {first_cs.get('chars', 0)} ch)"
+            marker_note = f" · {first_cs.get('short_name') or first_cs.get('path', '')} ({first_cs.get('lines', 0)} ln)"
         elif cap_part_header and cap_part_header.get("files_in_part"):
-            marker_note = f" • Part {cap_part_header.get('part_number', '?')}/{cap_part_header.get('total_parts', '?')} ({cap_part_header.get('files_in_part')} files)"
-        state.latest_telemetry["status_message"] = f"Frame #{page_idx} acquired ({w_px}x{h_px}, {round(len(snap)/1024, 1)} KB in {cap_duration_ms}ms){marker_note} ✔"
+            marker_note = f" · Part {cap_part_header.get('part_number', '?')}/{cap_part_header.get('total_parts', '?')} ({cap_part_header.get('files_in_part')} files)"
+        frame_kb = round(len(snap) / 1024, 1)
+        summary_line = f"Frame #{page_idx} · {w_px}x{h_px} · {frame_kb} KB · {cap_duration_ms}ms{marker_note}"
+        state.latest_telemetry["status_message"] = summary_line
 
-        state.dag_state["nodes"]["frame_acquire"].update({
+        state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
             "status": "completed",
             "page": page_idx,
             "filename": fn,
@@ -429,7 +388,7 @@ class FrameAcquireNode(BaseDagNode):
             "codescan_starts": cap_codescan_starts,
             "codescan_ends": cap_codescan_ends,
             "evaluator": "Display Frame & CODESCAN Metadata Evaluator" if (cap_codescan_starts or cap_part_header) else "Display Frame Evaluator",
-            "telemetry_insight": f"Frame {page_idx} captured ({w_px}x{h_px}, {round(len(snap)/1024, 1)} KB, {cap_duration_ms}ms){marker_note} ✔",
+            "telemetry_insight": summary_line,
             "error": None
         })
 

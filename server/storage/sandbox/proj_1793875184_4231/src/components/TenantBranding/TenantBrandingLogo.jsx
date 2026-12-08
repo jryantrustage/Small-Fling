@@ -20,7 +20,7 @@ return;
   if (file.size > fileSizeLimit) {
 showError(
 `The file cannot be larger than ${parseInt(fileSizeLimit / 1e6)} MB.`,
-    ];
+    );
 return;
 }
 
@@ -40,7 +40,7 @@ setInfo({
 data: b64Image,
 imageFormat: file.type.replace('image/', ''),
 file,
-  }};
+  });
 };
 
 export default function TenantBrandingLogo(props) {
@@ -54,7 +54,7 @@ return (
 styleType="tenantBrandingLogo"
 className={classes.labelHorizontal}
 label={`${title} File`}
-        [>
+        />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <input
@@ -64,7 +64,7 @@ type="file"
 onChange={async (event) =>
 handleFileChangeEvent(event, showNotification, setImageInfo)
 }
-        [>
+        />
 </GridItem>
 
       <GridItem xs={12} sm={4}>
@@ -72,18 +72,18 @@ handleFileChangeEvent(event, showNotification, setImageInfo)
 styleType="tenantBrandingLogo"
 className={classes.labelHorizontal}
 label={`${title} Preview`}
-        [>
+        />
 </GridItem>
 <GridItem xs={12} sm={8}>
 {imageInfo && (
 <LogoImage
 id={`${id}-preview`}
 image={imageInfo.data || imageInfo.imageUrl}
-          [>
-        }}
+          />
+        )}
 </GridItem>
 </React.Fragment>
-  ];
+  );
 }
 
 function LogoImage(props) {
@@ -104,12 +104,12 @@ marginBottom: '12px',
 }}
 src={props.image}
 width={width}
-    [>
-  ];
+    />
+  );
 }
 
 export const imageInfoToFormat = (imageInfo) =>
 imageInfo && imageInfo.imageFormat;
 export const toImageInfo = (imageUrl) => ({
 imageUrl: imageUrl + '?nc=' + new Date().getTime(),
-}};
+});

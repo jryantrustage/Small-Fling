@@ -23,8 +23,8 @@ const testValue = 'testValue';
 render(<CustomInputLayout {...props} />);
 fireEvent.change(screen.getByRole('textbox'), {
 target: { value: testValue },
-    }};
+    });
 expect(props.setValue).toHaveBeenCalledWith(testValue);
 expect(props.validateValue).toHaveBeenCalledWith(testValue);
-  }};
-}};
+  });
+});

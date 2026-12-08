@@ -85,8 +85,8 @@ value={ar[1]}
 >
 {ar[0]}
 </MenuItem>
-    ];
-  }};
+    );
+  });
 
   return (
 <Select
@@ -109,7 +109,7 @@ false,
 addType,
 event.target.value,
 setErrorField,
-        };
+        );
 }}
 id="addState"
 inputProps={{
@@ -127,5 +127,5 @@ Choose State
 </MenuItem>
 {listItems}
 </Select>
-  ];
+  );
 }

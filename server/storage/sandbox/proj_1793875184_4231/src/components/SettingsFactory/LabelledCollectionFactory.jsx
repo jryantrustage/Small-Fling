@@ -6,7 +6,7 @@ import Add from '@material-ui/icons/Add';
 import Button from 'components/CustomButtons/Button';
 import Delete from '@material-ui/icons/Delete';
 
-import ProfileCollectionDialog from'components/LoadTenantIntegrationProfiles/ProfileCollectionDialog';
+import ProfileCollectionDialog from 'components/LoadTenantIntegrationProfiles/ProfileCollectionDialog';
 import { ViewSetting } from './ViewSetting';
 
 export class LabelledCollectionFactory {
@@ -22,10 +22,10 @@ const controlsCollection = [];
 if (
 templateSetting.collectionSettings &&
 templateSetting.collectionSettings.length > 0
-    ] {
+    ) {
 const ctrlCollection = context.getControlCollection(
 templateSetting.settingCode,
-      ];
+      );
 if (ctrlCollection) {
 //ctrlCollection.sort((s1, s2) => s1.item - s2.item);
 ctrlCollection.forEach((row) => {
@@ -35,15 +35,15 @@ const element = settingFactory.createComponent(
 templateSetting.collectionSettings[idx1],
 context,
 control.settingCode,
-            };
+            );
 controls.push(element);
 valuesCollection.push(element);
-          }];
+          });
 controlsCollection.push({
 item: row.item,
 values: valuesCollection,
-          }];
-        }];
+          });
+        });
 }
 }
 
@@ -61,7 +61,7 @@ templateSetting.collectionSettings === undefined
 }
 settingName={`${templateSetting.settingCode}`}
 classes={this.classes}
-          [>
+          />
 {templateSetting.collectionSettings != null ? (
 <Grid container direction="row">
 {templateSetting.collectionSettings.map(
@@ -71,36 +71,36 @@ return (
 key={index}
 xs={Math.ceil(
 12 / templateSetting.collectionSettings.length,
-                      ]}
+                      )}
 >
 <p style={{ fontWeight: 'bold', fontStyle: 'italic' }}>
 {headerControl.label}
 </p>
 </GridItem>
-                  ];
-},
-              }}
+                  );
+                },
+              )}
 {controls.map((ctrl, index) => {
 return (
 <GridItem
 key={index}
 xs={Math.ceil(
 12 / templateSetting.collectionSettings.length,
-                    ]}
+                    )}
 >
 {ctrl}
 </GridItem>
-                };
-              }]}
+                );
+              })}
 <br></br>
 <br></br>
 <br></br>
 </Grid>
-          } ; {
-            ` `
-          }}
+          ) : (
+            ''
+          )}
 </GridItem>
-      ];
+      );
 }
 return (
 <TemplateOption
@@ -111,8 +111,8 @@ controls={controlsCollection}
 controlsAll={controls}
 viewMode={this.viewMode}
 classes={this.classes}
-      [>
-    ];
+      />
+    );
 }
 }
 
@@ -137,7 +137,7 @@ context.removeCollectionItem(settingCode, collectionSettings, index);
 <div
 className={
 props.classes.checkboxAndRadio +
-          ` ` >
+          ' ' +
 props.classes.checkboxAndRadioHorizontal
 }
 style={{
@@ -156,8 +156,7 @@ props.templateSetting.collectionSettings === undefined
 }
 settingName={`${props.templateSetting.settingCode}`}
 classes={props.classes}
-        [>
-
+        />
         {/* <FormControlLabel
 value={props.context.getSettingValue(
 props.templateSetting.settingCode,
@@ -228,15 +227,15 @@ return (
 key={index}
 xs={Math.ceil(
 12 / props.templateSetting.collectionSettings.length,
-                    ]}
+                    )}
 >
 <p style={{ fontWeight: 'bold', fontStyle: 'italic' }}>
 {headerControl.label}
 </p>
 </GridItem>
-                };
+                );
 },
-            }}
+            )}
 </Grid>
 <Grid container direction="row">
 {props.controls.map((row, parentIndex) => {
@@ -248,7 +247,7 @@ return (
 key={index}
 xs={Math.ceil(
 12 / props.templateSetting.collectionSettings.length,
-                    ]}
+                    )}
 >
 <div style={{ float: 'left', width: '81%' }}>
 {controlItem}
@@ -273,7 +272,7 @@ props.templateSetting.settingCode,
 props.templateSetting.collectionSettings,
 props.context,
 row.item,
-                             }
+                             )
 }
 color="danger"
 className="edit"
@@ -281,18 +280,18 @@ className="edit"
 <Delete />
 </Button>{' '}
 </div>
-                    ] ; [
-                       ` `
-                    ]}
+                    ) : (
+                       ''
+                    )}
 </GridItem>
-                };
-              }];
-            }]}
+                );
+              });
+            })}
 </Grid>
 </div>
-      ] ; [
-        ``
-      ]}
+      ) : (
+        ''
+      )}
 </GridItem>
-  ];
+  );
 }

@@ -14,12 +14,15 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -29,12 +32,38 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.matrixcapture.app.R
 import com.matrixcapture.app.service.DesktopPaginationService
 import com.matrixcapture.app.service.FloatingOverlayService
+
+// Calm unified dark design tokens aligned with the web studio frontend
+private object MatrixPalette {
+    val BgCanvas = Color(0xFF0B0E14)
+    val BgCard = Color(0xFF111620)
+    val BgInset = Color(0xFF0E131B)
+    val BgControlIdle = Color(0xFF1A2230)
+    val BorderSubtle = Color(0xFF1E2633)
+    val BorderStrong = Color(0xFF2B3547)
+
+    val TextPrimary = Color(0xFFE6EDF3)
+    val TextSecondary = Color(0xFF94A3B8)
+    val TextMuted = Color(0xFF64748B)
+
+    val AccentEmerald = Color(0xFF34D399)
+    val AccentSky = Color(0xFF60A5FA)
+    val AccentViolet = Color(0xFFA78BFA)
+    val AccentAmber = Color(0xFFEAB308)
+    val AccentCoral = Color(0xFFF87171)
+    val DangerFill = Color(0xFFDC2626)
+    val DangerSurface = Color(0xFF2A1418)
+    val SuccessFill = Color(0xFF059669)
+}
 
 class MainActivity : ComponentActivity() {
     private val viewModel: CaptureViewModel by viewModels()
@@ -53,7 +82,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                Surface(modifier = Modifier.fillMaxSize().safeDrawingPadding(), color = Color(0xFF0D1117)) {
+                Surface(
+                    modifier = Modifier.fillMaxSize().safeDrawingPadding(),
+                    color = MatrixPalette.BgCanvas
+                ) {
                     MinimalStatusCardScreen(
                         uiState = uiState,
                         isOverlayActive = isOverlayActive,
@@ -97,37 +129,55 @@ fun MinimalStatusCardScreen(
     onToggleHud: () -> Unit
 ) {
     val isKeyboardSuppressed by DesktopPaginationService.isSoftKeyboardSuppressed.collectAsState()
-    val isRunning = uiState.orchestrationStatus == "RUNNING" || uiState.isWorkflowRunning
-    val isPaused = uiState.orchestrationStatus == "PAUSED"
-    val needsAttention = !isRunning && uiState.manualAttentionRequired
+    val normalizedStatus = uiState.orchestrationStatus.trim().uppercase().ifEmpty { "IDLE" }
+    val isRunning = normalizedStatus == "RUNNING" || uiState.isWorkflowRunning
+    val isPaused = !isRunning && normalizedStatus == "PAUSED"
+    val needsAttention = !isRunning && (uiState.manualAttentionRequired || normalizedStatus == "HALTED")
     val statusText = when {
         isRunning -> "RUNNING"
-        needsAttention -> "HALTED ⚠"
+        needsAttention -> "HALTED"
         isPaused -> "PAUSED"
-        else -> uiState.orchestrationStatus.ifEmpty { "IDLE" }
+        normalizedStatus == "COMPLETED" -> "COMPLETED"
+        normalizedStatus == "ABORTED" -> "ABORTED"
+        else -> "IDLE"
     }
     val statusColor = when (statusText) {
-        "RUNNING" -> Color(0xFF00FF9D)
-        "HALTED ⚠" -> Color(0xFFFF7B72)
-        "PAUSED" -> Color(0xFFD29922)
-        "COMPLETED" -> Color(0xFF58A6FF)
-        "ABORTED" -> Color(0xFFFF7B72)
-        else -> Color(0xFF8B949E)
+        "RUNNING" -> MatrixPalette.AccentEmerald
+        "HALTED", "ABORTED" -> MatrixPalette.AccentCoral
+        "PAUSED" -> MatrixPalette.AccentAmber
+        "COMPLETED" -> MatrixPalette.AccentSky
+        else -> MatrixPalette.TextSecondary
     }
 
     val resolvedDev = uiState.deviceModel.resolve()
-    val displayPage = uiState.deviceModel.displayPageForTopLine(uiState.currentTopLine)
     val topLn = if (uiState.currentTopLine > 0) uiState.currentTopLine else 1
-    val botLn = if (uiState.currentBottomLine > 0) uiState.currentBottomLine else resolvedDev.linesPerPage
+    val botLn = when {
+        uiState.currentBottomLine >= topLn -> uiState.currentBottomLine
+        uiState.currentBottomLine > 0 -> uiState.currentBottomLine
+        else -> resolvedDev.linesPerPage
+    }
+    val displayPage = if (uiState.currentPage > 1) {
+        uiState.currentPage
+    } else {
+        uiState.deviceModel.displayPageForTopLine(topLn)
+    }
     val totalLn = if (uiState.calculatedTotalLines > 0) uiState.calculatedTotalLines else uiState.targetTotalLines
+    val progress = when {
+        statusText == "COMPLETED" -> 1f
+        totalLn > 0 -> (botLn.toFloat() / totalLn.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    val progressPct = (progress * 100f).toInt()
     val extDisplay = uiState.targetDisplay
-    val displayIdLabel = extDisplay?.let { "Display ${it.displayId}" } ?: "Display 0 (Default)"
+    val displayIdLabel = extDisplay?.let { "Display #${it.displayId}" } ?: "Display #0"
     val resolutionLabel = extDisplay?.let { "${it.width}x${it.height}" } ?: "1920x1080"
-    val dagStepLabel = uiState.orchestrationStepLabel.ifEmpty { uiState.orchestrationActiveStep.ifEmpty { "START_READY" } }
+    val dagStepLabel = uiState.orchestrationStepLabel.ifBlank {
+        uiState.orchestrationActiveStep.ifBlank { "START_READY" }
+    }
 
     Column(
         modifier = Modifier.fillMaxSize().padding(16.dp),
-        verticalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         // Top Header Row
         Row(
@@ -135,60 +185,128 @@ fun MinimalStatusCardScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                 Text(
                     "SMALL-FLING MOBILE",
-                    color = Color(0xFF00FF9D),
+                    color = MatrixPalette.TextPrimary,
                     fontSize = 15.sp,
-                    fontWeight = FontWeight.ExtraBold,
+                    fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
-                    letterSpacing = 1.sp
+                    letterSpacing = 0.8.sp
                 )
                 Text(
-                    "${resolvedDev.displayName} • ${resolvedDev.linesPerPage} lines/pg",
-                    color = Color(0xFF8B949E),
+                    "${resolvedDev.displayName} · ${resolvedDev.linesPerPage} lines/pg",
+                    color = MatrixPalette.TextSecondary,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
             Box(
                 modifier = Modifier
-                    .background(Color(0xFF161B22), RoundedCornerShape(12.dp))
-                    .border(1.dp, statusColor.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                    .background(statusColor.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
+                    .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(12.dp))
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 PulsingStatusIndicator(isRunning = isRunning, statusText = statusText, statusColor = statusColor)
             }
         }
 
-        // Single Dark Status Card
+        // Single Calm Status Card
         Card(
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF161B22)),
-            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = MatrixPalette.BgCard),
+            shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f, fill = false)
-                .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                .weight(1f)
+                .border(1.dp, statusColor.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 1. External Display Connection Status (Display ID, 1920x1080, KB Suppressed)
+                // 1. Progress & Current DAG Step (Primary Focus)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0D1117), RoundedCornerShape(10.dp))
-                        .border(1.dp, Color(0xFF21262D), RoundedCornerShape(10.dp))
+                        .background(MatrixPalette.BgInset, RoundedCornerShape(12.dp))
+                        .border(1.dp, MatrixPalette.BorderStrong, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        dagStepLabel,
+                        color = MatrixPalette.AccentViolet,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        "PAGE $displayPage",
+                        color = MatrixPalette.TextPrimary,
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.8.sp
+                    )
+                    val totalText = if (totalLn > 0) "$totalLn" else "—"
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Ln $topLn–$botLn / $totalText",
+                            color = MatrixPalette.AccentEmerald,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (totalLn > 0) {
+                            Text(
+                                "$progressPct%",
+                                color = MatrixPalette.TextSecondary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp)
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = statusColor,
+                        trackColor = MatrixPalette.BorderSubtle
+                    )
+                }
+
+                // 2. External Display Status (Display ID, Resolution, KB Suppressed toggle)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MatrixPalette.BgInset, RoundedCornerShape(10.dp))
+                        .border(1.dp, MatrixPalette.BorderSubtle, RoundedCornerShape(10.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        "EXTERNAL DISPLAY STATUS",
-                        color = Color(0xFF8B949E),
+                        "EXTERNAL DISPLAY",
+                        color = MatrixPalette.TextMuted,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.6.sp
                     )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -198,173 +316,156 @@ fun MinimalStatusCardScreen(
                         StatusChip(
                             label = displayIdLabel,
                             active = extDisplay != null,
-                            activeColor = Color(0xFF00FF9D)
+                            activeColor = MatrixPalette.AccentEmerald
                         )
                         StatusChip(
                             label = resolutionLabel,
                             active = true,
-                            activeColor = Color(0xFF58A6FF)
+                            activeColor = MatrixPalette.AccentSky
                         )
                         Box(
-                            modifier = Modifier.clickable {
-                                DesktopPaginationService.instance?.toggleSoftKeyboard()
-                            }
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    DesktopPaginationService.instance?.toggleSoftKeyboard()
+                                }
                         ) {
                             StatusChip(
-                                label = if (isKeyboardSuppressed) "KB Suppressed" else "KB Open",
+                                label = if (isKeyboardSuppressed) "KB Hidden" else "KB Open",
                                 active = isKeyboardSuppressed,
-                                activeColor = Color(0xFF00FF9D),
-                                inactiveColor = Color(0xFFFF7B72)
+                                activeColor = MatrixPalette.AccentEmerald,
+                                inactiveColor = MatrixPalette.AccentCoral
                             )
                         }
                     }
                 }
 
-                // 2. Backend WebSocket/HTTP Sync Status
+                // 3. Backend WS/HTTP Sync Status
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0D1117), RoundedCornerShape(10.dp))
-                        .border(1.dp, Color(0xFF21262D), RoundedCornerShape(10.dp))
+                        .background(MatrixPalette.BgInset, RoundedCornerShape(10.dp))
+                        .border(1.dp, MatrixPalette.BorderSubtle, RoundedCornerShape(10.dp))
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(
-                            "BACKEND WS/HTTP SYNC",
-                            color = Color(0xFF8B949E),
+                            "BACKEND SYNC",
+                            color = MatrixPalette.TextMuted,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            letterSpacing = 0.6.sp
                         )
                         Text(
                             uiState.serverHost,
-                            color = Color(0xFFC9D1D9),
+                            color = MatrixPalette.TextPrimary,
                             fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     StatusChip(
                         label = if (uiState.isBackendConnected) "SYNCED" else "OFFLINE",
                         active = uiState.isBackendConnected,
-                        activeColor = Color(0xFF00FF9D),
-                        inactiveColor = Color(0xFFFF7B72)
+                        activeColor = MatrixPalette.AccentEmerald,
+                        inactiveColor = MatrixPalette.AccentCoral
                     )
                 }
 
-                // 3. Current DAG Step, Page, and Line Range (Ln X -> Y of Total)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF0D1117), RoundedCornerShape(12.dp))
-                        .border(1.dp, Color(0xFF30363D), RoundedCornerShape(12.dp))
-                        .padding(16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        "DAG STEP: $dagStepLabel",
-                        color = Color(0xFFFFA657),
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    Text(
-                        "PAGE $displayPage",
-                        color = Color(0xFF58A6FF),
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFamily = FontFamily.Monospace,
-                        letterSpacing = 1.sp
-                    )
-                    val totalText = if (totalLn > 0) "$totalLn" else "Total"
-                    Text(
-                        "Ln $topLn -> $botLn of $totalText",
-                        color = Color(0xFF00FF9D),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace
-                    )
-
-                    val progress = if (totalLn > 0) (botLn.toFloat() / totalLn.toFloat()).coerceIn(0f, 1f) else 0f
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = Color(0xFF00FF9D),
-                        trackColor = Color(0xFF21262D)
-                    )
-                }
-
+                // 4. Halted Attention Banner (tap to resume)
                 if (needsAttention) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF3B1E1E), RoundedCornerShape(10.dp))
-                            .border(1.dp, Color(0xFFF85149), RoundedCornerShape(10.dp))
+                            .background(MatrixPalette.DangerSurface, RoundedCornerShape(10.dp))
+                            .border(1.dp, MatrixPalette.AccentCoral.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
                             .clickable { onResume() }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
-                                "⚠ LOOP HALTED — ATTENTION REQUIRED",
-                                color = Color(0xFFFF7B72),
+                                "LOOP HALTED · ATTENTION REQUIRED",
+                                color = MatrixPalette.AccentCoral,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
                             )
                             Text(
-                                uiState.haltReason.ifEmpty { "Capture loop paused before reaching target lines. Tap to resume." },
-                                color = Color(0xFFE6EDF3),
-                                fontSize = 10.sp,
+                                uiState.haltReason.ifBlank { "Capture loop paused before reaching target lines. Tap to resume." },
+                                color = MatrixPalette.TextPrimary,
+                                fontSize = 11.sp,
                                 fontFamily = FontFamily.Monospace,
-                                maxLines = 2
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .background(Color(0xFF00FF9D), RoundedCornerShape(6.dp))
+                                .background(MatrixPalette.AccentEmerald, RoundedCornerShape(6.dp))
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                         ) {
                             Text(
-                                "▶ RESUME",
+                                "RESUME",
                                 color = Color.Black,
                                 fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
+                                fontWeight = FontWeight.Bold,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
                     }
                 }
 
+                // 5. Inline Error Message (if any)
+                uiState.errorMessage?.takeIf { it.isNotBlank() }?.let { errMsg ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MatrixPalette.DangerSurface, RoundedCornerShape(8.dp))
+                            .border(1.dp, MatrixPalette.AccentCoral.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            errMsg,
+                            color = MatrixPalette.AccentCoral,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                // 6. Accessibility Service Warning
                 if (!uiState.isAccessibilityActive) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(Color(0xFF3B1E1E), RoundedCornerShape(8.dp))
+                            .background(MatrixPalette.DangerSurface, RoundedCornerShape(8.dp))
+                            .border(1.dp, MatrixPalette.AccentCoral.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                             .clickable { onOpenAccessibility() }
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             "Accessibility Service Disabled",
-                            color = Color(0xFFFF7B72),
+                            color = MatrixPalette.AccentCoral,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             fontFamily = FontFamily.Monospace
                         )
                         Text(
-                            "ENABLE ->",
-                            color = Color.White,
+                            "ENABLE",
+                            color = MatrixPalette.TextPrimary,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.ExtraBold,
+                            fontWeight = FontWeight.Bold,
                             fontFamily = FontFamily.Monospace
                         )
                     }
@@ -372,36 +473,36 @@ fun MinimalStatusCardScreen(
             }
         }
 
-        // 4. Primary Run / Pause / Stop Controls and Launch HUD Toggle
+        // Primary Run / Pause / Stop Controls and Secondary DAG Init / HUD Toggle
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ControlButton(
-                    text = if (isPaused) "RESUME" else "RUN",
+                    text = if (isPaused || needsAttention) "RESUME" else "RUN",
                     icon = Icons.Default.PlayArrow,
-                    bg = if (isRunning) Color(0xFF21262D) else Color(0xFF00FF9D),
-                    fg = if (isRunning) Color(0xFF8B949E) else Color.Black,
+                    bg = if (isRunning) MatrixPalette.BgControlIdle else MatrixPalette.AccentEmerald,
+                    fg = if (isRunning) MatrixPalette.TextMuted else Color.Black,
                     modifier = Modifier.weight(1f),
-                    onClick = { if (isPaused) onResume() else onRun() }
+                    onClick = { if (isPaused || needsAttention) onResume() else onRun() }
                 )
                 ControlButton(
                     text = "PAUSE",
                     icon = Icons.Default.Pause,
-                    bg = if (isRunning) Color(0xFFD29922) else Color(0xFF21262D),
-                    fg = if (isRunning) Color.Black else Color(0xFF8B949E),
+                    bg = if (isRunning) MatrixPalette.AccentAmber else MatrixPalette.BgControlIdle,
+                    fg = if (isRunning) Color.Black else MatrixPalette.TextMuted,
                     modifier = Modifier.weight(1f),
                     onClick = onPause
                 )
                 ControlButton(
                     text = "STOP",
                     icon = Icons.Default.Stop,
-                    bg = if (isRunning || isPaused) Color(0xFFDA3633) else Color(0xFF21262D),
-                    fg = if (isRunning || isPaused) Color.White else Color(0xFF8B949E),
+                    bg = if (isRunning || isPaused || needsAttention) MatrixPalette.DangerFill else MatrixPalette.BgControlIdle,
+                    fg = if (isRunning || isPaused || needsAttention) Color.White else MatrixPalette.TextMuted,
                     modifier = Modifier.weight(1f),
                     onClick = onStop
                 )
@@ -415,12 +516,12 @@ fun MinimalStatusCardScreen(
                     onClick = onInit,
                     modifier = Modifier.weight(1f).height(44.dp),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFF58A6FF)),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF30363D))
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MatrixPalette.AccentSky),
+                    border = BorderStroke(1.dp, MatrixPalette.BorderStrong)
                 ) {
-                    Icon(Icons.Default.Refresh, null, tint = Color(0xFF58A6FF), modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Refresh, contentDescription = null, tint = MatrixPalette.AccentSky, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("DAG Init", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("DAG Init", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                 }
 
                 Button(
@@ -428,16 +529,16 @@ fun MinimalStatusCardScreen(
                     modifier = Modifier.weight(1f).height(44.dp),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isOverlayActive) Color(0xFFDA3633) else Color(0xFF238636)
+                        containerColor = if (isOverlayActive) MatrixPalette.DangerFill else MatrixPalette.SuccessFill
                     )
                 ) {
-                    Icon(Icons.Default.Layers, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                    Icon(Icons.Default.Layers, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        if (isOverlayActive) "Close HUD" else "Launch HUD",
+                        stringResource(if (isOverlayActive) R.string.hud_close else R.string.hud_launch),
                         color = Color.White,
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp
                     )
                 }
@@ -451,13 +552,13 @@ private fun StatusChip(
     label: String,
     active: Boolean,
     activeColor: Color,
-    inactiveColor: Color = Color(0xFF8B949E)
+    inactiveColor: Color = MatrixPalette.TextSecondary
 ) {
     val color = if (active) activeColor else inactiveColor
     Row(
         modifier = Modifier
-            .background(color.copy(alpha = 0.12f), RoundedCornerShape(6.dp))
-            .border(1.dp, color.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+            .background(color.copy(alpha = 0.10f), RoundedCornerShape(6.dp))
+            .border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
             .padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -467,8 +568,9 @@ private fun StatusChip(
             label,
             color = color,
             fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1
         )
     }
 }
@@ -484,14 +586,14 @@ private fun ControlButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(50.dp),
+        modifier = modifier.height(48.dp),
         shape = RoundedCornerShape(10.dp),
         colors = ButtonDefaults.buttonColors(containerColor = bg),
         contentPadding = PaddingValues(horizontal = 8.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(icon, null, tint = fg, modifier = Modifier.size(18.dp))
-            Text(text, color = fg, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(17.dp))
+            Text(text, color = fg, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
         }
     }
 }
@@ -504,7 +606,7 @@ fun PulsingStatusIndicator(isRunning: Boolean, statusText: String, statusColor: 
         animationSpec = infiniteRepeatable(tween(800, easing = LinearEasing), RepeatMode.Reverse),
         label = "alpha"
     )
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(
             modifier = Modifier
                 .size(7.dp)
@@ -516,7 +618,8 @@ fun PulsingStatusIndicator(isRunning: Boolean, statusText: String, statusColor: 
             color = statusColor,
             fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.5.sp
         )
     }
 }
@@ -525,9 +628,12 @@ fun PulsingStatusIndicator(isRunning: Boolean, statusText: String, statusColor: 
 fun MatrixCaptureTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = darkColorScheme(
-            primary = Color(0xFF00FF9D),
-            background = Color(0xFF0D1117),
-            surface = Color(0xFF161B22)
+            primary = MatrixPalette.AccentEmerald,
+            background = MatrixPalette.BgCanvas,
+            surface = MatrixPalette.BgCard,
+            onPrimary = Color.Black,
+            onBackground = MatrixPalette.TextPrimary,
+            onSurface = MatrixPalette.TextPrimary
         ),
         content = content
     )

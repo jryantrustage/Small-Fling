@@ -5,7 +5,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.graphics.PixelFormat
-import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
@@ -49,6 +48,17 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+private object HudPalette {
+    val BgPill = Color(0xFF0B0E14)
+    val TextPrimary = Color(0xFFE6EDF3)
+    val TextMuted = Color(0xFF94A3B8)
+    val Emerald = Color(0xFF34D399)
+    val Sky = Color(0xFF60A5FA)
+    val Amber = Color(0xFFEAB308)
+    val Coral = Color(0xFFF87171)
+    val DangerFill = Color(0xFFDC2626)
+}
+
 class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
     private lateinit var windowManager: WindowManager
     private var composeView: ComposeView? = null
@@ -70,12 +80,13 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         runCatching {
             if (wakeLock == null) {
                 val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                @Suppress("DEPRECATION")
                 wakeLock = pm.newWakeLock(
                     PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE or PowerManager.ACQUIRE_CAUSES_WAKEUP,
                     "MatrixCapture:OverlayWakeLock"
                 )
             }
-            if (wakeLock?.isHeld == false) wakeLock?.acquire()
+            if (wakeLock?.isHeld == false) wakeLock?.acquire(WAKE_LOCK_TIMEOUT_MS)
         }
     }
 
@@ -151,12 +162,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
 
     @SuppressLint("RtlHardcoded")
     private fun initOverlayView() {
-        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        } else {
-            @Suppress("DEPRECATION")
-            WindowManager.LayoutParams.TYPE_PHONE
-        }
+        val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         // Minimal non-focusable pill anchored at top-right chrome margin (y = 8px), well above the editor viewport (y: 280..960)
         layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -182,22 +188,25 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
                     onDrag = { dx, dy ->
                         this@FloatingOverlayService.layoutParams.x -= dx.toInt()
                         this@FloatingOverlayService.layoutParams.y = (this@FloatingOverlayService.layoutParams.y + dy.toInt()).coerceIn(0, 180)
-                        windowManager.updateViewLayout(this@apply, this@FloatingOverlayService.layoutParams)
+                        runCatching {
+                            windowManager.updateViewLayout(this@apply, this@FloatingOverlayService.layoutParams)
+                        }
                     },
                     onClose = { stopSelf() }
                 )
             }
         }
-        windowManager.addView(composeView, layoutParams)
+        runCatching { windowManager.addView(composeView, layoutParams) }
     }
 
     override fun onDestroy() {
         super.onDestroy()
         releaseWakeLock()
         telemetryJob?.cancel()
+        val standbyClient = getUploadClient(this@FloatingOverlayService)
         CoroutineScope(Dispatchers.IO).launch {
             runCatching {
-                getUploadClient(this@FloatingOverlayService).sendTelemetry(
+                standbyClient.sendTelemetry(
                     FrameUploadClient.TelemetryData(
                         deviceId = "Pixel Desktop (Standby)",
                         isPacing = false,
@@ -205,11 +214,12 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
                         statusMessage = "HUD Closed"
                     )
                 )
-            }.also { serviceScope.cancel() }
+            }
+            serviceScope.cancel()
         }
         listOf(Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY).forEach(lifecycleRegistry::handleLifecycleEvent)
         store.clear()
-        composeView?.let { windowManager.removeView(it) }
+        composeView?.let { view -> runCatching { windowManager.removeView(view) } }
         composeView = null
         _isOverlayRunning.value = false
         instance = null
@@ -217,6 +227,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
 
     companion object {
         private const val TAG = "FloatingOverlayService"
+        private const val PREFS_NAME = "matrix_capture_prefs"
+        private const val DEFAULT_SERVER_HOST = "192.168.86.83:8000"
+        private const val WAKE_LOCK_TIMEOUT_MS = 60L * 60L * 1000L
         var instance: FloatingOverlayService? = null; private set
         private val _isOverlayRunning = MutableStateFlow(false)
         val isOverlayRunning = _isOverlayRunning.asStateFlow()
@@ -224,8 +237,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         val remoteOrchestration = MutableStateFlow<FrameUploadClient.OrchestrationState?>(null)
 
         fun getUploadClient(ctx: Context): FrameUploadClient {
-            val prefs = ctx.getSharedPreferences("matrix_capture_prefs", Context.MODE_PRIVATE)
-            return FrameUploadClient(prefs.getString("server_host", "192.168.86.83:8000") ?: "192.168.86.83:8000")
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            return FrameUploadClient(prefs.getString("server_host", DEFAULT_SERVER_HOST) ?: DEFAULT_SERVER_HOST)
         }
 
         fun start(context: Context) = context.startService(Intent(context, FloatingOverlayService::class.java))
@@ -243,24 +256,37 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    val isRunning = paginationState == DesktopPaginationService.PaginationState.Running || remoteOrch?.status == "RUNNING"
-    val isPaused = paginationState == DesktopPaginationService.PaginationState.Paused || remoteOrch?.status == "PAUSED"
-    val needsAttention = !isRunning && (remoteOrch?.manualAttentionRequired == true)
+    val remoteStatus = remoteOrch?.status?.trim()?.uppercase().orEmpty()
+    val isRunning = paginationState == DesktopPaginationService.PaginationState.Running || remoteStatus == "RUNNING"
+    val isPaused = !isRunning && (paginationState == DesktopPaginationService.PaginationState.Paused || remoteStatus == "PAUSED")
+    val needsAttention = !isRunning && (remoteOrch?.manualAttentionRequired == true || remoteStatus == "HALTED")
+    val isCompleted = !isRunning && remoteStatus == "COMPLETED"
+    val isAborted = !isRunning && remoteStatus == "ABORTED"
+
     val dotColor = when {
-        isRunning -> Color(0xFF00FF9D)
-        needsAttention -> Color(0xFFFF7B72)
-        isPaused -> Color(0xFFD29922)
-        isOnline -> Color(0xFF58A6FF)
-        else -> Color(0xFF8B949E)
+        isRunning -> HudPalette.Emerald
+        needsAttention || isAborted -> HudPalette.Coral
+        isPaused -> HudPalette.Amber
+        isCompleted || isOnline -> HudPalette.Sky
+        else -> HudPalette.TextMuted
     }
 
-    val pageNum = if (telemetry.currentPage > 0) telemetry.currentPage else currentPage
-    val lineRange = if (needsAttention) {
-        "⚠ HALTED (Resume Ln ${remoteOrch?.nextTargetTop ?: telemetry.currentBottomLine + 1})"
-    } else if (telemetry.currentTopLine > 0) {
-        "Ln ${telemetry.currentTopLine}→${telemetry.currentBottomLine}"
-    } else {
-        "Ready"
+    val activeTop = if (telemetry.currentTopLine > 0) telemetry.currentTopLine else (remoteOrch?.currentTopLine ?: 0)
+    val activeBot = if (telemetry.currentBottomLine > 0) telemetry.currentBottomLine else (remoteOrch?.currentBottomLine ?: 0)
+    val pageNum = when {
+        telemetry.currentPage > 0 -> telemetry.currentPage
+        (remoteOrch?.currentPage ?: 0) > 0 -> remoteOrch!!.currentPage
+        else -> currentPage.coerceAtLeast(1)
+    }
+    val resumeLn = (remoteOrch?.nextTargetTop?.takeIf { it > 0 }) ?: (activeBot + 1)
+    val lineRange = when {
+        needsAttention -> "HALTED · Ln $resumeLn"
+        isAborted -> "ABORTED"
+        isCompleted && activeBot > 0 -> "Done · Ln $activeBot"
+        isCompleted -> "Done"
+        activeTop > 0 && activeBot >= activeTop -> "Ln $activeTop–$activeBot"
+        activeTop > 0 -> "Ln $activeTop"
+        else -> "Ready"
     }
 
     fun sendCmd(cmd: String, localAction: () -> Unit = {}) {
@@ -271,8 +297,8 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
     }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF0D1117).copy(alpha = 0.92f)),
-        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = HudPalette.BgPill.copy(alpha = 0.94f)),
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
@@ -280,19 +306,19 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
                     onDrag(dragAmount.x, dragAmount.y)
                 }
             }
-            .border(1.dp, dotColor.copy(alpha = 0.7f), RoundedCornerShape(20.dp))
+            .border(1.dp, dotColor.copy(alpha = 0.55f), RoundedCornerShape(18.dp))
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotColor))
             Text(
-                "P$pageNum • $lineRange",
-                color = Color.White,
+                "P$pageNum · $lineRange",
+                color = HudPalette.TextPrimary,
                 fontSize = 11.sp,
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace
             )
 
@@ -301,11 +327,11 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
                 modifier = Modifier
                     .size(22.dp)
                     .clip(CircleShape)
-                    .background(if (isRunning) Color(0xFFD29922) else Color(0xFF00FF9D))
+                    .background(if (isRunning) HudPalette.Amber else HudPalette.Emerald)
                     .clickable {
                         if (isRunning) {
                             sendCmd("PAUSE") { DesktopPaginationService.instance?.pausePagination() }
-                        } else if (isPaused) {
+                        } else if (isPaused || needsAttention) {
                             sendCmd("RESUME") { DesktopPaginationService.instance?.resumePagination() }
                         } else {
                             sendCmd("RUN_DAG_CAPTURE")
@@ -315,19 +341,19 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
             ) {
                 Icon(
                     imageVector = if (isRunning) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isRunning) "Pause" else "Run",
+                    contentDescription = if (isRunning) "Pause" else if (isPaused || needsAttention) "Resume" else "Run",
                     tint = Color.Black,
                     modifier = Modifier.size(13.dp)
                 )
             }
 
             // Stop button when active
-            if (isRunning || isPaused) {
+            if (isRunning || isPaused || needsAttention) {
                 Box(
                     modifier = Modifier
                         .size(22.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFFDA3633))
+                        .background(HudPalette.DangerFill)
                         .clickable {
                             sendCmd("END") { DesktopPaginationService.instance?.stopPagination() }
                         },
@@ -353,7 +379,7 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = "Close HUD",
-                    tint = Color(0xFF8B949E),
+                    tint = HudPalette.TextMuted,
                     modifier = Modifier.size(13.dp)
                 )
             }

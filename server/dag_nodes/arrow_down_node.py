@@ -5,23 +5,15 @@ the prior page bottom line number + 1 to the top first line of the new page.
 """
 
 import asyncio
-import json
-import time
-from typing import Dict, Any, Optional, List
-
-import cv2
-import numpy as np
 
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services.adb_service import (
     get_active_adb_serial, detect_external_display_id, sanitize_input_display_id,
-    dismiss_keyboard, run_adb_shell, capture_external_screenshot,
-    dispatch_accelerated_viewport_step, navigate_to_target_top_line,
-    get_display_dimensions, fetch_current_display_dpi_factor, DEVICE_PROFILES, current_device_model
+    dismiss_keyboard, dispatch_accelerated_viewport_step, navigate_to_target_top_line,
+    DEVICE_PROFILES, current_device_model
 )
 from services import state
 from services.visual_state_service import assert_markdown_open, run_editor_recovery_node
-from ocr_engine import detect_top_line_from_image, find_gutter_numbers_cluster
 import db
 
 
@@ -32,7 +24,7 @@ class ArrowDownPagerNode(BaseDagNode):
     title = "6. Viewport Navigation (Down Arrow)"
     short_name = "Scroll Down"
     category = "position_navigation"
-    accent_color = "#ffa657"
+    accent_color = "#eab308"
     default_position = {"x": 1160.0, "y": 140.0}
     default_config = {
         "scroll_padding_lines": 4,
@@ -167,7 +159,8 @@ class ArrowDownPagerNode(BaseDagNode):
         state.orchestration_state["last_arrow_count"] = tracked_arrow_count
 
         if is_mock:
-            state.dag_state["nodes"]["arrow_down"].update({
+            mock_msg = f"Stepped {tracked_arrow_count} arrows · Ln {prev_bottom} + 1 -> Ln {target_top}"
+            state.dag_state.setdefault("nodes", {}).setdefault("arrow_down", {}).update({
                 "status": "completed",
                 "arrow_count": tracked_arrow_count,
                 "step_count": tracked_arrow_count,
@@ -179,13 +172,14 @@ class ArrowDownPagerNode(BaseDagNode):
                 "reached": True,
                 "advanced": True,
                 "evaluator": "Pacing & Alignment Evaluator",
-                "telemetry_insight": f"Stepped {tracked_arrow_count} down arrows to align prior page bottom ({prev_bottom}) + 1 → target top Line {target_top} ✔",
+                "telemetry_insight": mock_msg,
                 "error": None
             })
             return NodeExecutionResult(
                 status="success",
                 node_id=self.node_id,
-                message=f"Stepped {tracked_arrow_count} down arrows to target top Ln {target_top} ✔",
+                message=mock_msg,
+                top_line=target_top,
                 data={
                     "arrow_count": tracked_arrow_count,
                     "step_count": tracked_arrow_count,
@@ -333,7 +327,7 @@ class ArrowDownPagerNode(BaseDagNode):
                 f"(previous page bottom {prev_bottom} + 1), but viewport settled at Line {actual_top or 'unknown'}. "
                 f"Halting capture to prevent gaps or duplicate pages."
             )
-            state.dag_state["nodes"]["arrow_down"].update({
+            state.dag_state.setdefault("nodes", {}).setdefault("arrow_down", {}).update({
                 "status": "error",
                 "arrow_count": total_arrows_pressed,
                 "target_top_line": target_top,
@@ -344,7 +338,7 @@ class ArrowDownPagerNode(BaseDagNode):
                 "eof_reached": False,
                 "evaluator": "Pacing & Alignment Evaluator",
                 "error": error_msg,
-                "telemetry_insight": f"Alignment failed: top is Line {actual_top}, expected Line {target_top} ⛔"
+                "telemetry_insight": f"Alignment blocked: Ln {actual_top or '?'} != expected Ln {target_top}"
             })
             raise RuntimeError(error_msg)
 
@@ -395,28 +389,25 @@ class ArrowDownPagerNode(BaseDagNode):
         occluded_cnt = max(0, target_total_lines - effective_bot) if (eof_reached and target_total_lines > 0) else 0
         if eof_reached:
             insight_str = (
-                f"Last arrow verified at EOF: Line {effective_bot:,} of {target_total_lines:,} "
+                f"EOF verified · Ln {effective_bot:,}/{target_total_lines:,}"
                 + (
-                    f"('Offline' editor overlay covers last {occluded_cnt} lines) — scan complete ✔"
+                    f" · Offline overlay covers {occluded_cnt} tail lines"
                     if occluded_cnt > 0
-                    else "(100% EOF reached) ✔"
+                    else " · Complete"
                 )
             )
         elif nav_char_mode:
             anchor_prev = str(nav_res.get("matched_anchor_text") or "")[:28]
             insight_str = (
-                f"Character Tracking Mode: stepped {total_arrows_pressed} arrows • "
-                f"wrapped Line {settled_top} aligned at top row ('{anchor_prev}...') ✔"
+                f"CharTrack · {total_arrows_pressed} arrows · wrapped Ln {settled_top}"
+                + (f" ('{anchor_prev}...')" if anchor_prev else "")
             )
         elif nav_res.get("transitioned_to_gutter"):
-            insight_str = (
-                f"Transitioned from Character Tracking → Gutter Mode at Line {settled_top} "
-                f"({total_arrows_pressed} arrows) ✔"
-            )
+            insight_str = f"CharTrack -> Gutter at Ln {settled_top} ({total_arrows_pressed} arrows)"
         else:
-            insight_str = f"Stepped {total_arrows_pressed} down/up arrows: target top Line {settled_top} verified ✔"
+            insight_str = f"Stepped {total_arrows_pressed} arrows · top Ln {settled_top} verified"
 
-        state.dag_state["nodes"]["arrow_down"].update({
+        state.dag_state.setdefault("nodes", {}).setdefault("arrow_down", {}).update({
             "status": "completed",
             "arrow_count": total_arrows_pressed,
             "step_count": total_arrows_pressed,
@@ -435,7 +426,7 @@ class ArrowDownPagerNode(BaseDagNode):
             "error": None
         })
 
-        if "verification_trigger" in state.dag_state["nodes"]:
+        if "verification_trigger" in state.dag_state.get("nodes", {}):
             state.dag_state["nodes"]["verification_trigger"].update({
                 "target_top_line": settled_top,
                 "target_top": settled_top,
@@ -448,6 +439,9 @@ class ArrowDownPagerNode(BaseDagNode):
             status="success",
             node_id=self.node_id,
             message=insight_str,
+            top_line=settled_top,
+            bottom_line=effective_bot if eof_reached else None,
+            is_complete=eof_reached,
             data={
                 "arrow_count": total_arrows_pressed,
                 "step_count": total_arrows_pressed,

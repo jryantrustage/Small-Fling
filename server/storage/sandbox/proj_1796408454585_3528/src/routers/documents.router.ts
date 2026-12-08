@@ -1,35 +1,35 @@
 import { Router } from 'express';
 
-import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts'
+import HttpStatusCodes from '#src/common/constants/HttpStatusCodes.ts';
 import Paths from '#src/common/constants/Paths/index.ts';
 import DocumentService from '#src/services/DocumentService.ts';
 
-/ /  / /
-                                   CONSTANTS/
-/ /  / /
+// ========================================================================= //
+//                                 CONSTANTS                                 //
+// ========================================================================= //
 
 const P = {
-  CONTENT: Paths.Documents.Content.PATH,
-as const;
+    CONTENT: Paths.Documents.Content.PATH,
+} as const;
 
-/ /  / /
-                                     EXEC
-//  / /
+// ========================================================================= //
+//                                   EXEC                                    //
+// ========================================================================= //
 
 const router = Router();
 
-router.get<{ appId: string; documentId: string }>(P.CoNTENT, async (req, res) => {
-  const { appId, documentId  = req.params;
-  const content = await DocumentService.getDocumentContent(appId, documentId);
-  res
-    .status(HttpStatusCodes.OK)
-    .type('application/pdf')
-    .set('Content-Disposition', 'inline;filename=mockDocument.pdf')
-    .send(content);
+router.get<{ appId: string; documentId: string }>(P.CONTENT, async (req, res) => {
+    const { appId, documentId } = req.params;
+    const content = await DocumentService.getDocumentContent(appId, documentId);
+    res
+        .status(HttpStatusCodes.OK)
+        .type('application/pdf')
+        .set('Content-Disposition', 'inline;filename=mockDocument.pdf')
+        .send(content);
 });
 
-/ /  / /
-                                    EXPORT
-/ /  / /
+// ========================================================================= //
+//                                   EXPORT                                  //
+// ========================================================================= //
 
 export default router;

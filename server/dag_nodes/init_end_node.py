@@ -4,13 +4,11 @@ Calibrates EOF total lines via gutter focus + Ctrl+End / scrollbar track jump.
 """
 
 import asyncio
-from typing import Dict, Any, Optional
-from pathlib import Path
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services.adb_service import (
     get_active_adb_serial, detect_external_display_id, send_hid_keycombination,
     capture_external_screenshot, dismiss_keyboard, run_adb_shell,
-    fetch_current_display_dpi_factor, get_display_dimensions
+    fetch_current_display_dpi_factor
 )
 from services import state
 import db
@@ -23,7 +21,7 @@ class InitEndNode(BaseDagNode):
     title = "1. Determine Total Lines (Ctrl+End)"
     short_name = "Determine Lines"
     category = "initialize"
-    accent_color = "#58a6ff"
+    accent_color = "#60a5fa"
     default_position = {"x": 60.0, "y": 140.0}
     default_config = {
         "key1": 113,
@@ -60,8 +58,10 @@ class InitEndNode(BaseDagNode):
         except Exception as fe:
             print(f"[InitEndNode] Focus pre-check note: {fe}")
 
-        # 1. Dispatch pure HID Ctrl+End to navigate to EOF
-        await send_hid_keycombination(113, 123, serial=serial, caller_node="init_end")
+        # 1. Dispatch pure HID Ctrl+End to navigate to EOF (honoring configured key codes)
+        key1 = int(cfg.get("key1", 113))
+        key2 = int(cfg.get("key2", 123))
+        await send_hid_keycombination(key1, key2, serial=serial, caller_node="init_end")
         settle_s = max(0.8, float(cfg.get("settle_delay_ms", 1200)) / 1000.0)
         await asyncio.sleep(settle_s)
         await dismiss_keyboard(serial, disp_id)
@@ -120,7 +120,7 @@ class InitEndNode(BaseDagNode):
                 )
             except Exception:
                 pass
-            await send_hid_keycombination(113, 123, serial=serial, caller_node="init_end_verify")
+            await send_hid_keycombination(key1, key2, serial=serial, caller_node="init_end_verify")
             await asyncio.sleep(0.45)
 
         # Dismiss soft keyboard to reveal bottom-most lines
@@ -179,7 +179,7 @@ class InitEndNode(BaseDagNode):
                 await ensure_editor_content_focused(serial, disp_id)
                 await asyncio.sleep(0.15)
                 # 2. Re-dispatch Ctrl+End
-                await send_hid_keycombination(113, 123, serial=serial, caller_node="init_end_event_recovery")
+                await send_hid_keycombination(key1, key2, serial=serial, caller_node="init_end_event_recovery")
                 await asyncio.sleep(settle_s)
                 await dismiss_keyboard(serial, disp_id)
 
@@ -244,15 +244,15 @@ class InitEndNode(BaseDagNode):
         if pid and total_lines > 0:
             db.update_project_target_lines(pid, total_lines)
 
-        driver_suffix = f" [Header Driver: {declared_lines:,} lines verified]" if driver_verified else (
-            f" [Declared Header: {declared_lines:,} lines]" if declared_lines > 0 else ""
+        driver_suffix = f" · Header {declared_lines:,} verified" if driver_verified else (
+            f" · Header {declared_lines:,}" if declared_lines > 0 else ""
         )
         insight_msg = (
-            f"Calibrated {total_lines:,} total lines at EOF ('Offline' overlay present){driver_suffix} ✔"
+            f"EOF {total_lines:,} lines · Offline overlay active{driver_suffix}"
             if offline_detected_at_init
-            else f"Calibrated {total_lines:,} total lines at EOF (or {offline_eof_line:,} if 'Offline' overlay appears){driver_suffix} ✔"
+            else f"EOF {total_lines:,} lines (offline cutoff {offline_eof_line:,}){driver_suffix}"
         )
-        state.dag_state["nodes"]["init_end"].update({
+        state.dag_state.setdefault("nodes", {}).setdefault("init_end", {}).update({
             "status": "completed",
             "total_lines": total_lines,
             "declared_lines": declared_lines,

@@ -1,0 +1,22 @@
+{
+  "result": {
+    "code": O,
+    "message": "Success",
+    "correlationId": "efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "apiVer":"1.0.0",
+    "errors": []
+  },
+  "payload": {
+    "applicationId":"{{appId}}",
+    "application": {
+      "status": "InProgress",
+      "substatus": "InProgress"
+    },
+    "underwriting": {
+      "status": "Incomplete"
+    },
+    "insured": {
+      "status": "Approved"
+    }
+  }
+}

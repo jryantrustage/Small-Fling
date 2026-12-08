@@ -8,7 +8,7 @@ export default function createTypeValidators(productTemplate, context) {
 // filter template sections that use pre-built components
 const sectionsWithSettings = productTemplate.sections?.filter(
 (section) => section.settings,
-  ];
+  );
 
   let textBasedSettings = [];
 sectionsWithSettings.forEach((section) => {
@@ -17,7 +17,7 @@ let textSettings = section.settings.filter(
 settingCode &&
 (type === CoreProductSettingTypes.TEXT_ENTRY ||
 type === CoreProductSettingTypes.TEXTBOX),
-    ];
+    );
 section.settings.forEach((Collsection) => {
 if (Collsection.collectionSettings) {
 const colltextSettings = Collsection.collectionSettings.filter(
@@ -25,14 +25,14 @@ const colltextSettings = Collsection.collectionSettings.filter(
 settingCode &&
 (type === CoreProductSettingTypes.TEXT_ENTRY ||
 type === CoreProductSettingTypes.TEXTBOX),
-        };
+        );
 textSettings = textSettings.concat(colltextSettings);
 }
-    }};
+    });
 
     if (textSettings.length === 0) return;
 textBasedSettings = textBasedSettings.concat(textSettings);
-  }};
+  });
 
   textBasedSettings.forEach((setting) => {
 const settingName = setting.settingCode;
@@ -44,7 +44,7 @@ if (!value || value === '') {
 context.updateError(
 settingName,
 settingRequired ? `${setting.label} is a required field` : '',
-        };
+        );
 return;
 }
 
@@ -52,9 +52,9 @@ return;
 context.updateError(
 settingName,
 validationUtils.validateIsNumber(value)
-            ] ` `
+            ? ''
 : 'Value is not a valid number',
-        };
+        );
 return;
 }
 
@@ -62,9 +62,9 @@ return;
 context.updateError(
 settingName,
 validationUtils.validateIsInteger(value)
-            ] ` `
+            ? ''
 : 'Value is not a valid integer',
-        };
+        );
 return;
 }
 
@@ -72,19 +72,19 @@ return;
 context.updateError(
 settingName,
 validationUtils.validateIsDate(value, 'M/d/yyyy')
-            ] ` `
+            ? ''
 : 'Value is not a valid date',
-        };
+        );
 }
 
       if (valueType === CoreProductSettingValueTypes.URL) {
 context.updateError(
 settingName,
 validationUtils.validateIsUrl(value)
-            ] ` `
+            ? ''
 : 'Value is not a valid URL',
-        };
+        );
 }
-    }};
-  }};
+    });
+  });
 }

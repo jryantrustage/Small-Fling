@@ -28,7 +28,7 @@ expect(validationUtils.validateIsNumber(' ')).toBe(false);
 
   expect(validationUtils.validateIsNumber('o1')).toBe(false);
 expect(validationUtils.validateIsNumber('-0')).toBe(false);
-}};
+});
 
 test('ValidationUtils validateIsInteger tests', () => {
 expect(validationUtils.validateIsInteger(0)).toBe(true);
@@ -58,4 +58,4 @@ expect(validationUtils.validateIsInteger(' ')).toBe(false);
 
   expect(validationutils.validateIsInteger('o1')).toBe(false);
 expect(validationUtils.validateIsInteger('-0')).toBe(false);
-}};
+});

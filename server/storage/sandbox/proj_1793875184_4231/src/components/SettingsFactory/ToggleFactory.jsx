@@ -8,7 +8,7 @@ import Add from '@material-ui/icons/Add';
 import Button from 'components/CustomButtons/Button';
 import Delete from '@material-ui/icons/Delete';
 
-import ProfileCollectionDialog from'components/LoadTenantIntegrationProfiles/ProfileCollectionDialog';
+import ProfileCollectionDialog from 'components/LoadTenantIntegrationProfiles/ProfileCollectionDialog';
 import GridContainer from 'components/Grid/GridContainer';
 import CustomFormLabel from 'components/CustomFormLabel/CustomFormLabel';
 
@@ -28,10 +28,10 @@ const switchChecked = customSettingCode
 if (
 templateSetting.collectionSettings &&
 templateSetting.collectionSettings.length > 0
-    ] {
+    ) {
 const ctrlCollection = context.getControlCollection(
 templateSetting.settingCode,
-      ];
+      );
 if (ctrlCollection) {
 //ctrlCollection.sort((s1, s2) => s1.item - s2.item);
 ctrlCollection.forEach((row) => {
@@ -41,15 +41,15 @@ const element = settingFactory.createComponent(
 templateSetting.collectionSettings[idx1],
 context,
 control.settingCode,
-            };
+            );
 controls.push(element);
 valuesCollection.push(element);
-          }];
+          });
 controlsCollection.push({
 item: row.item,
 values: valuesCollection,
-          }];
-        }];
+          });
+        });
 }
 }
 
@@ -66,7 +66,7 @@ isCustomSettingCode={customSettingCode == null ? false : true}
 settingName={`${templateSetting.settingCode}`}
 settingValue={switchChecked ? 'Yes' : 'No'}
 classes={this.classes}
-          [>
+          />
 {templateSetting.collectionSettings != null ? (
 <Grid container direction="row">
 {templateSetting.collectionSettings.map(
@@ -76,36 +76,36 @@ return (
 key={index}
 xs={Math.ceil(
 12 / templateSetting.collectionSettings.length,
-                      ]}
+                      )}
 >
 <p style={{ fontWeight: 'bold', fontStyle: 'italic' }}>
 {headerControl.label}
 </p>
 </GridItem>
-                  ];
-},
-              }}
+                  );
+                },
+              )}
 {controls.map((ctrl, index) => {
 return (
 <GridItem
 key={index}
 xs={Math.ceil(
 12 / templateSetting.collectionSettings.length,
-                    ]}
+                    )}
 >
 {ctrl}
 </GridItem>
-                };
-              }]}
+                );
+              })}
 <br></br>
 <br></br>
 <br></br>
 </Grid>
-          } ; {
-            ` `
-          }}
+          ) : (
+            ''
+          )}
 </GridItem>
-      ];
+      );
 }
 return (
 <TemplateOption
@@ -117,8 +117,8 @@ controls={controlsCollection}
 controlsAll={controls}
 viewMode={this.viewMode}
 classes={this.classes}
-      [>
-    ];
+      />
+    );
 }
 }
 
@@ -146,7 +146,7 @@ context.removeCollectionItem(settingCode, collectionSettings, index);
 sm: 5,
 md: 5,
 }
-    ; {
+    : {
 sm: 12,
 md: 12,
 };
@@ -156,7 +156,7 @@ md: 12,
 <div
 className={
 props.classes.checkboxAndRadio +
-          ` ` >
+          ' ' +
 props.classes.checkboxAndRadioHorizontal
 }
 style={{
@@ -173,12 +173,12 @@ styleType="textFieldFactory"
 label={props.templateSetting.headingLabel}
 />
 </GridItem>
-          }}
+          )}
 <GridItem xs={12} sm={layoutConfig.sm} md={layoutConfig.md}>
 <FormControlLabel
 value={props.context.getSettingValue(
 props.templateSetting.settingCode,
-              }}
+              )}
 // disabled={viewMode === ViewMode.View}
 control={
 <Switch
@@ -189,7 +189,7 @@ onChange={(event) => {
 props.context.notifyChange(
 props.templateSetting.settingCode,
 event.target.checked,
-                    ];
+                    );
 }}
 value={
 props.context.getSettingValue(
@@ -251,15 +251,15 @@ return (
 key={index}
 xs={Math.ceil(
 12 / props.templateSetting.collectionSettings.length,
-                    ]}
+                    )}
 >
 <p style={{ fontWeight: 'bold', fontStyle: 'italic' }}>
 {headerControl.label}
 </p>
 </GridItem>
-                };
+                );
 },
-            }}
+            )}
 </Grid>
 <Grid container direction="row">
 {props.controls.map((row, parentIndex) => {
@@ -271,7 +271,7 @@ return (
 key={index}
 xs={Math.ceil(
 12 / props.templateSetting.collectionSettings.length,
-                    ]}
+                    )}
 >
 <div style={{ float: 'left', width: '81%' }}>
 {controlItem}
@@ -296,7 +296,7 @@ props.templateSetting.settingCode,
 props.templateSetting.collectionSettings,
 props.context,
 row.item,
-                             }
+                             )
 }
 color="danger"
 className="edit"
@@ -304,18 +304,18 @@ className="edit"
 <Delete />
 </Button>{' '}
 </div>
-                    ] ; [
-                       ` `
-                    ]}
+                    ) : (
+                       ''
+                    )}
 </GridItem>
-});
-              }];
-            }]}
+                );
+              });
+            })}
 </Grid>
 </div>
-      ] ; [
-        ``
-      ]}
+      ) : (
+        ''
+      )}
 </GridItem>
-  ];
+  );
 }

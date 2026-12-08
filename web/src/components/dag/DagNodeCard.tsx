@@ -85,40 +85,33 @@ export const DagNodeCard: React.FC<DagNodeCardProps> = ({
       style={{
         width: '185px',
         height: '62px',
-        background: isSelected ? (isMultiSelected ? 'rgba(0, 255, 157, 0.08)' : '#161b22') : 'rgba(13, 17, 23, 0.88)',
-        backdropFilter: 'blur(12px)',
-        borderRadius: '8px',
-        border: `1.5px solid ${
+        background: isSelected ? (isMultiSelected ? 'var(--color-primary-soft)' : 'var(--bg-card-hover)') : 'var(--bg-card)',
+        borderRadius: 'var(--radius-md)',
+        border: `1px solid ${
           isWiringTargetCandidate
-            ? '#00ff9d'
+            ? 'var(--color-primary)'
             : isPinned
-            ? '#388bfd'
+            ? 'var(--color-cyan)'
             : isMultiSelected
-            ? '#00ff9d'
+            ? 'var(--color-primary)'
             : isSelected
             ? node.accentColor
             : status.isRunning
-            ? '#ff6b25'
+            ? 'var(--color-warning)'
             : status.isError
-            ? '#f85149'
-            : 'rgba(255, 255, 255, 0.08)'
+            ? 'var(--color-danger)'
+            : 'var(--border-color)'
         }`,
-        boxShadow: isMultiSelected
-          ? '0 0 16px rgba(0, 255, 157, 0.45), 0 4px 14px rgba(0, 0, 0, 0.7)'
-          : isPinned
-          ? '0 0 16px rgba(56, 139, 253, 0.4), 0 4px 12px rgba(0,0,0,0.6)'
-          : isSelected
-          ? `0 0 14px ${node.accentColor}33, 0 4px 12px rgba(0,0,0,0.5)`
-          : status.isRunning
-          ? '0 0 12px rgba(255, 107, 37, 0.35)'
-          : '0 2px 8px rgba(0, 0, 0, 0.35)',
+        boxShadow: isMultiSelected || isPinned || isSelected
+          ? 'var(--shadow-sm)'
+          : 'none',
         padding: '5px 8px',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
         cursor: isPositionsLocked ? 'pointer' : 'grab',
         position: 'relative',
-        transition: 'border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease',
+        transition: 'border-color 0.15s ease, background 0.15s ease',
         boxSizing: 'border-box',
         userSelect: 'none',
         ...style
@@ -252,7 +245,7 @@ export const DagNodeCard: React.FC<DagNodeCardProps> = ({
               style={{
                 fontSize: '8px',
                 fontWeight: 700,
-                color: '#e3b341',
+                color: 'var(--color-warning)',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '1px',
@@ -260,7 +253,7 @@ export const DagNodeCard: React.FC<DagNodeCardProps> = ({
               }}
               title={`${attachedActionsCount} Observation & Workaround Actions Attached`}
             >
-              ⚡{attachedActionsCount}
+              +{attachedActionsCount}
             </span>
           )}
         </div>

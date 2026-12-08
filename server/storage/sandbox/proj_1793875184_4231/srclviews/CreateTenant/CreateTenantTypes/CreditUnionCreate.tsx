@@ -52,41 +52,41 @@ tenantProps: ICreateTenantProps;
 }
 
 const CreditUnionCreate: React.FunctionComponent<ICreateTenantPropsObject> = ({
-tenantProps,
-) = (
-const {
-viewMode,
-newTenant,
-setNewTenant,
-merchantList,
-handleCreateNewTenant,
-reformatTenantData,
-discardChangesWarning,
+  tenantProps,
+}) => {
+  const {
+    viewMode,
+    newTenant,
+    setNewTenant,
+    merchantList,
+    handleCreateNewTenant,
+    reformatTenantData,
+    discardChangesWarning,
     validationErrors,
     setValidationErrors,
     duplicateEntryError,
     setDuplicateEntryError,
     serviceRequestError,
     setServiceRequestError,
-= tenantProps;
-const { tenant } = useAppContext();
-  const [openSchemaResponseDialog, setopenSchemaResponseDialog] =
-    React.usestate<l
+  } = tenantProps;
+  const { tenant } = useAppContext();
+  const [openSchemaResponseDialog, setOpenSchemaResponseDialog] =
+    React.useState<{
       isDialogOpen: boolean;
-      responseMessage: string:
+      responseMessage: string;
       activatingTenant: boolean;
-    }>({ isDialogopen: false, responseMessage: -', activatingTenant: false '});
+    }>({ isDialogOpen: false, responseMessage: '', activatingTenant: false });
 
   const setField: (k: string, v: string | boolean | null | Address) => void = (
-    k: string.
-    v: string | boolean  null I Address,
-) => {
+    k: string,
+    v: string | boolean | null | Address,
+  ) => {
 setNewTenant((prev: BaseTenant | Tenant) => {
 return {
 ...prev,
 [k]: v,
 };
-    }};
+    });
 };
 
   const [errors, setErrors] = React.useState({
@@ -133,7 +133,7 @@ defaultMerchantId: '',
 apiContactName: '',
 apiContactEmail: '',
 homeBankingStorefrontUrl: '',
-  }};
+  });
 
   const setErrorField: (k: string, v: Error) => void = (
 k: string,
@@ -144,7 +144,7 @@ return {
 ...prev,
 [k]: v,
 };
-    }};
+    });
 };
 
   const handleAddressChange = (event: any, addressType: string): void => {
@@ -169,7 +169,7 @@ const saveData = reformatTenantData();
     const schemaIsValid = validation.validateTenantSchema(
 saveData.tenantSchema,
 setErrorField,
-    ];
+    );
 
     if (!schemaIsValid) {
 setOpenErrorDialog(true);
@@ -180,13 +180,13 @@ return;
 activatingTenant,
 newTenant,
 setErrorField,
-    ];
+    );
 
     if (tenantIsValid) {
 const tenantSchemaResponse = await generalFetch(
 `${process.env.REACT_APP_TENANT_API_BASE_URL}schema/${saveData.tenantSchema}`,
 'GET',
-      ];
+      );
 if (tenantSchemaResponse && tenantSchemaResponse.ok) {
 switch (tenantSchemaResponse.status.toString()) {
 case '200':
@@ -195,7 +195,7 @@ isDialogOpen: true,
 responseMessage:
 'The declared schema is already in use. Are you sure you want to declare a schema for this tenant that is already in use?',
 activatingTenant,
-            }];
+            });
 break;
 
           case '204':
@@ -207,7 +207,7 @@ setOpenSchemaResponseDialog({
 isDialogOpen: true,
 responseMessage: 'Something went wrong with the schema service.',
 activatingTenant,
-            }];
+            });
 }
 }
 }
@@ -222,7 +222,7 @@ const tenantIsValid = validation.validateAllFields(
 activatingTenant,
 newTenant,
 setErrorField,
-    ];
+    );
 const saveData = reformatTenantData();
 if (tenantIsValid) {
 if (activatingTenant && isStatusDraft) {
@@ -233,7 +233,7 @@ saveData,
 setValidationErrors,
 setDuplicateEntryError,
 setServiceRequestError,
-      ];
+      );
 } else {
 setOpenErrorDialog(true);
 }
@@ -245,7 +245,7 @@ const tenantStates = isStatusDraft
   const classes = useStyles();
 
   return (
-    >>
+    <>
 <GridContainer>
 {validationErrors.length !== 0 && (
 <GridItem xs={12} sm={12} md={12}>
@@ -266,8 +266,7 @@ width: '1em',
 top: '.125em',
 position: 'relative',
 }}
-                  [>
-
+                  />
                   <p
 style={{
 display: 'inline-block',
@@ -280,13 +279,13 @@ paddingLeft: '0px',
                   <ul data-testid="validation-errors-list">
 {validationErrors.map((errorText: string, i: number) => (
 <li key={i}>{errorText}</li>
-                    ]}}
+                    ))}
 </ul>
 </Danger>
 </CardBody>
 </Card>
 </GridItem>
-        }}
+        )}
 <GridItem xs={12} sm={12} md={6}>
 <GridContainer>
 <GridItem xs={12} sm={12} md={12}>
@@ -305,7 +304,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="createTenant"
 label="Legal Name"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -327,25 +326,25 @@ setField('postalName', event.target.value);
 validation.validatePostalName(
 event.target.value,
 setErrorField,
-                               };
+                               );
 }
 
 // update abbreviated name if it doesn't differ already from legal name
 if (
 newTenant.legalName === newTenant.abbreviatedName
-                             } {
+                             ) {
 setField('abbreviatedName', event.target.value);
 validation.validateAbbreviatedName(
 event.target.value,
 setErrorField,
-                               };
+                               );
 }
 
                             setField('legalName', event.target.value);
 validation.validateLegalName(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -353,7 +352,7 @@ errors.legalName.length !== 0
 ? errors.legalName
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -363,7 +362,7 @@ error={errors.postalName.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Postal Name"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -383,7 +382,7 @@ setField('postalName', event.target.value);
 validation.validatePostalName(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -391,7 +390,7 @@ errors.postalName.length !== 0
 ? errors.postalName
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -401,7 +400,7 @@ error={errors.abbreviatedName.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Abbreviated Name"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -421,15 +420,15 @@ setField('abbreviatedName', event.target.value);
 validation.validateAbbreviatedName(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
 errors.abbreviatedName.length !== 0
 ? errors.abbreviatedName
-                             ; ``
+                             : ''
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -440,7 +439,7 @@ required={true}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Contract Number"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -460,7 +459,7 @@ setField('contractNumber', event.target.value);
 validation.validateContractNumber(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -468,7 +467,7 @@ errors.contractNumber.length === 0
 ? 'Must be 8 characters in length.'
 : errors.contractNumber
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -479,7 +478,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="createTenant"
 label="CUIC Customer Number"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -500,7 +499,7 @@ validation.validateCuicCustomerNumber(
 false,
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -508,7 +507,7 @@ errors.cuicCustomerNumber.length === 0
 ? undefined
 : errors.cuicCustomerNumber
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -517,13 +516,13 @@ errors.cuicCustomerNumber.length === 0
 error={errors.tenantTypeId.length !== 0}
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 required={true}
 styleType="createTenant"
 label="Type"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <FormControl
@@ -537,7 +536,7 @@ style={{ paddingTop: '12px' }}
 newTenant={newTenant}
 setField={setField}
 setErrorField={setErrorField}
-                        [>
+                        />
 </FormControl>
 </GridItem>
 </GridContainer>
@@ -546,18 +545,18 @@ setErrorField={setErrorField}
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="Charter Type"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -586,19 +585,19 @@ classes={{
 checked: classes.radio,
 root: classes.radioRoot,
 }}
-                            [>
+                            />
 }
 classes={{
 label: classes.label,
 root: classes.labelRoot,
 }}
 label="State"
-                        [>
+                        />
 </div>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -627,14 +626,14 @@ classes={{
 checked: classes.radio,
 root: classes.radioRoot,
 }}
-                            [>
+                            />
 }
 classes={{
 label: classes.label,
 root: classes.labelRoot,
 }}
 label="Federal"
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -643,18 +642,18 @@ label="Federal"
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="Cunexus license"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -677,9 +676,9 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 }
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -688,18 +687,18 @@ track: classes.switchBar,
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="Digital Lending license"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -722,9 +721,9 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 }
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -733,18 +732,18 @@ track: classes.switchBar,
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="Text Messaging Enabled"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -754,7 +753,7 @@ value={newTenant.isTextMessagingEnabled}
 disabled={false}
 control={
 <Switch
-title="Existing loan applications will continue to get text messages. Only new loan applications will be affected by updating this setting. Additionally.the tenant will need additional setup in Twilio to be able to send text messages. This togglealone does not enable text messaging for the tenant."
+title="Existing loan applications will continue to get text messages. Only new loan applications will be affected by updating this setting. Additionally, the tenant will need additional setup in Twilio to be able to send text messages. This toggle alone does not enable text messaging for the tenant."
 checked={newTenant.isTextMessagingEnabled}
 onChange={(
 event: React.ChangeEvent<HTMLInputElement>,
@@ -762,7 +761,7 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'isTextMessagingEnabled',
 event.target.checked,
-                                 }
+                                 )
 }
 value="isTextMessagingEnabled"
 classes={{
@@ -771,9 +770,9 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 }
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -782,18 +781,18 @@ track: classes.switchBar,
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="Authorized to Externally Submit to LOS"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -803,7 +802,7 @@ value={newTenant.isAuthorizeToSubmitToLOS}
 disabled={false}
 control={
 <Switch
-title="This toggle authorize (or not authorize) this Credit Union to submit applications to Los."
+title="This toggle authorize (or not authorize) this Credit Union to submit applications to LOS."
 checked={newTenant.isAuthorizeToSubmitToLOS}
 onChange={(
 event: React.ChangeEvent<HTMLInputElement>,
@@ -811,7 +810,7 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'isAuthorizeToSubmitToLOS',
 event.target.checked,
-                                 }
+                                 )
 }
 value="isAuthorizeToSubmitToLOS"
 classes={{
@@ -820,9 +819,9 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 }
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -831,18 +830,18 @@ track: classes.switchBar,
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="Auto Approve Doc Upload"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -859,7 +858,7 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'isDocUploadApprovalAutomatic',
 event.target.checked,
-                                 }
+                                 )
 }
 value="isDocUploadApprovalAutomatic"
 classes={{
@@ -868,9 +867,9 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 }
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -879,18 +878,18 @@ track: classes.switchBar,
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="API Client Enabled"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -913,9 +912,9 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 }
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -939,7 +938,7 @@ className={classes.labelHorizontal}
 error={errors.numberOfMembers.length !== 0}
 styleType="createTenant"
 label="Number of Members"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -959,7 +958,7 @@ setField('numberOfMembers', event.target.value);
 validation.validateNumberOfMembers(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -967,7 +966,7 @@ errors.numberOfMembers.length !== 0
 ? errors.numberOfMembers
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -977,7 +976,7 @@ className={classes.labelHorizontal}
 error={errors.membershipClassCode.length !== 0}
 styleType="createTenant"
 label="Membership Class Code"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -997,7 +996,7 @@ setField('membershipClassCode', event.target.value);
 validation.validateMembershipClassCode(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1005,7 +1004,7 @@ errors.membershipClassCode.length !== 0
 ? errors.membershipClassCode
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -1015,7 +1014,7 @@ error={errors.membershipClassDesc.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Membership Class Description"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -1035,7 +1034,7 @@ setField('membershipClassDesc', event.target.value);
 validation.validateMembershipClassDescription(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1043,7 +1042,7 @@ errors.membershipClassDesc.length !== 0
 ? errors.membershipClassDesc
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -1051,18 +1050,18 @@ errors.membershipClassDesc.length !== 0
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="LOS Membership Redirect URL"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -1080,16 +1079,16 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'losMembershipRedirectUrlPreset',
 event.target.value,
-                                 };
+                                 );
 setField('memberizationRequired', false);
 setField(
 'losMembershipRedirectUrlRefId',
 'N/A',
-                                 };
+                                 );
 validation.validateLosMembershipRedirectUrlRefId(
 'N/A',
 setErrorField,
-                                 };
+                                 );
 }}
 value={MembershipPreset.NONE}
 name="radio button enabled"
@@ -1108,19 +1107,19 @@ classes={{
 checked: classes.radio,
 root: classes.radioRoot,
 }}
-                            [>
+                            />
 }
 classes={{
 label: classes.label,
 root: classes.labelRoot,
 }}
 label="None"
-                        [>
+                        />
 </div>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -1138,11 +1137,11 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'losMembershipRedirectUrlPreset',
 event.target.value,
-                                 };
+                                 );
 if (
 newTenant.losMembershipRedirectUrlRefId ===
 'N/A'
-                                 }
+                                 )
 setField('losMembershipRedirectUrlRefId', '');
 }}
 value={MembershipPreset.TEST}
@@ -1162,19 +1161,19 @@ classes={{
 checked: classes.radio,
 root: classes.radioRoot,
 }}
-                            [>
+                            />
 }
 classes={{
 label: classes.label,
 root: classes.labelRoot,
 }}
 label="Test"
-                        [>
+                        />
 </div>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -1192,11 +1191,11 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'losMembershipRedirectUrlPreset',
 event.target.value,
-                                 };
+                                 );
 if (
 newTenant.losMembershipRedirectUrlRefId ===
 'N/A'
-                                 }
+                                 )
 setField('losMembershipRedirectUrlRefId', '');
 }}
 value={MembershipPreset.PROD}
@@ -1216,14 +1215,14 @@ classes={{
 checked: classes.radio,
 root: classes.radioRoot,
 }}
-                            [>
+                            />
 }
 classes={{
 label: classes.label,
 root: classes.labelRoot,
 }}
 label="Prod"
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -1241,7 +1240,7 @@ required={
 newTenant.losMembershipRedirectUrlPreset !==
 MembershipPreset.NONE
 }
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -1264,11 +1263,11 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'losMembershipRedirectUrlRefId',
 event.target.value,
-                             };
+                             );
 validation.validateLosMembershipRedirectUrlRefId(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1276,7 +1275,7 @@ errors.losMembershipRedirectUrlRefId.length !== 0
 ? errors.losMembershipRedirectUrlRefId
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -1284,18 +1283,18 @@ errors.losMembershipRedirectUrlRefId.length !== 0
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="Memberization Required"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -1315,7 +1314,7 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'memberizationRequired',
 event.target.checked,
-                                 }
+                                 )
 }
 value="memberizationRequired"
 classes={{
@@ -1324,9 +1323,9 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 }
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -1335,18 +1334,18 @@ track: classes.switchBar,
 <CustomFormLabel
 className={
 classes.labelHorizontal +
-                           ` ` >
+                           ' ' +
 classes.labelHorizontalRadioCheckbox
 }
 styleType="createTenant"
 label="League Member"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4}>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -1373,19 +1372,19 @@ classes={{
 checked: classes.radio,
 root: classes.radioRoot,
 }}
-                            [>
+                            />
 }
 classes={{
 label: classes.label,
 root: classes.labelRoot,
 }}
 label="No"
-                        [>
+                        />
 </div>
 <div
 className={
 classes.checkboxAndRadio +
-                           ` ` >
+                           ' ' +
 classes.checkboxAndRadioHorizontal
 }
 >
@@ -1412,14 +1411,14 @@ classes={{
 checked: classes.radio,
 root: classes.radioRoot,
 }}
-                            [>
+                            />
 }
 classes={{
 label: classes.label,
 root: classes.labelRoot,
 }}
 label="Yes"
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -1443,7 +1442,7 @@ error={errors.survivingContractNumber.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Surviving Contract Number"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -1462,11 +1461,11 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'survivingContractNumber',
 event.target.value,
-                             };
+                             );
 validation.validateSurvivingContractNumber(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1474,7 +1473,7 @@ errors.survivingContractNumber.length !== 0
 ? errors.survivingContractNumber
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -1484,7 +1483,7 @@ error={errors.website.length != 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Website"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -1503,7 +1502,7 @@ setField('website', event.target.value);
 validation.validateWebsite(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1511,7 +1510,7 @@ errors.website.length !== 0
 ? errors.website
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -1521,7 +1520,7 @@ error={errors.phoneNumber.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Phone Number"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -1540,7 +1539,7 @@ setField('phoneNumber', event.target.value);
 validation.validatePhoneNumber(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1548,7 +1547,7 @@ errors.phoneNumber.length !== 0
 ? errors.phoneNumber
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -1558,7 +1557,7 @@ error={errors.assetRank.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Asset Rank"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -1577,7 +1576,7 @@ setField('assetRank', event.target.value);
 validation.validateAssetRank(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1585,7 +1584,7 @@ errors.assetRank.length !== 0
 ? errors.assetRank
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -1595,7 +1594,7 @@ error={errors.assetSize.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Asset Size"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -1614,7 +1613,7 @@ setField('assetSize', event.target.value);
 validation.validateAssetSize(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1622,7 +1621,7 @@ errors.assetSize.length !== 0
 ? errors.assetSize
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 </GridContainer>
 </CardBody>
@@ -1648,7 +1647,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="createTenant"
 label="System Status"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={8} md={5}>
 <FormControl
@@ -1677,7 +1676,7 @@ validation.validateSystemStatus(
 false,
 event.target.value,
 setErrorField,
-                             };
+                             );
 }}
 inputProps={{
 name: 'systemStatus',
@@ -1701,9 +1700,9 @@ selected: classes.selectMenuItemSelected,
 }}
 value={m}
 >
-                              {>}
+                              {m}
 </MenuItem>
-                          }]}
+                          ))}
 </Select>
 </FormControl>
 </GridItem>
@@ -1716,7 +1715,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="createTenant"
 label="Legal Status"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={8} md={5}>
 <FormControl
@@ -1741,7 +1740,7 @@ validation.validateLegalStatus(
 false,
 event.target.value,
 setErrorField,
-                             };
+                             );
 }}
 inputProps={{
 name: 'legalStatus',
@@ -1775,9 +1774,9 @@ selected: classes.selectMenuItemSelected,
 }}
 value={m}
 >
-                              {>}
+                              {m}
 </MenuItem>
-                          }]}
+                          ))}
 </Select>
 </FormControl>
 </GridItem>
@@ -1790,7 +1789,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="createTenant"
 label="Operational Status"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={8} md={5}>
 <FormControl
@@ -1815,7 +1814,7 @@ validation.validateOperationalStatus(
 false,
 event.target.value,
 setErrorField,
-                             };
+                             );
 }}
 inputProps={{
 name: 'operationalStatus',
@@ -1844,9 +1843,9 @@ selected: classes.selectMenuItemSelected,
 }}
 value={m}
 >
-                              {>}
+                              {m}
 </MenuItem>
-                          }]}
+                          ))}
 </Select>
 </FormControl>
 </GridItem>
@@ -1877,7 +1876,7 @@ event: React.ChangeEvent<HTMLInputElement>,
 setField(
 'isMailingSameAddress',
 event.target.checked,
-}
+)
 }
 value="isMailingSameAddress"
 classes={{
@@ -1886,13 +1885,13 @@ checked: classes.switchChecked,
 thumb: classes.switchIcon,
 track: classes.switchBar,
 }}
-                            [>
+                            />
 }
 classes={{
 label: classes.label,
 }}
 label="Same Address for Physical and Mailing"
-                        [>
+                        />
 </div>
 </GridItem>
 </GridContainer>
@@ -1903,7 +1902,7 @@ data={newTenant.physicalAddress}
 errors={errors}
 setErrorField={setErrorField}
 addType="physical"
-                  [>
+                  />
 {newTenant.isMailingSameAddress === false ? (
 <AddressCard
 viewOnly={false}
@@ -1912,7 +1911,7 @@ data={newTenant.mailingAddress}
 errors={errors}
 setErrorField={setErrorField}
 addType="mailing"
-                    [>
+                    />
 ) : null}
 </CardBody>
 </Card>
@@ -1932,7 +1931,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="createTenant"
 label="Default Zip Code for Valuations"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -1944,7 +1943,7 @@ fullWidth: true,
 inputProps={{
 value: newTenant.defaultZipCode
 ? newTenant.defaultZipCode
-                             ; `` ,
+                             : '',
 type: 'text',
 onChange: (
 event: React.ChangeEvent<HTMLInputElement>,
@@ -1953,7 +1952,7 @@ setField('defaultZipCode', event.target.value);
 validation.validateDefaultZipCode(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1961,7 +1960,7 @@ errors.defaultZipCode.length !== 0
 ? errors.defaultZipCode
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={2} md={4}>
 <CustomFormLabel
@@ -1969,7 +1968,7 @@ error={errors.tenantSchema.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Tenant Schema"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <CustomInput
@@ -1989,7 +1988,7 @@ setField('tenantSchema', event.target.value);
 validation.validateTenantSchema(
 event.target.value,
 setErrorField,
-                             };
+                             );
 },
 }}
 helperText={
@@ -1997,7 +1996,7 @@ errors.tenantSchema.length !== 0
 ? errors.tenantSchema
 : undefined
 }
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={4} md={4}>
 <CustomFormLabel
@@ -2005,7 +2004,7 @@ error={errors.defaultMerchantId.length !== 0}
 className={classes.labelHorizontal}
 styleType="createTenant"
 label="Default Merchant"
-                      [>
+                      />
 </GridItem>
 <GridItem xs={12} sm={8} md={5}>
 <FormControl
@@ -2068,7 +2067,7 @@ value={m.id}
 >
 {m.legalName}
 </MenuItem>
-                          }]}
+                          ))}
 </Select>
 {!!errors.defaultMerchantId.length && (
 <FormHelperText
@@ -2076,7 +2075,7 @@ error={errors.defaultMerchantId.length !== 0}
 >
 {errors.defaultMerchantId}
 </FormHelperText>
-                        ]}
+                        )}
 </FormControl>
 </GridItem>
 </GridContainer>
@@ -2085,13 +2084,13 @@ error={errors.defaultMerchantId.length !== 0}
 
 <Card>
 <CardHeader color="cuna1" text>
-<CardText> color="cuna1">
+<CardText color="cuna1">
 <h4 className={classes.cardTitle}>Tenant Integrations</h4>
 </CardText>
 </CardHeader>
-</CardBody>
+<CardBody>
 <SCTenantIntegrationWrapper>
-<SCDynamicSegment>
+<SCDynamicSegment
                       fieldGroups={TenantIntegrations}
                       handleNavigation={()=> {}}
                       readonly={false}
@@ -2104,7 +2103,7 @@ validateAllFields={false}
 style={{}}
 onError={() => {}}
 handleInputChange={setField}
-                    [>
+                    />
 </SCTenantIntegrationWrapper>
 </CardBody>
 </Card>
@@ -2166,7 +2165,7 @@ setOpenSchemaResponseDialog({
 isDialogOpen: false,
 responseMessage: '',
 activatingTenant: false,
-          }];
+          });
 }}
 aria-labelledby="schema-warning-title"
 open={openSchemaResponseDialog.isDialogOpen}
@@ -2212,7 +2211,7 @@ setOpenSchemaResponseDialog({
 isDialogOpen: false,
 responseMessage: '',
 activatingTenant: false,
-                }}
+                })
 }
 style={{
 display: 'inline',
@@ -2244,12 +2243,12 @@ setOpenSchemaResponseDialog({
 isDialogOpen: false,
 responseMessage: '',
 activatingTenant: false,
-                  }};
+                  });
 }}
 >
 Submit
 </Button>
-            }}
+            )}
 </div>
 </DialogContent>
 </Dialog>
@@ -2378,7 +2377,7 @@ An error occurred saving the tenant.
 </DialogContent>
 </Dialog>
 </>
-  ];
+  );
 };
 
 export default CreditUnionCreate;

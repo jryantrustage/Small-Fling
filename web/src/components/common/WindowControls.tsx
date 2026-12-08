@@ -57,19 +57,16 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
   className = '',
   style
 }) => {
+  const hasWindowButtons = Boolean(onToggleCompact || onMinimize || onMaximize || onClose);
+
   return (
     <div
       className={`window-controls standard-window-controls ${className}`}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '3px',
-        userSelect: 'none',
-        ...style
-      }}
+      style={style}
     >
       {/* Optional leading custom actions (e.g. refresh, copy, settings) */}
       {children}
+      {children && hasWindowButtons && <span className="window-controls-divider" aria-hidden="true" />}
 
       {/* Optional Compact / Expand Height Preset Button */}
       {onToggleCompact && (
@@ -79,7 +76,6 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
           onClick={onToggleCompact}
           title={isCompact ? (expandTitle || `Expand ${windowName} Area`) : (compactTitle || `Reduce ${windowName} Area (Compact)`)}
           aria-label={isCompact ? `Expand ${windowName}` : `Compact ${windowName}`}
-          style={{ width: '22px', height: '22px' }}
         >
           {isCompact ? <Expand size={11} /> : <Shrink size={11} />}
         </button>
@@ -93,7 +89,6 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
           onClick={onMinimize}
           title={minimizeTitle || `Minimize ${windowName}`}
           aria-label={`Minimize ${windowName}`}
-          style={{ width: '22px', height: '22px' }}
         >
           <Minus size={11} />
         </button>
@@ -107,13 +102,6 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
           onClick={onMaximize}
           title={isMaximized ? (restoreTitle || `Restore ${windowName} Size`) : (maximizeTitle || `Maximize ${windowName}`)}
           aria-label={isMaximized ? `Restore ${windowName}` : `Maximize ${windowName}`}
-          style={{
-            width: '22px',
-            height: '22px',
-            color: isMaximized ? '#00ff9d' : undefined,
-            borderColor: isMaximized ? 'rgba(0, 255, 157, 0.45)' : undefined,
-            background: isMaximized ? 'rgba(0, 255, 157, 0.12)' : undefined
-          }}
         >
           {isMaximized ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
         </button>
@@ -127,7 +115,6 @@ export const WindowControls: React.FC<WindowControlsProps> = ({
           onClick={onClose}
           title={closeTitle || `Close ${windowName}`}
           aria-label={`Close ${windowName}`}
-          style={{ width: '22px', height: '22px' }}
         >
           <X size={12} />
         </button>

@@ -7,7 +7,7 @@ return (
 !isNaN(value) &&
 !isNaN(parseFloat(value)) &&
 parseFloat(value).toString() === value.toString()
-    ];
+    );
 };
 
   validateIsInteger = (value: any) => {

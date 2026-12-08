@@ -54,17 +54,17 @@ render(
 <Router>
 <SidebarEntry entryLabel={'Test SidebarEntry'} links={[testLinks[1]]} />
 </Router>,
-    ];
+    );
 
     expect(screen.getByText('linkTwo')).toBeInTheDocument();
-  }};
+  });
 
   it('should render nested', () => {
 render(
 <Router>
 <SidebarEntry entryLabel={'Test SidebarEntry'} links={testLinks} />
 </Router>,
-    ];
+    );
 
     expect(screen.getByText('linkOne')).toBeInTheDocument();
 expect(screen.getByText('linkOneSubone')).toBeInTheDocument();
@@ -73,5 +73,5 @@ expect(screen.getByText('linkTwo')).toBeInTheDocument();
 expect(screen.getByText('linkThree')).toBeInTheDocument();
 expect(screen.getByText('linkThreeSubone')).toBeInTheDocument();
 expect(screen.getByText('linkThreeSuboneSubone')).toBeInTheDocument();
-  }};
-}};
+  });
+});

@@ -33,16 +33,19 @@ class ClassificationResult:
 
     def to_dict(self) -> Dict[str, Any]:
         from services.state import sanitize_for_json
+        coords: Optional[List[int]] = None
+        if self.target_coordinates is not None and len(self.target_coordinates) >= 2:
+            coords = [int(round(self.target_coordinates[0])), int(round(self.target_coordinates[1]))]
         return {
             "classifier_id": str(self.classifier_id),
             "issue_detected": bool(self.issue_detected),
             "issue_name": str(self.issue_name),
             "fix_name": str(self.fix_name),
             "severity": str(self.severity),
-            "confidence": float(self.confidence),
-            "details": str(self.details),
-            "target_coordinates": [int(c) for c in self.target_coordinates] if self.target_coordinates else None,
-            "metadata": sanitize_for_json(self.metadata),
+            "confidence": round(max(0.0, min(1.0, float(self.confidence))), 4),
+            "details": str(self.details or ""),
+            "target_coordinates": coords,
+            "metadata": sanitize_for_json(self.metadata or {}),
         }
 
 
@@ -59,9 +62,9 @@ class FixResult:
         return {
             "classifier_id": str(self.classifier_id),
             "success": bool(self.success),
-            "message": str(self.message),
-            "actions_taken": [str(a) for a in self.actions_taken],
-            "metadata": sanitize_for_json(self.metadata),
+            "message": str(self.message or ""),
+            "actions_taken": [str(a) for a in (self.actions_taken or [])],
+            "metadata": sanitize_for_json(self.metadata or {}),
         }
 
 
@@ -90,12 +93,21 @@ class BaseClassifier(ABC):
         """
         pass
 
-async def create_classifier_context(serial: Optional[str] = None, image_bytes: Optional[bytes] = None) -> ClassifierContext:
+async def create_classifier_context(
+    serial: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    display_id: Optional[int] = None,
+) -> ClassifierContext:
     from services.adb_service import get_active_adb_serial, detect_external_display_id, capture_external_screenshot
     from services import state
     active_serial = await get_active_adb_serial(serial)
-    disp_id = await detect_external_display_id(active_serial)
-    snap = image_bytes if image_bytes is not None else await capture_external_screenshot(active_serial)
+    disp_id = display_id
+    snap = image_bytes
+    if active_serial:
+        if disp_id is None:
+            disp_id = await detect_external_display_id(active_serial)
+        if snap is None:
+            snap = await capture_external_screenshot(active_serial)
     return ClassifierContext(
         serial=active_serial,
         display_id=disp_id,

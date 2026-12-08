@@ -5,7 +5,8 @@ Node 1 EOF calibration, and routes loopback to Node 3 or finishes document.
 """
 
 import time
-from typing import Dict, Any, Optional
+from pathlib import Path
+from typing import Dict, Any
 
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services import state
@@ -20,7 +21,7 @@ class DocumentAssembleNode(BaseDagNode):
     title = "8. Master Document Assembly & EOF"
     short_name = "Assemble Doc"
     category = "verify_assemble"
-    accent_color = "#bc8cff"
+    accent_color = "#a78bfa"
     default_position = {"x": 1600.0, "y": 140.0}
     default_config = {
         "auto_save_markdown": True,
@@ -210,11 +211,12 @@ class DocumentAssembleNode(BaseDagNode):
             print(f"[DocumentAssembleNode] codescan verification note: {cs_err}")
 
         # Write out reproduced markdown file to disk (throttled during large active capture loops, immediate on completion)
-        if is_complete or max_k <= 1000 or loop_iter % 25 == 0 or (now_mono - _last_markdown_disk_flush_mono) >= 0.5:
+        if cfg.get("auto_save_markdown", True) and (
+            is_complete or max_k <= 1000 or loop_iter % 25 == 0 or (now_mono - _last_markdown_disk_flush_mono) >= 0.5
+        ):
             _last_markdown_disk_flush_mono = now_mono
             try:
-                from pathlib import Path
-                out_dir = Path("c:/Projects/Small-Fling/storage")
+                out_dir = Path(__file__).resolve().parents[2] / "storage"
                 out_dir.mkdir(parents=True, exist_ok=True)
                 (out_dir / "reproduced_Matrix_main.md").write_text(full_markdown, encoding="utf-8")
                 data_dir = out_dir / "data"
@@ -222,6 +224,15 @@ class DocumentAssembleNode(BaseDagNode):
                 (data_dir / "reproduced_Matrix_main.md").write_text(full_markdown, encoding="utf-8")
             except Exception as se:
                 print(f"[DocumentAssembleNode] File write note: {se}")
+
+        # Capture pre-reconciliation shortfall so Offline overlay occlusion is reported accurately
+        pre_reconcile_target = int(total_lines_target or 0)
+        pre_reconcile_bottom = int(effective_bottom or 0)
+        occluded_shortfall = (
+            max(0, pre_reconcile_target - pre_reconcile_bottom)
+            if (is_complete and pre_reconcile_target > pre_reconcile_bottom and (offline_flag or eof_reached_flag))
+            else 0
+        )
 
         if is_complete and effective_bottom > 0:
             reconciled = state.reconcile_eof_total_lines_and_complete_project(
@@ -240,13 +251,12 @@ class DocumentAssembleNode(BaseDagNode):
         blackboard.is_complete = is_complete
         blackboard.lines_count = captured_count
 
-        occluded_shortfall = max(0, total_lines_target - effective_bottom) if (is_complete and total_lines_target > effective_bottom) else 0
         complete_suffix = ""
         if is_complete:
             if occluded_shortfall > 0:
-                complete_suffix = f" • 100% COMPLETE at Ln {effective_bottom:,}/{total_lines_target:,} ('Offline' overlay covers last {occluded_shortfall} lines) ✔"
+                complete_suffix = f" · 100% complete (Offline overlay covers {occluded_shortfall} tail lines)"
             else:
-                complete_suffix = " • 100% COMPLETE ✔"
+                complete_suffix = " · 100% complete"
 
         ms_brief = codescan_verification.get("markers_summary", {})
         dms_brief = codescan_verification.get("distinct_metrics_summary", {})
@@ -254,14 +264,14 @@ class DocumentAssembleNode(BaseDagNode):
         if ms_brief.get("total_start_markers", 0) > 0:
             acc_val = process_accuracy.get("overall_accuracy_pct", 100.0)
             markers_suffix = (
-                f" • Markers {ms_brief.get('paired_markers_count', 0)}/{ms_brief.get('total_start_markers', 0)} "
-                f"(Size:{dms_brief.get('size_matched_count', 0)} "
-                f"Lines:{dms_brief.get('lines_matched_count', 0)} "
-                f"Chars:{dms_brief.get('chars_matched_count', 0)} "
-                f"Acc:{acc_val}%)"
+                f" · Markers {ms_brief.get('paired_markers_count', 0)}/{ms_brief.get('total_start_markers', 0)} "
+                f"(S:{dms_brief.get('size_matched_count', 0)} "
+                f"L:{dms_brief.get('lines_matched_count', 0)} "
+                f"C:{dms_brief.get('chars_matched_count', 0)} · {acc_val}%)"
             )
 
-        state.dag_state["nodes"]["document_assemble"].update({
+        insight_text = f"{captured_count:,}/{total_lines_target or '?'} lines ({pct}%){markers_suffix}{complete_suffix}"
+        state.dag_state.setdefault("nodes", {}).setdefault("document_assemble", {}).update({
             "status": "completed",
             "total_captured_lines": captured_count,
             "effective_bottom_line": effective_bottom,
@@ -278,14 +288,14 @@ class DocumentAssembleNode(BaseDagNode):
             "process_accuracy": process_accuracy,
             "evaluator": "Document Integrity & CODESCAN Marker Evaluator",
             "healing_step": None if is_complete else "Capturing next page slice",
-            "telemetry_insight": f"Master document: {captured_count}/{total_lines_target or '?'} lines stitched ({pct}%)" + markers_suffix + complete_suffix,
+            "telemetry_insight": insight_text,
             "error": None
         })
 
         return NodeExecutionResult(
             status="success",
             node_id=self.node_id,
-            message=f"Document assemble: {captured_count} lines verified" + markers_suffix + (complete_suffix if is_complete else f" ({pct}%)"),
+            message=f"Assembled {insight_text}",
             is_complete=is_complete,
             total_lines=total_lines_target,
             data={

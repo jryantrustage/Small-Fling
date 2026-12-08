@@ -5,10 +5,8 @@ RapidOCR / OpenVINO gutter cluster solver, viewport boundary resolution, and lin
 
 import asyncio
 import hashlib
-import time
 from datetime import datetime
-from pathlib import Path
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, List
 
 import cv2
 import numpy as np
@@ -31,7 +29,7 @@ class FrameOcrNode(BaseDagNode):
     title = "5. Gutter & Line Position Verify"
     short_name = "Line Pos Verify"
     category = "position_navigation"
-    accent_color = "#8957e5"
+    accent_color = "#a78bfa"
     default_position = {"x": 940.0, "y": 140.0}
     default_config = {
         "fast_loop": False,
@@ -84,10 +82,11 @@ class FrameOcrNode(BaseDagNode):
         content_hash = hashlib.sha256(snap).hexdigest()
         sorted_f = sorted(state.captured_frames.values(), key=lambda x: (x.get("page_index", 0) or 0, x.get("created_at", "") or ""))
 
+        dag_nodes_map = state.dag_state.setdefault("nodes", {})
         cur_acquire_fid = (
             getattr(blackboard, "frame_id", None)
             or state.orchestration_state.get("last_acquired_frame_id")
-            or state.dag_state["nodes"].get("frame_acquire", {}).get("frame_id")
+            or dag_nodes_map.get("frame_acquire", {}).get("frame_id")
         )
         if not cur_acquire_fid:
             for f in reversed(sorted_f):
@@ -97,7 +96,7 @@ class FrameOcrNode(BaseDagNode):
 
         other_frames = [f for f in sorted_f if f.get("frame_id") != cur_acquire_fid]
         expected_top = state.get_next_expected_top_line(exclude_frame_id=cur_acquire_fid) if other_frames else (
-            state.dag_state["nodes"].get("frame_ocr", {}).get("target_top_line") or 1
+            dag_nodes_map.get("frame_ocr", {}).get("target_top_line") or 1
         )
 
         is_fast = bool(cfg.get("fast_loop", False) or (blackboard.payload and blackboard.payload.get("fast_loop")))
@@ -137,9 +136,9 @@ class FrameOcrNode(BaseDagNode):
                 and t_det > 0
                 and not is_contiguous
             ):
-                state.dag_state["nodes"]["frame_ocr"].update({
+                dag_nodes_map.setdefault("frame_ocr", {}).update({
                     "evaluator": "Gutter Range Recovery Evaluator",
-                    "telemetry_insight": f"Gutter at Ln {t_det}..{b_det} != expected Ln {expected_top} • Navigating via PageUp/PageDown + Arrows..."
+                    "telemetry_insight": f"Gutter Ln {t_det}–{b_det} != expected Ln {expected_top} · Navigating to target"
                 })
                 nav_res = await navigate_to_target_top_line(
                     target_top=expected_top,
@@ -230,14 +229,6 @@ class FrameOcrNode(BaseDagNode):
                 top_ln = expected_top
             if bot_ln < top_ln or (bot_ln - top_ln) > 75:
                 bot_ln = top_ln if char_track_active else (top_ln + lpp - 1)
-
-            n4_node_pre = state.dag_state.get("nodes", {}).get("local_ai_ocr", {})
-            n4_lines_pre = n4_node_pre.get("lines") or []
-            if (not lines_detected or not any(bool((l.get("text") or "").strip()) for l in lines_detected)) and n4_lines_pre:
-                n4_min_p = min((int(l.get("line_number", 0)) for l in n4_lines_pre if l.get("line_number")), default=0)
-                n4_max_p = max((int(l.get("line_number", 0)) for l in n4_lines_pre if l.get("line_number")), default=0)
-                if abs(n4_min_p - top_ln) <= 2 and abs(n4_max_p - bot_ln) <= 2:
-                    lines_detected = [dict(l) for l in n4_lines_pre]
 
             with open(temp_calib, "rb") as f:
                 snap = f.read()
@@ -344,7 +335,7 @@ class FrameOcrNode(BaseDagNode):
         pid = blackboard.project_id or state.get_current_project_id()
         now_str = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:19]
 
-        arrow_count = 0 if pidx == 1 else (state.orchestration_state.get("last_arrow_count") or state.dag_state["nodes"].get("arrow_down", {}).get("arrow_count") or 0)
+        arrow_count = 0 if pidx == 1 else (state.orchestration_state.get("last_arrow_count") or dag_nodes_map.get("arrow_down", {}).get("arrow_count") or 0)
         if cur_acquire_fid and cur_acquire_fid in state.captured_frames:
             old_rec = state.captured_frames[cur_acquire_fid]
             prev_part_hdr = old_rec.get("detected_part_header")
@@ -669,8 +660,8 @@ class FrameOcrNode(BaseDagNode):
             "telemetry": state.latest_telemetry
         })
 
-        if "arrow_down" in state.dag_state["nodes"]:
-            state.dag_state["nodes"]["arrow_down"].update({
+        if "arrow_down" in dag_nodes_map:
+            dag_nodes_map["arrow_down"].update({
                 "target_top_line": target_top,
                 "target_top": target_top,
                 "prev_bottom": bot_ln,
@@ -682,8 +673,8 @@ class FrameOcrNode(BaseDagNode):
                 "bottom_anchor_window": bottom_anchor_window,
                 "is_wrapped_page": is_wrapped_page
             })
-        if "verification_trigger" in state.dag_state["nodes"]:
-            state.dag_state["nodes"]["verification_trigger"].update({
+        if "verification_trigger" in dag_nodes_map:
+            dag_nodes_map["verification_trigger"].update({
                 "target_top_line": target_top,
                 "target_top": target_top,
                 "expected_top": target_top,
@@ -692,16 +683,17 @@ class FrameOcrNode(BaseDagNode):
             })
 
         ver_cnt = ver_report.get("verified_lines_count", len(lines_detected))
+        total_ver = max(ver_cnt, len(lines_detected))
         shift_cnt = ver_report.get("shifted_lines_detected", 0)
         rep_cnt = ver_report.get("repaired_lines_count", 0)
         pos_summary = (
-            f"Pos Verified {ver_cnt}/{ver_cnt} lines (auto-repaired {rep_cnt} shifted)"
+            f"Pos verified {ver_cnt}/{total_ver} ({rep_cnt} repaired)"
             if rep_cnt > 0
-            else f"Pos Verified {ver_cnt}/{ver_cnt} lines (0 shifted)"
+            else f"Pos verified {ver_cnt}/{total_ver}"
         )
         mode_tag = f" [CharTrack Ln {bot_ln}]" if next_char_track_mode else ""
 
-        state.dag_state["nodes"]["frame_ocr"].update({
+        dag_nodes_map.setdefault("frame_ocr", {}).update({
             "status": "completed",
             "top_line": top_ln,
             "bottom_line": bot_ln,
@@ -719,14 +711,14 @@ class FrameOcrNode(BaseDagNode):
             "line_position_verification": ver_report,
             "frame_id": fid,
             "evaluator": "Gutter & Line Position Evaluator",
-            "telemetry_insight": f"Page {pidx} (Ln {top_ln} → {bot_ln}){mode_tag} • {pos_summary} ✔ Next: Ln {target_top}",
+            "telemetry_insight": f"Page {pidx} · Ln {top_ln}–{bot_ln}{mode_tag} · {pos_summary} · Next Ln {target_top}",
             "error": None
         })
 
         return NodeExecutionResult(
             status="success",
             node_id=self.node_id,
-            message=f"OCR & Line Position verified Ln {top_ln} → {bot_ln} ({pos_summary}). Next Target: Ln {target_top} ✔",
+            message=f"Verified Ln {top_ln}–{bot_ln} ({pos_summary}); next target Ln {target_top}",
             top_line=top_ln,
             bottom_line=bot_ln,
             data={

@@ -427,14 +427,14 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
   };
 
   const phaseColors: Record<string, { bg: string; text: string; border: string }> = {
-    PACING: { bg: 'rgba(0, 255, 157, 0.15)', text: 'var(--color-primary)', border: 'rgba(0, 255, 157, 0.35)' },
-    RUNNING: { bg: 'rgba(0, 255, 157, 0.15)', text: 'var(--color-primary)', border: 'rgba(0, 255, 157, 0.35)' },
-    STANDBY: { bg: 'rgba(88, 166, 255, 0.15)', text: '#58a6ff', border: 'rgba(88, 166, 255, 0.3)' },
-    IDLE: { bg: 'rgba(88, 166, 255, 0.15)', text: '#58a6ff', border: 'rgba(88, 166, 255, 0.3)' },
-    PAUSED: { bg: 'rgba(227, 179, 65, 0.15)', text: '#e3b341', border: 'rgba(227, 179, 65, 0.3)' },
-    COMPLETED: { bg: 'rgba(188, 140, 255, 0.15)', text: '#bc8cff', border: 'rgba(188, 140, 255, 0.3)' },
+    PACING: { bg: 'var(--color-primary-soft)', text: 'var(--color-primary)', border: 'var(--color-primary-border)' },
+    RUNNING: { bg: 'var(--color-primary-soft)', text: 'var(--color-primary)', border: 'var(--color-primary-border)' },
+    STANDBY: { bg: 'var(--color-cyan-soft)', text: 'var(--color-cyan)', border: 'rgba(96, 165, 250, 0.32)' },
+    IDLE: { bg: 'var(--color-cyan-soft)', text: 'var(--color-cyan)', border: 'rgba(96, 165, 250, 0.32)' },
+    PAUSED: { bg: 'var(--color-warning-soft)', text: 'var(--color-warning)', border: 'rgba(234, 179, 8, 0.32)' },
+    COMPLETED: { bg: 'var(--color-purple-soft)', text: 'var(--color-purple)', border: 'rgba(167, 139, 250, 0.32)' },
   };
-  const phaseStyle = phaseColors[(telemetry.phase || 'STANDBY').toUpperCase()] || { bg: 'rgba(139, 148, 158, 0.15)', text: '#8b949e', border: 'rgba(139, 148, 158, 0.3)' };
+  const phaseStyle = phaseColors[(telemetry.phase || 'STANDBY').toUpperCase()] || { bg: 'var(--bg-subtle)', text: 'var(--text-muted)', border: 'var(--border-color)' };
 
   if (!isExpanded && hideMinimizedBar) {
     return null;
@@ -455,6 +455,12 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
           <div
             className="telemetry-toaster-minimized-bar"
             onClick={toggleExpanded}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                toggleExpanded();
+              }
+            }}
             title="Click to open Telemetry Monitor"
             role="button"
             tabIndex={0}
@@ -467,23 +473,23 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             {selectedNodeId && isNodeTracingActive ? (
               <>
                 <span className="pill-divider">|</span>
-                <span style={{ fontSize: '9px', fontWeight: 800, color: '#58a6ff', background: 'rgba(88, 166, 255, 0.2)', border: '1px solid rgba(88, 166, 255, 0.4)', padding: '1px 6px', borderRadius: '4px' }}>
-                  🎯 Tracing: Node {NODE_LABELS[selectedNodeId]?.step || selectedNodeId}
+                <span className="ui-pill ui-pill-info" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                  Tracing: Node {NODE_LABELS[selectedNodeId]?.step || selectedNodeId}
                 </span>
               </>
             ) : currentDag !== 'all' ? (
               <>
                 <span className="pill-divider">|</span>
-                <span style={{ fontSize: '9px', fontWeight: 800, color: currentDag === 'initialize' ? '#58a6ff' : '#00ff9d', background: currentDag === 'initialize' ? 'rgba(88, 166, 255, 0.15)' : 'rgba(0, 255, 157, 0.15)', padding: '1px 5px', borderRadius: '4px' }}>
-                  {currentDag === 'initialize' ? 'DAG 1' : 'DAG 2'}
+                <span className={`ui-pill ${currentDag === 'initialize' ? 'ui-pill-info' : 'ui-pill-primary'}`} style={{ fontSize: '9px', padding: '1px 5px' }}>
+                  {currentDag === 'initialize' ? 'DAG 1' : currentDag === 'position_navigation' ? 'DAG 3' : currentDag === 'verify_assemble' ? 'DAG 4' : 'DAG 2'}
                 </span>
               </>
             ) : null}
 
             <span className="pill-divider">|</span>
-            <span className="pill-stat">⚡ {latencyMs > 0 ? `${latencyMs}ms` : '<10ms'}</span>
+            <span className="pill-stat">{latencyMs > 0 ? `${latencyMs}ms` : '<10ms'}</span>
             <span className="pill-divider">|</span>
-            <span className="pill-stat">🪙 {totalTokens.toLocaleString()}</span>
+            <span className="pill-stat">{totalTokens.toLocaleString()} tok</span>
 
             <div className="minimized-bar-actions" style={{ display: 'flex', alignItems: 'center', gap: '3px', marginLeft: '4px' }}>
               <button
@@ -538,9 +544,9 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                     className="toaster-btn-icon"
                     onClick={() => { toggleExpanded(); onOpenStudio(); }}
                     title="Open in Full Studio Drawer"
-                    style={{ color: '#00ff9d', fontSize: '10px', display: 'flex', alignItems: 'center', gap: '3px' }}
+                    style={{ color: 'var(--color-primary)', fontSize: '10px', display: 'flex', alignItems: 'center', gap: '3px' }}
                   >
-                    <span>STUDIO ↗</span>
+                    <span>STUDIO</span>
                   </button>
                 )}
                 <span className="toaster-latency-pill">{latencyMs > 0 ? `${latencyMs}ms RTT` : 'synced'}</span>
@@ -551,7 +557,8 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             </div>
           </div>
 
-          {/* Dedicated Filter & Trace Sub-Header Bar (No clipping or overflow) */}
+          {/* Dedicated Filter & Trace Sub-Header Bar (shown only on DAG-scoped tabs) */}
+          {(activeTab === 'overview' || activeTab === 'events') && (
           <div className="toaster-filter-bar">
             <div className="toaster-filter-bar-pills">
               <button
@@ -599,19 +606,10 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsNodeTracingActive(p => !p)}
+                  className={`ui-pill ${isNodeTracingActive ? 'ui-pill-info' : ''}`}
                   style={{
-                    background: isNodeTracingActive ? 'rgba(88, 166, 255, 0.25)' : 'transparent',
-                    border: `1px solid ${isNodeTracingActive ? '#58a6ff' : 'rgba(88, 166, 255, 0.4)'}`,
-                    color: isNodeTracingActive ? '#58a6ff' : '#8b949e',
-                    padding: '2px 7px',
-                    borderRadius: '4px',
                     fontSize: '9px',
-                    fontFamily: 'var(--font-mono)',
-                    fontWeight: 700,
                     cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
                     maxWidth: '240px',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -620,7 +618,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                   title={`Process tracing for Node ${NODE_LABELS[selectedNodeId]?.step || selectedNodeId}: ${NODE_LABELS[selectedNodeId]?.name || selectedNodeId}. Click to toggle filter.`}
                 >
                   <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    🎯 NODE {NODE_LABELS[selectedNodeId]?.step || ''}: {NODE_LABELS[selectedNodeId]?.name || selectedNodeId}
+                    NODE {NODE_LABELS[selectedNodeId]?.step || ''}: {NODE_LABELS[selectedNodeId]?.name || selectedNodeId}
                   </span>
                   {isNodeTracingActive && (
                     <span
@@ -638,7 +636,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             {/* Right side of filter bar: events count + clear button if on log tab */}
             {activeTab === 'events' && (
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                <span style={{ fontSize: '9px', color: '#8b949e', whiteSpace: 'nowrap' }}>
+                <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
                   {filteredEventsLog.length} {currentDag !== 'all' ? 'filtered' : 'events'}
                 </span>
                 {onClearEvents && (
@@ -654,6 +652,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
               </div>
             )}
           </div>
+          )}
 
           <div className="toaster-tabs">
             {(['overview', 'pacer', 'tokens', 'events'] as const).map(tab => {
@@ -680,59 +679,59 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             {activeTab === 'overview' && (
               <div className="toaster-tab-content">
                 {(selectedNodeId === 'frame_acquire' && isNodeTracingActive) ? (
-                  <div className="telemetry-section-card" style={{ borderColor: 'rgba(0, 255, 157, 0.45)', background: 'linear-gradient(180deg, rgba(0, 255, 157, 0.05) 0%, rgba(13, 17, 23, 0.95) 100%)' }}>
+                  <div className="telemetry-section-card" style={{ borderColor: 'var(--color-primary-border)', background: 'var(--bg-card)' }}>
                     <div className="section-card-header">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: (telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? '#ffa657' : '#00ff9d', boxShadow: `0 0 8px ${(telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? '#ffa657' : '#00ff9d'}` }} />
-                        <span style={{ color: '#00ff9d', fontWeight: 800 }}>NODE 3: SCREEN CAPTURE TELEMETRY</span>
+                        <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: (telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? 'var(--color-warning)' : 'var(--color-primary)' }} />
+                        <span style={{ color: 'var(--color-primary)', fontWeight: 700 }}>NODE 3: SCREEN CAPTURE TELEMETRY</span>
                       </div>
                       <span className="progress-percent" style={{
-                        color: (telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? '#ffa657' : (telemetry.capture_telemetry?.status === 'error' ? '#ff7b72' : '#00ff9d'),
+                        color: (telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? 'var(--color-warning)' : (telemetry.capture_telemetry?.status === 'error' ? 'var(--color-danger)' : 'var(--color-primary)'),
                         fontSize: '10px',
-                        fontWeight: 800
+                        fontWeight: 700
                       }}>
-                        {(telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? 'CAPTURING ⚡' : (telemetry.capture_telemetry?.last_latency_ms ? `ACQUIRED (${telemetry.capture_telemetry.last_latency_ms}ms)` : 'READY ✔')}
+                        {(telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? 'CAPTURING' : (telemetry.capture_telemetry?.last_latency_ms ? `ACQUIRED (${telemetry.capture_telemetry.last_latency_ms}ms)` : 'READY')}
                       </span>
                     </div>
 
                     {/* Primary 4-grid metrics */}
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px', marginTop: '8px' }}>
-                      <div style={{ background: '#0d1117', padding: '6px 8px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                        <div style={{ fontSize: '9px', color: '#8b949e', fontWeight: 700 }}>ACQUISITION RTT (LATENCY)</div>
-                        <div style={{ fontSize: '15px', fontWeight: 800, marginTop: '2px', color: (telemetry.capture_telemetry?.last_latency_ms || 0) < 150 ? '#00ff9d' : ((telemetry.capture_telemetry?.last_latency_ms || 0) < 1500 ? '#58a6ff' : '#ffa657') }}>
+                      <div style={{ background: 'var(--bg-main)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                        <div style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 700 }}>ACQUISITION RTT (LATENCY)</div>
+                        <div style={{ fontSize: '15px', fontWeight: 700, marginTop: '2px', color: (telemetry.capture_telemetry?.last_latency_ms || 0) < 150 ? 'var(--color-primary)' : ((telemetry.capture_telemetry?.last_latency_ms || 0) < 1500 ? 'var(--color-cyan)' : 'var(--color-warning)') }}>
                           {telemetry.capture_telemetry?.last_latency_ms ? `${telemetry.capture_telemetry.last_latency_ms}ms` : 'Ready'}
-                          {telemetry.capture_telemetry?.cache_hit && <span style={{ fontSize: '9px', color: '#00ff9d', marginLeft: '5px', fontWeight: 600 }}>⚡ Hot Cache</span>}
+                          {telemetry.capture_telemetry?.cache_hit && <span style={{ fontSize: '9px', color: 'var(--color-primary)', marginLeft: '5px', fontWeight: 600 }}>Hot Cache</span>}
                         </div>
                       </div>
-                      <div style={{ background: '#0d1117', padding: '6px 8px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                        <div style={{ fontSize: '9px', color: '#8b949e', fontWeight: 700 }}>FRAME PAYLOAD & RES</div>
-                        <div style={{ fontSize: '14px', fontWeight: 800, color: '#f0f6fc', marginTop: '2px' }}>
+                      <div style={{ background: 'var(--bg-main)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                        <div style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 700 }}>FRAME PAYLOAD & RES</div>
+                        <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-main)', marginTop: '2px' }}>
                           {telemetry.capture_telemetry?.frame_bytes ? `${(telemetry.capture_telemetry.frame_bytes / 1024).toFixed(1)} KB` : 'Pending'}
-                          <span style={{ fontSize: '9.5px', color: '#8b949e', marginLeft: '4px' }}>({telemetry.capture_telemetry?.resolution || '1080p'})</span>
+                          <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', marginLeft: '4px' }}>({telemetry.capture_telemetry?.resolution || '1080p'})</span>
                         </div>
                       </div>
-                      <div style={{ background: '#0d1117', padding: '6px 8px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                        <div style={{ fontSize: '9px', color: '#8b949e', fontWeight: 700 }}>TARGET DISPLAY PIPELINE</div>
-                        <div style={{ fontSize: '11px', fontWeight: 700, color: '#a371f7', marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={telemetry.capture_telemetry?.display_id || ''}>
-                          {telemetry.capture_telemetry?.display_name || 'MB16AMTR'} <span style={{ color: '#6e7681', fontSize: '9.5px' }}>#{String(telemetry.capture_telemetry?.display_id || '').slice(-6)}</span>
+                      <div style={{ background: 'var(--bg-main)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                        <div style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 700 }}>TARGET DISPLAY PIPELINE</div>
+                        <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--color-purple)', marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={telemetry.capture_telemetry?.display_id || ''}>
+                          {telemetry.capture_telemetry?.display_name || 'MB16AMTR'} <span style={{ color: 'var(--text-faint)', fontSize: '9.5px' }}>#{String(telemetry.capture_telemetry?.display_id || '').slice(-6)}</span>
                         </div>
                       </div>
-                      <div style={{ background: '#0d1117', padding: '6px 8px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                        <div style={{ fontSize: '9px', color: '#8b949e', fontWeight: 700 }}>CAPTURE SETTLE & SYNC</div>
-                        <div style={{ fontSize: '12px', fontWeight: 700, color: '#388bfd', marginTop: '3px' }}>
-                          {telemetry.capture_telemetry?.settle_delay_ms ?? 40}ms <span style={{ color: '#8b949e', fontSize: '9.5px' }}>(Fast Settle)</span>
+                      <div style={{ background: 'var(--bg-main)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                        <div style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 700 }}>CAPTURE SETTLE & SYNC</div>
+                        <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-cyan)', marginTop: '3px' }}>
+                          {telemetry.capture_telemetry?.settle_delay_ms ?? 40}ms <span style={{ color: 'var(--text-muted)', fontSize: '9.5px' }}>(Fast Settle)</span>
                         </div>
                       </div>
                     </div>
 
                     {/* Action Controls row */}
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '8px', paddingTop: '6px', borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-                      <div style={{ fontSize: '9px', color: '#8b949e', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '8px', paddingTop: '6px', borderTop: '1px solid var(--border-color)' }}>
+                      <div style={{ fontSize: '9px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
                         <span>Frame #{telemetry.capture_telemetry?.page || telemetry.current_page || 1}</span>
                         <span>•</span>
                         <span>{telemetry.capture_telemetry?.total_captures || 0} grabs</span>
                         {node3TriggerFeedback && (
-                          <span style={{ color: node3TriggerFeedback.startsWith('Error') || node3TriggerFeedback.startsWith('Failed') ? '#ff7b72' : '#00ff9d', fontWeight: 700, marginLeft: '4px' }}>
+                          <span style={{ color: node3TriggerFeedback.startsWith('Error') || node3TriggerFeedback.startsWith('Failed') ? 'var(--color-danger)' : 'var(--color-primary)', fontWeight: 600, marginLeft: '4px' }}>
                             {node3TriggerFeedback}
                           </span>
                         )}
@@ -742,13 +741,13 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                         onClick={handleTriggerNode3}
                         disabled={isGrabbingNode3}
                         style={{
-                          background: isGrabbingNode3 ? 'rgba(255, 107, 37, 0.25)' : 'rgba(0, 255, 157, 0.15)',
-                          border: `1px solid ${isGrabbingNode3 ? '#ff6b25' : '#00ff9d'}`,
-                          color: isGrabbingNode3 ? '#ffa657' : '#00ff9d',
+                          background: isGrabbingNode3 ? 'var(--color-warning-soft)' : 'var(--color-primary-soft)',
+                          border: `1px solid ${isGrabbingNode3 ? 'rgba(234, 179, 8, 0.45)' : 'var(--color-primary-border)'}`,
+                          color: isGrabbingNode3 ? 'var(--color-warning)' : 'var(--color-primary)',
                           padding: '3px 9px',
-                          borderRadius: '4px',
+                          borderRadius: 'var(--radius-xs)',
                           fontSize: '9.5px',
-                          fontWeight: 700,
+                          fontWeight: 600,
                           cursor: isGrabbingNode3 ? 'wait' : 'pointer',
                           display: 'flex',
                           alignItems: 'center',
@@ -757,28 +756,28 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                         title="Execute high-speed screen capture on external display and stream telemetry"
                       >
                         <Play size={9} />
-                        <span>{isGrabbingNode3 ? 'Capturing...' : '⚡ Test Capture (Node 3)'}</span>
+                        <span>{isGrabbingNode3 ? 'Capturing...' : 'Test Capture (Node 3)'}</span>
                       </button>
                     </div>
                   </div>
                 ) : currentDag === 'initialize' ? (
-                  <div className="telemetry-section-card" style={{ borderColor: 'rgba(88, 166, 255, 0.4)' }}>
+                  <div className="telemetry-section-card" style={{ borderColor: 'rgba(96, 165, 250, 0.36)' }}>
                     <div className="section-card-header">
-                      <span style={{ color: '#58a6ff' }}>DAG 1 INITIALIZATION TELEMETRY</span>
-                      <span className="progress-percent" style={{ color: '#58a6ff' }}>
-                        {targetLines > 0 ? 'CALIBRATED ✔' : 'PENDING'}
+                      <span style={{ color: 'var(--color-cyan)' }}>DAG 1 INITIALIZATION TELEMETRY</span>
+                      <span className="progress-percent" style={{ color: 'var(--color-cyan)' }}>
+                        {targetLines > 0 ? 'CALIBRATED' : 'PENDING'}
                       </span>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', marginTop: '8px' }}>
-                      <div style={{ background: '#0d1117', padding: '8px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                        <div style={{ fontSize: '10px', color: '#8b949e' }}>EOF TOTAL LINES (CTRL+END)</div>
-                        <div style={{ fontSize: '15px', fontWeight: 800, color: targetLines > 0 ? '#00ff9d' : '#8b949e', marginTop: '2px' }}>
+                      <div style={{ background: 'var(--bg-main)', padding: '8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                        <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>EOF TOTAL LINES (CTRL+END)</div>
+                        <div style={{ fontSize: '15px', fontWeight: 700, color: targetLines > 0 ? 'var(--color-primary)' : 'var(--text-muted)', marginTop: '2px' }}>
                           {targetLines > 0 ? `${targetLines.toLocaleString()} Lines` : 'Not Calibrated'}
                         </div>
                       </div>
-                      <div style={{ background: '#0d1117', padding: '8px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                        <div style={{ fontSize: '10px', color: '#8b949e' }}>HOME POSITION (CTRL+HOME)</div>
-                        <div style={{ fontSize: '15px', fontWeight: 800, color: '#a371f7', marginTop: '2px' }}>
+                      <div style={{ background: 'var(--bg-main)', padding: '8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                        <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>HOME POSITION (CTRL+HOME)</div>
+                        <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--color-purple)', marginTop: '2px' }}>
                           Top Gutter Ln {telemetry.current_top_line || documentSummary.min_line || 1}
                         </div>
                       </div>
@@ -795,22 +794,22 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                     <div className="telemetry-progress-sub"><span>{targetLines > 0 ? `Line ${currentBottom} of ${targetLines} target lines` : 'Awaiting calibration (Ctrl+End)'}</span><span>{documentSummary.total_frames} frames captured</span></div>
                     
                     {/* Compact Node 3 telemetry sub-strip in DAG 2 Overview */}
-                    <div style={{ marginTop: '8px', padding: '5px 8px', borderRadius: '5px', background: 'rgba(0, 255, 157, 0.06)', border: '1px solid rgba(0, 255, 157, 0.22)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '9px' }}>
+                    <div style={{ marginTop: '8px', padding: '5px 8px', borderRadius: '5px', background: 'var(--color-primary-soft)', border: '1px solid var(--color-primary-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '9px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                        <Camera size={11} color="#00ff9d" />
-                        <span style={{ fontWeight: 700, color: '#00ff9d' }}>Node 3 Screen Grab:</span>
-                        <span style={{ color: (telemetry.capture_telemetry?.last_latency_ms || 0) < 150 ? '#00ff9d' : '#ffa657', fontWeight: 800 }}>
+                        <Camera size={11} color="var(--color-primary)" />
+                        <span style={{ fontWeight: 600, color: 'var(--color-primary)' }}>Node 3 Screen Grab:</span>
+                        <span style={{ color: (telemetry.capture_telemetry?.last_latency_ms || 0) < 150 ? 'var(--color-primary)' : 'var(--color-warning)', fontWeight: 700 }}>
                           {telemetry.capture_telemetry?.last_latency_ms ? `${telemetry.capture_telemetry.last_latency_ms}ms` : 'Ready'}
                         </span>
-                        {telemetry.capture_telemetry?.cache_hit && <span style={{ fontSize: '8.5px', color: '#00ff9d', background: 'rgba(0,255,157,0.15)', padding: '0 3px', borderRadius: '3px' }}>⚡ Cache</span>}
-                        {telemetry.capture_telemetry?.frame_bytes ? <span style={{ color: '#8b949e' }}>• {(telemetry.capture_telemetry.frame_bytes / 1024).toFixed(0)} KB</span> : null}
-                        <span style={{ color: '#8b949e' }}>• {telemetry.capture_telemetry?.display_name || 'MB16AMTR'}</span>
+                        {telemetry.capture_telemetry?.cache_hit && <span style={{ fontSize: '8.5px', color: 'var(--color-primary)', background: 'var(--color-primary-soft)', padding: '0 4px', borderRadius: '3px' }}>Cache</span>}
+                        {telemetry.capture_telemetry?.frame_bytes ? <span style={{ color: 'var(--text-muted)' }}>• {(telemetry.capture_telemetry.frame_bytes / 1024).toFixed(0)} KB</span> : null}
+                        <span style={{ color: 'var(--text-muted)' }}>• {telemetry.capture_telemetry?.display_name || 'MB16AMTR'}</span>
                       </div>
                       <button
                         type="button"
                         onClick={handleTriggerNode3}
                         disabled={isGrabbingNode3}
-                        style={{ background: 'transparent', border: 'none', color: '#00ff9d', fontWeight: 700, cursor: isGrabbingNode3 ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: '3px', padding: '1px 4px' }}
+                        style={{ background: 'transparent', border: 'none', color: 'var(--color-primary)', fontWeight: 600, cursor: isGrabbingNode3 ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: '3px', padding: '1px 4px' }}
                       >
                         <Play size={9} />
                         <span>{isGrabbingNode3 ? 'Grabbing...' : 'Grab'}</span>
@@ -828,32 +827,50 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             )}
 
             {activeTab === 'pacer' && (
-              <div className="toaster-tab-content">
+              <div className="toaster-tab-content" style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div className="telemetry-pacer-grid">
                   {[
                     ['Target Device:', deviceModel === 'pixel_8' ? 'Google Pixel 8 (49L)' : 'Google Pixel 10 (49L)', 'val highlight'],
                     ['Active Step:', telemetry.orchestration?.active_step || telemetry.phase || 'IDLE', 'val font-mono'],
                     ['Current Page:', `Page #${telemetry.current_page || 1}`, 'val'],
-                    ['Top Gutter Line:', `Ln ${telemetry.current_top_line || documentSummary.min_line || 0}`, 'val'],
-                    ['Bottom Gutter Line:', `Ln ${telemetry.current_bottom_line || documentSummary.max_line || 0}`, 'val'],
-                    ['Dwell Countdown:', `${telemetry.dwell_countdown_ms || 0}ms`, 'val'],
-                    ['Pacer Auto-Tune Factor:', `${telemetry.pacer_calibration?.auto_tune_factor?.toFixed(2) || '1.00'}x`, 'val font-mono'],
-                    ['Line Pitch (px):', `${telemetry.pacer_calibration?.line_pitch_px || 44}px`, 'val font-mono'],
-                    ['Bottom-to-Top Error:', `${telemetry.pacer_calibration?.bottom_to_top_error || 0}px`, 'val font-mono'],
-                    ['Wrapped Lines Detected:', String(telemetry.pacer_calibration?.wrapped_lines_detected || 0), 'val font-mono'],
+                    ['Gutter Window:', `Ln ${telemetry.current_top_line || documentSummary.min_line || 0} – ${telemetry.current_bottom_line || documentSummary.max_line || 0}`, 'val font-mono'],
                     ['Last Heartbeat:', getHeartbeatAge(), 'val font-mono'],
                   ].map(([lbl, val, cls]) => (
                     <div key={lbl} className="pacer-detail-row"><span className="lbl">{lbl}</span><span className={cls}>{val}</span></div>
                   ))}
                 </div>
 
-                {/* Dedicated Node 3 Capture Subsystem Diagnostics */}
-                <div style={{ marginTop: '10px', paddingTop: '8px', borderTop: '1px solid #30363d' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 800, color: '#00ff9d', marginBottom: '6px', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                    <Camera size={11} color="#00ff9d" />
-                    <span>NODE 3 SCREEN CAPTURE SUBSYSTEM</span>
+                <details className="ui-disclosure">
+                  <summary className="ui-disclosure-summary">
+                    <span>Pacer Calibration Metrics</span>
+                    <span style={{ fontSize: '10px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                      {telemetry.pacer_calibration?.auto_tune_factor?.toFixed(2) || '1.00'}x &middot; {telemetry.pacer_calibration?.line_pitch_px || 44}px
+                    </span>
+                  </summary>
+                  <div className="ui-disclosure-body" style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
+                    {[
+                      ['Dwell Countdown:', `${telemetry.dwell_countdown_ms || 0}ms`, 'val'],
+                      ['Pacer Auto-Tune Factor:', `${telemetry.pacer_calibration?.auto_tune_factor?.toFixed(2) || '1.00'}x`, 'val font-mono'],
+                      ['Line Pitch (px):', `${telemetry.pacer_calibration?.line_pitch_px || 44}px`, 'val font-mono'],
+                      ['Bottom-to-Top Error:', `${telemetry.pacer_calibration?.bottom_to_top_error || 0}px`, 'val font-mono'],
+                      ['Wrapped Lines Detected:', String(telemetry.pacer_calibration?.wrapped_lines_detected || 0), 'val font-mono'],
+                    ].map(([lbl, val, cls]) => (
+                      <div key={lbl} className="pacer-detail-row"><span className="lbl">{lbl}</span><span className={cls}>{val}</span></div>
+                    ))}
                   </div>
-                  <div className="telemetry-pacer-grid">
+                </details>
+
+                <details className="ui-disclosure">
+                  <summary className="ui-disclosure-summary">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                      <Camera size={11} color="var(--color-primary)" />
+                      <span>Node 3 Screen Capture Subsystem</span>
+                    </span>
+                    <span style={{ fontSize: '10px', color: 'var(--color-primary)', fontFamily: 'var(--font-mono)' }}>
+                      {telemetry.capture_telemetry?.last_latency_ms || 0}ms &middot; {telemetry.capture_telemetry?.total_captures || 0} grabs
+                    </span>
+                  </summary>
+                  <div className="ui-disclosure-body" style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                     {[
                       ['Capture Engine:', 'Direct SurfaceFlinger / ADB screencap', 'val font-mono'],
                       ['Last Screen Grab RTT:', `${telemetry.capture_telemetry?.last_latency_ms || 0}ms`, 'val highlight font-mono'],
@@ -861,13 +878,13 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                       ['Display Friendly Name:', telemetry.capture_telemetry?.display_name || 'MB16AMTR', 'val'],
                       ['Frame Payload Size:', telemetry.capture_telemetry?.frame_bytes ? `${(telemetry.capture_telemetry.frame_bytes / 1024).toFixed(1)} KB` : '0 KB', 'val font-mono'],
                       ['Frame Resolution:', telemetry.capture_telemetry?.resolution || '1920x1080', 'val font-mono'],
-                      ['Hot Cache Reused:', telemetry.capture_telemetry?.cache_hit ? 'Yes (⚡ <60ms)' : 'No (Fresh HW Grab)', 'val font-mono'],
+                      ['Hot Cache Reused:', telemetry.capture_telemetry?.cache_hit ? 'Yes (<60ms)' : 'No (Fresh HW Grab)', 'val font-mono'],
                       ['Total Node 3 Captures:', String(telemetry.capture_telemetry?.total_captures || 0), 'val font-mono'],
                     ].map(([lbl, val, cls]) => (
                       <div key={lbl} className="pacer-detail-row"><span className="lbl">{lbl}</span><span className={cls}>{val}</span></div>
                     ))}
                   </div>
-                </div>
+                </details>
               </div>
             )}
 
@@ -889,12 +906,6 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
 
             {activeTab === 'events' && (
               <div className="toaster-tab-content events-tab">
-                <div className="events-toolbar">
-                  <span className="events-count">
-                    {filteredEventsLog.length} {currentDag !== 'all' ? `(${currentDag === 'initialize' ? 'DAG 1' : 'DAG 2'} filtered)` : 'recorded'} events
-                  </span>
-                  {onClearEvents && <button className="events-clear-btn" onClick={onClearEvents}>Clear</button>}
-                </div>
                 <div
                   className="events-log-container"
                   ref={logContainerRef}

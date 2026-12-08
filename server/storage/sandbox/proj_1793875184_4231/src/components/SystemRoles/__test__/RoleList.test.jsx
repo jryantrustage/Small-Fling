@@ -3,9 +3,9 @@ import RolesList from '../RolesList';
 import { renderWithMockContext } from 'components/__mock__/mock-context';
 import { fireEvent, screen } from '@testing-library/react';
 
-[>>
+/**
 * @todo These tests are incomplete. The click events should be followed with validation.
->[
+ */
 describe.skip('Role screen', () => {
 const fetchSpy = jest.spyOn(window, 'fetch');
 const mockRole = {
@@ -19,23 +19,23 @@ isDefaultForCategory: true,
 
   afterEach(() => {
 jest.clearAllMocks();
-  }};
+  });
 test('Renders', async () => {
 const props = {};
 
     const mockRolesPromise = Promise.resolve({
 payload: [mockRole],
-    }};
+    });
 
     fetchSpy.mockResolvedValue({
 ok: true,
 json: () => mockRolesPromise,
-    }};
+    });
 
     renderWithMockContext(<RolesList {...props} />);
 
     await screen.findByRole('system-roles-container');
-  }};
+  });
 
   test('Create Button Click', async () => {
 const props = {
@@ -46,12 +46,12 @@ push: jest.fn(() => {}),
 
     const mockRolesPromise = Promise.resolve({
 payload: [mockRole],
-    }};
+    });
 
     fetchSpy.mockResolvedValue({
 ok: true,
 json: () => mockRolesPromise,
-    }};
+    });
 
     renderWithMockContext(<RolesList {...props} />);
 
@@ -59,7 +59,7 @@ json: () => mockRolesPromise,
 
     const createButton = screen.getByRole('createButton');
 fireEvent.click(createButton);
-  }};
+  });
 
   test('Edit Button Click', async () => {
 const props = {
@@ -70,12 +70,12 @@ push: jest.fn(() => {}),
 
     const mockRolesPromise = Promise.resolve({
 payload: [mockRole],
-    }};
+    });
 
     fetchSpy.mockResolvedValue({
 ok: true,
 json: () => mockRolesPromise,
-    }};
+    });
 
     renderWithMockContext(<RolesList {...props} />);
 
@@ -83,7 +83,7 @@ json: () => mockRolesPromise,
 
     const editButton = screen.getByRole('1_edit');
 fireEvent.click(editButton);
-  }};
+  });
 
   test('Delete Button Click', async () => {
 const props = {
@@ -94,12 +94,12 @@ push: jest.fn(() => {}),
 
     const mockRolesPromise = Promise.resolve({
 payload: [mockRole],
-    }};
+    });
 
     fetchSpy.mockResolvedValue({
 ok: true,
 json: () => mockRolesPromise,
-    }};
+    });
 
     renderWithMockContext(<RolesList {...props} />);
 
@@ -110,7 +110,7 @@ fireEvent.click(deleteButton);
 
     const deleteConfirmationButton = screen.getByRole('confirmationDialogYes');
 fireEvent.click(deleteConfirmationButton);
-  }};
+  });
 
   test('View_Button_Click', async () => {
 const props = {
@@ -121,12 +121,12 @@ push: jest.fn(() => {}),
 
     const mockRolesPromise = Promise.resolve({
 payload: [mockRole],
-    }};
+    });
 
     fetchSpy.mockResolvedValue({
 ok: true,
 json: () => mockRolesPromise,
-    }};
+    });
 
     renderWithMockContext(<RolesList {...props} />);
 
@@ -134,7 +134,7 @@ json: () => mockRolesPromise,
 
     const viewButton = screen.getByRole('1_view');
 fireEvent.click(viewButton);
-  }};
+  });
 
   test('Copy_Button_Click', async () => {
 const props = {
@@ -145,12 +145,12 @@ push: jest.fn(() => {}),
 
     const mockRolesPromise = Promise.resolve({
 payload: [mockRole],
-    }};
+    });
 
     fetchSpy.mockResolvedValue({
 ok: true,
 json: () => mockRolesPromise,
-    }};
+    });
 
     renderWithMockContext(<RolesList {...props} />);
 
@@ -158,5 +158,5 @@ json: () => mockRolesPromise,
 
     const editButton = screen.getByRole('1_copy');
 fireEvent.click(editButton);
-  }};
-}};
+  });
+});

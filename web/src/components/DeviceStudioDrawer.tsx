@@ -156,6 +156,7 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
   const isMaximized = controlledMaximized !== undefined ? controlledMaximized : internalMaximized;
   const toggleMaximize = onToggleMaximize || (() => setInternalMaximized(p => !p));
   const [viewportSize, setViewportSize] = useState<'sm' | 'md' | 'lg' | 'fit' | 'full'>('fit');
+  const [showAiAreasStrip, setShowAiAreasStrip] = useState(false);
 
   // Kiosk state
   const [kioskLoading, setKioskLoading] = useState(false);
@@ -495,10 +496,10 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
 
   const isLocked = kioskTelemetry?.lock_status === 'PINNED' || kioskTelemetry?.lock_status === 'LOCKED_TASK_EXTERNAL';
   const lockBadge = kioskTelemetry?.lock_status === 'LOCKED_TASK_EXTERNAL'
-    ? { label: 'COSU DEVICE OWNER LOCK', color: '#00ff9d', bg: 'rgba(0, 255, 157, 0.15)' }
+    ? { label: 'COSU DEVICE OWNER LOCK', color: 'var(--color-primary)', bg: 'var(--color-primary-soft)' }
     : kioskTelemetry?.lock_status === 'PINNED'
-    ? { label: 'PINNED LOCK TASK (ACTIVE)', color: '#58a6ff', bg: 'rgba(88, 166, 255, 0.15)' }
-    : { label: 'STANDARD FREEFORM (UNLOCKED)', color: '#8b949e', bg: 'rgba(139, 148, 158, 0.1)' };
+    ? { label: 'PINNED LOCK TASK (ACTIVE)', color: 'var(--color-cyan)', bg: 'var(--color-cyan-soft)' }
+    : { label: 'STANDARD FREEFORM (UNLOCKED)', color: 'var(--text-muted)', bg: 'var(--bg-subtle)' };
 
   // Gutter stats from meta or fallback to alignmentData
   const gutterStats = meta?.gutter_stats || {
@@ -675,15 +676,27 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
 
                 <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                   {liveMode === 'desktop' && (
-                    <button
-                      type="button"
-                      className={`live-ai-boxes-btn ${showBoundingBoxes ? 'active' : ''}`}
-                      onClick={onToggleBoundingBoxes}
-                      title="Toggle Content Framing overlay"
-                    >
-                      {showBoundingBoxes ? <Eye size={11} /> : <EyeOff size={11} />}
-                      <span>CONTENT FRAMING</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        className={`live-ai-boxes-btn ${showBoundingBoxes ? 'active' : ''}`}
+                        onClick={onToggleBoundingBoxes}
+                        title="Toggle Content Framing overlay"
+                      >
+                        {showBoundingBoxes ? <Eye size={11} /> : <EyeOff size={11} />}
+                        <span>FRAMING</span>
+                      </button>
+                      {alignmentData.boxes && (
+                        <button
+                          type="button"
+                          className={`ui-icon-btn ${showAiAreasStrip ? 'active' : ''}`}
+                          onClick={() => setShowAiAreasStrip(p => !p)}
+                          title="Toggle AI Verification Area Chips"
+                        >
+                          <span>Areas ({Object.values(alignmentData.boxes).filter(b => b.passed !== false).length}/{Object.keys(alignmentData.boxes).length})</span>
+                        </button>
+                      )}
+                    </>
                   )}
 
                   <div className="live-size-pill-group">
@@ -701,14 +714,14 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                 </div>
               </div>
 
-              {/* AI Areas Diagnostic Strip */}
-              {liveMode === 'desktop' && (
+              {/* AI Areas Diagnostic Strip (collapsible) */}
+              {liveMode === 'desktop' && showAiAreasStrip && (
                 <div className="alignment-diagnostics-strip">
                   <span
                     style={{ fontSize: '10px', color: 'var(--text-muted)', fontWeight: 700, letterSpacing: '0.4px', cursor: 'pointer' }}
                     onClick={onOpenAlignmentModal}
                   >
-                    AI AREAS:
+                    AREAS:
                   </span>
                   {alignmentData.boxes && Object.entries(alignmentData.boxes).map(([key, b]) => {
                     const isPassed = b.passed !== false;
@@ -721,9 +734,9 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                       : key === 'teams_logo'
                       ? b.text || 'Teams Logo'
                       : key === 'edit_mode'
-                      ? 'Edit Mode (✏️)'
+                      ? 'Edit Mode'
                       : key === 'dark_mode'
-                      ? 'Dark Mode (🌙)'
+                      ? 'Dark Mode'
                       : b.name;
                     return (
                       <div
@@ -733,9 +746,9 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                         style={{ cursor: 'pointer' }}
                         title="Click to view detailed alignment diagnostics"
                       >
-                        <span style={{ color: b.hex || (isPassed ? '#22c55e' : '#ef4444') }}>●</span>
+                        <span style={{ color: b.hex || (isPassed ? 'var(--color-primary)' : 'var(--color-danger)') }}>●</span>
                         <span>{label}</span>
-                        {!isPassed && <span style={{ fontSize: '9px', fontWeight: 800, color: '#ff7b72', marginLeft: '2px' }}>[FAIL]</span>}
+                        {!isPassed && <span style={{ fontSize: '9px', fontWeight: 700, color: '#fca5a5', marginLeft: '2px' }}>FAIL</span>}
                       </div>
                     );
                   })}
@@ -757,71 +770,57 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                 />
               </div>
 
-              {/* Real-Time Gutter Stats & Viewport Alignment Bar */}
-              <div className="studio-gutter-stats-card">
-                <div className="studio-gutter-header">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <Layers size={13} color="#00ff9d" />
-                    <span style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '0.4px', color: 'var(--text-main)' }}>
-                      REAL-TIME GUTTER STATS & VIEWPORT ALIGNMENT
+              {/* Collapsible Real-Time Gutter Stats & Viewport Alignment Bar */}
+              <details className="ui-disclosure" style={{ margin: '6px 8px 8px' }}>
+                <summary className="ui-disclosure-summary" style={{ padding: '6px 10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <Layers size={12} color="var(--color-primary)" />
+                    <span style={{ fontSize: '10.5px', fontWeight: 700, color: 'var(--text-main)' }}>
+                      Gutter &amp; Alignment
+                    </span>
+                    <span className="ui-pill" style={{ fontSize: '9.5px' }}>
+                      Ln {gutterStats.first_line_number || '—'} &rarr; {gutterStats.last_line_number || '—'} ({gutterStats.visible_lines || 0}L)
+                    </span>
+                    <span className={`ui-pill ${gutterStats.is_aligned ? 'ui-pill-primary' : 'ui-pill-danger'}`} style={{ fontSize: '9.5px' }}>
+                      {gutterStats.is_aligned ? <CheckCircle2 size={10} /> : <AlertTriangle size={10} />}
+                      {gutterStats.is_aligned ? 'Aligned' : 'Not Aligned'}
                     </span>
                   </div>
                   <button
                     type="button"
-                    className="btn btn-sm btn-outline"
-                    style={{ padding: '2px 8px', fontSize: '10px', height: '22px' }}
-                    onClick={onTriggerAlignmentCheck}
+                    className="ui-icon-btn"
+                    onClick={(e) => { e.preventDefault(); e.stopPropagation(); onTriggerAlignmentCheck(); }}
                   >
-                    Verify Alignment
+                    Verify
                   </button>
-                </div>
-
-                <div className="live-meta-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)', gap: '8px', padding: '8px 0' }}>
-                  <div className="live-meta-stat-item gutter-top">
-                    <span className="stat-label">START LINE (TOP GUTTER)</span>
-                    <span className="stat-value gutter-green">▲ Line #{gutterStats.first_line_number || 'Detecting...'}</span>
+                </summary>
+                <div className="ui-disclosure-body" style={{ padding: '8px 10px' }}>
+                  <div className="live-meta-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
+                    <div className="live-meta-stat-item gutter-top">
+                      <span className="stat-label">TOP GUTTER</span>
+                      <span className="stat-value gutter-green">Line #{gutterStats.first_line_number || '—'}</span>
+                    </div>
+                    <div className="live-meta-stat-item gutter-bottom">
+                      <span className="stat-label">BOTTOM GUTTER</span>
+                      <span className="stat-value gutter-red">Line #{gutterStats.last_line_number || '—'}</span>
+                    </div>
+                    <div className="live-meta-stat-item">
+                      <span className="stat-label">SPAN</span>
+                      <span className="stat-value">{gutterStats.visible_lines > 0 ? `${gutterStats.visible_lines} lines` : 'Awaiting OCR'}</span>
+                    </div>
+                    <div className="live-meta-stat-item">
+                      <span className="stat-label">DOCUMENT</span>
+                      <span className="stat-value mono-filename" style={{ fontSize: '10.5px' }}>{gutterStats.file_name || 'Markdown'}</span>
+                    </div>
                   </div>
-                  <div className="live-meta-stat-item gutter-bottom">
-                    <span className="stat-label">END LINE (BOTTOM GUTTER)</span>
-                    <span className="stat-value gutter-red">▼ Line #{gutterStats.last_line_number || 'Detecting...'}</span>
-                  </div>
-                  <div className="live-meta-stat-item">
-                    <span className="stat-label">VISIBLE VIEWPORT SPAN</span>
-                    <span className="stat-value">{gutterStats.visible_lines > 0 ? `${gutterStats.visible_lines} lines in viewport` : 'Awaiting OCR'}</span>
-                  </div>
-                  <div className="live-meta-stat-item">
-                    <span className="stat-label">ALIGNMENT VERDICT</span>
-                    <span className={`stat-value status-badge-pill ${gutterStats.is_aligned ? 'aligned' : 'unaligned'}`}>
-                      {gutterStats.is_aligned ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}
-                      {gutterStats.is_aligned ? 'TEAMS ALIGNED' : 'NOT ALIGNED'}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="live-meta-stat-item full-width" style={{ marginTop: '4px' }}>
-                  <span className="stat-label">MARKDOWN DOCUMENT TITLE</span>
-                  <span className="stat-value mono-filename">📄 {gutterStats.file_name || 'Matrix_main_26-09-17-8-19am.md'}</span>
-                </div>
-
-                <div className="live-meta-pills-row" style={{ marginTop: '8px' }}>
-                  <div className={`live-meta-pill ${gutterStats.dark_mode ? 'pill-passed' : 'pill-failed'}`}>
-                    <span>🌙 Dark Mode Theme</span>
-                    <span className="pill-dot">●</span>
-                  </div>
-                  <div className={`live-meta-pill ${gutterStats.edit_mode ? 'pill-passed' : 'pill-failed'}`}>
-                    <span>✏️ Active Edit Mode</span>
-                    <span className="pill-dot">●</span>
-                  </div>
-                  <div className={`live-meta-pill ${gutterStats.first_line_number > 0 ? 'pill-passed' : 'pill-pending'}`}>
-                    <span>Green Box (Top Ln)</span>
-                    <span className="pill-dot">●</span>
-                  </div>
-                  <div className={`live-meta-pill ${gutterStats.last_line_number > 0 ? 'pill-passed' : 'pill-pending'}`}>
-                    <span>Red Box (Bottom Ln)</span>
-                    <span className="pill-dot">●</span>
+                  <div className="live-meta-pills-row" style={{ marginTop: '6px' }}>
+                    <div className={`live-meta-pill ${gutterStats.dark_mode ? 'pill-passed' : 'pill-failed'}`}><span>Dark Mode</span><span className="pill-dot">●</span></div>
+                    <div className={`live-meta-pill ${gutterStats.edit_mode ? 'pill-passed' : 'pill-failed'}`}><span>Edit Mode</span><span className="pill-dot">●</span></div>
+                    <div className={`live-meta-pill ${gutterStats.first_line_number > 0 ? 'pill-passed' : 'pill-pending'}`}><span>Top Gutter</span><span className="pill-dot">●</span></div>
+                    <div className={`live-meta-pill ${gutterStats.last_line_number > 0 ? 'pill-passed' : 'pill-pending'}`}><span>Bottom Gutter</span><span className="pill-dot">●</span></div>
                   </div>
                 </div>
-              </div>
+              </details>
             </div>
           </div>
 

@@ -209,10 +209,10 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
     status_message?: string;
   } | null>(null);
 
-  // View toggles
+  // View toggles (focus connectors by default to keep image/text uncluttered)
   const [showContentBoxes, setShowContentBoxes] = useState<boolean>(true);
   const [showGutterBoxes, setShowGutterBoxes] = useState<boolean>(true);
-  const [showAllConnectors, setShowAllConnectors] = useState<boolean>(true);
+  const [showAllConnectors, setShowAllConnectors] = useState<boolean>(false);
   const [showGutterBadges, setShowGutterBadges] = useState<boolean>(true);
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [copiedAll, setCopiedAll] = useState<boolean>(false);
@@ -956,222 +956,105 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
 
       {/* Main Window Card */}
       <div style={modalContainerStyle} role="dialog" aria-modal="true">
-        {/* Glow bar indicator */}
+        {/* MODAL HEADER: Title, Concise Metadata Summary, Window Controls */}
         <div style={{
-          height: '2px',
-          width: '100%',
-          flexShrink: 0,
-          background: 'linear-gradient(90deg, transparent, #38bdf8 25%, #00ff9d 75%, transparent)'
-        }} />
-
-        {/* MODAL HEADER: Title, Model Badge, Metrics, Window Controls */}
-        <div style={{
-          padding: '10px 16px',
-          background: 'rgba(13, 17, 23, 0.95)',
-          borderBottom: '1px solid rgba(48, 54, 61, 0.8)',
+          padding: '9px 14px',
+          background: 'var(--bg-surface)',
+          borderBottom: '1px solid var(--border-color)',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: '12px',
           flexShrink: 0,
           zIndex: 25
         }}>
-          {/* Left: Title & Subtitle */}
+          {/* Left: Title & Compact Metadata Summary */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
             <div style={{
-              background: 'linear-gradient(135deg, #38bdf8 0%, #00ff9d 100%)',
-              borderRadius: '7px',
-              padding: '6px',
+              background: 'var(--color-cyan-soft)',
+              border: '1px solid rgba(96, 165, 250, 0.3)',
+              borderRadius: 'var(--radius-sm)',
+              padding: '5px',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              boxShadow: '0 0 12px rgba(56, 189, 248, 0.35)'
+              flexShrink: 0
             }}>
-              <FileText size={18} color="#090d13" />
+              <FileText size={16} color="var(--color-cyan)" />
             </div>
-            <div>
-              <div style={{
-                fontSize: '14.5px',
-                fontWeight: 900,
-                color: '#f0f6fc',
-                letterSpacing: '0.4px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                flexWrap: 'wrap'
-              }}>
-                <span>{inline && modalMode === 'inline' ? 'OCR FULL INSPECTOR' : 'DAG 4: LOCAL AI OCR FULL INSPECTOR'}</span>
-                <span style={{
-                  background: 'rgba(56, 189, 248, 0.15)',
-                  border: '1px solid rgba(56, 189, 248, 0.45)',
-                  color: '#38bdf8',
-                  padding: '1px 8px',
-                  borderRadius: '12px',
-                  fontSize: '10.5px',
-                  fontWeight: 700
-                }}>
-                  {activeModel}
-                </span>
-                <span style={{
-                  background: modalMode === 'fullscreen' ? 'rgba(0, 255, 157, 0.15)' : 'rgba(139, 148, 158, 0.15)',
-                  border: `1px solid ${modalMode === 'fullscreen' ? '#00ff9d55' : '#30363d'}`,
-                  color: modalMode === 'fullscreen' ? '#00ff9d' : '#8b949e',
-                  padding: '1px 7px',
-                  borderRadius: '10px',
-                  fontSize: '10px',
-                  fontWeight: 800,
-                  textTransform: 'uppercase'
-                }}>
-                  {modalMode} MODE
-                </span>
-                <span style={{
-                  background: 'rgba(0, 255, 157, 0.12)',
-                  border: '1px solid rgba(0, 255, 157, 0.35)',
-                  color: '#00ff9d',
-                  padding: '1px 7px',
-                  borderRadius: '10px',
-                  fontSize: '10px',
-                  fontWeight: 800
-                }}>
-                  {activeCount} LINES MAPPED
-                </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
+              <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-main)' }}>
+                {inline && modalMode === 'inline' ? 'OCR Full Inspector' : 'DAG 4: Local AI OCR Inspector'}
+              </span>
+              <span style={{ fontSize: '11px', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
+                {activeModel} · {activeCount} lines
                 {inspectData?.line_position_verification && (
-                  <span
-                    style={{
-                      background: 'rgba(56, 189, 248, 0.14)',
-                      border: '1px solid rgba(56, 189, 248, 0.45)',
-                      color: '#38bdf8',
-                      padding: '1px 8px',
-                      borderRadius: '10px',
-                      fontSize: '10px',
-                      fontWeight: 800
-                    }}
-                    title={
-                      inspectData.line_position_verification.summary ||
-                      'Every OCR line verified 1:1 against its physical horizontal row slice'
-                    }
-                  >
-                    ✓ {inspectData.line_position_verification.verified_lines_count ?? activeCount}/{activeCount} POSITIONS VERIFIED
-                    {(inspectData.line_position_verification.repaired_lines_count || 0) > 0
-                      ? ` • ${inspectData.line_position_verification.repaired_lines_count} SHIFT FIXED`
-                      : ' • 0 SHIFTED'}
-                  </span>
+                  <>
+                    {' · '}
+                    <span
+                      style={{ color: 'var(--color-primary)' }}
+                      title={
+                        inspectData.line_position_verification.summary ||
+                        'Every OCR line verified 1:1 against its physical horizontal row slice'
+                      }
+                    >
+                      {inspectData.line_position_verification.verified_lines_count ?? activeCount}/{activeCount} verified
+                      {(inspectData.line_position_verification.repaired_lines_count || 0) > 0
+                        ? ` (${inspectData.line_position_verification.repaired_lines_count} shift fixed)`
+                        : ''}
+                    </span>
+                  </>
                 )}
-              </div>
-              <div style={{ fontSize: '11px', color: '#8b949e', marginTop: '1px' }}>
-                Source Gutter Bounding Boxes • Selective Line Rescan Overwrite • Interactive Live Connectors
-              </div>
+              </span>
             </div>
           </div>
 
           {/* Right: Window Controls [ Reduced | Fullscreen | Close ] */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
             {inline ? (
               <button
                 type="button"
+                className="btn btn-sm btn-outline"
                 onClick={() => setModalMode(m => m === 'fullscreen' ? 'inline' : 'fullscreen')}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: '5px 10px',
-                  background: modalMode === 'fullscreen' ? 'rgba(0, 255, 157, 0.2)' : '#161b22',
-                  border: `1px solid ${modalMode === 'fullscreen' ? '#00ff9d' : '#30363d'}`,
-                  color: modalMode === 'fullscreen' ? '#00ff9d' : '#c9d1d9',
-                  borderRadius: '6px',
-                  fontSize: '11px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
-                }}
+                style={{ padding: '4px 9px', fontSize: '11px' }}
                 title={modalMode === 'fullscreen' ? "Dock inspector inline into center panel" : "Expand to Full Screen View (100% viewport)"}
               >
-                {modalMode === 'fullscreen' ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                {modalMode === 'fullscreen' ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
                 <span>{modalMode === 'fullscreen' ? 'Dock Inline' : 'Fullscreen'}</span>
               </button>
             ) : (
               <>
-                {/* Reduced Window Size Toggle */}
                 <button
                   type="button"
+                  className="btn btn-sm btn-outline"
                   onClick={() => setModalMode(m => m === 'reduced' ? 'standard' : 'reduced')}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    padding: '5px 10px',
-                    background: modalMode === 'reduced' ? 'rgba(56, 189, 248, 0.25)' : '#161b22',
-                    border: `1px solid ${modalMode === 'reduced' ? '#38bdf8' : '#30363d'}`,
-                    color: modalMode === 'reduced' ? '#38bdf8' : '#c9d1d9',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
+                  style={{ padding: '4px 9px', fontSize: '11px' }}
                   title={modalMode === 'reduced' ? "Restore to standard window size" : "Reduce window size to compact floating view"}
                 >
-                  <Minimize2 size={13} />
-                  <span>{modalMode === 'reduced' ? 'Standard Size' : 'Reduced Size'}</span>
+                  <Minimize2 size={12} />
+                  <span>{modalMode === 'reduced' ? 'Standard' : 'Compact'}</span>
                 </button>
-
-                {/* Fullscreen Toggle */}
                 <button
                   type="button"
+                  className="btn btn-sm btn-outline"
                   onClick={() => setModalMode(m => m === 'fullscreen' ? 'standard' : 'fullscreen')}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '5px',
-                    padding: '5px 10px',
-                    background: modalMode === 'fullscreen' ? 'rgba(0, 255, 157, 0.2)' : '#161b22',
-                    border: `1px solid ${modalMode === 'fullscreen' ? '#00ff9d' : '#30363d'}`,
-                    color: modalMode === 'fullscreen' ? '#00ff9d' : '#c9d1d9',
-                    borderRadius: '6px',
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
+                  style={{ padding: '4px 9px', fontSize: '11px' }}
                   title={modalMode === 'fullscreen' ? "Restore to standard window size" : "Expand to Full Screen Mode (100% viewport)"}
                 >
-                  <Maximize2 size={13} />
-                  <span>{modalMode === 'fullscreen' ? 'Restore Window' : 'Fullscreen'}</span>
+                  <Maximize2 size={12} />
+                  <span>{modalMode === 'fullscreen' ? 'Restore' : 'Fullscreen'}</span>
                 </button>
               </>
             )}
 
-            {/* Completely Closed (X) */}
             <button
               type="button"
+              className="modal-close-btn"
               onClick={onClose}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: '30px',
-                height: '30px',
-                borderRadius: '6px',
-                background: '#21262d',
-                border: '1px solid #30363d',
-                color: '#8b949e',
-                cursor: 'pointer',
-                marginLeft: '4px',
-                transition: 'all 0.15s ease'
-              }}
-              onMouseEnter={(e) => {
-                e.currentTarget.style.background = '#da3633';
-                e.currentTarget.style.color = '#ffffff';
-                e.currentTarget.style.borderColor = '#f85149';
-              }}
-              onMouseLeave={(e) => {
-                e.currentTarget.style.background = '#21262d';
-                e.currentTarget.style.color = '#8b949e';
-                e.currentTarget.style.borderColor = '#30363d';
-              }}
               title="Close OCR Inspector (Esc)"
               aria-label="Close modal"
             >
-              <X size={16} />
+              <X size={15} />
             </button>
           </div>
         </div>
@@ -1264,50 +1147,37 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
           </div>
 
           {/* Center: SELECTIVE OCR RESCAN BUTTON (Enabled when 1+ line checkboxes selected) */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <button
               type="button"
+              className="btn btn-sm btn-outline"
               onClick={handleRescanSelectedLines}
               disabled={selectedLinesToOverwrite.size === 0 || isRescanningSelected}
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '5px 13px',
-                background: selectedLinesToOverwrite.size > 0
-                  ? 'linear-gradient(135deg, rgba(255, 166, 87, 0.3) 0%, rgba(248, 81, 73, 0.3) 100%)'
-                  : '#161b22',
-                border: `1px solid ${selectedLinesToOverwrite.size > 0 ? '#ffa657' : '#30363d'}`,
-                color: selectedLinesToOverwrite.size > 0 ? '#ffffff' : '#6e7681',
-                borderRadius: '6px',
-                fontSize: '11.5px',
-                fontWeight: 800,
-                cursor: selectedLinesToOverwrite.size > 0 && !isRescanningSelected ? 'pointer' : 'not-allowed',
-                boxShadow: selectedLinesToOverwrite.size > 0
-                  ? '0 0 14px rgba(255, 166, 87, 0.4), 0 2px 4px rgba(0,0,0,0.5)'
-                  : 'none',
-                transition: 'all 0.15s ease'
+                padding: '4px 10px',
+                fontSize: '11px',
+                background: selectedLinesToOverwrite.size > 0 ? 'var(--color-warning-soft)' : undefined,
+                borderColor: selectedLinesToOverwrite.size > 0 ? 'rgba(234, 179, 8, 0.45)' : undefined,
+                color: selectedLinesToOverwrite.size > 0 ? 'var(--color-warning)' : undefined,
               }}
               title={selectedLinesToOverwrite.size > 0
                 ? `Rescan OCR for selected lines: #${Array.from(selectedLinesToOverwrite).join(', #')} and overwrite result text`
                 : "Select line checkboxes in the image gutter or text list to enable selective OCR rescan"}
             >
-              <Zap size={13} color={selectedLinesToOverwrite.size > 0 ? '#ffa657' : '#6e7681'} className={isRescanningSelected ? 'spin' : ''} />
+              <Zap size={12} className={isRescanningSelected ? 'spin' : ''} />
               <span>
                 {isRescanningSelected
-                  ? `Rescanning ${selectedLinesToOverwrite.size} line(s)...`
-                  : `Rescan OCR Selected Line Numbers (${selectedLinesToOverwrite.size})`}
+                  ? `Rescanning ${selectedLinesToOverwrite.size}...`
+                  : `Rescan Selected (${selectedLinesToOverwrite.size})`}
               </span>
             </button>
 
             {selectedLinesToOverwrite.size > 0 && (
               <button
                 type="button"
+                className="btn btn-sm btn-outline"
                 onClick={clearAllSelectedLines}
-                style={{
-                  background: 'none', border: '1px solid #30363d', color: '#8b949e',
-                  fontSize: '10.5px', padding: '4px 7px', borderRadius: '4px', cursor: 'pointer'
-                }}
+                style={{ padding: '4px 7px', fontSize: '10.5px' }}
                 title="Clear selected line numbers"
               >
                 Clear
@@ -1317,34 +1187,25 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
             {/* Sequential Rescan All Captured Frames Button */}
             <button
               type="button"
+              className="btn btn-sm btn-outline"
               onClick={handleSequentialRescanAllFrames}
               disabled={isRescanningSequential}
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '5px 12px',
-                background: isRescanningSequential
-                  ? 'rgba(0, 255, 157, 0.2)'
-                  : 'linear-gradient(135deg, rgba(0, 255, 157, 0.15) 0%, rgba(56, 189, 248, 0.15) 100%)',
-                border: '1px solid #00ff9d88',
-                color: '#00ff9d',
-                borderRadius: '6px',
-                fontSize: '11.5px',
-                fontWeight: 800,
-                cursor: isRescanningSequential ? 'wait' : 'pointer',
-                boxShadow: isRescanningSequential ? '0 0 16px rgba(0, 255, 157, 0.4)' : '0 0 10px rgba(0, 255, 157, 0.2)',
-                transition: 'all 0.15s ease'
+                padding: '4px 10px',
+                fontSize: '11px',
+                borderColor: 'var(--color-primary-border)',
+                color: 'var(--color-primary)',
+                background: 'var(--color-primary-soft)',
               }}
               title="Sequentially rescan every captured frame from top to bottom with RapidOCR to align line numbers and reconstruct the master document"
             >
-              <Layers size={13} color="#00ff9d" className={isRescanningSequential ? 'spin' : ''} />
+              <Layers size={12} className={isRescanningSequential ? 'spin' : ''} />
               <span>
                 {isRescanningSequential
                   ? (sequentialProgress?.total_frames
-                      ? `Rescanning Frame ${sequentialProgress.current_index}/${sequentialProgress.total_frames}...`
+                      ? `Rescanning ${sequentialProgress.current_index}/${sequentialProgress.total_frames}...`
                       : 'Rescanning Frames...')
-                  : `Sequential Rescan All Frames (${inspectData?.available_images?.length || 'All'})`}
+                  : `Rescan All Frames (${inspectData?.available_images?.length || 'All'})`}
               </span>
             </button>
 
@@ -1787,14 +1648,14 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
                   }}
                 >
                   <defs>
-                    <filter id="neonGlowCyan" x="-20%" y="-20%" width="140%" height="140%">
-                      <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#00ff9d" floodOpacity="0.8" />
+                    <filter id="neonGlowCyan" x="-15%" y="-15%" width="130%" height="130%">
+                      <feDropShadow dx="0" dy="0" stdDeviation="1.2" floodColor="#34d399" floodOpacity="0.45" />
                     </filter>
-                    <filter id="neonGlowBlue" x="-20%" y="-20%" width="140%" height="140%">
-                      <feDropShadow dx="0" dy="0" stdDeviation="3" floodColor="#38bdf8" floodOpacity="0.6" />
+                    <filter id="neonGlowBlue" x="-15%" y="-15%" width="130%" height="130%">
+                      <feDropShadow dx="0" dy="0" stdDeviation="1.2" floodColor="#60a5fa" floodOpacity="0.4" />
                     </filter>
-                    <filter id="neonGlowAmber" x="-20%" y="-20%" width="140%" height="140%">
-                      <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor="#ffa657" floodOpacity="0.85" />
+                    <filter id="neonGlowAmber" x="-15%" y="-15%" width="130%" height="130%">
+                      <feDropShadow dx="0" dy="0" stdDeviation="1.2" floodColor="#eab308" floodOpacity="0.5" />
                     </filter>
                   </defs>
 
@@ -2086,11 +1947,11 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
             }}
           >
             <defs>
-              <filter id="connectorGlowCyan" x="-30%" y="-30%" width="160%" height="160%">
-                <feDropShadow dx="0" dy="0" stdDeviation="3.5" floodColor="#00ff9d" floodOpacity="0.9" />
+              <filter id="connectorGlowCyan" x="-20%" y="-20%" width="140%" height="140%">
+                <feDropShadow dx="0" dy="0" stdDeviation="1.2" floodColor="#34d399" floodOpacity="0.45" />
               </filter>
-              <filter id="connectorGlowAmber" x="-30%" y="-30%" width="160%" height="160%">
-                <feDropShadow dx="0" dy="0" stdDeviation="3.5" floodColor="#ffa657" floodOpacity="0.9" />
+              <filter id="connectorGlowAmber" x="-20%" y="-20%" width="140%" height="140%">
+                <feDropShadow dx="0" dy="0" stdDeviation="1.2" floodColor="#eab308" floodOpacity="0.5" />
               </filter>
             </defs>
 
@@ -2362,55 +2223,42 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
                             }}
                             title="Flagged to be overwritten on selective OCR rescan"
                           >
-                            ⚡ FLAGGED
+                            FLAGGED
                           </span>
                         )}
 
                         {line.shift_repaired && (
                           <span
                             style={{
-                              fontSize: '9px', fontWeight: 800, padding: '1px 5px',
-                              background: 'rgba(56, 189, 248, 0.2)', border: '1px solid #38bdf888',
-                              color: '#38bdf8', borderRadius: '3px', whiteSpace: 'nowrap'
+                              fontSize: '9px', fontWeight: 700, padding: '1px 5px',
+                              background: 'var(--color-cyan-soft)', border: '1px solid rgba(96, 165, 250, 0.35)',
+                              color: 'var(--color-cyan)', borderRadius: '3px', whiteSpace: 'nowrap'
                             }}
                             title={`Row shift auto-repaired from physical horizontal row slice ${ln}${line.shifted_from_line ? ` (was shifted from Ln ${line.shifted_from_line})` : ''}`}
                           >
-                            Pos Fixed ✓
-                          </span>
-                        )}
-
-                        {!line.shift_repaired && line.position_verified && (
-                          <span
-                            style={{
-                              fontSize: '8.5px', fontWeight: 800, padding: '1px 4px',
-                              background: 'rgba(0, 255, 157, 0.12)', border: '1px solid rgba(0, 255, 157, 0.35)',
-                              color: '#00ff9d', borderRadius: '3px', whiteSpace: 'nowrap'
-                            }}
-                            title={`Line ${ln} position verified 1:1 against physical image row slice`}
-                          >
-                            1:1 ✓
+                            Pos Fixed
                           </span>
                         )}
 
                         {line.overwritten && (
                           <span
                             style={{
-                              fontSize: '9px', fontWeight: 800, padding: '1px 5px',
-                              background: 'rgba(0, 255, 157, 0.2)', border: '1px solid #00ff9d88',
-                              color: '#00ff9d', borderRadius: '3px', whiteSpace: 'nowrap'
+                              fontSize: '9px', fontWeight: 700, padding: '1px 5px',
+                              background: 'var(--color-primary-soft)', border: '1px solid var(--color-primary-border)',
+                              color: 'var(--color-primary)', borderRadius: '3px', whiteSpace: 'nowrap'
                             }}
                             title={`Line was successfully rescanned and overwritten${line.rescanned_at ? ` at ${line.rescanned_at}` : ''}`}
                           >
-                            Rescanned ✓
+                            Rescanned
                           </span>
                         )}
 
                         {line.is_wrapped && (
                           <span
                             style={{
-                              fontSize: '9px', fontWeight: 800, padding: '1px 4px',
-                              background: 'rgba(255, 166, 87, 0.2)', border: '1px solid #ffa65788',
-                              color: '#ffa657', borderRadius: '3px'
+                              fontSize: '9px', fontWeight: 700, padding: '1px 4px',
+                              background: 'var(--color-warning-soft)', border: '1px solid rgba(234, 179, 8, 0.35)',
+                              color: 'var(--color-warning)', borderRadius: '3px'
                             }}
                             title="Line is wrapped across multiple visual rows"
                           >
@@ -2423,12 +2271,12 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
                           onClick={(e) => handleCopySingleLine(e, line)}
                           style={{
                             background: 'none', border: 'none', padding: '2px 4px',
-                            color: copiedLine === ln ? '#00ff9d' : '#8b949e',
+                            color: copiedLine === ln ? 'var(--color-primary)' : 'var(--text-muted)',
                             cursor: 'pointer'
                           }}
                           title="Copy line text"
                         >
-                          {copiedLine === ln ? <Check size={11} color="#00ff9d" /> : <Copy size={11} />}
+                          {copiedLine === ln ? <Check size={11} color="var(--color-primary)" /> : <Copy size={11} />}
                         </button>
                       </div>
                     </div>
@@ -2444,51 +2292,26 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
-          padding: '8px 14px',
-          background: '#0d1117',
-          borderTop: '1px solid #21262d',
+          padding: '7px 14px',
+          background: 'var(--bg-surface)',
+          borderTop: '1px solid var(--border-color)',
           fontSize: '11px',
-          color: '#8b949e',
+          color: 'var(--text-muted)',
           flexShrink: 0
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#00ff9d', display: 'inline-block' }} />
-              <span>Gutter Line Boxes & Live Connectors Synced</span>
-            </span>
-            <span>•</span>
-            <span>Check gutter or text box to flag for selective rescan</span>
-          </div>
-
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            {selectedLinesToOverwrite.size > 0 && (
-              <button
-                type="button"
-                onClick={handleRescanSelectedLines}
-                disabled={isRescanningSelected}
-                style={{
-                  display: 'flex', alignItems: 'center', gap: '5px', padding: '4px 12px',
-                  background: 'linear-gradient(135deg, rgba(255, 166, 87, 0.25) 0%, rgba(248, 81, 73, 0.25) 100%)',
-                  border: '1px solid #ffa657', color: '#ffa657', borderRadius: '6px',
-                  fontSize: '11px', fontWeight: 800, cursor: isRescanningSelected ? 'wait' : 'pointer'
-                }}
-              >
-                <Zap size={12} className={isRescanningSelected ? 'spin' : ''} />
-                <span>Rescan OCR Selected Line Numbers ({selectedLinesToOverwrite.size})</span>
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={onClose}
-              style={{
-                padding: '4px 14px', background: '#21262d', border: '1px solid #30363d',
-                color: '#e6edf3', borderRadius: '6px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
-              }}
-            >
-              Done
-            </button>
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: 'var(--color-primary)', display: 'inline-block' }} />
+            <span>{activeCount} lines · Click gutter or row checkbox to select for rescan</span>
           </div>
+
+          <button
+            type="button"
+            className="btn btn-sm btn-outline"
+            onClick={onClose}
+            style={{ padding: '4px 12px', fontSize: '11px' }}
+          >
+            Done
+          </button>
         </div>
       </div>
     </>

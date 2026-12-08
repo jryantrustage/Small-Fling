@@ -22,7 +22,7 @@ const currentValue = customSettingCode
     if (this.viewMode === ViewMode.View || customSettingCode) {
 let displayValue = templateSetting.options.find(
 (option) => option.value === currentValue,
-      ];
+      );
 
       displayValue = displayValue == null ? '' : displayValue.displayValue;
 
@@ -33,8 +33,8 @@ isCustomSettingCode={customSettingCode == null ? false : true}
 settingName={`${templateSetting.settingCode}`}
 settingValue={displayValue}
 classes={this.classes}
-        [>
-      ];
+        />
+      );
 }
 
     const optionComponents = templateSetting.options.map((option, idx) => {
@@ -52,7 +52,7 @@ onChange={(event) =>
 context.notifyChange(
 templateSetting.settingCode,
 event.target.value,
-                  ]
+                  )
 }
 value={option.value || ''}
 name={`${templateSetting.settingCode}-${option.value}-radio-button`}
@@ -78,10 +78,10 @@ alignItems: 'inherit',
 paddingTop: '0px',
 }}
 label={option.displayValue}
-          [>
+          />
 </GridItem>
-      ];
-    }};
+      );
+    });
 
     return (
 <GridContainer>
@@ -92,12 +92,12 @@ styleType="radioButtonFactory"
 required={templateSetting.required}
 label={templateSetting.label}
 // error={errorMessage.length > 0}
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={6} md={6}>
 {optionComponents}
 </GridItem>
 </GridContainer>
-    ];
+    );
 }
 }

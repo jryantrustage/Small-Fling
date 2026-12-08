@@ -1,11 +1,11 @@
 import { getManager } from './oidc-client';
 
-[>>
+/**
 * HttpMethod
 * @summary
 * Temporary enum that can be replaced by something from the common repo (if it exists) later
 * Values are used for client2 http method params - don't change them'
->[
+ */
 export enum HttpMethod {
 GET = 'GET',
 POST = 'POST',
@@ -27,25 +27,25 @@ body?: any;
 function client2(
 endpoint: string,
 method = 'GET',
-{ body, ...customConfig } : any = { },
+{ body, ...customConfig }: any = {},
 isJson = true,
-Promise<any> {
+): Promise<any> {
 return window
-    .fetch(endpoint, buildConfig(method, { body, isJson, ...customConfig ))
+    .fetch(endpoint, buildConfig(method, { body, isJson, ...customConfig }))
     .then(async (res) =>
       customConfig.errorHandler
         ? customConfig.errorHandler(res)
-          await handleErrors2(res),
-    ]
+        : await handleErrors2(res),
+    )
     .then((r) => r.json())
     .catch((e) => {
       console.log(e);
       throw e;
-    }};
+    });
 }
 
 function client(
-  endpoint: string.
+  endpoint: string,
 method = 'GET',
 { body, ...customConfig }: any = {},
 isJson = true,
@@ -63,7 +63,7 @@ ok: r.ok,
 status: r.status,
 json: r.json(),
 };
-    }}
+    })
 .catch((error) => console.log(error));
 }
 
@@ -111,11 +111,11 @@ return window
 .fetch(
 endpoint,
 buildConfig(method, { body, isJson: false, ...customConfig }),
-    ]
+    )
 .then(handleErrors)
 .catch((error) => {
 console.log(error);
-    }};
+    });
 }
 
 const handleErrors = async (response: any): Promise<any> => {
@@ -131,7 +131,7 @@ localStorage.setItem('401_redirect', 'true');
 
       await getManager().signoutRedirect({
 post_logout_redirect_uri: window.location.origin,
-      }];
+      });
 
       // window.location.replace('/?timeout');
 return Promise.reject('401 response');
@@ -156,7 +156,7 @@ localStorage.setItem('401_redirect', 'true');
 
       await getManager().signoutRedirect({
 post_logout_redirect_uri: window.location.origin,
-      }];
+      });
 
       // window.location.replace('/?timeout');
 
@@ -165,7 +165,7 @@ post_logout_redirect_uri: window.location.origin,
 
     return response.text().then((e: any) => {
 throw Error(e);
-    }};
+    });
 }
 
   return response;
@@ -184,7 +184,7 @@ localStorage.setItem('401_redirect', 'true');
 
       await getManager().signoutRedirect({
 post_logout_redirect_uri: window.location.origin,
-      }];
+      });
 
       // window.location.replace('/?timeout');
 

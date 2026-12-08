@@ -3,16 +3,16 @@ import { validationUtils } from './ValidationUtils';
 export default function createComboTextFieldValidators(
 productTemplate: any,
 context: any,
-] {
+) {
 // filter template sections that use pre-built components
 const sectionsWithSettings = productTemplate.sections.filter(
 (section: { settings: any }) => section.settings,
-  ];
+  );
 
   for (const section of sectionsWithSettings) {
 const comboFieldSettings = section.settings.filter(
 (setting: any) => setting.type === 'combo-text-field',
-    ];
+    );
 
     if (!comboFieldSettings || comboFieldSettings.length === 0) {
 continue;
@@ -42,7 +42,7 @@ setting,
 firstSettingName,
 value,
 secondSettingValue,
-          };
+          );
 
           if (!requiredFieldsOk) {
 return;
@@ -54,7 +54,7 @@ context,
 secondSettingName,
 secondValueType,
 secondSettingValue,
-            };
+            );
 }
 
           if (!value) {
@@ -64,7 +64,7 @@ return;
 
           evaluateValue(context, firstSettingName, firstValueType, value);
 },
-      ];
+      );
 
       context.addSettingValidationListener(
 secondSettingName,
@@ -77,7 +77,7 @@ setting,
 firstSettingName,
 firstSettingValue,
 value,
-          };
+          );
 
           if (!requiredFieldsOk) {
 return;
@@ -89,7 +89,7 @@ context,
 firstSettingName,
 firstValueType,
 firstSettingValue,
-            };
+            );
 }
 
           if (!value) {
@@ -99,8 +99,8 @@ return;
 
           evaluateValue(context, secondSettingName, secondValueType, value);
 },
-      ];
-    }};
+      );
+    });
 }
 }
 
@@ -115,7 +115,7 @@ if (setting.bothRequired && (!firstValue || !secondValue)) {
 context.updateError(
 firstSettingName,
 '${setting.firstSettingDisplayLabel} and ${setting.secondSettingDisplayLabel} must be provided',
-    ];
+    );
 return false;
 }
 
@@ -123,7 +123,7 @@ return false;
 context.updateError(
 firstSettingName,
 'Either ${setting.firstSettingDisplayLabel} or $setting.secondSettingDisplayLabel} mustbe provided',
-    ];
+    );
 return false;
 }
 
@@ -144,7 +144,7 @@ settingName,
 validationUtils.validateIsNumber(value)
 ? ''
 : 'Value is not a valid number',
-      ];
+      );
 break;
 case 'integer':
 context.updateError(
@@ -152,7 +152,7 @@ settingName,
 validationUtils.validateIsInteger(value)
 ? ''
 : 'Value is not a valid integer',
-      ];
+      );
 break;
 case 'date':
 context.updateError(
@@ -160,13 +160,13 @@ settingName,
 validationUtils.validateIsDate(value, 'M/d/yyyy')
 ? ''
 : 'Value is not a valid date',
-      ];
+      );
 break;
 case 'url':
 context.updateError(
 settingName,
 validationUtils.validateIsUrl(value) ? '' : 'Value is not a valid URL',
-      ];
+      );
 break;
 default:
 break;

@@ -47,7 +47,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="addressCard"
 label="Line1"
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -71,7 +71,7 @@ false,
 addType,
 event.target.value,
 setErrorField,
-                };
+                );
 },
 }}
 helperText={
@@ -79,7 +79,7 @@ errors[`${addType}AddressLine1`].length !== 0
 ? errors[`${addType}AddressLine1`]
 : undefined
 }
-          [>
+          />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -89,7 +89,7 @@ error={errors[`${addType}AddressLine2`].length !== 0}
 className={classes.labelHorizontal}
 styleType="addressCard"
 label="Line 2"
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -112,7 +112,7 @@ validation.validateAddressLine2(
 addType,
 event.target.value,
 setErrorField,
-                };
+                );
 },
 }}
 helperText={
@@ -120,7 +120,7 @@ errors[`${addType}AddressLine2`].length !== 0
 ? errors[`${addType}AddressLine2`]
 : undefined
 }
-          [>
+          />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -130,7 +130,7 @@ error={errors[`${addType}AddressLine3`].length !== 0}
 className={classes.labelHorizontal}
 styleType="addressCard"
 label="Line 3"
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -153,7 +153,7 @@ validation.validateAddressLine3(
 addType,
 event.target.value,
 setErrorField,
-                };
+                );
 },
 }}
 helperText={
@@ -161,7 +161,7 @@ errors[`${addType}AddressLine3`].length !== 0
 ? errors[`${addType}AddressLine3`]
 : undefined
 }
-          [>
+          />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -172,7 +172,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="addressCard"
 label="City"
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -196,7 +196,7 @@ false,
 addType,
 event.target.value,
 setErrorField,
-                };
+                );
 },
 }}
 helperText={
@@ -204,7 +204,7 @@ errors[`${addType}AddressCity`].length !== 0
 ? errors[`${addType}AddressCity`]
 : undefined
 }
-          [>
+          />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -214,7 +214,7 @@ error={errors[`${addType}AddressCounty`].length !== 0}
 className={classes.labelHorizontal}
 styleType="addressCard"
 label="County"
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -237,7 +237,7 @@ validation.validateAddressCounty(
 addType,
 event.target.value,
 setErrorField,
-                };
+                );
 },
 }}
 helperText={
@@ -245,7 +245,7 @@ errors[`${addType}AddressCounty`].length !== 0
 ? errors[`${addType}AddressCounty`]
 : undefined
 }
-          [>
+          />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -256,7 +256,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="addressCard"
 label="State"
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <FormControl
@@ -283,7 +283,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="addressCard"
 label="Zip"
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={10} md={7}>
 <CustomInput
@@ -307,7 +307,7 @@ false,
 addType,
 event.target.value,
 setErrorField,
-                };
+                );
 },
 }}
 helperText={
@@ -315,7 +315,7 @@ errors[`${addType}AddressZip`].length !== 0
 ? errors[`${addType}AddressZip`]
 : undefined
 }
-          [>
+          />
 </GridItem>
 </GridContainer>
 <GridContainer>
@@ -326,7 +326,7 @@ className={classes.labelHorizontal}
 required={true}
 styleType="addressCard"
 label="Country"
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={10} md={6}>
 <FormControl
@@ -376,5 +376,5 @@ United States of America
 </GridItem>
 </GridContainer>
 </div>
-  ];
+  );
 }

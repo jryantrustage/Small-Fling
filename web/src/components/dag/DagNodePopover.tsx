@@ -45,10 +45,11 @@ export const DagNodePopover: React.FC<DagNodePopoverProps> = ({
         transform: 'translateX(-50%)',
         width: '460px',
         maxWidth: '96vw',
-        background: 'linear-gradient(180deg, #131923 0%, #0d1117 100%)',
-        border: `1.5px solid ${node.accentColor}`,
-        borderRadius: '10px',
-        boxShadow: `0 16px 40px rgba(0, 0, 0, 0.9), 0 0 24px ${node.accentColor}33`,
+        background: 'var(--bg-surface)',
+        border: '1px solid var(--border-highlight)',
+        borderTop: `2px solid ${node.accentColor}`,
+        borderRadius: 'var(--radius-md)',
+        boxShadow: 'var(--shadow-lg)',
         padding: '10px 14px',
         zIndex: 900,
         display: 'flex',
@@ -72,13 +73,13 @@ export const DagNodePopover: React.FC<DagNodePopoverProps> = ({
           </span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-          <span style={{ fontSize: '8.5px', color: '#8b949e' }}>
-            {isPinned ? '📌 Pinned (Double-click node to unpin)' : 'Hover preview'}
+          <span style={{ fontSize: '8.5px', color: 'var(--text-muted)' }}>
+            {isPinned ? 'Pinned (Double-click node to unpin)' : 'Hover preview'}
           </span>
           <button
             type="button"
             onClick={onClose}
-            style={{ background: 'transparent', border: 'none', color: '#8b949e', cursor: 'pointer', padding: '2px', display: 'flex' }}
+            style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px', display: 'flex' }}
             title="Close hover details"
           >
             <X size={14} />
@@ -102,12 +103,12 @@ export const DagNodePopover: React.FC<DagNodePopoverProps> = ({
           <span style={{ color: liveStatus.color, fontWeight: 700 }}>{liveStatus.metricLabel || liveStatus.statusLabel}</span>
         </div>
         <span style={{
-          fontSize: '8.5px', fontWeight: 800, padding: '1px 6px', borderRadius: '3px',
-          background: liveStatus.isActive ? 'rgba(255, 107, 37, 0.25)' : (liveStatus.isDone ? 'rgba(0, 255, 157, 0.15)' : (liveStatus.isError ? 'rgba(248, 81, 73, 0.2)' : '#161b22')),
-          color: liveStatus.isActive ? '#ffa657' : (liveStatus.isDone ? '#00ff9d' : (liveStatus.isError ? '#ff7b72' : '#8b949e')),
-          border: `1px solid ${liveStatus.isActive ? '#ff6b2588' : 'transparent'}`
+          fontSize: '8.5px', fontWeight: 700, padding: '1px 6px', borderRadius: '3px',
+          background: liveStatus.isActive ? 'var(--color-warning-soft)' : (liveStatus.isDone ? 'var(--color-primary-soft)' : (liveStatus.isError ? 'var(--color-danger-soft)' : 'var(--bg-card)')),
+          color: liveStatus.isActive ? 'var(--color-warning)' : (liveStatus.isDone ? 'var(--color-primary)' : (liveStatus.isError ? 'var(--color-danger)' : 'var(--text-muted)')),
+          border: `1px solid ${liveStatus.isActive ? 'rgba(234, 179, 8, 0.35)' : 'transparent'}`
         }}>
-          {liveStatus.isActive ? '♨️ HEAT LAMP ACTIVE' : (liveStatus.isDone ? 'COMPLETED ✔' : (liveStatus.isError ? 'BLOCKED ⛔' : 'READY'))}
+          {liveStatus.isActive ? 'ACTIVE' : (liveStatus.isDone ? 'COMPLETED' : (liveStatus.isError ? 'BLOCKED' : 'READY'))}
         </span>
       </div>
 
@@ -288,10 +289,11 @@ export const DagBlockedDiagnosticBox: React.FC<DagBlockedDiagnosticBoxProps> = (
         right: '12px',
         width: '420px',
         maxWidth: '94vw',
-        background: 'linear-gradient(180deg, #261214 0%, #170b0c 100%)',
-        border: '1.5px solid #f85149',
-        borderRadius: '10px',
-        boxShadow: '0 12px 36px rgba(0, 0, 0, 0.9), 0 0 24px rgba(248, 81, 73, 0.35)',
+        background: 'var(--bg-surface)',
+        border: '1px solid rgba(248, 113, 113, 0.45)',
+        borderLeft: '3px solid var(--color-danger)',
+        borderRadius: 'var(--radius-md)',
+        boxShadow: 'var(--shadow-lg)',
         padding: '12px 14px',
         zIndex: 900,
         display: 'flex',

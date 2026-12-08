@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
-  Activity, Sparkles, Clock, Zap, Download, Copy, Check,
+  Activity, Sparkles, Clock, Zap, Download, Check,
   RefreshCw, Trash2, ChevronRight, ChevronDown, TrendingUp, TrendingDown,
   AlertCircle, BarChart2, Cpu, FileCheck, CheckCircle2, XCircle, Sliders, Eye, Maximize2
 } from 'lucide-react';
@@ -149,102 +149,56 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
         {/* Navigation & Controls Bar */}
         <div style={{
           display: 'flex', justifyContent: 'space-between', alignItems: 'center',
-          borderBottom: '1px solid #30363d', paddingBottom: '10px', flexWrap: 'wrap', gap: '8px'
+          borderBottom: '1px solid var(--border-color)', paddingBottom: '10px', flexWrap: 'wrap', gap: '8px'
         }}>
-          {/* Tabs */}
-          <div style={{ display: 'flex', gap: '6px' }}>
+          {/* Unified Segmented Tabs */}
+          <div className="ui-segmented">
             <button
               type="button"
+              className={`ui-segmented-btn ${activeTab === 'overview' ? 'active' : ''}`}
               onClick={() => setActiveTab('overview')}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '5px',
-                background: activeTab === 'overview' ? 'rgba(0, 255, 157, 0.18)' : '#161b22',
-                border: `1px solid ${activeTab === 'overview' ? '#00ff9d' : '#30363d'}`,
-                color: activeTab === 'overview' ? '#00ff9d' : '#8b949e',
-                padding: '5px 12px', borderRadius: '5px', fontSize: '11px', fontWeight: 700, cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
             >
-              <BarChart2 size={13} />
-              <span>Overview & Bottlenecks</span>
+              <BarChart2 size={12} />
+              <span>Overview</span>
             </button>
             <button
               type="button"
+              className={`ui-segmented-btn ${activeTab === 'lifecycle' ? 'active' : ''}`}
               onClick={() => setActiveTab('lifecycle')}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '5px',
-                background: activeTab === 'lifecycle' ? 'rgba(248, 81, 73, 0.2)' : '#161b22',
-                border: `1px solid ${activeTab === 'lifecycle' ? '#ff7b72' : '#30363d'}`,
-                color: activeTab === 'lifecycle' ? '#ff7b72' : '#8b949e',
-                padding: '5px 12px', borderRadius: '5px', fontSize: '11px', fontWeight: 700, cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
             >
-              <Activity size={13} color="#ff7b72" />
-              <span>Lifecycle & Stop/Restart Trace</span>
-              {report?.diagnostics_trace?.summary_metrics && (
-                <span style={{
-                  fontSize: '9.5px', padding: '1px 5px', borderRadius: '8px',
-                  background: 'rgba(248, 81, 73, 0.22)', color: '#ff7b72', fontWeight: 800, marginLeft: '2px'
-                }}>
-                  {report.diagnostics_trace.summary_metrics.total_stops} Stops / {report.diagnostics_trace.summary_metrics.total_auto_recoveries} Heals
-                </span>
-              )}
+              <Activity size={12} />
+              <span>
+                Lifecycle
+                {report?.diagnostics_trace?.summary_metrics
+                  ? ` (${report.diagnostics_trace.summary_metrics.total_stops}/${report.diagnostics_trace.summary_metrics.total_auto_recoveries})`
+                  : ''}
+              </span>
             </button>
             <button
               type="button"
+              className={`ui-segmented-btn ${activeTab === 'trace' ? 'active' : ''}`}
               onClick={() => setActiveTab('trace')}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '5px',
-                background: activeTab === 'trace' ? 'rgba(88, 166, 255, 0.18)' : '#161b22',
-                border: `1px solid ${activeTab === 'trace' ? '#58a6ff' : '#30363d'}`,
-                color: activeTab === 'trace' ? '#58a6ff' : '#8b949e',
-                padding: '5px 12px', borderRadius: '5px', fontSize: '11px', fontWeight: 700, cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
             >
-              <Clock size={13} />
-              <span>Millisecond Trace Matrix ({report?.loops?.length || 0} Loops)</span>
+              <Clock size={12} />
+              <span>Trace ({report?.loops?.length || 0})</span>
             </button>
             <button
               type="button"
+              className={`ui-segmented-btn ${activeTab === 'accuracy' ? 'active' : ''}`}
               onClick={() => setActiveTab('accuracy')}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '5px',
-                background: activeTab === 'accuracy' ? 'rgba(163, 113, 247, 0.22)' : '#161b22',
-                border: `1px solid ${activeTab === 'accuracy' ? '#a371f7' : '#30363d'}`,
-                color: activeTab === 'accuracy' ? '#a371f7' : '#8b949e',
-                padding: '5px 12px', borderRadius: '5px', fontSize: '11px', fontWeight: 700, cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
             >
-              <FileCheck size={13} color="#a371f7" />
-              <span>Accuracy & Line Audit (Gemini 3.8)</span>
-              {report?.accuracy_audit && (
-                <span style={{
-                  fontSize: '9.5px', padding: '1px 5px', borderRadius: '8px',
-                  background: report.accuracy_audit.overall_accuracy_percent >= 90 ? 'rgba(57, 211, 83, 0.2)' : 'rgba(255, 166, 87, 0.2)',
-                  color: report.accuracy_audit.overall_accuracy_percent >= 90 ? '#39d353' : '#ffa657',
-                  fontWeight: 800, marginLeft: '2px'
-                }}>
-                  {report.accuracy_audit.overall_accuracy_percent}%
-                </span>
-              )}
+              <FileCheck size={12} />
+              <span>
+                Accuracy{report?.accuracy_audit ? ` (${report.accuracy_audit.overall_accuracy_percent}%)` : ''}
+              </span>
             </button>
             <button
               type="button"
+              className={`ui-segmented-btn ${activeTab === 'gemini_prompt' ? 'active' : ''}`}
               onClick={() => setActiveTab('gemini_prompt')}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '5px',
-                background: activeTab === 'gemini_prompt' ? 'rgba(255, 166, 87, 0.22)' : '#161b22',
-                border: `1px solid ${activeTab === 'gemini_prompt' ? '#ffa657' : '#30363d'}`,
-                color: activeTab === 'gemini_prompt' ? '#ffa657' : '#8b949e',
-                padding: '5px 12px', borderRadius: '5px', fontSize: '11px', fontWeight: 700, cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
             >
-              <Sparkles size={13} color="#ffa657" />
-              <span>Gemini 3.8 AI Prompt Exporter</span>
+              <Sparkles size={12} />
+              <span>AI Prompt</span>
             </button>
           </div>
 
@@ -252,13 +206,10 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <button
               type="button"
+              className="btn btn-sm btn-outline"
               onClick={fetchReport}
               disabled={loading}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '4px',
-                background: '#161b22', border: '1px solid #30363d', color: '#c9d1d9',
-                padding: '4px 8px', borderRadius: '5px', fontSize: '10.5px', fontWeight: 600, cursor: 'pointer'
-              }}
+              style={{ padding: '4px 8px', fontSize: '10.5px' }}
               title="Refresh performance telemetry"
             >
               <RefreshCw size={11} className={loading ? 'spin' : ''} />
@@ -266,13 +217,10 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
             </button>
             <button
               type="button"
+              className="btn btn-sm btn-outline"
               onClick={handleDownloadPrompt}
               disabled={!report?.ai_optimization_prompt}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '4px',
-                background: '#161b22', border: '1px solid #30363d', color: '#c9d1d9',
-                padding: '4px 8px', borderRadius: '5px', fontSize: '10.5px', fontWeight: 600, cursor: 'pointer'
-              }}
+              style={{ padding: '4px 8px', fontSize: '10.5px' }}
               title="Download markdown prompt for Gemini 3.8"
             >
               <Download size={11} />
@@ -280,16 +228,13 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
             </button>
             <button
               type="button"
+              className="btn btn-sm btn-danger"
               onClick={handleClear}
-              style={{
-                display: 'flex', alignItems: 'center', gap: '4px',
-                background: 'rgba(248, 81, 73, 0.1)', border: '1px solid rgba(248, 81, 73, 0.3)', color: '#ff7b72',
-                padding: '4px 8px', borderRadius: '5px', fontSize: '10.5px', fontWeight: 600, cursor: 'pointer'
-              }}
+              style={{ padding: '4px 8px', fontSize: '10.5px' }}
               title="Clear all recorded loop tracking"
             >
               <Trash2 size={11} />
-              <span>Clear History</span>
+              <span>Clear</span>
             </button>
           </div>
         </div>
@@ -309,95 +254,60 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
         {activeTab === 'overview' && report && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
             {/* Top KPIs Summary Bar */}
-            <div style={{
-              display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
-              gap: '10px'
-            }}>
-              {/* Total Time */}
-              <div style={{
-                background: 'linear-gradient(135deg, rgba(13, 17, 23, 0.95), rgba(22, 27, 34, 0.95))',
-                border: '1px solid rgba(0, 255, 157, 0.3)', borderRadius: '8px', padding: '12px 14px',
-                boxShadow: '0 4px 12px rgba(0,0,0,0.2)'
-              }}>
-                <div style={{ fontSize: '10px', color: '#8b949e', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>
-                  Total DAG 2 Loop Runtime
-                </div>
-                <div style={{ fontSize: '18px', fontWeight: 800, color: '#00ff9d', marginTop: '4px', fontFamily: 'monospace' }}>
+            <div className="ui-kpi-strip">
+              <div className="ui-kpi-cell">
+                <div className="ui-kpi-label">Total DAG 2 Runtime</div>
+                <div className="ui-kpi-value" style={{ color: 'var(--color-primary)' }}>
                   {report.summary.total_elapsed_formatted}
                 </div>
-                <div style={{ fontSize: '10px', color: '#8b949e', marginTop: '2px' }}>
-                  Across {report.summary.total_loops} full cycles ({report.summary.total_elapsed_ms.toLocaleString()} ms)
+                <div className="ui-kpi-sub">
+                  {report.summary.total_loops} cycles ({report.summary.total_elapsed_ms.toLocaleString()} ms)
                 </div>
               </div>
 
-              {/* Avg Loop Time */}
-              <div style={{
-                background: 'linear-gradient(135deg, rgba(13, 17, 23, 0.95), rgba(22, 27, 34, 0.95))',
-                border: '1px solid rgba(88, 166, 255, 0.3)', borderRadius: '8px', padding: '12px 14px',
-                boxShadow: '0 4px 12px rgba(0,0,0,0.2)'
-              }}>
-                <div style={{ fontSize: '10px', color: '#8b949e', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>
-                  Average Loop Duration
-                </div>
-                <div style={{ fontSize: '18px', fontWeight: 800, color: '#58a6ff', marginTop: '4px', fontFamily: 'monospace' }}>
+              <div className="ui-kpi-cell">
+                <div className="ui-kpi-label">Avg Loop Duration</div>
+                <div className="ui-kpi-value" style={{ color: 'var(--color-cyan)' }}>
                   {report.summary.average_loop_formatted}
                 </div>
-                <div style={{ fontSize: '10px', color: '#8b949e', marginTop: '2px' }}>
-                  Target: &lt; 3s per page
-                </div>
+                <div className="ui-kpi-sub">Target &lt; 3s / page</div>
               </div>
 
-              {/* Trend */}
-              <div style={{
-                background: 'linear-gradient(135deg, rgba(13, 17, 23, 0.95), rgba(22, 27, 34, 0.95))',
-                border: `1px solid ${report.summary.trend.includes('IMPROVING') ? 'rgba(0, 255, 157, 0.4)' : (report.summary.trend.includes('DEGRADING') ? 'rgba(248, 81, 73, 0.4)' : 'rgba(139, 148, 158, 0.3)')}`,
-                borderRadius: '8px', padding: '12px 14px', boxShadow: '0 4px 12px rgba(0,0,0,0.2)'
-              }}>
-                <div style={{ fontSize: '10px', color: '#8b949e', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>
-                  Progression Trend
-                </div>
-                <div style={{
-                  fontSize: '13px', fontWeight: 800, marginTop: '6px',
-                  color: report.summary.trend.includes('IMPROVING') ? '#00ff9d' : (report.summary.trend.includes('DEGRADING') ? '#ff7b72' : '#ffa657'),
+              <div className="ui-kpi-cell">
+                <div className="ui-kpi-label">Progression Trend</div>
+                <div className="ui-kpi-value" style={{
+                  fontSize: '13px',
+                  color: report.summary.trend.includes('IMPROVING') ? 'var(--color-primary)' : (report.summary.trend.includes('DEGRADING') ? 'var(--color-danger)' : 'var(--color-warning)'),
                   display: 'flex', alignItems: 'center', gap: '4px'
                 }}>
-                  {report.summary.trend.includes('IMPROVING') ? <TrendingDown size={15} /> : <TrendingUp size={15} />}
+                  {report.summary.trend.includes('IMPROVING') ? <TrendingDown size={14} /> : <TrendingUp size={14} />}
                   <span>{report.summary.trend}</span>
                 </div>
-                <div style={{ fontSize: '10px', color: '#8b949e', marginTop: '4px' }}>
-                  Min: {report.summary.min_loop_formatted} • Max: {report.summary.max_loop_formatted}
+                <div className="ui-kpi-sub">
+                  Min {report.summary.min_loop_formatted} · Max {report.summary.max_loop_formatted}
                 </div>
               </div>
 
-              {/* Hardware Context */}
-              <div style={{
-                background: 'linear-gradient(135deg, rgba(13, 17, 23, 0.95), rgba(22, 27, 34, 0.95))',
-                border: '1px solid rgba(163, 113, 247, 0.3)', borderRadius: '8px', padding: '12px 14px',
-                boxShadow: '0 4px 12px rgba(0,0,0,0.2)'
-              }}>
-                <div style={{ fontSize: '10px', color: '#8b949e', textTransform: 'uppercase', fontWeight: 700, letterSpacing: '0.5px' }}>
-                  Runtime Target
+              <div className="ui-kpi-cell">
+                <div className="ui-kpi-label">Runtime Target</div>
+                <div className="ui-kpi-value" style={{ fontSize: '12px', color: 'var(--color-purple)', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <Cpu size={13} />
+                  <span>Intel Ultra 9 288V</span>
                 </div>
-                <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#d2a8ff', marginTop: '6px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  <Cpu size={14} />
-                  <span>Intel Ultra 9 288V (32GB)</span>
-                </div>
-                <div style={{ fontSize: '10px', color: '#8b949e', marginTop: '4px' }}>
-                  MiniCPM-V Ollama Local Pipeline
-                </div>
+                <div className="ui-kpi-sub">MiniCPM-V Ollama Local</div>
               </div>
             </div>
 
             {/* Loop Time Composition Bar */}
             <div style={{
-              background: '#161b22', border: '1px solid #30363d', borderRadius: '8px', padding: '12px 14px',
+              background: 'var(--bg-card)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', padding: '12px 14px',
               display: 'flex', flexDirection: 'column', gap: '8px'
             }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '11px', fontWeight: 800, color: '#e6edf3' }}>
-                  📊 Node Latency Share (% of Total Loop Time)
+                <span style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-main)' }}>
+                  Node Latency Share (% of Total Loop Time)
                 </span>
-                <span style={{ fontSize: '10px', color: '#8b949e' }}>
+                <span style={{ fontSize: '10px', color: 'var(--text-muted)' }}>
                   Hover over blocks for exact milliseconds
                 </span>
               </div>
@@ -782,8 +692,8 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
                      report.accuracy_audit?.system_recommendations?.display_resolution ||
                      'Maintain native 1080p unscaled resolution. Use adb shell wm density 400 to prevent character stroke blurring.'}
                   </div>
-                  <div style={{ fontSize: '9.5px', color: '#8b949e', marginTop: '6px', borderTop: '1px dashed #21262d', paddingTop: '4px' }}>
-                    💡 Higher density prevents pixel collapse on thin symbols (<code style={{ color: '#ffa657' }}>|</code>, <code style={{ color: '#ffa657' }}>\</code>, <code style={{ color: '#ffa657' }}>/</code>).
+                  <div style={{ fontSize: '9.5px', color: 'var(--text-muted)', marginTop: '6px', borderTop: '1px dashed var(--border-color)', paddingTop: '4px' }}>
+                    Higher density prevents pixel collapse on thin symbols (<code style={{ color: 'var(--color-warning)' }}>|</code>, <code style={{ color: 'var(--color-warning)' }}>\</code>, <code style={{ color: 'var(--color-warning)' }}>/</code>).
                   </div>
                 </div>
 
@@ -797,23 +707,23 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
                     {report.accuracy_audit?.system_recommendations?.ocr_image_preprocessing ||
                      'Crop the text viewport region directly to exclude toolbar and system status bar, reducing distraction for vision models.'}
                   </div>
-                  <div style={{ fontSize: '9.5px', color: '#8b949e', marginTop: '6px', borderTop: '1px dashed #21262d', paddingTop: '4px' }}>
-                    💡 Contrast stretch and unsharp masking deepen dark editor background contrast.
+                  <div style={{ fontSize: '9.5px', color: 'var(--text-muted)', marginTop: '6px', borderTop: '1px dashed var(--border-color)', paddingTop: '4px' }}>
+                    Contrast stretch and unsharp masking deepen dark editor background contrast.
                   </div>
                 </div>
 
                 {/* Model Tuning & Temperature */}
-                <div style={{ background: '#0d1117', border: '1px solid #30363d', borderRadius: '5px', padding: '10px' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#ffa657', fontWeight: 800, fontSize: '11px' }}>
+                <div style={{ background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: '5px', padding: '10px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: 'var(--color-warning)', fontWeight: 700, fontSize: '11px' }}>
                     <Cpu size={12} />
-                    <span>Model Tuning & Temperature</span>
+                    <span>Model Tuning &amp; Temperature</span>
                   </div>
-                  <div style={{ fontSize: '10.5px', color: '#c9d1d9', marginTop: '6px', lineHeight: 1.4 }}>
+                  <div style={{ fontSize: '10.5px', color: 'var(--text-secondary)', marginTop: '6px', lineHeight: 1.4 }}>
                     {report.accuracy_audit?.system_recommendations?.model_temperature_and_prompt ||
                      'Set temperature to 0.0 with repetition_penalty >= 1.15 to suppress degenerate repetition patterns on ASCII characters.'}
                   </div>
-                  <div style={{ fontSize: '9.5px', color: '#8b949e', marginTop: '6px', borderTop: '1px dashed #21262d', paddingTop: '4px' }}>
-                    💡 Enforces verbatim OCR transcription and stops markdown header hallucination.
+                  <div style={{ fontSize: '9.5px', color: 'var(--text-muted)', marginTop: '6px', borderTop: '1px dashed var(--border-color)', paddingTop: '4px' }}>
+                    Enforces verbatim OCR transcription and stops markdown header hallucination.
                   </div>
                 </div>
               </div>
@@ -983,48 +893,20 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
                 </span>
               </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <div style={{ display: 'flex', background: '#0d1117', border: '1px solid #30363d', borderRadius: '4px', overflow: 'hidden' }}>
-                  <button
-                    type="button"
-                    onClick={() => setPromptViewMode('formatted')}
-                    style={{
-                      padding: '3px 8px', fontSize: '10px', fontWeight: 700,
-                      background: promptViewMode === 'formatted' ? '#21262d' : 'transparent',
-                      color: promptViewMode === 'formatted' ? '#58a6ff' : '#8b949e',
-                      border: 'none', cursor: 'pointer'
-                    }}
-                  >
-                    Structured View
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPromptViewMode('raw')}
-                    style={{
-                      padding: '3px 8px', fontSize: '10px', fontWeight: 700,
-                      background: promptViewMode === 'raw' ? '#21262d' : 'transparent',
-                      color: promptViewMode === 'raw' ? '#58a6ff' : '#8b949e',
-                      border: 'none', cursor: 'pointer'
-                    }}
-                  >
-                    Raw Markdown
-                  </button>
-                </div>
-
+              <div className="ui-segmented">
                 <button
                   type="button"
-                  onClick={handleCopyPrompt}
-                  style={{
-                    display: 'flex', alignItems: 'center', gap: '5px',
-                    background: copiedPrompt ? '#238636' : 'rgba(0, 255, 157, 0.2)',
-                    border: `1px solid ${copiedPrompt ? '#2ea043' : '#00ff9d'}`,
-                    color: copiedPrompt ? '#ffffff' : '#00ff9d',
-                    padding: '4px 10px', borderRadius: '5px', fontSize: '11px', fontWeight: 800, cursor: 'pointer',
-                    transition: 'all 0.15s ease'
-                  }}
+                  className={`ui-segmented-btn ${promptViewMode === 'formatted' ? 'active' : ''}`}
+                  onClick={() => setPromptViewMode('formatted')}
                 >
-                  {copiedPrompt ? <Check size={12} /> : <Copy size={12} />}
-                  <span>{copiedPrompt ? 'Copied to Clipboard!' : 'Copy Prompt for Gemini 3.8'}</span>
+                  Structured View
+                </button>
+                <button
+                  type="button"
+                  className={`ui-segmented-btn ${promptViewMode === 'raw' ? 'active' : ''}`}
+                  onClick={() => setPromptViewMode('raw')}
+                >
+                  Raw Markdown
                 </button>
               </div>
             </div>
@@ -1035,20 +917,20 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
                 readOnly
                 value={report.ai_optimization_prompt}
                 style={{
-                  width: '100%', height: '420px', background: '#0d1117', border: '1px solid #30363d',
-                  borderRadius: '6px', color: '#c9d1d9', fontFamily: 'monospace', fontSize: '11px',
+                  width: '100%', height: '420px', background: 'var(--bg-main)', border: '1px solid var(--border-color)',
+                  borderRadius: 'var(--radius-sm)', color: 'var(--text-main)', fontFamily: 'var(--font-mono)', fontSize: '11px',
                   padding: '12px', resize: 'vertical', outline: 'none', lineHeight: 1.5
                 }}
               />
             ) : (
               <div style={{
-                maxHeight: '430px', overflowY: 'auto', background: '#0d1117',
-                border: '1px solid #30363d', borderRadius: '6px', padding: '14px',
-                fontSize: '11px', color: '#e6edf3', display: 'flex', flexDirection: 'column', gap: '12px'
+                maxHeight: '430px', overflowY: 'auto', background: 'var(--bg-main)',
+                border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', padding: '14px',
+                fontSize: '11px', color: 'var(--text-main)', display: 'flex', flexDirection: 'column', gap: '12px'
               }}>
-                <div style={{ background: 'rgba(255, 166, 87, 0.1)', borderLeft: '3px solid #ffa657', padding: '8px 12px', borderRadius: '4px' }}>
-                  <div style={{ fontWeight: 800, color: '#ffa657', fontSize: '12px' }}>
-                    🤖 Mission for Gemini 3.8: Accelerate DAG 2 Stepping & OCR Loop
+                <div style={{ background: 'var(--color-warning-soft)', borderLeft: '3px solid var(--color-warning)', padding: '8px 12px', borderRadius: '4px' }}>
+                  <div style={{ fontWeight: 700, color: 'var(--color-warning)', fontSize: '12px' }}>
+                    Mission for Gemini 3.8: Accelerate DAG 2 Stepping &amp; OCR Loop
                   </div>
                   <div style={{ color: '#c9d1d9', marginTop: '4px', lineHeight: 1.4 }}>
                     This prompt presents Gemini 3.8 with millisecond start/stop telemetry for each loop, isolates the primary bottleneck (sequential HID arrow down presses advancing from bottom line to top line + 1), and commands code generation to reduce total DAG 2 loop runtime expressed in minutes and seconds.
@@ -1131,27 +1013,27 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
               const getEventBadge = (etype: string) => {
                 switch (etype) {
                   case 'PROJECT_INIT_START':
-                    return { bg: 'rgba(88, 166, 255, 0.18)', color: '#58a6ff', border: '#58a6ff', label: '🚀 PROJECT START' };
+                    return { bg: 'var(--color-cyan-soft)', color: 'var(--color-cyan)', border: 'rgba(96, 165, 250, 0.35)', label: 'PROJECT START' };
                   case 'FIRST_LINE_OCR_ACQUIRED':
-                    return { bg: 'rgba(0, 255, 157, 0.18)', color: '#00ff9d', border: '#00ff9d', label: '📄 LINE 1 OCR ACQUIRED' };
+                    return { bg: 'var(--color-primary-soft)', color: 'var(--color-primary)', border: 'var(--color-primary-border)', label: 'LINE 1 OCR' };
                   case 'LOOP_STARTED':
-                    return { bg: 'rgba(57, 211, 83, 0.18)', color: '#39d353', border: '#39d353', label: '▶️ LOOP STARTED' };
+                    return { bg: 'var(--color-primary-soft)', color: 'var(--color-primary)', border: 'var(--color-primary-border)', label: 'LOOP STARTED' };
                   case 'LOOP_RESTARTED':
-                    return { bg: 'rgba(255, 166, 87, 0.22)', color: '#ffa657', border: '#ffa657', label: '🔄 LOOP RESTARTED' };
+                    return { bg: 'var(--color-warning-soft)', color: 'var(--color-warning)', border: 'rgba(234, 179, 8, 0.35)', label: 'LOOP RESTARTED' };
                   case 'LOOP_STOPPED':
-                    return { bg: 'rgba(248, 81, 73, 0.22)', color: '#ff7b72', border: '#f85149', label: '⛔ LOOP STOPPED' };
+                    return { bg: 'var(--color-danger-soft)', color: 'var(--color-danger)', border: 'rgba(248, 113, 113, 0.4)', label: 'LOOP STOPPED' };
                   case 'LOOP_AUTO_RECOVERY_STARTED':
-                    return { bg: 'rgba(163, 113, 247, 0.2)', color: '#d2a8ff', border: '#a371f7', label: '🔧 AUTO-RECOVERY' };
+                    return { bg: 'rgba(167, 139, 250, 0.12)', color: 'var(--color-purple)', border: 'rgba(167, 139, 250, 0.35)', label: 'AUTO-RECOVERY' };
                   case 'MINI_MODAL_DETECTED':
-                    return { bg: 'rgba(255, 166, 87, 0.2)', color: '#ffa657', border: '#ffa657', label: '⚠️ MINI-MODAL POPUP' };
+                    return { bg: 'var(--color-warning-soft)', color: 'var(--color-warning)', border: 'rgba(234, 179, 8, 0.35)', label: 'MINI-MODAL POPUP' };
                   case 'MINI_MODAL_RESOLVED':
-                    return { bg: 'rgba(0, 255, 157, 0.22)', color: '#00ff9d', border: '#00ff9d', label: '✖ MINI-MODAL CLOSED' };
+                    return { bg: 'var(--color-primary-soft)', color: 'var(--color-primary)', border: 'var(--color-primary-border)', label: 'MINI-MODAL CLOSED' };
                   case 'LOOP_AUTO_RECOVERED':
-                    return { bg: 'rgba(0, 255, 157, 0.22)', color: '#00ff9d', border: '#00ff9d', label: '✔ AUTO-RECOVERED' };
+                    return { bg: 'var(--color-primary-soft)', color: 'var(--color-primary)', border: 'var(--color-primary-border)', label: 'AUTO-RECOVERED' };
                   case 'LAST_LINE_OCR_COMPLETED':
-                    return { bg: 'rgba(0, 255, 157, 0.3)', color: '#00ff9d', border: '#00ff9d', label: '🎉 EOF COMPLETED' };
+                    return { bg: 'var(--color-primary-soft)', color: 'var(--color-primary)', border: 'var(--color-primary-border)', label: 'EOF COMPLETED' };
                   default:
-                    return { bg: '#21262d', color: '#c9d1d9', border: '#30363d', label: etype };
+                    return { bg: 'var(--bg-card)', color: 'var(--text-secondary)', border: 'var(--border-color)', label: etype };
                 }
               };
 
@@ -1297,8 +1179,8 @@ export const Dag2PerformanceReportModal: React.FC<Dag2PerformanceReportModalProp
                                   <td style={{ padding: '6px 10px', color: '#e6edf3', lineHeight: 1.4 }}>
                                     <div>{ev.reason}</div>
                                     {ev.recovery_action && (
-                                      <div style={{ fontSize: '9.5px', color: '#00ff9d', marginTop: '2px' }}>
-                                        🔧 {ev.recovery_action}
+                                      <div style={{ fontSize: '9.5px', color: 'var(--color-primary)', marginTop: '2px' }}>
+                                        Recovery: {ev.recovery_action}
                                       </div>
                                     )}
                                   </td>

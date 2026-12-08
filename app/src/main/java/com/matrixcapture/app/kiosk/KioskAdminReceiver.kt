@@ -79,7 +79,10 @@ class KioskAdminReceiver : DeviceAdminReceiver() {
             }
 
             return try {
-                val pkgList = (packagesToAllow + context.packageName).distinct().toTypedArray()
+                val pkgList = (packagesToAllow + context.packageName)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .toTypedArray()
                 dpm.setLockTaskPackages(adminComponent, pkgList)
                 dpm.setLockTaskFeatures(adminComponent, lockTaskFeatures)
                 Log.i(TAG, "Successfully configured Lock Task allowlist: ${pkgList.joinToString()} with features: $lockTaskFeatures")

@@ -15,7 +15,7 @@ message,
 type: Core.NotificationType.SUCCESS,
 display: NotificationDisplay.GLOBAL,
 dismissable: true,
-    }};
+    });
 setTimeout(clearAllNotifications, 3000);
 };
 
@@ -23,13 +23,13 @@ setTimeout(clearAllNotifications, 3000);
 client2(
 `${process.env.REACT_APP_TENANT_API_BASE_URL}tenants/${id}/republish`,
 'POST',
-    ]
+    )
 .then(() => {
 setNote(`Tenant creation republished!`);
-      }]
+      })
 .catch((error) => {
 console.log(error);
-      }];
+      });
 };
 
   const rePublishAllTenants = (tenantList: string[]) => {
@@ -38,15 +38,15 @@ tenantList.map(async (id) => {
 await client2(
 `${process.env.REACT_APP_TENANT_API_BASE_URL}tenants/${id}/republish`,
 'POST',
-        };
-      }],
-    ]
+        );
+      }),
+    )
 .then(() => {
 setNote(`All Tenant creations have been republished!`);
-      }]
+      })
 .catch((error) => {
 console.log(error);
-      }];
+      });
 };
 
   useEffect(() => {

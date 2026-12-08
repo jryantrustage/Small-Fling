@@ -1,22 +1,22 @@
 import type { ValueOf } from '../utils/validators.ts';
 
-/ /  / /
+// ========================================================================= //
 //                                 CONSTANTS                                 //
-/ /  / /
+// ========================================================================= //
 
 /**
  * Hypertext Transfer Protocol (HTTP) response status codes.
->
+ *
  * This file was copied from here:
  * https://gist.github.com/scokmen/f813c904ef79022e84ab2409574d1b45
-*/
+ */
 const HttpStatusCodes = {
   /**
    * The server has received the request headers and the client should proceed to send the request body
    * (in the case of a request for which a body needs to be sent; for example, a POST request).
    * Sending a large request body to a server after a request has been rejected for inappropriate headers would be inefficient.
    * To have a server check the request's headers, a client must send Expect: 100-continue as a header in its initial request
-* and receive a 100 Continue status code in response before sending the body. The response 417 Expectation Failed indicates the request should notbe continued.
+   * and receive a 100 Continue status code in response before sending the body. The response 417 Expectation Failed indicates the request should not be continued.
    */
   CONTINUE: 100,
 
@@ -209,7 +209,7 @@ const HttpStatusCodes = {
   /**
    * The server timed out waiting for the request.
    * According to HTTP specifications:
-* "The client did not produce a request within the time that the server was prepared to wait. The client MAY repeat the request withoutmodifications at any later time."
+   * "The client did not produce a request within the time that the server was prepared to wait. The client MAY repeat the request without modifications at any later time."
    */
   REQUEST_TIMEOUT: 408,
 
@@ -385,9 +385,9 @@ const HttpStatusCodes = {
   NETWORK_AUTHENTICATION_REQUIRED: 511,
 } as const;
 
-/ /  / /
-                                    EXPORT
-/ /  / /
+// ========================================================================= //
+//                                   EXPORT                                  //
+// ========================================================================= //
 
 type HttpStatusCodes = ValueOf<typeof HttpStatusCodes>;
 export default HttpStatusCodes;

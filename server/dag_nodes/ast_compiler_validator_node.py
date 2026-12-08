@@ -8,16 +8,13 @@ re-crops the source PNG frame & runs OCR/symbol repair, and re-verifies compilat
 """
 
 import asyncio
-import json
 import re
 import subprocess
 import threading
-import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
-import db
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services import state
 from services.accuracy_verifier import (
@@ -48,13 +45,22 @@ class TsAnalyzerWorkerClient:
             ["node", str(self.worker_path)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding="utf-8",
             bufsize=1,
             cwd=str(self.worker_path.parent.parent),
         )
         return self._proc
+
+    def close(self) -> None:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                try:
+                    self._proc.terminate()
+                except Exception:
+                    pass
+            self._proc = None
 
     def validate_files_sync(
         self,
@@ -109,11 +115,12 @@ def _classify_root_cause(line_txt: str, diag_code: str, diag_msg: str, attr_delt
             "OCR corrupted template literal backtick (`) into single quote (') or dropped closing quote",
             "Restore matching backtick/quote delimiters via source image crop inspection",
         )
-    if "[l" in s or "[J" in s or "expected" in m and any(ch in m for ch in ("'}'", "')'", "']'", "';'", "','")):
-        if abs(int(attr_deltas.get("lines_delta") or 0)) >= 3:
+    if "[l" in s or "[J" in s or ("expected" in m and any(ch in m for ch in ("'}'", "')'", "']'", "';'", "','"))):
+        lines_delta = int(attr_deltas.get("lines_delta") or 0)
+        if abs(lines_delta) >= 3:
             return (
                 "OCR_ATTRIBUTE_LINE_DRIFT",
-                f"Bracket/syntax mismatch compounded by line-count drift (Δ{attr_deltas.get('lines_delta'):+d} lines vs CODESCAN_FILE_START)",
+                f"Bracket/syntax mismatch compounded by line-count drift (Δ{lines_delta:+d} lines vs CODESCAN_FILE_START)",
                 "Re-verify boundary/missing lines from original captured frame crop and restore closing delimiters",
             )
         return (
@@ -213,7 +220,7 @@ class AstCompilerValidatorNode(BaseDagNode):
     title = "11. AST & TypeScript Compiler Check"
     short_name = "AST & TS Check"
     category = "post_capture_analyzer"
-    accent_color = "#d2a8ff"
+    accent_color = "#a78bfa"
     default_position = {"x": 2260.0, "y": 140.0}
     default_config = {
         "auto_heal_syntax_errors": True,
@@ -230,7 +237,7 @@ class AstCompilerValidatorNode(BaseDagNode):
     async def execute_core(self, blackboard: DagBlackboard) -> NodeExecutionResult:
         project_id = resolve_project_id(blackboard.project_id)
         blackboard.project_id = project_id
-        cfg = self.get_config()
+        cfg = blackboard.config or self.get_config()
 
         vfs_files: List[Dict[str, Any]] = blackboard.metadata.get("vfs_files") or []
         existing_ws = (getattr(state, "analyzer_workspaces", {}) or {}).get(project_id) or {}
@@ -247,7 +254,6 @@ class AstCompilerValidatorNode(BaseDagNode):
 
         hier_map = blackboard.metadata.get("hierarchical_line_map") or existing_ws.get("hierarchical_line_map") or {}
         by_file_hmap = hier_map.get("by_file") or {}
-        frames_by_part = blackboard.metadata.get("frames_by_part") or existing_ws.get("_frames_by_part") or {}
 
         # 1. Run fast syntactic-only compilation pass across ALL VFS files (< 0.3s for 100+ files!)
         initial_res = await asyncio.to_thread(
@@ -507,6 +513,7 @@ class AstCompilerValidatorNode(BaseDagNode):
             "root_cause_analyses_count": len(root_cause_analyses),
             "root_cause_resolved_count": sum(1 for r in root_cause_analyses if r.get("resolved")),
             "typescript_version": final_res.get("typescript_version", ""),
+            "diagnostics_truncated": len(final_diagnostics) > 1500,
             "diagnostics": slim_final_diags,
             "syntactic_diagnostics": slim_final_diags,
             "semantic_diagnostics": [],
@@ -567,6 +574,8 @@ class AstCompilerValidatorNode(BaseDagNode):
             "root_cause_resolved_count": compilation_summary["root_cause_resolved_count"],
             "typescript_version": compilation_summary["typescript_version"],
         }
+        raw_ocr_pct = float(dual_scores.get("raw_ocr_score_pct", 100.0) or 0.0)
+        fix_score_pct = float(dual_scores.get("correction_score_pct", 100.0) or 0.0)
         if hasattr(state, "latest_telemetry"):
             state.latest_telemetry["ocr_and_correction_scores"] = slim_scores
 
@@ -582,9 +591,9 @@ class AstCompilerValidatorNode(BaseDagNode):
                 "evaluator": "TypeScript AST & VFS Compiler Validator",
                 "healing_step": f"Auto-healed {auto_healed_lines_count} syntax error line(s)" if auto_healed_lines_count else None,
                 "telemetry_insight": (
-                    f"AST Check: {compilation_summary['compilable_files']}/{compilation_summary['total_files']} compilable • "
-                    f"{compilation_summary['syntax_errors_count']} err ({auto_healed_lines_count} AST-healed) • "
-                    f"OCR {dual_scores.get('raw_ocr_score_pct', 100.0):.1f}% / Fix {dual_scores.get('correction_score_pct', 100.0):.1f}%"
+                    f"{compilation_summary['compilable_files']}/{compilation_summary['total_files']} compilable · "
+                    f"{compilation_summary['syntax_errors_count']} err ({auto_healed_lines_count} healed) · "
+                    f"OCR {raw_ocr_pct:.1f}% / Fix {fix_score_pct:.1f}%"
                 ),
                 "error": None,
             })
@@ -593,9 +602,9 @@ class AstCompilerValidatorNode(BaseDagNode):
             status="success",
             node_id=self.id,
             message=(
-                f"AST & TS Check: {compilation_summary['compilable_files']}/{compilation_summary['total_files']} compilable "
-                f"({auto_healed_lines_count} AST-healed, {compilation_summary['syntax_errors_count']} remaining) • "
-                f"OCR {dual_scores.get('raw_ocr_score_pct', 100.0):.1f}% / Correction {dual_scores.get('correction_score_pct', 100.0):.1f}%"
+                f"{compilation_summary['compilable_files']}/{compilation_summary['total_files']} compilable · "
+                f"{auto_healed_lines_count} AST-healed · {compilation_summary['syntax_errors_count']} remaining · "
+                f"OCR {raw_ocr_pct:.1f}% / Correction {fix_score_pct:.1f}%"
             ),
             data={
                 "project_id": project_id,

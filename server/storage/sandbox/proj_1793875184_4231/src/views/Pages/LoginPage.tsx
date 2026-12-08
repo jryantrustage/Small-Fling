@@ -14,7 +14,7 @@ const push = useNavigate();
 
   const urlParams: URLSearchParams = new URLSearchParams(
 window.location.search,
-  ];
+  );
 const logout: boolean = urlParams.has('logout');
 
   const [showRedirectMessage, setShowRedirectMessage] = useState(false);
@@ -31,7 +31,7 @@ if (wasRedirected) {
 setShowRedirectMessage(true);
 localStorage.removeItem('401_redirect');
 }
-    [;
+  }, [userState, push]);
 
   const handleLogin: (e: any) => void = (e: any) => {
 e.preventDefault();
@@ -44,10 +44,10 @@ mgr
 .signinRedirect()
 .then(function (user) {
 console.log('sign in process started', user, login);
-      }]
+      })
 .catch(function (err: Error) {
 console.log(err);
-      }];
+      });
 };
 
   return (
@@ -60,22 +60,22 @@ message={
 close={true}
 color="danger"
 closeNotification={() => setShowRedirectMessage(false)}
-        [>
-      ]}
+        />
+      )}
 <Helmet>
 <title>Login to Astro UI</title>
 </Helmet>
 {logout && (
 <div className="loggedOut">You have successfully logged out.</div>
-      ]}
+      )}
 <div className="loginWrapper">
 <h2>ASTRO UI</h2>
 <a className="loginButton" href="!#" onClick={handleLogin}>
 SIGN IN
-        >[>>
+        </a>
 </div>
 </div>
-  ];
+  );
 };
 
 export default LoginPage;

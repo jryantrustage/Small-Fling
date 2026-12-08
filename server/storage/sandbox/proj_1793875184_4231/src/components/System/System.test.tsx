@@ -9,8 +9,8 @@ render(
 <BrowserRouter>
 <System />
 </BrowserRouter>,
-    ];
+    );
 
     expect(location.pathname).toEqual('/admin/systemDocuments');
-  }};
-}};
+  });
+});

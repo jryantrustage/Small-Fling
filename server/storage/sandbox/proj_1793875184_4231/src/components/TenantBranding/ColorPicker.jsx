@@ -18,7 +18,7 @@ setDisplayColorPicker(false);
   const handleChange = (color) => {
 props.setColor({
 hex: color.hex,
-    }};
+    });
 };
 
   const styles = reactCSS({
@@ -49,7 +49,7 @@ bottom: '0px',
 left: '0px',
 },
 },
-  }};
+  });
 
   return (
 <div>
@@ -61,7 +61,7 @@ left: '0px',
 <div style={styles.cover} onClick={handleClose} />
 <SketchPicker color={props.color} onChange={handleChange} />
 </div>
-      ):nully
+      ) : null}
 </div>
-  ];
+  );
 }

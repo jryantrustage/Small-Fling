@@ -30,10 +30,10 @@ return {
 name: option.value,
 label: option.displayValue,
 };
-      }];
+      });
 
       return (
-        >>
+        <>
 <GridItem xs={6}>
 <CustomFormLabel
 className={this.classes.labelHorizontal}
@@ -59,8 +59,8 @@ context.getSettingValue(option.name) ? 'Yes' : 'No'
 }
 classes={this.classes}
 />
-              };
-            }]}
+              );
+            })}
 </GridItem>
 <GridItem xs={12}>
 {templateSetting.customInput && (
@@ -71,10 +71,10 @@ classes={this.classes}
 viewMode={this.viewMode}
 idPrefix={this.idPrefix}
 />
-            }}
+            )}
 </GridItem>
-        >[>
-      ];
+        </>
+      );
 }
 
     // sort options by display order
@@ -85,12 +85,12 @@ templateSetting.options.sort((s1, s2) => s1.order - s2.order);
     const numberOfColumns = Math.min(
 this.getNumberOfColumns(templateSetting),
 optionCount,
-    ];
+    );
 const gridWidthPerColumn = 12 / numberOfColumns;
 const numOptionsPerColumn = Math.max(
 Math.ceil(optionCount / numberOfColumns),
 1,
-    ];
+    );
 
     const checkBoxColumns = [];
 
@@ -99,14 +99,14 @@ for (
 let col = 0;
 col < numberOfColumns && optionIndex < optionCount;
 col++
-    ] {
+    ) {
 const checkBoxes = [];
 
       for (
 let indexInCol = 0;
 indexInCol < numOptionsPerColumn && optionIndex < optionCount;
 indexInCol++
-      ] {
+      ) {
 const opt = templateSetting.options[optionIndex];
 
         checkBoxes.push(
@@ -126,8 +126,8 @@ checked: this.classes.checked,
 />
 }
 label={opt.displayValue}
-          [>,
-        };
+          />,
+        );
 
         optionIndex++;
 }
@@ -143,7 +143,7 @@ checkBoxColumnElements.push(
 <FormGroup>{checkBoxColumns[i]}</FormGroup>
 </FormControl>
 </GridItem>,
-      ];
+      );
 }
 
     let errorMessage = context.getErrorState(templateSetting.settingCode);
@@ -158,7 +158,7 @@ styleType="checkListFactory"
 label={templateSetting.label}
 helpText={templateSetting.helpText}
 required={templateSetting.required}
-          [>
+          />
 </GridItem>
 <GridItem xs={12} sm={6} md={6}>
 <GridContainer>
@@ -169,14 +169,14 @@ templateSetting={templateSetting}
 context={context}
 classes={this.classes}
 />
-            }}
+            )}
 {errorMessage.length > 0 && (
 <FormHelperText error={true}>{errorMessage}</FormHelperText>
-            }}
+            )}
 </GridContainer>
 </GridItem>
 </GridContainer>
-    ];
+    );
 }
 
   getNumberOfColumns = (templateSetting) => {
@@ -187,7 +187,7 @@ return 1;
     if (!allowedColumnNumbers.has(templateSetting.numberOfColumns)) {
 throw new Error(
 'Specified number of columns for multi-select list must be 1, 2, 3, 4, 6, or 12',
-      ];
+      );
 }
 
     return templateSetting.numberOfColumns;
@@ -213,9 +213,9 @@ label={'Custom Input'}
 settingName={settingCode}
 settingValue={context.getSettingValue(settingCode)}
 classes={classes}
-        [>
+        />
 </GridContainer>
-    ];
+    );
 }
 
   return (
@@ -225,7 +225,7 @@ classes={classes}
 className={classes.labelHorizontal}
 styleType="multiSelectFieldFactory"
 label={'Custom Input'}
-        [>
+        />
 </GridItem>
 <GridItem xs={12} sm={6} md={6}>
 <CustomInput
@@ -245,8 +245,8 @@ onChange: (event) => {
 context.notifyChange(settingCode, event.target.value);
 },
 }}
-        [>
+        />
 </GridItem>
 </GridContainer>
-  ];
+  );
 }

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   FolderTree, FileCode, Search, CheckCircle2, AlertTriangle, XCircle,
-  Save, RotateCw, Eye, Play, Sparkles, Terminal, ExternalLink, Layers,
+  Save, RotateCw, Eye, Play, Sparkles, Terminal, Layers,
   GitCompare, Network, Code2, Link2, ScanLine
 } from 'lucide-react';
 import type {
@@ -169,7 +169,8 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
   const [isSavingFile, setIsSavingFile] = useState(false);
 
   // Original Screen Capture Loupe & Inline Reproduced MD + Scanned Line Split Dock state
-  const [showLoupe, setShowLoupe] = useState<boolean>(() => savedInit.showLoupe ?? true);
+  const [showLoupe, setShowLoupe] = useState<boolean>(() => savedInit.showLoupe ?? false);
+  const [rightPaneTab, setRightPaneTab] = useState<'diagnostics' | 'preview'>('diagnostics');
   const [showInlineMdScanPanel, setShowInlineMdScanPanel] = useState<boolean>(
     () => savedInit.showInlineMdScanPanel ?? false
   );
@@ -1151,57 +1152,23 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         </div>
 
         {tagParseReport && (
-          <div
-            style={{
-              padding: '6px 10px',
-              background: 'rgba(56, 189, 248, 0.06)',
-              borderBottom: '1px solid #21262d',
-              fontSize: '10px',
-              color: '#8b949e',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '4px',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span title="Tracked <!-- CODESCAN_FILE_START --> and <!-- CODESCAN_FILE_END --> markers">
-                Markers:{' '}
-                <strong style={{ color: '#58a6ff' }}>
-                  {tagParseReport.markers_summary?.paired_markers_count ?? tagParseReport.total_files ?? 0}/
-                  {tagParseReport.markers_summary?.total_start_markers ?? tagParseReport.total_files ?? 0}
-                </strong>{' '}
-                paired
-              </span>
+          <details className="ui-disclosure" style={{ margin: '6px 6px 2px', borderRadius: '6px' }}>
+            <summary className="ui-disclosure-summary" style={{ padding: '4px 8px', fontSize: '10px', fontFamily: 'var(--font-mono)' }}>
               <span>
-                Healed: <strong style={{ color: '#00ff9d' }}>{tagParseReport.repaired_tags_count ?? 0}</strong>
+                Markers {tagParseReport.markers_summary?.paired_markers_count ?? tagParseReport.total_files ?? 0}/{tagParseReport.markers_summary?.total_start_markers ?? tagParseReport.total_files ?? 0}
               </span>
-            </div>
+              <span style={{ color: 'var(--color-primary)' }}>
+                {tagParseReport.repaired_tags_count ?? 0} healed
+              </span>
+            </summary>
             {tagParseReport.distinct_metrics_summary && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '9.5px' }}>
-                <span title="Distinct Size (UTF-8 bytes) matches against CODESCAN_FILE_START">
-                  Size:{' '}
-                  <strong style={{ color: '#00ff9d' }}>
-                    {tagParseReport.distinct_metrics_summary.size_matched_count}/
-                    {tagParseReport.distinct_metrics_summary.total_files}
-                  </strong>
-                </span>
-                <span title="Distinct Line Count matches against CODESCAN_FILE_START">
-                  Lines:{' '}
-                  <strong style={{ color: '#00ff9d' }}>
-                    {tagParseReport.distinct_metrics_summary.lines_matched_count}/
-                    {tagParseReport.distinct_metrics_summary.total_files}
-                  </strong>
-                </span>
-                <span title="Distinct Character Count matches against CODESCAN_FILE_START">
-                  Chars:{' '}
-                  <strong style={{ color: '#00ff9d' }}>
-                    {tagParseReport.distinct_metrics_summary.chars_matched_count}/
-                    {tagParseReport.distinct_metrics_summary.total_files}
-                  </strong>
-                </span>
+              <div className="ui-disclosure-body" style={{ display: 'flex', justifyContent: 'space-between', fontSize: '9.5px', fontFamily: 'var(--font-mono)', padding: '5px 8px', color: 'var(--text-muted)' }}>
+                <span>Size <strong>{tagParseReport.distinct_metrics_summary.size_matched_count}/{tagParseReport.distinct_metrics_summary.total_files}</strong></span>
+                <span>Lines <strong>{tagParseReport.distinct_metrics_summary.lines_matched_count}/{tagParseReport.distinct_metrics_summary.total_files}</strong></span>
+                <span>Chars <strong>{tagParseReport.distinct_metrics_summary.chars_matched_count}/{tagParseReport.distinct_metrics_summary.total_files}</strong></span>
               </div>
             )}
-          </div>
+          </details>
         )}
 
         <div
@@ -1246,78 +1213,55 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                   className={`vfs-file-item ${isSelected ? 'active' : ''}`}
                   onClick={() => handleSelectFile(file, 1)}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
-                    <FileCode size={13} color={hasErrors ? '#f85149' : isSelected ? '#00ff9d' : '#58a6ff'} />
-                    <span
-                      style={{
-                        fontSize: '11.5px',
-                        fontFamily: 'var(--font-mono)',
-                        color: isSelected ? '#fff' : '#c9d1d9',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={normPath}
-                    >
-                      {normPath}
-                    </span>
-                  </div>
-
-                  {/* Distinct Verification, Pre-Compile Fixes & Status Badge */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                    {(file.pre_compile_fixes_count ?? 0) > 0 && (
-                      <span
-                        className="dag-phase-telemetry-chip emerald"
-                        style={{ padding: '0 4px', fontSize: '8.5px' }}
-                        title={`${file.pre_compile_fixes_count} pre-compile OCR fix(es) applied${file.renamed_from ? ` • Renamed from ${file.renamed_from}` : ''}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleSelectFile(file, 1, 'diff');
-                        }}
-                      >
-                        Δ{file.pre_compile_fixes_count}
-                      </span>
-                    )}
-                    {file.tag_status !== 'generated' && (file.expected_lines > 0 || (file.expected_size ?? 0) > 0) && (
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', width: '100%' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
+                      <FileCode size={12} color={hasErrors ? 'var(--color-danger)' : isSelected ? 'var(--color-primary)' : 'var(--color-cyan)'} style={{ flexShrink: 0 }} />
                       <span
                         style={{
-                          fontSize: '9px',
+                          fontSize: '11.5px',
                           fontFamily: 'var(--font-mono)',
-                          padding: '1px 4px',
-                          borderRadius: '4px',
-                          background: file.all_metrics_match
-                            ? 'rgba(0, 255, 157, 0.1)'
-                            : 'rgba(227, 179, 65, 0.12)',
-                          color: file.all_metrics_match ? '#00ff9d' : '#e3b341',
-                          border: `1px solid ${file.all_metrics_match ? 'rgba(0,255,157,0.28)' : 'rgba(227,179,65,0.32)'}`,
+                          color: isSelected ? 'var(--text-main)' : 'var(--text-secondary)',
+                          fontWeight: isSelected ? 600 : 400,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                         }}
                         title={
-                          `Distinct CODESCAN_FILE_START verification:\n` +
-                          `• Size: ${file.actual_size ?? 0} / ${file.expected_size ?? file.size ?? 0}B (${file.size_matches ? '✔ Match' : `Δ ${file.size_delta ?? 0}B`})\n` +
-                          `• Lines: ${file.actual_lines} / ${file.expected_lines} (${file.lines_matches ? '✔ Match' : `Δ ${file.line_count_delta ?? 0}`})\n` +
-                          `• Chars: ${file.actual_chars ?? 0} / ${file.expected_chars ?? 0} (${file.chars_matches ? '✔ Match' : `Δ ${file.chars_delta ?? 0}`})\n` +
-                          `• Markers: Ln ${file.tag_start_md_line ?? file.start_md_line} → Ln ${file.end_md_line} (${file.markers_paired !== false ? 'Paired ✔' : 'Unclosed ⚠️'})`
+                          `${normPath}\n` +
+                          `• Size: ${file.actual_size ?? 0}/${file.expected_size ?? file.size ?? 0}B · Lines: ${file.actual_lines}/${file.expected_lines} · Chars: ${file.actual_chars ?? 0}/${file.expected_chars ?? 0}\n` +
+                          ((file.pre_compile_fixes_count ?? 0) > 0 ? `• Pre-compile fixes: ${file.pre_compile_fixes_count}` : '• Clean extraction')
                         }
                       >
-                        S{file.size_matches ? '✓' : '!'} L{file.lines_matches ? '✓' : '!'} C{file.chars_matches ? '✓' : '!'}
+                        {normPath}
                       </span>
-                    )}
-                    {hasErrors ? (
-                      <span className="vfs-status-badge error" title={`${fileDiags.length} TS Compiler Error(s)`}>
-                        <XCircle size={10} />
-                        <span>❌ {fileDiags.length}</span>
-                      </span>
-                    ) : isTagHealed ? (
-                      <span className="vfs-status-badge healed" title={`Tag status: ${file.tag_status}`}>
-                        <AlertTriangle size={10} />
-                        <span>⚠️ {file.tag_status === 'metric_mismatch' ? 'Δ Metric' : 'Healed'}</span>
-                      </span>
-                    ) : (
-                      <span className="vfs-status-badge valid" title="Valid VFS file & AST">
-                        <CheckCircle2 size={10} />
-                        <span>✔ Valid</span>
-                      </span>
-                    )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                      {(file.pre_compile_fixes_count ?? 0) > 0 && (
+                        <span
+                          style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', cursor: 'pointer' }}
+                          title={`${file.pre_compile_fixes_count} pre-compile OCR fix(es) — click for diff`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleSelectFile(file, 1, 'diff');
+                          }}
+                        >
+                          Δ{file.pre_compile_fixes_count}
+                        </span>
+                      )}
+                      {hasErrors ? (
+                        <span className="vfs-status-badge error" title={`${fileDiags.length} TS Compiler Error(s)`}>
+                          <XCircle size={10} />
+                          <span>{fileDiags.length}</span>
+                        </span>
+                      ) : isTagHealed ? (
+                        <span className="vfs-status-badge healed" title={`Tag status: ${file.tag_status}`}>
+                          <AlertTriangle size={10} />
+                        </span>
+                      ) : (
+                        <CheckCircle2 size={11} color="var(--color-primary)" style={{ opacity: 0.7 }} />
+                      )}
+                    </div>
                   </div>
                 </div>
               );
@@ -1398,74 +1342,19 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                 )}
               </button>
             </div>
-
-            {centerViewMode === 'editor' && (
-              <>
-                <span style={{ color: '#f0f6fc', textTransform: 'none', fontSize: '12px', fontFamily: 'var(--font-mono)' }}>
-                  {activeFile ? activeFile.normalized_path || activeFile.path : 'No file selected'}
-                </span>
-                {activeFile?.renamed_from && (
-                  <span className="ocr-renamed-pill" title={`Auto-repaired from OCR filename ${activeFile.renamed_from}`}>
-                    from {activeFile.renamed_from}
-                  </span>
-                )}
-                {activeFile && (
-                  <span style={{ fontSize: '10.5px', color: '#8b949e', textTransform: 'none' }}>
-                    (P{activeFile.part_number ?? 1} · MD Ln {activeFile.tag_start_md_line ?? activeFile.start_md_line}–{activeFile.end_md_line} · {editorLines.length}L)
-                  </span>
-                )}
-                {activeFile && activeFile.tag_status !== 'generated' && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                    <span
-                      style={{
-                        fontSize: '9.5px',
-                        fontFamily: 'var(--font-mono)',
-                        padding: '1px 5px',
-                        borderRadius: '4px',
-                        background: activeFile.markers_paired !== false ? 'rgba(56, 189, 248, 0.12)' : 'rgba(248, 81, 73, 0.15)',
-                        color: activeFile.markers_paired !== false ? '#38bdf8' : '#f85149',
-                        border: '1px solid rgba(56, 189, 248, 0.28)',
-                      }}
-                      title="Tracked <!-- CODESCAN_FILE_START --> and <!-- CODESCAN_FILE_END --> markdown line boundaries"
-                    >
-                      START L{activeFile.tag_start_md_line ?? activeFile.start_md_line} →{' '}
-                      {activeFile.markers_paired !== false ? `END L${activeFile.end_md_line} ✔` : 'UNCLOSED ⚠️'}
-                    </span>
-                    <span
-                      style={{
-                        fontSize: '9.5px',
-                        fontFamily: 'var(--font-mono)',
-                        padding: '1px 5px',
-                        borderRadius: '4px',
-                        background: activeFile.lines_matches ? 'rgba(0, 255, 157, 0.1)' : 'rgba(227, 179, 65, 0.14)',
-                        color: activeFile.lines_matches ? '#00ff9d' : '#e3b341',
-                        border: `1px solid ${activeFile.lines_matches ? 'rgba(0,255,157,0.3)' : 'rgba(227,179,65,0.35)'}`,
-                      }}
-                      title={`Size: ${activeFile.actual_size ?? 0}/${activeFile.expected_size ?? activeFile.size ?? 0}B • Lines: ${activeFile.actual_lines}/${activeFile.expected_lines} • Chars: ${activeFile.actual_chars ?? 0}/${activeFile.expected_chars ?? 0}`}
-                    >
-                      L:{activeFile.actual_lines}/{activeFile.expected_lines} {activeFile.lines_matches ? '✔' : 'Δ'}
-                    </span>
-                  </div>
-                )}
-                {isDirty && (
-                  <span style={{ fontSize: '10px', color: '#e3b341', fontWeight: 700 }}>● Modified</span>
-                )}
-              </>
-            )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
             <button
               type="button"
-              className={`btn btn-sm ${showInlineMdScanPanel ? 'btn-primary' : 'btn-outline'}`}
+              className="ui-icon-btn"
               onClick={() => setShowInlineMdScanPanel((v) => !v)}
               data-testid="toggle-inline-md-scan-btn"
-              style={{
-                padding: '2px 8px',
-                fontSize: '10.5px',
-                borderColor: showInlineMdScanPanel ? undefined : 'rgba(0, 255, 157, 0.45)',
-                color: showInlineMdScanPanel ? undefined : '#00ff9d',
-              }}
+              style={
+                showInlineMdScanPanel
+                  ? { color: 'var(--color-primary)', borderColor: 'var(--color-primary-border)', background: 'var(--color-primary-soft)' }
+                  : { color: 'var(--color-primary)' }
+              }
               title="View Reproduced Markdown & Associated Scanned Line side-by-side inline without switching views"
             >
               <ScanLine size={11} />
@@ -1473,7 +1362,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             </button>
             <button
               type="button"
-              className={`btn btn-sm ${showLoupe && !showInlineMdScanPanel ? 'btn-primary' : 'btn-outline'}`}
+              className="ui-icon-btn"
               onClick={() => {
                 if (showInlineMdScanPanel) {
                   setShowInlineMdScanPanel(false);
@@ -1482,18 +1371,22 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                   setShowLoupe((v) => !v);
                 }
               }}
-              style={{ padding: '2px 8px', fontSize: '10.5px' }}
+              style={
+                showLoupe && !showInlineMdScanPanel
+                  ? { color: 'var(--color-cyan)', borderColor: 'rgba(96, 165, 250, 0.4)', background: 'var(--color-cyan-soft)' }
+                  : undefined
+              }
               title="Toggle compact Original Screen Capture Loupe for currently focused line"
             >
               <Eye size={11} />
-              <span>Capture Loupe</span>
+              <span>Loupe</span>
             </button>
             <button
               type="button"
               className="btn btn-sm btn-primary"
               onClick={() => handleSaveFile()}
               disabled={!activeFile || isSavingFile}
-              style={{ padding: '2px 10px', fontSize: '10.5px' }}
+              style={{ padding: '2px 10px', fontSize: '10.5px', height: '24px' }}
               title="Save edits to Sandbox VFS + state.document_lines and run incremental TypeScript AST check"
             >
               <Save size={11} />
@@ -1501,6 +1394,37 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
             </button>
           </div>
         </div>
+
+        {/* Clean Editor File Breadcrumb Bar (only in Editor view so main tab bar stays single-row) */}
+        {centerViewMode === 'editor' && activeFile && (
+          <div className="ui-compact-bar" style={{ padding: '3px 10px', fontFamily: 'var(--font-mono)', fontSize: '10.5px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+              <span style={{ color: 'var(--text-main)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {activeFile.normalized_path || activeFile.path}
+              </span>
+              {activeFile.renamed_from && (
+                <span className="ocr-renamed-pill" title={`Auto-repaired from OCR filename ${activeFile.renamed_from}`}>
+                  from {activeFile.renamed_from}
+                </span>
+              )}
+              {isDirty && <span style={{ color: 'var(--color-warning)', fontWeight: 700 }}>&bull; Modified</span>}
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0, color: 'var(--text-muted)', fontSize: '10px' }}>
+              <span title={`Tracked CODESCAN boundaries: START L${activeFile.tag_start_md_line ?? activeFile.start_md_line} -> END L${activeFile.end_md_line}`}>
+                P{activeFile.part_number ?? 1} &middot; MD L{activeFile.tag_start_md_line ?? activeFile.start_md_line}&ndash;{activeFile.end_md_line}
+              </span>
+              {activeFile.tag_status !== 'generated' && (
+                <span
+                  className={`ui-pill ${activeFile.lines_matches ? 'ui-pill-primary' : 'ui-pill-warning'}`}
+                  style={{ fontSize: '9.5px', padding: '0 5px' }}
+                  title={`Size: ${activeFile.actual_size ?? 0}/${activeFile.expected_size ?? activeFile.size ?? 0}B · Lines: ${activeFile.actual_lines}/${activeFile.expected_lines} · Chars: ${activeFile.actual_chars ?? 0}/${activeFile.expected_chars ?? 0}`}
+                >
+                  {activeFile.actual_lines}/{activeFile.expected_lines}L
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Compact Toggleable Original Screen Capture Loupe (auto-yields when full Inline MD + Scanned dock is open) */}
         {showLoupe && !showInlineMdScanPanel && activeFile && (
@@ -1877,26 +1801,54 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
         )}
       </main>
 
-      {/* Right Pane (340px): Compiler Diagnostics List + Live Sandbox Preview Iframe */}
+      {/* Right Pane (340px): Tabbed Compiler Diagnostics & Live Sandbox Preview */}
       <aside className="analyzer-right-pane" style={{ width: '340px', flexShrink: 0 }}>
-        {/* Top Half: Compiler Diagnostics List */}
-        <div className="analyzer-diagnostics-section">
-          <div className="panel-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Terminal size={13} color={diagnostics.length === 0 ? '#00ff9d' : '#f85149'} />
-              <span>TS Compiler Diagnostics ({diagnostics.length})</span>
-            </div>
-            {compilationSummary && (
-              <span style={{ fontSize: '10px', color: '#00ff9d' }}>
-                {compilationSummary.compilable_files ?? 0}/{compilationSummary.total_files ?? vfsFiles.length} OK
-              </span>
-            )}
+        <div className="panel-header" style={{ padding: '6px 10px' }}>
+          <div className="ui-segmented">
+            <button
+              type="button"
+              className={`ui-segmented-btn ${rightPaneTab === 'diagnostics' ? 'active' : ''}`}
+              onClick={() => setRightPaneTab('diagnostics')}
+              style={{ fontSize: '10.5px', padding: '2px 8px' }}
+            >
+              <Terminal size={11} color={diagnostics.length === 0 ? 'var(--color-primary)' : 'var(--color-danger)'} />
+              <span>Diagnostics ({diagnostics.length})</span>
+            </button>
+            <button
+              type="button"
+              className={`ui-segmented-btn ${rightPaneTab === 'preview' ? 'active' : ''}`}
+              onClick={() => setRightPaneTab('preview')}
+              style={{ fontSize: '10.5px', padding: '2px 8px' }}
+            >
+              <Layers size={11} color="var(--color-primary)" />
+              <span>Preview</span>
+            </button>
           </div>
 
+          {rightPaneTab === 'diagnostics' ? (
+            compilationSummary && (
+              <span style={{ fontSize: '10px', color: 'var(--color-primary)', fontFamily: 'var(--font-mono)' }}>
+                {compilationSummary.compilable_files ?? 0}/{compilationSummary.total_files ?? vfsFiles.length} OK
+              </span>
+            )
+          ) : (
+            <button
+              type="button"
+              className="ui-icon-btn"
+              onClick={() => setPreviewKey((k) => k + 1)}
+              title="Refresh Sandbox Iframe"
+            >
+              <RotateCw size={10} />
+              <span>Reload</span>
+            </button>
+          )}
+        </div>
+
+        {rightPaneTab === 'diagnostics' ? (
           <div className="diagnostics-list pane-scrollable-with-buffer">
             {diagnostics.length === 0 ? (
-              <div style={{ padding: '20px 14px', textAlign: 'center', color: '#00ff9d', fontSize: '11.5px', fontFamily: 'var(--font-mono)' }}>
-                ✔ Zero TypeScript syntactic or semantic diagnostics!
+              <div style={{ padding: '24px 14px', textAlign: 'center', color: 'var(--color-primary)', fontSize: '11.5px', fontFamily: 'var(--font-mono)' }}>
+                Zero TypeScript syntactic or semantic diagnostics
               </div>
             ) : (
               diagnostics.map((diag, idx) => (
@@ -1921,7 +1873,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '3px', gap: '6px' }}>
                     <span
                       style={{
-                        color: '#f85149',
+                        color: '#fca5a5',
                         fontWeight: 700,
                         fontSize: '10.5px',
                         fontFamily: 'var(--font-mono)',
@@ -1933,7 +1885,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                       }}
                       title={`${String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} • ${diag.file}:${diag.line}:${diag.column}`}
                     >
-                      {String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} • {diag.file.split('/').pop()}:{diag.line}:{diag.column}
+                      {String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} &middot; {diag.file.split('/').pop()}:{diag.line}:{diag.column}
                     </span>
                     {onInspectSourceGutter && diag.global_md_line ? (
                       <span style={{ flexShrink: 0 }}>
@@ -1941,7 +1893,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                           variant="surface-jump"
                           fromLabel="TS"
                           toLabel={`G${(diag as any).image_gutter_line || diag.global_md_line}`}
-                          accentColor="#f85149"
+                          accentColor="#f87171"
                           onClick={(e) => {
                             e.stopPropagation();
                             onInspectSourceGutter(
@@ -1953,22 +1905,22 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                         />
                       </span>
                     ) : (
-                      <span style={{ fontSize: '10px', color: '#58a6ff', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
+                      <span style={{ fontSize: '10px', color: 'var(--color-cyan)', fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
                         G{(diag as any).image_gutter_line || diag.global_md_line}
                       </span>
                     )}
                   </div>
-                  <div style={{ fontSize: '11px', color: '#c9d1d9', lineHeight: 1.35 }}>{diag.message}</div>
+                  <div style={{ fontSize: '11px', color: 'var(--text-secondary)', lineHeight: 1.35 }}>{diag.message}</div>
                   {diag.snippet && (
                     <code
                       style={{
                         display: 'block',
                         marginTop: '4px',
                         padding: '2px 6px',
-                        background: '#0d1117',
+                        background: 'var(--bg-main)',
                         borderRadius: '3px',
                         fontSize: '10px',
-                        color: '#8b949e',
+                        color: 'var(--text-muted)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
@@ -1981,27 +1933,8 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               ))
             )}
           </div>
-        </div>
-
-        {/* Bottom Half: Live Sandbox / Storybook Component Preview Iframe */}
-        <div className="analyzer-sandbox-preview-section">
-          <div className="panel-header">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <Layers size={13} color="#10b981" />
-              <span>Live Sandbox Preview</span>
-            </div>
-            <button
-              type="button"
-              className="btn btn-sm btn-outline"
-              onClick={() => setPreviewKey((k) => k + 1)}
-              style={{ padding: '1px 6px', fontSize: '10px' }}
-              title="Refresh Sandbox Iframe"
-            >
-              <RotateCw size={10} />
-              <ExternalLink size={10} />
-            </button>
-          </div>
-          <div style={{ flex: 1, position: 'relative', background: '#0d1117', overflow: 'hidden' }}>
+        ) : (
+          <div style={{ flex: 1, position: 'relative', background: 'var(--bg-main)', overflow: 'hidden' }}>
             <iframe
               key={previewKey}
               title="Sandbox Live Preview"
@@ -2011,7 +1944,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               data-testid="sandbox-preview-iframe"
             />
           </div>
-        </div>
+        )}
       </aside>
     </div>
   );

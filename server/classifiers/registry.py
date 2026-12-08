@@ -67,6 +67,17 @@ class ClassifierRegistry:
             for c in self._classifiers.values()
         ]
 
+    @staticmethod
+    def _is_dismissed(classifier_id: str, dismissed_set: set) -> bool:
+        if classifier_id in dismissed_set or f"classifier_{classifier_id}" in dismissed_set:
+            return True
+        if classifier_id in ("view_mode", "edit_mode") and any(
+            k in dismissed_set
+            for k in ("edit_mode", "view_mode", "classifier_edit_mode", "classifier_view_mode")
+        ):
+            return True
+        return False
+
     async def evaluate_all(self, context: ClassifierContext, target_ids: Optional[List[str]] = None) -> List[ClassificationResult]:
         """Run registered classifiers concurrently and return results."""
         # Decode PNG bytes into OpenCV BGR once off the event loop so classifiers don't decode 10x synchronously
@@ -85,36 +96,33 @@ class ClassifierRegistry:
             dismissed_set = set()
 
         async def _eval_one(c: BaseClassifier) -> ClassificationResult:
-            is_dismissed = (
-                c.id in dismissed_set
-                or f"classifier_{c.id}" in dismissed_set
-                or (c.id in ("view_mode", "edit_mode") and ("edit_mode" in dismissed_set or "view_mode" in dismissed_set or "classifier_edit_mode" in dismissed_set or "classifier_view_mode" in dismissed_set))
-            )
-            if is_dismissed:
+            if self._is_dismissed(c.id, dismissed_set):
                 return ClassificationResult(
                     classifier_id=c.id,
                     issue_detected=False,
                     issue_name=c.issue_description,
                     fix_name=c.fix_description,
-                    details="Classifier issue dismissed by user as false positive",
+                    severity=c.severity,
+                    details="Dismissed by user as false positive",
+                    metadata={"dismissed": True},
                 )
             try:
-                res = await c.detect(context)
-                if is_dismissed:
-                    res.issue_detected = False
-                return res
+                return await c.detect(context)
             except Exception as e:
                 return ClassificationResult(
                     classifier_id=c.id,
                     issue_detected=False,
                     issue_name=c.issue_description,
                     fix_name=c.fix_description,
+                    severity=c.severity,
                     details=f"Detection error: {e}",
+                    metadata={"detection_error": str(e)},
                 )
 
-        selected = [c for c in self._classifiers.values() if target_ids is None or c.id in target_ids]
+        target_id_set = set(target_ids) if target_ids is not None else None
+        selected = [c for c in self._classifiers.values() if target_id_set is None or c.id in target_id_set]
         # Avoid duplicate edit mode / view mode reports when evaluating all
-        if target_ids is None:
+        if target_id_set is None:
             has_edit_mode = any(c.id == "edit_mode" for c in selected)
             if has_edit_mode:
                 selected = [c for c in selected if c.id != "view_mode"]
@@ -160,12 +168,18 @@ class ClassifierRegistry:
             )
 
             for res in sorted_detected:
-                fix_res = await self.fix_classifier(res.classifier_id, context)
+                prev_target_coords = context.target_coordinates
+                if res.target_coordinates is not None:
+                    context.target_coordinates = res.target_coordinates
+                try:
+                    fix_res = await self.fix_classifier(res.classifier_id, context)
+                finally:
+                    context.target_coordinates = prev_target_coords
                 fix_results.append(fix_res)
                 # Allow display and input server to settle
                 await asyncio.sleep(0.35)
-                # If keyboard was closed or viewport resized, refresh external screenshot for subsequent fixes
-                if res.classifier_id in ("keyboard_open", "markdown_fullscreen"):
+                # Refresh external screenshot when a screen-changing remediation completes so subsequent fixes see live state
+                if res.classifier_id in ("pin_code_requested", "modal_overlay", "keyboard_open", "markdown_fullscreen"):
                     try:
                         from services.adb_service import capture_external_screenshot
                         new_snap = await capture_external_screenshot(context.serial)

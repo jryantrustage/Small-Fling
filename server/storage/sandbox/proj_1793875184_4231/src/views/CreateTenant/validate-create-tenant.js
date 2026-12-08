@@ -42,7 +42,7 @@ return true;
   setErrorField(
 'abbreviatedName',
 'Value cannot be more than 30 characters long.',
-  ];
+  );
 return false;
 }
 
@@ -55,7 +55,7 @@ return true;
   setErrorField(
 'contractNumber',
 'Value must be exactly 8 alphanumeric characters long.',
-  ];
+  );
 return false;
 }
 
@@ -63,12 +63,12 @@ export function validateCuicCustomerNumber(
 activatingTenant,
 value,
 setErrorField,
-] {
+) {
 if (!value || value.length == 0) {
 setErrorField(
 'cuicCustomerNumber',
 activatingTenant ? 'A value must be provided.' : '',
-    ];
+    );
 return !activatingTenant;
 }
 
@@ -76,7 +76,7 @@ return !activatingTenant;
 setErrorField(
 'cuicCustomerNumber',
 'Value cannot be more than 15 characters long.',
-    ];
+    );
 return false;
 }
 
@@ -84,7 +84,7 @@ return false;
 setErrorField(
 'cuicCustomerNumber',
 'Value contains non-numeric characters.',
-    ];
+    );
 return false;
 }
 
@@ -121,7 +121,7 @@ return true;
   setErrorField(
 'membershipClassCode',
 'Value cannot be more than 4 characters long.',
-  ];
+  );
 return false;
 }
 
@@ -134,7 +134,7 @@ return true;
   setErrorField(
 'membershipClassDesc',
 'Value cannot be more than 35 characters long.',
-  ];
+  );
 return false;
 }
 
@@ -142,12 +142,12 @@ export function validateLosMembershipRedirectUrl(
 activatingTenant,
 value,
 setErrorField,
-] {
+) {
 if (value && value.length > 2048) {
 setErrorField(
 'losMembershipRedirectUrl',
 'Value cannot be more than 2048 characters long.',
-    ];
+    );
 return false;
 }
 
@@ -165,7 +165,7 @@ return false;
 setErrorField(
 'losMembershipRedirectUrlRefId',
 'Reference ID cannot be more than 35 characters long.',
-    ];
+    );
 return false;
 }
 
@@ -173,7 +173,7 @@ return false;
 setErrorField(
 'losMembershipRedirectUrlRefId',
 'Value must only contain alphanumeric characters.',
-    ];
+    );
 return false;
 }
 
@@ -190,7 +190,7 @@ return true;
   setErrorField(
 'survivingContractNumber',
 'Value must be exactly 8 characters long.',
-  ];
+  );
 return false;
 }
 
@@ -263,7 +263,7 @@ export function validateOperationalStatus(
 activatingTenant,
 value,
 setErrorField,
-] {
+) {
 if (activatingTenant && (!value || value.length == 0)) {
 setErrorField('operationalStatus', 'An option must be selected.');
 return false;
@@ -287,7 +287,7 @@ return true;
   setErrorField(
 'defaultZipCode',
 'Value cannot be more than 10 characters long.',
-  ];
+  );
 return false;
 }
 
@@ -302,7 +302,7 @@ return true;
   setErrorField(
 'tenantSchema',
 'Value cannot be more than 50 alphanumeric characters long and cannot start with a number.',
-  ];
+  );
 
   return false;
 }
@@ -312,7 +312,7 @@ activatingTenant,
 addressKey,
 value,
 setErrorField,
-] {
+) {
 if (activatingTenant && (!value || value.length == 0)) {
 setErrorField(`${addressKey}AddressLine1`, 'Value is required.');
 return false;
@@ -322,7 +322,7 @@ return false;
 setErrorField(
 `${addressKey}AddressLine1`,
 'Value cannot be more than 30 characters long.',
-    ];
+    );
 return false;
 }
 setErrorField(`${addressKey}AddressLine1`, '');
@@ -334,7 +334,7 @@ if (value.length > 30) {
 setErrorField(
 `${addressKey}AddressLine2`,
 'Value cannot be more than 30 characters long.',
-    ];
+    );
 return false;
 }
 setErrorField(`${addressKey}AddressLine2`, '');
@@ -346,7 +346,7 @@ if (value.length > 30) {
 setErrorField(
 `${addressKey}AddressLine3`,
 'Value cannot be more than 30 characters long.',
-    ];
+    );
 return false;
 }
 setErrorField(`${addressKey}AddressLine3`, '');
@@ -358,7 +358,7 @@ activatingTenant,
 addressKey,
 value,
 setErrorField,
-] {
+) {
 if (activatingTenant && (!value || value.length == 0)) {
 setErrorField(`${addressKey}AddressCity`, 'Value is required.');
 return false;
@@ -368,7 +368,7 @@ return false;
 setErrorField(
 `${addressKey}AddressCity`,
 'Value cannot be more than 25 characters long.',
-    ];
+    );
 return false;
 }
 setErrorField(`${addressKey}AddressCity`, '');
@@ -380,7 +380,7 @@ if (value.length > 25) {
 setErrorField(
 `${addressKey}AddressCounty`,
 'Value cannot be more than 25 characters long.',
-    ];
+    );
 return false;
 }
 return true;
@@ -391,7 +391,7 @@ activatingTenant,
 addressKey,
 value,
 setErrorField,
-] {
+) {
 if (activatingTenant && (!value || value.length == 0)) {
 setErrorField(`${addressKey}AddressZip`, 'Value is required.');
 return false;
@@ -401,7 +401,7 @@ return false;
 setErrorField(
 `${addressKey}AddressZip`,
 'Value cannot be more than 10 characters long.',
-    ];
+    );
 return false;
 }
 setErrorField(`${addressKey}AddressZip`, '');
@@ -413,7 +413,7 @@ activatingTenant,
 addressKey,
 value,
 setErrorField,
-] {
+) {
 if (activatingTenant && (!value || value.length == 0)) {
 setErrorField(`${addressKey}AddressState`, 'Value is required.');
 return false;
@@ -427,7 +427,7 @@ activatingTenant,
 addressKey,
 value,
 setErrorField,
-] {
+) {
 if (activatingTenant && (!value || value.length == 0)) {
 setErrorField(`${addressKey}AddressCountry`, 'Value is required.');
 return false;
@@ -470,8 +470,8 @@ if (
 activatingTenant,
 newTenant.cuicCustomerNumber,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 if (
@@ -479,8 +479,8 @@ if (
 activatingTenant,
 newTenant.tenantTypeName,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 if (!validateNumberOfMembers(newTenant.numberOfMembers, setErrorField)) {
@@ -488,15 +488,15 @@ validationFailed = true;
 }
 if (
 !validateMembershipClassCode(newTenant.membershipClassCode, setErrorField)
-  ] {
+  ) {
 validationFailed = true;
 }
 if (
 !validateMembershipClassDescription(
 newTenant.membershipClassDesc,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 if (
@@ -504,24 +504,24 @@ if (
 activatingTenant,
 newTenant.losMembershipRedirectUrl,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 if (
 !validateLosMembershipRedirectUrlRefId(
 newTenant.losMembershipRedirectUrlRefId,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 if (
 !validateSurvivingContractNumber(
 newTenant.survivingContractNumber,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 if (!validateWebsite(newTenant.website, setErrorField)) {
@@ -538,7 +538,7 @@ validationFailed = true;
 }
 if (
 !validateLegalStatus(activatingTenant, newTenant.legalStatus, setErrorField)
-  ] {
+  ) {
 validationFailed = true;
 }
 if (
@@ -546,8 +546,8 @@ if (
 activatingTenant,
 newTenant.operationalStatus,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -557,8 +557,8 @@ activatingTenant,
 'physical',
 newTenant.physicalAddress.addLine1,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -569,8 +569,8 @@ activatingTenant,
 'mailing',
 newTenant.mailingAddress.addLine1,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -579,8 +579,8 @@ validationFailed = true;
 'physical',
 newTenant.physicalAddress.addLine2,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -590,8 +590,8 @@ validationFailed = true;
 'mailing',
 newTenant.mailingAddress.addLine2,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -600,8 +600,8 @@ validationFailed = true;
 'physical',
 newTenant.physicalAddress.addLine3,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -611,8 +611,8 @@ validationFailed = true;
 'mailing',
 newTenant.mailingAddress.addLine3,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -622,8 +622,8 @@ activatingTenant,
 'physical',
 newTenant.physicalAddress.addCity,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -634,8 +634,8 @@ activatingTenant,
 'mailing',
 newTenant.mailingAddress.addCity,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -644,8 +644,8 @@ validationFailed = true;
 'physical',
 newTenant.physicalAddress.addCounty,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -655,8 +655,8 @@ validationFailed = true;
 'mailing',
 newTenant.mailingAddress.addCounty,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -666,8 +666,8 @@ activatingTenant,
 'physical',
 newTenant.physicalAddress.addState,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -678,8 +678,8 @@ activatingTenant,
 'mailing',
 newTenant.mailingAddress.addState,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -689,8 +689,8 @@ activatingTenant,
 'physical',
 newTenant.physicalAddress.addZip,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -701,8 +701,8 @@ activatingTenant,
 'mailing',
 newTenant.mailingAddress.addZip,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -712,8 +712,8 @@ activatingTenant,
 'physical',
 newTenant.physicalAddress.addCountry,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -724,8 +724,8 @@ activatingTenant,
 'mailing',
 newTenant.mailingAddress.addCountry,
 setErrorField,
-    ]
-  ] {
+    )
+  ) {
 validationFailed = true;
 }
 
@@ -740,7 +740,7 @@ export function validateAllApiClientFields(
 activatingTenant,
 newTenant,
 setErrorField,
-] {
+) {
 let validationFailed = false;
 
   if (!validateLegalName(newTenant.legalName, setErrorField)) {

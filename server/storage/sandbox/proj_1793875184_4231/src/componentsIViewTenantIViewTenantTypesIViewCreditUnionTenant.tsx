@@ -41,7 +41,7 @@ const tenant = originalTenant as Tenant;
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Legal Name"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -60,7 +60,7 @@ className={classes.staticFormGroup}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Postal Name"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -82,7 +82,7 @@ role="postalName"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Abbreviated Name"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -104,7 +104,7 @@ role="abbreviatedName"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Contract Number"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -126,7 +126,7 @@ role="contractNumber"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="CUIC Customer Number"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -148,7 +148,7 @@ role="cuicCustomerNumber"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Type"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -170,7 +170,7 @@ role="tenantTypeName"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Charter Type"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -192,7 +192,7 @@ role="charterType"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Cunexus license"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -214,7 +214,7 @@ role="isCnxLicensed"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Digital Lending license"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -236,7 +236,7 @@ role="isDlxLicensed"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Text Messaging Enabled"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -258,7 +258,7 @@ role="isTextMessagingEnabled"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Authorized to Externally Submit to LOS"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -280,7 +280,7 @@ role="isAuthorizeToSubmitToLOS"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Auto Approve Doc Upload"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -302,7 +302,7 @@ role="isDocUploadApprovalAutomatic"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="API Client"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -335,7 +335,7 @@ role="isDocUploadApprovalAutomatic"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Number of Memebers"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -357,7 +357,7 @@ role="numberOfMembers"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Membership Class Code"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -379,7 +379,7 @@ role="membershipClassCode"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Membership Class Description"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -401,7 +401,7 @@ role="membershipClassDesc"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="LOS Membership Redirect URL"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -423,7 +423,7 @@ role="losMembershipRedirectUrl"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Memberization Required"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={4} style={{ textAlign: 'right' }}>
 <div
@@ -445,7 +445,7 @@ role="memberizationRequired"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="League Member"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={4} style={{ textAlign: 'right' }}>
 <div
@@ -478,7 +478,7 @@ role="leagueMember"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Surviving Contract Number"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -500,7 +500,7 @@ role="survivingContractNumber"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Website"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -519,7 +519,7 @@ className={classes.staticFormGroup}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Phone Number"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -541,7 +541,7 @@ role="phoneNumber"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Asset Rank"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -560,7 +560,7 @@ className={classes.staticFormGroup}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Asset Size"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={6}>
 <div
@@ -599,7 +599,7 @@ style={{ textAlign: 'right' }}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="System Status"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={4} md={4}>
 <div
@@ -626,7 +626,7 @@ style={{ textAlign: 'right' }}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Legal Status"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8} md={5}>
 <div
@@ -648,7 +648,7 @@ role="legalStatus"
 styleType="viewTenantOperationalStatus"
 className={classes.viewlabelHorizontal}
 label="Operational Status"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8} md={5}>
 <div className={classes.staticFormGroup}>
@@ -690,7 +690,7 @@ role="operationalStatus"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Default Zip Code for Valuations"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -712,7 +712,7 @@ role="defaultZipCode"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Tenant Schema"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -734,7 +734,7 @@ role="tenantSchema"
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Default Merchant"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={8}>
 <div
@@ -773,7 +773,7 @@ style={{ textAlign: 'right' }}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Home Banking"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={4} md={4}>
 <div
@@ -800,7 +800,7 @@ style={{ textAlign: 'right' }}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Home Banking FI ID"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={4} md={4}>
 <div
@@ -827,7 +827,7 @@ style={{ textAlign: 'right' }}
 className={classes.viewlabelHorizontal}
 styleType="viewTenant"
 label="Core Banking Provider"
-                    [>
+                    />
 </GridItem>
 <GridItem xs={12} sm={4} md={4}>
 <div
@@ -851,5 +851,5 @@ role="coreBankingProvider"
 </GridContainer>
 </GridItem>
 </GridContainer>
-  ];
+  );
 }
