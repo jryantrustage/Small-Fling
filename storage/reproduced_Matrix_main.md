@@ -1,1134 +1,17003 @@
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-NAME\",\"fieldLabel\":\"FirstName\",\"arialabel\":\"\", \"helpText\":\"\", \"placeholder\":\"Enter your first name\",\"presentationorder\":1,\"usage\":\"input\",I"hidden\":false,\"disabled\":false,\"required\":true, \"fieldtype\":\"first-name\", I"maxlength\":5o,I"default\":\"}",I"value\":\"Wade\", I"exposition\":[l}.{\"fieldCode\":\"FIELD-LAST-NAME\",\"fieldLabel\":\"LastName\",\"arialabel\":\"\",\"helpText\":\"\",\"placeholder\":\"Enter your last name\",\"presentationorder\":1,\"usage\":\"input\",\"hidden\":false,\"disabled\":false,\"required\":true, \"fieldtype\":\"last-name\", I"maxlength\":5o,I"default\":\"}",I"value\":\"Testcase\",\"exposition\":[]}, {\"fieldCode\":\"FIELD-HOME-PHONE\",\"fieldLabel\":\"PhoneNumber\", \"arialabel\":\"}",\"helpText\":\"}", \"placeholder\":\"Enter your phone number\",\"presentationorder\":2,\"hidden\":false,\"usage\":\"input\",\"disabled\":false, \"required\":true,\"fieldType\":\"phone-number\", \"default\":\"\","value\":\"(837) 897-6592\"},{\"fieldCode\":\"FIELD-EMAIL-ADDRESS\",\"fieldLabel\":\"EmailAddress\",\"ariaLabel\":\"\", \"helpText\":\"\", \"placeholder\":\"Enter your email address\",\"presentationorder\":2,I"hidden\":false,\"usage\":\"input\",\"disabled\":false, \"required\":true,\"fieldType\":\"email-address\", \"maxLength\":1oo, \"default\":\"}", \"value\":\"wade.testcase@fakeemail.com\"}.{\"fieldCode\":\"FIELD-SSN\",\"fieldlabel\":\"SsN\",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"Enter yourSsn\",I"presentationorder\":3,\"hidden\":true,\"usage\":\"input\",\"disabled\":false,\"required\":false, \"fieldtypel":\"ssnl", I"maxlengthl":11,\"default\":\"}",\"value\":\"777-66-6555\",\"presentationRules\":[{\"field\":\"FIELD-FICUS-AUTH-TYPEl",I"valuel":\"Passwordless\",\"hidden\":false,\"required\":true}]},{\"fieldCode\":\"FIELD-FICUS-AUTH-TYPEl",\"fieldlabell":\"\",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"}",I"presentationorder\":3,\"hiddenl":true,\"usage\":\"input\",\"disabled\":false,\"required":false,\"fieldType":\"textl",I"maxlengthl":3o,I"default\":\"}",I"value\":\"DlxAccount\"}]},{\"groupCode\" : \"GROUP-SUBMIT-CONTACT-INFoRMATIoN\", \"groupTitle\":\"\",I"groupSubTitle\":\"\",\"groupType\":\"progress\",\"arialabel\":\"}", \"helpText\":\"\",\"isComplete\":false,\"presentationorder\":2,\"hidden\":false, \"disabled\":false,\"required\":true,\"exposition\":[],\"dataFields\":[{\"fieldCode\":\"FIELD-SUBMIT-CONTACT -INFORMATION\", \"fieldlabel\":\"\",I"arialLabel\":\"\",I"helpText\":\"}",\"placeholder\":\"\", \"presentationorder\":1,\"hidden\":false,\"usage\":\"progress\",\"disabled\":false,\"required\":false, \"fieldType\":\"single-select\", \"maxlength!":30, I"defaultl":\"save\",I"value\":\"}",I"options\": [{\"order\":1,\"label\":\"BAck\",\"value\":\"back\", \"hidden\":false, I"disabled\":false},{\"order\":2, \"label\":\"SAVE AND CoNTINuE\", I"value\":\"save\",\"hidden\":false,\"disabled\":false}], \"expositionl": []}]}],\"fieldGroupCount\":2,\"sectionNumber\":1, \"segmentNumber\":1, I"visited\":false}",INFORMATION\", \"fieldlabel\":\"\",I"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"}", \"presentationorder\":1,\"hidden\":false,\"usage\":\"progress\",\"disabled\":false,\"required\":false,\"fieldType\":\"single-select\",I"maxlength\":3o,I"defaultl":\"save\",I"value\":\"}", I"options\": [{\"order\":1,\"label\":\"BAck\",\"value\":\"back\",I"hidden\":false,\"disabled\":false},{\"order\":2, \"label\":\"SAVE AND CoNTINuE\", I"value\":\"save\",\"hidden\":false,\"disabled\":false}], \"expositionl": []}]}],\"fieldGroupCount\":2,\"sectionNumber\":1, \"segmentNumber\":1, I"visited\":false}",
-        "lastUpdated": "2024-06-24T19:13:45.987Z",
-        "segmentJsonobj": {
-          "segmentCode": "SEGMENT-CONTACT-INFORMATION",
-          "segmentTitle": "Contact Information",
-          "segmentSubTitle": "",
-          "navigationTitle": "Contact Information",
-          "arialabel": "",
-          "helpText": "",
-          "progressItemCode": "PROGRESS-REDEMPTION-INFO",
-          "isComplete": false,
-          "presentationorder": 1,
-          "hidden": true,
-          "optional": true,
-          "required": false,
-          "prefilled": false,
-          "prefillSource": "",
-          "exposition": [],
-          "postExposition": [],
-          "progressTo": [
-            {
-              "destination": "SEGMENT-VEHICLE-INFORMATION"
-            }
-          ],
-          "fieldGroups": [
-            {
-              "groupCode": "GROUP-CONTACT-INFORMATION",
-              "groupTitle": "Contact Information",
-              "groupSubTitle": "",
-              "groupType": "basic",
-              "ariaLabel": "",
-              "helpText": "",
-              "isComplete": false,
-              "presentationOrder": 1,
-              "hidden": false,
-              "disabled": false,
-              "required": false,
-              "exposition": [],
-              "dataFields": [
-                {
-                  "fieldCode": "FIELD-FIRST-NAME",
-                  "fieldLabel": "First Name",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your first name",
-                  "presentationOrder": 1,
-                  "usage": "input",
-                  "hidden": false,
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "first-name",
-                  "maxLength": 50,
-                  "default": "",
-                  "value": "Wade",
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-LAST-NAME",
-                  "fieldLabel": "Last Name",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your last name",
-                  "presentationOrder": 1,
-                  "usage": "input",
-                  "hidden": false,
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "last-name",
-                  "maxLength": 50,
-                  "default": "",
-                  "value": "Testcase",
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-HOME-PHONE",
-                  "fieldLabel": "Phone Number",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your phone number",
-                  "presentationOrder": 2,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "phone-number",
-                  "default": "",
-                  "value": "(837) 897-6592"
-                },
-                {
-                  "fieldCode": "FIELD-EMAIL-ADDRESS",
-                  "fieldLabel": "Email Address",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your email address",
-                  "presentationOrder": 2,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "email-address",
-                  "maxLength": 100,
-                  "default": "",
-                  "value": "wade.testcase@fakeemail.com"
-                },
-                {
-                  "fieldCode": "FIELD-SSN",
-                  "fieldLabel": "SSN",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your SSN",
-                  "presentationOrder": 3,
-                  "hidden": true,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "SSN",
-                  "maxLength": 11,
-                  "default": "",
-                  "value": "777-66-6555",
-                  "presentationRules": [
-                    {
-                      "field": "FIELD-FICUS-AUTH-TYPE",
-                      "value": "Passwordless",
-                      "hidden": false,
-                      "required": true
-                    }
-                  ]
-                },
-                {
-                  "fieldCode": "FIELD-FICUS-AUTH-TYPE",
-                  "fieldLabel": "",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "",
-                  "presentationOrder": 3,
-                  "hidden": true,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "text",
-                  "maxLength": 30,
-                  "default": "",
-                  "value": "DlxAccount"
-                }
-              ]
-            },
-            {
-              "groupCode": "GROUP-SUBMIT-CONTACT-INFORMATION",
-              "groupTitle": "",
-              "groupSubTitle": "",
-              "groupType": "progress",
-              "ariaLabel": "",
-              "helpText": "",
-              "isComplete": false,
-              "presentationOrder": 2,
-              "hidden": false,
-              "disabled": false,
-              "required": true,
-              "exposition": [],
-              "dataFields": [
-                {
-                  "fieldCode": "FIELD-SUBMIT-CONTACT-INFORMATION",
-                  "fieldLabel": "",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "",
-                  "presentationOrder": 1,
-                  "hidden": false,
-                  "usage": "progress",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "single-select",
-                  "maxLength": 30,
-                  "default": "save",
-                  "value": "",
-                  "options": [
-                    {
-                      "order": 1,
-                      "label": "BACK",
-                      "value": "back",
-                      "hidden": false,
-                      "disabled": false
-                    },
-                    {
-                      "order": 2,
-                      "label": "SAVE AND CONTINUE",
-                      "value": "save",
-                      "hidden": false,
-                      "disabled": false
-                    }
-                  ],
-                  "exposition": []
-                }
-              ]
-            }
-          ],
-          "fieldGroupCount": 2,
-          "sectionNumber": 1,
-          "segmentNumber": 1,
-          "visited": false
+# InsuranceApp (Part 3 of 8)
+
+> **Generated by Analyzer (Platform Scan)** / 2026-12-07T23:09:31.402Z
+> Part: **3 of 8** / Files in this part: **112** (Total project files: **386**)
+> Part Size: **817.6 KB** / Lines: **19,785** / Characters: **837,187**
+
+## Directory Structure (Part 3/8)
+
+```
+.
+    src/controllers/
+         DirectToConsumerController.ts
+         DocumentsController.ts
+         ExternalController.ts
+         InfoController.ts
+         PaymentsController.ts
+         ServicesController.ts
+         TokenController.ts
+         VoiceController.ts
+    src/eventhub/
+       - EntitystateHubProducer.ts
+    src/events/handlers/
+         CoreProductCreated.ts
+         CoreProductUpdated.ts
+         InsuranceAppStartedEventHandler.ts
+         InsuranceFormCreated.ts
+         InsuranceFormUpdated.ts
+    src/events/handlers/_test__/
+         InsuranceFormCreated.test.ts
+         InsuranceFormUpdated.test.ts
+    src/events/models/
+         CoreProduct.ts
+         DBMap.ts
+         InsuranceApplicationSegmentTemplate.ts
+         InsuranceApplicationTemplate.ts
+         InsuranceForm.ts
+         InsuranceFormResponse.ts
+     src/events/models/_test__/
+         InsuranceApplicationSegmentTemplate.test.ts
+         InsuranceApplicationTemplate.test.ts
+         InsuranceForm.test.ts
+         InsuranceFormResponse.test.ts
+    src/events/utils/
+        MicroserviceAxios.ts
+    src/models/
+         Actions.ts
+         AgentLicense.ts
+         AppExperience.ts
+         AppLanguageRecord.ts
+         AppNavigationResponse.ts
+         AppResult.ts
+         CaptchaAction.ts
+         CasUpdateResult.ts
+         DataFieldInventory.ts
+         InsuranceApp.ts
+         InsuranceAppResponse.ts
+         InsuranceAppstartRequest.ts
+         InsuranceAppstates.ts
+         InsuranceBasic.ts
+         InsuranceInfo.ts
+         InsuranceInfoInsuranceofficer.ts
+         InsuranceSegment.ts
+         InsuranceSegmentJsonobj.ts
+         InsuranceSummaryResponse.ts
+         LogData.ts
+         NavigationModes.ts
+         NavigationRequest.ts
+         ReadonlySegmentCode.ts
+     src/models/components/
+         Address.ts
+         BannerNotification.ts
+         DataField.ts
+        DataFieldoption.ts
+         DestinationItem.ts
+         DestinationRule.ts
+         DisplayRule.ts
+         Exposition.ts
+         ExternalApplication.ts
+         FieldGroup.ts
+         GroupType.ts
+         InsuranceAppDataValue.ts
+         InsuranceFormInfo.ts
+         ModalInformation.ts
+         PresentationRule.ts
+         ProductInfo.ts
+         Progress.ts
+         ProgressItem.ts
+         ProgressItemSegment.ts
+         ProgressTo.ts
+         SubstitutionItem.ts
+         SubstitutionRule.ts
+         TenantInfo.ts
+         ValueRule.ts
+         ValueRuleUses.ts
+    src/models/eventHub/
+        EventTypes.ts
+    src/models/payment/
+         ChaseProcessedPaymentResponse.ts
+         PaymentCollectionUrlRequest.ts
+    src/models/voice/
+         GetCurrentVoiceEventStatusResponse.ts
+         GetVoiceSessionResponse.ts
+         GetVoiceVendorStatusResponse.ts
+         StartVoiceSessionRequest.ts
+         StartVoiceSessionResponse.ts
+         UpdateVoiceSessionCallbackRequest.ts
+         UpdateVoiceSessionCallbackResponse.ts
+         VoiceSessionMetadata.ts
+     src/orchestrators/
+         Applicationorchestrator.ts
+         Documentorchestrator.ts
+         Paymentorchestrator.ts
+    src/orchestrators/_tests__/
+        Applicationorchestrator.private.test.ts
+         Applicationorchestrator.voiceResume.test.ts
+    src/repositories/
+         AppLanguageRepo.ts
+         InsuranceAppRepo.ts
+         InsuranceSegmentRepo.ts
+    src/repositories/__test__/
+        AppLanguageRepo.test.ts
+     src/routes/
+         Routes.ts
+    src/services/
+         AgentService.ts
+         InsuranceAppService.ts
+         KeyVaultService.ts
+         TokenService.ts
+         VoicesignatureService.ts
+    src/services/_tests_/
+         AgentService.test.ts
+         InsuranceAppService-RiderFrequency.test.ts
+         InsuranceAppService-ValidateRiderFields-CEQv2.test.ts
+         InsuranceAppService-ValidateTobacco.test.ts
+         InsuranceAppService-Validations.test.ts
+         InsuranceAppService-ValidEmail.test.ts
+         InsuranceAppService.test.ts
+         KeyVaultService.test.ts
+         TokenService.test.ts
+        VoicesignatureService.test.ts
+    src/utils/dynamic_fields/__tests__/
+         ApplicantCertHandler.test.ts
+```
+
+## File Contents
+
+### 61. ‘InsuranceApp/src/controllers/DirectToConsumerController.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/controllers/DirectToConsumerController.ts" type=".ts" size="9050" lines="259" chars="9050" -->
+   'ts
+import type { MicroserviceRequest, MicroserviceResponse } from 'cmfg-dlx-common';
+import { getCorrelationId, getUserFromJwt, logger, responseBuilder } from 'cmfg-dlx-common';
+import { getRoleFromJwt } from '../utils/Authorizationutils.js';
+import { dlxTenantApiclient } from '../utils/DlxTenantApiclient.js';
+
+import { AppExperience } from '../models/AppExperience.js';
+import * as applicationorchestrator from '../orchestrators/Applicationorchestrator.js';
+
+// Update a Insurance Application segment data, and return next segment
+     - saveMode: default="all", "none" = no save, just echo back, "all" = update all segments
+     - section: default=undefined, next section to progress to
+    - segment: default=undefined, next segment to progress to
+export const handleNavigationRequest = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(reg, res);
+    const { id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId);
+    const { insuranceAppId } = reg.params;
+    const sessionId = req.header('X-SESSION-ID');
+
+    const logData = {
+        correlationId: corrId,
+        tenantId,
+        schema,
+        insuranceAppId,
+        sessionId,
+    };
+
+logger.info('PuT /v1/public/insurance-application-data/${insuranceAppId}', { ip: req.ip,...logData });
+
+    if (undefined === sessionId ll sessionId.length < 1) {
+        logger.warn('WARN - Session ID not specified', logData);
+        return responseBuilder.NotFound(res):
+    }
+
+    try {
+        return await applicationorchestrator.updateInsuranceApp(
+            req,
+            res,
+            AppExperience.DIRECT_TO_CONSUMER,
+            'handleNavigationRequest',
+            logData
+        };
+    } catch (err){
+logger.error('ERRoR - handling navigation request', { error: err, errorMsg: err.message, ...logData });
+    }
+    return responseBuilder.InternalServerError(res);
+};
+
+export const getInsuranceAppCurrentstate = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(req, res);
+    const { id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId);
+    const { insuranceAppId, redirectId } = req.params;
+    const sessionId = req.header('X-SESSION-ID');
+
+    const logData: Record<string, unknown> = {
+        correlationId: corrId,
+        tenantId,
+        schema,
+        insuranceAppId,
+        redirectId,
+        sessionId,
+    };
+
+    if (redirectId){
+        logger.info('GET /v1/public/started-insurance-applications/{redirectIdy', logData);
+    else{
+logger.info('GET /v1/public/insurance-applications/{insuranceAppIdy', { ip: req.ip, ...logData });
+        if (undefined === sessionId ll sessionId.length < 1) {
+            logger.warn('WARN - Session ID not specified', logData);
+            return responseBuilder.NotFound(res);
         }
-      },
-      {
-        "progressItemCode": "PROGRESS-REDEMPTION-INFO",
-        "visited": true,
-        "prefilled": false,
-        "prefillSources": null,
-        "confirmationExpositionJSON": "[]",
-        "segmentHash": "6dda08c063b080782a6adeb9be7345ac18bd7eb6",
-        "createdBy": null,
-        "updatedBy": null,
-        "segmentId": "C8791C73-7DAD-428F-8147-6442BD545791",
-        "insuranceAppId": "53B16238-AF92-4402-9CD6-43301467B1AC",
-        "sectionNumber": 1,
-        "segmentNumber": 2,
-        "segmentCode": "SEGMENT-CONTACT-INFORMATION-WITH-ADDRESS",
-        "hidden": false,
-        "required": false,
-        "completed": true,
-"segmentJSON": "{\"segmentCode\": \"SEGMENT-CONTACT-INFORMATION-WITH-ADDRESS\",\"segmentTitle\":\"ContactInformation\",\"segmentSubTitle\":\"\",\"navigationTitle\":\"ContactInformation\",\"ariaLabel\":\"\",\"helpText\":\"\",\"progressItemCode\":\"PROGRESS-REDEMPTION-INFo\",\"isComplete\":true,\I"presentationorder\":2,\"hidden\":false,I"optional\":true,\"required\":false,\"prefilled\":false,\"prefillsource\":\"\",\"exposition\":[l,\"postExposition\":[],\"fieldGroups\":[{\"groupCode\":\"GROUP-CONTACT-INFORMATION\",I"groupTitle\":\"ContactInformation\",\"groupsubTitle\":\"\",I"groupType\":\"basic\",\"arialabel\":\"\",\"helpText\":\"\",\"isComplete\":false,I"presentationorder\":1,\"hidden\":false,\"disabled\":false,\"required\":false,\"exposition\":[],\"dataFields\":[{\"fieldCode\":\"FIELD-FIRST-NAME\",I"fieldLabel\":\"FirstName\",I"arialabel\":\"\",\"helpText\":\"\",\"placeholder\":\"Enter your first name\",I"presentationorder\":1,\"usage\":\"input\",\"hidden\":false,\"disabled\":false,I"required":true,I"fieldtypel":\"first-name\", I"maxlength!":5o,I"default\":\"}",I"value\":I"Wade\", I"exposition\":[l}, {\"fieldCode\":\"FIELD-LAST-NAME\",\"fieldLabel\":\"LastName\",\"arialabel\":\"\",\"helpText\":\"\",\"placeholder\":\"Enter your last name\",\"presentationorder\":1,\"usage\":\"input\",\"hidden\":false,\"disabled\":false,\"required\":true, \"fieldtype\":\"last-name\", I"maxlength\":5o,I"default\":\"}",I"value\":\"Testcase\",\"exposition\":[]}, {\"fieldCode\":\"FIELD-HOME-PHONE\",\"fieldLabel\":\"PhoneNumber\", \"arialabel\":\"}",\"helpText\":\"}", \"placeholder\":\"Enter your phone number\",\"presentationorder\":2,\"hidden\":false,\"usage\":\"input\",\"disabled\":false, \"required\":true,\"fieldType\":\"phone-number\", \"default\":\"\","value\":\"(837) 897-6592\"},{\"fieldCode\":\"FIELD-EMAIL-ADDRESS\",\"fieldLabel\":\"EmailAddress\",\"ariaLabel\":\"\", \"helpText\":\"\", \"placeholder\":\"Enter your email address\",\"presentationorder\":2,I"hidden\":false,\"usage\":\"input\",\"disabled\":false, \"required\":true,\"fieldType\":\"email-address\", \"maxLength\":1oo, \"default\":\"}", \"value\":\"wade.testcase@fakeemail.com\"}.{\"fieldCode\":\"FIELD-SsN\",\"fieldlabel\":\"ssN\",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"Enter yourSsn\",\"presentationorder\":3,\"hidden\":true,\"usage\":\"input\",\"disabled\":false,\"required\":false, \"fieldType\":\"ssn\",I"maxlength\":11,I"default\":\"}",\"value\":\"777-66-6555\",\"presentationRules\":[{\"field\":\"FIELD-FICUS-AUTH-TYPE\",I"value\":\"Passwordless\",I"hidden\":false,I"required\":true}l,{\"fieldCode\":\"FIElD-FICUS-AUTH-TYPE\",\"fieldlabel\":\"}", \"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"}",\"presentationorder\":3,\"hidden\":true,\"usage\":\"input\",\"disabled\":false,\"required\":false,\"fieldType\":\"text\",I"maxlengthl":3o,I"default\":"}",I"value\":\"DlxAccountl"}]},{\"groupCode\":\"GROUP-MAIL-ADDRESS\",\"groupTitle\":\"MailingAddress\",I"groupsubtitle\":\"}",I"groupType\":\"basic\",\"arialabel\":\"}",\"helpText\":\"}",\"isComplete\":false,\"presentationorder\":2,\"hidden\":false,\"disabled\":false,\"required\":false,\"exposition\":[],\"dataFields\":[{\"fieldCode\":\"FIELD-MAILING-SAME-AS-CURR-ADDR\",\"fieldLabel\":\"Is this the same as your home address?\",\"arialabel\":\"}",I"helpText\":\"}",I"placeholder\":\"}", \"presentationorder\":1,I"hidden\":true,\"usage\":\"input\",I"disabled\":false, \"required\":true, \"fieldType\":\"single-select\",\"maxlength\":3o,\"default\":\"}", \"value":\"}",I"exposition\":[l,I"options\":[{\"hidden!":false, I"labell":\"Yes\", I"order\":1,\"value\":\"true\"}, {\"hidden\":false,\"label\":\"No\",\"order\":2,\"value\":\"false\"}]},{\"fieldode\":\"FIElD-MAIL-ADDR-LINE1\",\"fieldLabel\":\"StreetAddress\",\"arialabel\":\"\", \"helpText\":\"}", \"placeholder\":\"Enter street address\",\"presentationorder\":1,\"hidden\":false,I"usage\":\"input\",\"disabled\":false, \"required\":true,\"fieldType\":\"text\",\"maxlength\":60,\"default\":\"}",\"value\":\"5910 MineralPoint Rd\",\"exposition\":[]},{\"fieldCode\":\"FIELD-MAIL-ADDR-LINE2\",\"fieldlabel\":\"Apt/Unit\",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"Enterapt /unit\",I"presentationorder\":2,\"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":false, \"fieldType\":\"text\",I"maxlength\":3o,I"default\":\"}",I"value\":\"}",\"exposition\": []},{\"fieldCode\":\"FIELD-MAIL-ADDR-CITY\",\"fieldLabel\":\"City\",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"Entercity\",\"presentationorder\":3,\"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":true, \"fieldType\":\"text\",I"maxlengthl":25,I"default\":\"}",I"value\":\"Madisonl", I"exposition\": []},{\"fieldCode\":\"FIELD-MAIL-ADDR-STATE\",\"fieldLabel\":\"State\",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"Selectstate\",\"presentationorder\":4,I"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":true, \"fieldType\":\"single-select\",\"maxlength\":2, \"default\":\"}", \"value\":\"WI\",I"options\": [{\"order\":1,\"label\":\"Alabama\",\"value\":\"Al\"},{\"order\":2,I"labell":\"Alaskal", \"valuel":\"Akl"}.{\"order\":3,I"labell":\"Arizona\",\"value\":\"Az\"}.{\"order\":4,I"labell":\"Arkansas\",\"value\":\"AR"},{\"order\":5,\"label\":\"California\",\"value\":\"cAl"},{\"order\":6,I"labell":"Colorado\",I"value\":\"co"},{\"order\":7,I"labell":\"Connecticut\",I"value\":\"ct\"}.{\"order\":8,\"label\":\"Delaware\",\"value\":\"DE\"},{\"order\":9,\"labell":\"District ofColumbia\",\"value\":\"Dcl"},{\"order\":1o,I"labell":\"Florida\",\"value\":\"Fl\"},{\"order\":11,I"labell":\"Georgia\",\"value\":\"GAl"},{\"order\":12, I"labell":\"Hawaii\",\"value\":\"HI\"}.{\"order\":13, I"labell":\"Idaho\", \"value\":\"ID\"}, {\"order\":14,\"label\":\"Illinois\",\"value\":\"Il\"}.{\"order\":15,\"label\":\"Indiana\",\"value\":\"In"},{\"order\":16, I"labell":\"Iowal", \"value\":\"IAl"}.{\"order\":17, I"labell":\"Kansas\",I"value\":\"ks\"}.{\"order\":18, I"labell":\"Kentucky\",I"value\":\"ky\"}.{\"order\":19,I"labell":\"Louisiana\",\"value\":\"lAl"},{\"order\":2o, I"labell":\"Mainel", \"valuel":\"MEl"}.{\"order\":21, I"labell":\"Maryland!",I"value\":\"MD!"}.{\"order\":22, I"labell":\"Massachusetts\", \"value\":\"MAl"}.{\"order\":23,I"labell":\"Michigan\",\"value\":\"MI\"}.{\"order\":24, I"labell":\"Minnesota\",I"value\":I"Mn!"}.{\"order\":25,I"labell":\"Mississippi\",I"value\":\"ms\"},{\"order\":26, I"labell":\"Missouril",I"value\":\"mo\"}.{\"order\":27, I"labell":\"Montana\",I"value\":\"MT"}, {\"order\":28, I"labell":\"Nebraska\",I"value\":\"nE\"}.{\"order\":29, I"labell":\"Nevada\", \"value\":\"Nv"},{\"order\":30, I"labell":\"New Hampshire\",I"value\":\"nH!"},{\"order\":31, \"labell":\"New Jersey\", I"value\":\"NJ\"},{\"order\":32, I"labell":\"New Mexico\",I"value\":I"nm\"},{I"order\":33, I"label\":\"NewYork\",I"value\":I"ny\"},{l"order\":34, I"label":\"North Carolina\",I"value\":I"nc\"},{\"order\":35, I"labell":\"North Dakota\", I"valuel":\"ND\"}, {\"order\":36, I"labell":\"ohiol", \"valuel":\"oHl"},.{\"order\":37, \"label\":\"oklahoma\",\"value\":\"ok\"}.{\"order\":38, I"labell":\"oregonl",I"value\":\"oRl"}.{\"order\":39, I"label\":\"Pennsylvania\", I"value\":\"PAl"},{\"order\":40,\"label\":\"RhodeIsland\",\"value\":\"RIl"},{\"order\":41,I"labell":\"South Carolinal", \"valuel":\"sci"},{\"order\":42, I"labell":\"South Dakotal", I"valuel":\"SD\"}, {\"order\":43, I"labell":\"Tennessee\",I"value\":\"tn!"}, {\"order\":44, I"labell":\"Texasl", I"valuel":\"txl"}, {\"order\":45, I"labell":\"Utahl", \"valuel":\"Utl"}, {\"order\":46, I"labell":\"Vermont!",I"value\":\"vt!"}, {\"order\":47,I"labell":\"Virginia\",\"value\":\"VAl"},{\"order\":48, I"labell":\"Washington\",\"value\":\"wAl"},{\"order\":49,\"label\":\"WestVirginial", \"valuel":\"wvi"},{\"order\":5o,I"labell":\"Wisconsin!",I"value\":\"wIl"},{\"order\":51, I"labell":\"wyoming\",\"value\":\"wy\"}],I"expositionl":[l}.{\"fieldCode\":\"FIELD-MAIL-ADDR-ZIP-CODE\",\"fieldLabel\":\"ZIPCode\",\"arialabel\":\"}",\"helpText\":\"\",\"placeholder\":\"Enter ZIP code\",\"presentationorder\":5,\"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":true, \"fieldtype\":\"zip-code\", I"maxlength\":10,I"default\":\"}",I"value\":\"53705\", I"exposition\": [l}.{\"fieldCode\":\"FIELD-MAIL-ADDR-CouNTRY\", \"fieldlabel\":\"Country\", \"arialabel\":\"}",\"helpText\":\"}",I"placeholder\":\"}",\"presentationorder\":5,I"hidden\":true,I"usage\":\"input\",I"disabled\":false, \"required\":true,\"fieldType\":\"text\", I"maxlength\":35, I"default\":\"us\", I"valuel":\"us\", I"exposition\":[}]},{\"grOupCode\" :\"GROUP-SUBMIT-CONTACT-INFORMATION-WITH-ADDREss\",I"groupTitle\":\"\",\"groupSubTitle\":\"\",I"groupType\":\"progress\", I"arialabel\":\"\",\"helpText\":\"\",\"isComplete\":false,\"presentationorder\":3,\"hidden\":false,\"disabled\":false,I"required\":true,\"exposition\":[],\"dataFields\":[{\"fieldCode\":\"FIELD-SUBMIT-CONTACT-INFORMATION-WITH-ADDREss\",\"fieldlabel\":\"}",\"arialabel\":\"}", \"helpText\":\"}",\"placeholder\":\"}",\"presentationorder\":1,I"hidden\":false,\"usage\":\"progress\",\"disabled\":false, I"required\":false,\"fieldType\":\"single-select\", I"maxlength":30, I"defaultl":\"save\",I"value\":\"save\",I"options\": [{\"order\":1,\"label\":\"BAck\",\"value\":\"back\",I"hidden\":false,\"disabled\":false},{\"order\":2,\"label\":\"SAVE AND CoNTINUE\",\"value\":\"save\",\"hidden\":false,I"disabled\":false}l,\"exposition\":[l}]}],\"fieldGroupCount\":3,\"sectionNumber\":1,\"segmentNumber\":2,\"visited\":true}",
-        "lastUpdated": "2024-06-24T19:13:46.067Z",
-        "segmentJsonObj": {
-          "segmentCode": "SEGMENT-CONTACT-INFORMATION-WITH-ADDRESS",
-          "segmentTitle": "Contact Information",
-          "segmentSubTitle": "",
-          "navigationTitle": "Contact Information",
-          "ariaLabel": "",
-          "helpText": "",
-          "progressItemCode": "PROGRESS-REDEMPTION-INFO",
-          "isComplete": true,
-          "presentationOrder": 2,
-          "hidden": false,
-          "optional": true,
-          "required": false,
-          "prefilled": false,
-          "prefillSource": "",
-          "exposition": [],
-          "postExposition": [],
-          "fieldGroups": [
-            {
-              "groupCode": "GROUP-CONTACT-INFORMATION",
-              "groupTitle": "Contact Information",
-              "groupSubTitle": "",
-              "groupType": "basic",
-              "ariaLabel": "",
-              "helpText": "",
-              "isComplete": false,
-              "presentationOrder": 1,
-              "hidden": false,
-              "disabled": false,
-              "required": false,
-              "exposition": [],
-              "dataFields": [
-                {
-                  "fieldCode": "FIELD-FIRST-NAME",
-                  "fieldLabel": "First Name",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your first name",
-                  "presentationOrder": 1,
-                  "usage": "input",
-                  "hidden": false,
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "first-name",
-                  "maxLength": 50,
-                  "default": "",
-                  "value": "Wade",
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-LAST-NAME",
-                  "fieldLabel": "Last Name",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your last name",
-                  "presentationOrder": 1,
-                  "usage": "input",
-                  "hidden": false,
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "last-name",
-                  "maxLength": 50,
-                  "default": "",
-                  "value": "Testcase",
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-HOME-PHONE",
-                  "fieldLabel": "Phone Number",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your phone number",
-                  "presentationOrder": 2,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "phone-number",
-                  "default": "",
-                  "value": "(837) 897-6592"
-                },
-                {
-                  "fieldCode": "FIELD-EMAIL-ADDRESS",
-                  "fieldLabel": "Email Address",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your email address",
-                  "presentationOrder": 2,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "email-address",
-                  "maxLength": 100,
-                  "default": "",
-                  "value": "wade.testcase@fakeemail.com"
-                },
-                {
-                  "fieldCode": "FIELD-SSN",
-                  "fieldLabel": "SSN",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter your SSN",
-                  "presentationOrder": 3,
-                  "hidden": true,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "SSN",
-                  "maxLength": 11,
-                  "default": "",
-                  "value": "777-66-6555",
-                  "presentationRules": [
-                    {
-                      "field": "FIELD-FICUS-AUTH-TYPE",
-                      "value": "Passwordless",
-                      "hidden": false,
-                      "required": true
-                    }
-                  ]
-                },
-                {
-                  "fieldCode": "FIELD-FICUS-AUTH-TYPE",
-                  "fieldLabel": "",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "",
-                  "presentationOrder": 3,
-                  "hidden": true,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "text",
-                  "maxLength": 30,
-                  "default": "",
-                  "value": "DlxAccount"
-                }
-              ]
-            },
-            {
-              "groupCode": "GROUP-MAIL-ADDRESS",
-              "groupTitle": "Mailing Address",
-              "groupSubTitle": "",
-              "groupType": "basic",
-              "ariaLabel": "",
-              "helpText": "",
-              "isComplete": false,
-              "presentationOrder": 2,
-              "hidden": false,
-              "disabled": false,
-              "required": false,
-              "exposition": [],
-              "dataFields": [
-                {
-                  "fieldCode": "FIELD-MAILING-SAME-AS-CURR-ADDR",
-                  "fieldLabel": "Is this the same as your home address?",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "",
-                  "presentationOrder": 1,
-                  "hidden": true,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "single-select",
-                  "maxLength": 30,
-                  "default": "",
-                  "value": "",
-                  "exposition": [],
-                  "options": [
-                    {
-                      "hidden": false,
-                      "label": "Yes",
-                      "order": 1,
-                      "value": "true"
-                    },
-                    {
-                      "hidden": false,
-                      "label": "No",
-                      "order": 2,
-                      "value": "false"
-                    }
-                  ]
-                },
-                {
-                  "fieldCode": "FIELD-MAIL-ADDR-LINE1",
-                  "fieldLabel": "Street Address",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter street address",
-                  "presentationOrder": 1,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "text",
-                  "maxLength": 60,
-                  "default": "",
-                  "value": "5910 Mineral Point Rd",
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-MAIL-ADDR-LINE2",
-                  "fieldLabel": "Apt/Unit",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter apt / unit",
-                  "presentationOrder": 2,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "text",
-                  "maxLength": 30,
-                  "default": "",
-                  "value": "",
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-MAIL-ADDR-CITY",
-                  "fieldLabel": "City",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter city",
-                  "presentationOrder": 3,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "text",
-                  "maxLength": 25,
-                  "default": "",
-                  "value": "Madison",
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-MAIL-ADDR-STATE",
-                  "fieldLabel": "State",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Select state",
-                  "presentationOrder": 4,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "single-select",
-                  "maxLength": 2,
-                  "default": "",
-                  "value": "WI",
-                  "options": [
-                    {
-                      "order": 1,
-                      "label": "Alabama",
-                      "value": "AL"
-                    },
-                    {
-                      "order": 2,
-                      "label": "Alaska",
-                      "value": "AK"
-                    },
-                    {
-                      "order": 3,
-                      "label": "Arizona",
-                      "value": "AZ"
-                    },
-                    {
-                      "order": 4,
-                      "label": "Arkansas",
-                      "value": "AR"
-                    },
-                    {
-                      "order": 5,
-                      "label": "California",
-                      "value": "CA"
-                    },
-                    {
-                      "order": 6,
-                      "label": "Colorado",
-                      "value": "CO"
-                    },
-                    {
-                      "order": 7,
-                      "label": "Connecticut",
-                      "value": "CT"
-                    },
-                    {
-                      "order": 8,
-                      "label": "Delaware",
-                      "value": "DE"
-                    },
-                    {
-                      "order": 9,
-                      "label": "District of Columbia",
-                      "value": "DC"
-                    },
-                    {
-                      "order": 10,
-                      "label": "Florida",
-                      "value": "FL"
-                    },
-                    {
-                      "order": 11,
-                      "label": "Georgia",
-                      "value": "GA"
-                    },
-                    {
-                      "order": 12,
-                      "label": "Hawaii",
-                      "value": "HI"
-                    },
-                    {
-                      "order": 13,
-                      "label": "Idaho",
-                      "value": "ID"
-                    },
-                    {
-                      "order": 14,
-                      "label": "Illinois",
-                      "value": "IL"
-                    },
-                    {
-                      "order": 15,
-                      "label": "Indiana",
-                      "value": "IN"
-                    },
-                    {
-                      "order": 16,
-                      "label": "Iowa",
-                      "value": "IA"
-                    },
-                    {
-                      "order": 17,
-                      "label": "Kansas",
-                      "value": "KS"
-                    },
-                    {
-                      "order": 18,
-                      "label": "Kentucky",
-                      "value": "KY"
-                    },
-                    {
-                      "order": 19,
-                      "label": "Louisiana",
-                      "value": "LA"
-                    },
-                    {
-                      "order": 20,
-                      "label": "Maine",
-                      "value": "ME"
-                    },
-                    {
-                      "order": 21,
-                      "label": "Maryland",
-                      "value": "MD"
-                    },
-                    {
-                      "order": 22,
-                      "label": "Massachusetts",
-                      "value": "MA"
-                    },
-                    {
-                      "order": 23,
-                      "label": "Michigan",
-                      "value": "MI"
-                    },
-                    {
-                      "order": 24,
-                      "label": "Minnesota",
-                      "value": "MN"
-                    },
-                    {
-                      "order": 25,
-                      "label": "Mississippi",
-                      "value": "MS"
-                    },
-                    {
-                      "order": 26,
-                      "label": "Missouri",
-                      "value": "MO"
-                    },
-                    {
-                      "order": 27,
-                      "label": "Montana",
-                      "value": "MT"
-                    },
-                    {
-                      "order": 28,
-                      "label": "Nebraska",
-                      "value": "NE"
-                    },
-                    {
-                      "order": 29,
-                      "label": "Nevada",
-                      "value": "NV"
-                    },
-                    {
-                      "order": 30,
-                      "label": "New Hampshire",
-                      "value": "NH"
-                    },
-                    {
-                      "order": 31,
-                      "label": "New Jersey",
-                      "value": "NJ"
-                    },
-                    {
-                      "order": 32,
-                      "label": "New Mexico",
-                      "value": "NM"
-                    },
-                    {
-                      "order": 33,
-                      "label": "New York",
-                      "value": "NY"
-                    },
-                    {
-                      "order": 34,
-                      "label": "North Carolina",
-                      "value": "NC"
-                    },
-                    {
-                      "order": 35,
-                      "label": "North Dakota",
-                      "value": "ND"
-                    },
-                    {
-                      "order": 36,
-                      "label": "Ohio",
-                      "value": "OH"
-                    },
-                    {
-                      "order": 37,
-                      "label": "Oklahoma",
-                      "value": "OK"
-                    },
-                    {
-                      "order": 38,
-                      "label": "Oregon",
-                      "value": "OR"
-                    },
-                    {
-                      "order": 39,
-                      "label": "Pennsylvania",
-                      "value": "PA"
-                    },
-                    {
-                      "order": 40,
-                      "label": "Rhode Island",
-                      "value": "RI"
-                    },
-                    {
-                      "order": 41,
-                      "label": "South Carolina",
-                      "value": "SC"
-                    },
-                    {
-                      "order": 42,
-                      "label": "South Dakota",
-                      "value": "SD"
-                    },
-                    {
-                      "order": 43,
-                      "label": "Tennessee",
-                      "value": "TN"
-                    },
-                    {
-                      "order": 44,
-                      "label": "Texas",
-                      "value": "TX"
-                    },
-                    {
-                      "order": 45,
-                      "label": "Utah",
-                      "value": "UT"
-                    },
-                    {
-                      "order": 46,
-                      "label": "Vermont",
-                      "value": "VT"
-                    },
-                    {
-                      "order": 47,
-                      "label": "Virginia",
-                      "value": "VA"
-                    },
-                    {
-                      "order": 48,
-                      "label": "Washington",
-                      "value": "WA"
-                    },
-                    {
-                      "order": 49,
-                      "label": "West Virginia",
-                      "value": "WV"
-                    },
-                    {
-                      "order": 50,
-                      "label": "Wisconsin",
-                      "value": "WI"
-                    },
-                    {
-                      "order": 51,
-                      "label": "Wyoming",
-                      "value": "WY"
-                    }
-                  ],
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-MAIL-ADDR-ZIP-CODE",
-                  "fieldLabel": "ZIP Code",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter ZIP code",
-                  "presentationOrder": 5,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "zip-code",
-                  "maxLength": 10,
-                  "default": "",
-                  "value": "53705",
-                  "exposition": []
-                },
-                {
-                  "fieldCode": "FIELD-MAIL-ADDR-COUNTRY",
-                  "fieldLabel": "Country",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "",
-                  "presentationOrder": 5,
-                  "hidden": true,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": true,
-                  "fieldType": "text",
-                  "maxLength": 35,
-                  "default": "US",
-                  "value": "US",
-                  "exposition": []
-                }
-              ]
-            },
-            {
-              "groupCode": "GROUP-SUBMIT-CONTACT-INFORMATION-WITH-ADDRESS",
-              "groupTitle": "",
-              "groupSubTitle": "",
-              "groupType": "progress",
-              "ariaLabel": "",
-              "helpText": "",
-              "isComplete": false,
-              "presentationOrder": 3,
-              "hidden": false,
-              "disabled": false,
-              "required": true,
-              "exposition": [],
-              "dataFields": [
-                {
-                  "fieldCode": "FIELD-SUBMIT-CONTACT-INFORMATION-WITH-ADDRESS",
-                  "fieldLabel": "",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "",
-                  "presentationOrder": 1,
-                  "hidden": false,
-                  "usage": "progress",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "single-select",
-                  "maxLength": 30,
-                  "default": "save",
-                  "value": "save",
-                  "options": [
-                    {
-                      "order": 1,
-                      "label": "BACK",
-                      "value": "back",
-                      "hidden": false,
-                      "disabled": false
-                    },
-                    {
-                      "order": 2,
-                      "label": "SAVE AND CONTINUE",
-                      "value": "save",
-                      "hidden": false,
-                      "disabled": false
-                    }
-                  ],
-                  "exposition": []
-                }
-              ]
-            }
-          ],
-          "fieldGroupCount": 3,
-          "sectionNumber": 1,
-          "segmentNumber": 2,
-          "visited": true
+    }
+
+    try
+        return await applicationorchestrator.readInsuranceApp(
+            req,
+            res,
+            AppExperience.DIRECT_TO_CONSUMER,
+             'getInsuranceAppCurrentstate',
+            logData
+        };
+    catch (err) {
+logger.error('ERRoR - reading application', { error: err, errorMsg: err.message, ...logData });
+    }
+    return responseBuilder.InternalserverError(res);
+};
+
+export const getInsuranceAppQuote = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(req, res);
+    const user = getUserFromJwt():
+    const  id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId);
+    const { insuranceAppId } = reg.params;
+    const sessionId = req.header('X-SESSION-ID');
+
+    const logData: Record<string, unknown> = {
+        correlationId: corrId,
+        actorId: user,
+        tenantId,
+        schema,
+        insuranceAppId,
+        sessionId,
+    };
+
+    logger.info('GET /v1/public/insurance-application-quote/{insuranceAppId}', logData);
+
+    if (undefined === sessionId ll sessionId.length < 1) {
+        logger.warn('WARN - Session ID not specified', logData);
+        return responseBuilder.NotFound(res):
+    }
+
+    try {
+        return await applicationorchestrator.readInsuranceAppQuote(
+            res,
+            AppExperience.DIRECT_TO_CONSUMER,
+            'getInsuranceAppQuote',
+            logData
+        };
+    } catch (err){
+logger.error('ERRoR - handling navigation request', { error: err, errorMsg: err.message, ...logData }):
+    }
+    return responseBuilder.InternalServerError(res):
+};
+
+export const getInsuranceAppSummary = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(reg, res);
+    const { id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId):
+    const sessionId = req.header('X-SESSION-ID');
+    const { insuranceAppId } = reg.params;
+
+    const logData: Record<string, unknown> = {
+        correlationId: corrId,
+        tenantId,
+        schema,
+        insuranceAppId,
+        sessionId,
+    };
+
+logger.info('GET /v1/public/insurance-application-summaries/{insuranceAppIdy', { ip: req.ip, ...logData });
+
+    // request requires that a session ID be provided, otherwise return 404 Not Found
+    if (undefined === sessionId ll I sessionId.length < 1) {
+        logger.warn('WARN - Session ID not specified', logData);
+        return responseBuilder.NotFound(res);
+    }
+
+    try
+        return await applicationorchestrator.readInsuranceAppSummary(
+            req.
+            res,
+            AppExperience.DIRECT_TO_CONSUMER,
+             'getInsuranceAppSummary',
+            logData
+        };
+    } catch (err){
+logger.error('ERRoR - handling navigation request', { error: err, errorMsg: err.message, ...logData });
+    }
+    return responseBuilder.InternalServerError(res);
+};
+
+// "Submit" an Insurance Application to Life Systems, for final processing
+export const submitInsuranceApplication = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(req, res);
+    const user = getUserFromJwt():
+    const  id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId);
+    const { insuranceAppId  = req.params;
+    const role = getRoleFromJwt();
+    const sessionId = req.header('X-SESSION-ID');
+
+    const logData: Record<string, unknown> = {
+        correlationId: corrId,
+        actorId: user,
+        tenantId,
+        schema,
+        insuranceAppId,
+        actorType: role,
+        sessionId,
+    };
+
+    logger.info('posT /v1/public/insurance-application-submissions/{insuranceAppIdy', { ip:
+
+    // request requires that a session ID be provided, otherwise return 4o4 Not Found
+    if (undefined === sessionId ll sessionId.length < 1) {
+        logger.warn('wARN - Session ID not specified', logData);
+        return responseBuilder.NotFound(res);
+    }
+
+    try {
+        return await applicationorchestrator.submitInsuranceApp(
+            req,
+            res,
+            AppExperience.DIRECT_TO_CONSUMER,
+            'submitInsuranceApplication',
+            logData
+        };
+    } catch (err){
+logger.error('ERRoR - submitting application to CASv2', { error: err, errorMsg: err.message, ...logData });
+    }
+    return responseBuilder.InternalServerError(res):
+};
+
+// Mark an Insurance Application as canceled by the user
+export const cancelInsuranceApplication = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(req, res);
+    const user = getUserFromJwt():
+    const  id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId);
+    const { insuranceAppId } = req.params;
+    const role = getRoleFromJwt();
+    const sessionId = req.header('X-SESSION-ID');
+    const reason = req.query.reason as string;
+
+    const logData: Record<string, unknown> = {
+        correlationId: corrId,
+        actorId: user,
+        tenantId,
+        schema,
+        insuranceAppId,
+        reason,
+        actorType: role,
+        sessionId,
+    };
+
+logger.info('PosT /v1/public/insurance-application-cancel/{insuranceAppId}', { ip: reg.ip,...logData });
+
+    if (undefined === sessionId ll sessionId.length < 1) {
+        logger.warn('WARN - Session ID not specified', logData);
+        return responseBuilder.NotFound(res);
+    }
+
+    try +
+        return await applicationorchestrator.cancelInsuranceApp(
+            req,
+            res,
+            AppExperience.DIRECT_TO_CONSUMER,
+            'cancelInsuranceApplication',
+            logData
+        };
+    } catch (err)
+logger.error('ERRoR - canceling application', { error: err, errorMsg: err.message, ...logData });
+    }
+    return responseBuilder.InternalServerError(res):
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 62. ‘InsuranceApp/src/controllers/DocumentsController.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/controllers/DocumentsController.ts" type=".ts" size="1639" lines="48" chars="1639" -->
+*'ts
+import type { MicroserviceRequest, MicroserviceResponse } from 'cmfg-dlx-common';
+import { getCorrelationId, logger, responseBuilder  from 'cmfg-dlx-common';
+import { dlxTenantApiclient } from '../utils/DlxTenantApiclient.js';
+import * as documentorchestrator from '../orchestrators/Documentorchestrator.js';
+import { AppExperience } from '../models/AppExperience.js';
+
+export const getDocumentContents = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(req, res);
+    const { appId, documentId } = req.params;
+    const { id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId);
+    const sessionId = req.header('X-SESSION-ID');
+
+    const logData = {
+        correlationId: corrId,
+        tenantId,
+        schema,
+        insuranceAppId: appId,
+        documentId,
+        sessionId,
+    };
+
+    logger.info('GET /applications/{appId}/documents/{documentId}/content', logData);
+
+    if (undefined === sessionId ll sessionId.length < 1) {
+        logger.warn('wARN - Session ID not specified', logData);
+        return responseBuilder.NotFound(res):
+    }
+
+    try
+        return await documentorchestrator.readDocumentContents(
+            res,
+            AppExperience.DIRECT_TO_CONSUMER,
+             'getDocumentContents',
+            logData
+        };
+    } catch (err){
+        logger.error('ERRoR - reading document contents for an application', {
+            error: err,
+            errorMsg: err.message,
+               .logData,
+        }];
+    }
+    return responseBuilder.InternalServerError(res):
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 63. ‘InsuranceApp/src/controllers/ExternalController.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/controllers/ExternalController.ts" type=".ts" size="11207" lines="271" chars="11207" -->
+   'ts
+import type { MicroserviceRequest, MicroserviceResponse } from 'cmfg-dlx-common';
+import { ApiError, getCorrelationId, logger, responseBuilder } from 'cmfg-dlx-common';
+import { v4 as uuidv4  from 'uuid';
+import { insuranceAppRepo } from '../repositories/InsuranceAppRepo.js';
+import type { LogData } from '../models/LogData.js';
+import type { Tenant } from '../utils/DlxTenantApiclient.js';
+import { dlxTenantApiclient } from '../utils/DlxTenantApiclient.js';
+
+import { AppExperience } from '../models/AppExperience.js';
+import * as agentApputils from '../utils/AgentApputils.js';
+import * as applicationorchestrator from '../orchestrators/Applicationorchestrator.js';
+import { ipaApiclient } from '../utils/InsuranceProviderAdapterApiclient.js';
+import { isMockIpaEnabled } from '../utils/Constants.js';
+
+// Starts an application with minimal info, then produces an event that the application wascreated,
+// and returns a URL that can be used to redirect the user to a form to complete the application
+[[
+/ If not called from "public" version of endpoint (see previous).
+   request should have a DLX JwT created by APIM and Token Management from the Ping JwT,
+   which our middleware must verify, and will look like this:
+[[ {
+     "sub": "",
+     "iss": "https://ficusdev1aks.cunamutual.com/ficusapi/token-management-service/v1",
+     "externalIss": "https://federation.cunamutual.com",
+     "correlationId":"0ebf8fa2-7900-4fbc-8a35-733b5c6c90eb",
+     "role":"Admin",
+     "accesslevel":"[{\"id\":1,I"name\":\"Admin\"}]",
+//"userAuthorizations": "{\"_userId\":null,\"_authzRoot\":{\"_name\":\"root\",\"_children\":[{\"_name\":\"*}",\"_children\":[{\"_name\":\"*}",\"_children\":[{\"_name\":\"*}",\"_children\":[{}"_name\":\"*}",\"_children}":[{\"_name}":\"*}"}]}]}]}]}]}}",
+     "accountType":"DlxAccount",
+     "loginSource": "AstrouI",
+     "systemId": "",
+     "iat": 1731456722,
+     "exp": 1731457022
+[[ }
+[[
+export const startInsuranceApplication = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(reg, res);
+    let tenantId = req.header('X-TENANT-ID'); // optional, if not defined, use "TruStage" tenant
+    const opName = 'startInsuranceApplication';
+
+    let logData: LogData = {
+        correlationId: corrId,
+        tenantId,
+    };
+
+    logger.info('PosT External Start App', { url: req.url, ...logData });
+
+    try {
+        const appExperiencestring: string = req.body?.appExperience?.toUpperCase() ?? 'DTc';
+        if(
+            appExperiencestring === undefined ll
+            !Object.values(AppExperience).includes(appExperiencestring as AppExperience)
+        } {
+            logger.warn('${opName} - invalid appExperience', {
+                correlationId: corrId,
+                appExperience: appExperiencestring,
+            }];
+return responseBuilder.BadRequest(res, [new ApiError('INVALID_APP_EXPERIENCE', 'Invalid appExperience.')J);
         }
-      },
-      {
-        "progressItemCode": "PROGRESS-REDEMPTION-INFO",
-        "visited": false,
-        "prefilled": false,
-        "prefillSources": null,
-        "confirmationExpositionJSON": "[]",
-        "segmentHash": "242fdd164c9cff0a890a9d390ccf5df5d048fdef",
-        "createdBy": null,
-        "updatedBy": null,
-        "segmentId": "3D393CBC-8640-4BB6-A994-B079DEED044A",
-        "insuranceAppId": "53B16238-AF92-4402-9CD6-43301467B1AC",
-        "sectionNumber": 1,
-        "segmentNumber": 3,
-        "segmentCode": "SEGMENT-VEHICLE-INFORMATION",
-        "hidden": true,
-        "required": false,
-        "completed": false,
-"segmentJSON": "{\"segmentCode\":\"SEGMENT-VEHICLE-INFORMATION\",\"segmentTitle\":\"Verify Vehicle Info\",\"segmentSubTitle\":\"\",\"navigationTitle\":\"Verify Vehicle Info\",\"ariaLabel\":\"\",\"helpText\":\"\",\"progressItemCode\":\"PROGRESS-REDEMPTION-INFo\",\"isComplete\":false,\"presentationorder\":3,\"hidden\":true,\"optional\":true,\"required\":false,\"prefilled\":false,\"prefillsource\":\"\",\"exposition\":[l,\"postExposition\":[],\"fieldGroups\":[{\"groupCode\":\"GROUP-VEHICLE-INFORMATION\",\"groupTitle\":\"VerifyVehicle[], \"fieldGroups\": [{\"groupCode\":\"GROUP-VEHICLE-INFORMATION\", \"groupTitle\":\"VerifyVehicleInformation\", I"groupSubTitle\":\"}",\"groupType\":\"basic\", \"arialabel\":\"}",\"helpText\":\"\",\"isComplete\":false,\"presentationorder\":1,\"hidden\":false,\"disabled\":false,\"required\":false,\"exposition\":[],\"dataFields\":[{\"fieldCode\":\"FIELD-FORM-CATEGORY\",\"hidden\":true, \"fieldLabel\":\"\",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"}",\"presentationorder\":, \"usagel":\"display\",\"disabled\":true,\"required\":false,\"fieldtypel":\"textl",I"default\":\"}", I"valuel":\"New\", I"presentationRules\": [l}, {\"fieldCode\":\"FIELD-LOS-PURPOSE\",\"fieldLabel\":\"LoanPurpose\",\"arialabel\":\"\",\"helpText\":\"}",\"presentationorder\":1, \"placeholder\":\"Selecta loan purpose\",\"hidden\":true, \"usage\":\"input\", \"disabled\":false,\"required\":false,\"fieldTypel":\"single-select-dropdown\",I"default\":\"}",I"value\":\"}", \"maxlength\":9o, \"options\":[{\"order\":1,\"label\":\"Dealer Purchase\",\"value\":\"Dealer Purchase\",\"hidden\":false},{\"order\":2,\"label\":\"Private Party Purchase\",\"value\":\"Private Party Purchase\",\"hidden\":false},{\"order\":3,\"label\":\"Lease Buyout\",\"value\":\"LeaseBuyout\", \"hidden!":false},.{\"order\":4,\"label\":\"Purchase\",\"value\":\"Purchase\",\"hidden\":false}l,\"presentationRules\":[{\"field\":\"FIELD-FORM-CATEGORY\", I"value\":\"Used\", I"hidden\":false, I"required\":true}.{\"field\":\"FIELD-FORM-CATEGORY\",\"value\":\"New\", \"hidden\":false, \"required\":true}]}.{\"fieldCode\":\"FIELD-PURCHASE-VEHICLE-VIN\",\"fieldLabel\":\"VIN(optional)\",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"EnterVIN\",\"presentationorder\":2,\"hidden\":false, \"usage\":\"input\",\"disabled\":false,\"required\":false,\"fieldType\":\"vin\", I"maxlength\":17,\"dataFieldsize\":2, I"default\":\"\", I"value\":\"\",\"presentationRules\":[{\"field\":\"FIELD-FORM-CATEGORY\",\"value\":\"Used\",\"dataFieldSize\":1},{\"field\":\"FIELD-FORM-CATEGORY\",\"value\":\"New\",\"dataFieldSize\":1}J},{\"fieldCode\":\"FIELD-VEHICLE-TYPE\",\"fieldLabel\":\"Vehicle Type\",\"ariaLabel\":\"Select a vehicle type\",\"helpText\":\"\",\"placeholder\":\"Select a vehicle type\",\"presentationorder\":2,\"hidden\":true,\"usage\":\"input\",\"disabled\":false,\"required\":false,\"fieldType\":\"single-select\", I"valuel":\"}",\"maxlengthl":9o,\"options\":[], \"presentationRules\":[{\"field\":\"FIELD-FORM-CATEGORY\",\"value\":\"Multi-Vehicle\",\"hidden\":false, \"required\":true}J},{\"fieldCode\":\"FIELD-PURCHASE-VEHICLE-YEAR\",\"fieldLabel\":\"Year(optional)\",\"arialabel\":\"\",\"helpText\":\"\",\"placeholder\":\"Select vehicle year\",\"presentationorder\":3,\"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":false,\"fieldType\":\"single-select\",I"maxlength\":30,\"options\":[{\"order\":1,\"label\":\"2024\",\"value\":\"2024\",\"hidden\":false}.{\"order\":2,I"label\":\"2023\", I"value\":\"2023\", \"hidden\":false}.{\"order\":3,I"label\":\"2022\", I"value\":\"2022\", \"hidden\":false}.{\"order\":4,I"label\":\"2021\",\"value\":\"2021\", \"hidden\":false}, {\"order\":5,I"label\":\"2020\",I"value\":\"2020\", \"hidden\":false}, {\"order\":6,\"label\":\"2019\",\"value\":\"2019\", \"hidden\":false}, {\"order\":7,\"label\":\"2018\",\"value\":\"2018\", \"hidden\":false},{\"order\":8,\"label\":\"2017\", I"value\":\"2017\", \"hidden\":false}.{\"order\":9,\"label\":\"2016\",I"value\":\"2016\", "hidden\":false}.{\"order\":10,\"label\":\"2015\", \"value\":\"2015\", \"hidden\":false}.{\"order\":11,I"labell":\"2014\", \"value\":\"2014\", \"hidden\":false}.{\"order\":12, I"label\":\"2013\", \"value\":\"2013\", \"hidden\":false}.{\"order\":13,I"label\":\"2012\", \"value\":\"2012\", \"hidden\":false}.{\"order\":14, I"labell":\"2011\", \"value\":\"2011\", \"hidden\":false}.{\"order\":15,I"labell":\"2010\", \"value\":\"2010\", \"hidden\":false}.{\"order\":16, I"labell":\"2009\", \"value\":\"2009\", \"hidden\":false}.{\"order\":17,I"labell":\"2008\", \"value\":\"2008\", \"hidden\":false}.{\"order\":18, I"labell":\"2007\", \"value\":\"2007\", \"hidden\":false}.{\"order\":19,I"labell":\"2006\", \"value\":\"2006\", \"hidden\":false}.{\"order\":20,\"label\":\"2005\", \"value\":\"2005\", \"hidden\":false}, {\"order\":21, I"label\":\"2004\", \"value\":\"2004\", \"hidden\": false}, {\"order\":22,I"label\":\"2003\", \"value\":\"2003\", \"hidden\": false}, {\"order\":23,I"label\":\"2002\", \"value\":\"2002\", \"hidden\": false}, {\"order\":24, I"label\":\"2001\", \"value\":\"2001\", \"hidden\": false}, {\"order\":25, I"label\":\"2000\", \"value\":\"2000\", \"hidden\": false}, {\"order\":26,\"label\":\"1999\",\"value\":\"1999\",\"hidden\":false}.{\"order\":27,\"label\":\"1998\",\"value\":\"1998\",\"hidden\":false}.{\"order\":28,\"label\":\"1997\",\"value\":\"1997\", \"hidden\":false}, {\"order\":29,\"label\":\"1996\",\"value\":\"1996\",\"hidden\":false}.{\"order\":30,I"labell":\"1995\", \"valuel":\"1995\", \"hidden\":false}, {\"order\":31,I"labell":\"1994\", \"valuel":\"1994\", \"hidden\":false}.{\"order\":32,I"labell":\"1993\", \"valuel":\"1993\", \"hidden\":false}, {\"order\":33, I"labell":\"1992\", \"valuel":\"1992\", \"hidden\":false}],\"default\":\"}",\"value":\"\"},{\"fieldCode\":\"FIELD-PURCHASE-VEHICLE-MAKE\",\"fieldLabel\":\"Make(optional)\",\"arialabel\":\"\",\"helpText\":\"\",\"placeholder\":\"Enter vehicle make\",\"presentationorder\":3,\"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":false, I"fieldtype\":\"text\",I"maxlength!":3o,I"defaultl":\"}",I"value\":\"}"}, {\"fieldCode\":\"FIELD-PURCHASE-VEHICLE-MODEL\",\"fieldLabel\":\"Model(optional)\",\"arialabel\":\"\",\"helpText\":\"\",\"placeholder\":\"Enter vehicle model\",\"presentationorder\":3,\"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":false,I"fieldtype\":"text\", I"maxlengthi":3o, I"default\":\"}",I"value\":\"}"}.{\"fieldCode\":\"FIELD-PURCHASE-VEHICLE-TRIM\",\"fieldLabel\":\"Trim(optional)\",\"arialabel\":\"\",\"helpText\":\"\",\"placeholder\":\"Enter vehicle trim\",\"presentationorder\":4,\"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":false, I"fieldtype\":\"text\",I"maxlength!":3o,I"defaultl":\"}",I"value\":\"}"}, {\"fieldCode\":\"FIELD-PURCHASE-VEHICLE-VALUE\",\"fieldLabel\":\"Estimated Value(optional)\",\"ariaLabel\":\"Enter estimated vehicle value\",\"helpText\":\"\",\"placeholder\":\"Enter estimated vehicle value\",I"presentationorder\":4,\"hidden\":false,\"usage\":\"input\",\"disabled\":false,\"required\":false,\"fieldType\":\"dollar-amount\", \"default\":\"}", \"maxlength\":3o,I"dataFieldsize\":1, \"value\":\"\"}.{\"fieldCode\" :\"FIELD-PURCHASE-VEHICLE-PRIcE\",\"fieldlabell":\"}",\"arialabel\":\"}",\"helpText\":\"}",\"placeholder\":\"}",\"presentationorder\":3, \"hidden\":true,\"usage\":\"input\",\"disabled\":false, \"required":false, \"fieldtype":"dollar-amountl", I"default\":\"}",I"maxlengthi":3o, I"value\":\"}"}, {\"fieldCode\":\"FIELD-PURCHASE-VEHICLE-MILEAGE\",\"fieldLabel\":\"Vehicle Mileage(optional)\",\"arialabel\":\"}\",\"helpText\":\"}",\"placeholder\":\"Enter vehicle mileage\",\"presentationorder\":4,\"hidden\":false, \"usage\":\"input\",\"disabled\":false,\"required\":false, \"fieldType\":\"integer\",\"maxlength\":3o,\"dataFieldsize\":1, "default\":\"}",\"value\": \"\"}J},{\"groupCode\" :\"GROUP-SUBMIT-VEHICLE-INFoRmATIoN\", \"groupTitle\":\"\", \"groupSubTitle\":\"\",\"groupType\":\"progress\",\"arialabell":\"}", \"helpText\":\"}", \"isComplete\":false,\"presentationorder\":2,\"hidden\":false, \"disabled\":false, \"required\":true,\"exposition\":[],\"dataFields\":[{\"fieldCode\":\"FIELD-SUBMIT-VEHICLE-INFoRMATIoN\",\"fieldlabel":\"",\"arialLabel\":\"}",\"helpText\":\"}",\"placeholder\":\"}",\"presentationorder\":1, \"hidden\":false,\"usage\":\"progress\", \"disabled\":false, \"required\":false, \"fieldType\":\"single-select\", I"maxlength!":3o, I"defaultl":I"savel",I"valuel":\"}",I"options\": [{\"order\":1,\"label\":\"BAck\",\"value\":\"back\", \"hidden\":false, I"disabledl":false},{\"order\":2, \"label\":\"SAVE AND CoNTINuE\",I"value\":\"save\",\"hidden\":false,\"disabled\":false}],\"expositionl":[]}]}],\"fieldGroupCount\":2,\"sectionNumber\":1, \"segmentNumber\":3,I"visited\":false}",
-        "lastUpdated": "2024-06-24T19:13:27.251Z",
-        "segmentJsonObj": {
-          "segmentCode": "SEGMENT-VEHICLE-INFORMATION",
-          "segmentTitle": "Verify Vehicle Info",
-          "segmentSubTitle": "",
-          "navigationTitle": "Verify Vehicle Info",
-          "ariaLabel": "",
-          "helpText": "",
-          "progressItemCode": "PROGRESS-REDEMPTION-INFO",
-          "isComplete": false,
-          "presentationOrder": 3,
-          "hidden": true,
-          "optional": true,
-          "required": false,
-          "prefilled": false,
-          "prefillSource": "",
-          "exposition": [],
-          "postExposition": [],
-          "fieldGroups": [
+
+        const appExperience: AppExperience = appExperiencestring as AppExperience;
+
+const tenant: Tenant I null = await dlxTenantApiclient.getTenant(corrId, tenantId, logData);
+        if (!tenant){
+            logger.error('ERRoR - Tenant Record Not Available', { tenantId, logData );
+            return responseBuilder.InternalServerError(res);
+        }
+tenantId = tenant.id; // assign actual tenant ID if the one passed was undefined and weare using Trustage
+
+        switch ((appExperience){
+            case AppExperience.AGENT_ASSISTED:
+                logData = {
+                     ..logData,
+                     ...(await agentApputils.getRequestContext(req, res)),
+                };
+                logger.info('sTART Agent-Assisted product application', { ...logData });
+                if(!isMockIpaEnabled()){
+                    // return 4o1 Unauthorized if agent not known
+                    if (!logData?.agentId){
+                        logger.warn('wARN - startAgentApp - Agent not known', { ...logData });
+                        return res.status(4o1).json({ error: 'Unauthorized: Agent not known' );
+                    }
+                }
+                break;
+            case AppExperience.DIRECT_TO_CONSUMER:
+            default:
+                break;
+        }
+
+        logData.tenantId = tenantId;
+        logData.schema = tenant.tenantSchema;
+        logData.contractNumber = tenant.contractNumber;
+        logData.tenantLegalName = tenant.legalName;
+        logData.tenantDefaultZip = tenant.defaultZipCode;
+        const partnerCode = req.body?.partner?.partnerCode;
+
+        if (!req.body?.partner?.contractNumber && partnerCode) {
+            try {
+                const hqResp = await ipaApiclient.getMetaData(corrId, partnerCode);
+                logger.info('getMetaData response received', { correlationId: corrId, hqResp });
+                if (hqResp?.result?.code === ) {
+                    const contractNumber = hgResp?.payload?.contractNumber;
+                    if (contractNumber){
+                        req.body.partner.contractNumber = contractNumber;
+                    }
+                }
+            } catch (err){
+                logger.warn('getMetaData call failed', {
+                    correlationId: corrId,
+                    error: err,
+                    errorMsg: err?.message,
+                }};
+                return responseBuilder.InternalServerError(res);
+            }
+        }
+
+return await applicationorchestrator.createInsuranceApp(req, res, appExperience, opName, logData);
+    catch(err){
+        logger.error('ERRoR - starting insurance application', {
+            error: err,
+            errorMsg: err.message,
+               .logData,
+        }];
+    }
+    return responseBuilder.InternalServerError(res):
+};
+
+// Get application status by External_Application_ID (CAs ID) - single app
+export const getApplicationstatusByExternalId = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(reg, res);
+    const { externalAppId } = req.params;
+
+    const logData = {
+        correlationId: corrId,
+        externalAppId,
+    };
+
+    logger.info('GET /v1/ext/external-insurance-applications/{externalAppIdy', logData);
+
+    try {
+const { id: tenantId, tenantSchema: schema } = await dlxTenantApiClient.getTenant(corrId);
+        Object.assign(logData, { tenantId, schema });
+const app = await insuranceAppRepo.getInsuranceAppByExternalIdAsync(corrId, schema, externalAppId);
+        if (!app?.insuranceAppId) {
+            logger.warn('Application not found', logData);
+            return responseBuilder.NotFound(res);
+        }
+
+        // Generate a fresh redirect ID for this query (single-use URL)
+        const newRedirectId = uuidv4();
+        const rowCount = await insuranceAppRepo.refreshRedirectIdAsync(
+            corrId,
+            schema,
+            app.insuranceAppId,
+            newRedirectId
+        };
+
+        if (rowCount !== 1){
+            logger.error('Failed to refresh redirect ID for application', {
+                  ..logData,
+                insuranceAppId: app.insuranceAppId,
+                rowCount,
+            }];
+            return responseBuilder.InternalServerError(res);
+        }
+
+        const pidParam = app.cobrandContractNumber ? '&pid=${app.cobrandContractNumber}' : -';
+        const respBody: any = {
+            applicationId: externalAppId,
+            url: ‘${process.env.REDIRECT_URL_BASE}?rid=${newRedirectId}${pidParam}',
+        };
+
+        logger.info('Generated fresh redirect URL for external ID query', {
+               .logData,
+            insuranceAppId: app.insuranceAppId,
+            newRedirectId,
+            recordstate: app.recordstate,
+        }];
+
+        res.set('content-type', 'application/json'):
+        return res.status(200o).send(respBody);
+    } catch (err){
+        logger.error('ERRoR - getApplicationStatusByExternalId', {
+            error: err,
+            errorMsg: err.message,
+            correlationId: corrId,
+            externalAppId,
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+// Get application statuses by External_Application_IDs (CAs IDs) - batch
+export const getApplicationstatusesByExternalIds = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(req, res);
+    const externalAppIds = req.body?.applicationIds ?? [l;
+
+    const logData = {
+        correlationId: corrId,
+        appCount: externalAppIds.length,
+    };
+
+    logger.info('PosT /v1/ext/external-insurance-applications', logData);
+
+    if (!Array.isArray(externalAppIds) ll externalAppIds.length === 0) {
+        logger.warn('Invalid or empty applicationIds array', logData);
+        return responseBuilder.BadRequest(res, [
+            new ApiError('INVALID_INPUT', 'applicationIds must be a non-empty array'),
+        ]];
+    }
+
+    try
+const  id: tenantId, tenantSchema: schema } = await dlxTenantApicClient.getTenant(corrId);
+        Object.assign(logData, { tenantId, schema );
+const apps = await insuranceAppRepo.getInsuranceAppsByExternalIdsAsync(corrId, schema,externalAppIds);
+
+        // Generate fresh redirect IDs for all apps and build response
+        const refreshResults = await Promise.all(
+            apps
+                .filter((app) => !!app.insuranceAppId)
+                .map(async (app) => {
+                    const newRedirectId = uuidv4();
+                    const rowCount = await insuranceAppRepo.refreshRedirectIdAsync(
+                        corrId,
+                        schema,
+                        app.insuranceAppId,
+                        newRedirectId
+                    ];
+
+                    if (rowCount !== 1){
+                        logger.error('Failed to refresh redirect ID for application in batch', {
+                               .logData,
+                            insuranceAppId: app.insuranceAppId,
+                            externalAppId: app.externalAppId,
+                             rowCount,
+                        }};
+                        return null;
+                    }
+
+const pidParam = app.cobrandContractNumber ?'&pid=${app.cobrandContractNumber}' : -';
+                    return {
+                        applicationId: app.externalAppId,
+                        url: '${process.env.REDIRECT_URL_BASE}?rid=${newRedirectId}${pidParam}',
+                    };
+                }}
+        };
+        const results = refreshResults.filter((r) => r !== null);
+
+logger.debug('Returned ${results.length) applications with fresh redirect URLs', logData);
+        res.set('content-type', 'application/json'):
+        return res.status(200).send(results);
+    } catch (err){
+        logger.error('ERRoR - getApplicationStatusesByExternalIds', {
+            error: err,
+            errorMsg: err.message,
+            correlationId: corrId,
+            appCount: externalAppIds.length,
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 64. ‘InsuranceApp/src/controllers/InfoController.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/controllers/InfoController.ts" type=".ts" size="3244" lines="73" chars="3244" -->
+ts
+[[
+// Controller for the /info support service endpoint.
+[[
+[[
+
+import type { MicroserviceRequest, MicroserviceResponse } from 'cmfg-dlx-common';
+import { responseBuilder } from 'cmfg-dlx-common';
+import ipaddr from 'ipaddr.js';
+
+import moment from 'moment';
+import pkgJson from '../utils/PackageInfo.js';
+
+class InfoController {
+    private readonly servicestartup = moment.utc(); // timestamp captured at startup (uTc)
+
+public getInfo = async (req: MicroserviceRequest, res: MicroserviceResponse): Promise<MicroserviceResponse> => {
+        let xff:
+        let xfp;
+        let xfh: any  undefined;
+
+        if (typeof req?.headers === 'string') {
+            xff = undefined;
+            xfp = undefined;
+            xfh = undefined;
+        else {
+            xff = req?.get('x-forwarded-for');
+            xfp = req?.get('x-forwarded-proto');
+            xfh = req?.get('x-forwarded-host');
+        }
+        let cleanIp: string I undefined;
+        if (req?.ip !== undefined) {
+            const addr = ipaddr.process(req?.ip);
+            cleanIp = addr.tostring();
+            if (addr.kind() === 'ipv6'){
+                if ((addr as ipaddr.IPv6).isIPv4MappedAddress()) {
+                    cleanIp = (addr as ipaddr.IPv6).toIPv4Address().toString();
+                }
+                if (addr.range()=== 'loopback'){
+                    cleanIp = '127.0.0.1'; // we're testing with localhost
+                }
+            }
+        }
+
+        const payload = {
+            name: pkgJson.name,
+            version: pkgJson.version,
+            apiVersion: pkgJson.apiVersion,
+            startTimestamp: this.servicestartup,
+allowPublicStartApp: process.enV.ALLOW_PUBLIC_START_APPLICATION ?? 'ERROR - Not Defined',
+            Vault: process.enV.KEY_VAULT_NAME ?? 'ERROR - Not Defined',
+            database: '$(process.env.DB_SERvER ?? 'Server Not Defined'} - $process.env.DB_NAME
+encryptionService:'${process.enV.DLX_ENCRYPTION_API_HOST}${process.enV.DLX_ENCRYPTION_API_BASE_PATH}',
+tenantManagementService:'${process.enV.DLX_TENANT_API_HOST}${process.enV.DLX_TENANT_API_BASE_PATH}',
+productManagementService:'${process.enV.DLX_PRODUCT_MGMT_API_HOST}${process.enV.DLX_PRODUCT_MGMT_API_BASE_PATH}',
+insuranceProviderAdapterService:'${process.env.IPA_API_HOST}${process.enV.IPA_API_BASE_PATH}',
+            redirectUrlBase: process.enV.REDIRECT_URL_BASE ?? 'ERROR - Not Defined',
+            redirectUrlMaxUses: process.env.REDIRECT_URL_MAX_USES ?? 'Not Defined (default 1)',
+redirectUrlExpirationSeconds: process.env.REDIRECT_URL_EXP_SECS ?? 'Not Defined(default 60)',
+inactivityTimeoutSeconds: process.enV.INACTIVITY_TIMEOUT_SECS ?? 'Not Defined(default 600)',
+            remoteIP: req?.connection?.remoteAddress,
+            host: req?.hostname,
+            path: req?.path,
+            xforwardedfor: xff ?? 'Not Defined',
+            xforwardedproto: xfp ?? 'Not Defined',
+            xforwardedhost: xfh ?? 'Not Defined',
+            calculatedIP: cleanIp ?? 'Not Defined',
+        };
+        return responseBuilder.Ok(res, payload);
+    };
+}
+
+export const infoController = new InfoController();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 65. ‘InsuranceApp/src/controllers/PaymentsController.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/controllers/PaymentsController.ts" type=".ts" size="3007" lines="84" chars="3007" -->
+ts
+/* eslint-disable class-methods-use-this */
+import type { MicroserviceRequest, MicroserviceResponse } from 'cmfg-dlx-common';
+o import { getCorrelationId, logger, responseBuilder  from 'cmfg-dlx-common';
+
+import { dlxTenantApiclient } from '../utils/DlxTenantApiclient.js';
+import * as paymentorchestrator from '../orchestrators/Paymentorchestrator.js';
+import { AppExperience } from '../models/AppExperience.js';
+
+class PaymentsController {
+    public getPublicCreditCardIFrame = async (
+        req: MicroserviceRequest,
+        res: MicroserviceResponse
+    ): Promise<MicroserviceResponse> => {
+        const corrId = getCorrelationId(req, res);
+const  id: tenantId, tenantSchema: schema } = await dlxTenantApicClient.getTenant(corrId);
+        const { insuranceAppId } = req.params;
+        const sessionId = req.header('X-SESSION-ID');
+
+        const logData = {
+            correlationId: corrId,
+            tenantId,
+            schema,
+            insuranceAppId,
+            sessionId,
+        };
+
+        if (undefined === sessionId ll sessionId.length < 1) {
+            logger.warn('WARN - Session ID not specified', logData);
+            return responseBuilder.NotFound(res);
+        }
+
+        try {
+            return await paymentorchestrator.getCreditCardPaymentIframe(
+                req,
+                res,
+                AppExperience.DIRECT_TO_CONSUMER,
+                 'getCreditCardPaymentIframe',
+                logData
+            };
+        } catch(err){
+logger.error('ERRoR - handling navigation request', { error: err, errorMsg: err.message, ...logData });
+        }
+        return responseBuilder.InternalServerError(res);
+    };
+
+    public getPublicCreditCardPaymentDetails = async (
+        req: MicroserviceRequest,
+        res: MicroserviceResponse
+    ): Promise<MicroserviceResponse> => {
+        const corrId = getCorrelationId(req, res);
+const { id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId);
+        const { insuranceAppId } = req.params;
+        const sessionId = req.header('X-SESSION-ID');
+
+        const logData = {
+            correlationId: corrId,
+            tenantId,
+            schema,
+            insuranceAppId,
+            sessionId,
+        };
+
+        if (undefined === sessionId ll sessionId.length < 1) {
+            logger.warn('WARN - Session ID not specified', logData);
+            return responseBuilder.NotFound(res);
+        }
+
+        try {
+            return await paymentorchestrator.getCreditCardPaymentDetails(
+                req,
+                res,
+                AppExperience.DIRECT_TO_CONSUMER,
+                'getCreditCardPaymentDetails',
+                logData
+            };
+        }catch(err){
+logger.error('ERRoR - handling navigation request', { error: err, errorMsg: err.message, ...logData }):
+        }
+        return responseBuilder.InternalServerError(res);
+    };
+}
+
+export const paymentsController = new PaymentsController();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 66. ‘InsuranceApp/src/controllers/ServicesController.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/controllers/ServicesController.ts" type=".ts" size="10884" lines="208" chars="10882" -->
+ts
+/* eslint-disable class-methods-use-this */
+import type { MicroserviceRequest, MicroserviceResponse  from 'cmfg-dlx-common';
+import { ApiError, logger, getCorrelationId, responseBuilder } from 'cmfg-dlx-common';
+import { AppResult, appResultCode } from '../models/AppResult.js';
+import { ipaApiclient } from '../utils/InsuranceProviderAdapterApiclient.js';
+import { MemoryCache } from '../utils/MemoryCache.js';
+import { responseBuilderwithAppResult } from '../utils/ResponseBuilderWithAppResult.js';
+
+class ServicesController {
+    public readonly memoryCache = new MemoryCache(); // public for unit testing
+
+    public getRoutingNumberFIInfo = async (
+        req: MicroserviceRequest,
+        res: MicroserviceResponse
+    ): Promise<MicroserviceResponse> => {
+        const corrId = getCorrelationId(req, res);
+        const opName = 'Get Routing Number FI Info';
+        const routingNumber = reg.params.routingNumber as string:
+
+        logger.info(opName, { correlationId: corrId, routingNumber });
+
+        // check 9 digit Routing Number starts with allowed two digit combination (01-12, 21-32)
+         // The digits are assigned as follows:
+        // oo is used by the United States Government
+// o1 through 12 are the "normal" routing numbers, and correspond to the 12 Federal Reserve Banks. For example, 0260-0959-3 is the routing number for Bank of America incomingwires in New York, with the initial "o2" indicating the Federal Reserve Bank of New York.
+// 21 through 32 were assigned only to thrift institutions (e.g. credit unions and savings banks) through 1985, but are no longer assigned (thrifts are assigned normal 01-12numbers). Currently they are still used by the thrift institutions, or their successors, andcorrespond to the normal routing number, plus 20. (For example, 2260-7352-3 is the routingnumber for Grand Adirondack Federal Credit Union in New York, with the initial "22" corresponding to "o2" (New York Fed) plus "2o" (thrift).)
+// 61 through 72 are special purpose routing numbers designated for use by non-bank payment processors and clearinghouses and are termed Electronic Transaction Identifiers (ETIs).and correspond to the normal routing number, plus 6o.
+        // 80 is used for traveler's checks
+        if (routingNumber.length === 9) {
+const isValidRoutingNumber = /^[0,2][1-9]\d{7}$|^[1,3][0-2j\d{7}$/.test(routingNumber);
+            if(!isValidRoutingNumber){
+logger.warn('${opName} - Disallowed routing number (does not start with 01-12 or 21-32)',{
+                    correlationId: corrId,
+                    routingNumber,
+                }};
+// build a response payload similar to the payloads returned by the Partner API for invalid parameter values
+                const payload = {
+                    type: 'https://api.trustage.com/docs/errors/types#RoutingNumberNotAllowed',
+                    title: 'we cannot process payments from this financial institution.',
+                    status: 404,
+detail: 'Sorry, we can"t process payments from this financial institution. Please choose a different financial institution or change your payment method.',
+                    instance: -',
+                    disallowed: true,
+                };
+                return responseBuilder.Ok(res, payload);
+            }
+        }
+
+        try {
+            // Request FI info for Routing Number from Insurance Provider Adapter (IPA)
+            const response = await ipaApiclient.getRoutingNumberFIInfo(corrId, routingNumber):
+logger.info('${opName} - Response', { correlationId: corrId, routingNumber, response });
+
+              example (response.status = 200):
+
+                 "name": "JPMORGAN CHASE BANK, NA",
+                 "addressLine1": "10430 HIGHLAND MANOR DRIVE",
+                 "city": "TAMPA",
+                 "state": "FL",
+                 "p0stalCode": "336100000",
+                 "phoneNumber":"8006777477"
+
+
+               or (response.status = 40o)
+
+                 "type": "https://api.trustage.com/docs/errors/types#ValidationError",
+                 "title": "Request validation failed",
+                 "status": 400,
+                 "instance": "urn:cmfg:partnerapi:0HN5D7H9JGP02:00000002",
+                 "validationErrors":[
+
+//"type": "https://api.trustage.com/docs/errors/validation-types#FormatError",
+I/ "title": "The field is an incorrect type or not in the required format.",
+                         "detail": "Routing number must be 9 digits.",
+                         "propertyName": "routingNumber"
+
+
+
+               or (response.status = 404)
+
+                 "type": "https://api.trustage.com/docs/errors/types#RoutingNumberNotFound",
+// "title": "The supplied routing number is not associated with a banking institution.",
+                 "status": 404,
+                 "detail": "Routing number '251481615' was not found.",
+                 "instance": "urn: cmfg: partnerapi: 0HN5D6ERJ2AQC: 00000002"
+
+
+            // Return info
+            return responseBuilder.Ok(res, response);
+        } catch (err){
+logger.error('ERRoR - ${opName} - Insurance Provider Adapter Service Error: $err.message}',{
+                correlationId: corrId,
+                routingNumber,
+                errorCode: 'ERR_CANNOT_READ_ROUTING_NUMBER_INFO',
+            }];
+            if (err?.message?.toLowerCase()?.includes('request validation failed')) {
+                logger.warn('wARN - ${opName} request validation failed: ${err.message}', {
+                    correlationId: corrId,
+                    routingNumber,
+                }};
+                return responseBuilder.BadRequest(res, [
+new ApiError('ERR_INVALID_DATA', 'Routing number must be 9 digits', 'routingNumber'),
+                ]};
+            }
+        }
+
+        // Return 5o0 error response
+        return responseBuilder.InternalServerError(res);
+    };
+
+    public getPartnerInfo = async (
+        req: MicroserviceRequest,
+        res: MicroserviceResponse
+    ): Promise<MicroserviceResponse> => {
+        const corrId = getCorrelationId(req, res);
+        const opName = 'Get Partner Info';
+        const contractNumber = req.params.contractNumber as string;
+
+        logger.info(opName, { correlationId: corrId, contractNumber );
+
+        if (!contractNumber |」 contractNumber.length !== 8) {
+logger.error(opName, { message: -"contractNumber" is a required parameter', corrId
+            return responseBuilder.BadRequest(res, [
+new ApiError('ERR_MISSING_CONTRACT_NUMBER', -"contractNumber" is a required parameter'),
+            ]];
+        }
+
+        try {
+            const response = await ipaApiclient.getorgInfo(corrId, contractNumber);
+logger.info('${opName} - Response', { correlationId: corrId, contractNumber, response });
+            if (undefined !== response) {
+                const partnerInfo = {
+name: response.legalName ?? response.operationalName ?? response.marketingName,
+displayName: response.marketingName ?? response.operationalName ?? response.legalName,
+                    websiteUrl: response.webAddress,
+                    logoUrl: 'https://trustageimages.azureedge.net/logo/${contractNumber}.png',
+                    phoneNumbers: {
+                        header: response.phoneNumber,
+                        contact: response.phoneNumber,
+                    },
+                };
+                return responseBuilder.Ok(res, partnerInfo);
+            }
+         catch(err){
+logger.error('ERRoR - ${opName} - Insurance Provider Adapter Service Error: $err.message}',{
+                correlationId: corrId,
+                contractNumber,
+                errorCode: 'ERR_CANNOT_READ_ORGANIZATION_INFO',
+            }];
+            return responseBuilder.InternalServerError(res);
+        }
+        return responseBuilder.NotFound(res):
+    };
+
+public getCarriers = async (req: MicroserviceRequest, res: MicroserviceResponse): Promise<MicroserviceResponse> => {
+        const corrId = getCorrelationId(req, res);
+        const opName = 'Get Carriers';
+
+        if (!req.query.contains ll req.query.contains.length === o) {
+logger.error(opName, { message: -"contains" is a required query parameter', corrId
+            return responseBuilder.BadRequest(res, [
+new ApiError('ERR_MISSING_CONTAINS_QUERY_PARAM', -"contains" is a required query parameter'),
+            ]];
+        }
+
+        let carrierSubstring = req.query.contains as string;
+        const carrierSubstringUpper = carrierSubstring.toUpperCase();
+
+        const cacheSubstring = carrierSubstring[o].toUpperCase();
+
+        const cachedValue = this.memoryCache.getCachedValue('getCarriers-${cacheSubstring}');
+        if(cachedValue){
+            const carriers: string[] | undefined = JsoN.parse(cachedValue) as string[l;
+const targetCarriers = carriers.filter((c) => c.toUpperCase().includes(carrierSubstringUpper));
+logger.info('${opName} - found carriers in cache', { corrId, carriers: targetCarriers );
+            return responseBuilder.Ok(res, targetCarriers);
+        }
+
+logger.info('${opName} - retrieving carriers from IPA', { correlationId: corrId, carrierSubstring );
+
+        try {
+            const ipaResp = await ipaApiclient.getCarriers(corrId, cacheSubstring);
+const ipaRespFiltered = ipaResp.filter((carrier) => carrier.toUpperCase() !=="UNKNOWN');
+            this.memoryCache.cacheValue( getCarriers-${cacheSubstring}',
+
+            carrierSubstring = cacheSubstring.toUpperCase();
+const targetCarriers = ipaRespFiltered.filter((c) => c.toUpperCase().includes(carrierSubstringUpper));
+
+            return responseBuilder.Ok(res, targetCarriers);
+        } catch (err){
+logger.error('ERRoR - ${opName} - Insurance Provider Adapter Service Error: ${err.message}', {
+                correlationId: corrId,
+                carrierSubstring.
+                errorCode: 'ERR_CANNOT_READ_CARRIERS',
+            }];
+const result = new AppResult(appResultCode.RC_SYSTEM_UNAVAILABLE, 'TruStage Carrier Service unavailable');
+            result.redirect = true;
+            return responseBuilderwithAppResult.BadRequest(
+                res,
+                [new ApiError('ERR_SYSTEM_UNAVAILABLE', 'TruStage Service Unavailable')],
+                result
+            };
+        }
+    };
+}
+
+export const servicesController = new ServicesController();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 67. ‘InsuranceApp/src/controllers/TokenController.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/controllers/TokenController.ts" type=".ts" size="797" lines="20" chars="797" -->
+   'ts
+import { MicroserviceRequest, MicroserviceResponse } from 'cmfg-dlx-common';
+import { tokenService } from '../services/TokenService.js';
+
+class TokenController {
+public static async refreshAccessToken(req: MicroserviceRequest, res: MicroserviceResponse): Promise<void> {
+        const refreshToken = req.body.refreshToken as string:
+        const correlationId = req.headers['x-correlation-id'] as string:
+
+        const newTokens = await tokenService.refreshAccessToken(correlationId, refreshToken);
+
+        res.status(200).send({
+            ficusAccessToken: newTokens.accessToken,
+            ficusRefreshToken: newTokens.refreshToken,
+            expiresAt: tokenService.getTokenExpirationTime(newTokens.accessToken),
+        }];
+    }
+}
+
+export const tokenController = TokenController;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 68. ‘InsuranceApp/src/controllers/VoiceController.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/controllers/VoiceController.ts" type=".ts" size="4494" lines="112" chars="4494" -->
+'ts
+import type { MicroserviceRequest, MicroserviceResponse  from 'cmfg-dlx-common';
+import { ApiError, getCorrelationId, logger, responseBuilder } from 'cmfg-dlx-common';
+import type { LogData } from '../models/LogData.js';
+import type { UpdateVoiceSessionCallbackRequest  from'../models/voice/UpdateVoiceSessionCallbackRequest.js';
+import { FailedGetCurrentVoiceEventstatusResponse } from'../models/voice/GetCurrentVoiceEventstatusResponse.js';
+import { FailedUpdateVoiceSessionData } from'../models/voice/UpdateVoiceSessionCallbackResponse.js';
+import * as voicesignatureService from '../services/VoicesignatureService.js';
+import { getRequestContext } from '../utils/AgentApputils.js';
+
+const handlesignatureApiError = (
+    errorResponse: { httpstatusCode: number; error: string },
+    res: MicroserviceResponse
+): MicroserviceResponse => {
+    switch (errorResponse.httpstatusCode) +
+        case 400:
+            return responseBuilder.BadRequest(res, [
+                new ApiError(
+                     'VOICE_SIGNATURE_REPORTS_BAD_REQUEST',
+                     'The Insurance Provider Adapter reported a 4oo! ${errorResponse.error'
+                },
+            ]];
+        case 401:
+            return responseBuilder.Unauthorized(res, [
+new ApiError('VOICE_SIGNATURE_UNAUTHORIZED', 'Insurance App cannot call Insurance Provider Adapter!'),
+            ]];
+        case 500:
+            return responseBuilder.InternalServerError(res);
+        default:
+            return responseBuilder.BadRequest(res, [
+                new ApiError(
+                     'UNKNOWN_IPA_ERROR',
+'IPA returned a status of ${errorResponse.httpstatusCode} and the error text we have is $lerrorResponse.error}'
+                },
+            ]];
+    }
+};
+
+export const updateVoiceCallback = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(reg, res);
+    const opName = 'Receive Signature API Callback';
+    const request = req.body as UpdateVoiceSessionCallbackRequest;
+
+    if (undefined === request) {
+        logger.warn('${opName} - request body required and needs to follow request format!', {
+            correlationId: corrId,
+            request: req.body.
+        }];
+return responseBuilder.BadRequest(res, [new ApiError('INVALID_REQUEsT_BODY', 'Invalid callback body.')J);
+    }
+
+    const response = await voiceSignatureService.updateVoiceSessionData(
+        corrId,
+        request.type,
+        request.data.signatureSessionId,
+        request.data.metadata
+    ];
+
+    if (response.success) {
+        return responseBuilder.Ok(res, response.metadata);
+    }
+
+    const errorResponse = response as FailedUpdateVoiceSessionData;
+
+    return handlesignatureApiError(errorResponse.errorBody, res);
+};
+
+export const getCurrentVoiceEvent = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse> => {
+    const logData: LogData = await getRequestContext(req, res);
+    const corrId = logData.correlationId as string;
+    const opName = 'Receive Current Voice Event Status';
+    const { insuranceAppId } = req.params;
+
+    logger.info(opName, { ...logData, insuranceAppId );
+
+    // return 4oo if tenant was specified and not found
+    if (!logData.tenantId) {
+logger.warn('WARN - ${opName} - Tenant not found for specified X-TENANT-ID', {...logData });
+        return res.status(4oo).json({ error: 'Bad Request: Tenant not found' });
+    }
+    // return 4o1 Unauthorized if agent not known
+    if (!logData?.agentId){
+        logger.warn('wARN - $opName} - Agent not known', { ...logData });
+        return res.status(4o1).json({ error: 'Unauthorized: Agent not known' });
+    }
+
+    if (undefined === insuranceAppId | insuranceAppId === ') {
+        logger.warn('${opName} - Insurance App ID required to complete request!', {
+            correlationId: corrId,
+            insuranceAppId,
+        }];
+        return responseBuilder.BadRequest(res, [
+            new ApiError('MISSING_INSURANCE_APP_ID', 'Missing Insurance Application ID'),
+        ]];
+    }
+
+    const response = await voiceSignatureService.getVoiceSessionData(corrId, insuranceAppId);
+
+    if (response.success) {
+        return responseBuilder.Ok(res, response.status);
+    }
+
+    const errorResponse = response as FailedGetCurrentVoiceEventstatusResponse;
+
+    return handleSignatureApiError(errorResponse.errorBody, res):
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 69. ‘InsuranceApp/src/eventhub/EntityStateHubProducer.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/eventhub/EntityStateHubProducer.ts" type=".ts" size="221" lines="6" chars="221" -->
+   ts
+import { ConfigBasedEventHubProducer } from 'cmfg-dlx-common';
+
+const entityStateHubProducer = new ConfigBasedEventHubProducer('EH_ENTITY_STATE_ENDPoINT','EH_ENTITY_STATE_NAME');
+
+export { entitystateHubProducer ;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 70. 'InsuranceApp/src/events/handlers/__test__/InsuranceFormCreated.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/handlers/__test__/InsuranceFormCreated.test.ts" type=".ts" size="4127" lines="113" chars="4127" -->
+  'ts
+import { jest } from '@jest/globals';
+import { logger } from 'cmfg-dlx-common';
+import { microserviceAxios } from '../../utils/MicroserviceAxios.js';
+import type { createSqlProcessor as CreateSqlProcessor  from'../../../utils/SqlProcessorFactory.js';
+
+const mockSelect = jest
+    .fn()
+    .mockResolvedValueOnce(['testing'J) // insuranceAppList
+    .mockResolvedValue([J); // insuranceFormList
+const mockInsert = jest.fn();
+const mockExecuteQueryAsync = jest.fn();
+const mockSqlProcessor = {
+    select: mockSelect,
+    insert: mockInsert,
+    update: jest.fn(),
+    executeQueryAsync: mockExecuteQueryAsync,
+};
+const mockCreateSqlProcessor = jest.fn(() => mockSqlProcessor) as jest.MockedFunction<CreateSqlProcessor>;
+
+jest.unstable_mockModule('../../../utils/SqlProcessorFactory.js', () => ({
+    createSqlProcessor: mockCreateSqlProcessor,
+}}];
+
+const { insuranceFormCreatedEventHandler  = await import('../InsuranceFormCreated.js');
+
+describe('InsuranceFormCreatedEventHandler',()=> {
+    const baseMessage = {
+        body: {
+            correlationId: 'corr-id-123',
+            dlxJwt: 'fake-jwt',
+            tenantSchema: 'TTRUSTAGE',
+            payload: {
+                formId: 'form123',
+                recordstate: 'active',
+                coreProductId: 'core123',
+                tenantId: 'trustage',
+                formTemplateType: 'DIX-DTC',
+            },
+        },
+    };
+
+    afterEach(() => {
+        jest.clearAllMocks();
+    }};
+
+    it('should skip processing if recordstate is not active or draft', async () => {
+        const message = JsoN.parse(JsoN.stringify(baseMessage));
+        message.body.payload.recordstate = 'archived';
+
+        await insuranceFormCreatedEventHandler.handle(message as any);
+
+        expect(logger.debug).toHaveBeenCalledwith(
+             '$(message.body.correlationId} - Handling event LoanForm.Created',
+            expect.objectContaining({ correlationId: 'corr-id-123' })
+        };
+        expect(mockSelect).not.toHaveBeenCalled();
+    }};
+
+    it('should skip processing if tenant is not TRUSTAGE', async () => {
+        const message = JsoN.parse(JsoN.stringify(baseMessage));
+        message.body.tenantSchema = 'TNOTTRUSTAGE';
+
+        await insuranceFormCreatedEventHandler.handle(message as any);
+
+        expect(logger.debug).toHaveBeenCalledwith(
+            'Ignore form for non-Trustage tenant',
+            expect.objectContaining({ schema: 'TNOTTRUSTAGE' })
+        };
+    }};
+
+    it('should skip processing if formTemplateType is not for insurance', async () => {
+        const message = JsoN.parse(JsoN.stringify(baseMessage));
+        message.body.payload.formTemplateType = 'OTHER-TEMPLATE';
+
+        await insuranceFormCreatedEventHandler.handle(message as any);
+
+        expect(logger.debug).toHaveBeenCalledwith(
+            'InsuranceFormCreatedEventHandler - form is not for an insurance product',
+            expect.objectContaining({ correlationId: 'corr-id-123' })
+        };
+    }};
+
+    it('should log an error if application template already exists', async () => {
+        const message = JsoN.parse(JsoN.stringify(baseMessage));
+        await insuranceFormCreatedEventHandler.handle(message as any);
+
+        expect(logger.error).toHaveBeenCalledwith(
+            expect.stringContaining('Insurance application template already exists')
+        };
+    }};
+
+    it('should process and insert templates when all validations pass', async () => {
+        const message = JsoN.parse(JsoN.stringify(baseMessage));
+
+        microserviceAxios.get = jest.fn().mockResolvedValue({
+            payload: {
+                specificationJSoON: JSoN.stringify({
+                    sections: [].
+                    progress: { sectionCount: 1, segmentCount: 1 ,
+                }},
+                formId: 'form123',
+                businessRulesJSON: '{}',
+                metadataJSON: '{}',
+            },
+        }];
+
+        await insuranceFormCreatedEventHandler.handle(message as any);
+
+        expect(mockInsert).toHaveBeenCalled();
+        expect(mockExecuteQueryAsync).toHaveBeenCalledTimes(1): // for app template
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 71. 'InsuranceApp/src/events/handlers/__test__/InsuranceFormUpdated.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/handlers/__test__/InsuranceFormUpdated.test.ts" type=".ts" size="2154" lines="70" chars="2154" -->
+  'ts
+const mockupdate = jest.fn();
+
+jest.unstable_mockModule('cmfg-dlx-common',()=>({
+    SQLProcessor: jest.fn().mockImplementation(() => ({
+        update: mockUpdate,
+    }}],
+    logger: {
+        debug: jest.fn(),
+        info: jest.fn(),
+        error: jest.fn(),
+    },
+}}];
+
+const { insuranceFormUpdatedEventHandler } = await import('../InsuranceFormUpdated.js');
+
+describe('InsuranceFormUpdatedEventHandler',() =>{
+    beforeEach(() => {
+        jest.clearAllMocks();
+        mockUpdate.mockReset();
+    }};
+
+    const baseMessage = {
+        body:{
+            correlationId: 'test-corr-id',
+            dlxJwt: 'fake-jwt',
+            tenantSchema: 'TTRUSTAGE',
+            payload: {
+                formId: 'form-123',
+                coreProductId: 'core-prod-id',
+                tenantId: 'trustage-tenant-id',
+                formTemplateType: 'DIX-DTC',
+            },
+        },
+    };
+
+    it('should skip processing if formTemplateType is not insurance-related', async () => {
+        const message = JsoN.parse(JsoN.stringify(baseMessage));
+        message.body.payload.formTemplateType = 'NON-INSURANCE';
+
+        await insuranceFormUpdatedEventHandler.handle(message as any);
+
+        expect(mockUpdate).not.toHaveBeenCalled();
+    }};
+
+    it('should skip processing if tenantSchema is not TRUsTAGE', async () => {
+        const message = JsoN.parse(JsoN.stringify(baseMessage));
+        message.body.tenantSchema = 'TSOMEOTHERTENANT';
+
+        await insuranceFormUpdatedEventHandler.handle(message as any);
+
+        expect(mockUpdate).not.toHaveBeenCalled();
+    }};
+
+    it('should update the insurance form when conditions are met', async () => {
+        const message = JsoN.parse(JsoN.stringify(baseMessage));
+
+        await insuranceFormUpdatedEventHandler.handle(message as any);
+
+        expect(mockUpdate).toHaveBeenCalledTimes(1):
+        expect(mockUpdate).toHaveBeenCalledwith(
+            expect.objectContaining({
+                Insurance_Form_ID: 'form-123',
+            }],
+             Insurance_Form_ID: 'form-123'},
+            'Insurance_Form_Reference_tb',
+            'TTRUSTAGE'
+        };
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 72. ‘InsuranceApp/src/events/handlers/CoreProductCreated.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/handlers/CoreProductCreated.ts" type=".ts" size="2498" lines="64" chars="2498" -->
+'ts
+import type { ServiceBusMessage } from '@azure/service-bus';
+import type { EventHandler, Message } from 'cmfg-dlx-common';
+import { logger, sQLProcessor } from 'cmfg-dlx-common';
+import type { CoreProduct } from '../models/CoreProduct.js';
+import { CoreProductMap, DBCoreProduct } from '../models/CoreProduct.js';
+
+[>>
+* Handler for CoreProduct.Created event
+>
+* @class CoreProductCreatedEventHandler
+* @implements {EventHandler}
+>[
+class CoreProductCreatedEventHandler implements EventHandler {
+    public dlxEventType = 'CoreProduct.Created';
+
+    public handle = async (message: ServiceBusMessage): Promise<void> => {
+        logger.debug('Handling event ${this.dlxEventType}');
+        const body: Message<CoreProduct> = message.body as Message<CoreProduct>;
+        const coreProduct = new CoreProductMap();
+        const mapped = coreProduct.parseJsoNToDB(body.payload);
+        const sqlProcessor = new sQLProcessor();
+        const accountAppList: DBCoreProduct[] = await sqlProcessor.select<DBCoreProduct>(
+            { Product_ID: body.payload.id },
+            new DBCoreProduct(),
+            'Product_Reference_tb',
+            body.tenantSchema
+        };
+
+        // DLI:
+        // only process "Trustage" or "DLI" products
+        if (body?.payload?.category !== 'Trustage' && body?.payload?.category !== 'DLI') {
+            logger.debug("Ignore product with category not set to 'Trustage' or 'DLI'", {
+                category: body?.payload?.category,
+            }];
+            return Promise.resolve();
+        }
+
+        // for now, ignore data for tenants other than "TRUSTAGE"
+        if (body?.tenantSchema?.toUpperCase() !== 'TTRUSTAGE') {
+logger.debug('Ignore product for non-Trustage tenant', { schema: body?.tenantSchema
+            return Promise.resolve();
+        }
+
+logger.info('Event - ${this.dlxEventType}: new product with category"${body?.payload?.category}"',
+            category: body?.payload?.category.
+        }];
+
+        if (accountAppList.length > 0) {
+            await sqlProcessor.update(
+                mapped,
+                { Product_ID: body.payload.id },
+                'Product_Reference_tb',
+                body.tenantSchema
+            };
+            return Promise.resolve();
+        }
+        await sqlProcessor.insert(mapped, 'Product_Reference_tb', body.tenantSchema);
+
+        return Promise.resolve();
+    };
+}
+
+export const coreProductCreatedEventHandler = new CoreProductCreatedEventHandler():
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 73. ‘InsuranceApp/src/events/handlers/CoreProductUpdated.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/handlers/CoreProductUpdated.ts" type=".ts" size="1269" lines="30" chars="1269" -->
+   'ts
+import type { ServiceBusMessage } from '@azure/service-bus';
+import type { EventHandler, Message } from 'cmfg-dlx-common';
+import { logger, sQLProcessor } from 'cmfg-dlx-common';
+import type { CoreProduct } from '../models/CoreProduct.js';
+import { CoreProductMap } from '../models/CoreProduct.js';
+
+[>>
+* Handler for CoreProduct.Updated event
+>
+* @class CoreProductUpdatedEventHandler
+* @implements {EventHandler}
+>[
+class CoreProductUpdatedEventHandler implements EventHandler {
+    public dlxEventType = 'CoreProduct.Updated';
+
+    public handle = async (message: ServiceBusMessage): Promise<void> => {
+        const body: Message<CoreProduct> = message.body as Message<CoreProduct>;
+        const coreProduct = new CoreProductMap();
+        const mapped = coreProduct.parseJSoNToDB(body.payload):
+        const sqlProcessor = new sQLProcessor();
+await sqlProcessor.update(mapped, { Product_ID: mapped.Product_ID , 'Product_Reference_tb', body.tenantSchema);
+
+// we don't really need to know about updates. we'll see them when we read the productinfo.
+        logger.debug('Ignoring event ${this.dlxEventType}');
+        return Promise.resolve();
+    };
+}
+
+export const coreProductUpdatedEventHandler = new CoreProductUpdatedEventHandler();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 74. ‘InsuranceApp/src/events/handlers/InsuranceAppStartedEventHandler.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/handlers/InsuranceAppstartedEventHandler.ts" type=".ts" size="4051" lines="85" chars="4051" -->
+'ts
+import type { ServiceBusMessage } from '@azure/service-bus';
+i import { logger } from 'cmfg-dlx-common';
+import type { EventHandler } from 'cmfg-dlx-common';
+import { EVENT_TYPE_INSURANCE_APP_STARTED } from '../../models/eventHub/EventTypes.js';
+import { insuranceAppRepo } from '../../repositories/InsuranceAppRepo.js';
+import * as insuranceAppControllerutils from ', ../../utils/InsuranceAppControllerutils.js';
+import { ipaApiclient } from '../../utils/InsuranceProviderAdapterApiclient.js';
+
+I/ make sure you register for the event types in the filter. Example:
+// https://portal.azure.com/#@cUNAMUTUAL.onmicrosoft.com/resource/subscriptions/4d937480-7854-488b-91bd-d93964db9c24/resourceGroups/RG-CMFG-D02-DLX/providers/Microsoft.ServiceBus/namespaces/sb-cmfg-do2-dlx/topics/entity-state-topic/subscriptions/entitystate-insuranceapp/overview
+[[
+
+class InsuranceAppStartedEventHandler implements EventHandler {
+    public dlxEventType = EVENT_TYPE_INSURANCE_APP_STARTED;
+
+    public handle = async (message: ServiceBusMessage): Promise<void> => {
+        const body = message.body as any;
+
+        const corrId = body?.correlationId;
+        const tenantSchema = body?.tenantSchema;
+
+        const tenantId = body?.payload?.tenantId;
+        const insuranceAppId = body?.payload?.ficusInsuranceAppId;
+        const redirectId = body?.payload?.redirectId;
+        const partnerContractNumber = body?.payload?.partnerContractNumber;
+
+        const logData: Record<string, unknown> = {
+            correlationId: corrId,
+            tenantId,
+            tenantSchema,
+            insuranceAppId,
+            redirectId,
+            partnerContractNumber,
+        };
+
+        logger.info('Event - $this.dlxEventType}', logData);
+
+        // read the application
+        try {
+            const insuranceApp = await insuranceAppRepo.getConsumerInsuranceAppAsync(
+                corrId,
+                tenantSchema,
+                insuranceAppId,
+                tenantId,
+                logData
+            };
+            if (undefined !== insuranceApp) {
+                // build a map of the existing insurance application data fields
+const dataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(
+                    corrId,
+                    insuranceApp
+                };
+                logger.info('Event: ${this.dlxEventType} found application', {
+                    dataFieldCnt: dataFieldsMap.size,
+                      ..logData,
+                }};
+
+                // send data to CAS v2
+await ipaApiclient.updateBeneficiaries(insuranceApp, dataFieldsMap, corrId, logData);
+await ipaApiclient.updateUnderwriting(insuranceApp, dataFieldsMap, corrId, logData);
+await ipaApiclient.updateInsuredInfo(insuranceApp, dataFieldsMap, corrId, logData);
+// not in Start-App await ipaApiclient.updateBilling(insuranceApp, dataFieldsMap, corrId, logData);
+
+                // if needed, save the insurance application updates
+                 // const now = moment(new Date()).format("YYYY-MM-DDTHH:mm:ss.SSSZ");
+                 / insuranceApp.lastUpdatedDate = now;
+                  / // reattach data fields to insurance application
+// insuranceAppControllerUtils.reattachDataFieldsToInsuranceApplication(corrId, insuranceApp, dataFieldsMap);
+                // const cnt = await insuranceAppRepo.updateInsuranceAppAsync(corrId,
+                // if (cnt !== 1){
+                     logger.error('ERRoR - Cannot update Insurance Application', logData);
+
+            } else {
+logger.warn('wARN - Event: ${this.dlxEventType} unable to retrieve insurance application',logData);
+            }
+        } catch (err){
+            logger.error('ERRoR - Event: ${this.dlxEventType}, ${err.message}', logData);
+        }
+
+        return Promise.resolve();
+    };
+}
+
+export const insuranceAppstartedEventHandler = new InsuranceAppStartedEventHandler();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 75. ‘InsuranceApp/src/events/handlers/InsuranceFormCreated.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/handlers/InsuranceFormCreated.ts" type=".ts" size="12548" lines="244" chars="12548" -->
+   ts
+import type { ServiceBusMessage } from '@azure/service-bus';
+i import { logger } from 'cmfg-dlx-common';
+import type { EventHandler, Message  from 'cmfg-dlx-common';
+
+import { DBInsuranceApplicationSegmentTemplate  from'../models/InsuranceApplicationSegmentTemplate.js';
+import type { InsuranceApplicationTemplate  from '../models/InsuranceApplicationTemplate.js';
+import {
+    InsuranceApplicationTemplateMap,
+    DBInsuranceApplicationTemplate,
+} from '../models/InsuranceApplicationTemplate.js';
+import type { DBInsuranceFormInterface, InsuranceForm } from '../models/InsuranceForm.js';
+import { InsuranceFormMap, DBInsuranceForm } from '../models/InsuranceForm.js';
+import type { InsuranceFormResponse } from '../models/InsuranceFormResponse.js';
+i import { microserviceAxios } from '../utils/MicroserviceAxios.js';
+import { createSqlProcessor } from '../../utils/SqlProcessorFactory.js';
+
+[>>
+* Makes JsoN safe to use inside sql by replacing single quotes
+>[
+const cleanjsoN = (json: string): string => json?.replace(/'/g, "i-");
+
+class InsuranceFormCreatedEventHandler implements EventHandler {
+    public dlxEventType = 'LoanForm.Created';
+
+    public handle = async (message: ServiceBusMessage): Promise<void> => {
+        const formBody: Message<InsuranceForm> = Object.create(
+            message.body as Record<string, number I string>
+        ) as Message<InsuranceForm>;
+        const corrId = formBody.correlationId;
+        const identifiers = {
+            correlationId: corrId,
+            insuranceFormId: formBody.payload.formId,
+        };
+        logger.debug('${formBody.correlationId} - Handling event $this.dlxEventType}', {
+              .identifiers,
+        }];
+
+        // extract key values from event payload
+        const { recordstate, coreProductId, tenantId, formTemplateType } = formBody.payload;
+        if (!['active', 'draft'].includes(recordstate?.tolowerCase())) {
+            return Promise.resolve();
+        }
+
+        // for now, ignore data for tenants other than "TRUSTAGE"
+        if (formBody?.tenantSchema?.toUpperCase() !== 'TTRUSTAGE') {
+            logger.debug('Ignore form for non-Trustage tenant', {
+                tenantId,
+                schema: formBody?.tenantSchema,
+                coreProductId,
+                   .identifiers,
+            }];
+            return Promise.resolve();
+        }
+
+        const isInsuranceFormm =
+formTemplateType?.toUpperCase() === 'DIX-DTC' Il formTemplateType?.toUpperCase() === 'DIX-AA';
+        if (!isInsuranceFormm){
+logger.debug('InsuranceFormCreatedEventHandler - form is not for an insurance product',{
+                   .identifiers,
+                recordstate,
+                coreProductId,
+                tenantId,
+            }];
+            return Promise.resolve();
+        }
+
+        logger.info('Handling event ${this.dlxEventType} - form for insurance product', {
+              ..identifiers,
+            recordstate,
+            coreProductId,
+            tenantId,
+        }];
+
+        const sqlProcessor = createSqlProcessor();
+        const insuranceAppList: DBInsuranceApplicationTemplate[] =
+            await sqlProcessor.select<DBInsuranceApplicationTemplate>(
+                { Insurance_Form_ID: formBody.payload.formId },
+                new DBInsuranceApplicationTemplate(),
+                'Insurance_Application_Template_tb',
+                formBody.tenantSchema
+            };
+
+        if (insuranceAppList.length > 0) {
+            logger.error(
+'ERROR - ${formBody.correlationId} - ${this.dlxEventType} -${formBody.payload.formId} - Insurance application template already exists'
+            };
+            return Promise.resolve();
+        }
+
+        const headers: Record<string, string> = {
+            'Authorization': ‘Bearer ${formBody.dlxJwt}',
+            'Content-Type': 'application/json',
+            'X-Correlation-Id': formBody.correlationId,
+            'X-CONTRACT-ID': formBody.tenantSchema.substring(1), // remove the leading T
+        };
+
+        if (formBody.payload.tenantId) {
+            headers['X-TENANT-ID'] = formBody.payload.tenantId;
+        }
+
+        const getBaseUrl =
+
+        const insuranceForm = await microserviceAxios.get<InsuranceFormResponse>(
+             ' ${getBaseUrl}/internal/loan-forms/${formBody.payload.formId}',
+            headers
+        };
+
+        const specJsoN = JsoN.parse(insuranceForm.payload.specificationJsoN);
+
+        const appBody: Message<InsuranceApplicationTemplate> = Object.create(
+            message.body as Record<string, number  string>
+        ) as Message<InsuranceApplicationTemplate>;
+        const insuranceFormMap = new InsuranceFormMap();
+        const mappedInsuranceForm = insuranceFormMap.parseJsoNToDB(formBody.payload);
+
+const insuranceFormList: DBInsuranceFormInterface[] = await sqlProcessor.select<DBInsuranceFormInterface>(
+            { Insurance_Form_ID: formBody.payload.formId },
+            new DBInsuranceForm(),
+            'Insurance_Form_Reference_tb',
+            formBody.tenantSchema
+        };
+        if (insuranceFormList.length === 0) {
+await sqlProcessor.insert(mappedInsuranceForm, 'Insurance_Form_Reference_tb', formBody.tenantSchema):
+        else {
+            await sqlProcessor.update(
+                mappedInsuranceForm,
+                { Insurance_Form_ID: formBody.payload.formId },
+                 'Insurance_Form_Reference_tb',
+                formBody.tenantSchema
+            };
+        }
+
+        const insuranceAppMap = new InsuranceApplicationTemplateMap();
+        const mappedInsuranceAppTemplate = insuranceAppMap.parseJsoNToDB(appBody.payload):
+
+        mappedInsuranceAppTemplate.Created_By = 'InsuranceAppTemplateService';
+        mappedInsuranceAppTemplate.Insurance_Form_Business_Rules_JsON = cleanJSoN(
+            insuranceForm.payload.businessRulesJsoN
+        };
+mappedInsuranceAppTemplate.Insurance_Form_Metadata_JsoN = cleanJSON(insuranceForm.payload.metadataJSoN);
+        mappedInsuranceAppTemplate.Insurance_Form_Specification_JsoN = cleanJsoN(
+            insuranceForm.payload.specificationJsoN
+        };
+mappedInsuranceAppTemplate.Insurance_Form_ID = insuranceForm.payload.formId?.toLowerCase();
+        mappedInsuranceAppTemplate.Sections_Count = specJsoN.progress.sectionCount;
+        mappedInsuranceAppTemplate.Segments_Count = specJsoN.progress.segmentCount;
+        mappedInsuranceAppTemplate.Progress_JSON = cleanJSON(JSON.stringify(specJSoN.progress));
+
+        let requiredSectionsCount = O;
+        let requiredSegmentsCount = o;
+
+        const dataFields = [];
+        let segmentsToCreate: DBInsuranceApplicationSegmentTemplate[] = [];
+
+        // eslint-disable-next-line no-restricted-syntax
+        for (const section of specJsoN.sections) {
+            if (section.required) {
+                requiredSectionsCount += 1;
+            }
+
+            const sectionNumber = section.presentationorder;
+            // eslint-disable-next-line no-restricted-syntax
+            for (const segment of section.segments) {
+                if (segment.required) {
+                    requiredSegmentsCount += 1;
+                }
+
+                const segmentTemplate = new DBInsuranceApplicationSegmentTemplate();
+
+                segmentTemplate.Segment_JSON = cleanJSON(JSoN.stringify(segment));
+                segmentTemplate.Section_Number = sectionNumber:
+                segmentTemplate.Segment_Number = segment.presentationorder;
+                segmentTemplate.Segment_Code = segment.segmentCode;
+                segmentTemplate.Progress_Item_Code = segment.progressItemCode;
+                segmentTemplate.Indicator_Hidden = segment.hidden ? 1 : O;
+                segmentTemplate.Indicator_Required = segment.required ? 1 : O;
+                segmentTemplate.Indicator_Completed = segment.isComplete ? 1 : O;
+segmentTemplate.Confirmation_Exposition_JsoN = cleanJSoON(JSoN.stringify(segment.postExposition ?? [J));
+                segmentTemplate.Created_By = 'InsuranceAppTemplateService';
+
+                // eslint-disable-next-line no-restricted-syntax
+                for (const fieldGroup of segment.fieldGroups) {
+                    // eslint-disable-next-line no-restricted-syntax
+                    for (const dataField of fieldGroup.dataFields) {
+                        const { fieldCode  = dataField;
+                        dataFields.push({
+                            FieldCode: fieldCode,
+                            Value: dataField.value,
+                        }};
+                    }
+                }
+
+                segmentsToCreate = [...segmentsToCreate, segmentTemplate];
+            }
+        }
+
+        mappedInsuranceAppTemplate.Sections_Required = requiredSectionsCount;
+        mappedInsuranceAppTemplate.Segments_Required = requiredSegmentsCount;
+mappedInsuranceAppTemplate.Insurance_App_Data_Values = cleanJSON(JSON.stringify(dataFields));
+
+        try {
+const insuranceApplicationTemplateQuery = 'Insert INTo${appBody.tenantSchema}.Insurance_Application_Template_tb
+(Insurance_Form_ID, Insurance_Form_Metadata_JsoN, Insurance_Form_Business_Rules_JsoN, Insurance_Form_Specification_JsoN,Insurance_App_Data_Values, Progress_JsoN, Sections_Count, Sections_Required, Segments_Count,Segments_Required, Created_By, Updated_By)
+VALUES ('${mappedInsuranceAppTemplate.Insurance_Form_ID}', N'${mappedInsuranceAppTemplate.Insurance_Form_Metadata_JsoN}',N'${mappedInsuranceAppTemplate.Insurance_Form_Business_Rules_JsoN}',N'${mappedInsuranceAppTemplate.Insurance_Form_Specification_JsoN}',N'${mappedInsuranceAppTemplate.Insurance_App_Data_Values}',N'${mappedInsuranceAppTemplate.Progress_JsoN}','${mappedInsuranceAppTemplate.Sections_Count}','${mappedInsuranceAppTemplate.Sections_Requiredy','${mappedInsuranceAppTemplate.Segments_Count}','${mappedInsuranceAppTemplate.Segments_Requiredy','${mappedInsuranceAppTemplate.Created_By}',NULL)
+await sqlProcessor.executeQueryAsync(insuranceApplicationTemplateQuery, mappedInsuranceAppTemplate);
+        } catch (error: unknown){
+            logger.error(
+'ERROR - ${formBody.correlationId} - Handling event ${this.dlxEventType} -Failed to insert template into Insurance_Application_Template_tb'
+            };
+            return Promise.reject(error);
+        }
+
+        const [createdTemplate]: DBInsuranceApplicationTemplate[] =
+            await sqlProcessor.select<DBInsuranceApplicationTemplate>(
+                { Insurance_Form_ID: insuranceForm.payload.formId },
+                new DBInsuranceApplicationTemplate(),
+                'Insurance_Application_Template_tb',
+                appBody.tenantSchema
+            };
+
+        logger.debug(
+'${formBody.correlationId} - Handling event ${this.dlxEventType} - Inserting segments into Insurance_Application_Template_tb'
+        };
+        try {
+            for (let i = O; i < segmentsToCreate.length; i++) {
+                const segmentTemplate = segmentsToCreate[i];
+const segmentTemplateQuery = 'INSERT INTO${appBody.tenantSchema}.Insurance_Application_Segment_Template_tb
+(Created_By, Indicator_Completed, Indicator_Hidden, Indicator_Required, Insurance_App_Template_ID, Progress_Item_Code, Section_Number, Segment_Code, Segment_JsoN,Confirmation_Exposition_JSoN, Segment_Number, Updated_By)
+VALUEs ('${segmentTemplate.Created_By}', ${segmentTemplate.Indicator_Completed}, ${segmentTemplate.Indicator_Hidden}, ${segmentTemplate.Indicator_Required},'${createdTemplate.Insurance_App_Template_ID}'，'${segmentTemplate.Progress_Item_Code}',${segmentTemplate.Section_Number}, '${segmentTemplate.Segment_Code}', N'${segmentTemplate.Segment_JSoN}', N'${segmentTemplate.Confirmation_Exposition_JSsoN}',${segmentTemplate.Segment_Number}，'${segmentTemplate.Updated_By}')';
+                // eslint-disable-next-line no-await-in-loop
+                await sqlProcessor.executeQueryAsync(segmentTemplateQuery, segmentTemplate):
+            }
+        } catch {
+            logger.error(
+'ERROR - ${formBody.correlationId} - Handling event ${this.dlxEventType} -Failed to insert segments into Insurance_Application_Segment_Template_tb'
+            };
+        }
+
+        return Promise.resolve();
+    };
+}
+
+export const insuranceFormCreatedEventHandler = new InsuranceFormCreatedEventHandler();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 76. ‘InsuranceApp/src/events/handlers/InsuranceFormUpdated.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/handlers/InsuranceFormUpdated.ts" type=".ts" size="2565" lines="68" chars="2565" -->
+   'ts
+import type { ServiceBusMessage } from '@azure/service-bus';
+import { logger, sQLProcessor  from 'cmfg-dlx-common';
+import type { EventHandler, Message  from 'cmfg-dlx-common';
+
+import type { InsuranceForm } from '../models/InsuranceForm.js';
+import { InsuranceFormMap } from '../models/InsuranceForm.js';
+
+class InsuranceFormUpdatedEventHandler implements EventHandler {
+    public dlxEventType = 'LoanForm.Updated';
+
+    public handle = async (message: ServiceBusMessage): Promise<void> => {
+        const body: Message<InsuranceForm> = message.body as Message<InsuranceForm>;
+
+        const formBody: Message<InsuranceForm> = Object.create(
+            message.body as Record<string, number I string>
+        ) as Message<InsuranceForm>;
+        const corrId = formBody.correlationId;
+        const identifiers = {
+            correlationId: corrId,
+            insuranceFormId: formBody.payload.formId,
+        };
+        const { coreProductId, tenantId, formTemplateType } = formBody.payload;
+
+        const isInsuranceFormm =
+formTemplateType?.toUpperCase() === 'DIX-DTC' Il formTemplateType?.toUpperCase() === 'DIX-AA';
+        if(!isInsuranceFormm){
+logger.debug('InsuranceFormUpdatedEventHandler - form is not for an insurance product',{
+                  ..identifiers,
+                coreProductId,
+                tenantId,
+            }];
+            return Promise.resolve();
+        }
+
+        // for now, ignore data for tenants other than "TRUSTAGE"
+        if (formBody?.tenantSchema?.toUpperCase() !== 'TTRUSTAGE') {
+logger.debug('InsuranceFormUpdatedEventHandler - ignore form for non-Trustage tenant',{
+                tenantId,
+                schema: formBody?.tenantSchema,
+                coreProductId,
+                   .identifiers,
+            }];
+            return Promise.resolve();
+        }
+
+        logger.info('Handling event $this.dlxEventType}', {
+              ..identifiers,
+            schema: formBody?.tenantSchema,
+            coreProductId,
+            tenantId,
+        }];
+
+        const insuranceForm = new InsuranceFormMap();
+        const mapped = insuranceForm.parseJsoNToDB(body.payload);
+        const sqlProcessor = new sQLProcessor();
+        await sqlProcessor.update(
+            mapped,
+            { Insurance_Form_ID: mapped.Insurance_Form_ID },
+            'Insurance_Form_Reference_tb',
+            body.tenantSchema
+        };
+
+        return Promise.resolve();
+    };
+}
+
+export const insuranceFormUpdatedEventHandler = new InsuranceFormUpdatedEventHandler();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 77. 'InsuranceApp/src/events/models/__test__/InsuranceApplicationSegmentTemplate.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/__test__/InsuranceApplicationSegmentTemplate.test.ts" -->type=".ts" size="426" lines="14" chars="426" -->
+   'ts
+import { DBInsuranceApplicationSegmentTemplate  from'../InsuranceApplicationSegmentTemplate.js';
+
+describe('InsuranceApplicationSegmentTemplate Test Cases',() => {
+    afterEach(() => {
+        jest.clearAllMocks();
+    }};
+
+    test('create template', async () => {
+        const template = new DBInsuranceApplicationSegmentTemplate();
+
+        expect(template.Created_By).toBe('InsuranceAppTemplateService');
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 78. 'InsuranceApp/src/events/models/__test__/InsuranceApplicationTemplate.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/_test__/InsuranceApplicationTemplate.test.ts" type=".ts" size="2494" lines="69" chars="2494" -->
+  'ts
+import { DBInsuranceApplicationTemplate, InsuranceApplicationTemplateMap  from'../InsuranceApplicationTemplate.js';
+import type { InsuranceApplicationTemplate  from '../InsuranceApplicationTemplate.js';
+
+describe('InsuranceApplicationTemplate Test Cases', () => {
+    afterEach(() => {
+        jest.clearAllMocks();
+    }};
+
+    test('create template', async () => {
+        const template = new DBInsuranceApplicationTemplate();
+
+        expect(template.Created_By).toBe('');
+    }};
+
+    test('parseJSONToDB', async () => {
+        const json = {} as InsuranceApplicationTemplate;
+        const map = new InsuranceApplicationTemplateMap();
+        const db = map.parseJSoNToDB(json):
+
+        expect(db.Insurance_App_Data_Values).toBe(');
+    }};
+
+    test('parseJsONToDB with values', async () => {
+        const json = {
+            templateId:'12',
+            formId: '50',
+            metadataJson: '{}',
+            businessRulesJson: '{}',
+            specificationJson: '{}',
+        } as InsuranceApplicationTemplate;
+        const map = new InsuranceApplicationTemplateMap();
+        const db = map.parseJSONToDB(json);
+
+        expect(db.Insurance_App_Template_ID).toBe('12');
+        expect(db.Insurance_Form_ID).toBe('50');
+        expect(db.Insurance_Form_Metadata_JSoN).toBe('{}');
+        expect(db.Insurance_Form_Business_Rules_JSoN).toBe('{}');
+        expect(db.Insurance_Form_Specification_JsoN).toBe('{}');
+        expect(db.Insurance_App_Data_Values).toBe('');
+    }};
+
+    test('parseDBToJSON', async () => {
+        const db = {} as DBInsuranceApplicationTemplate;
+        const map = new InsuranceApplicationTemplateMap();
+        const json = map.parseDBToJSON(db);
+
+        expect(json.recordstate).toBe('');
+    }};
+
+    test('parseDBToJSON with values', async () => {
+        const db = {
+            Insurance_Form_ID:'41',
+            Insurance_App_Template_ID: '12',
+            Insurance_Form_Metadata_JsoN: null,
+            Insurance_Form_Business_Rules_JsoN: null,
+            Insurance_Form_Specification_JsoN:'{}',
+        as DBInsuranceApplicationTemplate;
+        const map = new InsuranceApplicationTemplateMap();
+        const json = map.parseDBToJSON(db);
+
+        expect(json.formId).toBe('41');
+        expect(json.templateId).toBe('12');
+        expect(json.metadataJson).toBe('');
+        expect(json.businessRulesJson).toBe('');
+        expect(json.specificationJson).toBe('{}');
+        expect(json.recordstate).toBe(');
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 79. 'InsuranceApp/src/events/models/__test__/InsuranceForm.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/__test__/InsuranceForm.test.ts" type=".ts" size="2054" lines="67" chars="2054" -->
+   ts
+import { DBInsuranceForm, InsuranceFormMap } from '../InsuranceForm.js';
+import type { InsuranceForm, DBInsuranceFormInterface  from '../InsuranceForm.js';
+
+describe('InsuranceForm Test Cases', () => {
+    afterEach(() => {
+        jest.clearAllMocks();
+    }};
+
+    test('create form', async () => {
+        const form = new DBInsuranceForm();
+
+        expect(form.Insurance_Form_ID).toBe('');
+    }};
+
+    test('parseJSONToDB', async () => {
+        const json = { formId: '12'  as InsuranceForm;
+        const map = new InsuranceFormMap();
+        const db = map.parseJSoNToDB(json);
+
+        expect(db.Insurance_Form_ID).toBe('12');
+    }};
+
+    test('parseJSONToDB with values', async () => {
+        const json = {
+            formId: '21',
+            recordstate: 'Active',
+            name: 'Test',
+            description: 'Test Form',
+            version: 3,
+            versionDescription: 'Updated 7-4-24',
+            tenantId: '1234',
+            coreProductId: '4321',
+        } as InsuranceForm;
+        const map = new InsuranceFormMap();
+        const db = map.parseJSoNToDB(json);
+
+        expect(db.Insurance_Form_ID).toBe('21');
+    }};
+
+    test('parseDBToJSON', async () => {
+        const db = { Insurance_Form_ID: '13' } as DBInsuranceFormInterface;
+        const map = new InsuranceFormMap();
+        const json = map.parseDBToJSON(db);
+
+        expect(json.formId).toBe('13');
+        expect(json.version).toBe(1);
+    }};
+
+    test('parseDBToJSON with values', async () => {
+        const db = {
+            Insurance_Form_ID: '31',
+            Insurance_Form_Record_State: 'Active',
+            Form_Name: 'Test',
+            Form_Description: 'Test Form',
+            Form_Version: 4,
+            Form_Version_Description: 'poc',
+            Tenant_ID: '1234',
+            Form_Core_Product_ID:'4321',
+        as DBInsuranceFormInterface;
+        const map = new InsuranceFormMap();
+        const json = map.parseDBToJSON(db);
+
+        expect(json.formId).toBe('31');
+        expect(json.version).toBe(4);
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 8o. 'InsuranceApp/src/events/models/__test__/InsuranceFormResponse.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/__test__/InsuranceFormResponse.test.ts" type=".ts" size="433" lines="15" chars="433" -->
+ts
+import type { InsuranceFormResponse } from '../InsuranceFormResponse.js';
+
+describe('InsuranceFormResponse Test Cases', () => {
+    afterEach(() => {
+        jest.clearAllMocks();
+    }};
+
+    test('create response', async () => {
+        const response = { result: 2oo, payload: { formId: '12' } } as InsuranceFormResponse;
+
+        expect(response.result).toBe(20o);
+        expect(response.payload.formId).toBe('12');
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 81. ‘InsuranceApp/src/events/models/CoreProduct.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/CoreProduct.ts" type=".ts" size="3801" lines="104" chars="3801" -->
+ts
+/* eslint-disable class-methods-use-this, max-classes-per-file */
+import type { DBMap } from './DBMap.js';
+
+export interface CoreProduct {
+    id: string;
+    tenantId: string;
+    recordstate: string;
+    templateId: string:
+    name: string I null;
+    description: string I null;
+    category: string I null;
+    type: string I null;
+    subtype: string I null;
+    version: number I null;
+    versionDescription: string I null;
+    applicationIdleDuration: number I null;
+    applicationExpiryDuration: number I null;
+}
+
+export class DBCoreProduct {
+    Product_ID: string;
+
+    Tenant_ID: string;
+
+    Product_Record_state: string;
+
+    Product_Template_ID: string;
+
+    Product_Name: string | null;
+
+    Product_Description: string 1 I null;
+
+    Product_Category: string I null;
+
+    Product_Type: string | null;
+
+    Product_SubType: string I null;
+
+    Product_Version: number I null;
+
+    Product_Version_Description: string | null;
+
+    Product_App_Idle_Duration: number | null;
+
+    Product_App_Expiry_Duration: number | null;
+
+    constructor() {
+        this.Product_ID = ;
+        this.Tenant_ID = ';
+        this.Product_Record_State = -';
+        this.Product_Template_ID = -';
+        this.Product_Name = ;
+        this.Product_Description = -';
+        this.Product_Category = ';
+        this.Product_Type = *';
+        this.Product_SubType = -';
+        this.Product_Version = 1;
+        this.Product_Version_Description = -';
+        this.Product_App_Idle_Duration = null;
+        this.Product_App_Expiry_Duration = null;
+    }
+}
+
+export class CoreProductMap implements DBMap<CoreProduct, DBCoreProduct> {
+    public parseJsONToDB(coreProduct: CoreProduct): DBCoreProduct {
+        return {
+            Product_ID: coreProduct.id,
+            Tenant_ID: coreProduct.tenantId,
+            Product_Record_State: coreProduct.recordstate,
+            Product_Template_ID: coreProduct.templateId,
+            Product_Name: coreProduct.name === undefined ? null : coreProduct.name,
+Product_Description: coreProduct.description === undefined ? null : coreProduct.description,
+            Product_Category: coreProduct.category === undefined ? null : coreProduct.category,
+            Product_Type: coreProduct.type === undefined ? null : coreProduct.type,
+            Product_SubType: coreProduct.subtype === undefined ? null : : coreProduct.subtype,
+            Product_Version: coreProduct.version === undefined ? null : coreProduct.version,
+            Product_Version_Description:
+coreProduct.versionDescription === undefined ? null : coreProduct.versionDescription,
+            Product_App_Idle_Duration:
+coreProduct.applicationIdleDuration === undefined ? null : coreProduct.applicationIdleDuration,
+            Product_App_Expiry_Duration:
+coreProduct.applicationExpiryDuration === undefined ? null : coreProduct.applicationExpiryDuration,
+        };
+    }
+
+    public parseDBToJSON(dbCoreProduct: DBCoreProduct): CoreProduct {
+        return {
+            id: dbCoreProduct.Product_ID,
+            tenantId: dbCoreProduct.Tenant_ID,
+            templateId: dbCoreProduct.Product_Template_ID,
+            recordstate: dbCoreProduct.Product_Record_State,
+            name: dbCoreProduct.Product_Name,
+            description: dbCoreProduct.Product_Description,
+            category: dbCoreProduct.Product_Category,
+            type: dbCoreProduct.Product_Type,
+            subtype: dbCoreProduct.Product_SubType,
+            version: dbCoreProduct.Product_Version,
+            versionDescription: dbCoreProduct.Product_Version_Description,
+            applicationIdleDuration: dbCoreProduct.Product_App_Idle_Duration,
+            applicationExpiryDuration: dbCoreProduct.Product_App_Expiry_Duration,
+        };
+    }
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 82. ‘InsuranceApp/src/events/models/DBMap.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/DBMap.ts" type=".ts" size="107" lines="5" chars="107" -->
+   'ts
+export interface DBMap<J, D> {
+    parseJSONToDB: (data: J) => D;
+    parseDBToJSON: (data: D) => J;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 83. 'InsuranceApp/src/events/models/InsuranceApplicationSegmentTemplate.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/InsuranceApplicationSegmentTemplate.ts" type=".ts" size="1875" lines="68" chars="1875" -->
+   'ts
+export interface DBInsuranceApplicationSegmentTemplateInterface {
+    Segment_ID: string:
+    Confirmation_Exposition_JsoN: string | null;
+    Create_Date: string;
+    Created_By: string I null;
+    Indicator_Completed: number:
+    Indicator_Hidden: number;
+    Indicator_Required: number;
+    Last_Updated_Date: string;
+    Insurance_App_Template_ID: string I null;
+    Progress_Item_Code: string I null;
+    Section_Number: number;
+    Segment_Code: string:
+    Segment_JSoN: string:
+    Segment_Number: number;
+    Updated_By: string I null;
+}
+
+export class DBInsuranceApplicationSegmentTemplate implements DBInsuranceApplicationSegmentTemplateInterface {
+    Segment_ID: string:
+
+    Confirmation_Exposition_JsoN: string | null;
+
+    Create_Date: string;
+
+    Created_By: string I null;
+
+    Indicator_Completed: number:
+
+    Indicator_Hidden: number;
+
+    Indicator_Required: number;
+
+    Last_Updated_Date: string;
+
+    Insurance_App_Template_ID: string I I null;
+
+    Progress_Item_Code: string I null;
+
+    Section_Number: number;
+
+    Segment_Code: string:
+
+    Segment_JSoN: string:
+
+    Segment_Number: number;
+
+    Updated_By: string I null;
+
+    constructor(){
+        this.Segment_ID = -';
+        this.Confirmation_Exposition_JSoN = -';
+        this.Create_Date = new Date().touTcString():
+        this.Created_By = 'InsuranceAppTemplateService';
+        this.Indicator_Completed = O;
+        this.Indicator_Hidden = O;
+        this.Indicator_Required = ;
+        this.Last_Updated_Date = new Date().toUTcString();
+        this.Insurance_App_Template_ID = -';
+        this.Progress_Item_Code = -';
+        this.Section_Number = O;
+        this.Segment_Code = -';
+        this.Segment_JSON = -';
+        this.Segment_Number = O;
+        this.Updated_By = 'InsuranceAppTemplateService';
+    }
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 84. ‘InsuranceApp/src/events/models/InsuranceApplicationTemplate.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/InsuranceApplicationTemplate.ts" type=".ts" size="4231" lines="134" chars="4231" -->
+  'ts
+/* eslint-disable class-methods-use-this, max-classes-per-file */
+import type { DBMap } from './DBMap.js';
+
+export interface InsuranceApplicationTemplate
+    payloadVersion?: number;
+    formId: string;
+    recordstate: string;
+    name: string;
+    description: string;
+    version: number;
+    versionDescription: string;
+    tenantId: string;
+    insuranceFormTemplateId?: string;
+    coreProductId: string;
+    lastUpdated?: string:
+    templateId?: string;
+    metadataJson?: string;
+    businessRulesJson?: string;
+    specificationJson?: string;
+}
+
+export interface DBInsuranceApplicationTemplateInterface
+    Insurance_App_Template_ID: string;:
+    Insurance_Form_ID: string;
+    Insurance_Form_Metadata_JsoN: string I null;
+    Insurance_Form_Business_Rules_JsoN: string I null;
+    Insurance_Form_Specification_JsoN: string;
+    Insurance_App_Data_Values: string;
+    Progress_JsoN: string;
+    Sections_Count: number;
+    Sections_Required: number;
+    Segments_Count: number;
+    Segments_Required: number;
+    Create_Date: string;
+    Last_Updated_Date: string;
+    Created_By: string I null;
+    Updated_By: string I null;
+}
+
+export class DBInsuranceApplicationTemplate implements DBInsuranceApplicationTemplateInterface {
+    Insurance_App_Template_ID: string;
+
+    Insurance_Form_ID: string;
+
+    Insurance_Form_Metadata_JsoN: string | null;
+
+    Insurance_Form_Business_Rules_JsoN: string I null;
+
+    Insurance_Form_Specification_JsoN: string;
+
+    Insurance_App_Data_Values: string;
+
+    Progress_JsoN: string;
+
+    Sections_Count: number;
+
+    Sections_Required: number;
+
+    Segments_Count: number;
+
+    Segments_Required: number;
+
+    Create_Date: string;
+
+    Last_Updated_Date: string;
+
+    Created_By: string I null;
+
+    Updated_By: string I null;
+
+    constructor() {
+        this.Insurance_App_Template_ID = -';
+        this.Insurance_Form_ID = -';
+        this.Insurance_Form_Metadata_JsoN = -';
+        this.Insurance_Form_Business_Rules_JsoN = -';
+        this.Insurance_Form_Specification_JsoN = -';
+        this.Insurance_App_Data_Values = -';
+        this.Progress_JSoN = -';
+        this.Sections_Count = O;
+        this.Sections_Required = ;
+        this.Segments_Count = O;
+        this.Segments_Required = ;
+        this.Create_Date = ';
+        this.Last_Updated_Date = ';
+        this.Created_By = -';
+        this.Updated_By = -';
+    }
+}
+
+export class InsuranceApplicationTemplateMap implements DBMap<
+    InsuranceApplicationTemplate,
+    DBInsuranceApplicationTemplate
+> {
+public parseJsoNToDB = (data: InsuranceApplicationTemplate): DBInsuranceApplicationTemplate
+        return
+            Insurance_App_Template_ID: data.templateId ?? ',
+            Insurance_Form_ID: data.formId,
+            Insurance_Form_Metadata_JsoN: data.metadataJson ? data.metadataJson : null,
+Insurance_Form_Business_Rules_JsoN: data.businessRulesJson ? data.businessRulesJson: null,
+            Insurance_Form_Specification_JsoN: data.specificationJson ?? -',
+            Insurance_App_Data_Values: ',
+            Progress_JSoN: ',
+            Sections_Count: O,
+            Sections_Required: O,
+            Segments_Count: 0,
+            Segments_Required: 0,
+            Create_Date: ',
+            Last_Updated_Date: -',
+            Created_By: -',
+            Updated_By: '',
+        };
+    };
+
+public parseDBToJsoN = (data: DBInsuranceApplicationTemplate): InsuranceApplicationTemplate
+        return
+            formId: data.Insurance_Form_ID,
+            recordstate: -',
+            name: ',
+            description: -',
+            version: 1,
+            versionDescription: -',
+            tenantId: "',
+            coreProductId: -',
+            lastUpdated: data.Last_Updated_Date,
+            templateId: data.Insurance_App_Template_ID,
+metadataJson: data.Insurance_Form_Metadata_JsoN === null ?  : data.Insurance_Form_Metadata_JsoN,
+            businessRulesJson:
+data.Insurance_Form_Business_Rules_JsoN === null ? -- : data.Insurance_Form_Business_Rules_JsoN,
+            specificationJson: data.Insurance_Form_Specification_JsoN,
+            insuranceFormTemplateId: data.Insurance_Form_ID,
+        };
+    };
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 85. ‘InsuranceApp/src/events/models/InsuranceForm.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/InsuranceForm.ts" type=".ts" size="3464" lines="102" chars="3464" -->
+ts
+/* eslint-disable class-methods-use-this, max-classes-per-file */
+import type { DBMap } from './DBMap.js';
+
+export interface InsuranceForm {
+    payloadVersion?: number;
+    formId: string;
+    recordstate: string;
+    name: string;
+    description: string;
+    version: number;
+    versionDescription: string;
+    formTemplateType: string:
+    tenantId: string;
+    insuranceFormTemplateId?: string;
+    coreProductId: string;
+    lastUpdated?: string:
+    templateId?: string;
+    metadataJson?: string;
+    businessRulesJson?: string;
+    specificationJson?: string;
+}
+
+export interface DBInsuranceFormInterface
+    Insurance_Form_ID: string;
+    Tenant_ID: string;
+    Insurance_Form_Record_state: string;
+    Form_Name: string I null;
+    Form_Description: string I null;
+    Form_Version: number | null;
+    Form_Version_Description: string I null;
+    Form_Template_Type: string I null;
+    Form_Core_Product_ID: string  null;
+}
+
+export class DBInsuranceForm implements DBInsuranceFormInterface {
+    Insurance_Form_ID: string;
+
+    Tenant_ID: string;
+
+    Insurance_Form_Record_State: string;
+
+    Form_Name: string I null;
+
+    Form_Description: string  null;
+
+    Form_Version: number | null;
+
+    Form_Version_Description: string | null;
+
+    Form_Template_Type: string I null;
+
+    Form_Core_Product_ID: string | null;
+
+    constructor() {
+        this.Insurance_Form_ID = -';
+        this.Tenant_ID = ';
+        this.Insurance_Form_Record_State = -';
+        this.Form_Name = ';
+        this.Form_Description = -';
+        this.Form_Template_Type = -';
+        this.Form_Version = 1;
+        this.Form_Version_Description = -';
+        this.Form_Core_Product_ID = ';
+    }
+}
+
+export class InsuranceFormMap implements DBMap<InsuranceForm, DBInsuranceFormInterface> {
+    public parseJsONToDB = (data: InsuranceForm): DBInsuranceFormInterface => {
+        return {
+            Insurance_Form_ID: data.formId,
+            Insurance_Form_Record_tate: data.recordstate,
+            Form_Name: data.name ? data.name : null,
+            Form_Description: data.description ? data.description : null,
+            Form_Version: data.version ? data.version : null,
+            Form_Version_Description: data.versionDescription ? data.versionDescription : null,
+            Form_Template_Type: data.formTemplateType ? data.formTemplateType : null,
+            Tenant_ID: data.tenantId,
+            Form_Core_Product_ID: data.coreProductId ? data.coreProductId : null,
+        };
+    };
+
+    public parseDBToJsoN = (data: DBInsuranceFormInterface): InsuranceForm => {
+        return
+            formId: data.Insurance_Form_ID,
+            recordstate: data.Insurance_Form_Record_State,
+            name: data.Form_Name ? data.Form_Name : -',
+            description: data.Form_Description ? data.Form_Description : -',
+            version: data.Form_Version ? data.Form_Version : 1,
+versionDescription: data.Form_Version_Description ? data.Form_Version_Description :
+            formTemplateType: data.Form_Template_Type ? data.Form_Template_Type : -',
+            tenantId: data.Tenant_ID,
+            coreProductId: data.Form_Core_Product_ID ? data.Form_Core_Product_ID : -',
+            lastUpdated: undefined,
+            templateId: undefined,
+            metadataJson: undefined,
+            businessRulesJson: undefined,
+            specificationJson: undefined,
+            insuranceFormTemplateId: undefined,
+        };
+    };
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 86. ‘InsuranceApp/src/events/models/InsuranceFormResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/models/InsuranceFormResponse.ts" type=".ts" size="496" lines="19" chars="496" -->
+  'ts
+export interface InsuranceFormResponse {
+    payload: {
+        formId: string:
+        tenantId: string:
+        insuranceFormTemplateId: string;
+        recordstate: string;
+        name: string;
+        description: string;
+        version: number;
+        versionDescription: string;
+        coreProductId: string;
+        metadataJSON: string;
+        businessRulesJSON: string:
+        specificationJsoN: string:
+        lastUpdated: string;
+    };
+    result: unknown;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 87. ‘InsuranceApp/src/events/utils/MicroserviceAxios.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/events/utils/MicroserviceAxios.ts" type=".ts" size="3136" lines="73" chars="3136" -->
+ts
+/* eslint-disable class-methods-use-this */
+import type { AxiosRequestConfig } from 'axios';
+import axios from 'axios';
+import { logger } from 'cmfg-dlx-common';
+
+class MicroserviceAxios {
+    private buildoptions = (headers: Record<string, string>): AxiosRequestConfig => {
+        return {
+            headers,
+            responseType: 'json',
+            timeout: 5000,
+        };
+    };
+
+    public get = async <T>(url: string, headers: Record<string, string>): Promise<T> => {
+        const data = axios
+            .get<T>(url, this.buildoptions(headers))
+            .then((res) => {
+logger.debug('Received ${res.status} status and data${JSoN.stringify(res.data)}');
+                return res.data as T;
+            }]
+            .catch((err) => {
+logger.error('Error when hitting ${url} with$(JsoN.stringify(err.response.data)}');
+throw Error('${err.code} error interacting with integration layer: ${err.message} ${err.stack}');
+            }];
+        return data;
+    };
+
+// public post = async <T, B>(url: string, headers: Record<string, string>, body?: B Iundefined): Promise<T> => {
+         const data = axios
+           .post<T>(url, body, this.buildoptions(headers))
+           .then((res) => {
+             logger.debug('Received ${res.status} status and data ${JsoN.stringify(res.data)}');
+             return res.data as T;
+
+           .catch((err) => {
+// logger.error('Error when hitting ${url} with$(JsoN.stringify(err.response.data)}');
+//  throw Error('${err.code} error interacting with integration layer: ${err.message}${err.stack}');
+    /);
+         return data;
+
+
+// public put = async <T, B>(url: string, headers: Record<string, string>, body?: B l undefined): Promise<T> => {
+         const data = axios
+           .put<T>(url, body, this.buildoptions(headers))
+           .then((res) => {
+             logger.debug('Received ${res.status} status and data ${JsoN.stringify(res.data)}');
+             return res.data as T;
+
+           .catch((err) => {
+// logger.error('Error when hitting ${url} with${JsoN.stringify(err.response.data)}');
+//  throw Error('${err.code} error interacting with integration layer: ${err.message}${err.stack}');
+    /);
+         return data;
+
+
+       public delete = async <T>(url: string, headers: Record<string, string>): Promise<T> => {
+         const data = axios
+           .delete<T>(url, this.buildoptions(headers))
+           .then((res) => {
+             logger.debug('Received ${res.status} status and data ${JsoN.stringify(res.data)}');
+             return res.data as T:
+
+           .catch((err) => {
+// logger.error('Error when hitting ${url} with${JsoN.stringify(err.response.data)}');
+//  throw Error('${err.code} error interacting with integration layer: ${err.message}${err.stack}');
+    /);
+         return data;
+
+}
+
+export const microserviceAxios = new MicroserviceAxios();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 88. ^InsuranceApp/src/models/components/Address.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/Address.ts" type=".ts" size="365" lines="22" chars="365" -->
+  'ts
+export class Address {
+    public linel: string:
+
+    public line2: string | null;
+
+    public line3: string | null;
+
+    public city: string;
+
+    public county: string l null;
+
+    public state: string:
+
+    public postalCode: string;
+
+    public country: string;
+
+    public isPrimary: boolean;
+
+    public monthsAtAddress: number I null;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 89. ‘InsuranceApp/src/models/components/BannerNotification.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/BannerNotification.ts" type=".ts" size="213" lines="10" chars="213" -->
+   'ts
+export class BannerNotification {
+    public type: string; // "error", "alert", "info", "success"
+
+    public title: string l I null;
+
+    public message: string I null:
+
+    public dismissable: boolean;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 90. ‘InsuranceApp/src/models/components/DataField.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/DataField.ts" type=".ts" size="908" lines="47" chars="908" -->
+  'ts
+import type { DataFieldoption  from './DataFieldoption.js';
+o import type { Exposition } from './Exposition.js';
+import type { PresentationRule } from './PresentationRule.js';
+import type { ValueRule } from './ValueRule.js';
+
+export class DataField {
+    public fieldCode: string;
+
+    public fieldLabel: string;
+
+    public helpText: string;
+
+    public placeholder: string;
+
+    public presentationorder: number;
+
+    public hidden: boolean;
+
+    public usage: string:
+
+    public disabled: boolean;
+
+    public required: boolean;
+
+    public fieldType: string;
+
+    public regex?: string;
+
+    public maxLength: number;
+
+    public default: string;
+
+    public value: string:
+
+    public options: DataFieldoption[l;
+
+    public exposition: Exposition[l;
+
+    public presentationRules: PresentationRule[l;
+
+    public label?: string;
+
+    public valueRules?: ValueRule[];
+
+    public questionId?: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 91. ‘InsuranceApp/src/models/components/DataFieldoption.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/DataFieldOption.ts" type=".ts" size="185" lines="12" chars="185" -->
+  'ts
+export class DataFieldoption {
+    public order: number;
+
+    public label: string:
+
+    public hidden: boolean;
+
+    public disabled: boolean;
+
+    public value?: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 92. ‘InsuranceApp/src/models/components/DestinationItem.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/DestinationItem.ts" type=".ts" size="165" lines="8" chars="165" -->
+   'ts
+import type { DestinationRule } from './DestinationRule.js';
+
+export class DestinationItem {
+    public destination: string;
+
+    public rules: DestinationRule[l;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 93. ‘InsuranceApp/src/models/components/DestinationRule.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/DestinationRule.ts" type=".ts" size="124" lines="8" chars="124" -->
+   ts
+export class DestinationRule
+    public field: string:
+
+    public value: string:
+
+    public evaluate?: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 94. ‘InsuranceApp/src/models/components/DisplayRule.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/DisplayRule.ts" type=".ts" size="87" lines="6" chars="87" -->
+  'ts
+export class DisplayRule {
+    public field: string:
+
+    public value: string:
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 95. ‘InsuranceApp/src/models/components/Exposition.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/Exposition.ts" type=".ts"line ze="195" lines="10" chars="195" -->
+   ts
+import type { SubstitutionItem } from './SubstitutionItem.js';
+
+export class Exposition {
+    public order: number;
+
+    public content: string;
+
+    public substitutions?: SubstitutionItem[l;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 96. ‘InsuranceApp/src/models/components/ExternalApplication.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/ExternalApplication.ts" type=".ts" size="3496" lines="76" chars="3496" -->
+   'ts
+o14 import type { BannerNotification } from './BannerNotification.js';
+o15 import { ModalInformation } from './ModalInformation.js';
+
+export class ExternalApplication {
+// application metadata fields, provided for general processing decisions and display inheaders/footers/etc as needed
+    public appId: string:
+
+public appstatus: string = null; // "InProgress", "Pending", "Approved","closed", "Declined"
+
+public appSubstatus: string = null; // "InProgress", "Pending","ApplicantNotInsured", "Approved","Submitted","PriorApplication","AppInfoDecline"
+
+    public underwritingstatus: string = null; // "Incomplete", "Pending", "Approved","Declined"
+
+    public billingstatus: string = null; // "Incomplete", "Verified"
+
+    public insuredstatus: string = null; // "Incomplete", "Approved"
+
+    public isFirstMonthPaymentOneDollar: boolean = false;
+
+    public coverageAmount: string = null;
+
+    public premiumAmount: string = '??.??';
+
+public paymentFrequency: string = 'Monthly'; // "Monthly", "Quarterly", "Semiannual", "Annual"
+
+    public insuredFirstName: string = null;
+
+    public insuredFullName: string = null;
+
+// URLs, from core product spec, unless override values were provided when starting theapplication
+public urlSuccessRedirect: string = null; // URL to redirect user's browser to when theapplication is successful.
+
+public urlDeclineRedirect: string = null; // URL to redirect the user's browser to if theapplication is declined.
+
+public urlstartover: string = null; // URL to redirect user's browser to in order to startover creating a new application.
+
+    public urlSource: string = null; // URL to redirect the user's browser back to if they hit
+
+public urlPrescriptionDecline: string = null; // URl to redirect the user's browser to ifthey do not give permission to check prescriptions, or to cancel the application.
+
+// phone numbers, from core product spec, unless override values were provided when starting the application
+public phoneHeader: string = null; // Phone Number displayed in the web page header of allpages except Confirmation and Decline pages.
+
+public phoneContact: string = null; // Phone Number provided to the consumer to contact forpartial coverage scenarios, or maxed out coverage.
+
+public phoneConfirm: string = null; // Phone Number displayed in header on Confirmation webpage.
+
+public phoneDecline: string = null; // Phone Number provided to the consumer to contactTruStage on Instant Decline, or Rx Decline page headers.
+
+// partner info fields, only set if a Partner or cu contract number was specified whenstarting the application
+    public partnerContractNumber?: string;
+
+public partnerLogourl?: string; //https://trustageimagesdo1.azureedge.net/logo/[ContractNumber].png may return no data if we donot have logo for partner
+
+public partnerMarketingName?: string; // or Operational or Legal name, if marketing oroperational name not provided
+
+    public partnerLegalName?: string;
+
+    public partnerWebsite?: string; // for use if logo/name should link out to site
+
+    public partnerPhone?: string;
+
+    public partnerAddrLine1?: string;
+
+    public partnerAddrCity?: string:
+
+    public partnerAddrState?: string;
+
+    public partnerAddrZip?: string;
+
+    // banners for the FE to display for the current segment
+    public banners?: BannerNotification[l;
+
+    public modals?: ModalInformation[l;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 97. ‘InsuranceApp/src/models/components/FieldGroup.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/FieldGroup.ts" type=".ts" size="652" lines="33" chars="652" -->
+  'ts
+o99 import type { DataField } from './DataField.js';
+import type { Exposition } from './Exposition.js';
+
+export class FieldGroup {
+    public groupCode: string;
+
+    public groupTitle: string;
+
+    public groupSubTitle: string;
+
+    public groupType: string; // "basic", "progress", "core", "receipt", "terms-summary"
+
+    public arialabel: string;
+
+    public helpText: string:
+
+    public isComplete: boolean;
+
+    public presentationorder: number;
+
+    public hidden: boolean;
+
+    public disabled: boolean;
+
+    public required: boolean;
+
+    public dataFields: DataField[l;
+
+    public exposition: Exposition[l;
+
+    public jsonValueField?: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 98. ‘InsuranceApp/src/models/components/GroupType.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/GroupType.ts" type=".ts" size="194" lines="9" chars="194" -->
+   'ts
+export enum GroupType {
+    BASIC = 'basic',
+    CORE = 'core',
+    PROGRESS = 'progress',
+    RECEIPT = 'receipt',
+    REPEATABLE = 'repeatable',
+    TERMS_SUMMARY = 'terms-summary',
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 99. ‘InsuranceApp/src/models/components/InsuranceAppDataValue.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/InsuranceAppDataValue.ts" type=".ts" size="284" lines="14" chars="284" -->
+   'ts
+// Individual Data Value for a insurance application
+[[
+
+export class InsuranceAppDataValue {
+    public fieldCode: string;
+
+    public value: string = -';
+
+    constructor(code: string, value: string) {
+        this.fieldCode = code;
+        this.value = value;
+    }
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 1oo.‘InsuranceApp/src/models/components/InsuranceFormInfo.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/InsuranceFormInfo.ts" type=".ts" size="302" lines="14" chars="302" -->
+  'ts
+[[
+// Subset of Insurance Form data, used to include Insurance Form information within InsuranceApplication information.
+[[
+
+export class InsuranceFormInfo {
+    public formId: string;
+
+    public formName: string;
+
+    public formVersion: string;
+
+    public formTemplateType: string:
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 101. ‘InsuranceApp/src/models/components/ModalInformation.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/ModalInformation.ts" type=".ts" size="256" lines="8" chars="256" -->
+  'ts
+export class ModalInformation {
+    public id: string; // descriptive name corresponding to a modal in DIxuI
+
+    public title: string l null; // title of the modal, will appear as header
+
+    public body: string I null; // body text of the modal
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 102. ‘InsuranceApp/src/models/components/PresentationRule.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/PresentationRule.ts" type=".ts" size="188" lines="12" chars="188" -->
+   ts
+export class PresentationRule {
+    public field: string:
+
+    public value: string:
+
+    public hidden: boolean;
+
+    public required: boolean;
+
+    public operator: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 103.^InsuranceApp/src/models/components/ProductInfo.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/ProductInfo.ts" type=".ts" size="452" lines="22" chars="452" -->
+   ts
+[[
+// Subset of Core Product data, used to include product information within the InsuranceApplication information.
+[[
+
+export class ProductInfo {
+    public productId: string;
+
+    public name: string = null;
+
+    public version: number = null;
+
+    public category: string = null;
+
+    public type: string = null;
+
+    public subtype: string = null;
+
+    public tenantId: string;
+
+    public productTemplateId: string = null;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 104. ‘InsuranceApp/src/models/components/Progress.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/Progress.ts" type=".ts"line ze="752" lines="34" chars="752" -->
+'ts
+import type { ProgressItem } from './ProgressItem.js';
+
+export class Progress {
+    public sectionsCount: number = O;
+
+    public sectionsComplete: number = O;
+
+    public sectionsRequired: number = O;
+
+    public segmentsCount: number = O;
+
+    public segmentsComplete: number = O;
+
+    public segmentsRequired: number = O;
+
+    public currentSection: number = O;
+
+    public currentSegment: number = O;
+
+    public currentSegmentCode: string = null;
+
+    public currentProgItemCode: string = null;
+
+    public readonlyCurrentSection: number;
+
+    public readonlyCurrentSegment: number;
+
+    public readonlyCurrentSegmentCode: string = null;
+
+    public readonlyCurrentProgItemCode: string = null:
+
+    public progressItemList: ProgressItem[] = [l;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 105. ‘InsuranceApp/src/models/components/ProgressItem.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/ProgressItem.ts" type=".ts" size="979" lines="33" chars="979" -->
+ts
+import type { DisplayRule } from './DisplayRule.js';
+import type { ProgressItemSegment } from './ProgressItemSegment.js';
+
+export class ProgressItem {
+    public progressItemTitle: string;
+
+    public arialabel: string;
+
+    public progressItemCode: string:
+
+    public isComplete: boolean = false;
+
+    public active: boolean = false;
+
+    public display: boolean = false;
+
+    public startTimestamp: string = null;
+
+    public completeTimestamp: string = null;
+
+    public progressSegmentCount: number = O;
+
+    public progressSegmentsComplete: number = O;
+
+    public displayRules?: DisplayRule[] = []; // we don't show these to CDX/LoX
+
+public sectionNumber?: number = null; // we don't show this to CDx/Lox (confusing becausemissing numbers when optional segments are hidden)
+
+public segmentNumber?: number = null; // first segment in the section that is included inthe traversal sequence (changes with updates)
+
+    public segments: ProgressItemSegment[] = [];
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 106. ‘InsuranceApp/src/models/components/ProgressItemSegment.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/ProgressItemSegment.ts"line e=".ts" size="287" lines="14" chars="287" -->
+   'ts
+export class ProgressItemSegment {
+    public segmentNumber: number;
+
+    public navigationTitle: string;
+
+    public isComplete: boolean;
+
+    public active: boolean;
+
+    public constructor(init?: Partial<ProgressItemSegment>) {
+        Object.assign(this, init):
+    }
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 1o7. ‘InsuranceApp/src/models/components/ProgressTo.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/ProgressTo.ts" type=".ts" size="186" lines="12" chars="186" -->
+ts
+export class ProgressTo {
+    public destination: string;
+
+    public rules: Rule[l;
+}
+
+export interface Rule {
+    field: string;:
+    value: string;:
+    evaluate?: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 108. ‘InsuranceApp/src/models/components/SubstitutionItem.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/SubstitutionItem.ts" type=".ts" size="170" lines="8" chars="170" -->
+   'ts
+import type { SubstitutionRule } from './SubstitutionRule.js';
+
+o5 export class SubstitutionItem
+    public substitution: string:
+
+    public rules: SubstitutionRule[l;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 1o9. ‘InsuranceApp/src/models/components/SubstitutionRule.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/SubstitutionRule.ts" type=".ts" size="125" lines="8" chars="125" -->
+   'ts
+export class SubstitutionRule
+    public field: string:
+
+    public value: string:
+
+    public evaluate?: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 110. ‘InsuranceApp/src/models/components/TenantInfo.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/TenantInfo.ts" type=".ts" size="282" lines="14" chars="282" -->
+   'ts
+[[
+// Subset of Tenant data, used to include tenant information within Insurance Application Dataevent.
+[[
+
+export class TenantInfo {
+    public tenantId: string;
+
+    public contractNumber: string:
+
+    public legalName: string;
+
+    public defaultzipCode: string:
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 111. ‘InsuranceApp/src/models/components/ValueRule.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/ValueRule.ts" type=".ts" size="243" lines="14" chars="243" -->
+  'ts
+export class ValueRule {
+    public use?: string;
+
+    public fieldCodes?: string[l;
+
+    public jsonAttribute?: string:
+
+    public expression?: string:
+
+    public jsonAttributeArray?: string[l;
+
+    public values?: string[l;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 112. ‘InsuranceApp/src/models/components/ValueRuleUses.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/components/ValueRuleUses.ts" type=".ts" size="140" lines="5" chars="140" -->
+  'ts
+export enum ValueRuleUses {
+    USE_FIELD_GROUP_JSON = 'USE_FIELD_GROUP_JSON',
+    USE_FIELD_GROUP_CONCAT = 'USE_FIELD_GROUP_CONCAT',
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 113. ‘InsuranceApp/src/models/eventHub/EventTypes.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/eventHub/EventTypes.ts" type=".ts" size="617" lines="11" chars="617" -->
+  'ts
+// Insurance App Events
+const EVENT_TYPE_INSURANCE_APP_CREATED = 'InsuranceApp.Created'; // application created in thedatabase
+const EVENT_TYPE_INSURANCE_APP_STARTED = 'InsuranceApp.Started'; // application started by anexternal client
+const EVENT_TYPE_INSURANCE_APP_SUBMITTED = 'InsuranceApp.Submitted'; // application wassubmitted to Consumer Application Service (CAs) Life service
+
+export {
+    EVENT_TYPE_INSURANCE_APP_CREATED,
+EVENT_TYPE_INSURANCE_APP_STARTED, // published only when application started via POST/v1/public/start-insurance-application
+    EVENT_TYPE_INSURANCE_APP_SUBMITTED,
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 114. ‘InsuranceApp/src/models/payment/ChaseProcessedPaymentResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/payment/ChaseProcessedPaymentResponse.ts" type=".ts" size="1830" lines="68" chars="1830" -->
+ts
+export interface ChaseProviderResponseGateway
+    procstatus: string;
+    procstatusMessage: string;
+    profileProcstatus: string;
+    profileProcStatusMsg: string;
+    approvalstatus: string;
+    respCode: string:
+    respCodeMessage: string:
+    avsRespCode: string;
+    cvvRespCode: string;
+    authorizationCode: string;
+    txRefNum: string;
+    txRefIdx: string;
+    respDateTime: string:
+    hostRespCode: string:
+    hostAVSRespCode: string;
+    retryAttempCount: string;
+    pymtBrandResponseCodeCategory: string;
+    pymtBrandAuthResponseCode: string;
+    customerRefNum: string;
+    mitReceivedTransactionID: string;
+    retryTrace: string:
+    visaVbVRespCode: string;
+    cardBrand: string;
+}
+
+export interface ChaseProviderResponse {
+    txn_guid: string;
+    token_id: string;
+    tds_auth_status: string;
+    gateway: ChaseProviderResponseGateway;
+    status: string:
+    status_code: string;
+    status_message: string;
+    gateway_code: string:
+    gateway_message: string;
+    uid: string:
+    order_id: string;
+    card_brand: string:
+    billing_name: string:
+    postal_code: string;
+    mpan: string;
+    exp_month: string;
+    exp_year: string;
+    total_amount: string:
+}
+
+export interface ChaseProcessedPaymentResponse
+    paymentuid: string:
+    transactionGuid: string;
+    paymentToken: string:
+    totalAmount: string;
+    cardExpirationMonth: string:
+    cardExpirationYear: string;
+    nameonCard: string:
+    postalCode: string:
+    customerReferenceNumber: string:
+    maskedCardNumber: string;
+    cardBrand: string;
+    orderId: string;
+    authstatus: string;
+    paymentstatus: string;
+    paymentStatusCode: string;
+    paymentstatusMessage: string;
+    provider: string;
+    providerResponse: ChaseProviderResponse;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 115. ‘InsuranceApp/src/models/payment/PaymentCollectionUrlRequest.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/payment/PaymentCollectionUrlRequest.ts" type=".ts" size="503" lines="28" chars="503" -->
+  'ts
+export interface PaymentCollectionUrlRequest
+    customerId?: string;
+    paymentMethod?: string;
+    representative?: Representative;
+    prefilledPaymentInfo?: PaymentInfo;
+}
+
+interface Representative {
+    email?: string:
+}
+
+interface PaymentInfo {
+    address?: Address;
+    contact?: Contact;
+    name?: string;
+}
+
+interface Address {
+    streetAddress?: string;
+    city?: string;
+    state?: string;
+    zipCode?: string:
+}
+
+interface Contact {
+    email?: string:
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 116. ‘InsuranceApp/src/models/voice/GetCurrentVoiceEventstatusResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/voice/GetCurrentVoiceEventStatusResponse.ts" type=".ts" size="701" lines="27" chars="701" -->
+  'ts
+import type { VoiceSessionEventType  from './UpdateVoiceSessionCallbackRequest.js';
+
+interface GetCurrentVoiceEventstatus {
+    id: number;
+    phoneNumber: string;
+    accessCode: string;
+    eventStatus: VoiceSessionEventType;
+}
+
+interface SuccessGetCurrentVoiceEventstatusResponse {
+    success: true;
+    status: GetCurrentVoiceEventstatus;
+}
+
+interface FailedGetCurrentVoiceEventStatusResponse {
+    success: false;
+    errorBody: {
+        httpstatusCode: number;
+        error: string;
+    };
+}
+
+export type GetCurrentVoiceEventstatusReponse =
+    SuccessGetCurrentVoiceEventStatusResponse I FailedGetCurrentVoiceEventStatusResponse;
+
+export type { FailedGetCurrentVoiceEventstatusResponse ;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 117. ‘InsuranceApp/src/models/voice/GetVoiceSessionResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/voice/GetVoiceSessionResponse.ts" type=".ts" size="448" lines="18" chars="448" -->
+   'ts
+interface GetVoiceSessionResponse {
+    id: number;
+    status: string;
+    substatus: string;
+    phoneNumber: string I undefined;
+    accessCode: string | undefined;
+    expirationUTCTimestamp: string;
+    metadata: Record<string, string>[] | undefined;
+    callback: VoiceSessionCallback I undefined;
+    requestingsystem: string;
+}
+
+interface VoiceSessionCallback {
+    url: string:
+}
+
+export type { GetVoiceSessionResponse };
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 118. ‘InsuranceApp/src/models/voice/GetVoiceVendorStatusResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/voice/GetVoiceVendorStatusResponse.ts" type=".ts" size="610" lines="27" chars="610" -->
+   'ts
+interface GetVoiceVendorStatusResponse {
+    name: string;
+    description?: string:
+    status: string;
+    components: SubComponent[];
+}
+
+interface SubComponent {
+    name: string;
+    description?: string:
+    status: string;
+}
+
+interface HealthyVoiceVendorStatusResponse
+    healthy: true;
+    body: GetVoiceVendorStatusResponse;
+}
+
+interface UnhealthyVoiceVendorStatusResponse {
+    healthy: false;
+    body: unknown;
+}
+
+export type VoiceVendorStatusReturn = HealthyVoiceVendorStatusResponse l UnhealthyVoiceVendorStatusResponse;
+
+export type { GetVoiceVendorstatusResponse :
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 119. ‘InsuranceApp/src/models/voice/StartVoiceSessionRequest.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/voice/StartVoiceSessionRequest.ts" type=".ts" size="378" lines="17" chars="378" -->
+   'ts
+import type { VoiceSessionMetadata } from './VoiceSessionMetadata.js';
+
+interface StartVoiceSessionRequest {
+    requestingsystem: string;
+    expires: string;
+    metadata: VoiceSessionMetadata;
+    callback: VoiceSessionCallback;
+    autoArchive: boolean;
+}
+
+interface VoiceSessionCallback {
+    url: string:
+    events: string[l;
+}
+
+export type { StartVoiceSessionRequest };
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 120. ‘InsuranceApp/src/models/voice/StartVoiceSessionResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/voice/StartVoiceSessionResponse.ts"line e=".ts" size="177" lines="g" chars="177" -->
+  'ts
+interface StartVoiceSessionResponse
+    id: number;
+    status: string;
+    phoneNumber: string;
+    accessCode: string;
+}
+
+export type { StartVoiceSessionResponse };
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 121. ‘InsuranceApp/src/models/voice/UpdateVoiceSessionCallbackRequest.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/voice/UpdateVoiceSessionCallbackRequest.ts" type=".ts" size="1136" lines="34" chars="1136" -->
+   'ts
+import type { VoiceSessionMetadata } from './VoiceSessionMetadata.js';
+
+interface UpdateVoiceSessionCallbackRequestData {
+    providerCallId: string;
+    signatureSessionId: number;
+    metadata: VoiceSessionMetadata;
+}
+
+interface UpdateVoiceSessionCallbackRequest {
+    specVersion: string;
+    type: VoiceSessionEventType;
+    source: string;
+    subject: string;
+    id: string;
+    time: string;
+    dataContentType: string;
+    dataSchema: string:
+    data: UpdateVoiceSessionCallbackRequestData;
+}
+
+export enum VoiceSessionEventType {
+    SignedDocumentFilesAvailable = 'SignedDocumentFilesAvailable',
+    VoiceRecordingFileAvailable = 'VoiceRecordingFileAvailable',
+    DocumentSignaturesComplete = 'DocumentSignaturesComplete',
+    SignatureSessionCanceled = 'SignatureSessionCanceled',
+    VoiceRecordingStarted = 'VoiceRecordingStarted',
+    VoiceRecordingComplete = 'VoiceRecordingComplete',
+    SignatureSessionArchived = 'SignatureSessionArchived',
+    VoiceRecordingCanceled = 'VoiceRecordingCanceled',
+    SignatureSessionInvalidated = 'SignatureSessionInvalidated',
+}
+
+export type { UpdateVoiceSessionCallbackRequest ;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+: ### 122. ^InsuranceApp/src/models/voice/UpdateVoiceSessionCallbackResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/voice/UpdateVoiceSessionCallbackResponse.ts" type=".ts" size="473" lines="19" chars="473" -->
+*'ts
+import type { VoiceSessionMetadata } from './VoiceSessionMetadata.js';
+
+interface SuccessUpdateVoiceSessionData {
+    success: true;
+    metadata: VoiceSessionMetadata;
+}
+
+interface FailedUpdateVoiceSessionData {
+    success: false;
+    errorBody: {
+        httpstatusCode: number;
+        error: string;:
+    };
+}
+
+export type UpdateVoiceSessionCallbackResponse = SuccessUpdateVoiceSessionData l FailedUpdateVoiceSessionData;
+
+export type { FailedUpdateVoiceSessionData ;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 123. ‘InsuranceApp/src/models/voice/VoiceSessionMetadata.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/voice/VoiceSessionMetadata.ts" type=".ts" size="237" lines="11" chars="237" -->
+   'ts
+interface VoiceSessionMetadata {
+    policyNumber: string:
+    applicationId: string;
+    productCode: string;
+    issuestate: string:
+    tenantId?: string;
+    correlationId?: string;
+}
+
+export type { VoiceSessionMetadata };
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 124. ^InsuranceApp/src/models/Actions.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/Actions.ts" type=".ts" size="167" lines="5" chars="167" -->
+  'ts
+export const ACTION_FORWARD = 'Forward';
+export const ACTION_BACK = 'Back';
+export const ACTION_SEEK_TO_END = 'SeekToEnd';
+export const ACTION_JUMP_TO = 'JumpTo';
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 125. ^InsuranceApp/src/models/AgentLicense.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/AgentLicense.ts" type=".ts" size="203" lines="12" chars="203" -->
+"'ts
+export class AgentLicense {
+    public agentId: string;
+
+    public orgContractNumber: string;
+
+    public state: string:
+
+    public productCode: string;
+
+    public validLicense: boolean;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 126. ^InsuranceApp/src/models/AppExperience.ts
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/AppExperience.ts" type=".ts" size="93" lines="5" chars="93" -->
+"'ts
+export enum AppExperience {
+    DIRECT_TO_CONSUMER = 'DTC',
+    AGENT_ASSISTED = 'AA',
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 127. ^InsuranceApp/src/models/AppLanguageRecord.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/AppLanguageRecord.ts" type=".ts" size="1819" lines="32" chars="1819" -->
+   'ts
+// Product & State specific application language, by usage/intent
+[[
+// record to maintain different application text displayed to the user within an application,
+I/ based on what the use of the language is for, and the Product & State for the specificapplication.
+I/ Typically, for each Usage and Product Code, there would be a default record used for allstates unless an override record exits.
+I/ The default record simply contain "*" for the statesList attribute.
+// If a few states use language/text different from the default, then a record for the languageused by those states would be created and
+// the statesList attribute would contain a comma separated list of the uppercase stateabbreviations to use that language for (e.g "CA,CT,DC,DE,ND,SD,VT").
+[[
+export class AppLanguageRecord
+    public appUsageCode: string: // Usage of the application language
+
+    public productCode: string: // Life Systems product code the application language is for
+
+public statesList: string; // List of comma separated State Abbreviations this language isfor, or "*" if default used for all states unless a specific override is provided
+
+    public appLanguage: string; // Application Language (this text may include markdown & html)
+
+constructor(appUsageCode: string, productCode: string, statesList: string, appLanguage:string){
+        this.appUsageCode = appUsageCode;
+        this.productCode = productCode;
+        this.stateslist = statesList;
+        this.appLanguage = appLanguage;
+    }
+}
+
+export enum AppUsageCodes {
+USAGE_RX_AUTH = 'RX-AUTHORIZATION', // State specific Prescription (Rx) Authorization textfor a product
+    USAGE_AGENT_RX_AUTH = 'AGENT-RX-AUTHORIZATION',
+USAGE_TC_FRAUD = 'T&C-FRAUD-STATEMENT', // State specific Fraud text for Terms & Conditionssegment of a product
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 128. ‘InsuranceApp/src/models/AppNavigationResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/AppNavigationResponse.ts" type=".ts" size="1829" lines="48" chars="1829" -->
+   'ts
+[[
+// Insurance Application response record
+[[
+
+import type { InsuranceFormInfo } from './components/InsuranceFormInfo.js';
+o import type { ProductInfo } from './components/ProductInfo.js';
+import type { Progress } from './components/Progress.js';
+import type { InsuranceSegmentJsonobj } from './InsuranceSegmentJsonobj.js';
+import type { ExternalApplication } from './components/ExternalApplication.js';
+
+export class AppNavigationResponse {
+public insuranceAppId: string; // [READ-ONLY] DLX internal reference ID for Insurance Application
+
+    public consumerId: string = null;
+
+    public memberNumber: string = null;
+
+    public coreProduct: ProductInfo; // [READ-ONLY]
+
+    public insuranceForm: InsuranceFormInfo; // [READ-ONLY]
+
+    public recordstate: string; // [READ-ONLY] Record state for the Insurance Application. "In
+
+    public insuranceAppVersion: number = 1; // [READ-ONLY] Version of Insurance Application JSoN
+
+public complete: boolean = false; // [READ-ONLY] Indicator if all segments of applicationare complete
+
+public submittedDate: string = null; // [READ-ONLY] Timestamp of when the Application wasSubmitted, if ever
+
+public createdDate: string; // [READ-ONLY] Timestamp of when the Application was firststarted
+
+    public progress: Progress; // [READ-ONLY] insurance progress JSoN object
+
+public encryptedLastFourssN: string; // encrypted last four of ssN from InsuranceAppEncryptedLastFour
+
+public lastUpdated: string; // [READ-ONLY] Timestamp of when the Application was last updated
+
+    public forwardEnabled: boolean;
+
+    public backEnabled: boolean;
+
+    public segment: InsuranceSegmentJsonobj; // collection of insurance segment JsoN objects
+
+    public externalApp: ExternalApplication;
+
+    public sessionId: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 129. ‘InsuranceApp/src/models/AppResult.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/AppResult.ts" type=".ts" size="6135" lines="165" chars="6135" -->
+ts
+/* eslint-disable max-classes-per-file */
+export interface InputFieldError
+    code: number;
+    reason?: string; // optional text reason/meaning of code
+    fieldCode?: string:
+    fieldMessage?: string;
+}
+
+export class AppResult {
+    public code: number; // remove after frontend updates
+
+    public reason?: string; // optional text reason/meaning of code //remove?
+
+    public redirect: boolean;
+
+    public redirectUrl?: string:
+
+    public bannerType?: string;
+
+    public bannerDismissible?: boolean;
+
+    public bannerTitle?: string:
+
+    public bannerMessage?: string:
+
+    public fieldCode?: string; // remove after frontend updates
+
+    public fieldMessage?: string; // remove after frontend updates
+
+    public failedAttempts?: string; // optional, only used when code = RC_BAD_ACH
+
+    public inputFieldErrors?: InputFieldError[l;
+
+    constructor(code: number, reason?: string) {
+        this.code = code;
+        if (typeof reason !== 'undefined') {
+            this.reason = reason;
+        }
+        this.redirect = false;
+        this.inputFieldErrors = [];
+    }
+
+    public setBanner(
+        type: string.
+        dismissible: boolean,
+        title: string,
+        message: string.
+        fieldCode?: string,
+        fieldMessage?: string
+    ] {
+        this.bannerType = type;
+        this.bannerDismissible = dismissible;
+        this.bannerTitle = title;
+        this.bannerMessage = message;
+        if(fieldCode){
+            this.fieldCode = fieldCode;
+        }
+        if(fieldMessage){
+            this.fieldMessage = fieldMessage;
+        }
+    }
+
+    public addInputFieldError(error: InputFieldError) {
+        this.inputFieldErrors = [...this.inputFieldErrors, errorl;
+    }
+}
+
+class BannerType {
+    public readonly ERROR = 'Error';
+
+    public readonly WARN = 'Warn';
+
+    public readonly INF = 'Info';
+}
+export const bannerType = new BannerType():
+
+class AppResultCode {
+    public readonly RC_SYSTEM_FAIL = -200;
+
+    public readonly RC_SYSTEM_UNAVAILABLE = -1;
+
+    public readonly RC_SUCCESS = O;
+
+    public readonly RC_PENDING = 1O;
+
+    public readonly RC_DECLINED = 100;
+
+    public readonly RC_PRIOR_DECLINED = 110;
+
+    public readonly RC_POTENTIAL_BAD_ACTOR = 12O; // Used for most bad actor checks
+
+public readonly RC_POTENTIAL_BAD_ACTOR_ID_VERIFICATION = 125; // used for the id verification step, which is the bad actor check but specifically Ideology (04/17/2026)
+
+    public readonly RC_NOT_THE_INSURED = 13O;
+
+    public readonly RC_NO_RX_PERMISSION = 135;
+
+    public readonly RC_NO_CONSENT = 136;
+
+    public readonly RC_USER_CANCELED = 137:
+
+    public readonly RC_USER_VOIDED = 138;
+
+    public readonly RC_COVERAGE_MAX = 14O;
+
+    public readonly RC_UNDESIRED_COVERAGE = 145;
+
+    public readonly RC_MAX_BILL_VERIFY = 150;
+
+public readonly RC_NO_REPLACEMENT_IN_STATE = 160; // we currently cannot process"replacement" policies online for this product for the applicant's specified state of residence
+
+    public readonly RC_STOLI_KNOCKOUT = 170;
+
+    public readonly RC_RX_CHECK_FAIL = 200;
+
+public readonly RC_BAD_DATA = 500; // CAS returned an HTTP 4o0 Bad Data response with amessage we do not typically look for or expect
+
+    public readonly RC_CoNFLICT = 5o1; // CAS returned an HTTP 4o9 Conflict response
+
+public readonly RC_GATEwAY_TIMEOUT = 502; // Received an HTTP 504 Gateway Timeout responsefrom CAs (Life Systems may be down or unavailable)
+
+public readonly RC_ZIP_MISMATCH = 51O; // The Zip Code (Postal Code) provided does notmatch the State the application is for
+
+public readonly RC_INVALID_EMAIL = 515; // The provided email address does not pass therules required for CAs to consider the email a valid address
+
+public readonly RC_BAD_CARRIER = 52O; // The Carrier name provided is not a known carrierand cannot be used
+
+    public readonly RC_BAD_ACToR_FAIL_1 = 530; // The provided applicant information failed a
+
+public readonly RC_INVALID_SSN = 54O; // The SSN provided does not pass the rules requiredto be considered a valid SsN
+
+public readonly RC_INVALID_ADDR_FIRST_LINE = 541; // first line of address requires atleast 1 digit and 1 alpha character
+
+public readonly RC_INVALID_ADDR_CHARACTERS = 542; // only characters allowed in addressare: alpha, digits, spaces, apostrophes, pound signs, forward slashes, periods, or hyphens
+
+public readonly RC_INVALID_PHONE_NUMBER = 543; // all digits in phone number cannot be thesame
+
+public readonly RC_CAPTCHA_FAIL = 55O; // The reCAPTCHA token provided did not pass validation and the user must try again
+
+public readonly RC_INVALID_ESTATE_CoUNT = 56O; // There can only be one estate beneficiaryprovided.
+
+public readonly RC_VOICE_SIGNATURE_UNAVAILABLE = 57O; // We could not reach out to thevoice signature API itself.
+
+public readonly RC_VOICE_VENDOR_UNAVAILABLE = 58O; // The voice vendor (twilio) is unavailable.
+
+public readonly RC_VOICE_RECORDING_NOT_FOUND = 59O; // The voice recording id is not foundor cannot be retrieved from the voice recording system.
+
+public readonly RC_VOICE_RECORDING_INCOMPLETE = 591; // A new voice session was started butno completed recording has been received yet.
+
+public readonly RC_BAD_RoUTING_NUM = 6oo; // The provided routing number does not appear tobe assigned to a known financial institution
+
+public readonly RC_BAD_ACH = 6o1; // The provided account number did not pass account verification and cannot be used
+
+public readonly RC_INVALID_ACCoUNT_NO = 6o2; // The provided account number must be between4-17 digits and cannot be all 0's
+
+    public readonly RC_PAY_DATE_NEW_PREMIUM = 701;
+
+    public readonly RC_PAY_DATE_NOT_ELIGIBLE = 702;
+
+    public readonly RC_PAY_DATE_MAX_COVERAGE = 703;
+
+    public readonly RC_ADBO_KNOCKOUT = 175;
+}
+export const appResultCode = new AppResultCode();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 130. ‘InsuranceApp/src/models/CaptchaAction.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/CaptchaAction.ts" type=".ts" size="156" lines="8" chars="156" -->
+  'ts
+export enum CaptchaAction {
+    READ = 'read',
+    NAVIGATE = 'navigate',
+    PAYMENT = 'payment',
+    SUBMIT = 'submit',
+    SUMMARY = 'summary',
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 131. ^InsuranceApp/src/models/CasUpdateResult.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/CasUpdateResult.ts" type=".ts" size="465" lines="15" chars="465" -->
+   'ts
+import type { ApiError  from 'cmfg-dlx-common';
+import type { AppResult } from './AppResult.js';
+
+// container to hold results of call to update CASv2 with application values
+[[
+export class CasUpdateResult {
+    public appResultCode: number;
+
+    public updateQuote: boolean;
+
+    public appResult?: AppResult; // optional, included if appResultCode != RC_sUcCEss
+
+    public apiError?: ApiError; // optional, included if response from IPA included an ApiError
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 132. ‘InsuranceApp/src/models/DataFieldInventory.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/DataFieldInventory.ts" type=".ts" size="24520" lines="539" chars="24520" -->
+  'ts
+class DataFieldInventory {
+    public readonly FormCategory = 'FIELD-FORM-CATEGORY';
+
+    public readonly ApplicationExperience = 'FIELD-APPLICATION-EXPERIENCE';
+
+    public readonly RefererContractNumber = 'FIELD-CONTRACT-NUMBER';
+
+    public readonly CoreProductMediaUrl = 'FIELD-PRODUCT-MEDIA-URL';
+
+    public readonly FinalRatesSectionNumber = 'FIELD-FINAL-RATES-SECTION_NUMBER';
+
+    public readonly FinalRatesSegmentNumber = 'FIELD-FINAL-RATES-SEGMENT-NUMBER';
+
+    public readonly FinalRatesSubmit = 'FIELD-SUBMIT-FINAL-RATE';
+
+    public readonly AudioRecordingAuth = 'FIELD-AUDIO-RECORD-AUTH';
+
+    public readonly Gender = 'FIELD-GENDER';
+
+    public readonly TobaccoUse = 'FIELD-TOBACCO-USE';
+
+    public readonly LifeInsuranceServiceProvider = 'FIELD-INSURANCE-SERVICE-PROVIDER';
+
+public readonly LifeInsuranceProductCode = 'FIELD-INSURANCE-PRODUCT-CODE'; // CAS ProductCode
+
+public readonly LifeInsuranceProductName = 'FIELD-INSURANCE-PRODUCT-NAME'; // Core ProductName
+
+    public readonly LifeInsuranceProductType = 'FIELD-INSURANCE-PRODUCT-TYPE';
+
+    public readonly LifeInsurancePremiumAmount = 'FIELD-INSURANCE-PREMIUM-AMOUNT';
+
+    public readonly LifeInsurancePremiumFrequency = 'FIELD-INSURANCE-PREMIUM-FREQUENCY';
+
+    public readonly CreateDocuments = 'FIELD-CREATE-DOCUMENTS';
+
+    public readonly ReviewInsuranceProductType = 'FIELD-INSURANCE-PRODUCT-TYPE';
+
+public readonly LifeInsuranceProductCoverage = 'FIELD-INSURANCE-COVERAGE'; // Coverageamount being applied for
+
+public readonly ProductMaxCoverage = 'FIELD-PRODUCT-MAX-COVERAGE'; // Maximum coverageavailable for Product
+
+public readonly LifeInsuranceProductMaxCoverage = 'FIELD-INSURANCE-MAX-COVERAGE'; //Maximum coverage still available for this applicant, if known
+
+    public readonly CoverageAdjustApproval = 'FIELD-COVERAGE-ADJUST-APPROVAL';
+
+    public readonly AdjustedCoverage = 'FIELD-ADJUSTED-COVERAGE';
+
+    public readonly AdjustedCoverageMonthlyPremium = 'FIELD-ADJUSTED-COVERAGE-MONTHLY-PREMIUM';
+
+public readonly LifeInsuranceProductMinCoverage = 'FIELD-INSURANCE-MIN-COVERAGE'; //Minimum coverage for this application
+
+    public readonly LifeInsuranceStartRequest = 'FIELD-INSURANCE-START-REQUEST-PAYLOAD';
+
+    public readonly CollectCitizenship = 'FIELD-COLLECT-CITIZENSHIP';
+
+    public readonly LifeInsuranceStartQuoteOptions = 'FIELD-INSURANCE-START-QUOTE-OPTIONS';
+
+public readonly FirstBillingDateOptions = 'FIELD-FIRST-PAYMENT-DATE-OPTIONS'; // FirstPayment Date - options for ACH
+
+public readonly FirstBillingDateOptionsCard = 'FIELD-FIRST-PAYMENT-DATE-OPTIONS-CARD'; //First Payment Date - options for Credit Card
+
+    public readonly BillingFinancialInstitution = 'FIELD-PAYMENT-FINANCIAL-INSTITUTION';
+
+    public readonly UsesRawHealthQuestions = 'FIELD-USES-RAW-HEALTH-QUESTIONS';
+
+public readonly HealthQuestionsLocked = 'FIELD-HEALTH-QUESTIONS-LOCKED'; // set to "true"when Underwriting Status is no longer "Incomplete"
+
+public readonly IdentityInfoLocked = 'FIELD-IDENTITY-INFO-LOCKED'; // set to "true" whenInsured (Research) Status is no longer "Incomplete"
+
+    public readonly LifeInsuranceAppId = 'FIELD-EXT-INSURANCE-APP-ID'; // Life App ID in CAS
+
+public readonly LifeInsuranceAppStatus = 'FIELD-EXT-INSURANCE-APP-STATUs'; // [ InProgress,Pending, Approved, Declined, Abandoned, Closed J
+
+public readonly LifeInsuranceAppSubStatus = 'FIELD-EXT-INSURANCE-APP-SUB-STATUS'; // [InProgress, ProductQuoteInfoFailed, Pending, Approved, RxDecline, AppInfoDecline, RxAndAppInfoDecline,
+// HpiqDecline, HpiqAndAppInfoDecline, Abandoned, SuspectedFraud, IdVerification, CoverageMaxedout, PriorApplication,
+//  ApplicantNotInsured, InvalidAchorCreditCard, OutsideAgeLimits, InvalidAgeForCoverageLimit, InvalidOwner, Submitted J
+
+public readonly LifeInsuranceAppUnderwritingStatus = 'FIELD-EXT-INSURANCE-APP-UNDERWRITING-STATUs'; // [ Incomplete, Pending, Approved, Declined, Closed ]
+
+public readonly LifeInsuranceAppApprovedUnderwritingClass = 'FIELD-INSURANCE-APPROVED-UNDERWRITING-CLASS'; // underwriting class assigned by CAS [ Standard, Preferred ]
+
+public readonly LifeInsuranceAppBillingStatus = 'FIELD-EXT-INSURANCE-APP-BILLING-STATUS';// [ Incomplete, Verified, Rejected ]
+
+public readonly LifeInsuranceAppInsuredStatus = 'FIELD-EXT-INSURANCE-APP-INSURED-STATUS';// (Changed to research.status in CAs)
+// [ Incomplete, Approved, SuspectedFraudBadActor, SuspectedFraudIdentityVerification,MaxCoverageReached, RequestedCoverageOverMax J
+
+public readonly FailedBillingVerificationAttempts = 'FIELD-FAILED-BILLING-VERIFY-ATTEMPTS';// ACH Verification Failure attempt count, reported by CAs
+
+public readonly ContactInfoBadActorAttempts = 'FIELD-CONTACT-INFO-BAD-ACTOR-ATTEMPTS'; //Number of attempts to submit contact info segment under potential bad actor conditions
+
+    public readonly BillingAuthorization = 'FIELD-BILLING-AUTHORIZATION';
+
+    public readonly BillingMethod = 'FIELD-BILLING-METHOD'; // "ACH", "CreditCard"
+
+    public readonly BillingFrequency = 'FIELD-BILLING-FREQUENCY'; // "Monthly", "Quarterly",
+
+public readonly BillingAmount = 'FIELD-BILLING-AMOUNT'; // premium amount for primary insurance only, does not include any riders or card/manual-billing sur charges
+
+public readonly PaymentAmountFreg = 'FIELD-PAYMENT-AMOUNT-FREQUENCY'; // combination ofamount & Frequency for primary insurance only, does not include any riders or card/manual-billing sur charges, format looks like $??.?? Monthly
+
+public readonly BasePremiumAmountFreg = 'FIELD-BASE-PREMIUM-AMOUNT-FREQUENCY'; // Only BasePremium amount
+
+public readonly EnteredBillingAccountNumber = 'FIELD-PAYMENT-ACCOUNT-NUMBER'; // field usedin form
+
+    public readonly EncryptedBillingAccountNumber = 'FIELD-ENCRYPTED-PAYMENT-ACCOUNT-NUMBER';
+
+    public readonly BillingAccountNumberMasked = 'FIELD-PAYMENT-ACCOUNT-NUMBER-MASKED';
+
+    public readonly BillingAchRoutingNumber = 'FIELD-PAYMENT-ROUTING-NUMBER';
+
+    public readonly BillingPaymentDate = 'FIELD-PAYMENT-DATE';
+
+public readonly BillingSource = 'FIELD-PAYMENT-SOURCE'; // "CHECKING", "SAVINGS", "CREDIT-CARD"
+
+    public readonly BillingCoverageStartDate = 'FIELD-DISPLAY-COVERAGE-START-DATE';
+
+    public readonly BillingDisplayCoverageStartDate = 'FIELD-DISPLAY-COVERAGE-START-DATE';
+
+    public readonly BillingDisplayFrequency = 'FIELD-DISPLAY-BILLING-FREQUENCY';
+
+    public readonly BillingDisplayNextBillDate = 'FIELD-DISPLAY-NEXT-BILLING-DATE';
+
+    public readonly CoverageAdjustmentApproval = 'FIELD-COVERAGE-ADJUST-APPROVAL';
+
+    public readonly TermsAuthorization = 'FIELD-ELECTRONIC-TERMS-AUTHORIZATION';
+
+    public readonly TermsPrivacyPolicy = 'FIELD-ELECTRONIC-TERMS-PRIVACY-POLICY';
+
+    public readonly TermsDocumentsLink = 'FIELD-ELECTRONIC-TERMS-DOCUMENTS-LINK';
+
+    public readonly TermsDocumentsConsent = 'FIELD-ELECTRONIC-TERMS-DOCUMENTS-CONSENT';
+
+    public readonly InsuranceType = 'FIELD-INSURANCE-TYPE';
+
+    public readonly DateOfBirth = 'FIELD-DATE-OF-BIRTH'; // applicant's date of birth YYYY-MM-DD
+
+public readonly DateOfBirthFormatted = 'FIELD-DATE-OF-BIRTH-FORMATTED'; // applicant's dateof birth MM/DD/YYYY when displaying in the application (fieldType date-dob)
+
+    public readonly ApplicantAge = 'FIELD-AGE-OF-APPLICANT';
+
+public readonly QuoteDOB = 'FIELD-QUOTE-DOB'; // YYYY-MM-DD, usually the same as the DateofBirth, but not if the Payment Date selected will impact the age of the applicant at IssueDate of the policy
+
+public readonly UsePaymentDateNewQuote = 'FIELD-USE-PAYMENT-DATE-NEW-QUOTE'; // set to"true" if application should use Payment Date resulting in new higher premium from quote
+
+    public readonly PolicyNumber = 'FIELD-POLICY-NUMBER';
+
+    public readonly PolicyStatus = 'FIELD-POLICY-STATUS';
+
+    public readonly AppDocIdList = 'FIELD-APPLICATION-DOCUMENT-ID-LIST';
+
+    public readonly ApplicantFirstName = 'FIELD-FIRST-NAME';
+
+    public readonly ApplicantMiddleName = 'FIELD-MIDDLE-NAME';
+
+    public readonly ApplicantLastName = 'FIELD-LAST-NAME';
+
+    public readonly ApplicantSuffix = 'FIELD-SUFFIX';
+
+    public readonly ApplicantFullName = 'FIELD-FULL-NAME';
+
+    public readonly ApplicantSSN = 'FIELD-SSN';
+
+    public readonly ApplicantEmail = 'FIELD-EMAIL-ADDRESS';
+
+    public readonly ApplicantMiddleInitials = 'FIELD-MIDDLE-INITIALS';
+
+    public readonly ApplicantPhoneHome = 'FIELD-HOME-PHONE';
+
+    public readonly ApplicantPhoneCell = 'FIELD-CELL-PHONE'; // not used
+
+    public readonly ApplicantMailingAddressLine1 = 'FIELD-MAIL-ADDR-LINE1';
+
+    public readonly ApplicantMailingAddressLine2 = 'FIELD-MAIL-ADDR-LINE2';
+
+    public readonly ApplicantMailingAddressLine3 = 'FIELD-MAIL-ADDR-LINE3';
+
+    public readonly ApplicantMailingAddressCity = 'FIELD-MAIL-ADDR-CITY';
+
+    public readonly ApplicantMailingAddressState = 'FIELD-MAIL-ADDR-STATE';
+
+    public readonly ApplicantMailingAddressZipCode = 'FIELD-MAIL-ADDR-ZIP-CODE';
+
+    public readonly ApplicantCurrentAddressLine1 = 'FIELD-CURR-ADDR-LINE1';
+
+    public readonly ApplicantCurrentAddressLine2 = 'FIELD-CURR-ADDR-LINE2';
+
+    public readonly ApplicantCurrentAddressLine3 = 'FIELD-CURR-ADDR-LINE3';
+
+    public readonly ApplicantCurrentAddressCity = 'FIELD-CURR-ADDR-CITY';
+
+    public readonly ApplicantCurrentAddressState = 'FIELD-CURR-ADDR-STATE';
+
+    public readonly ApplicantCurrentAddressZipCode = 'FIELD-CURR-ADDR-ZIP-CODE';
+
+    public readonly ApplicantCurrentAddressCountry = 'FIELD-CURR-ADDR-COUNTRY';
+
+    public readonly ApplicantCitizenship = 'FIELD-CITIZENSHIP'
+
+    public readonly AutoPremiumLoanProvision = 'FIELD-AUTO-PREMIUM-LOAN-PROVISION';
+
+    public readonly ExistingCoverageCheck = 'FIELD-EXISTING-COVERAGE-CHECK';
+
+    public readonly ApplicantCertification = 'FIELD-APPLICANT-CERTIFICATION';
+
+    public readonly PrescriptionPermission = 'FIELD-PRESCRIPTION-PERMISSION';
+
+    [>>
+     * The marketing name for a given rider. This field *cannot* be used on it's
+     * own; you must provide a -{num} suffix as well to indicate which rider
+     * that is named by this field, for example:
+     * - FIELD-RIDER-NAME-1
+     * - FIELD-RIDER-NAME-2
+     >
+     * See the CAs team for possible riders and their name.
+     >[
+    // eslint-disable-next-line class-methods-use-this
+    public readonly RiderName = (id: number): string => 'FIELD-RIDER-NAME-${id}';
+
+    [>>
+     * The product code for a given rider. This field *cannot* be used on it's
+     * own; you must provide a -{num} suffix as well to indicate which rider
+     * this product code applies to, for example:
+      - FIELD-RIDER-PRODUCT-CODE-1
+     * - FIELD-RIDER-PRODUCT-CODE-2
+     >
+     * See the CAs team for possible product codes for Riders.
+     >[
+    // eslint-disable-next-line class-methods-use-this
+    public readonly RiderProductCode = (id: number): string => 'FIELD-RIDER-PRODUCT-CODE-${id}';
+
+    [>>
+     * The coverage amount for a given rider. This field *cannot* be used on
+     * it's own; you must provide a -{num} suffix as well to indicate which
+     * rider this coverage amount applies to, for example:
+     * - FIELD-RIDER-COVERAGE-1
+     * - FIELD-RIDER-COVERAGE-2
+     >
+     * The coverage amount is a number.
+     >[
+    // eslint-disable-next-line class-methods-use-this
+    public readonly RiderCoverage = (id: number): string => 'FIELD-RIDER-COVERAGE-${id}';
+
+    [>>
+     * The premium amount for a given rider. This field *cannot* be used on
+     * it's own; you must provide a -{num} suffix as well to indicate which
+     * rider this premium amount applies to, for example:
+     * - FIELD-RIDER-PREMIUM-1
+      - FIELD-RIDER-PREMIUM-2
+     >
+     * The premium amount is a dollar amount string, preceded with "$" (Ex:
+     * $4.00).
+     >[
+    // eslint-disable-next-line class-methods-use-this
+    public readonly RiderPremium = (id: number): string => 'FIELD-RIDER-PREMIUM-${id}';
+
+    [>>
+     * The field that indicates that a rider has been selected. This field
+     * *cannot* be used on it's own; you must provide a -{num} suffix as well to
+     * indicate which rider has or has not been selected, for example:
+     * - FIELD-RIDER-SELECTED-1
+     * - FIELD-RIDER-SELECTED-2
+     >
+     * The possible values are "true", "false", or "".
+     >[
+    // eslint-disable-next-line class-methods-use-this
+    public readonly RiderSelected = (id: number): string => 'FIELD-RIDER-SELECTED-${id}';
+
+    [>>
+     * The field contains the premium amount and the frequency separated by a
+      * space. This field *cannot* be used on it's own; you must provide a -{num}
+     * suffix as well to indicate which rider payment amount frequency we are
+     * talking about. For example:
+     * - FIELD-RIDER-PAYMENT-AMOUNT-FREQUENCY-1
+     * - FIELD-RIDER-PAYMENT-AMOUNT-FREQUENCY-2
+     >
+     * The format looks like $??.?? Monthly
+     >[
+    // eslint-disable-next-line class-methods-use-this
+public readonly RiderPaymentAmountFreq = (id: number): string => 'FIELD-RIDER-PAYMENT-AMOUNT-FREQUENCY-${id}';
+
+    public readonly StartAppUrlSuccessRedirect = 'FIELD-START-APP-URL-SUCCESS-REDIRECT';
+
+    public readonly StartAppUrlDeclineRedirect = 'FIELD-START-APP-URL-DECLINE-REDIRECT';
+
+    public readonly StartAppUrlStartOver = 'FIELD-START-APP-URL-START-OVER';
+
+    public readonly StartAppUrlSource = 'FIELD-START-APP-URL-SOURCE';
+
+    public readonly StartAppUrlCancel = 'FIELD-START-APP-URL-CANCEL';
+
+    public readonly StartAppUrlPrescriptionDecline = 'FIELD-START-APP-URL-PRESCRIPTION-DECLINE';
+
+    public readonly StartAppPhoneHeader = 'FIELD-START-APP-PHONE-HEADER';
+
+    public readonly StartAppPhoneContact = 'FIELD-START-APP-PHONE-CONTACT';
+
+    public readonly StartAppPhoneConfirm = 'FIELD-START-APP-PHONE-CONFIRM';
+
+    public readonly StartAppPhoneDecline = 'FIELD-START-APP-PHONE-DECLINE';
+
+    public readonly StartAppWebUserId = 'FIELD-START-APP-WEB-USER-ID';
+
+    public readonly StartAppWebSessionId = 'FIELD-START-APP-WEB-SESSION-ID';
+
+    public readonly StartAppWebABTesting = 'FIELD-START-APP-WEB-A-B-TESTING';
+
+    public readonly StartAppWebDeviceId = 'FIELD-START-APP-WEB-DEVICE-ID';
+
+    public readonly StartAppCrmQuoteId = 'FIELD-START-APP-CRM-QUOTE-ID';
+
+    public readonly StartAppPartnerCode = 'FIELD-START-APP-PARTNER-CODE';
+
+    public readonly StartAppPartnerContractNumber = 'FIELD-START-APP-PARTNER-CONTRACT-NUMBER';
+
+    public readonly StartAppPartnerOrgNumber = 'FIELD-START-APP-PARTNER-ORG-NUMBER';
+
+    public readonly StartAppPartnerOrgName = 'FIELD-START-APP-PARTNER-ORG-NAME';
+
+    public readonly StartAppPartnerOrgType = 'FIELD-START-APP-PARTNER-ORG-TYPE';
+
+    public readonly StartAppCUCode = 'FIELD-START-APP-CU-CODE';
+
+    public readonly StartAppCUContractNumber = 'FIELD-START-APP-CU-CONTRACT-NUMBER';
+
+    public readonly StartAppCUOrgNumber = 'FIELD-START-APP-CU-ORG-NUMBER'
+
+    public readonly StartAppAnalyticsSource = 'FIELD-START-APP-ANALYTICS-SOURCE';
+
+    public readonly StartAppAnalyticsMedia = 'FIELD-START-APP-ANALYTICS-MEDIA';
+
+    public readonly StartAppAnalyticsCampaign = 'FIELD-START-APP-ANALYTICS-CAMPAIGN';
+
+    public readonly StartAppAnalyticsContent = 'FIELD-START-APP-ANALYTICS-CONTENT';
+
+    public readonly StartAppAnalyticsKeyword = 'FIELD-START-APP-ANALYTICS-KEYWORD';
+
+public readonly StartAppChannel = 'FIELD-START-APP-CHANNEL'; // [ Web, Phone, ConsumerSalesvVSign, ConsumerSalesESign J
+
+public readonly StartAppBestTimeToCall = 'FIELD-START-APP-BEST-TIME-TO-CALL'; // [ Morning,Afternoon, Evening, AM, PM J
+
+public readonly StartAppUnderwritingClass = 'FIELD-START-APP-UNDERWRITING-CLASS'; //underwriting class passed in at start of application [ standard, StandardTobacco, StandardNonTobacco J
+
+    public readonly StartAppAgentId = 'FIELD-START-APP-AGENT-ID';
+
+    public readonly StartAppOfferAgentId = 'FIELD-START-APP-OFFER-AGENT-ID';
+
+    public readonly StartAppExternalTrackingId = 'FIELD-START-APP-EXT-TRACKING-ID';
+
+    public readonly StartAppApplicationSource = 'FIELD-START-APP-APPLICATION-SOURCE';
+
+    public readonly StartAppAgentSite = 'FIELD-START-APP-AGENT-SITE';
+
+    public readonly StartAppMarketingSequenceNumber = 'FIELD-START-APP-MARKETING-SEQ-NUM';
+
+public readonly StartAppReplacementIndicator = 'FIELD-START-APP-REPLACEMENT-IND'; // ["true","false"]
+
+    public readonly CoBrandingContractNumber = 'FIELD-COBRANDING-CONTRACT-NUMBER';
+
+    public readonly CoBrandingOrgNumber = 'FIELD-COBRANDING-ORGANIZATION-NUMBER';
+
+    public readonly CoBrandingMarketingName = 'FIELD-COBRANDING-MARKETING-NAME';
+
+    public readonly CoBrandingLegalName = 'FIELD-COBRANDING-LEGAL-NAME'
+
+    public readonly CoBrandingWebSite = 'FIELD-COBRANDING-WEB-SITE';
+
+    public readonly CoBrandingPhone = 'FIELD-COBRANDING-PHONE';
+
+    public readonly CoBrandingAddrLine1 = 'FIELD-COBRANDING-ADDR-LINE-1';
+
+    public readonly CoBrandingAddrCity = 'FIELD-COBRANDING-ADDR-CITY';
+
+    public readonly CoBrandingAddrState = 'FIELD-COBRANDING-ADDR-STATE';
+
+    public readonly CoBrandingAddrZip = 'FIELD-COBRANDING-ADDR-ZIP';
+
+public readonly CreditCardPaymentFirstName = 'FIELD-PAYMENT-CC-FIRST-NAME'; // all of "nameon card" before last " " separator
+
+public readonly CreditCardPaymentLastName = 'FIELD-PAYMENT-CC-LAST-NAME'; // last part of"name on card" after last " " separator
+
+public readonly CreditCardPaymentNameOnCard = 'FIELD-PAYMENT-CC-NAME-ON-CARD'; // full"name on card" provided by user
+
+    public readonly CreditCardPaymentMaskedNumber = 'FIELD-PAYMENT-CC-MASKED-NUMBER';
+
+    public readonly CreditCardPaymentExpirationDate = 'FIELD-PAYMENT-CC-EXPIRATION-DATE';
+
+    public readonly CreditCardPaymentCardType = 'FIELD-PAYMENT-CC-CARD-TYPE';
+
+    public readonly CreditCardPaymentUid = 'FIELD-PAYMENT-CC-UID';
+
+public readonly CreditCardPaymentCustomerReferenceNumber = 'FIELD-PAYMENT-CC-CUSTOMER-REF-NUMBER'; // payment token
+
+public readonly CreditCardPaymentEncryptedReferenceNumber = 'FIELD-PAYMENT-CC-ENCRYPTED-REF-NUMBER'; // TruStage encrypted payment token
+
+    public readonly CreditCardPaymentTransactionGuid = 'FIELD-PAYMENT-CC-TRANSACTION-GUID';
+
+    public readonly CreditCardPaymentTokenId = 'FIELD-PAYMENT-CC-TOKEN-ID';
+
+    public readonly CreditCardMaxAttempts = 'FIELD-MAX-CARD-ATTEMPTS';
+
+    public readonly RxAuthLink = 'FIELD-PRESCRIPTION-RECORD-AUTH';
+
+    public readonly DisplayBannerUpcomingBirthday = 'DISPLAY-BANNER-UPCOMING-BIRTHDAY';
+
+    public readonly TAWLEditCoverageAmount = 'FIELD-TAWL-EDIT-COVERAGE-AMOUNT';
+
+public readonly ShowStoliQuestions = 'FIELD-STOLI-QUEsTIONS'; // show stoli questions instate disclosure section
+
+    public readonly AgeOver65 = 'FIELD-AGE-OVER-65'; // true when applicant is over 65
+
+public readonly BuyersGuideState = 'FIELD-BUYERS-GUIDE-STATE'; // true when state (CA, GA,IL, WA, wI) requires buyer's guide for age >= 65
+
+    public readonly IsCAState = 'FIELD-IS-CA-STATE'; // true when state is California
+
+    public readonly IsGAState = 'FIELD-IS-GA-STATE'; // true when state is Georgia
+
+    public readonly IsILWAWIState = 'FIELD-IS-ILWAWI-STATE'; // true when state is IL, WA, or WI
+
+    public readonly IsMEState = 'FIELD-IS-ME-STATE'; / true when state is Maine
+
+    public readonly IsPAState = 'FIELD-IS-PA-STATE'; // true when state is Pennsylvania
+
+public readonly AdboDisclosureConsent = 'FIELD-ADBO-DISCLOSURE-CONSENT'; // email deliveryconsent for ADBo states
+
+public readonly PaDisclosureConsent = 'FIELD-PA-DISCLOSURE-CONSENT'; // email deliveryconsent for PA state
+
+public readonly MeBuyersGuideDisclosureConsent = 'FIELD-ME-BUYERS-GUIDE-DISCLOSURE-CONSENT'; // email delivery consent for ME state
+
+public readonly AppReviewEmailDeliveryAddress = 'FIELD-APPREVIEW-EMAIL-DELIVERY-ADDRESS';// email address the application PDF is delivered to for app review
+
+public readonly BuyersGuideDisclosure = 'FIELD-BUYERS-GUIDE-DISCLOSURE'; // buyer's guideinternet access consent for CA, GA, IL, WA, WI states
+
+    public readonly ShowVerifyDetails = 'FIELD-VERIFY-DETAILS'; // show verify details section
+
+    public readonly StoliQuestion1 = 'FIELD-STOLI-QUESTION-1';
+
+    public readonly StoliQuestion2 = 'FIELD-STOLI-QUESTION-2';
+
+    public readonly StoliQuestion3 = 'FIELD-STOLI-QUESTION-3';
+
+    public readonly ReplacementNoticeAcknowledgement = 'FIELD-REPLACEMENT-NOTICE-FLORIDA'; //
+
+    public readonly NaicExistingInsurance = 'FIELD-NAIC-EXISTING-INSURANCE';
+
+    public readonly NaicNoticeDelivery = 'FIELD-NAIC-NOTICE-DELIVERY';
+
+    public readonly NaicDiscontinuingQuestion = 'FIELD-NAIC-DISCONTINUING-QUESTION';
+
+    public readonly NaicFundsQuestion = 'FIELD-NAIC-FUNDS-QUESTION';
+
+    public readonly NonNaicExistingInsurance = 'FIELD-NON-NAIC-EXISTING-INSURANCE'
+
+    public readonly NonNaicDiscontinuingQuestion = 'FIELD-NON-NAIC-DISCONTINUING-QUEsTION';
+
+    public readonly NonNaicFundsQuestion = 'FIELD-NON-NAIC-FUNDS-QUESTION';
+
+    [>>
+     * The checkbox that indicates whether the consumer knows their surrender
+     * value or not. Needed for wyoming policies. This field *cannot* be used on
+     * it's own; you must provide a -{num} suffix as well to indicate which
+     * existing policy this amount applies to, for example:
+     * - FIELD-EXISTING-COVERAGE-SURRENDER-CHARGE-WYOMING-1
+      - FIELD-EXISTING-COVERAGE-SURRENDER-CHARGE-WYOMING-2
+     >
+     * The three possible values for this field are "true", "false", or
+     * "unknown"
+     >[
+    // eslint-disable-next-line class-methods-use-this
+    public readonly ExistingCoverageSurrenderCharge = (id: number): string =>
+         'FIELD-EXISTING-COVERAGE-SURRENDER-CHARGE-WYOMING-${id}';
+
+    [>>
+     * The amount surrendered from an existing policy for this new policy.
+     * Needed for wyoming policies. This field *cannot* be used on it's own; you
+     * must provide a -{num} suffix as well to indicate which existing policy
+     * this amount applies to, for example:
+     * - FIELD-EXISTING-COVERAGE-SURRENDER-CHARGE-AMOUNT-WYOMING-1
+       - FIELD-EXISTING-COVERAGE-SURRENDER-CHARGE-AMOUNT-WYOMING-2
+     >[
+    // eslint-disable-next-line class-methods-use-this
+    public readonly ExistingCoverageSurrenderChargeAmount = (id: number): string =>
+         'FIELD-EXISTING-COVERAGE-SURRENDER-CHARGE-AMOUNT-WYOMING-${id}'
+
+    [>>
+     * The voice signature field that stores the access number. Used as part of
+     * the agent vsign flow. This is the phone number we will call!
+     >[
+    public readonly VoiceSignatureAccessNumber = 'FIELD-AUTH-ACCESS-NUMBER';
+
+    [>>
+     * The voice signature field that stores the access code. Used as a part of
+     * the agent vsign flow. This is the code that we will enter as part of the
+     * phone call.
+     >[
+    public readonly VoiceSignatureAccessCode = 'FIELD-AUTH-ACCESS-CODE'
+
+    [>>
+     * The voice signature field that stores the ID. Used as a part of
+     * the agent vsign flow. This is the ID that was returned to us from the
+     * voice signature API.
+     >[
+    public readonly VoiceSignatureID = 'FIELD-AUTH-ID';
+
+    [>>
+     * The voice signature field that stores the voice session status. Used as a part of
+     * the agent vsign flow. This is the status of the current session.
+     >[
+    public readonly VoiceSignatureStatus = 'FIELD-AUTH-STATUS';
+
+    [>>
+* The voice signature field that stores the voice session curerrent status. Used as a partof
+     * the agent vsign flow. This is the status of the current session.
+     >[
+    public readonly VoiceSignatureCallbackStatus = 'FIELD-AUTH-CALLBACK-STATUS';
+
+    [>>
+     * The privacy notice field on the voice signature ending page.
+     >[
+    public readonly VoiceSignaturePrivacyNotice = 'FIELD-PRIVACY-NOTICE';
+
+    [>>
+     * The initial disclosure field on the voice signature ending page.
+     >[
+    public readonly VoiceSignatureInitialDisclosure = 'FIELD-DISCLOSURES-VOICE-SIGNATURE'
+
+    [>>
+     * The signature field on the voice signature ending page.
+     >[
+    public readonly VoiceSignatureSignature = 'FIELD-SIGNATURE';
+
+    [>>
+     * The replacement questions field on the voice signature ending page.
+     * Displays dynamic replacement notice text based on NAIC/Non-NAIC state and answers.
+     >[
+    public readonly ReplacementQuestions = 'FIELD-REPLACEMENT-QUESTIONS';
+}
+
+export const dataFieldInventory = new DataFieldInventory();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 133.‘InsuranceApp/src/models/InsuranceApp.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceApp.ts" type=".ts" size="2030" lines="59" chars="2030" -->
+   'ts
+[[
+// Insurance Application full record (this should NEvER be returned in a REsT response)
+[[
+import type { CustomProgressRuleResult } from '../utils/progress/CustomProgressRuleResult.js';
+import type { Tokensubstitution } from '../utils/TemplateTokenutils.js';
+o import type { Progress } from './components/Progress.js';
+import { InsuranceAppInfo } from './InsuranceInfo.js';
+import type { InsuranceSegment } from './InsuranceSegment.js';
+
+export class InsuranceApplication extends InsuranceAppInfo {
+    public insuranceAppDataValues: string; // JsoN string of data values
+
+public insuranceAppTemplateDataValues: string: // JsoN string of template default datavalues (for reset)
+
+    public progressJsoN: string; // JsoN string of insurance progress
+
+    public lastUpdated: string;
+
+    public createdBy: string;
+
+    public updatedBy: string;
+
+    public currentSection: number;
+
+    public currentSegment: number;
+
+    public currentSegmentCode: string;:
+
+    public currentProgItemCode: string;
+
+public insuranceAppTemplateId: string; // internal reference only (for selecting segmenttemplates)
+
+    public progress: Progress; // insurance progress JsoN object
+
+    public segments: InsuranceSegment[] = [l; // collection of insurance segments
+
+public idleDays: number = O; // number of days insurance app can be left in "In Progress"state before being set to "Idle"
+
+public expireDays: number = o; // number of days insurance app can be left in "In Progress"state before being "Abandoned"
+
+    public coreProductSpecificationJsoN: string;
+
+    public submitCount: number = O; // number of times the app was submitted to Los Adapter
+
+    public tokenSubstitutions: TokenSubstitution[l;
+
+    public traversalsequence: string[l;
+
+    public customRulesCache: Map<string, CustomProgressRuleResult>;
+
+    public primaryGroupValue?: string;
+
+    public secondaryGroupValue?: string;
+
+    public formstructureVersion: number;
+
+    public cobrandContractNumber?: string; // CoBrand_Contract_Number from database
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 134. ‘InsuranceApp/src/models/InsuranceAppResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceAppResponse.ts" type=".ts" size="2034" lines="50" chars="2034" -->
+ts
+[[
+// Insurance Application response record
+[[
+
+import type { InsuranceAppDataValue  from './components/InsuranceAppDataValue.js';
+import type { InsuranceFormInfo } from './components/InsuranceFormInfo.js';
+import type { ProductInfo } from './components/ProductInfo.js';
+o import type { Progress } from './components/Progress.js';
+import type { InsuranceSegmentJsonobj } from './InsuranceSegmentJsonobj.js';
+import type { ExternalApplication } from './components/ExternalApplication.js';
+import type { AppResult } from './AppResult.js';
+
+export class InsuranceApplicationResponse {
+public insuranceAppId: string; // [READ-ONLY] DLX internal reference ID for Insurance Application
+
+    public consumerId: string = null;
+
+    public memberNumber: string = null;
+
+    public coreProduct: ProductInfo; // [READ-ONLY]
+
+    public insuranceForm: InsuranceFormInfo; // [READ-ONLY]
+
+public recordstate: string; // [READ-ONLY] Record state for the Insurance Application. "InProgress","Abandoned","Pending Decision", etc
+
+    public insuranceAppVersion: number = 1; // [READ-ONLY] Version of Insurance Application JSoN
+
+public complete: boolean = false; // [READ-ONLY] Indicator if all segments of applicationare complete
+
+public submittedDate: string = null; // [READ-ONLY] Timestamp of when the Application wasSubmitted, if ever
+
+public createdDate: string; // [READ-ONLY] Timestamp of when the Application was firststarted
+
+    public progress: Progress; // [READ-ONLY] insurance progress JSoN object
+
+public segments: InsuranceSegmentJsonObj[] = []; // collection of insurance segment JsoNobjects
+
+public encryptedLastFourssN: string; // encrypted last four of ssN from InsuranceAppEncryptedLastFour
+
+public lastUpdated: string; // [READ-ONLY] Timestamp of when the Application was last updated
+
+    public dataValues?: InsuranceAppDataValue[l; // collection of insurance app data values
+
+    public externalApp: ExternalApplication;
+
+    public sessionId: string;
+
+    public appResult?: AppResult;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 135. ‘InsuranceApp/src/models/InsuranceAppStartRequest.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceAppStartRequest.ts" type=".ts" size="2487" lines="69" chars="2487" -->
+  'ts
+export interface InsuranceAppstartRequest {
+    quoteRequest: LifeQuoteRequest;
+    chosenProduct: LifeQuoteProduct;
+    chosenQuote: LifeQuoteCoverageOption;
+    chosenPremium: {
+        amount: number;
+        frequency: string;
+    };
+    quoteoptions: string:
+}
+
+export interface LifeQuoteCoverageoption {
+    productCode: string;
+    coverage: number;
+    premium: {
+        amount: number:
+        frequency: string;
+    }[];
+}
+
+export interface LifeQuoteProduct {
+    productCode: string; // Product Code for product being offered.
+    displayName: string; // example: "sIT"
+    productType: string; // example: "Term"
+    productCategory: string; // example: "Simplified Issue Term"
+    lineofBusiness: string: // example: "Life"
+    productDescription: string; // example: "sI Term to Age 8o"
+    coverageOptions: LifeQuoteCoverageoption[l;
+    billingoptions: {
+        billingMethodCode: string:
+        billingFrequencies: stringll;
+    }[];
+    errors: { code: string; description: string }[l;
+    isApplyOnline: boolean;
+}
+
+export interface Quoteoption {
+    monthlyCost: number;
+    coverage: number;
+    annual: number;
+    quarterly: number;
+    semiannual: number:
+    productCode: string;
+}
+
+export interface LifeQuoteRequest {
+serviceProvider?: string; // Service Provider to use (optional). Defaults to "Trustage",the only option at the moment.
+    productCode: string; // Product Code to quote (required).
+contractNumber?: string; // Trustage contract number of credit union to attribute application to (require, but can be blank).
+    partnerCode?: string:
+    organizationId?: string; // (require, but can be blank)
+    requestingSystemName?: string:
+channel?: string; // Channel applied thru (use "Online" not "wEB", or "Telephone") (defaults to "Online").
+    stateAbbr?: string; // two letter state abbreviation (required if no zip code provided).
+    zipCode?: string; // 5 digit zip code (required if no state abbreviation provided).
+    dateofBirth: string; // date of birth [YYY-MM-DD] (required).
+    sexAtBirth: string: // sex at birth ["M" for male, "F" for female] (required).
+    tobaccoUse?: boolean; // does the applicant use tobacco products [Yes/No] (optional).
+    coverageInterval?: number;
+    minCoverage?: number;
+    maxCoverage?: number;
+    billingMethod?: number;
+}
+
+export interface LifeQuoteResponse {
+    quotes: LifeQuoteProduct[];
+    state: string;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 136. ^InsuranceApp/src/models/InsuranceAppStates.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceAppStates.ts" type=".ts"line ze="681" lines="23" chars="681" -->
+"'ts
+export const APP_STATE_STARTED = 'Started';
+export const APP_STATE_IN_PROGRESS = 'In Progress';
+export const APP_STATE_EXPIRED = 'Expired';
+export const APP_STATE_CANCELED = 'Canceled'; // canceled by user
+export const APP_STATE_SUBMITTED = 'Submitted';
+export const APP_STATE_SUCCESS = 'Success';
+export const APP_STATE_PENDING = 'Pending';
+export const APP_STATE_RATE_LIMIT_REACHED = 'Rate Limit Reached';
+
+export type InsuranceAppstate =
+      'Started'
+      'In Progress'
+      'Submitted'
+      'Success'
+      'Pending'
+      'Declined'
+      'Halted'
+      'Abandoned'
+      'Expired'
+      'Canceled'
+      'Under Review'
+      'Rate Limit Reached';
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 137. ‘InsuranceApp/src/models/InsuranceBasic.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceBasic.ts" type=".ts" size="1007" lines="23" chars="1007" -->
+   ts
+// Minimal basic information about a insurance application
+[[
+
+export class InsuranceAppBasic {
+    public id: string; // [READ-ONLY] DLX internal reference ID for Insurance Application
+
+    public coreProductId: string; // [READ-ONLY] DLX internal reference ID for Core Product
+
+public insuranceFormId: string; // [READ-ONLY] DLX internal reference ID for the InsuranceForm used
+
+    public consumerId: string; // [READ-ONLY] DLX internal reference ID for the applicant
+
+public recordstate: string; // [REQUIRED] Record state for the Insurance Application. Should be "Draft" or "Pending"
+
+public complete: boolean; // [READ-ONLY] Indicator if all segments of application are complete
+
+    public version: number // [READ-ONLY] Version of Insurance Application JSoN
+
+public submittedDate: string; // [READ-ONLY] Timestamp of when the Application was Submitted, if ever
+
+    public lastUpdated: string; // [READ-ONLY] Timestamp of when the RECORD was last updated.
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 138. ‘InsuranceApp/src/models/InsuranceInfo.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceInfo.ts" type=".ts" size="4296" lines="116" chars="4296" -->
+  'ts
+[[
+// Info about a insurance application, typically used to represent insurance applications inlists.
+[[
+// Does not include "lastupdated timestamp", needed for updates. You need to read the specificInsurance Application record to get that.
+// Does not include details, like current Insurance Progress, Insurance Data values, SimData/Rates, or Insurance Segment details.
+[[
+import type { InsuranceAppDataValue  from './components/InsuranceAppDataValue.js';
+import { InsuranceFormInfo } from './components/InsuranceFormInfo.js';
+import { ProductInfo } from './components/ProductInfo.js';
+import type { InsuranceAppstate } from './InsuranceAppstates.js';
+
+export class InsuranceAppInfo {
+public insuranceAppId: string; // [READ-ONLY] DLX internal reference ID for Insurance Application
+
+    public consumerId: string = null;
+
+    public memberNumber: string = null;
+
+    public productCode: string = null;
+
+    public coBrandingContractNumber: string = null;
+
+    public coBrandingDisplayName: string = null;
+
+    public coBrandingTrackingId?: string;
+
+    public coBrandingInfoJsON?: string;
+
+    public creditUnionContractNumber: string = null;
+
+    public quoteJsoN: string = null:
+
+    public coreProduct: ProductInfo; // [READ-ONLY]
+
+    public insuranceForm: InsuranceFormInfo; // [READ-ONLY]
+
+public recordstate: InsuranceAppState; // [READ-ONLY] Record state for the Insurance Application
+
+    public resultCode: number; // optional result code for exception paths/workflows
+
+    public externalSystem: string = null // [READ-ONLY] Insurance External System
+
+public externalAppId: string = null; // [READ-ONLY] Insurance Application ID assigned byexternal system
+
+public externalAppStatus: string = null; // [READ-ONLY] Status of application in ExternalSystem
+
+public externalAppSubstatus: string = null; // [READ-ONLY] Sub-Status of application inExternal System
+
+public externalBillingStatus: string = null; // [READ-ONLY] Billing Verification status inexternal system
+
+public externalInsuredstatus: string = null; // [READ-ONLY] Insured Identity Check statusin external system
+
+public externalUnderwritingStatus: string = null; // [READ-ONLY] Underwriting Status inexternal system
+
+    public insuranceAppVersion: number = 1; // [READ-ONLY] Version of Insurance Application JsoN
+
+public complete: boolean = false; // [READ-ONLY] Indicator if all segments of applicationare complete
+
+    public sectionsCount: number; // [READ-ONLY] Count of Sections in Application
+
+    public sectionsComplete: number; // [READ-ONLY] Count of Sections filled in by applicant
+
+    public sectionsRequired: number; // [READ-ONLY] Count of Sections required to be filled in
+
+    public segmentsCount: number; // [READ-ONLY] Count of Segments in Application
+
+    public segmentsComplete: number; // [READ-ONLY] Count of Segments filled in by applicant
+
+    public segmentsRequired: number; // [READ-ONLY] Count of Segments required to be filled in
+
+    public submittedDate: string = null; // [READ-ONLY] Timestamp of when the Application was
+
+public createdDate: string; // [READ-ONLY] Timestamp of when the Application was firststarted
+
+public lastUpdatedDate: string; // [READ-ONLY] Timestamp of when the Application was lastupdated
+
+public dataValues: InsuranceAppDataValue[] = undefined; // collection of insurance app datavalues
+
+public healthQuestionsJsoN: string I undefined = undefined; // health questions for theapplication
+
+    public insuranceAppFirstName: string;
+
+    public insuranceAppLastName: string;
+
+    public insuranceAppHashLastFourssN: string;
+
+    public insuranceAppEncryptedLastFourssN: string:
+
+    public insuranceAppEncryptedssN: string;
+
+    public primaryGroupValue?: string;
+
+    public secondaryGroupValue?: string;
+
+    public source?: string;
+
+    public sessionToken?: string;
+
+    public encryptedIpAddress?: string;
+
+    public ipAddress?: string;
+
+    public redirectId?: string;
+
+    public redirectUseCnt: number = O;
+
+    public redirectUseLimit: number = 1;
+
+    public lastActivityDate: string: // timestamp of last user activity on application
+
+    constructor(){
+        this.insuranceForm = new InsuranceFormInfo();
+        this.coreProduct = new ProductInfo();
+    }
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 139. ‘InsuranceApp/src/models/InsuranceInfoInsuranceofficer.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceInfoInsuranceOfficer.ts" type=".ts" size="727" lines="16" chars="727" -->
+   'ts
+[[
+// InsuranceAppInfoInsuranceofficer extension of InsuranceAppInfo to include insurance officerinformation
+[[
+
+import { InsuranceApplication  from './InsuranceApp.js';
+
+export class InsuranceAppInfoInsuranceofficer extends InsuranceApplication
+public insuranceOfficerEmail: string; // JsON from insuranceAppDataValues field: FIELD-LoS-LOAN-OFFICER-EMAIL
+
+public insuranceOfficerFirstName: string; // JsoN from insuranceAppDataValues field: FIELD-LOS-LOAN-OFFICER-FIRST-NAME
+
+public insuranceOfficerLastName: string; // JSoN from insuranceAppDataValues field: FIELD-LOS-LOAN-OFFICER-LAST-NAME
+
+public insuranceOfficerPhone: string; // JSoN from insuranceAppDataValues field: FIELD-LoS-LOAN-OFFICER-PHONE
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 140. ‘InsuranceApp/src/models/InsuranceSegment.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceSegment.ts" type=".ts"line ze="1212" lines="46" chars="1212" -->
+  'ts
+[[
+I/ Insurance Segment record. Each Insurance Application includes a list of at least one ormore of these.
+[[
+
+import type { InsuranceSegmentJsonobj } from './InsuranceSegmentJsonobj.js';
+
+export class InsuranceSegment :
+    public segmentId: string;
+
+    public insuranceAppId: string:
+
+    public sectionNumber: number;
+
+    public segmentNumber: number;
+
+    public segmentCode: string;
+
+    public progressItemCode: string = null;
+
+    public hidden: boolean; // set true if segment should NoT be displayed to the consumer user
+
+public required: boolean; // set true if segment is required to be complete for applicationto be complete
+
+    public completed: boolean; // set true if all required data fields in segment have values
+
+    public visited: boolean = false; // set true after segment has been displayed to the user
+
+    public prefilled: boolean = false;
+
+    public prefillsources: string = null;
+
+    public segmentJsoN: string;
+
+    public confirmationExpositionJsoN: string = null;
+
+    public segmentHash: string = null;
+
+    public lastUpdated: string;
+
+    public createdBy: string = null;
+
+    public updatedBy: string = null;
+
+    public segmentJsonobj: InsuranceSegmentJsonobj;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 141. ‘InsuranceApp/src/models/InsuranceSegmentJsonobj.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceSegmentJsonObj.ts" type=".ts" size="1815" lines="66" chars="1815" -->
+  'ts
+[[
+// Insurance Segment JsoN Object
+[[
+
+import type { Exposition } from './components/Exposition.js';
+import type { FieldGroup } from './components/FieldGroup.js';
+import type { ProgressTo } from './components/ProgressTo.js';
+
+export class InsuranceSegmentJsonobj {
+    public segmentId: string;
+
+    public insuranceAppId: string:
+
+    public sectionNumber: number;
+
+    public segmentNumber: number;
+
+    public segmentCode: string;
+
+    public progressItemCode: string:
+
+    public segmentTitle: string:
+
+    public navigationTitle: string;
+
+    public parentSegmentCode: string;
+
+    public hidden: boolean; // set true if segment should NoT be displayed to the consumer user
+
+public required: boolean; // set true if segment is required to be complete for applicationto be complete
+
+    public isComplete: boolean; // set true if all required data fields in segment have values
+
+    public readonly: boolean = false;
+
+    public visited: boolean = false; // set true after segment has been displayed to the user
+
+public isRedirect: boolean = false; // set true if segment is for redirecting only (NoTdisplayed to the consumer but evaluates progress rules)
+
+public shouldAlwaysVisit: boolean = false; // set to true if seekToEnd navigation shouldstop on this segment
+
+    public prefilled: boolean = false;
+
+    public prefillsources: string = null;
+
+    public segmentJsoN: string;
+
+    public confirmationExpositionJsoN: string = null;
+
+    public lastUpdated: string;
+
+    public createdBy: string = null;
+
+    public updatedBy: string = null;
+
+    public exposition: Exposition[l:
+
+    public progressTo: ProgressTo[l:
+
+    public fieldGroups: FieldGroup[l;
+
+    public optional: boolean = false;
+
+    public captchaRequired: boolean; // Indicates if this segment is protected by a CApTCHA
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 142. ‘InsuranceApp/src/models/InsuranceSummaryResponse.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/InsuranceSummaryResponse.ts" type=".ts" size="478" lines="14" chars="478" -->
+ts
+[[
+// Insurance Application Summary response record
+[[
+
+import type { InsuranceAppDataValue  from './components/InsuranceAppDataValue.js';
+import type { Progress } from './components/Progress.js';
+import { InsuranceAppInfo } from './InsuranceInfo.js';
+
+export class InsuranceSummaryResponse extends InsuranceAppInfo {
+    public dataValues: InsuranceAppDataValue[l; // collection of insurance app data values
+
+    public progress: Progress; // insurance progress JsoN object
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 143. ‘InsuranceApp/src/models/LogData.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/LogData.ts" type=".ts" size="48" lines="2" chars="48" -->
+  'ts
+export type LogData = Record<string, unknown>;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 144. ‘InsuranceApp/src/models/NavigationModes.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/NavigationModes.ts" type=".ts" size="68" lines="3" chars="68" -->
+  'ts
+export const MODE_NONE = 'none';
+export const MODE_SAVE = 'save';
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 145. ‘InsuranceApp/src/models/NavigationRequest.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/NavigationRequest.ts" type=".ts" size="376" lines="18" chars="376" -->
+  'ts
+import type { InsuranceAppDataValue  from './components/InsuranceAppDataValue.js';
+
+export class NavigationRequest {
+    public mode?: string:
+
+    public action: string;
+
+    public currentSection?: number;
+
+    public currentSegment?: number;
+
+    public requestedSection?: number;
+
+    public requestedSegment?: number;
+
+    public dataValues?: InsuranceAppDataValue[l;
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 146. ‘InsuranceApp/src/models/ReadonlySegmentCode.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/models/ReadOnlySegmentCode.ts" type=".ts" size="568" lines="12" chars="568" -->
+  'ts
+// enum for segment codes that are underwriting-sensitive and will be set to readonly mode oncethey are completed
+
+export enum ReadonlySegmentCode {
+    PERSONAL_INFO = 'SEGMENT-PERSONAL-INFO',
+    HEALTH_QUESTIONS = 'SEGMENT-HEALTH-QUESTIONS',
+    HEALTH_QUESTIONS_CONTINUED = 'SEGMENT-HEALTH-QUESTIONS-CONTINUED',
+    REVIEW_APPLICATION = 'SEGMENT-REVIEW-APPLICATION',
+}
+
+// export these all as an array so that the controller doesn't have to then hardcode this samelist
+export const READ_ONLY_ON_COMPLETE_SEGMENTS = Object.values(ReadOnlySegmentCode);
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 147. 'InsuranceApp/src/orchestrators/__tests__/Applicationorchestrator.private.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/orchestrators/__tests__/Applicationorchestrator.private.test.ts" type=".ts" size="47414" lines="1087" chars="47414" -->
+   'ts
+import { jest } from '@jest/globals';
+import dotenv from 'dotenv';
+o import type { MicroserviceRequest, MicroserviceResponse } from 'cmfg-dlx-common';
+import { logger } from 'cmfg-dlx-common';
+import hash from 'object-hash';
+import { InsuranceApplication } from '../../models/InsuranceApp.js';
+import { InsuranceSegment } from '../../models/InsuranceSegment.js';
+import { InsuranceAppDataValue } from '../../models/components/InsuranceAppDataValue.js';
+import { dataFieldInventory as dfi } from '../../models/DataFieldInventory.js';
+import { appResultCode } from '../../models/AppResult.js';
+import type { CasUpdateResult } from '../../models/CasUpdateResult.js';
+import { ipaApiclient } from '../../utils/InsuranceProviderAdapterApiclient.js';
+import { responseBuilderwithAppResult } from '../../utils/ResponseBuilderwithAppResult.js';
+import { dlxEncryptionApiclient } from '../../utils/DlxEncryptionApiclient.js';
+import { insuranceSegmentRepo  from '../../repositories/InsuranceSegmentRepo.js';
+import { insuranceAppRepo } from '../../repositories/InsuranceAppRepo.js';
+import { progressupdater } from '../../utils/progress/ProgressUpdater.js';
+import { insuranceAppService } from '../../services/InsuranceAppService.js';
+import { insuranceApputils } from '../../utils/InsuranceApputils.js';
+import { productConfigutils } from '../../utils/ProductConfigutils.js';
+import { dlxProductMgmtApiclient } from '../../utils/DlxProductMgmtApiclient.js';
+import { dlxAppFormMgmtApiclient } from '../../utils/DlxAppFormMgmtApiclient.js';
+import { dynamicTemplateUpdater } from '../../utils/dynamic_fields/DynamicTemplateUpdater.js';
+import { entityStateHubProducer } from '../../eventhub/EntityStateHubProducer.js';
+import { AppExperience } from '../../models/AppExperience.js';
+
+const insuranceAppControllerutils = {
+    addExternalAppInfo: jest.fn(),
+    addExternalAppBanners: jest.fn(),
+    addGoogleAnalyticsData: jest.fn(),
+};
+const realInsuranceAppControllerUtils = await import('../../utils/InsuranceAppControllerUtils.js');
+jest.unstable_mockModule('../../utils/InsuranceAppControllerUtils.js',() =>({
+      .realInsuranceAppControllerUtils,
+       ,insuranceAppControllerUtils,
+}}];
+
+const {
+    testOnlyBuildResponseFromInsuranceApp,
+    checkCasAppStatuses,
+    checkLockSensitiveFields,
+    checkVoiceVendorAvailable,
+    authorizationSegmentSubmitHandling.
+    updateAuthorizationSegment,
+    createInsuranceApp,
+    saveInsuranceAppSegments,
+    getIPAddress,
+  = await import('../Applicationorchestrator.js');
+
+describe('Applicationorchestrator - private functions', () => {
+    dotenv.config({ quiet: true });
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+    }};
+
+    const mockResponse = (): MicroserviceResponse => {
+        const res = {} as MicroserviceResponse;
+        res.status = jest.fn().mockReturnValue(res):
+        res.set = jest.fn().mockReturnValue(res);
+        res.send = jest.fn().mockReturnValue(res);
+        res.getHeader = jest.fn().mockReturnValue(res);
+        res.json = jest.fn().mockReturnValue(res);
+        return res;
+    };
+
+    test('updateAuthorizationSegment - stops after permissions failure', async () => {
+        const insuranceApp = new InsuranceApplication();
+        const dataFieldsMap = new Map<string, InsuranceAppDataValue>();
+        const permissionsResult = {
+            appResultCode: appResultCode.RC_SYSTEM_FAIL,
+            updateQuote: false,
+        } as CasUpdateResult;
+        const updatePermissions = jest
+            .spyOn(ipaApiclient, 'updatePermissions')
+            .mockResolvedValueOnce(permissionsResult):
+        const updateTermsAndConditions = jest.spyOn(ipaApiclient, 'updateTermsAndConditions');
+
+const result = await updateAuthorizationSegment(insuranceApp, dataFieldsMap, 'corr-1',{;
+
+        expect(result).toBe(permissionsResult);
+        expect(updatePermissions).toHaveBeenCalledTimes(1);
+        expect(updateTermsAndConditions).not.toHaveBeenCalled();
+    }};
+
+    test('updateAuthorizationSegment - updates terms after permissions succeed', async () => {
+        const insuranceApp = new InsuranceApplication();
+        const dataFieldsMap = new Map<string, InsuranceAppDataValue>();
+        const permissionsResult = {
+            appResultCode: appResultCode.RC_SUCCESS,
+            updateQuote: false,
+        } as CasUpdateResult;
+        const termsResult = {
+            appResultCode: appResultCode.RC_SUCCESS,
+            updateQuote: false,
+        } as CasUpdateResult;
+        const updatePermissions = jest
+            .spyOn(ipaApiclient, 'updatePermissions')
+            .mockResolvedValueOnce(permissionsResult);
+        const updateTermsAndConditions = jest
+            .spyOn(ipaApiclient, 'updateTermsAndConditions')
+            .mockResolvedValueOnce(termsResult);
+
+const result = await updateAuthorizationSegment(insuranceApp, dataFieldsMap, 'corr-1',
+
+        expect(result).toBe(termsResult);
+        expect(updatePermissions).toHaveBeenCalledTimes(1);
+        expect(updateTermsAndConditions).toHaveBeenCalledTimes(1);
+    }};
+
+     / buildResponseFromInsuranceApp (health lock behavior)
+
+
+test('buildResponseFromInsuranceApp - locks answered health segment and keeps submit enabled', async () => {
+jest.spyon(insuranceApputils,'setExpositionForSegment').mockResolvedValueOnce(undefined as any);
+jest.spyon(insuranceApputils,'setDataFieldsInResponseSegment').mockImplementationOnce(() => undefined);
+jest.spyon(insuranceApputils, 'filterDisplayProgressItems').mockImplementationonce(() => undefined);
+        jest.spyOn(dynamicTemplateUpdater, 'update').mockResolvedValueOnce(undefined as any);
+jest.spyOn(insuranceAppControllerUtils, 'addExternalAppInfo').mockImplementationonce(()=> undefined);
+jest.spyon(insuranceAppControllerutils,'addExternalAppBanners').mockImplementationOnce(() => undefined):
+jest.spyon(insuranceAppControllerutils,'addGoogleAnalyticsData').mockImplementationOnce(() => undefined);
+
+        const insuranceApp = new InsuranceApplication();
+        insuranceApp.insuranceAppId = 'app-1';
+        insuranceApp.consumerId = 'consumer-1';
+        insuranceApp.memberNumber = 'member-1';
+        insuranceApp.coreProduct = { type: 'Life', subtype: 'whole'  as any;
+        insuranceApp.insuranceForm = {} as any;
+        insuranceApp.recordstate = 'In Progress';
+        insuranceApp.insuranceAppVersion = 1;
+        insuranceApp.progress = {
+            currentSection: 1,
+            currentSegment: 1,
+            currentSegmentCode: 'SEGMENT-HEALTH-QUESTIONS',
+            currentProgItemCode:'PI-1',
+            progressItemList: [].
+        } as any;
+
+        const nextSegment = {
+            sectionNumber: 1,
+            segmentNumber: 1,
+            progressItemCode: 'PI-1',
+            segmentCode: 'SEGMENT-HEALTH-QUESTIONS',
+            hidden: false,
+            visited: false,
+            fieldGroups: [
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-HEALTH-QUESTION-1',
+                            value: 'true',
+                            disabled: false,
+                        },
+                    ],
+                },
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-SUBMIT-HEALTH-QUESTIONS',
+                            value: 'save',
+                            disabled: false,
+                        },
+                    ],
+                },
+            ],
+        f as any;
+
+        const requestContext = {
+            corrId: 'corr-1',
+            tenantId: 'tenant-1',
+            insuranceApp,
+        as any;
+
+        const navigationResponse = {
+            forwardEnabled: true,
+            backEnabled: true,
+            nextSegment,
+        } as any;
+
+        const resp = await testonlyBuildResponseFromInsuranceApp(
+            requestContext,
+            navigationResponse,
+            new Map<string, InsuranceAppDataValue>([
+[dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience, 'AA')],
+            ]],
+            false
+        };
+
+        const questionField = resp.segment.fieldGroups[o].dataFields[o];
+        const submitField = resp.segment.fieldGroups[1].dataFields[o];
+
+        expect(resp.segment.readonly).toBe(true);
+        expect(questionField.disabled).toBe(true);
+        expect(submitField.disabled).toBe(false);
+    }};
+
+test('buildResponseFromInsuranceApp - keeps continued health segment editable when unanswered', async () => {
+jest.spyon(insuranceApputils,'setExpositionForSegment').mockResolvedValueOnce(undefined as any);
+jest.spyon(insuranceApputils,'setDataFieldsInResponseSegment').mockImplementationOnce(() => undefined);
+jest.spyon(insuranceAppUtils, 'filterDisplayProgressItems').mockImplementationonce(() => undefined);
+        jest.spyOn(dynamicTemplateUpdater, 'update').mockResolvedValueOnce(undefined as any);
+jest.spyOn(insuranceAppControllerUtils, 'addExternalAppInfo').mockImplementationonce(()=> undefined):
+jest.spyon(insuranceAppControllerutils,'addExternalAppBanners').mockImplementationOnce(() => undefined):
+jest.spyon(insuranceAppControllerutils,'addGoogleAnalyticsData').mockImplementationOnce(() => undefined);
+
+        const insuranceApp = new InsuranceApplication();
+        insuranceApp.insuranceAppId = 'app-2';
+        insuranceApp.consumerId = 'consumer-2';
+        insuranceApp.memberNumber = 'member-2';
+        insuranceApp.coreProduct = { type: 'Life', subtype: 'whole' } as any;
+        insuranceApp.insuranceForm = {} as any;
+        insuranceApp.recordstate = 'In Progress';
+        insuranceApp.insuranceAppVersion = 1;
+        insuranceApp.progress = {
+            currentSection: 2,
+            currentSegment: 1,
+            currentSegmentCode: 'SEGMENT-HEALTH-QUESTIONS-CONTINUED',
+            currentProgItemCode: 'PI-2',
+            progressItemList: [].
+        } as any;
+
+        const nextSegment = {
+            sectionNumber: 2,
+            segmentNumber: 1,
+            progressItemCode: 'PI-2',
+            segmentCode: 'SEGMENT-HEALTH-QUESTIONS-CONTINUED',
+            hidden: false,
+            visited: false,
+            fieldGroups:[
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-HEALTH-QUESTION-2',
+                            value: '',
+                            disabled: false,
+                        },
+                    ],
+                },
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-SUBMIT-HEALTH-QUESTIONS-CONTINUE',
+                            value: 'save',
+                            disabled: false,
+                        },
+                    ],
+                },
+            ],
+        as any;
+
+        const requestContext = {
+            corrId: 'corr-2',
+            tenantId: 'tenant-1',
+            insuranceApp,
+        } as any;
+
+        const navigationResponse = {
+            forwardEnabled: true,
+            backEnabled: true,
+            nextSegment,
+        as any;
+
+        const resp = await testonlyBuildResponseFromInsuranceApp(
+            requestContext,
+            navigationResponse,
+            new Map<string, InsuranceAppDataValue>([
+[dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience, 'AA')],
+            ]],
+            false
+        };
+
+        const questionField = resp.segment.fieldGroups[o].dataFields[o];
+
+        expect(resp.segment.readonly).not.toBe(true);
+        expect(questionField.disabled).toBe(false);
+    }};
+
+    test('buildResponseFromInsuranceApp - does not lock non-health segment', async () => {
+jest.spyon(insuranceApputils,'setExpositionForSegment').mockResolvedValueOnce(undefined as any);
+jest.spyon(insuranceApputils,'setDataFieldsInResponseSegment').mockImplementationOnce(() => undefined);
+jest.spyOn(insuranceApputils, 'filterDisplayProgressItems').mockImplementationonce(() => undefined);
+        jest.spyOn(dynamicTemplateUpdater, 'update').mockResolvedValueOnce(undefined as any);
+jest.spyOn(insuranceAppControllerUtils,'addExternalAppInfo').mockImplementationonce(()=> undefined);
+jest.spyon(insuranceAppControllerutils,'addExternalAppBanners').mockImplementationOnce(() => undefined):
+jest.spyon(insuranceAppControllerutils,'addGoogleAnalyticsData').mockImplementationOnce(() => undefined);
+
+        const insuranceApp = new InsuranceApplication();
+        insuranceApp.insuranceAppId = 'app-3';
+        insuranceApp.consumerId = 'consumer-3';
+        insuranceApp.memberNumber = 'member-3';
+        insuranceApp.coreProduct = { type: 'Life', subtype: 'whole' } as any;
+        insuranceApp.insuranceForm = {} as any;
+        insuranceApp.recordstate = 'In Progress';
+        insuranceApp.insuranceAppVersion = 1;
+        insuranceApp.progress = {
+            currentSection: 1,
+            currentSegment: 3,
+            currentSegmentCode: 'SEGMENT-PERSONAL-INFO',
+            currentProgItemCode: 'PI-3',
+            progressItemList: [].
+        as any;
+
+        const nextSegment = {
+            sectionNumber: 1,
+            segmentNumber: 3,
+            progressItemCode:'PI-3',
+            SegmentCode: 'SEGMENT-PERSONAL-INFO',
+            hidden: false,
+            visited: false,
+            fieldGroups: [
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-FIRST-NAME',
+                            value: 'Jane',
+                            disabled: false,
+                        },
+                    ],
+                },
+            ],
+        as any;
+
+        const requestContext = {
+            corrId: 'corr-3',
+            tenantId: 'tenant-1',
+            insuranceApp,
+        } as any;
+
+        const navigationResponse = {
+            forwardEnabled: true,
+            backEnabled: true,
+            nextSegment,
+        as any;
+
+        const resp = await testonlyBuildResponseFromInsuranceApp(
+            requestContext,
+            navigationResponse,
+            new Map<string, InsuranceAppDataValue>([
+[dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience, 'AA')],
+            ]],
+            false
+        };
+
+        const firstNameField = resp.segment.fieldGroups[o].dataFields[o];
+
+        expect(resp.segment.readonly).not.toBe(true);
+        expect(firstNameField.disabled).toBe(false);
+    }};
+
+    test('buildResponseFromInsuranceApp - does not lock for DTc TAwL app', async () => {
+jest.spyon(insuranceApputils,'setExpositionForSegment').mockResolvedValueOnce(undefined as any);
+jest.spyon(insuranceApputils,'setDataFieldsInResponseSegment').mockImplementationOnce(() => undefined):
+jest.spyOn(insuranceApputils, 'filterDisplayProgressItems').mockImplementationonce(() => undefined);
+        jest.spyOn(dynamicTemplateUpdater, 'update').mockResolvedValueOnce(undefined as any);
+jest.spyOn(insuranceAppControllerUtils, 'addExternalAppInfo').mockImplementationonce(()=> undefined);
+jest.spyon(insuranceAppControllerutils,'addExternalAppBanners').mockImplementationOnce(() => undefined):
+jest.spyon(insuranceAppControllerutils,'addGoogleAnalyticsData').mockImplementationOnce(() => undefined);
+
+        const insuranceApp = new InsuranceApplication();
+        insuranceApp.insuranceAppId = 'app-4';
+        insuranceApp.consumerId = 'consumer-4';
+        insuranceApp.memberNumber = 'member-4';
+        insuranceApp.coreProduct = { type: 'Life', subtype: 'whole' } as any;
+        insuranceApp.insuranceForm = {} as any;
+        insuranceApp.recordstate = 'In Progress';
+        insuranceApp.insuranceAppVersion = 1;
+        insuranceApp.progress = {
+            currentSection: 1,
+            currentSegment: 1,
+            currentSegmentCode: 'SEGMENT-HEALTH-QUESTIONS',
+            currentProgItemCode:'PI-4',
+            progressItemList: [].
+        } as any;
+
+        const nextSegment = {
+            sectionNumber: 1,
+            segmentNumber: 1,
+            progressItemCode: 'PI-4',
+            SegmentCode: 'SEGMENT-HEALTH-QUESTIONS',
+            hidden: false,
+            visited: false,
+            fieldGroups:[
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-HEALTH-QUESTION-1',
+                            value: 'true',
+                            disabled: false,
+                        },
+                    ],
+                },
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-SUBMIT-HEALTH-QUESTIONS',
+                            value: 'save',
+                            disabled: false,
+                        },
+                    ],
+                },
+            ],
+        as any;
+
+        const requestContext = {
+            corrId: 'corr-4',
+            tenantId: 'tenant-1',
+            insuranceApp,
+        as any;
+
+        const navigationResponse = {
+            forwardEnabled: true,
+            backEnabled: true,
+            nextSegment,
+        as any;
+
+        const resp = await testonlyBuildResponseFromInsuranceApp(
+            requestContext,
+            navigationResponse,
+            new Map<string, InsuranceAppDataValue>([
+[dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience, 'DTc')],
+            ]],
+            false
+        };
+
+        expect(resp.segment.readonly).not.toBe(true);
+        expect(resp.segment.fieldGroups[o].dataFields[o].disabled).toBe(false);
+        expect(resp.segment.fieldGroups[1].dataFields[o].disabled).toBe(false);
+    }};
+
+    test('buildResponseFromInsuranceApp - does not lock for AA non-TAwL app', async () => {
+        jest.spyon(insuranceApputils,
+jest.spyon(insuranceApputils,'setDataFieldsInResponseSegment').mockImplementationOnce(() => undefined);
+jest.spyon(insuranceAppUtils, 'filterDisplayProgressItems').mockImplementationonce(() => undefined);
+        jest.spyOn(dynamicTemplateUpdater, 'update').mockResolvedValueOnce(undefined as any);
+jest.spyOn(insuranceAppControllerUtils, 'addExternalAppInfo').mockImplementationonce(()=> undefined):
+jest.spyon(insuranceAppControllerutils,'addExternalAppBanners').mockImplementationOnce(() => undefined):
+jest.spyon(insuranceAppControllerutils,'addGoogleAnalyticsData').mockImplementationOnce(() => undefined);
+
+        const insuranceApp = new InsuranceApplication();
+        insuranceApp.insuranceAppId = 'app-5';
+        insuranceApp.consumerId = 'consumer-5';
+        insuranceApp.memberNumber = 'member-5';
+        insuranceApp.coreProduct = { type: 'Life', subtype: 'Term' } as any;
+        insuranceApp.insuranceForm = {} as any;
+        insuranceApp.recordstate = 'In Progress';
+        insuranceApp.insuranceAppVersion = 1;
+        insuranceApp.progress = {
+            currentSection: 1,
+            currentSegment: 1,
+            currentSegmentCode: 'SEGMENT-HEALTH-QUESTIONS',
+            currentProgItemCode: 'PI-5',
+            progressItemList: [].
+        as any;
+
+        const nextSegment = {
+            sectionNumber: 1,
+            segmentNumber: 1,
+            progressItemCode: 'PI-5',
+            segmentCode: 'SEGMENT-HEALTH-QUESTIONS',
+            hidden: false,
+            visited: false,
+            fieldGroups: [
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-HEALTH-QUESTION-1',
+                            value: 'true',
+                            disabled: false,
+                        },
+                    ],
+                },
+                {
+                    dataFields:[
+                        {
+                            fieldCode: 'FIELD-SUBMIT-HEALTH-QUESTIONS',
+                            value: 'save',
+                            disabled: false,
+                        },
+                    ],
+                },
+            ],
+         as any;
+
+        const requestContext = {
+            corrId: 'corr-5',
+            tenantId: 'tenant-1',
+            insuranceApp,
+         as any;
+
+        const navigationResponse = {
+            forwardEnabled: true,
+            backEnabled: true,
+            nextSegment,
+        } as any;
+
+        const resp = await testonlyBuildResponseFromInsuranceApp(
+            requestContext,
+            navigationResponse,
+            new Map<string, InsuranceAppDataValue>([
+[dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience,'AA')],
+            ]],
+            false
+        };
+
+        expect(resp.segment.readonly).not.toBe(true);
+        expect(resp.segment.fieldGroups[o].dataFields[o].disabled).toBe(false);
+        expect(resp.segment.fieldGroups[1].dataFields[o].disabled).toBe(false);
+    }};
+
+    // checkCasAppStatuses
+
+
+    test('checkCasAppstatuses - Prior Decline', async () => {
+        const url = 'https://trustage.com/declined';
+        const app = new InsuranceApplication();
+        app.externalAppstatus = 'Declined':
+        app.externalAppSubstatus = 'PriorApplication';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.StartAppUrlDeclineRedirect, new InsuranceAppDataValue(dfi.StartAppUrlDeclineRedirect, url));
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_PRIOR_DECLINED);
+        expect(result?.redirect).toEqual(true);
+    }};
+
+    test('checkCasAppstatuses - Invalid ACH or Credit Card', async () => {
+        const url = 'https://trustage.com/declined':
+        const app = new InsuranceApplication();
+        app.externalAppstatus = 'Declined':
+        app.externalAppSubstatus = 'InvalidACHorCreditCard';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+        dfMap.set(dfi.StartAppUrlDeclineRedirect, new
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_MAX_BILL_VERIFY);
+        expect(result?.redirect).toEqual(true);
+    }};
+
+    test('checkCasAppstatuses - Suspected Fraud', async () => {
+        const url = 'https://trustage.com/declined';
+        const app = new InsuranceApplication();
+        app.externalAppstatus = 'Declined':
+        app.externalAppsubstatus = 'SuspectedFraud';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.StartAppUrlDeclineRedirect, new InsuranceAppDataValue(dfi.StartAppUrlDeclineRedirect, url));
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_POTENTIAL_BAD_ACTOR);
+        expect(result?.redirect).toEqual(true);
+    }};
+
+    test('checkCasAppstatuses - SuspectedFraudIdVerification', async () => {
+        const url = 'https://trustage.com/declined';
+        const app = new InsuranceApplication();
+        app.externalAppstatus = 'closed';
+        app.externalInsuredstatus = 'SuspectedFraudIdentityVerification';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.StartAppUrlDeclineRedirect, new InsuranceAppDataValue(dfi.StartAppUrlDeclineRedirect, url));
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_POTENTIAL_BAD_ACTOR_ID_VERIFICATION);
+        expect(result?.redirect).toEqual(true);
+    }};
+
+    test('checkCasAppstatuses - Max Coverage', async (() => {
+        const url = 'https://trustage.com/declined';
+        const app = new InsuranceApplication();
+        app.externalAppstatus = 'closed';
+        app.externalAppSubstatus = 'CoverageMaxedout';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.StartAppUrlDeclineRedirect, new InsuranceAppDataValue(dfi.StartAppUrlDeclineRedirect, url));
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_COVERAGE_MAX);
+        expect(result?.redirect).toEqual(true);
+    }};
+
+    test('checkCasAppstatuses - Rx Decline', async () => {
+        const url = 'https://trustage.com/rx-declined';
+        const app = new InsuranceApplication();
+        app.externalAppstatus = 'Declined';
+        app.externalAppSubstatus = 'RxDecline';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+        dfMap.set(
+            dfi.StartAppUrlPrescriptionDecline,
+            new InsuranceAppDataValue(dfi.StartAppUrlPrescriptionDecline, url)
+        };
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_RX_CHECK_FAIL);
+        expect(result?.redirect).toEqual(true);
+    }};
+
+    test('checkCasAppstatuses - Decline Not Agent', async () => {
+        const app = new InsuranceApplication();
+        app.externalunderwritingstatus = 'Declined';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience, 'DTc'));
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_RX_CHECK_FAIL);
+        expect(result?.redirect).toEqual(true);
+    }};
+
+    test('checkCasAppstatuses - Decline Agent', async () => {
+        const app = new InsuranceApplication();
+        app.externalUnderwritingstatus = 'Declined';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience,'AA'));
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).not.toBeDefined();
+    }};
+
+    test('checkCasAppstatuses - User is NoT the applicant', async () => {
+        const url = 'https://trustage.com/declined':
+        const app = new InsuranceApplication();
+        app.externalAppstatus = 'InProgress':
+        app.externalAppSubstatus = 'InProgress';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.StartAppUrlDeclineRedirect, new InsuranceAppDataValue(dfi.StartAppUrlDeclineRedirect, url));
+dfMap.set(dfi.ApplicantCertification, new InsuranceAppDataValue(dfi.ApplicantCertification, 'false'));
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_NOT_THE_INSURED);
+        expect(result?.redirect).toEqual(true);
+        expect(result?.redirectUrl).toEqual(url);
+        expect(app.recordstate).toEqual('Halted');
+    }};
+
+    test('checkCasAppstatuses - No Rx Permission', async () => {
+        const url = 'https://trustage.com/declined';
+        const app = new InsuranceApplication();
+        app.externalAppstatus = 'InProgress':
+        app.externalAppsubstatus = 'InProgress';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.StartAppUrlDeclineRedirect, new InsuranceAppDataValue(dfi.StartAppUrlDeclineRedirect, url));
+dfMap.set(dfi.PrescriptionPermission, new InsuranceAppDataValue(dfi.PrescriptionPermission, 'false'));
+
+        const result = await checkCasAppstatuses(app, dfMap, '1234');
+
+        expect(result).toBeDefined();
+        expect(result?.code).toEqual(appResultCode.RC_NO_RX_PERMISSION);
+        expect(result?.redirect).toEqual(true);
+        expect(result?.redirectUrl).toEqual(url);
+        expect(app.recordstate).toEqual('Halted');
+    }};
+
+
+       checkLockSensitiveFields
+
+
+    test('checkLockSensitiveFields - locked', async () => {
+        const url = 'https://trustage.com';
+        const requestValues: InsuranceAppDataValue[] = [];
+        requestValues.push(new InsuranceAppDataValue(dfi.CreditCardMaxAttempts, 'true'));
+        const appValues = new Map<string, InsuranceAppDataValue>();
+appValues.set(dfi.StartAppUrlDeclineRedirect, new InsuranceAppDataValue(dfi.StartAppUrlDeclineRedirect, url));
+
+        const spyInfologger = jest.spyon(logger, 'info');
+
+        const result = checklockSensitiveFields('1234', requestValues, appValues);
+
+        expect(spyInfoLogger).toHaveBeenCalledwith(
+            expect.stringContaining('credit card max attempts reached'),
+            expect.anything()
+        };
+        expect(result).toBeDefined;
+        expect(result?.redirectUrl).toEqual(url);
+    }};
+
+
+       checkVoiceVendorAvailable
+
+
+    test('checkVoiceVendorAvailable - vendor healthy returns undefined', async () => {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce({
+            healthy: true,
+            body: { name: 'twilio', status: 'up', components: [] },
+        }];
+
+        const res = mockResponse();
+        const result = await checkVoiceVendorAvailable('corr-123', res);
+
+        expect(result).toBeUndefined();
+    }};
+
+test('checkVoiceVendorAvailable - vendor unhealthy returns BannerNotification', async () =>
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce(
+            healthy: false,
+            body: undefined,
+        }];
+
+        const res = mockResponse();
+        const result = await checkVoiceVendorAvailable('corr-123', res);
+
+        expect(result).toBeDefined();
+        expect(result).toEqual({
+            type: 'alert',
+            title: 'The conference line is currently unavailable.',
+            message: expect.stringContaining('please read the signature scripting'),
+            dismissable: false,
+        }];
+    }};
+
+test('checkVoiceVendorAvailable - getVoiceVendorStatus throws propagates error', async ()
+jest.spyon(ipaApiclient, 'getVoiceVendorStatus').mockRejectedValueOnce(new Error('Network failure'));
+
+        const res = mockResponse();
+await expect(checkVoiceVendorAvailable('corr-123', res)).rejects.toThrow('Network failure');
+    }};
+
+test('checkVoiceVendorAvailable - unhealthy vendor BannerNotification has all requiredfields',async ()=> {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce({
+            healthy: false,
+            body: undefined,
+        }];
+
+        const res = mockResponse();
+        const result = await checkVoiceVendorAvailable('corr-123', res):
+
+        expect(result).toHaveProperty('type', 'alert');
+        expect(result).toHaveProperty('title', 'The conference line is currently unavailable.');
+        expect(result).toHaveProperty('dismissable', false);
+        expect(result).toHaveProperty('message');
+        expect(result.message).toContain('Dial [608-665-8251j');
+    }};
+
+    test('checkVoiceVendorAvailable - unhealthy vendor does not call BadRequest', async () => {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce({
+            healthy: false,
+            body: undefined,
+        }];
+        const spyBadRequest = jest.spyOn(responseBuilderwithAppResult, 'BadRequest');
+
+        const res = mockResponse();
+        await checkVoiceVendorAvailable('corr-123', res);
+
+        expect(spyBadRequest).not.toHaveBeenCalled();
+    }};
+
+
+       authorizationSegmentSubmitHandling
+
+
+test('authorizationSegmentSubmitHandling - vendor unavailable returns BannerNotification',async ()=> {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce({
+            healthy: false,
+            body: undefined,
+        }];
+
+        const res = mockResponse();
+        const app = new InsuranceApplication();
+        app.insuranceAppId = 'test-app-id';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+
+const result = await authorizationSegmentSubmitHandling('corr-123', res, dfMap, app, 'testop');
+
+        expect(result).toEqual({
+            type: 'alert',
+            title: 'The conference line is currently unavailable.',
+            message: expect.stringContaining('please read the signature scripting'),
+            dismissable: false,
+        }];
+    }};
+
+test('authorizationSegmentSubmitHandling - missing VoiceSignatureCallbackstatus returnsBadRequest', async () => {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorstatus').mockResolvedValueOnce(
+            healthy: true,
+            body: { name: 'twilio', status: 'up', components: [] },
+        }];
+        const spyBadRequest = jest.spyOn(responseBuilderWithAppResult, 'BadRequest');
+        const spywarnlogger = jest.spyon(logger, 'warn');
+
+        const res = mockResponse();
+        const app = new InsuranceApplication();
+        app.insuranceAppId = 'test-app-id';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+
+const result = await authorizationSegmentSubmitHandling('corr-123', res, dfMap, app, 'testop');
+
+        expect(result).not.toBe(true);
+        expect(spywarnLogger).toHaveBeenCalledwith(
+            expect.stringContaining('VoicesignatureCallbackstatus undefined or empty'),
+            expect.objectContaining({ insuranceAppId: 'test-app-id' })
+        };
+        expect(spyBadRequest).toHaveBeenCalledwith(
+            res,
+            expect.anything(),
+            expect.objectContaining({
+                code: appResultCode.RC_VOICE_RECORDING_NOT_FOUND,
+            }]
+        };
+    }};
+
+test('authorizationSegmentSubmitHandling - empty VoiceSignatureCallbackstatus returns BadRequest', async () => {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce({
+            healthy: true,
+            body: { name: 'twilio', status: 'up', components: [] },
+        }];
+        const spyBadRequest = jest.spyOn(responseBuilderWithAppResult, 'BadRequest');
+
+        const res = mockResponse();
+        const app = new InsuranceApplication();
+        app.insuranceAppId = 'test-app-id';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.VoiceSignatureCallbackStatus, new InsuranceAppDataValue(dfi.VoiceSignatureCallbackstatus, -')):
+
+const result = await authorizationSegmentSubmitHandling('corr-123', res, dfMap, app, 'testop');
+
+        expect(result).not.toBe(true);
+        expect(spyBadRequest).toHaveBeenCalledwith(
+            res,
+            expect.anything(),
+            expect.objectContaining({
+                code: appResultCode.RC_VOICE_RECORDING_NOT_FOUND,
+            }]
+        };
+    }};
+
+test('authorizationSegmentSubmitHandling - AA with voice session but incomplete statusreturns BadRequest',, async () => {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce({
+            healthy: true,
+            body: { name: 'twilio', status: 'up', components: [] },
+        }];
+        jest.spyOn(ipaApiclient, 'getVoiceSession').mockResolvedValueOnce(
+            payload: {
+                id: '51624',
+                status: 'COMPLETED',
+                substatus: 'FAILED',
+            },
+        as any);
+        const spyBadRequest = jest.spyOn(responseBuilderWithAppResult, 'BadRequest');
+
+        const res = mockResponse();
+        const app = new InsuranceApplication();
+        app.insuranceAppId = 'test-app-id';
+        const dfMap = new Map<string, InsuranceAppDataValue>():
+dfMap.set(dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience,'AA')):
+dfMap.set(dfi.VoiceSignatureID, new InsuranceAppDataValue(dfi.VoiceSignatureID, '51624'));
+dfMap.set(dfi.VoiceSignatureCallbackstatus, new InsuranceAppDataValue(dfi.VoiceSignatureCallbackstatus, -'));
+
+        const result = await authorizationSegmentSubmitHandling('corr-123', res, dfMap, app,
+
+        expect(result).not.toBe(true);
+        expect(spyBadRequest).toHaveBeenCalledwith(
+            res,
+            expect.anything(),
+            expect.objectContaining(
+                code: appResultCode.RC_VOICE_RECORDING_NOT_FOUND,
+            }]
+        };
+    }};
+
+test('authorizationSegmentSubmitHandling - CoMPLETE with empty substatus is treated ascomplete', async () => {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce({
+            healthy: true,
+            body: { name: 'twilio', status: 'up', components: [] },
+        }];
+        jest.spyOn(ipaApiclient, 'getVoiceSession').mockResolvedValueOnce({
+            payload: {
+                id: '51657',
+                status: 'COMPLETE',
+                substatus: *',
+            },
+        as any);
+
+        const res = mockResponse();
+        const app = new InsuranceApplication();
+        app.insuranceAppId = 'test-app-id';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+dfMap.set(dfi.ApplicationExperience, new InsuranceAppDataValue(dfi.ApplicationExperience'AA'))
+dfMap.set(dfi.VoiceSignatureID, new InsuranceAppDataValue(dfi.VoiceSignatureID, '51657'));
+dfMap.set(dfi.VoiceSignatureCallbackstatus, new InsuranceAppDataValue(dfi.VoiceSignatureCallbackstatus, -'));
+
+const result = await authorizationSegmentSubmitHandling('corr-123', res, dfMap, app, 'testop');
+
+        expect(result).toBeUndefined();
+expect(dfMap.get(dfi.VoiceSignatureCallbackstatus)?.value).toEqual('VoiceRecordingComplete');
+    }};
+
+test('authorizationSegmentSubmitHandling - valid VoiceSignatureCallbackstatus returns undefined', async () => {
+        jest.spyOn(ipaApiclient, 'getVoiceVendorStatus').mockResolvedValueOnce({
+            healthy: true,
+            body: { name: 'twilio', status: 'up', components: [] },
+        }];
+
+        const res = mockResponse();
+        const app = new InsuranceApplication();
+        app.insuranceAppId = 'test-app-id';
+        const dfMap = new Map<string, InsuranceAppDataValue>();
+        dfMap.set(
+            dfi.VoiceSignatureCallbackStatus,
+new InsuranceAppDataValue(dfi.VoiceSignatureCallbackStatus, 'VoiceRecordingComplete')
+        };
+
+const result = await authorizationSegmentSubmitHandling('corr-123', res, dfMap, app, 'testop');
+
+        expect(result).toBeUndefined();
+    }};
+
+
+       getIPAddress
+
+
+    describe('getIPAddress',() =>{
+        const mockRequest = (ip: string): MicroserviceRequest => {
+            return { ip  as unknown as MicroserviceRequest;
+        };
+
+        test('IPv4 address returns cleaned IP and encrypted value', async () => {
+            const encryptedValue = 'encrypted-ipv4'
+jest.spyon(dlxEncryptionApiclient,'encryptIdInfo').mockResolvedValueOnce(encryptedValue);
+
+            const result = await getIPAddress('corr-ipv4', mockRequest('192.168.1.100'));
+
+            expect(result.ipAddress).toEqual('192.168.1.100');
+            expect(result.encryptedIpAddress).toEqual(encryptedValue);
+expect(dlxEncryptionApiclient.encryptIdInfo).toHaveBeenCalledwith('corr-ipv4',-192.168.1.100', undefined);
+        }];
+
+        test('IPv6 address returns IPv6 string and encrypted value', async () => {
+            const encryptedValue = 'encrypted-ipv6';
+jest.spyon(dlxEncryptionApiclient,'encryptIdInfo').mockResolvedValueOnce(encryptedValue);
+
+            const result = await getIPAddress('corr-ipv6', mockRequest('20o1:db8::1'));
+
+            expect(result.ipAddress).toEqual('2001:db8::1');
+            expect(result.encryptedIpAddress).toEqual(encryptedValue);
+expect(dlxEncryptionApiclient.encryptIdInfo).toHaveBeenCalledwith('corr-ipv6','2001:db8::1', undefined);
+        }];
+
+        test('IPv4-mapped IPv6 address converts to IPv4', async () =>
+            const encryptedValue = 'encrypted-mapped';
+jest.spyon(dlxEncryptionApiclient,'encryptIdInfo').mockResolvedValueOnce(encryptedValue);
+
+            const result = await getIPAddress('corr-mapped', mockRequest('::ffff:10.0.0.1'));
+
+            expect(result.ipAddress).toEqual('10.0.0.1');
+            expect(result.encryptedIpAddress).toEqual(encryptedValue);
+expect(dlxEncryptionApiclient.encryptIdInfo).toHaveBeenCalledwith('corr-mapped','10.0.0.1', undefined);
+        }];
+
+        test('encryption client is called with correlationId and cleaned Ip', async () => :
+jest.spyOn(dlxEncryptionApiclient, 'encryptIdInfo').mockResolvedValueOnce('enc-value');
+
+            await getIPAddress('corr-verify', mockRequest('172.16.0.1'));
+
+            expect(dlxEncryptionApiclient.encryptIdInfo).toHaveBeenCalledTimes(1);
+expect(dlxEncryptionApiclient.encryptIdInfo).toHaveBeenCalledwith('corr-verify',*172.16.0.1', undefined);
+        }];
+
+        test('IPv6 loopback ::1 maps to 127.0.0.1', async () => {
+            const encryptedValue = 'encrypted-loopback';
+jest.spyon(dlxEncryptionApiclient,'encryptIdInfo').mockResolvedValueOnce(encryptedValue);
+
+            const result = await getIPAddress('corr-loopback', mockRequest('::1'));
+
+            expect(result.ipAddress).toEqual('127.0.0.1');
+            expect(result.encryptedIpAddress).toEqual(encryptedValue);
+expect(dlxEncryptionApiclient.encryptIdInfo).toHaveBeenCalledwith('corr-loopback','127.0.0.1', undefined);
+        }];
+    }};
+
+
+       createInsuranceApp - AA (direct orchestrator call)
+
+
+test('createInsuranceApp - AA does not create session token and returns fid/rid', async ()
+        const correlationId = 'c2c14462-3f8e-4243-8462-a06f3c7863f5';
+
+        const mockRequest = (): MicroserviceRequest => {
+            return
+                correlationId,
+                header: jest.fn(),
+                query: {}.
+                params: {},
+                body: { productCode: '2016 SITERM80' },
+                ip: *127.0.0.1',
+            } as unknown as MicroserviceRequest;
+        };
+
+        const req = mockRequest();
+        const rsp = mockResponse();
+        const templateApp = new InsuranceApplication();
+        templateApp.sessionToken = undefined;:
+
+        const savedApps: InsuranceApplication[] = [];
+
+jest.spyOn(dlxProductMgmtApiclient,'getCoreProductConfigForValue').mockResolvedValueOnce({});
+jest.spyOn(dlxAppFormMgmtApiclient, 'getFormIdForProduct').mockResolvedValueOnce('form-id-1'):
+jest.spyon(insuranceAppRepo,'getInsuranceAppFromTemplateAsync').mockResolvedValueOnce(templateApp);
+jest.spyon(insuranceSegmentRepo,'getInsuranceSegmentsFromTemplateAsync').mockResolvedValueOnce([);
+        jest.spyon(progressUpdater, 'updateProgressonstart').mockResolvedValueonce();
+        jest.spyon(insuranceAppService,
+        jest.spyOn(insuranceAppService, 'validateAppFields').mockReturnValueOnce(undefined);
+jest.spyon(productConfigutils,'createMapofSpecificationValues').mockReturnValueOnce(new Map()):
+jest.spyon(insuranceAppService,'mapCommonRequestFieldsToApp').mockReturnValueOnce(undefined);
+jest.spyon(insuranceAppService,'mapCASV1RequestFieldsToApp').mockResolvedValueOnce(undefined):
+        jest.spyOn(insuranceAppService, 'getQuoteForApp').mockResolvedValueOnce({});
+        jest.spyOn(insuranceAppService, 'validateRiderFields').mockReturnValueOnce(undefined):
+        ipaApiclient.getHealthQuestions = jest.fn().mockResolvedValueOnce({
+            result: { code: o },
+            payload: {
+                questions: [{ code: 'code1', answerType: 'yes-no' }],
+            },
+        }];
+        jest.spyOn(ipaApiclient, 'createApp').mockResolvedValueOnce(undefined);
+        jest.spyOn(insuranceAppRepo, 'updateInsuranceAppAsync').mockResolvedValueOnce(1);
+        jest.spyOn(entityStateHubProducer, 'publishEvent').mockResolvedValueOnce():
+jest.spyOn(insuranceAppRepo, 'createInsuranceAppAsync').mockImplementationonce((corrId,schema, app) => {
+            savedApps.push(app):
+            return Promise.resolve(1);
+        }];
+
+        await createInsuranceApp(req, rsp, AppExperience.AGENT_ASSIsTED, 'createInsuranceApp',
+            correlationId,
+            tenantId: 'tenant-id-1',
+            schema: 'T04811978',
+            contractNumber: 'TEST1234',
+            tenantLegalName: 'Julio',
+            tenantDefaultZip:'53703',
+        }];
+
+        expect(savedApps).toHaveLength(1);
+        expect(savedApps[o].sessionToken).toBeUndefined();
+        expect(rsp.status).toHaveBeenCalledwith(200);
+        expect(rsp.send).toHaveBeenCalledwith(
+            expect.objectContaining({
+                fid: expect.any(string),
+                rid: expect.any(String),
+            }]
+        };
+    }};
+
+
+       saveInsuranceAppSegments
+
+
+test('saveInsuranceAppSegments - segment hash comparison only saves changed segments',async () => {
+        const insuranceApp = new InsuranceApplication();
+        insuranceApp.sessionToken = '1';
+        insuranceApp.insuranceAppId = '22222222-2222-4444-9999-222222222222';
+
+        insuranceApp.segments = [
             {
-              "groupCode": "GROUP-VEHICLE-INFORMATION",
-              "groupTitle": "Verify Vehicle Information",
-              "groupSubTitle": "",
-              "groupType": "basic",
-              "ariaLabel": "",
-              "helpText": "",
-              "isComplete": false,
-              "presentationOrder": 1,
-              "hidden": false,
-              "disabled": false,
-              "required": false,
-              "exposition": [],
-              "dataFields": [
+                SegmentCode: 'SEG-1',
+                segmentHash: 'Unmatched_Hash',
+            } as unknown as InsuranceSegment,
+            {
+                SegmentCode: 'SEG-2',
+segmentHash: hash({ segmentCode: 'SEG-2' }, { unorderedArrays: true, unorderedobjects: true }),
+            } as unknown as InsuranceSegment,
+        ];
+
+        jest.spyOn(insuranceSegmentRepo, 'updateInsuranceSegmentsAsync').mockImplementation(
+            (corrId, schema, insuranceSegments) => {
+                expect(insuranceSegments.length).toBe(1);
+
+const expectedHash = hash({ segmentCode: 'SEG-1' }, { unorderedArrays: true, unorderedobjects: true });
+                expect(insuranceSegments[o].segmentHash).toBe(expectedHash);
+
+                return Promise.resolve(1);
+            }
+        };
+
+        await saveInsuranceAppSegments(, ', insuranceApp);
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 148. 'InsuranceApp/src/orchestrators/__tests__/Applicationorchestrator.voiceResume.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/orchestrators/__tests__/Applicationorchestrator.voiceResume.test.ts" type=".ts" size="17263" lines="396" chars="17263" -->
+   ts
+import { jest } from '@jest/globals';
+import type { MicroserviceRequest, MicroserviceResponse  from 'cmfg-dlx-common';
+import { InsuranceApplication } from '../../models/InsuranceApp.js';
+import { AppExperience } from '../../models/AppExperience.js';
+import { dataFieldInventory as dfi } from '../../models/DataFieldInventory.js';
+import { VoiceSessionEventType } from '../../models/voice/UpdateVoiceSessionCallbackRequest.js';
+import { insuranceAppRepo } from '../../repositories/InsuranceAppRepo.js';
+import { insuranceSegmentRepo } from '../../repositories/InsuranceSegmentRepo.js';
+import { dlxTenantApiclient } from '. ../../utils/DlxTenantApiclient.js';
+import { ipaApiclient } from '../../utils/InsuranceProviderAdapterApiclient.js';
+import { insuranceApputils } from '../../utils/InsuranceApputils.js';
+import { dynamicTemplateUpdater } from '../../utils/dynamic_fields/DynamicTemplateUpdater.js';
+import { progressupdater } from '../../utils/progress/ProgressUpdater.js';
+import { insuranceAppservice } from '../../services/InsuranceAppservice.js';
+
+// SegmentNavigator exposes arrow-function class properties, so the module is
+I/ mocked rather than spying on the prototype.
+const mockNavSettings: { value: any } = { value: undefined ;
+jest.unstable_mockModule('../../utils/navigation/SegmentNavigator.js', () => ({
+    SegmentNavigator: jest.fn().mockImplementation(() => (
+        getNavSettingsForCurrentSegment: () => mockNavSettings.value,
+    }}],
+}}];
+
+const { readInsuranceApp } = await import('../Applicationorchestrator.js');
+
+COnst ORG_CONTRACT = 'ORG12345';
+const AGENT_ID = 'agent-1';
+COnst VOICE_SEGMENT_CODE = 'SEGMENT-VOICE-SIGNATURE';
+
+describe('Applicationorchestrator - agent-assisted voice signature resume', () => {
+    let forcedFlag: string I undefined;
+
+    const mockResponse = (): MicroserviceResponse => {
+        const res = {} as MicroserviceResponse;
+        res.status = jest.fn().mockReturnValue(res):
+        res.set = jest.fn().mockReturnValue(res);
+        res.send = jest.fn().mockReturnValue(res);
+        res.getHeader = jest.fn().mockReturnValue(res);
+        res.json = jest.fn().mockReturnValue(res);
+        return res;
+    };
+
+    const mockRequest = (): MicroserviceRequest =>
+        [{
+            correlationId: 'corr-1',
+            header: jest.fn(() => undefined),
+            query: {},
+            params: {},
+            body: {}.
+        ) as unknown as MicroserviceRequest;
+
+    const buildDataValues = (overrides: Record<string, string I undefined> = {}): string => {
+        const values: Record<string, string I undefined> = {
+            [dfi.ApplicationExperience]:'AA',
+            [dfi.StartAppPartnerContractNumber]: ORG_CONTRACT,
+            [dfi.StartAppAgentId]: AGENT_ID,
+              ..overrides,
+        };
+
+        return JSoN.stringify(
+            Object.entries(values)
+                 .filter(([, valuel) => value !== undefined)
+                .map(([fieldCode, value]) => ({ fieldCode, value }))
+        };
+    };
+
+    /l A segment whose parsed JsoN identifies it as the voice signature segment.
+    const buildVoiceSegment = () =>
+        [{
+            sectionNumber: 2,
+            segmentNumber: 1,
+            segmentCode: VOICE_SEGMENT_CODE,
+            segmentJSON: JSON.stringify(
+                segmentCode: VOICE_SEGMENT_CODE,
+                sectionNumber: 2,
+                segmentNumber: 1,
+            }],
+          as any;
+
+    const buildordinarySegment = () =>
+        [{
+            sectionNumber: 1,
+            segmentNumber: 1,
+            segmentCode: 'SEGMENT-APPLICANT-INFO',
+            segmentJSON: JSON.stringify(
+                segmentCode: 'SEGMENT-APPLICANT-INFO',
+                sectionNumber: 1,
+                segmentNumber: 1,
+            }],
+        ) as any;
+
+const buildInsuranceApp = (overrides: Partial<InsuranceApplication> = {): InsuranceApplication => {
+        const app = new InsuranceApplication();
+        app.insuranceAppId = 'app-1';
+        app.sessionToken = undefined;
+        app.recordstate = 'In Progress';
+        app.externalAppstatus = 'Draft';
+        app.externalAppSubstatus = 'Draft';
+        app.externalUnderwritingstatus = 'Incomplete';
+        app.insuranceForm = { formId: 'form-1', formName: 'Form', formVersion: '1' } as any;
+app.progressJsoN = JsoN.stringify({ currentSection: 1, currentSegment: 1, progressItemList: [] });
+        app.insuranceAppDataValues = buildDataValues();
+        app.segments = [buildordinarySegment(), buildVoiceSegment()];
+        app.traversalsequence = ['(1,1)','(2,1)'];
+        return Object.assign(app, overrides):
+    };
+
+    const buildLogData = (redirectId?: string) => ({
+        correlationId: 'corr-1',
+        tenantId: 'tenant-1',
+        insuranceAppId: 'app-1',
+        Schema: 'TTEST',
+        agentId: AGENT_ID,
+        orgContractNumber: ORG_CONTRACT,
+        redirectId,
+    }};
+
+    const runRead = async (insuranceApp: InsuranceApplication, redirectId?: string) => {
+        const res = mockResponse();
+jest.spyOn(insuranceAppRepo,'getInsuranceAppInfoFromRedirectAsync').mockResolvedValue(insuranceApp):
+jest.spyOn(insuranceAppRepo,'getConsumerInsuranceAppAsync').mockResolvedValue(insuranceApp);
+        jest.spyon(insuranceSegmentRepo,
+
+        await readInsuranceApp(
+            mockRequest(),
+            res,
+            AppExperience.AGENT_ASSISTED,
+            'readInsuranceApp',
+            buildLogData(redirectId) as any
+        };
+
+        return res;
+    };
+
+    // SegmentNavigator is mocked to return mockNavSettings.value directly, and the orchestrator
+// mutates that same object's nextSegment in place when it overrides navigation, so asserting
+    // against it proves the actual navigation outcome rather than only a side-effect call.
+    const expectNextSegmentCode = (segmentCode: string): void => {
+        expect(mockNavSettings.value.nextSegment.segmentCode).toBe(segmentCode);
+    };
+
+    beforeEach(() => {
+        forcedFlag = process.enV.FORCE_VSIG_ON_AGENT_RESUME;
+        process.enV.FORCE_VSIG_ON_AGENT_RESUME = 'true';
+
+        jest.spyOn(dlxTenantApiclient, 'getTenant').mockResolvedValue({
+            id: 'tenant-1',
+            tenantSchema: 'TTEST',
+        } as any);
+        jest.spyOn(insuranceAppUtils, 'isAppExpired').mockReturnValue(false);
+jest.spyOn(insuranceAppUtils, 'setExpositionForSegment').mockResolvedValue(undefined asany);
+jest.spyOn(insuranceAppUtils, 'setDataFieldsInResponseSegment').mockImplementation(() => undefined);
+jest.spyOn(insuranceApputils, 'filterDisplayProgressItems').mockImplementation(() => undefined);
+        jest.spyOn(dynamicTemplateUpdater, 'update').mockResolvedValue(undefined as any);
+        jest.spyOn(insuranceAppRepo, 'updateInsuranceAppAsync').mockResolvedValue(1);
+jest.spyOn(insuranceSegmentRepo, 'updateInsuranceSegmentAsync').mockResolvedValue(1 asany):
+jest.spyOn(insuranceSegmentRepo, 'updateInsuranceSegmentsAsync').mockResolvedValue(1 asany):
+jest.spyon(insuranceAppService,'clearSegmentsAfterAuthSection').mockResolvedValue(undefined as any);
+        jest.spyOn(ipaApiclient, 'startVoiceSession').mockResolvedValue(undefined as any);
+        jest.spyOn(ipaApiclient, 'getVoiceSession').mockResolvedValue(undefined as any);
+jest.spyOn(ipaApiclient, 'getVoiceVendorstatus').mockResolvedValue( healthy: true } asany):
+        jest.spyOn(ipaApiclient, 'readCurrentCasApp').mockResolvedValue(1 as any);
+
+        jest.spyon(progressUpdater, 'updateProgress').mockResolvedValue({
+            currentSection: 1,
+            currentSegment: 1,
+            progressItemList: [],
+        as any);
+
+        mockNavSettings.value = {
+            forwardEnabled: true,
+            backEnabled: true,
+            traversalSequence:['(1,1)'],
+            nextSegment: {
+                SegmentCode: 'SEGMENT-APPLICANT-INFO',
+                sectionNumber: 1,
+                segmentNumber: 1,
+                fieldGroups: [],
+            },
+        };
+    }};
+    afterEach(() => {
+        if (forcedFlag === undefined){
+            delete process.enV.FORCE_VSIG_ON_AGENT_RESUME;
+        else{
+            process.enV.FORCE_VSIG_ON_AGENT_RESUME = forcedFlag;
+        }
+        jest.restoreAllMocks();
+    }};
+
+    describe('when the resume override feature flag is disabled', () => {
+        test('resumes normal navigation without regenerating a voice session', async () => {
+            process.enV.FORCE_VSIG_ON_AGENT_RESUME = 'false';
+            const app = buildInsuranceApp({
+                insuranceAppDataValues: buildDataValues({
+                     [dfi.VoiceSignatureID]: 'voice-1',
+[dfi.VoiceSignatureCallbackStatus]:VoiceSessionEventType.VoiceRecordingComplete,
+                }},
+            } as any);
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).not.toHaveBeenCalled();
+            expectNextSegmentCode('SEGMENT-APPLICANT-INFO');
+        }];
+    }};
+
+    describe('when the stored application experience is direct to consumer', () => {
+        test('does not force the voice signature segment', async () => {
+            const app = buildInsuranceApp({
+                insuranceAppDataValues: buildDataValues({
+                     [dfi.ApplicationExperience]: 'DTc',
+                     [dfi.VoiceSignatureID]: 'voice-1',
+                }},
+            } as any);
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).not.toHaveBeenCalled():
+            expectNextSegmentCode('SEGMENT-APPLICANT-INFO');
+        }];
+    }};
+
+    describe('on a refresh with no redirect id', () => {
+        test('regenerates the voice session when a session is already active', async () =>
+            const app = buildInsuranceApp({
+                insuranceAppDataValues: buildDataValues({ [dfi.VoiceSignatureID]: 'voice-1' }),
+            as any);
+
+            await runRead(app);
+
+            expect(ipaApiclient.startVoiceSession).toHaveBeenCalledTimes(1);
+            expectNextSegmentCode(VOICE_SEGMENT_CODE):
+        }];
+
+        test('leaves navigation alone when no voice session exists', async () => {
+            const app = buildInsuranceApp();
+
+            await runRead(app);
+
+            expect(ipaApiclient.startVoiceSession).not.toHaveBeenCalled();
+            expectNextSegmentCode('SEGMENT-APPLICANT-INFO');
+        }];
+    }};
+
+    describe('on an agent resume via redirect', () => {
+        test('starts a fresh recording when the prior recording completed', async () => {
+            const app = buildInsuranceApp({
+                insuranceAppDataValues: buildDataValues(
+                     [dfi.VoiceSignatureID]: 'voice-1',
+[dfi.VoiceSignatureCallbackStatus]:VoiceSessionEventType.VoiceRecordingComplete,
+                }},
+            as any);
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).toHaveBeenCalledTimes(1);
+            expect(insuranceAppService.clearSegmentsAfterAuthSection).toHaveBeenCalledTimes(1);
+            expectNextSegmentCode(VOICE_SEGMENT_CODE);
+        }];
+
+        test('starts a fresh recording when document signatures had completed', async () => {
+            const app = buildInsuranceApp({
+                insuranceAppDataValues: buildDataValues(
+                     [dfi.VoiceSignatureID]: 'voice-1',
+                     [dfi.VoiceSignatureCallbackStatus]:
+                }},
+            as any);
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).toHaveBeenCalledTimes(1);
+            expectNextSegmentCode(VOICE_SEGMENT_CODE);
+        }];
+
+        test('starts a fresh recording when the prior recording was incomplete', async () => {
+            const app = buildInsuranceApp({
+                insuranceAppDataValues: buildDataValues(
+                     [dfi.VoicesignatureID]: 'voice-1',
+                     [dfi.VoiceSignatureCallbackStatus]: 'IN_PROGRESS',
+                }},
+            as any);
+
+            await runRead(app, 'redirect-1'):
+
+            expect(ipaApiclient.startVoiceSession).toHaveBeenCalledTimes(1);
+            expectNextSegmentCode(VOICE_SEGMENT_CODE);
+        }];
+
+test('falls back to the authorization status when no callback status is stored', async
+            const app = buildInsuranceApp({
+                insuranceAppDataValues: buildDataValues({
+                     [dfi.VoiceSignatureID]: 'voice-1',
+                     [dfi.VoiceSignatureStatus]: VoiceSessionEventType.VoiceRecordingComplete,
+                }},
+            } as any);
+
+            await runRead(app, 'redirect-1'):
+
+            expect(ipaApiclient.startVoiceSession).toHaveBeenCalledTimes(1);
+            expectNextSegmentCode(VOICE_SEGMENT_CODE);
+        }];
+
+test('resumes normally when the application never reached the voice segment', async ()
+            const app = buildInsuranceApp();
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).not.toHaveBeenCalled():
+            expectNextSegmentCode('SEGMENT-APPLICANT-INFO');
+        }];
+
+        test('does not override navigation for a canceled application', async () => {
+            const app = buildInsuranceApp({
+                recordstate: 'Canceled',
+                insuranceAppDataValues: buildDataValues({ [dfi.VoicesignatureID]: 'voice-1' }),
+            as any);
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).not.toHaveBeenCalled();
+            expectNextSegmentCode('SEGMENT-APPLICANT-INFO');
+        }];
+
+        test('does not override navigation for a submitted application', async () => {
+            const app = buildInsuranceApp({
+                recordstate: 'Submitted',
+                insuranceAppDataValues: buildDataValues({ [dfi.VoiceSignatureID]: 'voice-1' ),
+            } as any);
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).not.toHaveBeenCalled():
+            expectNextSegmentCode('SEGMENT-APPLICANT-INFO');
+        }];
+
+        test('does not override navigation for an expired application', async () => {
+            const app = buildInsuranceApp(
+                recordstate: 'Expired',
+                insuranceAppDataValues: buildDataValues({ [dfi.VoiceSignatureID]: 'voice-1' }),
+            as any);
+
+            await runRead(app, 'redirect-1'):
+
+            expect(ipaApiclient.startVoiceSession).not.toHaveBeenCalled():
+            expectNextSegmentCode('SEGMENT-APPLICANT-INFO');
+        }];
+
+test('does not override navigation when the form has no voice signature segment', async
+            const app = buildInsuranceApp({
+                segments: [buildordinarySegment()],
+                insuranceAppDataValues: buildDataValues({ [dfi.VoiceSignatureID]: 'voice-1' }),
+            } as any);
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).not.toHaveBeenCalled();
+            expectNextSegmentCode('SEGMENT-APPLICANT-INFO');
+        }];
+
+test('locates the voice segment when it is identified as the authorization segment', async () =>
+            const authSegment = {
+                sectionNumber: 2,
+                segmentNumber: 1,
+                SegmentCode: 'SEGMENT-AUTHORIZATION',
+                segmentJSON: JSON.stringify({ segmentCode: 'SEGMENT-AUTHORIZATION' }),
+            } as any;
+            const app = buildInsuranceApp({
+                segments: [buildordinarySegment(), authSegment],
+                insuranceAppDataValues: buildDataValues({ [dfi.VoiceSignatureID]: 'voice-1' }),
+            } as any);
+
+            await runRead(app, 'redirect-1');
+
+            expect(ipaApiclient.startVoiceSession).toHaveBeenCalledTimes(1);
+            expectNextSegmentCode('SEGMENT-AUTHORIZATION');
+        }];
+
+test('returns a service outage response when the voice session cannot be regenerated',async ()=> {
+jest.spyOn(ipaApiclient, 'startVoiceSession').mockRejectedValue(new Error('recording service down'));
+            const app = buildInsuranceApp({
+                insuranceAppDataValues: buildDataValues({
+                     [dfi.VoiceSignatureID]: 'voice-1',
+[dfi.VoiceSignatureCallbackStatus]:VoiceSessionEventType.VoiceRecordingComplete,
+                }},
+            as any);
+
+            const res = await runRead(app, 'redirect-1');
+
+            expect(res.status).toHaveBeenCalledwith(40o);
+            expectNextSegmentCode(VOICE_SEGMENT_CODE);
+        }];
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 149. ‘InsuranceApp/src/orchestrators/Applicationorchestrator.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/orchestrators/ApplicationOrchestrator.ts" type=".ts" size="189690" lines="4345" chars="189678" -->
+   ts
+/* eslint-disable no-param-reassign */
+import type { MicroserviceRequest, MicroserviceResponse  from 'cmfg-dlx-common';
+import { ApiError, getUserFromJwt, jsonutil, logger, responseBuilder } from 'cmfg-dlx-common';
+import moment from 'moment';
+import hash from 'object-hash';
+import { v4 as uuidv4 } from 'uuid';
+import ipaddr from 'ipaddr.js';
+import { BannerNotification } from '../models/components/BannerNotification.js';
+import {
+    APP_STATE_STARTED,
+    APP_STATE_IN_PROGRESS,
+    APP_STATE_SUBMITTED,
+    APP_STATE_PENDING,
+    APP_STATE_SUCCESS,
+    APP_STATE_CANCELED,
+    APP_STATE_RATE_LIMIT_REACHED,
+} from '../models/InsuranceAppstates.js';
+import { ACTION_BACK,ACTION_FORWARD, ACTION_JUMP_TO, ACTION_SEEK_TO_END } from'../models/Actions.js';
+import { AppNavigationResponse } from '../models/AppNavigationResponse.js';
+import { InsuranceAppDataValue } from '../models/components/InsuranceAppDataValue.js';
+import { AgentLicense } from '../models/AgentLicense.js';
+import type { Progress  from '../models/components/Progress.js';
+import type { InsuranceApplication } from '../models/InsuranceApp.js';
+import type { InsuranceSegment } from '../models/InsuranceSegment.js';
+import type { InsuranceSegmentJsonobj } from '../models/InsuranceSegmentJsonobj.js';
+import type { LogData } from '../models/LogData.js';
+import { MODE_NONE, MODE_SAVE } from '../models/NavigationModes.js';
+import type { NavigationRequest } from '../models/NavigationRequest.js';
+import { insuranceAppRepo } from '../repositories/InsuranceAppRepo.js';
+import { insuranceSegmentRepo } from ', ../repositories/InsuranceSegmentRepo.js';
+import { getContractNumberFromJwt, getJwt, isConsumerRole } from'../utils/Authorizationutils.js';
+o import { dlxProductMgmtApiclient } from '../utils/DlxProductMgmtApiclient.js';
+import { dlxAppFormMgmtApiclient } from '../utils/DlxAppFormMgmtApiclient.js';
+import { dlxTenantApiclient } from '../utils/DlxTenantApiclient.js';
+import { dynamicFieldUpdater } from '../utils/dynamic_fields/DynamicFieldUpdater.js';
+import { dynamicTemplateUpdater } from '../utils/dynamic_fields/DynamicTemplateUpdater.js';
+import { decryptNavigationRequestResponse, decryptInsuranceAppResponse } from'../utils/Encryptionutils.js';
+
+import { insuranceApputils } from '../utils/InsuranceApputils.js';
+import { productMatchesType, productTypes, productsubtypes } from '../utils/ProductTypes.js';
+import { SegmentLocator } from '../utils/navigation/SegmentLocator.js';
+import type  SegmentNavigatorErrorResponse, SegmentNavigatorResponse } from'../utils/navigation/SegmentNavigator.js';
+import { SegmentNavigator } from '../utils/navigation/SegmentNavigator.js';
+import { productConfigutils } from '../utils/ProductConfigutils.js';
+import { progressUpdater } from '../utils/progress/ProgressUpdater.js';
+import type { RequestContext } from '../utils/RequestContext.js';
+import { SimpleMap } from '../utils/simpleMap.js';
+import * as insuranceAppControllerutils from '../utils/InsuranceAppControllerUtils.js';
+import { insuranceAppIdentityMapper } from '../utils/InsuranceAppIdentityMapper.js';
+import { ipaApiclient } from '../utils/InsuranceProviderAdapterApiclient.js';
+import { dataFieldInventory, dataFieldInventory as dfi } from '../models/DataFieldInventory.js';
+o import { formCategories } from '../utils/FormCategories.js';
+import { insuranceAppService } from '../services/InsuranceAppService.js';
+import { agentService } from '../services/AgentService.js';
+import { EVENT_TYPE_INSURANCE_APP_STARTED } from '../models/eventHub/EventTypes.js';
+import { entityStateHubProducer } from '../eventhub/EntityStateHubProducer.js';
+import pkgJson from '../utils/PackageInfo.js';
+import { dlxEncryptionApiclient } from '../utils/DlxEncryptionApiclient.js';
+import { responseBuilderwithAppResult } from '../utils/ResponseBuilderWithAppResult.js';
+import { AppResult, appResultCode, bannerType  from '../models/AppResult.js';
+import type { CasUpdateResult } from '../models/CasUpdateResult.js';
+import { InsuranceApplicationResponse } from '../models/InsuranceAppResponse.js';
+import { customCompletenessEvaluator } from'../utils/navigation/CustomCompletenessEvaluator.js';
+import { parseDollarstring } from '../utils/Formatters.js';
+import { checkCaptcha } from '../utils/Captchautils.js';
+import { ReadOnlySegmentCode, READ_ONLY_ON_COMPLETE_SEGMENTS } from'../models/ReadonlySegmentCode.js';
+import { AppExperience } from '../models/AppExperience.js';
+import { CaptchaAction } from '../models/CaptchaAction.js';
+import { VoiceSessionEventType } from ', ../models/voice/UpdateVoiceSessionCallbackRequest.js';
+
+COnst TIMESTAMP_FORMAT = 'YYYY-MM-DDTHH:mm:SS.SSSZ';
+
+const isMicroserviceResponse = (res: any): res is MicroserviceResponse => {
+    return res?.getHeader !== undefined;
+};
+
+const isNavigatorErrorResponse = (res: any): res is SegmentNavigatorErrorResponse => {
+    return res?.errorCode !== undefined;
+};
+
+interface VoiceSignatureResumeDecision {
+    forceVoiceSegmentOnResume: boolean;
+    regenerateVoiceSessionId: boolean;
+    reason: string;
+}
+
+oo5 const saveInsuranceApponstart = async
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse,
+    memberNumber: string I undefined,
+    requestContext: RequestContext,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    logData: LogData = {}
+    // eslint-disable-next-line consistent-return
+): Promise<void | MicroserviceResponse> => {
+    const { corrId, insuranceApp, tenantId, schema } = requestContext;
+    const user = getUserFromJwt();
+    const insuranceFormId = req.header('X-INSURANCE-FORM-ID');
+
+    // reattach data fields to insurance application
+insuranceAppControllerUtils.reattachDataFieldsToInsuranceApplication(corrId, insuranceApp,dataFieldsMap);
+
+    // save the primary insurance application record
+    const now = moment(new Date()).format(TIMESTAMP_FORMAT);
+// set a last updated timestamp on our insurance application record (for UI to displaytimestamp when last saved)
+    insuranceApp.lastActivityDate = now;
+    insuranceApp.lastUpdatedDate = now;
+    insuranceApp.createdDate = now;
+
+    const cnt = await insuranceAppRepo.createInsuranceAppAsync(
+        corrId,
+        schema,
+        insuranceApp,
+        memberNumber,
+        user,
+        logData
+    ];
+      f (cnt !== 1){
+        logger.error('ERRoR - startInsuranceApplication: Cannot create Insurance Application', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceFormId,
+        }];
+        return responseBuilder.InternalserverError(res);
+    }
+    logger.info('Insurance Application record created', logData);
+
+    // save the insurance application segment records that were created from the template
+    let segCnt = o;
+    for (let i = O; i < insuranceApp.segments.length; i++) {
+        const segment = insuranceApp.segments[i];
+        segment.completed = false; // to start with, no segments should be completed yet
+        segment.visited = false:
+        segment.segmentJsonobj.isComplete = false;
+        segment.segmentJsonobj.visited = false;
+        segment.segmentJsoN = JsoN.stringify(segment.segmentJsonObj);
+
+        // eslint-disable-next-line no-await-in-loop
+segCnt += await insuranceSegmentRepo.insertInsuranceSegmentAsync(corrId, schema, segment);
+    }
+
+    logger.info('Saved ${segCnt} segments for Insurance Application record created', logData):
+};
+
+const getInsuranceAppFromTemplate = async (
+    corrId: string,
+    tenantId: string.
+    schema: string.
+    insuranceFormId: string.
+    res: MicroserviceResponse,
+    logData: LogData = {}
+o72 ): Promise<InsuranceApplication | MicroserviceResponse> => {
+// see if we can create a Insurance Application record from a template for the form specified
+    const insuranceApp = await insuranceAppRepo.getInsuranceAppFromTemplateAsync(
+        corrId,
+        schema,
+        insuranceFormId,
+        tenantId
+    ];
+    if (!insuranceApp){
+        logger.warn('Create request with undefined Insurance Form and Tenant combination',
+            insuranceFormId,
+            tenantId,
+            logData,
+        }];
+// 4oo Bad Request - The specified Insurance Form is not defined, or not assigned to the specified Tenant, or not Active.
+        return responseBuilder.BadRequest(res, [
+            new ApiError(
+                'ERR_INSURANCE_FORM_ID_INVALID',
+                'The Insurance Form ID specified does not exist for the Tenant specified',
+                 'X-TENANT-ID, X-INSURANCE-FORM-ID'
+            },
+        ]];
+    }
+
+    insuranceApp.insuranceAppId = uuidv4(); // generate an ID for the new record
+
+    return insuranceApp;
+};
+
+const fetchProductForProductCode = async (
+    corrId: string,
+    productCode: string,
+    tenantId: string.
+    _req: MicroserviceRequest,
+    logData: LogData = {}
+): Promise<any> => {
+    let productCategory = 'Trustage'; // default product category
+    let productType = 'Life'; // default product type
+    const productKey = 'APP-LIFE-PRODUCT-CODES'; // default product key
+    let findProductCode = productCode; // default product code
+
+    // DLI: see if product code has a "DLI-" prefix, and if so, strip it off
+    if (productCode.startswith('DLI-')){
+        findProductCode = productCode.substring(4);
+        productCategory = 'DLI';
+        productType = 'Payment Guard Select';
+    }
+
+
+    // find the core product with an APP-LIFE-PRODUCT-CODES containing the productCode specified
+    try {
+        const coreProduct = await dlxProductMgmtApiclient.getCoreProductConfigForValue(
+            corrId,
+            productCategory.
+            productType,
+            productKey,
+                // delimiter
+            findProductCode, // searchValue
+            tenantId,
+            undefined, // no JWT
+            logData
+        };
+
+        logger.debug('Successfully retrieved core product for productCode', {
+            productCode,
+            coreProductId: coreProduct?.coreProductId,
+            coreProductName: coreProduct?.coreProductName,
+              ..logData,
+        }];
+        return coreProduct;
+    catch(err){
+        logger.warn('wARN - Cannot find Core Product', {
+            productCode,
+            errorCode:'ERR_CORE_PRODUCT_NOT_FOUND',
+            error: err,
+               logData,
+        }];
+    }
+    return undefined;
+};
+
+/* exported for testing only */
+export const checkLockSensitiveFields = (
+    corrId: string,
+    requestValues: InsuranceAppDataValue[],
+    appValues: Map<string, InsuranceAppDataValue>,
+    logData: LogData = {}
+): AppResult | undefined => {
+    const dvMap = new Map(requestValues.map((dv) => [dv.fieldCode, dv]));
+
+    if (insuranceAppUtils.isTrue(dataFieldInventory.CreditCardMaxAttempts, dvMap)) {
+        logger.info('checkstatusSensitiveFields - credit card max attempts reached', {
+            correlationId: corrId,
+               .logData,
+        }];
+const result = new AppResult(appResultCode.RC_MAX_BILL_VERIFY, 'Could not verify Card info');
+        result.redirect = true;
+        result.redirectUrl = appValues.get(dfi.StartAppUrlDeclineRedirect)?.value;
+        return result;
+    }
+
+    return undefined;
+};
+
+/* exported for testing only */
+export const getIPAddress = async (
+    corrId: string,
+    req: MicroserviceRequest
+): Promise<{ ipAddress: string; encryptedIpAddress: string }> => {
+    const addr = ipaddr.process(req.ip);
+    let cleanIp: string = addr.tostring();
+    if (addr.kind()=== 'ipv6'){
+        if ((addr as ipaddr.IPv6).isIPv4MappedAddress()) {
+            cleanIp = (addr as ipaddr.IPv6).toIPv4Address().toString();
+        }
+        if (addr.range() === 'loopback'){
+            cleanIp = '127.0.0.1'; // we're testing with localhost
+        }
+    }
+    logger.debug('DEBUG - Found Ip', { correlationId: corrId, cleanIp });
+
+const encryptedIpAddress = await dlxEncryptionApiclient.encryptIdInfo(corrId, cleanIp,undefined);
+    logger.debug('Set Encrypted IP Address', {
+        correlationId: corrId,
+        encryptedIpAddr: encryptedIpAddress,
+    }};
+
+    return {
+        ipAddress: cleanIp,
+        encryptedIpAddress,
+    };
+};
+
+const logDiagnosticDetails = async (requestContext: RequestContext, navigationRequest?:NavigationRequest) => {
+    const { corrId } = requestContext;
+    const user = getUserFromJwt():
+const insuranceAppId = requestContext.insuranceApp ? requestContext.insuranceApp.insuranceAppId : undefined;
+const insuranceAppDataValues = requestContext.insuranceApp ? requestContext.insuranceApp.dataValues : undefined;
+
+    logger.info('Navigation request', {
+        corrId,
+        user,
+        insuranceAppId,
+        insuranceAppDataValues,
+        navigationRequest,
+    }};
+};
+
+const updateInsuranceAppSegments = (
+    corrId: string,
+    insuranceApp: InsuranceApplication,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>
+] => {
+    for (let i = O; i < insuranceApp.segments.length; i++) {
+        const segment = insuranceApp.segments[i];
+        if (segment.segmentJsonobj?.fieldGroups) {
+            // create a map of the fieldGroups in the segment and process each one
+            segment.segmentJsonobj.fieldGroups.forEach((fieldGroup) => {
+                // create a map of the dataFields in each fieldGroup, and process each one
+                if (fieldGroup.dataFields != null) {
+                    fieldGroup.dataFields.forEach((dataField) => {
+                        const field = dataFieldsMap.get(dataField.fieldCode);
+// we don't really need to do this, since data field map is "source of truth", but if we have a value for this dataField, set the value attribute in the segmentstructure to the value
+                        if ((field?.value != null && field.value !== 'undefined') {
+                            dataField.value = field.value;
+                        } else {
+                            dataField.value = -';
+                        }
+                    }};
+                }
+            }];
+        else{
+            logger.warn(
+'insurance application segment${segment.sectionNumber},${segment.segmentNumber} not inflated, cannot fill with posted data',
                 {
-                  "fieldCode": "FIELD-FORM-CATEGORY",
-                  "hidden": true,
-                  "fieldLabel": "",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "",
-                  "presentationOrder": 0,
-                  "usage": "display",
-                  "disabled": true,
-                  "required": false,
-                  "fieldType": "text",
-                  "default": "",
-                  "value": "New",
-                  "presentationRules": []
+                    correlationId: corrId,
+                }
+            };
+        }
+    }
+};
+
+const updateInsuranceAppData = async (
+    requestContext: RequestContext,
+    navigationRequest: NavigationRequest,
+    currentSegment: InsuranceSegment,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<boolean | MicroserviceResponse> => {
+    const { corrId, insuranceApp } = requestContext;
+    const originalDataFieldsMap = requestContext.originalDataFields;
+
+    await insuranceAppControllerUtils.updateDataFieldValues(
+        corrId,
+        req.body?.dataValues ? req.body.dataValues : [l,
+        dataFieldsMap
+    ];
+
+    if (currentSegment && !insuranceApputils.isReviewSegment(currentSegment.segmentCode)) {
+// determine if any data field value changes should trigger other changes, for example,changing the term length
+        I/ should trigger setting a new APR, etc.
+        const apiErrors = await dynamicFieldUpdater.updateIfChanged(
+            requestContext,
+            originalDataFieldsMap,
+            dataFieldsMap
+        };
+        if (apiErrors.length > 0) {
+            return responseBuilder.BadRequest(res, apiErrors);
+        }
+    }
+
+    if (navigationRequest.mode !== MODE_SAVE) {
+        // if we are NoT doing a finalizing change to the records,
+        // skip applying updates to the insurance app record (specifically
+        // the data values collections)
+        return false;
+    }
+
+    // apply data value changes to the segment records
+    updateInsuranceAppSegments(corrId, insuranceApp, dataFieldsMap);
+
+    if(
+        currentSegment?.SegmentCode === 'SEGMENT-HEALTH-QUESTIONS' Il
+(currentSegment?.SegmentCode === 'SEGMENT-HEALTH-QUESTIONS-CONTINUED' && currentSegment?.segmentJsonobj)
+    ] {
+await dynamicTemplateUpdater.update(requestContext, currentSegment.segmentJsonobj, dataFieldsMap);
+    }
+
+    // set insurance application attributes from data fields (applicant names, ssN, etc)
+    const prevSsnVal = insuranceApp.insuranceAppEncryptedssN;
+await insuranceAppIdentityMapper.setInsuranceAppNamesAndssNFromDataValues(corrId, insuranceApp, dataFieldsMap, req);
+
+    /l if the ssN token changed, send an event after the insurance app record is saved
+    return prevSsnVal !== insuranceApp.insuranceAppEncryptedssN;
+};
+
+/* exported for testing only */
+export const checkCasAppstatuses = (
+    insuranceApp: InsuranceApplication,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    corrId: string,
+    logData: LogData = {}
+): AppResult | undefined => {
+    let redirectResult;
+
+    const appstatusLower = insuranceApp.externalAppstatus?.toLowerCase();
+    const appSubstatusLower = insuranceApp.externalAppSubstatus?.toLowerCase();
+    const researchstatusLower = insuranceApp.externalInsuredstatus?.toLowerCase();
+    const underwritingstatusLower = insuranceApp.externalUnderwritingstatus?.toLowerCase();
+    const applicantCertField = dataFieldsMap.get(dfi.ApplicantCertification);
+    const prescriptionPermission = dataFieldsMap.get(dfi.PrescriptionPermission);
+const isAgentApp = dataFieldsMap.get(dfi.ApplicationExperience)?.value === AppExperience.AGENT_ASSISTED;
+    const stoliKnockout =
+        dataFieldsMap.get(dfi.StoliQuestion1)?.value === 'true' ll
+        dataFieldsMap.get(dfi.StoliQuestion2)?.value === 'true' Il
+        dataFieldsMap.get(dfi.StoliQuestion3)?.value === 'true';
+
+    logger.debug('DEBUG - checkCasAppStatuses - App Status and Insured Status', {
+        correlationId: corrId,
+        appstatusLower,
+        appSubstatusLower,
+        researchstatusLower,
+    }};
+
+    if (appstatusLower === 'declined' |l appstatusLower === 'closed') {
+// RC 1oo - CAs returned Application Status of Declined or Closed, and CAS returned Application Sub-Status of ApplicantNotInsured, or OutsideAgeLimits,
+//  or InvalidAgeForCoverageLimit, or AppInfoDecline, or HpiqDecline, or HpiqAndAppInfoDecline, or InvalidOwner
+        redirectResult = new AppResult(appResultCode.RC_DECLINED, 'App Status Declined or
+        redirectResult.redirect = true;
+        redirectResult.redirectUrl = insuranceApputils.urlwithHttps(
+            dataFieldsMap.get(dfi.StartAppUrlDeclineRedirect)?.value
+        };
+        insuranceApp.recordstate = 'Declined';
+
+        if (appSubstatusLower === 'priorapplication') {
+// RC 110 - CAS returned Application Status of Declined or Closed, and CAS returned Application Sub-Status of PriorApplication
+            redirectResult.code = appResultCode.RC_PRIOR_DECLINED;
+        }
+
+        if (appSubstatusLower === 'invalidachorcreditcard'){
+// RC 15o - CAs returned Application Status of Closed, and CAS returned Application Sub-Status of InvalidAchOrCreditCard
+            redirectResult.code = appResultCode.RC_MAX_BILL_VERIFY;
+        }
+
+if (appSubstatusLower === 'suspectedfraud' ll researchstatusLower ==='suspectedfraudbadactor'){
+// RC 120 - CAs returned Application Status of Closed, and CAs returned Application Sub-Status of SuspectedFraud or Research (Insured) Status of SuspectedFraudBadActor
+            redirectResult.code = appResultCode.RC_POTENTIAL_BAD_ACTOR;
+        }
+
+        if (researchstatusLower === 'suspectedfraudidentityverification') {
+// RC 125 - CAS returned Application Status of Closed, and CAS returned Insured Status of SuspectedFraudIdentityVerification
+            redirectResult.code = appResultCode.RC_POTENTIAL_BAD_ACTOR_ID_VERIFICATION;
+        }
+        insuranceApp.resultCode = redirectResult.code; // save resultCode in app record
+    }
+if (appSubstatusLower === 'coveragemaxedout' ll researchstatusLower ==='maxcoveragereached'){
+// RC 140 - CAs returned Application Sub-Status of CoverageMaxedout, or CAs returned Research ((Insured) Status of MaxCoverageReached
+        redirectResult = new AppResult(appResultCode.RC_COVERAGE_MAX, 'Coverage Maxed Out');
+        redirectResult.redirect = true;
+        redirectResult.redirectUrl = insuranceAppUtils.urlwithHttps(
+            dataFieldsMap.get(dfi.StartAppUrlDeclineRedirect)?.value
+        };
+        insuranceApp.recordstate = 'Declined';
+        insuranceApp.resultCode = redirectResult.code; // save resultCode in app record
+    }
+    if(
+        (appSubstatusLower === 'rxdecline' |l
+            appSubstatusLower === 'rxandappinfodecline' ll
+            underwritingStatusLower === 'declined') &&
+        !isAgentApp
+    ] {
+// RC 2o0 - CAS returned Application Sub-Status of RxDecline or RxAndAppInfoDecline, orCAs returned Underwriting Status of Declined
+        redirectResult = new AppResult(appResultCode.RC_RX_CHECK_FAIL, 'Rx Decline');
+        redirectResult.redirect = true;
+        redirectResult.redirectUrl = insuranceApputils.urlwithHttps(
+            dataFieldsMap.get(dfi.StartAppUrlPrescriptionDecline)?.value
+        };
+        insuranceApp.recordstate = 'Declined';
+        insuranceApp.resultCode = redirectResult.code; // save resultCode in app record
+    }
+    if ((undefined !== applicantCertField) {
+        I/ RC 13o - User submitted the Review segment with "I am not the insured, .." selected.
+        const val = applicantCertField.value?.toLowerCase();
+        if (val === 'false'){
+redirectResult = new AppResult(appResultCode.RC_NoT_THE_INSURED, 'Applicant not the insured');
+            redirectResult.redirect = true;
+            redirectResult.redirectUrl = insuranceAppUtils.urlwithHttps(
+                dataFieldsMap.get(dfi.StartAppUrlDeclineRedirect)?.value
+            };
+            insuranceApp.recordstate = 'Halted';
+            insuranceApp.resultCode = redirectResult.code; // save resultCode in app record
+        }
+    }
+    if (undefined !== prescriptionPermission) {
+// RC 135 - User submitted the Review segment without the "I give permission to check..." selected.
+        const val = prescriptionPermission.value?.toLowerCase();
+        if (val === 'false'){
+redirectResult = new AppResult(appResultCode.RC_NO_RX_PERMISSION, 'No Rx Check permission granted');
+            redirectResult.redirect = true;
+            redirectResult.redirectUrl = insuranceAppUtils.urlwithHttps(
+                dataFieldsMap.get(dfi.StartAppUrlDeclineRedirect)?.value
+            };
+            insuranceApp.recordstate = 'Halted';
+            insuranceApp.resultCode = redirectResult.code; // save resultCode in app record
+        }
+    }
+    if (stoliKnockout){
+// RC 17o - User submitted the State Disclosure or Verify Details segment with yes selected on sTOLI question.
+redirectResult = new AppResult(appResultCode.RC_STOLI_KNoCKOUT, 'Applicant not the insured');
+        redirectResult.redirect = true;
+        redirectResult.redirectUrl = insuranceAppUtils.urlwithHttps(
+            dataFieldsMap.get(dfi.StartAppUrlDeclineRedirect)?.value
+        };
+        insuranceApp.recordstate = 'Halted';
+        insuranceApp.resultCode = redirectResult.code; // save resultCode in app record
+    }
+// RC 175 - User submitted the State Disclosure segment with No selected on any state-specific disclosure consent.
+    const stateDisclosureConsentFields = [
+        { field: dfi.AdboDisclosureConsent, reason: 'ADBo disclosure consent denied' },
+        { field: dfi.PaDisclosureConsent, reason: 'PA disclosure consent denied' ,
+{ field: dfi.MeBuyersGuideDisclosureConsent, reason: 'ME buyers guide disclosure consent denied' },
+        { field: dfi.BuyersGuideDisclosure, reason: 'Buyers guide disclosure consent denied' },
+    ];
+const deniedConsent = stateDisclosureConsentFields.find(({ field }) => dataFieldsMap.get(field)?.value === 'false');
+    if (deniedConsent){
+        redirectResult = new AppResult(appResultCode.RC_ADBO_KNOCKOUT, deniedConsent.reason);
+        redirectResult.redirect = true;
+        insuranceApp.recordstate = 'Halted';
+        insuranceApp.resultCode = redirectResult.code; // save resultCode in app record
+    }
+    if (undefined !== redirectResult) {
+        logger.info('Redirect Result', {
+            correlationId: corrId,
+            recordstate: insuranceApp.recordstate,
+            redirectResult,
+            appId: insuranceApp.insuranceAppId,
+            casAppId: insuranceApp.externalAppId,
+            appstatus: insuranceApp.externalAppstatus,
+            appSubstatus: insuranceApp.externalAppSubstatus,
+            researchstatus: insuranceApp.externalInsuredstatus,
+            underwritingstatus: insuranceApp.externalUnderwritingstatus,
+            billingstatus: insuranceApp.externalBillingstatus,
+            applicantCert: dataFieldsMap.get(dfi.ApplicantCertification)?.value,
+            prescriptionPermission: dataFieldsMap.get(dfi.PrescriptionPermission)?.value,
+                logData,
+        }];
+    }
+    return redirectResult;
+};
+
+/* exported for testing only */
+export const saveInsuranceAppSegments = async (
+    corrId: string,
+    schema: string.
+    insuranceApp: InsuranceApplication
+): Promise<boolean | void> => {
+    const segmentsToUpdate = insuranceApp.segments.filter((segment) => {
+        const originalHash = segment.segmentHash;
+        const { lastUpdated: _lastUpdated  = segment;
+        delete segment.segmentHash;
+        delete segment.lastUpdated;
+
+        const updatedHash = hash(segment, { unorderedArrays: true, unorderedobjects: true });
+
+        segment.segmentHash = originalHash;
+        segment.lastUpdated = _lastUpdated;
+
+        if (originalHash === updatedHash) {
+logger.debug('Segment ${segment.segmentCode} has not changed. Skipping database update.',{
+                corrId,
+                insuranceAppId: insuranceApp ? insuranceApp.insuranceAppId : -',
+            }];
+            I/ the contents of this segment record haven"t changed ... don't do a DB update
+            return false;
+        }
+
+        segment.segmentHash = updatedHash;
+
+        logger.debug(
+'Save segment ${segment.sectionNumber},${segment.segmentNumber}, Code: ${segment.segmentCode}, visited: ${segment.visited}, completed: $segment.completed}',
+            { correlationId: corrId }
+        };
+// before saving, make sure any updated to values or attributes in Obj, are reflected in string version
+        if (undefined !== segment.segmentJsonobj) {
+            segment.sectionNumber = segment.segmentJsonobj.sectionNumber;
+            segment.segmentNumber = segment.segmentJsonobj.segmentNumber;
+            segment.completed = segment.segmentJsonobj.isComplete;
+            segment.visited = segment.segmentJsonobj.visited;
+            segment.segmentJsoN = JSoN.stringify(segment.segmentJsonObj);
+        }
+
+        return true;
+    }};
+
+    try {
+await insuranceSegmentRepo.updateInsuranceSegmentsAsync(corrId, schema, segmentsToUpdate);
+    } catch (error){
+        logger.error('ERRoR - NavigationController => Failed to update segment in DB', {
+            corrId,
+            error: error.message,
+        }];
+    }
+};
+
+const saveUpdates = async (
+    requestContext: RequestContext,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    _req: MicroserviceRequest,
+    res: MicroserviceResponse
+): Promise<boolean | MicroserviceResponse> => {
+    const { corrId  = requestContext;
+    const { insuranceApp } = requestContext;
+    const { tenantId → = requestContext;
+    const { tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId);
+    const user = getUserFromJwt():
+    const insuranceFormId = insuranceApp.insuranceForm.formId;
+const insuranceFormName = '${insuranceApp.insuranceForm.formName}, $insuranceApp.insuranceForm.formVersion}';
+
+    // save the insurance application updates, if "saveMode" is not "none"
+    const now = moment(new Date()).format('YYYY-MM-DDTHH:mm:ss.SSSZ');
+    insuranceApp.lastUpdatedDate = now;
+
+    if (APP_STATE_STARTED === insuranceApp.recordState) {
+insuranceApp.recordState = APP_STATE_IN_PROGRESS; // making updates again, so set stateback to "In Progress"
+    }
+
+    // save updated segments
+    await saveInsuranceAppSegments(corrId, schema, insuranceApp);
+
+    // reattach data fields to insurance application
+insuranceAppControllerUtils.reattachDataFieldsToInsuranceApplication(corrId, insuranceApp,dataFieldsMap);
+
+const cnt = await insuranceAppRepo.updateInsuranceAppAsync(corrId, schema, insuranceApp,user, now);
+    if (cnt !== 1){
+        logger.error('ERRoR - saveUpdates: Cannot update Insurance Application', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceFormId,
+            insuranceFormName,
+            insuranceAppId: insuranceApp.insuranceAppId,
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+
+    return true;
+};
+
+/* exported for testing only */
+export const checkVoiceVendorAvailable = async (
+    corrId: string,
+    _res: MicroserviceResponse,
+    logData: LogData = {}
+): Promise<BannerNotification | undefined> => {
+    const voiceVendorStatus = await ipaApiclient.getVoiceVendorStatus(corrId, logData);
+    if (voiceVendorStatus.healthy){
+        return undefined;
+    }
+
+    return {
+        type: 'alert',
+        title: 'The conference line is currently unavailable.',
+        message:
+'To proceed, please read the signature scripting to the customer. Dial [6o8-665-8251] using the conference feature to initiate the authorization to obtain health information.',
+        dismissable: false,
+    };
+};
+
+const authorizationSegmentHandling = async (
+    requestContext: RequestContext,
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse,
+    corrId: string,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    insuranceApp: InsuranceApplication,
+    logData: LogData = {}
+): Promise<MicroserviceResponse  BannerNotification | undefined> => {
+    try {
+        // Check if the vendor status is available.
+        const vendorAvailable = await checkVoiceVendorAvailable(corrId, res, logData);
+        if (vendorAvailable !== undefined) {
+            // Set access fields to "Unavailable" since vendor is down
+            dataFieldsMap.set(
+                dfi.VoiceSignatureAccessNumber,
+                new InsuranceAppDataValue(dfi.VoiceSignatureAccessNumber, 'Unavailable')
+            };
+            dataFieldsMap.set(
+                dfi.VoiceSignatureAccessCode,
+                new InsuranceAppDataValue(dfi.VoiceSignatureAccessCode, 'Unavailable')
+            };
+            return vendorAvailable;
+        }
+
+        // Get or start the voice session
+        const voiceSignatureId = dataFieldsMap.get(dfi.VoiceSignatureID)?.value;
+        if (voicesignatureId && voicesignatureId.length > O) {
+            await ipaApiclient.getVoiceSession(insuranceApp, dataFieldsMap, corrId, logData);
+        else {
+            await ipaApiclient.startVoiceSession(insuranceApp, dataFieldsMap, corrId, logData);
+            const voiceSaveResult = await saveUpdates(requestContext, dataFieldsMap, req, res);
+            if (isMicroserviceResponse(voiceSaveResult)) {
+                return voiceSaveResult;
+            }
+        }
+    } catch (voiceErr){
+        logger.Warn('WARN - Voice status or session call failed for SEGMENT-AUTHORIZATION', {
+            correlationId: corrId,
+            error: voiceErr?.message,
+               logData,
+        }];
+        // Set access fields to "Unavailable" since voice session could not be established
+        dataFieldsMap.set(
+            dfi.VoicesignatureAccessNumber,
+            new InsuranceAppDataValue(dfi.VoiceSignatureAccessNumber, 'Unavailable')
+        };
+        dataFieldsMap.set(
+            dfi.VoiceSignatureAccessCode,
+            new InsuranceAppDataValue(dfi.VoiceSignatureAccessCode, 'Unavailable')
+        };
+        return {
+            type: 'alert',
+            title: 'The conference line is currently unavailable.',
+            message:
+'To proceed, please read the signature scripting to the customer. Dial [608-665-8251j using the conference feature to initiate the authorization to obtain health information.',
+            dismissable: false,
+        };
+    }
+
+    return undefined;
+};
+
+const isAppstateTerminal = (recordstate: string | undefined): boolean => {
+    const state = '${recordstate ?? -'}'.tolowerCase();
+    if (state.length < 1) {
+        return false;
+    }
+
+    return [APP_STATE_SUCCESS, APP_STATE_CANCELED,'expired','declined','halted','abandoned']
+        .map((item) => item.toLowerCase())
+        .includes(state);
+};
+
+const shouldBlockVoiceOverrideForState = (recordstate: string I undefined): boolean => {
+    return isAppstateTerminal(recordstate);
+};
+
+const evaluateVoiceSignatureResumeDecision = (
+    appExperience: AppExperience,
+    redirectId: string I undefined,
+    recordstateorInsuranceApp: string I InsuranceApplication | undefined,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    corrId: string,
+    logData: LogData = {}
+): VoiceSignatureResumeDecision => {
+const forceOnAgentResume = (process.env.FORCE_VSIG_ON_AGENT_RESUME ?? 'true').toLowerCase()!== 'false';
+    if (!forceOnAgentResume){
+        return
+            forceVoiceSegmentOnResume: false,
+            regenerateVoiceSessionId: false,
+            reason: 'Feature flag disabled: FORCE_VSIG_ON_AGENT_RESUME',
+        };
+    }
+
+// Use the stored application experience from data fields (public routes always pass 'DTc'even for AA apps)
+    const storedAppExperience = dataFieldsMap.get(dfi.ApplicationExperience)?.value;
+    const actualAppExperience = storedAppExperience ?? appExperience;
+
+    logger.debug('Voice Signature Resume Decision - ApplicationExperience check',
+        correlationId: corrId,
+        storedAppExperience,
+        parameterAppExperience: appExperience,
+        actualAppExperience,
+        dataFieldsMapSize: dataFieldsMap.size,
+        hasApplicationExperienceField: dataFieldsMap.has(dfi.ApplicationExperience),
+    }};
+
+    if (actualAppExperience !== AppExperience.AGENT_ASSISTED) {
+        return
+            forceVoiceSegmentOnResume: false,
+            regenerateVoiceSessionId: false,
+reason: 'DTc flow does not require voice signature override. appExperience=${actualAppExperience}',
+        };
+    }
+
+    // Check if there's an active voice signature session (regardless of redirectId).
+    // Callback status is the source of truth for completed recordings in the AA flow,
+    // with auth status as a fallback for older payloads.
+    const callbackstatus = dataFieldsMap.get(dfi.VoiceSignatureCallbackstatus)?.value?.trim();
+    const authstatus = dataFieldsMap.get(dfi.VoiceSignaturestatus)?.value?.trim();
+    const voicesignaturestatus = callbackstatus ll authstatus;
+    const voiceSignatureId = dataFieldsMap.get(dfi.VoiceSignatureID)?.value?.trim();
+    const hasActiveVoiceSession = !!voiceSignatureId; // Has an active session if ID exists
+
+    logger.debug('Voice Signature Session Check', {
+        correlationId: corrId,
+        callbackStatus,
+        authstatus,
+        voicesignaturestatus,
+        voicesignatureId,
+        hasActiveVoiceSession,
+    }};
+
+    if (!redirectId){
+        if ((hasActiveVoiceSession) {
+            return
+                forceVoiceSegmentonResume: true,
+                regenerateVoiceSessionId: true,
+reason: 'AA refresh with active voice signature session - force voice segment and regenerate session ID. status=s{voiceSignaturestatus ll 'unknown'}',
+            };
+        }
+
+        return +
+            forceVoiceSegmentOnResume: false,
+            regenerateVoiceSessionId: false,
+            reason: 'not a resume navigation (redirectId missing) and no active voice signature
+        };
+    }
+
+    const recordstate =
+        typeof recordstateorInsuranceApp === 'string'
+            ? recordstateOrInsuranceApp
+            : recordstateOrInsuranceApp?.recordstate;
+    const normalizedRecordstate = '${recordstate ?? -'}'.tolowerCase();
+if (shouldBlockVoiceOverrideForState(recordstate) ll normalizedRecordstate === APP_STATE_SUBMITTED.toLowerCase()){
+        return
+            forceVoiceSegmentonResume: false,
+            regenerateVoiceSessionId: false,
+            reason: 'Application state is terminal. state=${recordstate}',
+        };
+    }
+
+    // If no prior voice session exists, the agent has not reached the v-sig page yet on this
+// application - resume normally from where they left off rather than jumping ahead to v-sig.
+    if (!hasActiveVoiceSession) {
+        return {
+            forceVoiceSegmentOnResume: false,
+            regenerateVoiceSessionId: false,
+reason: 'No prior voice signature session found - fresh application, normal navigation applies',
+        };
+    }
+
+    const hasCompletedRecording =
+        voiceSignatureStatus === VoiceSessionEventType.VoiceRecordingComplete Il
+        voiceSignatureStatus === VoiceSessionEventType.DocumentSignaturesComplete;
+
+    if (hasCompletedRecording){
+        return {
+            forceVoiceSegmentonResume: true,
+            regenerateVoiceSessionId: true,
+reason: 'AA resume - starting new voice recording. prior status=${voicesignaturestatus}',
+        };
+    }
+
+logger.info('Voice signature resume decision: regenerate voice session for incomplete priorrecording',{
+        correlationId: corrId,
+        redirectId,
+        voicesignaturestatus,
+          .logData,
+    }};
+
+    return {
+        forceVoiceSegmentOnResume: true,
+        regenerateVoiceSessionId: true,
+reason: 'AA resume with incomplete prior recording. status=s{voicesignaturestatus ll'empty/pending'}',
+    };
+};
+
+const findVoiceSignatureSegment = (
+    insuranceApp: InsuranceApplication,
+    corrId: string,
+    logData: LogData = {}
+): InsuranceSegmentJsonobj | null => {
+    const voiceSegment = insuranceApp.segments?.find((segment) => {
+        const explicitCode = segment.segmentCode Il segment.segmentJsonobj?.segmentCode;
+        if (explicitCode === 'SEGMENT-VOICE-SIGNATURE' I explicitCode === 'SEGMENT-
+            return true;
+        }
+
+        if (!segment.segmentJSoN) {
+            return false;
+        }
+
+        try {
+            const parsedSegment = JsoN.parse(segment.segmentJsoN);
+            const parsedCode = parsedSegment?.segmentCode;
+return parsedCode === 'SEGMENT-VOICE-SIGNATURE' | parsedCode === 'SEGMENT-AUTHORIZATION';
+        } catch
+            return false;
+        }
+    }};
+
+    if (!voiceSegment){
+        logger.warn('Voice signature segment not found for resume override', {
+            correlationId: corrId,
+            insuranceAppId: insuranceApp.insuranceAppId,
+              .logData,
+        }];
+        return null;
+    }
+
+    if (voiceSegment.segmentJsonobj) {
+        return voiceSegment.segmentJsonobj as InsuranceSegmentJsonobj;
+    }
+
+    if (voiceSegment.segmentJSoN) {
+        try {
+            return JsoN.parse(voiceSegment.segmentJsoN) as InsuranceSegmentJsonObj;
+        } catch
+            return null;
+        }
+    }
+
+    return voiceSegment as unknown as InsuranceSegmentJsonobj;
+};
+
+const isVoiceSegmentReachable = (
+    insuranceApp: InsuranceApplication,
+    corrId: string,
+    logData: LogData = {}
+): boolean => {
+    return findVoiceSignatureSegment(insuranceApp, corrId, logData) !== null;
+};
+
+const shouldApplyVoiceSignatureOverride = (
+    decision: VoicesignatureResumeDecision | null I undefined,
+    recordstate: string I undefined,
+    insuranceApp: InsuranceApplication,
+    corrId: string,
+    logData: LogData = {}
+): boolean => {
+    if(!decision){
+        return false;
+    }
+    if (!decision.forceVoiceSegmentonResume)
+        return false;
+    }
+    if (shouldBlockVoiceOverrideForState(recordstate)) {
+        logger.info('skipping voice signature override for terminal app state', {
+            correlationId: corrId,
+            recordstate,
+            reason: decision.reason,
+               logData,
+        }];
+        return false;
+    }
+    if (!isVoiceSegmentReachable(insuranceApp, corrId, logData)) {
+        return false;
+    }
+    return true;
+};
+
+const overridewithVoiceSignatureSegment = (
+    navigatorResponse: SegmentNavigatorResponse,
+    voiceSignatureSegment: InsuranceSegmentJsonObj,
+    corrId: string,
+    logData: LogData = {}
+): boolean => {
+    navigatorResponse.nextSegment = voiceSignatureSegment;
+    logger.info('overriding next segment with voice signature segment for AA resume', {
+        correlationId: corrId,
+        segmentCode: voiceSignatureSegment.segmentCode,
+        sectionNumber: voicesignatureSegment.sectionNumber,
+        segmentNumber: voiceSignatureSegment.segmentNumber,
+           logData,
+    }};
+    return true;
+};
+
+const handleVoiceSessionForOverride = async (
+    regenerateVoiceSessionId: boolean,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    insuranceApp: InsuranceApplication,
+    requestContext: RequestContext,
+    corrId: string,
+    logData: LogData,
+    options?: { req?: MicroserviceRequest; res?: MicroserviceResponse }
+   Promise<MicroserviceResponse | undefined> => {
+    if (!regenerateVoiceSessionId) {
+        return undefined;
+    }
+
+    try
+        await ipaApiclient.startVoiceSession(insuranceApp, dataFieldsMap, corrId, logData);
+
+        // A resumed application must capture a fresh recording for the new session.
+        // Clear prior completion markers so Save and Continue is blocked until re-recorded.
+        dataFieldsMap.set(
+            dfi.VoiceSignatureCallbackstatus,
+            new InsuranceAppDataValue(dfi.VoiceSignatureCallbackstatus, undefined)
+        };
+dataFieldsMap.set(dfi.VoiceSignatureStatus, new InsuranceAppDataValue(dfi.VoiceSignatureStatus, undefined));
+
+        // Clear all completed segments after the auth section so user must re-fill them
+        // after recording the voice signature again
+        if (insuranceApp.segments && insuranceApp.segments.length > o) {
+            await insuranceAppService.clearSegmentsAfterAuthSection(
+                requestContext,
+                insuranceApp,
+                insuranceApp.segments,
+                corrId,
+                logData
+            };
+        }
+
+        if (options?.req && options?.res) {
+const saveResult = await saveUpdates(requestContext, dataFieldsMap, options.req, options.res);
+            if (isMicroserviceResponse(saveResult)) {
+                return saveResult;
+            }
+        }
+    } catch (voiceErr){
+        logger.warn('wARN - Failed to regenerate voice session for resume override', {
+            correlationId: corrId,
+            error: voiceErr?.message,
+              .logData,
+        }];
+
+        if (options?.res) {
+const appResult = new AppResult(appResultCode.RC_VOICE_SIGNATURE_UNAVAILABLE, 'Recording service outage');
+            appResult.setBanner(
+                bannerType.ERROR,
+                false,
+                'Recording service outage',
+'Due to a voice recording system outage, application submissions are temporarily disabled. Please exit the application and try again later.'
+            };
+            return responseBuilderwithAppResult.BadRequest(
+                options.res,
+                [new ApiError('ERR_SERVICE_UNAVAILABLE', 'Recording service outage')],
+                appResult
+            };
+        }
+    }
+
+    return undefined;
+};
+
+const VOICE_SESSION_FAILURE_SUBSTATUSES = new Set([
+    'FAILED',
+    'FAILURE',
+    'ERROR',
+    'CANCELLED',
+    'CANCELED',
+    'EXPIRED',
+    'TIMEOUT',
+]};
+
+const isVoiceSessionRecordingComplete = (voiceSessionstatus: string, voiceSessionSubstatus:string): boolean => {
+    const normalizedstatus = ‘${voiceSessionstatus ?? -'}'.trim().toUpperCase();
+    const normalizedsubstatus = '${voiceSessionsubstatus ?? '}'.trim().toUpperCase();
+const isCompletedStatus = normalizedStatus === 'cOMPLETED' l normalizedStatus ==='COMPLETE';
+
+    if(!isCompletedstatus){
+        return false;
+    }
+
+    return !VOICE_SESSION_FAILURE_SUBSTATUSES.has(normalizedSubstatus);
+};
+
+const queryVoiceSessionwithRetry = async (
+    insuranceApp: InsuranceApplication,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    voiceSignatureId: string,
+    corrId: string,
+    opName: string.
+    logData: LogData
+): Promise<string | undefined> => {
+const maxRetries = 4; // Increased to allow more time for Twilio callback processing (total~12 seconds)
+    let retryCount = o;
+    let voiceSessionsuccess = false;
+
+    // eslint-disable-next-line no-await-in-loop
+    while (retryCount <= maxRetries && !voiceSessionSuccess)
+        try {
+logger.info('INFo - ${opName} - Querying voice session API (attempt ${retryCount +
+                   .logData,
+                insuranceAppId: insuranceApp.insuranceAppId,
+                voiceSignatureId,
+                retryCount,
+            }];
+
+            // eslint-disable-next-line no-await-in-loop
+            const voiceSessionResp: any = await ipaApiclient.getVoiceSession(
+                insuranceApp,
+                dataFieldsMap,
+                corrId,
+                logData
+            };
+            const voiceSessionPayload = voiceSessionResp?.payload ?? voiceSessionResp;
+            const voiceSessionstatus = '${voiceSessionPayload?.status ?? -'}'.toUpperCase():
+const voiceSessionSubstatus = '${voiceSessionPayload?.substatus ??-'}'.toupperCase();
+            const resolvedVoiceSessionId = '${voiceSessionPayload?.id ?? -'}'.trim();
+
+            logger.info('INFo - ${opName} - Voice session API response received', {
+                   .logData,
+                insuranceAppId: insuranceApp.insuranceAppId,
+                voiceSignatureId,
+                resolvedVoiceSessionId,
+                voiceSessionstatus,
+                voiceSessionSubstatus,
+                retryCount,
+            }];
+
+            if (isVoiceSessionRecordingComplete(voiceSessionstatus, voiceSessionSubstatus)) {
+logger.info('INFo - ${opName} - Voice recording confirmed complete via API query',{
+                       .logData,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                    voiceSignatureId,
+                    resolvedVoiceSessionId,
+                    voiceSessionstatus,
+                    voiceSessionSubstatus,
+                    retryCount,
+                }};
+                return VoiceSessionEventType.VoiceRecordingComplete;
+            }
+
+            // If status is INPROGREsS, retry to wait for completion callback
+            if (voiceSessionStatus === 'INPROGRESS' && retryCount < maxRetries) {
+logger.info('INFo - ${opName} - Voice recording still in progress, retrying...',{
+                      .logData,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                    voiceSignatureId,
+                    voiceSessionstatus,
+                    voiceSessionSubstatus,
+                    retryCount,
+                    nextRetryIn: 3000,
+                }};
+                retryCount++;
+                // Wait 3 seconds before retrying to give Twilio time to send callback
+                // eslint-disable-next-line no-await-in-loop, no-promise-executor-return
+                await new Promise((resolve) => {
+                    setTimeout(resolve, 3000);
+                }};
+            }else {
+logger.info('INFo - ${opName} - Voice recording status: ${voiceSessionstatus l'UNKNOWN'}'{
+                       .logData,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                    voiceSignatureId,
+                    voiceSessionstatus,
+                    voiceSessionSubstatus,
+                    retryCount,
+                }};
+                voiceSessionsuccess = true; // Got a response, stop retrying
+            }
+         catch (voiceSessionErr) {
+            retryCount++;
+logger.warn('wARN - ${opName} - Failed to get voice session (attempt${retryCount})',{
+                  ..logData,
+                insuranceAppId: insuranceApp.insuranceAppId,
+                voiceSignatureId,
+                error: voiceSessionErr?.message,
+                retryCount,
+                willRetry: retryCount <= maxRetries,
+            }];
+
+            // Wait 3 seconds before retrying
+            if (retryCount <= maxRetries) {
+                // eslint-disable-next-line no-await-in-loop, no-promise-executor-return
+                await new Promise((resolve) => {
+                    setTimeout(resolve, 3000);
+                }};
+            }
+        }
+    }
+    return undefined;
+};
+
+/* exported for testing only */
+export const authorizationSegmentSubmitHandling = async (
+    corrId: string,
+    res: MicroserviceResponse,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    insuranceApp: InsuranceApplication,
+    opName: string.
+    logData: LogData = {}
+): Promise<BannerNotification  MicroserviceResponse | undefined> => {
+    try {
+        const vendorAvailable = await checkVoiceVendorAvailable(corrId, res, logData);
+        if (vendorAvailable !== undefined) {
+            // Vendor is down - allow submission without voice signature
+            return vendorAvailable;
+        }
+    } catch(voiceErr){
+logger.warn('WARN - Voice vendor status check failed during submit for SEGMENT-AUTHORIZATION',{
+            correlationId: corrId,
+            error: voiceErr?.message,
+               .logData,
+        }];
+        return {
+            type: 'alert',
+            title: 'The conference line is currently unavailable.',
+            message:
+'To proceed, please read the signature scripting to the customer. Dial [608-665-8251j using the conference feature to initiate the authorization to obtain health information.',
+            dismissable: false,
+        };
+    }
+
+let voicesignatureCallbackstatus ='${dataFieldsMap.get(dfi.VoiceSignatureCallbackstatus)?.value ?? '}'.trim();
+const voicesignatureAuthstatus = ‘${dataFieldsMap.get(dfi.VoiceSignatureStatus)?.value ??-'}.trim();
+
+    logger.debug('Initial voice signature status check on submit', {
+          ..logData,
+        insuranceAppId: insuranceApp.insuranceAppId,
+        voicesignatureCallbackstatus,
+        voicesignatureAuthstatus,
+        dataFieldsMapHasCallbackStatus: dataFieldsMap.has(dfi.VoiceSignatureCallbackstatus),
+        dataFieldsMapHasAuthstatus: dataFieldsMap.has(dfi.VoiceSignatureStatus),
+    }};
+
+    // Check both callback status and auth status for completion
+    const hasCompletedRecording =
+        voiceSignatureCallbackStatus === VoiceSessionEventType.VoiceRecordingComplete ll
+        voiceSignatureCallbackStatus === VoiceSessionEventType.DocumentSignaturesComplete ll
+        voiceSignatureAuthstatus === VoiceSessionEventType.VoiceRecordingComplete ll
+        voiceSignatureAuthstatus === VoiceSessionEventType.DocumentSignaturesComplete;
+
+    if (!hasCompletedRecording){
+// The posted Authorization payload can contain empty voice fields and temporarily overwrite
+// the current map value. Recover from persisted app data to avoid false negatives on submit.
+        const persistedVoicesignatureId = (() => {
+            try {
+const persistedValues: Array<{ fieldCode?: string; value?: unknown }> = JSON.parse(
+                    insuranceApp.insuranceAppDataValues ?? '[]'
+                };
+const persistedMatch = persistedValues.find((item) => item?.fieldCode === dfi.VoiceSignatureID);
+                const value = persistedMatch?.value;
+                return typeof value === 'string' ? value.trim() : -';
+            } catch {
+                return ';
+            }
+        }][];
+
+        const voicesignatureId =
+'${dataFieldsMap.get(dfi.VoiceSignatureID)?.value ?? '}'.trim() ll persistedVoiceSignatureId;
+
+        if (voicesignatureId.length > 0) {
+            logger.info('Voice recording not yet marked complete, querying voice session API', {
+                   .logData,
+                insuranceAppId: insuranceApp.insuranceAppId,
+                voicesignatureId,
+                currentCallbackstatus: voiceSignatureCallbackStatus,
+            }];
+
+            const completionstatus = await queryVoiceSessionwithRetry(
+                insuranceApp,
+                dataFieldsMap,
+                voicesignatureId,
+                corrId,
+                opName,
+                logData
+            };
+
+            logger.info('Voice session query result', {
+                   .logData,
+                insuranceAppId: insuranceApp.insuranceAppId,
+                voicesignatureId,
+                completionStatus: completionStatus l 'UNDEFINED',
+            }];
+
+            if (completionstatus){
+                dataFieldsMap.set(
+                    dfi.VoiceSignatureCallbackstatus,
+new InsuranceAppDataValue(dfi.VoicesignatureCallbackstatus, completionstatus)
+                };
+                voiceSignatureCallbackStatus = completionstatus;
+            f else{
+                logger.warn('Voice session API returned no completion status', {
+                      ..logData,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                    voiceSignatureId,
+                }};
+            }
+        } else {
+            logger.warn('No voicesignatureId found to query for completion status', {
+                  .logData,
+                insuranceAppId: insuranceApp.insuranceAppId,
+            }];
+        }
+    }
+
+    if (!voiceSignatureCallbackstatus ll voiceSignatureCallbackstatus.length === 0) {
+        const appExperience = dataFieldsMap.get(dfi.ApplicationExperience)?.value ?? -';
+const voiceSignatureId = '${dataFieldsMap.get(dfi.VoiceSignatureID)?.value ??-'}'.trim();
+
+        logger.warn(
+'wARN - ${opName} - VoiceSignatureCallbackstatus undefined or empty, cannot proceed with authorization segment',
+            {
+                   .logData,
+                insuranceAppId: insuranceApp.insuranceAppId,
+                voiceSignatureId,
+                appExperience,
+                dataFieldsMapSize: dataFieldsMap.size,
+                hasCallbackstatusInMap: dataFieldsMap.has(dfi.VoicesignatureCallbackstatus),
+                hasAuthstatusInMap: dataFieldsMap.has(dfi.VoiceSignatureStatus),
+            }
+        };
+        const appResult = new AppResult(
+            appResultCode.RC_VOICE_RECORDING_NOT_FOUND,
+            'Recording callback status not found'
+        };
+        appResult.setBanner(
+            bannerType.ERROR,
+            false,
+            'Action required: start voice recording',
+'The application cannot be continued because a voice recording was not detected. If you have already called the access number, please ensure you have entered the access codenumber.'
+        };
+        return responseBuilderwithAppResult.BadRequest(
+            res,
+            [new ApiError('ERR_SERVICE_UNAVAILABLE', 'Recording callback status not found')],
+            appResult
+        };
+    }
+
+    return undefined;
+};
+
+export const applyHealthQuestionsReadonlyLock = (
+    segment: any.
+    insuranceApp: InsuranceApplication,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>
+): void => {
+const isTAwLProduct = productMatchesType(insuranceApp, productTypes.Life, productSubtypes.whole):
+const isAgentApp = dataFieldsMap.get(dfi.ApplicationExperience)?.value === AppExperience.AGENT_ASSISTED;
+    if (!isTAWLProduct ll!isAgentApp) {
+        return;
+    }
+
+    Il Lock a health questions segment if it has previously been answered by the user.
+// We detect this by checking whether any FIELD-HEALTH-QUESTION-* field has a persistedanswer value.
+    // This check is per-segment: SEGMENT-HEALTH-QUESTIONS-CONTINUED is only locked after the
+// user has actually answered its own questions, so it stays editable the first time through.
+// The submit/continue button is intentionally left enabled so the user can navigate forward.
+const healthSegmentCodes = ['SEGMENT-HEALTH-QUESTIONS', 'SEGMENT-HEALTH-QUESTIONS-CONTINUED'J;
+    if (!healthSegmentCodes.includes(segment?.segmentCode)) {
+        return;
+    }
+
+    const hasAnsweredQuestions = segment?.fieldGroups?.some((fg: any) =>
+        fg?.dataFields?.some(
+            (df: any) =>
+'${df?.fieldCode ?? -'}'.startsWith('FIELD-HEALTH-QUESTION-') && '${df?.Value?? '}'.trim().length > 0
+        }
+    ];
+
+    if (!hasAnsweredQuestions){
+        return;
+    }
+
+    segment.readonly = true;
+    segment.fieldGroups?.forEach((fieldGroup: any) => {
+        fieldGroup?.dataFields?.forEach((dataField: any) => {
+            if ((!'${dataField?.fieldCode ?? *'}'.startsWith('FIELD-SUBMIT-HEALTH-QUESTIONS')) {
+                dataField.disabled = true;
+            }
+        }];
+    }};
+};
+
+const buildResponseFromInsuranceApp = async (
+    requestContext: RequestContext,
+    navigationResponse: SegmentNavigatorResponse,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    underwritingstatusChanged: boolean = false
+): Promise<AppNavigationResponse> => {
+    const { corrId } = requestContext;
+    const { insuranceApp  = requestContext;
+    const { nextSegment  = navigationResponse;
+
+    logger.debug('Build Response', { correlationId: corrId );
+
+    const resp = new AppNavigationResponse();
+    resp.insuranceAppId = insuranceApp.insuranceAppId;
+    resp.consumerId = insuranceApp.consumerId;
+    resp.memberNumber = insuranceApp.memberNumber;
+    resp.coreProduct = insuranceApp.coreProduct;
+    resp.insuranceForm = insuranceApp.insuranceForm;
+    resp.recordstate = insuranceApp.recordstate;
+    resp.insuranceAppVersion = insuranceApp.insuranceAppVersion;
+resp.complete = insuranceApp.complete ll insuranceApputils.isReviewSegment(nextSegment.segmentCode);
+    resp.submittedDate = insuranceApp.submittedDate;
+    resp.createdDate = insuranceApp.createdDate;
+    resp.encryptedLastFourssN = insuranceApp.insuranceAppEncryptedLastFourssN;
+    resp.lastUpdated = insuranceApp.lastUpdatedDate;
+
+    resp.forwardEnabled = navigationResponse.forwardEnabled;
+    resp.backEnabled = navigationResponse.backEnabled;
+    resp.segment = nextSegment;
+
+    if (insuranceApp.progress) {
+        resp.progress = insuranceApp.progress;
+    else {
+        try {
+            resp.progress = JsoN.parse(insuranceApp.progressJsoN);
+            insuranceApp.progress = resp.progress;
+        } catch (err){
+            logger.error(
+'ERROR - buildResponseFromInsuranceApp failed to parse progressJSON: $err?.message ? err.message : err}',
+                {
+                    correlationId: corrId,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                    progressJsoN: insuranceApp.progressJsoN,
+                    errorCode: 'ERR_BUILD_RESPONSE_PARSE_FAILED',
+                    error: err,
+                }
+            };
+        }
+    }
+
+    resp.progress.currentsection = nextsegment.sectionNumber;
+    resp.progress.currentsegment = nextsegment.segmentNumber;
+    resp.progress.currentSegmentCode = nextSegment.segmentCode;
+    resp.progress.currentProgItemCode = nextSegment.progressItemCode;
+
+    // hide the read-only current segment values from the client apps
+    delete resp.progress.readonlyCurrentSection;
+    delete resp.progress.readonlyCurrentSegment;
+    delete resp.progress.readonlyCurrentSegmentCode;
+    delete resp.progress.readonlyCurrentProgItemCode;
+
+    nextSegment.hidden = false; // make sure active/current segment is not identified as hidden
+    nextSegment.visited = true; // make sure active/current segment is identified as visited
+
+    await insuranceAppUtils.setExpositionForSegment(
+        corrId,
+        nextSegment,
+        new SimpleMap(dataFieldsMap),
+        requestContext.tenantId
+    ];
+    insuranceApputils.setDataFieldsInResponseSegment(corrId, nextSegment, dataFieldsMap);
+
+    delete nextSegment.progressTo; // don't include "progressTo" in what we send to CDx
+
+    insuranceApputils.filterDisplayProgressItems(resp.progress, dataFieldsMap);
+
+    await dynamicTemplateUpdater.update(requestContext, resp.segment, dataFieldsMap);
+
+const isTAwLProduct = productMatchesType(requestContext.insuranceApp, productTypes.Life,productSubtypes.Whole):
+const isAgentApp = dataFieldsMap.get(dfi.ApplicationExperience)?.value === AppExperience.AGENT_ASSISTED;
+    if (isTAWLProduct && isAgentApp){
+applyHealthQuestionsReadonlyLock(resp.segment, requestContext.insuranceApp, dataFieldsMap);
+    }
+
+    // append External Application information to all responses
+    insuranceAppControllerUtils.addExternalAppInfo(
+        corrId,
+        resp,
+        dataFieldsMap,
+        insuranceApp,
+        underwritingStatusChanged
+    ];
+    insuranceAppControllerUtils.addExternalAppBanners(resp, dataFieldsMap, insuranceApp);
+    insuranceAppControllerUtils.addGoogleAnalyticsData(corrId, resp, dataFieldsMap,
+    resp.sessionId = insuranceApp.sessionToken;
+
+    return resp;
+};
+
+// Test-only export to directly validate response-building behavior without
+// invoking full controller/orchestrator flows.
+export const testOnlyBuildResponseFromInsuranceApp = buildResponseFromInsuranceApp;
+
+[>>
+* The first section/segment number fields should really be set in the form template"s
+* progress JsoN. This function should ultimately be removed and a validator should be created
+* to enforce this in the automation tool
+>[
+const setFirstSectionAndSegmentNumbers = (respBody: AppNavigationResponse): void => {
+    const p = respBody.progress as Progress;
+
+    if (!p.progressItemlist ll p.progressItemList.length === o) {
+        return;
+    }
+
+    p.progressItemList[o].sectionNumber = 1;
+    p.progressItemList[o].segmentNumber = 1;
+};
+
+export const getInsuranceAppFromRepo = async (
+    res: MicroserviceResponse,
+    corrId: string,
+    insuranceAppId: string,
+    isUpdate: boolean,
+    logData: Record<string, unknown> = {},
+    overRideCheck: boolean I undefined = undefined,
+    redirectId: string | undefined = undefined
+): Promise<InsuranceApplication | MicroserviceResponse> => {
+    const user = getUserFromJwt();
+    const { id: tenantId, tenantSchema: schema } = await dlxTenantApiclient.getTenant(corrId):
+
+    if (undefined === tenantId ll tenantId === null) {
+        logger.warn('Forbidden: Missing X-TENANT-ID header', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+        }];
+        return responseBuilder.Forbidden(res, [
+            new ApiError(
+                'ERR_TENANT_ID_REQUIRED',
+                'X-TENANT-ID header with valid tenant ID is required',
+                'X-TENANT-ID'
+            },
+        ]];
+    }
+
+I/ if Insurance App does not exist for the specified consumer, in the tenant in the JwT,return 404
+    let insuranceApp: InsuranceApplication;
+    if (redirectId){
+        insuranceApp = await insuranceAppRepo.getInsuranceAppInfoFromRedirectAsync(
+            corrId,
+            schema,
+            redirectId,
+            tenantId
+        };
+    }else {
+        insuranceApp = await insuranceAppRepo.getConsumerInsuranceAppAsync(
+            corrId,
+            schema,
+            insuranceAppId,
+            tenantId,
+            logData
+        };
+    }
+
+    if (undefined === insuranceApp) {
+        logger.warn('getInsuranceAppFromRepo - unable to retrieve insurance app', {
+            corrId,
+            insuranceAppId,
+               .logData,
+        }];
+// 4o4 Not Found - The specified Insurance Application is not defined, or not assignedto the specified Tenant.
+        return responseBuilder.NotFound(res);
+    }
+
+    // if we got here from a redirect URL, read the Insurance App ID
+    if (!insuranceAppId){
+        insuranceAppId = insuranceApp.insuranceAppId;
+    }
+
+    const insuranceFormId = insuranceApp.insuranceForm.formId;
+const insuranceFormName = '${insuranceApp.insuranceForm.formName}, ${insuranceApp.insuranceForm.formVersion}';
+logger.debug('Insurance App ${insuranceApp.insuranceAppId) found in state${insuranceApp.recordstate}',{
+        correlationId: corrId,
+        actorId: user,
+        tenantId,
+        schema,
+        insuranceFormId: insuranceApp.insuranceForm.formId,
+insuranceFormName: '${insuranceApp.insuranceForm.formName}, $insuranceApp.insuranceForm.formVersion}',
+        insuranceAppId: insuranceApp.insuranceAppId,
+    }};
+
+    // if Insurance App is not in "In Progress" and not "Idle" state, return 4oo, cannot edit
+    // add over ride check
+    if(
+        isUpdate &&
+        isConsumerRole()&&
+        APP_STATE_IN_PROGRESS !== insuranceApp.recordState &&
+        APP_STATE_STARTED !== insuranceApp.recordState &&
+        !overRideCheck
+    ] {
+        logger.warn(
+'wARN - getInsuranceAppFromRepo - Cannot update Insurance Application${insuranceAppId}, state:${insuranceApp.recordstate}',
+            {
+                correlationId: corrId,
+                actorId: user,
+                tenantId,
+                schema,
+                insuranceFormId,
+                insuranceFormName,
+                insuranceAppId: insuranceApp.insuranceAppId,
+                   logData,
+            }
+        };
+// // 4oo Bad Request - The specified Insurance Application is not in the "In Progress"or "Idle" state.
+        // return responseBuilder.BadRequest(res, [
+             new ApiError(
+               "ERR_INSURANCE_APP_NOT_EDITABLE",
+I/ 'The Insurance Application specified cannot be edited. Insurance State: "${insuranceApp.recordstate}"',
+               "insuranceAppId"
+        [[ ],
+        [[ ]};
+// 4o4 Not Found - The specified Insurance Application is not in the "In Progress" or"Idle" state.
+        return responseBuilder.NotFound(res):
+    }
+
+    // read the insurance application's segments from the database
+insuranceApp.segments = await insuranceSegmentRepo.getSegmentsForInsuranceAsync(corrId,schema, insuranceAppId);
+
+    insuranceAppControllerutils.inflateProgress(corrId, insuranceApp);
+
+    return insuranceApp;
+};
+
+export const validateSessionAuthentication = (
+    appExperience: AppExperience,
+    insuranceApp: InsuranceApplication,
+    logData: LogData,
+    opName: string.
+    res: MicroserviceResponse,
+    validateSession = true // default to true, if not provided
+): MicroserviceResponse | undefined => {
+    // if DTC experience,
+    if (appExperience === AppExperience.DIRECT_TO_CONSUMER) {
+        if (validateSession){
+            // make sure session ID in header matches session ID on application record,
+            // otherwise return 404 to avoid leaking existence of application record
+            if ((logData.sessionId as string)?.localeCompare(insuranceApp.sessionToken) !== O) {
+                logger.warn('wARN - ${opName}, Invalid Session ID for application', {
+                    appSessionId: insuranceApp.sessionToken,
+                       .logData,
+                }};
+                return responseBuilder.NotFound(res);
+            }
+        }
+    else {
+// for AA experience, check no session required for application (agents cannot update DTC applications)
+        // eslint-disable-next-line no-lonely-if
+        if ((insuranceApp.sessionToken) {
+logger.warn('wARN - ${opName}, Agent attempt to access DTC application with a Session ID',{
+                appSessionId: insuranceApp.sessionToken,
+                   .logData,
+            }];
+            return responseBuilder.Forbidden(res, [
+new ApiError('ERR_NOT_AUTHORIZED', 'Consumer initiated application cannot be accessed by agents'),
+            ]];
+        }
+    }
+    logger.info('Authenticated access to application', { ...logData );
+    // getting here means authentication checks have passed, allow request to continue!
+    return undefined;
+};
+
+export const validateAgentorganizationAuthorization = (
+    appExperience: AppExperience,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    logData: LogData,
+    opName: string.
+    res: MicroserviceResponse
+): MicroserviceResponse | undefined => {
+// if Agent-Assisted experience, check dfi.StartAppPartnerContractNumber in applicationmatches org contract number of agent
+    if (appExperience === AppExperience.AGENT_ASSISTED) {
+const partnerContractNumber = dataFieldsMap.get(dfi.StartAppPartnerContractNumber)?.value;
+        if (partnerContractNumber !== logData.orgContractNumber) {
+            logger.warn(
+'wARN - $opName}, Agent attempt to access application with mismatching partner contract number',
+                {
+                    applicationPartnerContractNumber: partnerContractNumber,
+                       .logData,
+                }
+            };
+            return responseBuilder.Forbidden(res, [
+                new ApiError(
+                     'ERR_NOT_AUTHORIZED',
+'Agent cannot access application that does not match their organization contract number'
+                },
+            ]];
+        }
+    }
+    return undefined;
+};
+
+export const validateAgentLicenseAuthorization = async (
+    appExperience: AppExperience,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    logData: LogData,
+    opName: string.
+    res: MicroserviceResponse
+): Promise<MicroserviceResponse | undefined> => {
+// For Agent-Assisted experience, validate the license of the current agent trying to access the application
+    // if it differs from the agent that started the application
+    if (appExperience === AppExperience.AGENT_ASSISTED) {
+        const startingAgentId = dataFieldsMap.get(dfi.StartAppAgentId)?.value;
+        const currentAgentId = logData.agentId as string:
+        const productCode = dataFieldsMap.get(dfi.LifeInsuranceProductCode)?.value;
+        const state = dataFieldsMap.get(dfi.ApplicantMailingAddressState)?.value;
+        if (currentAgentId !== startingAgentId) {
+            const agentLicense: AgentLicense = await agentService.validateAgentLicense(
+                currentAgentId,
+                state,
+                productCode,
+                logData
+            };
+               (!agentLicense?.validLicense) {
+logger.warn('wARN - ${opName}, Agent attempt to access application with invalid license',{
+                    state,
+                    productCode,
+                    currentAgentId,
+                    startingAgentId,
+                       .logData,
+                }};
+                return responseBuilder.Forbidden(res, [
+new ApiError('ERR_NoT_AUTHORIZED', 'Agent cannot access application with invalid license'),
+                ]};
+            }
+        }
+    }
+    return undefined;
+};
+
+[>>
+* This method is used by both the Direct-To-Consumer and Agent-Assisted
+* experiences to create a new insurance application with the necessary segments
+* and data to then be completed by the user (consumer or agent). DTC
+* applications will have a session token generated for them to track the user
+  * session but AA applications will not.
+   @param req
+   @param res
+   @param appExperience
+   @param opName
+   @param logData
+>[
+export const createInsuranceApp = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse,
+    appExperience: AppExperience, // "DTc" or "AA"
+    opName: string.
+    logData: LogData
+): Promise<MicroserviceResponse> => {
+    // eslint-disable-next-line no-underscore-dangle
+    const showFID = req.query._fid as string:
+    const corrId = logData.correlationId as string;
+    const tenantId = logData.tenantId as string;
+    const schema = logData.schema as string;
+
+    // get the info for the tenant, or Trustage if no Tenant ID specified
+    try {
+// find a FIcus core product configured to start applications with the Life ProductCodespecified
+        const productCode = req.body?.productCode;
+        if (undefined === productCode) {
+logger.warn('${opName} - missing or invalid productCode', { correlationId: corrId, productCode );
+            return responseBuilder.BadRequest(res, [
+                new ApiError('INVALID_PRODUCT_CODE', 'Missing or Invalid productCode.'),
+            ]];
+        }
+
+// find a FIcus core product configured to start applications with the Life ProductCodespecified
+        const coreProduct = await fetchProductForProductCode(corrId, productCode, tenantId,
+        if (undefined === coreProduct) {
+logger.warn('${opName} - core product not found', { correlationId: corrId, productCode );
+            return responseBuilder.BadRequest(res, [
+                new ApiError('UNAVAILABLE_PRODUCT_CODE', 'No product defined for productCode.'),
+            ]];
+        }
+
+        // find the Form ID of the active form for the FIcus core product
+// const insuranceFormId = await insuranceAppRepo.getFormIdForCoreProduct(corrId, schema, coreProduct.id, tenantId, logData);
+        const formTemplateType = 'DIX-${appExperience}';
+        const insuranceFormId = await dlxAppFormMgmtApiclient.getFormIdForProduct(
+            corrId,
+            coreProduct.id,
+            tenantId,
+            formTemplateType,
+            logData
+        };
+logger.debug('Form ID for Core Product for Product Code', { insuranceFormId, productCode, logData );
+
+        // create an Insurance Application based on the form
+const insuranceApp = await getInsuranceAppFromTemplate(corrId, tenantId, schema, insuranceFormId, res, logData);
+        if (isMicroserviceResponse(insuranceApp)) {
+            return insuranceApp;
+        }
+
+        insuranceApp.recordState = APP_STATE_STARTED;
+
+        logData = {
+            insuranceAppId: insuranceApp.insuranceAppId,
+            productId: insuranceApp.coreProduct.productId,
+              ..logData,
+        };
+
+        const requestContext: RequestContext = {
+            corrId,
+            insuranceApp,
+            tenantId,
+            jwt: undefined,
+            contractNumber: logData.contractNumber as string,
+            schema,
+            originalDataFields: new Map(),
+            additionalContext: {
+                tenantZip: logData.tenantDefaultZip as string.
+            },
+            logContext: logData,
+        };
+
+        // save the FIcus core product specification within the application for reference
+insuranceApp.coreProductSpecificationJsoN = coreProduct ? coreProduct.specificationJsoN: null;
+
+insuranceApp.externalsystem = 'Trustage'; // currently we only create insurance applications for Trustage Life systems
+
+        // create the segments collection for the application based on the segment templates
+        // (make sure the insuranceAppId is set first so it can be set for each segment created)
+insuranceApp.segments = await insuranceSegmentRepo.getInsuranceSegmentsFromTemplateAsync(
+            corrId,
+            schema,
+            insuranceApp,
+            logData.tenantLegalName as string
+        };
+
+        // parse the JsoN structure of each segment to inflate into objects
+        insuranceAppControllerUtils.inflateSegments(corrId, insuranceApp.segments, logData);
+
+        // build/populate "progress" section
+        logger.info('InsuranceApp Progress',
+              ..logData,
+            progressJsoN: insuranceApp.progressJsoN,
+        }];
+
+        await progressUpdater.updateProgressonstart(requestContext, insuranceApp, new Map());
+
+// extract data fields with any pre-set values from the insurance form segment structures and add to data field map
+const dataFieldsMap = insuranceAppControllerUtils.extractDataFieldsFromSegments(corrId,insuranceApp);
+
+        // add media URL to application
+        dataFieldsMap.set(
+            dfi.CoreProductMediaUrl,
+            new InsuranceAppDataValue(dfi.CoreProductMediaUrl, coreProduct?.mediaUrl ?? -')
+        };
+
+// see if there is a SEGMENT-FINAL-RATE segment in the segments, and if so, add to thedata field map of the application
+const finalRateSegment = insuranceApp.segments.find((segment) => segment.segmentCode=== 'SEGMENT-FINAL-RATE');
+        if (finalRateSegment)){
+            dataFieldsMap.set(
+                dfi.FinalRatesSectionNumber,
+new InsuranceAppDataValue(dfi.FinalRatesSectionNumber, '${finalRateSegment.sectionNumber}')
+            };
+            dataFieldsMap.set(
+                dfi.FinalRatesSegmentNumber,
+new InsuranceAppDataValue(dfi.FinalRatesSegmentNumber, '${finalRateSegment.segmentNumber}')
+            };
+        }
+
+        // verify required fields
+        const verifyRequired = insuranceAppService.verifyRequiredAppFields(
+            opName,
+            corrId,
+            req.body.
+            insuranceApp,
+            dataFieldsMap,
+            res
+        };
+           (isMicroserviceResponse(verifyRequired)) {
+            return verifyRequired as MicroserviceResponse;
+        }
+
+        // validate any optional fields that require specific or legitimate values
+        const validateOptional = insuranceAppService.validateAppFields(
+            opName,
+            corrId,
+            req.body.
+            insuranceApp,
+            dataFieldsMap,
+            res
+        };
+          F((isMicroserviceResponse(validateOptional)){
+            return validateoptional as MicroserviceResponse;
+        }
+
+        insuranceApp.productCode = productCode;
+        dataFieldsMap.set(
+            dfi.LifeInsuranceProductCode,
+            new InsuranceAppDataValue(dfi.LifeInsuranceProductCode, productCode)
+        };
+
+        // set any data fields from product config that we may need
+        let serviceProvider = 'Trustage';
+        try {
+            const productSettingsMap = productConfigutils.createMapofSpecificationValues(
+                insuranceApp.coreProductSpecificationJsoN
+            };
+            if ((productSettingsMap.has('INSURANCE-PROVIDER')) {
+                serviceProvider = productSettingsMap.get('INSURANCE-PROVIDER');
+            }
+            logger.info('${opName} - Service Provider: ${serviceProvider}', {
+                coreProductId: insuranceApp.coreProduct.productId,
+                logData,
+            }];
+
+            if (productCode === '2016 SITERM80') {
+dataFieldsMap.set(dfi.ProductMaxCoverage, new InsuranceAppDataValue(dfi.ProductMaxCoverage, '10000o'));
+            } else {
+                dataFieldsMap.set(
+                    dfi.ProductMaxCoverage,
+new InsuranceAppDataValue(dfi.ProductMaxCoverage, productSettingsMap.get('QUOTE-MAX-COVERAGE'))
+                };
+            }
+
+            dataFieldsMap.set(
+                dfi.LifeInsuranceProductName,
+new InsuranceAppDataValue(dfi.LifeInsuranceProductName, productSettingsMap.get('CORE-PRODUCT-NAME'))
+            };
+
+            dataFieldsMap.set(
+                dfi.StartAppUrlstartover,
+                new InsuranceAppDataValue(
+                    dfi.StartAppUrlstartover,
+                    productSettingsMap.get('LIFE-START-OVER-URL') II 'trustage.com'
+                }
+            };
+            dataFieldsMap.set(
+                dfi.StartAppUrlSource,
+                new InsuranceAppDataValue(
+                    dfi.StartAppUrlSource,
+                    productSettingsMap.get('LIFE-SoURCE-URL') Il 'trustage.com'
+                }
+            };
+            dataFieldsMap.set(
+                dfi.StartAppUrlCancel,
+                new InsuranceAppDataValue(
+                    dfi.StartAppUrlCancel,
+                    productSettingsMap.get('LIFE-CANCEL-APP-URL') II 'trustage.com'
+                }
+            };
+
+            dataFieldsMap.set(
+                dfi.StartAppPhoneHeader,
+                new InsuranceAppDataValue(
+                    dfi.StartAppPhoneHeader,
+                    productSettingsMap.get('LIFE-HEADER-PHONE-NUMBER') I1 '833-374-1549'
+                }
+            };
+            dataFieldsMap.set(
+                dfi.StartAppPhoneContact,
+                new InsuranceAppDataValue(
+                    dfi.StartAppPhoneContact,
+                    productSettingsMap.get('LIFE-CONTACT-PHONE-NUMBER') 1I '833-492-1398'
+                }
+            };
+            dataFieldsMap.set(
+                dfi.StartAppPhoneConfirm,
+                new InsuranceAppDataValue(
+                    dfi.StartAppPhoneConfirm,
+                    productSettingsMap.get('LIFE-CONFIRMATION-PHONE-NUMBER') 1I '833-492-1397'
+                }
+            };
+            dataFieldsMap.set(
+                dfi.StartAppPhoneDecline,
+                new InsuranceAppDataValue(
+                    dfi.StartAppPhoneDecline,
+                    productSettingsMap.get('LIFE-DECLINE-PHONE-NUMBER') 1I '833-492-1399'
+                }
+            };
+        catch {
+            return responseBuilder.BadRequest(res, [
+                new ApiError('ERR_READING_PRODUCT', 'The core product could not be read', -'),
+            ]];
+        }
+
+        // if not an Agent-Assisted application,
+        if (appExperience !== AppExperience.AGENT_ASSISTED) {
+insuranceApp.sessionToken = uuidv4(); // generate a "session ID" for the application record
+        }
+
+dataFieldsMap.set(dfi.IdentityInfoLocked, new InsuranceAppDataValue(dfi.IdentityInfoLocked, 'false')):
+dataFieldsMap.set(dfi.HealthQuestionsLocked, new InsuranceAppDataValue(dfi.HealthQuestionsLocked, 'false'));
+
+// Store the application experience type so it can be retrieved later for voice signature resume
+        dataFieldsMap.set(
+            dfi.ApplicationExperience,
+            new InsuranceAppDataValue(dfi.ApplicationExperience, appExperience)
+        };
+
+dataFieldsMap.set(dfi.FormCategory, new InsuranceAppDataValue(dfi.FormCategory, formCategories.TermLife));
+
+        dataFieldsMap.set(
+            dfi.LifeInsuranceServiceProvider,
+            new InsuranceAppDataValue(dfi.LifeInsuranceServiceProvider, serviceProvider)
+        };
+
+        // retrieve state/city if postalcode is provided but state is not
+        let stateAbbr = req.body?.applicant?.state;
+        const zipCode = req.body?.applicant?.postalCode;
+        let city = req.body?.applicant?.city;
+        if (!stateAbbr && zipCode) {
+const location = await insuranceAppService.fetchLocationFromZip(corrId, tenantId, zipCode, logData);
+            if (!location.state){
+logger.warn('${opName} - State not found for provided zip ${zipCode}', { zipCode, ...logData });
+                return responseBuilder.BadRequest(res, [
+                    new ApiError('ERR_STATE_NoT_FOUND', 'The state could not be found for the
+                ]};
+            }
+            stateAbbr = location.state;
+            if (location.city){
+                city = location.city;
+            }
+        }
+
+          map common request fields to the application data field map
+        insuranceAppService.mapCommonRequestFieldsToApp(req.body, dataFieldsMap, coreProduct);
+
+        // map CAs v1 request fields to the application data field map
+await insuranceAppService.mapCAsv1RequestFieldsToApp(corrId, req.body, insuranceApp, dataFieldsMap,{
+            state: stateAbbr,
+            city.
+        }];
+
+        if (productCode === '2016 GA whole Life') {
+            // if there are no health questions for the product, we can proceed without them
+logger.debug('No Health Questions for product', { correlationId: corrId, productCode );
+        else {
+            // get Health Questions for the application
+            const isProductUsingRawQuestions = productCode?.includes('MsIwLALB') ll false;
+            dataFieldsMap.set(
+                dfi.UsesRawHealthQuestions,
+new InsuranceAppDataValue(dfi.UsesRawHealthQuestions, ‘${isProductUsingRawQuestions}')
+            };
+
+            const hqResp = isProductUsingRawQuestions
+                ? await ipaApiclient.getRawHealthQuestions(corrId, productCode, stateAbbr)
+                  await ipaApiclient.getHealthQuestions(corrId, productCode, stateAbbr);
+            if (hqResp?.result?.code === 0) {
+                const payload = hgResp?.payload;
+                logger.debug('Health Questions read', { correlationId: corrId, payload );
+                if (undefined !== payload?.questions) {
+                    // if we have health questions, set them in the application
+                    insuranceApp.healthQuestionsJsoN = JSoN.stringify(payload?.questions);
+                }
+            }
+            if (undefined === insuranceApp.healthQuestionsJsoN) {
+                logger.error('ERRoR - Health Questions not found', {
+                    correlationId: corrId,
+                    productCode,
+                    stateAbbr,
+                }};
+                return responseBuilder.BadRequest(res, [
+new ApiError('ERR_SERVICE_UNAVAILABLE', 'Application Health Questions not found'),
+                ]};
+            }
+        }
+
+        insuranceApp.redirectId = uuidv4(); // generate a redirect ID for the new record
+insuranceApp.redirectUseLimit = Number.parseInt(process.env.REDIRECT_URL_MAX_USES ??*1', 10);
+
+        // Get a Quote for the app and save with the application
+const quote = await insuranceAppService.getQuoteForApp(corrId, dataFieldsMap, insuranceApp, logData);
+
+        // validate any rider fields against quote
+        const validateRidersResponse = insuranceAppService.validateRiderFields(
+            opName,
+            corrId,
+            req.body.
+            quote,
+            insuranceApp,
+            dataFieldsMap,
+            res
+        };
+          f (isMicroserviceResponse(validateRidersResponse)) {
+            return validateRidersResponse as MicroserviceResponse;
+        }
+
+        for (let i = o; i < insuranceApp.segments.length; i++) {
+            const segment = insuranceApp.segments[i];
+            segment.segmentJsonobj.captchaRequired = false;
+        }
+
+const resp = await saveInsuranceApponstart(req, res, undefined, requestContext, dataFieldsMap);
+        if(resp){
+            return resp;
+        }
+
+        // let Life services know we are starting an application
+        try {
+const apiError = await ipaApiclient.createApp(insuranceApp, dataFieldsMap, corrId, logData);
+            if(apiError){
+                return responseBuilder.BadRequest(res, [apiError]);
+            }
+
+            // reattach data fields to insurance application
+insuranceAppControllerUtils.reattachDataFieldsToInsuranceApplication(corrId,insuranceApp, dataFieldsMap);
+
+            const now = moment(new Date()).format('YYYY-MM-DDTHH:mm:ss.SSSZ');
+const cnt = await insuranceAppRepo.updateInsuranceAppAsync(corrId, schema, insuranceApp, 'Trustage', now);
+            if (cnt !== 1){
+                logger.error(
+'ERRoR - updateInsuranceAppAsync: Cannot update Insurance Application with Life App Info',
+                    {
+                        correlationId: corrId,
+                        tenantId,
+                        schema,
+                        insuranceFormId,
+                        insuranceAppId: insuranceApp.insuranceAppId,
+                    }
+                };
+                return responseBuilder.InternalServerError(res);
+            }
+        } catch(err){
+logger.error('ERRoR - creating App in Life services: $lerr?.message ? err.message : err,
+                correlationId: corrId,
+                tenantId,
+                schema,
+                error: err,
+            }];
+
+            return responseBuilder.InternalServerError(res);
+        }
+
+        // FUTURE: produce EVENT_TYPE_INSURANCE_APP_CREATED eVent
+
+        // produce EVENT_TYPE_INSURANCE_APP_STARTED event (this will be consumed to populate
+        logger.info('Publish event: ${EVENT_TYPE_INSURANCE_APP_STARTED}', {
+            correlationId: corrId,
+            tenantId,
+            tenantSchema: schema,
+            ficusInsuranceAppId: insuranceApp.insuranceAppId,
+            redirectId: insuranceApp.redirectId,
+            coBrandingContractNumber: insuranceApp.coBrandingContractNumber,
+        }];
+        const eventPayload = {
+            ficusInsuranceAppId: insuranceApp.insuranceAppId,
+            redirectId: insuranceApp.redirectId,
+            coBrandingContractNumber: insuranceApp.coBrandingContractNumber,
+            tenantId,
+            schema,
+            correlationId: corrId,
+        };
+        await entityStateHubProducer.publishEvent(
+            pkgJson.name,
+            EVENT_TYPE_INSURANCE_APP_STARTED,
+            corrId,
+            eventPayload,
+            1, // event payload version
+            null,// no JWT
+            schema
+        };
+
+        // build response
+        const respBody: any = {
+applicationId: insuranceApp.externalAppId, // return the CAS App ID (not FIcus App ID) so external client can reference application in CAsv2 service endpoints
+            // add '&pid' param if co-branding partner ID
+            url: ‘$(process.env.REDIRECT_URL_BASE}?rid=${insuranceApp.redirectId}${
+undefined !== insuranceApp.coBrandingContractNumber && insuranceApp.coBrandingContractNumber !== null
+                    ?‘&pid=${insuranceApp.coBrandingContractNumber}'
+                     ; ` `
+            }`,
+        };
+
+        if (undefined !== insuranceApp && undefined !== respBody) {
+            if (undefined !== showFID) {
+                respBody.fid = insuranceApp.insuranceAppId;
+            }
+            // for agent-assisted, always include separate field for FIcus AppID and Redirect ID
+            if (appExperience === AppExperience.AGENT_ASSISTED) {
+                respBody.fid = insuranceApp.insuranceAppId;
+                respBody.rid = insuranceApp.redirectId;
+            }
+            logger.info('${opName} --> successful', logData);
+        }
+
+          manually send response so payload is not embedded in our standard response structure.
+// we want to mimic the response of the CAs v1 StartApp service endpoint for 2o0 responses.
+        res.set('content-type','application/json');
+        return res.status(200).send(respBody);
+    } catch (err){
+        logger.info('${opName} --> failed', { correlationId: corrId );
+
+        if (err?.message?.toLowerCase()?.includes('converting data')) {
+            logger.warn('$opName} - Error: ${err.message}', logData);
+return responseBuilder.BadRequest(res, [new ApiError('ERR_INVALID_DATA', err.message));
+        }
+        if (err?.message?.toLowerCase()?.includes('invalid number')) {
+            logger.warn('${opName} - Error: ${err.message}', logData);
+return responseBuilder.BadRequest(res, [new ApiError('ERR_INVALID_DATA', err.message)J);
+        }
+        if(
+            err?.message?.toLowerCase()?.includes('foreign key constraint') &&
+            err?.message?.toLowerCase()?.includes('insurance_form_id')
+        } {
+            logger.warn('${opName} - Unknown Insurance Form ID: ${err.message}', logData):
+            return responseBuilder.BadRequest(res, [
+new ApiError('ERR_APP_FORM_ID_UNKNOwN', 'Insurance Form ID not found', 'X-INSURANCE-FORM-ID'),
+            ]];
+        }
+
+        logger.error('${opName} - EXCEPTIoN - unknown Error', {
+            message: err.message,
+            error: err,
+               logData,
+        }];
+
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+/* exported for testing only */
+export const updateAuthorizationSegment = async (
+    insuranceApp: InsuranceApplication,
+    dataFieldsMap: Map<string, InsuranceAppDataValue>,
+    corrId: string.
+    logData: LogData
+): Promise<CasUpdateResult> => {
+const permissionsResult = await ipaApiclient.updatePermissions(insuranceApp, dataFieldsMap,corrId, logData);
+    if (appResultCode.RC_SUCCEss !== permissionsResult.appResultCode) {
+        return permissionsResult;
+    }
+    return ipaApiclient.updateTermsAndConditions(insuranceApp, dataFieldsMap, corrId, logData);
+};
+
+[>>
+* This method is used by both the Direct-To-Consumer and Agent-Assisted
+* experiences to update an insurance application. AA applications will NoT have
+* a session token generated for them and can only be updated by agents from the
+   same organization (checked via partner contract number in application data
+* fields), while DTc applications require a session token that must match the
+   one stored on the application record.
+   @param req
+   @param res
+   @param appExperience
+   @param opName
+  @param logData
+   @returns
+>[
+export const updateInsuranceApp = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse,
+    appExperience: AppExperience, // "DTc" or "AA"
+    opName: string.
+    logData: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = logData.correlationId as string;
+    const tenantId = logData.tenantId as string;
+    const insuranceAppId = logData.insuranceAppId as string;
+    const schema = logData.schema as string;
+    const user = (logData.agentId as string) ?? 'Trustage';
+
+    try {
+const insuranceAppResult = await getInsuranceAppFromRepo(res, corrId, insuranceAppId, true, logData, false);
+        if (isMicroserviceResponse(insuranceAppResult))
+            return insuranceAppResult as MicroserviceResponse;
+        }
+        const insuranceApp = insuranceAppResult as InsuranceApplication;
+
+         // validate session or agent authentication and authorization to update this application
+const authValidation = validateSessionAuthentication(appExperience, insuranceApp, logData, opName, res);
+        if (authValidation){
+            return authValidation;
+        }
+
+        if ((insuranceApputils.isAppExpired(insuranceApp)) {
+await insuranceAppRepo.updateInsuranceAppstateAsync(corrId, schema, insuranceApp, 'Expired', user);
+            return responseBuilder.NotFound(res);
+        }
+
+        [>
+         * We will collect the Ip as *soon* as we have it as part of the
+         * update call. Confirmed that 'req.ip' is the same as 'req.ips[o]',
+         * which is the IP of the client's browser (hopefully).
+         >[
+        if (!insuranceApp.encryptedIpAddress && req.ip) {
+            const { ipAddress, encryptedIpAddress } = await getIPAddress(corrId, req);
+
+logger.info('INFo - Setting the Encrypted IP address and sending it to CAS unencrypted.');
+            insuranceApp.ipAddress = ipAddress;
+            insuranceApp.encryptedIpAddress = encryptedIpAddress;
+        }
+
+/// FUTURE: consider implementing a changes tracker if more fields involved into triggering of InsuranceApplication.ContentUpdated event
+
+        const insuranceFormId = insuranceApp.insuranceForm.formId;
+const insuranceFormName = '${insuranceApp.insuranceForm.formName}, ${insuranceApp.insuranceForm.formVersion}';
+        logger.debug('Read ${insuranceApp.segments.length} segments from database', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceFormId,
+            insuranceFormName,
+            insuranceAppId: insuranceApp.insuranceAppId,
+        }];
+
+        // parse the JsoN structure of each segment to inflate into objects
+        insuranceAppControllerUtils.inflateSegments(corrId, insuranceApp.segments, logData);
+        logger.debug('Inflated segments', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceFormId,
+            insuranceFormName,
+            insuranceAppId: insuranceApp.insuranceAppId,
+        }];
+
+        // build a map of the existing insurance application data fields
+const dataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(corrId, insuranceApp);
+
+        // validate agent organization authorization for AA experiences
+        const orgValidation = validateAgentorganizationAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if (orgValidation){
+            return orgValidation;
+        }
+
+        // validate agent license authorization for AA experiences
+        const licenseValidation = await validateAgentLicenseAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if (licenseValidation){
+            return licenseValidation;
+        }
+
+        // make a copy of the original map for the dynamic field updater
+const originalDataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(
+            corrId,
+            insuranceApp
+        };
+
+        let underwritingstatusChanged = false;
+        const prevUnderwritingstatus = insuranceApp.externalUnderwritingstatus;
+
+        const requestContext: RequestContext = {
+            corrId,
+            insuranceApp,
+            originalDataFields: originalDataFieldsMap,
+            requestDataValues: reg.body.dataValues,
+            tenantId,
+            jwt: getJwt(req),
+            contractNumber: getContractNumberFromJwt(),
+            schema,
+        };
+
+        const navigationRequest: NavigationRequest = req.body as NavigationRequest;
+const currentSegment: InsuranceSegment = insuranceApputils.getCurrentSegment(insuranceApp, req.body);
+logger.debug('Current Segment ${currentSegment.segmentCode}', { correlationId: corrId
+
+        // log enough details about the request to fully reproduce it for diagnostic purposes
+        logDiagnosticDetails(requestContext, navigationRequest);
+
+const lockResult = checkLockSensitiveFields(corrId, navigationRequest.dataValues, dataFieldsMap, logData);
+        if(lockResult){
+logger.info('${opName} - expiring app which triggered a lock condition', ...logData });
+await insuranceAppRepo.updateInsuranceAppstateAsync(corrId, schema, insuranceApp, 'Declined', user);
+            insuranceApp.resultCode = lockResult.code;
+            await insuranceAppRepo.updateInsuranceAppResultCodeAsync(
+                corrId,
+                schema,
+                insuranceApp.insuranceAppId,
+                insuranceApp.resultCode,
+                insuranceApp.recordstate,
+                user
+            };
+            return responseBuilderWithAppResult.BadRequest(res, [l, lockResult);
+        }
+
+        if (navigationRequest.mode !== MODE_NONE && navigationRequest.mode !== MODE_SAVE) {
+            logger.warn(
+'${opName} InsuranceApp Navigation Mode - unsupported Mode$(navigationRequest.mode} was sent cannot guarantee results',
+                {
+                    correlationId: corrId,
+                    actorId: user,
+                    tenantId,
+                    schema,
+                    insuranceFormId,
+                    insuranceFormName,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                }
+            };
+        }
+
+        if (navigationRequest.mode === MODE_NONE) {
+            navigationRequest.dataValues = undefined;
+        }
+        let updatesRequired = false;
+        let redirectResult;
+        let submitAuthBanner: BannerNotification I undefined;
+
+        if (navigationRequest.mode !== MODE_NONE) {
+            // perform (in-memory) update of the insurance app data
+            const updateResult = await updateInsuranceAppData(
+                requestContext,
+                navigationRequest,
+                currentSegment,
+                dataFieldsMap,
+                req.
+                res
+            };
+              f (isMicroserviceResponse(updateResult)) {
+                return updateResult;
+            }
+
+            // update External Application based on segment submitted
+            let casUpdateResult: CasUpdateResult;
+            let updateQuote = false;
+            const updatePermissionsOnTermsSegment = productMatchesType(
+                insuranceApp,
+                productTypes.Life,
+                productSubtypes.GAWL
+            };
+            const updatePermissionsonHealthSegment = productMatchesType(
+                insuranceApp,
+                productTypes.Life,
+                productSubtypes.Whole
+            };
+            logger.debug('Update External App for Segment ${currentSegment.segmentCode}', {
+                correlationId: corrId,
+            }];
+            if (currentSegment.segmentCode === 'SEGMENT-BENEFICIARIES-INFO') {
+casUpdateResult = await ipaApiclient.updateBeneficiaries(insuranceApp, dataFieldsMap, corrId, logData);
+                updatesRequired = true;
+            } else if (
+                currentSegment.segmentCode === 'SEGMENT-HEALTH-QUESTIONS' Il
+                currentSegment.segmentCode === 'SEGMENT-HEALTH-QUESTIONS-CONTINUED'
+            } {
+casUpdateResult = await ipaApiclient.updateUnderwriting(insuranceApp, dataFieldsMap, corrId, logData);
+                if(
+                    updatePermissionsOnHealthSegment &&
+                    currentSegment.SegmentCode === 'SEGMENT-HEALTH-QUESTIONS-CONTINUED'
+                } {
+                    casUpdateResult = await ipaApiclient.updatePermissions(
+                        insuranceApp,
+                        dataFieldsMap,
+                        corrId,
+                        logData
+                    ];
+                }
+                updateQuote = casUpdateResult.updateQuote;
+                updatesRequired = true;
+            else if (currentSegment.segmentCode === 'SEGMENT-PERSONAL-INFO') {
+casUpdateResult = await ipaApiclient.updateInsuredInfo(insuranceApp, dataFieldsMap, corrId, logData);
+                const appstatusLower = insuranceApp.externalAppstatus?.toLowerCase();
+                const researchstatusLower = insuranceApp.externalInsuredstatus?.toLowerCase();
+                if(
+                    (researchstatusLower === 'suspectedfraudbadactor' |l
+                        researchstatusLower === 'suspectedfraudidentityverification') &&
+                    appstatusLower === 'inprogress'
+                } {
+const contactInfoBadActorAttempts = dataFieldsMap.get(dfi.ContactInfoBadActorAttempts)?.Value;
+                    if ((undefined === contactInfoBadActorAttempts) {
+                        dataFieldsMap.set(
+                            dfi.ContactInfoBadActorAttempts,
+                            new InsuranceAppDataValue(dfi.ContactInfoBadActorAttempts, '1')
+                        ];
+                    felse{
+                        dataFieldsMap.set(
+                            dfi.ContactInfoBadActorAttempts,
+                            new InsuranceAppDataValue(
+                                dfi.ContactInfoBadActorAttempts,
+(Number.parseInt(contactInfoBadActorAttempts, 1o) + 1).tostring()
+                             }
+                        ];
+                    }
+                }
+                updatesRequired = true;
+            else if (
+                currentSegment.segmentCode === 'SEGMENT-ADDITIONAL-INFO' Il
+                currentSegment.segmentCode === 'SEGMENT-REPLACEMENT-INFO'
+            } {
+casUpdateResult = await ipaApiclient.updateInsuredInfo(insuranceApp, dataFieldsMap, corrId, logData);
+                updatesRequired = true;
+            } else if (currentSegment.segmentCode === 'SEGMENT-PAYMENT-METHOD') {
+                ipaApiclient.updateBillingMethod(dataFieldsMap);
+                updatesRequired = true;
+            else if(
+                currentSegment.segmentCode === 'SEGMENT-PAYMENT-DETAILS' Il
+                currentSegment.segmentCode === 'SEGMENT-PAYMENT-DETAILS-CC'
+            } {
+// update the separate Billing Freq & Amount data fields based on passed in combination Payment-Amount-Freq field
+                const paymentAmountFreg = dataFieldsMap.get(dfi.PaymentAmountFreq)?.value;
+                if (undefined !== paymentAmountFreq){
+                    const components = paymentAmountFreq.split(' '); // value is a "blank-space-
+                    logger.info(
+'BILLING: val: "${paymentAmountFreq}", Cost: ${components[o]}, Freq: ${components[1]}',
+                        { correlationId: corrId }
+                    ];
+                    dataFieldsMap.set(
+                        dfi.BillingFrequency.
+                        new InsuranceAppDataValue(dfi.BillingFrequency, components[1J)
+                    ];
+dataFieldsMap.set(dfi.BillingAmount, new InsuranceAppDataValue(dfi.BillingAmount, components[o]));
+                    // set "Cost" field displayed in Summary Segment
+                    dataFieldsMap.set(
+                         ' FIELD-INSURANCE-PREMIUM-AMOUNT-FREQUENCY',
+                        new InsuranceAppDataValue(
+                             'FIELD-INSURANCE-PREMIUM-AMOUNT-FREQUENCY',
+                            components[o] /* + " " + components[1].toLocaleLowerCase() */
+                        ]
+                    ];
+                    // adjust any "Rider Premium Amount" fields based on the payment frequency
+                    try {
+                        const quote = JsoN.parse(insuranceApp.quoteJsoN);
+insuranceAppService.setRiderPremiumsFromQuote(dataFieldsMap,insuranceApp, quote, corrId);
+                    catch(err){
+logger.error('ERRoR - ${opName} Parsing Quote attached to application: ${err.message}', {
+                            error: err,
+                            appId: insuranceApp.insuranceAppId,
+                            extAppId: insuranceApp.externalAppId,
+                        }};
+                    }
+                }
+
+casUpdateResult = await ipaApiclient.updateBilling(insuranceApp, dataFieldsMap, corrId, logData);
+                updatesRequired = true;
+
+                // check that update did not result in coverage maxed out
+                const appSubstatusLower = insuranceApp.externalAppSubstatus?.toLowerCase();
+                const researchstatusLower = insuranceApp.externalInsuredstatus?.toLowerCase();
+if (appSubstatusLower === 'coveragemaxedout' ll researchstatusLower ==='maxcoveragereached'){
+                    // return 400 w/ resultCode 703
+                    const ageResult = new AppResult(
+                        appResultCode.RC_PAY_DATE_MAX_COVERAGE,
+                         'Pay Date not eligible due to max coverage'
+                    ];
+                    ageResult.setBanner(
+                        bannerType.ERROR,
+                        false,
+                         'Please select another Payment Date',
+'By selecting a payment date after your birthday you have exceeded the maximum coverage limit for that age. Please select another payment date before your upcomingbirthday.',
+                         'FIELD-PAYMENT-DATE',
+                         'Select a payment date before your birthday'
+                    ];
+
+                    insuranceApp.resultCode = ageResult.code;
+                    await insuranceAppRepo.updateInsuranceAppResultCodeAsync(
+                        corrId,
+                        schema,
+                        insuranceApp.insuranceAppId,
+                        insuranceApp.resultCode,
+                        insuranceApp.recordstate,
+                        user
+                    ];
+                    return responseBuilderwithAppResult.BadRequest(res, [], ageResult);
+                }
+            } else if (currentSegment.segmentCode === 'SEGMENT-TL-ADJUST-COVERAGE') {
+const adjustCoverage = dataFieldsMap.get(dfi.CoverageAdjustApproval)?.value?.toLowerCase();
+                logger.info('Adjust Coverage', {
+                    correlationId: corrId,
+                    adjustCoverage,
+                    extAppId: insuranceApp.externalAppId,
+                       .logData,
+                }};
+                if (adjustCoverage === 'true') {
+                    const newCoveragestr = '${dataFieldsMap.get(dfi.AdjustedCoverage)?.value}';
+// parse to number and format back, to include dollar sign and two decimal places
+                    const newCoverageMonthlyPremium = Number.parseFloat(
+                        dataFieldsMap.get(dfi.AdjustedCoverageMonthlyPremium)?.value
+                    ];
+const newCoverageMonthlyPremiumStr = newCoverageMonthlyPremium?.toLocaleString('en-Us', {
+                        style: 'currency',
+                        currency: 'USD',
+                    }};
+
+                    dataFieldsMap.set(
+                        dfi.LifeInsuranceProductCoverage,
+new InsuranceAppDataValue(dfi.LifeInsuranceProductCoverage, newCoveragestr)
+                    ];
+                    dataFieldsMap.set(
+                        dfi.BillingAmount,
+new InsuranceAppDataValue(dfi.BillingAmount, newCoverageMonthlyPremiumStr)
+                    ];
+dataFieldsMap.set(dfi.BillingFrequency, new InsuranceAppDataValue(dfi.BillingFrequency,'Monthly'));
+// fix for Bug 2987357: adjust the current Payment Frequency field value to match the new Billing amount & frequency set
+                    dataFieldsMap.set(
+                        dfi.PaymentAmountFreg.
+new InsuranceAppDataValue(dfi.PaymentAmountFreg, '${newCoverageMonthlyPremiumStr} Monthly')
+                    ];
+                    logger.info('BILLING: Adjust Coverage Values', {
+                        correlationId: corrId,
+                        newCoverage: newCoveragestr,
+                        freq: 'Monthly',
+                        newPremium: newCoverageMonthlyPremiumStr,
+                        extAppId: insuranceApp.externalAppId,
+                           .logData,
+                    }};
+casUpdateResult = await ipaApiclient.updateCoverage(insuranceApp, dataFieldsMap, corrId, logData);
+                    updatesRequired = true;
+                }
+                if (adjustCoverage === 'false'){
+                    // return 400 w/ resultCode 145
+                    const adjustResult = new AppResult(
+                        appResultCode.RC_UNDESIRED_COVERAGE,
+                         'User declined adjusted max coverage amount'
+                    ];
+                    adjustResult.redirect = true;
+                    ((adjustResult.redirectUrl = insuranceApputils.urlwithHttps(
+                        dataFieldsMap.get(dfi.StartAppUrlSource)?.value,
+                         'trustage.com'
+                    ]},
+                        (insuranceApp.resultCode = appResultCode.RC_UNDESIRED_COVERAGE));
+                    insuranceApp.recordState = APP_STATE_CANCELED;
+                    await insuranceAppRepo.updateInsuranceAppResultCodeAsync(
+                        corrId,
+                        schema,
+                        insuranceApp.insuranceAppId,
+                        insuranceApp.resultCode,
+                        insuranceApp.recordstate,
+                        user
+                    ];
+                    return responseBuilderwithAppResult.BadRequest(res, [l, adjustResult);
+                }
+            } else if (currentSegment.segmentCode === 'SEGMENT-REVIEW-APPLICATION') {
+                logger.debug('Review Segment', {
+                    correlationId: corrId,
+                    fieldCnt: req.body?.dataValues.length,
+                    extAppId: insuranceApp.externalAppId,
+                       .logData,
+                }};
+                // if user edited coverage amount, we need to update the CAs app with the new
+                if (req.body?.dataValues.length > 0) {
+                    let coverage: string;
+                    let premium: string;
+                    // eslint-disable-next-line no-restricted-syntax
+                    for (const dataField of req.body.dataValues) {
+                        if (dataField.fieldCode === 'FIELD-INSURANCE-COVERAGE') {
+                            coverage = ‘${dataField.value}';
+                            dataFieldsMap.set(
+                                dfi.LifeInsuranceProductCoverage,
+new InsuranceAppDataValue(dfi.LifeInsuranceProductCoverage, coverage)
+                             };
+                        }
+                          (dataField.fieldCode === 'FIELD-BILLING-AMOUNT') {
+                            premium = ‘${dataField.value}';
+dataFieldsMap.set(dfi.BillingAmount, new InsuranceAppDataValue(dfi.BillingAmount, premium));
+                        }
+                    }
+                    // if user edited coverage amount
+                    if (undefined !== coverage && undefined !== premium) {
+                        const billFreq = dataFieldsMap.get(dfi.BillingFrequency)?.value ??
+                        dataFieldsMap.set(
+                            dfi.PaymentAmountFreq.
+new InsuranceAppDataValue(dfi.PaymentAmountFreq, '$(premium) ${billFreq})
+                        ];
+                        logger.info('BILLING: Adjust Coverage Values', {
+                            correlationId: corrId,
+                            newCoverage: coverage,
+                            billFreq.
+                            newPremium: premium,
+                            extAppId: insuranceApp.externalAppId,
+                               .logData,
+                        }};
+                        casUpdateResult = await ipaApiclient.updateCoverage(
+                            insuranceApp,
+                            dataFieldsMap,
+                            corrId,
+                            logData
+                        ];
+} else if (!updatePermissionsOnTermsSegment &&!updatePermissionsOnHealthSegment){
+                        casUpdateResult = await ipaApiclient.updatePermissions(
+                            insuranceApp,
+                            dataFieldsMap,
+                            corrId,
+                            logData
+                        ];
+                        updatesRequired = true;
+                    }
+// If no coverage change but an unpriced rider now exists (edit from Final Rates),
+                    // recalculate rider premiums and sync billing
+                    const riderProductCode = dataFieldsMap.get(dfi.RiderProductCode(o))?.value;
+                    if (undefined === coverage && riderProductCode !== undefined) {
+                        try {
+                            const quote = JsoN.parse(insuranceApp.quoteJsoN);
+                            insuranceAppService.setRiderPremiumsFromQuote(
+                                dataFieldsMap,
+                                insuranceApp,
+                                quote,
+                                corrId,
+                                logData
+                             };
+                        } catch (err){
+logger.error('ERRoR - Rider Premium recalc on Review: ${err.message}', { error: err });
+                        }
+                        casUpdateResult = await ipaApiclient.updateBilling(
+                            insuranceApp,
+                            dataFieldsMap,
+                            corrId,
+                            logData
+                        ];
+                        updatesRequired = true;
+                    }
+                }
+            else if(
+                currentSegment.segmentCode === 'SEGMENT-APPLICANT-CERTIFICATION' II
+                currentSegment.SegmentCode === 'SEGMENT-STATE-DISCLOSURES' II
+                currentSegment.SegmentCode === 'SEGMENT-VERIFY-DETAILS'
+            } {
+casUpdateResult = await ipaApiclient.updatePermissions(insuranceApp, dataFieldsMap, corrId, logData);
+                updatesRequired = true;
+            } else if (currentSegment.segmentCode === 'SEGMENT-TERMS-AND-CONDITIONS') {
+                casUpdateResult = await ipaApiclient.updateTermsAndConditions(
+                    insuranceApp,
+                    dataFieldsMap,
+                    corrId,
+                    logData
+                };
+                updatesRequired = true;
+            } else if (currentSegment.segmentCode === 'SEGMENT-FINAL-RATE') {
+if(parseDollarString(dataFieldsMap.get(dfi.LifeInsuranceProductCoverage)?.value) <= 5oooo) {
+                    dataFieldsMap.set(
+                        dfi.ShowStoliQuestions,
+                        new InsuranceAppDataValue(dfi.ShowStoliQuestions, 'false')
+); // if sToLI questions were already shown, hide them. if user reverts coverage to above 5ok, user will use verify details segment instead.
+dataFieldsMap.set(dfi.ShowVerifyDetails, new InsuranceAppDataValue(dfi.ShowVerifyDetails, 'false'));
+dataFieldsMap.set(dfi.StoliQuestion1, new InsuranceAppDataValue(dfi.StoliQuestion1, undefined));
+dataFieldsMap.set(dfi.StoliQuestion2, new InsuranceAppDataValue(dfi.StoliQuestion2, undefined));
+dataFieldsMap.set(dfi.StoliQuestion3, new InsuranceAppDataValue(dfi.StoliQuestion3, undefined));
+                else {
+dataFieldsMap.set(dfi.ShowVerifyDetails, new InsuranceAppDataValue(dfi.ShowVerifyDetails, 'true')):
+                }
+// If a rider was added/changed, recalculate rider premiums and update billing total
+const hasRider = dataFieldsMap.get(dfi.RiderProductCode(0))?.value !== undefined;
+                if(hasRider){
+                    try {
+                        const quote = JsoN.parse(insuranceApp.quoteJsoN);
+                        insuranceAppService.setRiderPremiumsFromQuote(
+                            dataFieldsMap,
+                            insuranceApp,
+                            quote,
+                            corrId,
+                            logData
+                        ];
+                    } catch (err){
+logger.error('ERRoR - Parsing Quote for Rider Premium update: ${err.message}', {
+                            error: err,
+                        }};
+                    }
+casUpdateResult = await ipaApiclient.updateBilling(insuranceApp, dataFieldsMap, corrId, logData);
+                    updatesRequired = true;
+                }
+            } else if (currentSegment.segmentCode === 'SEGMENT-AUTHORIZATION') {
+                const authSubmitResult = await authorizationSegmentSubmitHandling(
+                    corrId,
+                    res,
+                    dataFieldsMap,
+                    insuranceApp,
+                    opName,
+                    logData
+                };
+                if (isMicroserviceResponse(authSubmitResult)) {
+                    return authSubmitResult;
+                }
+                if (authSubmitResult !== undefined) {
+                    submitAuthBanner = authSubmitResult;
+                else {
+                    // Update the three fields (RxConsent, eConsent, AuthorizationAgreement)
+casUpdateResult = await updateAuthorizationSegment(insuranceApp, dataFieldsMap, corrId, logData);
+                    updatesRequired = true;
+                }
+            }
+
+            if (updateQuote){
+await insuranceAppService.getQuoteForApp(corrId, dataFieldsMap, insuranceApp, logData);
+            }
+
+            if (casUpdateResult){
+                // if an update call was made for the submitted segment
+                if (appResultCode.RC_SUCCESS === casUpdateResult.appResultCode) {
+                    // check if need to return 4oo Bad Data with redirect settings
+                    insuranceApp.resultCode = casUpdateResult.appResultCode;
+redirectResult = checkCasAppstatuses(insuranceApp, dataFieldsMap, corrId, logData);
+                    logger.info('Update CAs Redirect Result', {
+                        redirectResult,
+                        recordstate: insuranceApp.recordstate,
+                          .logData,
+                    }};
+                else {
+                    insuranceApp.resultCode = casUpdateResult.appResultCode;
+
+                    if (casUpdateResult.appResult.redirect === true) {
+                        redirectResult = casUpdateResult.appResult;
+                    }
+
+// if resultCode is 5oo, general Bad Data, read current app from CAs and extract statuses
+                    if (appResultCode.RC_BAD_DATA === casUpdateResult.appResultCode) {
+                        logger.info('Read app from CAs to check statuses', {
+                            appId: insuranceApp.insuranceAppId,
+                            extAppId: insuranceApp.externalAppId,
+                             resultCode: insuranceApp.resultCode,
+                              ..logData,
+                        }};
+redirectResult = checkCasAppstatuses(insuranceApp, dataFieldsMap, corrId, logData);
+                        logger.info('Read CAs App Redirect Result', {
+                             redirectResult,
+                             recordstate: insuranceApp.recordstate,
+                                logData,
+                        }};
+                    }
+
+                    // save resultCode in insuranceApp record
+                    await insuranceAppRepo.updateInsuranceAppResultCodeAsync(
+                        corrId,
+                        schema,
+                        insuranceApp.insuranceAppId,
+                        insuranceApp.resultCode,
+                        insuranceApp.recordstate,
+                        user
+                    ];
+
+// if no redirect from reading current CAs app, return the 4oo Bad Data with banner settings
+                    if (undefined === redirectResult) {
+                        return responseBuilderwithAppResult.BadRequest(
+                             res,
+                             [casUpdateResult.apiError],
+                            casUpdateResult.appResult
+                        ];
+                    }
+                }
+            }
+        }
+
+        const currUnderwritingstatus = insuranceApp.externalUnderwritingstatus;
+        if (prevUnderwritingstatus !== currUnderwritingstatus) {
+            underwritingstatusChanged = true;
+        }
+
+        I/ update the "Progress" component to set the current segment to the next segment
+        logger.info('${opName} InsuranceApp Progress: ${insuranceApp.progressJsoN}', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceFormId,
+            insuranceFormName,
+            insuranceAppId: insuranceApp.insuranceAppId,
+        }];
+
+        const segmentLocator: SegmentLocator = new SegmentLocator(requestContext.insuranceApp,
+const segmentNavigator: SegmentNavigator = new SegmentNavigator(requestContext, segmentLocator);
+        let navigatorResponse: SegmentNavigatorResponse I SegmentNavigatorErrorResponse;
+
+updatesRequired = updatesRequired ll (navigationRequest.dataValues && navigationRequest.dataValues.length > 0);
+
+        // Workaround for errant Veracode rule
+        const dfMap = new SimpleMap<InsuranceAppDataValue>(dataFieldsMap):
+
+        switch (navigationRequest.action) {
+            case ACTION_JUMP_TO:
+                navigatorResponse = await segmentNavigator.jumpTo(
+                    navigationRequest.requestedSection,
+                    navigationRequest.requestedSegment
+                };
+                break;
+            case ACTION_FORWARD:
+                navigatorResponse = await segmentNavigator.goToNext(
+                    navigationRequest.currentSection,
+                    navigationRequest.currentSegment,
+                    dfMap,
+                    updatesRequired
+                };
+                break;
+            case ACTION_BACK:
+                navigatorResponse = await segmentNavigator.goToPrevious(
+                    navigationRequest.currentSection,
+                    navigationRequest.currentSegment
+                };
+                break;
+            case ACTION_SEEK_TO_END:
+                navigatorResponse = await segmentNavigator.seekToEnd(
+                    navigationRequest.currentSection,
+                    navigationRequest.currentSegment,
+                    dfMap,
+                    updatesRequired
+                };
+                break;
+            default:
+        }
+
+        if (isNavigatorErrorResponse(navigatorResponse))
+            return responseBuilder.BadRequest(res, [
+                new ApiError(navigatorResponse.errorCode, navigatorResponse.errorMessage),
+            ]];
+        }
+
+        const newProgress: Progress = await progressUpdater.updateProgress(
+            requestContext,
+            navigatorResponse.traversalSequence,
+            navigatorResponse.nextSegment,
+            true,
+            dataFieldsMap,
+            segmentNavigator
+        };
+
+        let progressSet = false;
+        if (navigationRequest.mode === MODE_SAVE) {
+            insuranceApp.progress = newProgress;
+            insuranceApp.progressJsoN = jsonutil.asJsonstring(newProgress);
+            progressSet = true;
+        }
+
+        const saveRequired: boolean = navigationRequest.mode === MoDE_SAvE && updatesRequired;
+
+        if (saveRequired){
+            const saveResult = await saveUpdates(requestContext, dataFieldsMap, req, res):
+            if (isMicroserviceResponse(saveResult)) {
+                return saveResult;
+            }
+        }
+
+// determine if the segment should be read-only based on complete status and eligible segment codes
+        const { nextSegment } = navigatorResponse;
+        let readonly = false;
+        if (nextSegment){
+            if(
+                nextSegment.isComplete &&
+READ_ONLY_ON_COMPLETE_SEGMENTS.includes(nextSegment.segmentCode as ReadonlySegmentCode)
+            } {
+                readonly = true;
+            }
+            nextSegment.readonly = readonly;
+        }
+
+        let voicesignaturestatusUpdatedFromQuery = false;
+
+        if (redirectResult)
+            return responseBuilderwithAppResult.BadRequest(res, [l, redirectResult);
+        }
+         // Run completeness check unconditionally for SEGMENT-VOICE-SIGNATURE so that
+        // clicking "Save and Continue" without any field changes is still blocked when
+        // no completed voice recording has been received for the active session.
+const isVoiceSignatureSegment = currentSegment.segmentCode === 'SEGMENT-VoICE-SIGNATURE';
+        if (updatesRequired ll isVoicesignatureSegment) {
+            if (isVoicesignatureSegment) {
+const voiceSignatureId = '${dataFieldsMap.get(dfi.VoiceSignatureID)?.value ??-'}'.trim();
+const callbackstatus ='${dataFieldsMap.get(dfi.VoiceSignatureCallbackstatus)?.value ?? '}'.trim();
+const authstatus = '${dataFieldsMap.get(dfi.VoiceSignaturestatus)?.value ??-'}'.trim();
+                const hasCompletedVoiceRecording =
+                    callbackstatus === VoiceSessionEventType.VoiceRecordingComplete ll
+                    callbackStatus === VoiceSessionEventType.DocumentSignaturesComplete ll
+                    authstatus === VoiceSessionEventType.VoiceRecordingComplete Il
+                    authstatus === VoiceSessionEventType.DocumentSignaturesComplete;
+
+                // If a voice session exists but callback/auth status isn't complete yet,
+                // query voice API once to pull latest status before blocking navigation.
+                if (voiceSignatureId.length > 0 && !hasCompletedVoiceRecording) {
+// Retry logic: attempt to get voice session status with one retry on failure
+                    let retryCount = o;
+                    const maxRetries = 1;
+                    let voiceSessionsuccess = false;
+
+                    // eslint-disable-next-line no-await-in-loop
+                    while (retryCount <= maxRetries && !voiceSessionSuccess) {
+                        try {
+                            logger.info(
+'INFo - updateInsuranceApp - Querying voice session API for completeness check (attempt ${retryCount + 1})',
+                                {
+                                    correlationId: corrId,
+                                    voiceSignatureId,
+                                     retryCount,
+                                      ..logData,
+                                 }
+                             };
+
+                            // eslint-disable-next-line no-await-in-loop
+                            const voiceSessionResp: any = await ipaApiclient.getVoiceSession(
+                                insuranceApp,
+                                dataFieldsMap,
+                                corrId,
+                                logData
+                             };
+const voiceSessionPayload = voiceSessionResp?.payload ?? voiceSessionResp;
+const voiceSessionstatus = '${voiceSessionPayload?.status ??-'}'.toupperCase();
+const voiceSessionSubstatus = '${voiceSessionPayload?.substatus ??-'}'.toupperCase();
+
+logger.info('INFo - updateInsuranceApp - Voice session API response received',{
+                                correlationId: corrId,
+                                voiceSignatureId,
+                                voiceSessionstatus,
+                                voiceSessionSubstatus,
+                                 retryCount,
+                                  .logData,
+                            }];
+
+if (isVoiceSessionRecordingComplete(voiceSessionstatus, voiceSessionSubstatus)){
+                                dataFieldsMap.set(
+                                    dfi.VoiceSignatureCallbackstatus,
+                                    new InsuranceAppDataValue(
+                                         dfi.VoiceSignatureCallbackstatus,
+                                        VoiceSessionEventType.VoiceRecordingComplete
+                                     ]
+                                 };
+                                dfMap.set(
+                                    dfi.VoiceSignatureCallbackstatus,
+                                    new InsuranceAppDataValue(
+                                         dfi.VoiceSignatureCallbackstatus,
+                                        VoiceSessionEventType.VoiceRecordingComplete
+                                     ]
+                                 };
+                                voiceSignaturestatusUpdatedFromQuery = true;
+                                logger.info(
+'INFo - updateInsuranceApp - Voice recording confirmed complete via API query',
+                                     {
+                                         correlationId: corrId,
+                                         voiceSignatureId,
+                                         voiceSessionstatus,
+                                         voiceSessionSubstatus,
+                                         retryCount,
+                                           .logData,
+                                     }
+                                 };
+                            }
+voiceSessionsuccess = true; // Don't retry if we got a valid response
+                        } catch (voiceSessionErr) {
+                             retryCount++;
+                            logger.warn(
+'wARN - updateInsuranceApp - Failed to refresh voice session status (attempt ${retryCount})',
+                                {
+                                    correlationId: corrId,
+                                    error: voiceSessionErr?.message,
+                                     retryCount,
+                                    willRetry: retryCount <= maxRetries,
+                                       .logData,
+                                 }
+                             };
+
+                            // Wait 2 seconds before retrying
+                            if (retryCount <= maxRetries) {
+// eslint-disable-next-line no-await-in-loop, no-promise-executor-return
+                                await new Promise((resolve) => {
+                                     setTimeout(resolve, 2000);
+                                 }];
+                            }
+                        }
+                    }
+                }
+            }
+
+            const customCompleteness = customCompletenessEvaluator.segmentIsComplete(
+                requestContext,
+                currentSegment.segmentJsonobj.
+                dfMap
+            };
+            if (!customCompleteness.isComplete && customCompleteness.appResult) {
+return responseBuilderwithAppResult.BadRequest(res, [], customCompleteness.appResult);
+            }
+        }
+
+        // The voice session API check happens after the first save point above.
+// Persist callback status updates discovered here so DB reflects completion immediately.
+        if (navigationRequest.mode === MoDE_SAvE && voiceSignatureStatusUpdatedFromQuery) {
+const postQuerySaveResult = await saveUpdates(requestContext, dataFieldsMap, req, res);
+            if (isMicroserviceResponse(postQuerySaveResult)) {
+                return postQuerySaveResult:
+            }
+        }
+
+        if (!progressSet) {
+            // set the new progress object AFTER saving the insurance app record if mode is NoT
+            insuranceApp.progress = newProgress;
+            insuranceApp.progressJsoN = jsonutil.asJsonstring(newProgress);
+        }
+
+// Handle authorization segment BEFoRE building the response so access code/number arepopulated
+        let authBanner: BannerNotification I undefined;
+        if (navigatorResponse.nextSegment?.segmentCode === 'SEGMENT-AUTHORIZATION') {
+            const authSegmentResult = await authorizationSegmentHandling(
+                requestContext,
+                req,
+                res,
+                corrId,
+                dataFieldsMap,
+                insuranceApp,
+                logData
+            };
+            if (isMicroserviceResponse(authSegmentResult)) {
+                return authSegmentResult;
+            }
+            if (authSegmentResult !== undefined) {
+                authBanner = authSegmentResult;
+            }
+        }
+
+        // build response that includes the current segment and any completed segments
+        const respBody = await buildResponseFromInsuranceApp(
+            requestContext,
+            navigatorResponse,
+            dataFieldsMap,
+            underwritingStatusChanged
+        };
+
+        if (authBanner !== undefined) {
+            respBody.externalApp.banners?.push(authBanner);
+        }
+
+        if (submitAuthBanner !== undefined) {
+            respBody.externalApp.banners?.push(submitAuthBanner);
+        }
+
+return responseBuilder.Ok(res, await decryptNavigationRequestResponse(corrId, requestContext.jwt, respBody));
+    } catch (err) {
+        if (err.message?.toLowerCase()?.includes('converting data')) {
+            logger.warn('wARN - $opName} Error: ${err.message}', {
+                correlationId: corrId,
+                actorId: user,
+                tenantId,
+                schema,
+            }];
+return responseBuilder.BadRequest(res, [new ApiError('ERR_INVALID_DATA', err.message)J);
+        }
+        if (err.message?.toLowerCase()?.includes('invalid number')) {
+            logger.warn('wARN - $opName} Error: ${err.message}', {
+                correlationId: corrId,
+                actorId: user,
+                tenantId,
+                schema,
+            }];
+return responseBuilder.BadRequest(res, [new ApiError('ERR_INVALID_DATA', err.message)J);
+        }
+        logger.error('ERRoR - ${opName} Error: ${err.message}', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            error: err,
+            errorCode:'ERR_UPDATE_APP_SEGMENT_DATA',
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+[>>
+* This method is used by both the Direct-To-Consumer and Agent-Assisted
+   experiences to read an insurance application. AA applications will NoT have a
+* session token generated for them and can only be read by agents from the same
+   organization (checked via partner contract number in application data
+* fields), while DTc applications require a session token that must match the
+  one stored on the application record.
+   @param req
+   @param res
+   @param appExperience
+   @param opName
+   @param logData
+* @returns
+>[
+export const readInsuranceApp = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse,
+    appExperience: AppExperience, // "DTc" or "AA"
+    opName: string.
+    logData: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = logData.correlationId as string;
+    const tenantId = logData.tenantId as string;
+    let insuranceAppId = logData.insuranceAppId as string;
+    const redirectId = logData.redirectId as string:
+    const schema = logData.schema as string;
+    const user = (logData.agentId as string) ?? 'Trustage';
+
+    try {
+        logData = {
+               logData,
+        };
+
+        if (redirectId !== undefined) {
+const captcha = await checkCaptcha(corrId, req, res, appExperience, CaptchaAction.READ, undefined, logData);
+            if (isMicroserviceResponse(captcha)) {
+                return captcha;
+            }
+        }
+
+        const insuranceAppResult = await getInsuranceAppFromRepo(
+            res,
+            corrId,
+            insuranceAppId,
+            false,
+            logData,
+            undefined,
+            redirectId
+        };
+        if (isMicroserviceResponse(insuranceAppResult))
+            return insuranceAppResult;
+        }
+        if (!insuranceAppId)
+            insuranceAppId = insuranceAppResult.insuranceAppId;
+        }
+        const insuranceApp = insuranceAppResult;
+
+        // validate session or agent authentication and authorization to access this application
+        const authValidation = validateSessionAuthentication(
+            appExperience,
+            insuranceApp,
+            logData,
+            opName,
+            res,
+undefined === redirectId // only validate session authentication for non-redirect reads, as redirect flow does not include session token
+        };
+        if (authValidation){
+            return authValidation;
+        }
+
+        if (insuranceApputils.isAppExpired(insuranceApp))
+await insuranceAppRepo.updateInsuranceAppstateAsync(corrId, schema, insuranceApp, 'Expired', user);
+            return responseBuilder.NotFound(res);
+        }
+
+        const insuranceFormId = insuranceApp.insuranceForm.formId;
+const insuranceFormName = '${insuranceApp.insuranceForm.formName}, ${insuranceApp.insuranceForm.formVersion}';
+        logger.debug('Read $insuranceApp.segments.length) segments from database', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceFormId,
+            insuranceFormName,
+            insuranceAppId: insuranceApp.insuranceAppId,
+        }];
+
+        // parse the JsoN structure of each segment to inflate into objects
+        insuranceAppControllerUtils.inflateSegments(corrId, insuranceApp.segments, logData):
+        logger.debug('Inflated segments', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceFormId,
+            insuranceFormName,
+            insuranceAppId: insuranceApp.insuranceAppId,
+        }];
+
+        // build a map of the existing insurance application data fields
+const dataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(corrId, insuranceApp);
+
+        logger.debug('DataFieldsMap built from InsuranceApp', {
+            correlationId: corrId,
+            dataFieldsMapSize: dataFieldsMap.size,
+            hasApplicationExperienceField: dataFieldsMap.has(dfi.ApplicationExperience),
+            applicationExperienceValue: dataFieldsMap.get(dfi.ApplicationExperience)?.value,
+            insuranceAppDataValuesLength: insuranceApp.insuranceAppDataValues?.length,
+        }];
+
+        // validate agent organization authorization for AA experiences
+        const orgValidation = validateAgentorganizationAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if (orgValidation){
+            return orgValidation;
+        }
+
+        // validate agent license authorization for AA experiences
+        const licenseValidation = await validateAgentLicenseAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if (licenseValidation){
+            return licenseValidation;
+        }
+
+        const lifeAppstatus = insuranceApp.externalAppstatus.toLocaleLowerCase();
+        const lifeAppSubstatus = insuranceApp.externalAppSubstatus.toLocaleLowerCase();
+        const prevResultCode = insuranceApp.resultCode;
+        const prevRecordstate = insuranceApp.recordstate;
+        const prevUnderwritingstatus = insuranceApp.externalUnderwritingstatus;
+        const prevBillingstatus = insuranceApp.externalBillingstatus;
+        const prevInsuredstatus = insuranceApp.externalInsuredstatus;
+
+        logger.debug('application status',
+            lifeAppstatus,
+            lifeAppSubstatus,
+            lifeAppId: insuranceApp.externalAppId,
+              .logData,
+        }];
+        if(
+            lifeAppstatus === 'inprogress' ll
+            lifeAppstatus === 'pending' |l
+            lifeAppSubstatus === 'inprogress' ll
+            lifeAppSubstatus === 'pending' |l
+            lifeAppSubstatus === 'approved'
+        } {
+            logger.info('Reading latest application settings from CAs', {
+                lifeAppstatus,
+                lifeAppSubstatus,
+                appId: insuranceApp.insuranceAppId,
+                lifeAppId: insuranceApp.externalAppId,
+                    logData,
+            }];
+            // read app from CAs to see if status has changed
+            await ipaApiclient.readCurrentCasApp(insuranceApp, dataFieldsMap, corrId, logData);
+        }
+
+const redirectResult = checkCasAppStatuses(insuranceApp, dataFieldsMap, corrId, logData);
+        if (undefined !== redirectResult?.code) {
+            insuranceApp.resultCode = redirectResult.code;
+        } else if (insuranceApp.externalAppstatus?.toLowerCase() === 'approved') {
+            insuranceApp.resultCode = appResultCode.RC_sUCCEsS;
+            insuranceApp.recordState = APP_STATE_SUCCESS;
+        else if (insuranceApp.externalAppstatus?.toLowerCase() === 'pending') {
+            insuranceApp.resultCode = appResultCode.RC_PENDING;
+            insuranceApp.recordState = APP_STATE_PENDING;
+        }
+
+        const currUnderwritingstatus = insuranceApp.externalUnderwritingstatus;
+        const currBillingstatus = insuranceApp.externalBillingstatus;
+        const currInsuredstatus = insuranceApp.externalInsuredstatus;
+
+        const externalstatusChanged =
+            lifeAppstatus !== insuranceApp.externalAppstatus.toLocaleLowerCase() ll
+            lifeAppSubstatus !== insuranceApp.externalAppSubstatus.toLocaleLowerCase() ll
+            prevUnderwritingstatus !== currUnderwritingstatus ll
+            prevInsuredstatus !== currInsuredstatus ll
+            prevBillingstatus !== currBillingstatus;
+
+        // if status changed, save changes in database
+        if (externalstatusChanged){
+insuranceAppControllerUtils.reattachDataFieldsToInsuranceApplication(corrId,insuranceApp, dataFieldsMap);
+
+            logger.info('Saving new application statuses from CAs', {
+                prevstatus: lifeAppstatus,
+                currStatus: insuranceApp.externalAppstatus,
+                prevSubstatus: lifeAppSubstatus,
+                currSubstatus: insuranceApp.externalAppSubstatus,
+                prevUnderwritingstatus,
+                currUnderwritingstatus,
+                prevBillingstatus,
+                currBillingStatus,
+                prevInsuredstatus,
+                currInsuredstatus,
+                prevResultCode,
+                currResultCode: insuranceApp.resultCode,
+                prevRecordstate,
+                currRecordstate: insuranceApp.recordstate,
+                appId: insuranceApp.insuranceAppId,
+                lifeAppId: insuranceApp.externalAppId,
+                   logData,
+            }];
+await insuranceAppRepo.updateInsuranceAppFromLifeAsync(corrId, schema, insuranceApp):
+        }
+
+        if (redirectResult){
+            return responseBuilderwithAppResult.BadRequest(res, [], redirectResult);
+        }
+
+        const requestContext: RequestContext = {
+            corrId,
+            insuranceApp,
+            tenantId,
+            jwt: getJwt(req),
+            contractNumber: getContractNumberFromJwt(),
+            originalDataFields: undefined,
+            schema,
+        };
+
+        // log enough details about the request to fully reproduce it for diagnostic purposes
+        logDiagnosticDetails(requestContext):
+
+        insuranceAppControllerUtils.inflateProgress(corrId, insuranceApp):
+        const { currentsection } = insuranceApp.progress;
+        const { currentsegment } = insuranceApp.progress;
+
+const segmentLocator: SegmentLocator = new SegmentLocator(requestContext.insuranceApp,dataFieldsMap);
+const segmentNavigator: SegmentNavigator = new SegmentNavigator(requestContext, segmentLocator);
+
+        const navigatorResponse: SegmentNavigatorResponse I SegmentNavigatorErrorResponse =
+            segmentNavigator.getNavSettingsForCurrentSegment(currentSection, currentSegment);
+
+        if (isNavigatorErrorResponse(navigatorResponse)) {
+            return responseBuilder.BadRequest(res, [
+                new ApiError(navigatorResponse.errorCode, navigatorResponse.errorMessage),
+            ]];
+        }
+
+        const storedAppExperience = dataFieldsMap.get(dfi.ApplicationExperience)?.value;
+        const actualAppExperience = storedAppExperience ?? appExperience;
+        let resumeVoiceDecision: VoiceSignatureResumeDecision I undefined;
+        let voiceOverrideApplied = false;
+        if (actualAppExperience === AppExperience.AGENT_ASSISTED) {
+            resumeVoiceDecision = evaluateVoiceSignatureResumeDecision(
+                appExperience,
+                redirectId,
+                insuranceApp,
+                dataFieldsMap,
+                corrId,
+                logData
+            };
+
+            if(
+                shouldApplyVoicesignatureOverride(
+                    resumeVoiceDecision,
+                    insuranceApp.recordstate,
+                    insuranceApp,
+                    corrId,
+                    logData
+                }
+            } {
+const voiceSignatureSegment = findVoicesignatureSegment(insuranceApp, corrId, logData);
+                if (voicesignatureSegment) {
+                    voiceOverrideApplied = overridewithVoiceSignatureSegment(
+                        navigatorResponse,
+                        voiceSignatureSegment,
+                        corrId,
+                        logData
+                    ];
+                }
+            }
+        }
+
+// Update progress first so that if saveUpdates is called (e.g. via handleVoiceSessionForOverride
+// or the explicit save below), the DB reflects the voice sig position - not the staleprior segment.
+// This ensures page refreshes naturally return the voice sig segment via normal progress-based navigation.
+        const allowUpdates = true;
+        const newProgress: Progress = await progressUpdater.updateProgress(
+            requestContext,
+            navigatorResponse.traversalSequence,
+            navigatorResponse.nextSegment,
+            allowUpdates,
+            dataFieldsMap,
+            segmentNavigator
+        };
+        insuranceApp.progress = newProgress;
+        insuranceApp.progressJsoN = JsoN.stringify(newProgress);
+
+        if ((voiceOverrideApplied) {
+const regenerateVoiceSessionId = resumeVoiceDecision?.regenerateVoiceSessionId ?? false;
+            const voiceSessionOverrideResult = await handleVoiceSessionForOverride(
+                regenerateVoiceSessionId,
+                dataFieldsMap,
+                insuranceApp,
+                requestContext,
+                corrId,
+                logData,
+                { req, res }
+            };
+            if (isMicroserviceResponse(voiceSessionOverrideResult)) {
+                return voiceSessionoverrideResult;
+            }
+// For complete recordings (no session regeneration), handleVoiceSessionForOverride is a no-op,
+// so explicitly persist the updated voice-sig progress position to the database here.
+            if (!regenerateVoiceSessionId) {
+                const saveResult = await saveUpdates(requestContext, dataFieldsMap, req, res):
+                if (isMicroserviceResponse(saveResult)) {
+                    return saveResult;
+                }
+            }
+        }
+
+// Handle authorization segment BEFoRE building the response so access code/number arepopulated
+        let authBanner: BannerNotification I undefined;
+        if (navigatorResponse.nextSegment?.segmentCode === 'SEGMENT-AUTHORIZATION') {
+            const authSegmentResult = await authorizationSegmentHandling(
+                requestContext,
+                req.
+                res,
+                corrId,
+                dataFieldsMap,
+                insuranceApp,
+                logData
+            };
+            if (isMicroserviceResponse(authSegmentResult)) {
+                return authsegmentResult;
+            }
+            if (authSegmentResult !== undefined) {
+                authBanner = authSegmentResult;
+            }
+        }
+
+        // build response that includes the current segment
+const respBody = await buildResponseFromInsuranceApp(requestContext, navigatorResponse,dataFieldsMap, false);
+
+        if (authBanner !== undefined) {
+            respBody.externalApp.banners?.push(authBanner);
+        }
+
+        setFirstSectionAndSegmentNumbers(respBody);
+
+return responseBuilder.Ok(res, await decryptNavigationRequestResponse(corrId, requestContext.jwt, respBody));
+    } catch (err){
+        if (err.message?.toLowerCase()?.includes('converting data')) {
+            logger.warn('wARN - ${opName} Error: ${err.message}', {
+                correlationId: corrId,
+                actorId: user,
+                tenantId,
+                schema,
+            }];
+return responseBuilder.BadRequest(res, [new ApiError('ERR_INVALID_DATA', err.message)J);
+        }
+        if (err.message?.toLowerCase()?.includes('invalid number')) {
+            logger.warn('wARN - ${opName} Error: ${err.message}', {
+                correlationId: corrId,
+                actorId: user,
+                tenantId,
+                schema,
+            }];
+return responseBuilder.BadRequest(res, [new ApiError('ERR_INVALID_DATA', err.message)J);
+        }
+        logger.error('ERRoR - ${opName} Error: ${err.message}', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            error: err,
+            errorCode: 'ERR_READ_APP',
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+[>>
+* This method is used by both the Direct-To-Consumer and Agent-Assisted
+* experiences to read the quote from an insurance application. AA applications
+* will NoT have a session token generated for them and can only be read by
+   agents from the same organization (checked via partner contract number in
+* application data fields), while DTc applications require a session token that
+* must match the one stored on the application record.
+   @param res
+   @param appExperience
+   @param opName
+   @param logData
+   @returns
+>[
+export const readInsuranceAppQuote = async (
+    res: MicroserviceResponse,
+    appExperience: AppExperience, // "DTc" or "AA"
+    opName: string.
+    logData: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = logData.correlationId as string;
+    const tenantId = logData.tenantId as string;
+    const insuranceAppId = logData.insuranceAppId as string;
+    const schema = logData.schema as string;
+    const user = (logData.agentId as string) ?? 'Trustage';
+
+    try {
+        logData = {
+                logData,
+        };
+
+        // if Insurance App does not exist, return 4o4 Not Found
+const insuranceAppResult = await getInsuranceAppFromRepo(res, corrId, insuranceAppId, false, logData);
+        if (isMicroserviceResponse(insuranceAppResult)) {
+            return insuranceAppResult as MicroserviceResponse;
+        }
+        const insuranceApp = insuranceAppResult as InsuranceApplication;
+
+        // validate session or agent authentication and authorization to access this application
+const authValidation = validateSessionAuthentication(appExperience, insuranceApp, logData, opName, res);
+        if (authValidation){
+            return authValidation;
+        }
+
+        let quote: any;
+        if (undefined !== insuranceApp.quoteJsoN) {
+            quote = JsoN.parse(insuranceApp.quoteJsoN);
+        }
+
+        // build a map of the existing insurance application data fields
+const dataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(corrId, insuranceApp):
+
+        // validate agent organization authorization for AA experiences
+        const orgValidation = validateAgentorganizationAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if (orgValidation){
+            return orgValidation;
+        }
+
+        // validate agent license authorization for AA experiences
+        const licenseValidation = await validateAgentLicenseAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+           (licenseValidation){
+            return licenseValidation;
+        }
+
+        const maxCoverageDF = dataFieldsMap.get(dfi.LifeInsuranceProductMaxCoverage);
+        const minCoverageDF = dataFieldsMap.get(dfi.LifeInsuranceProductMinCoverage);
+
+        const response = {
+            appId: insuranceAppId,
+            maximumApplicationCoverage: maxCoverageDF?.value,
+            minimumApplicationCoverage: minCoverageDF?.value,
+            quote,
+        };
+
+        return responseBuilder.Ok(res, response);
+    } catch (err){
+        logger.error('ERRoR - getInsuranceAppQuote Error: ${err.message}',
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            error: err,
+            errorCode: 'ERR_GET_APP_QUOTE',
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+[>>
+* This method is used by both the Direct-To-Consumer and Agent-Assisted
+* experiences to read the summary information for an insurance application. AA
+* applications will NoT have a session token generated for them and can only be
+* read by agents from the same organization (checked via partner contract
+* number in application data fields), while DTc applications require a session
+* token that must match the one stored on the application record.
+   @param req
+   @param res
+   @param appExperience
+   @param opName
+   @param logData
+   @returns
+>[
+export const readInsuranceAppSummary = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse,
+    appExperience: AppExperience, // "DTc" or "AA"
+    opName: string.
+    logData: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = logData.correlationId as string;
+    const insuranceAppId = logData.insuranceAppId as string;
+    const schema = logData.schema as string;
+    let underwritingstatusChanged = false;
+
+    try {
+        // if Insurance App does not exist, return 4o4 Not Found
+const insuranceAppResult = await getInsuranceAppFromRepo(res, corrId, insuranceAppId, false, logData);
+        if (isMicroserviceResponse(insuranceAppResult)) {
+            return insuranceAppResult as MicroserviceResponse;
+        }
+        const insuranceApp = insuranceAppResult as InsuranceApplication;
+
+        // validate session or agent authentication and authorization to access this application
+const authValidation = validateSessionAuthentication(appExperience, insuranceApp, logData, opName, res);
+        if (authValidation){
+            return authValidation;
+        }
+
+// verify that the insurance application has not expired due to inactivity, otherwise return 404 Not Found
+        if (insuranceApputils.isAppExpired(insuranceApp)) {
+await insuranceAppRepo.updateInsuranceAppstateAsync(corrId, schema, insuranceApp, 'Expired', +');
+            return responseBuilder.NotFound(res);
+        }
+
+        // build a map of the existing insurance application data fields
+const dataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(corrId, insuranceApp);
+
+        // validate agent organization authorization for AA experiences
+        const orgValidation = validateAgentorganizationAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if (orgValidation){
+            return orgValidation;
+        }
+
+        // validate agent license authorization for AA experiences
+        const licenseValidation = await validateAgentLicenseAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if ((licenseValidation){
+            return licenseValidation;
+        }
+
+        const lifeAppstatus = insuranceApp.externalAppstatus.toLocaleLowerCase();
+        const lifeAppSubstatus = insuranceApp.externalAppSubstatus.toLocaleLowerCase();
+        const prevResultCode = insuranceApp.resultCode;
+        const prevRecordstate = insuranceApp.recordstate;
+        const prevUnderwritingstatus = insuranceApp.externalUnderwritingstatus;
+        const prevBillingstatus = insuranceApp.externalBillingstatus;
+        const prevInsuredstatus = insuranceApp.externalInsuredstatus;
+
+        logger.debug('application status',
+            lifeAppstatus,
+            lifeAppSubstatus,
+            lifeAppId: insuranceApp.externalAppId,
+             ..logData,
+        }];
+
+        if (prevRecordState === APP_STATE_RATE_LIMIT_REACHED) {
+            insuranceApp.resultCode = appResultCode.RC_MAX_BILL_VERIFY;
+            insuranceApp.recordState = APP_STATE_RATE_LIMIT_REACHED;
+        } else if (
+            lifeAppstatus === 'inprogress' |l
+            lifeAppStatus === 'pending' |l
+            lifeAppSubstatus === 'inprogress' ll
+            lifeAppSubstatus === 'pending' |l
+            lifeAppSubstatus === 'approved'
+        } {
+            logger.info('Reading latest application settings from CAs', :
+                lifeAppstatus,
+                lifeAppSubstatus,
+                appId: insuranceApp.insuranceAppId,
+                lifeAppId: insuranceApp.externalAppId,
+                   .logData,
+            }];
+            // read app from CAs to see if status has changed
+            await ipaApiclient.readCurrentCasApp(insuranceApp, dataFieldsMap, corrId, logData);
+            // determine the result code
+const redirectResult = checkCasAppstatuses(insuranceApp, dataFieldsMap, corrId, logData);
+            if (undefined !== redirectResult?.code) {
+                insuranceApp.resultCode = redirectResult.code;
+            } else if (insuranceApp.externalAppstatus?.toLowerCase() === 'approved') {
+                insuranceApp.resultCode = appResultCode.RC_sUCCESS;
+                insuranceApp.recordState = APP_STATE_SUCCESS;
+            } else if (insuranceApp.externalAppstatus?.toLowerCase() === 'pending') {
+                insuranceApp.resultCode = appResultCode.RC_PENDING;
+                insuranceApp.recordState = APP_STATE_PENDING;
+            }
+
+            const currUnderwritingstatus = insuranceApp.externalUnderwritingstatus;
+            const currBillingstatus = insuranceApp.externalBillingstatus;
+            const currInsuredstatus = insuranceApp.externalInsuredstatus;
+            if (prevUnderwritingstatus !== currUnderwritingstatus) {
+                underwritingstatusChanged = true;
+            }
+
+            const externalstatusChanged =
+                lifeAppstatus !== insuranceApp.externalAppStatus.toLocaleLowerCase() Il
+                lifeAppSubstatus !== insuranceApp.externalAppSubstatus.toLocaleLowerCase() ll
+                prevUnderwritingstatus !== currUnderwritingstatus Il
+                prevInsuredstatus !== currInsuredstatus l
+                prevBillingstatus !== currBillingStatus;
+
+            // if status changed, save changes in database
+            if ((externalstatusChanged) {
+                insuranceAppControllerUtils.reattachDataFieldsToInsuranceApplication(
+                    corrId,
+                    insuranceApp,
+                    dataFieldsMap
+                };
+                logger.info('Saving new application statuses from CAs',
+                    prevstatus: lifeAppstatus,
+                    currstatus: insuranceApp.externalAppstatus,
+                    prevSubstatus: lifeAppsubstatus,
+                    currSubstatus: insuranceApp.externalAppSubstatus,
+                    prevUnderwritingstatus,
+                    currUnderwritingstatus,
+                    prevBillingstatus,
+                    currBillingstatus,
+                    prevInsuredstatus,
+                    currInsuredstatus,
+                    prevResultCode,
+                    currResultCode: insuranceApp.resultCode,
+                    prevRecordstate,
+                    currRecordstate: insuranceApp.recordstate,
+                    appId: insuranceApp.insuranceAppId,
+                    lifeAppId: insuranceApp.externalAppId,
+                        logData,
+                }};
+await insuranceAppRepo.updateInsuranceAppFromLifeAsync(corrId, schema, insuranceApp);
+            }
+        }
+
+        // if application still contains any sensitive payment data, clear it
+        if(
+            undefined !== dataFieldsMap.get(dfi.EncryptedBillingAccountNumber) ll
+            undefined !== dataFieldsMap.get(dfi.CreditCardPaymentEncryptedReferenceNumber)
+        } {
+            try {
+                logger.info('NoTE - Clearing sensitive fields from application', {
+                    appId: insuranceApp.insuranceAppId,
+                    lifeAppId: insuranceApp.externalAppId,
+                       .logData,
+                }};
+                dataFieldsMap.delete(dfi.EnteredBillingAccountNumber);
+                dataFieldsMap.delete(dfi.EncryptedBillingAccountNumber);
+                dataFieldsMap.delete(dfi.CreditCardPaymentTokenId);
+                dataFieldsMap.delete(dfi.CreditCardPaymentCustomerReferenceNumber);
+                dataFieldsMap.delete(dfi.CreditCardPaymentEncryptedReferenceNumber);
+                insuranceAppControllerUtils.reattachDataFieldsToInsuranceApplication(
+                    corrId,
+                    insuranceApp,
+                    dataFieldsMap
+                };
+                const now = insuranceApputils.makeSubmittedDate();
+                const user = getUserFromJwt(); // if available/provided
+await insuranceAppRepo.updateInsuranceAppAsync(corrId, schema, insuranceApp, user, now);
+            catch (updateError){
+logger.error('ERRoR - Clearing sensitive fields from application: ${updateError.message}', {
+                    appId: insuranceApp.insuranceAppId,
+                    lifeAppId: insuranceApp.externalAppId,
+                    error: updateError,
+                       .logData,
+                }};
+            }
+        }
+
+        const resp = {
+            appId: insuranceApp.insuranceAppId,
+            coreProductId: insuranceApp.coreProduct.productId,
+            coreProductName: insuranceApp.coreProduct.name,
+            coreProductType: insuranceApp.coreProduct.type,
+            coreProductSubType: insuranceApp.coreProduct.subtype,
+            coreProductSpecificationJsoN: insuranceApp.coreProductSpecificationJsoN,
+            coreProductImageUrl: dataFieldsMap.get(dfi.CoreProductMediaUrl)?.value,
+            formTemplateType: insuranceApp.insuranceForm.formTemplateType,
+        as any;
+
+        // append External Application information to all responses
+        insuranceAppControllerUtils.addExternalAppInfo(
+            corrId,
+            resp,
+            dataFieldsMap,
+            insuranceApp,
+            underwritingStatusChanged
+        };
+insuranceAppControllerUtils.addGoogleAnalyticsData(corrId, resp, dataFieldsMap, insuranceApp):
+
+        resp.externalApp.emailAddress = dataFieldsMap.get(dfi.ApplicantEmail)?.value;
+        resp.externalApp.phoneNumber = dataFieldsMap.get(dfi.ApplicantPhoneHome)?.value;
+        resp.sessionId = insuranceApp.sessionToken;
+        resp.recordstate = insuranceApp.recordstate;
+        resp.resultCode = insuranceApp.resultCode;
+
+        if (undefined === resp.resultCode) {
+            if (APP_STATE_SUBMITTED === insuranceApp.recordState) {
+                if (insuranceApp.externalAppstatus?.toLowerCase() === 'approved') {
+                    resp.resultCode = appResultCode.RC_SUCCESS;
+                } else if (insuranceApp.externalAppstatus?.toLowerCase() === 'pending') {
+                    resp.resultCode = appResultCode.RC_PENDING;
+                }
+            }
+        }
+
+        return responseBuilder.Ok(res, resp);
+    }catch(err){
+        logger.error('ERRoR - $opName}: ${err.message}', {
+            correlationId: corrId,
+            insuranceAppId,
+            errorCode: 'ERR_READ_APP_SUMMARY',
+            error: err,
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+[>>
+* This method is used by both the Direct-To-Consumer and Agent-Assisted
+   experiences to 'submit' an insurance application. AA applications will NoT
+  have a session token generated for them and can only be read by agents from
+  * the same organization (checked via partner contract number in application
+   data fields), while DTc applications require a session token that must match
+   the one stored on the application record.
+   @param req
+   @param res
+   @param appExperience
+   @param opName
+   @param logData
+   @returns
+>[
+export const submitInsuranceApp = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse,
+    appExperience: AppExperience, // "DTc" or "AA"
+    opName: string.
+    logData: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = logData.correlationId as string;
+    const tenantId = logData.tenantId as string;
+    const insuranceAppId = logData.insuranceAppId as string;
+    const schema = logData.schema as string;
+    const user = (logData.agentId as string) ?? 'Trustage';
+    const jwt = getJwt(req);
+
+    try {
+        // if Insurance App does not exist, return 4o4 Not Found
+        const insuranceApp = await insuranceAppRepo.getConsumerInsuranceAppAsync(
+            corrId,
+            schema,
+            insuranceAppId,
+            tenantId,
+            {}
+        };
+
+        if (!insuranceApp){
+            logger.warn('${opName} - could not find insurance app in db', logData);
+            return responseBuilder.NotFound(res);
+        }
+
+        // validate session or agent authentication and authorization to submit this application
+const authValidation = validateSessionAuthentication(appExperience, insuranceApp, logData, opName, res);
+        if (authValidation){
+            return authValidation;
+        }
+
+// verify that the insurance application has not expired due to inactivity, otherwise return 404 Not Found
+        if (insuranceApputils.isAppExpired(insuranceApp)) {
+await insuranceAppRepo.updateInsuranceAppstateAsync(corrId, schema, insuranceApp, 'Expired', user);
+            return responseBuilder.NotFound(res);
+        }
+
+        const captcha = await checkCaptcha(
+            corrId,
+            req.
+            res,
+            appExperience,
+            CaptchaAction.SUBMIT,
+            insuranceApp,
+            logData
+        };
+          ((isMicroserviceResponse(captcha)){
+            return captcha;
+        }
+
+        // if Insurance App is not complete, return 4oo Bad Data
+        if (!insuranceApp.complete) {
+            logger.warn(
+'wARN - Cannot submit Insurance Application ${insuranceAppId}, complete:${insuranceApp.complete}',
+                {
+                    correlationId: corrId,
+                    actorId: user,
+                    tenantId,
+                    schema,
+                    insuranceAppId,
+                }
+            };
+            // 4oo Bad Request - The specified Insurance Application is not complete.
+const appResult = new AppResult(appResultCode.RC_BAD_DATA, 'Application not complete for submission');
+appResult.setBanner(bannerType.ERRoR, true, 'Incomplete', 'The application is not yet complete.');
+            return responseBuilderwithAppResult.BadRequest(
+                res,
+                [
+                    new ApiError(
+                         'ERR_APPLICATION_INCOMPLETE'
+                         'The Insurance Application specified is not marked complete',
+                         'insuranceAppId'
+                    ],
+                ],
+                appResult
+            };
+        }
+
+        // if Insurance App not "In Progress" or "Started", return 4oo Bad Data
+if (APP_STATE_IN_PROGRESS !== insuranceApp.recordState && APP_STATE_STARTED !== insuranceApp.recordstate){
+            logger.warn(
+'${opName} - Cannot submit Insurance Application ${insuranceAppId}, state: ${insuranceApp.recordstate}, submitted:${insuranceApp.submittedDate}',
+                { correlationId: corrId, actorId: user, tenantId, schema, insuranceAppId }
+            };
+            // 4oo Bad Request - The specified Insurance Application in no longer inprogress.
+const appResult = new AppResult(appResultCode.RC_BAD_DATA, 'Application no longer In Progress'):
+            appResult.setBanner(
+                bannerType.ERROR,
+                true,
+                'Application Timeout',
+                'This application is no longer accessible. Please start a new application.'
+            };
+            return responseBuilderWithAppResult.BadRequest(
+                res,
+                [
+                    new ApiError(
+                         'ERR_CANNOT_SUBMIT_APPLICATION',
+"The Insurance Application specified is not in a 'In Progress' state, allowing it to be submitted",
+                         'insuranceAppId'
+                    ],
+                ],
+                appResult
+            };
+        }
+
+        // capture the current IP, since we are signing the application.
+         // Yes, this will overwrite the IP that we collected at the start
+        // of the application. This is intended. The start collection is
+        // used for bad actor, this is used forever as part of our signing
+        I/ process.
+        const { ipAddress, encryptedIpAddress  = await getIPAddress(corrId, req);
+logger.info('INFo - Submitting the Encrypted IP address and sending it to CAs unencrypted.');
+        insuranceApp.ipAddress = ipAddress;
+        insuranceApp.encryptedIpAddress = encryptedIpAddress;
+
+        // inflate progress component and make sure all items marked complete, and timestamped
+        if (insuranceAppControllerUutils.inflateProgress(corrId, insuranceApp)) {
+            insuranceApp.progress.progressItemList.forEach((progItem) => {
+                progItem.completeTimestamp ??= moment(new Date()).format(TIMESTAMP_FORMAT);
+                progItem.isComplete = true;
+            }];
+            insuranceApp.progressJsoN = jsonutil.asJsonstring(insuranceApp.progress);
+        }
+
+const dataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(corrId, insuranceApp);
+
+        // validate agent organization authorization for AA experiences
+        const orgValidation = validateAgentorganizationAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if (orgValidation){
+            return orgValidation;
+        }
+
+        // validate agent license authorization for AA experiences
+        const licenseValidation = await validateAgentLicenseAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+           (licenseValidation){
+            return licenseValidation;
+        }
+
+        // mark insurance app submitted, set submitCount to 1 and save timestamp
+        const now = insuranceApputils.makeSubmittedDate();
+        insuranceApp.submittedDate = now;
+        insuranceApp.submitCount = 1;
+        insuranceApp.recordState = APP_STATE_SUBMITTED;
+
+        // if Submit request includes any dataFieldValues, add them to the application
+        if (req.body?.dataFieldValues && Array.isArray(req.body?.dataFieldValues)) {
+            const dataFieldValues = reg.body?.dataFieldValues;
+            dataFieldValues.forEach((dataFieldValue) => {
+                if (dataFieldValue.fieldCode){
+                    dataFieldsMap.set(dataFieldValue.fieldCode, dataFieldValue);
+                }
+            }];
+        } else if (req.body?.dataFieldValues && !Array.isArray(req.body?.dataFieldValues)) {
+            logger.warn('wARN - ${opName} invalid dataFieldValues found in request body', {
+                correlationId: corrId,
+            }];
+        }
+
+// make sure "User Agreement" field has been set in the CAs application before trying to "submit" the application with CAs
+        try {
+            // update agreement authorization and consent
+            let casUpdateResult = await ipaApiclient.updateApplicantSignedTimestamp(
+                insuranceApp,
+                dataFieldsMap,
+                corrId,
+                logData
+            };
+            if (appResultCode.RC_SUCCESS !== casUpdateResult.appResultCode) {
+                insuranceApp.resultCode = casUpdateResult.appResultCode;
+                // save resultCode in insuranceApp record
+                await insuranceAppRepo.updateInsuranceAppResultCodeAsync(
+                    corrId,
+                    schema,
+                    insuranceApp.insuranceAppId,
+                    insuranceApp.resultCode,
+                    insuranceApp.recordstate,
+                    user
+                };
+                 // return 400 Bad Data with banner settings
+                return responseBuilderwithAppResult.BadRequest(
+                    res,
+                     [casUpdateResult.apiError],
+                    casUpdateResult.appResult
+                };
+            }
+
+            // send "submit" request to Life systems via IPA
+casUpdateResult = await ipaApiclient.submitApplication(insuranceApp, dataFieldsMap, corrId, logData);
+            insuranceApp.resultCode = casUpdateResult.appResultCode;
+            if (appResultCode.RC_SUCCESS === casUpdateResult.appResultCode) {
+                insuranceApp.recordState = APP_STATE_SUCCESS;
+            } else if (appResultCode.RC_PENDING === casUpdateResult.appResultCode) {
+                insuranceApp.recordState = APP_STATE_PENDING;
+            else {
+                // save resultCode in insuranceApp record
+                await insuranceAppRepo.updateInsuranceAppResultCodeAsync(
+                    corrId,
+                    schema,
+                    insuranceApp.insuranceAppId,
+                    insuranceApp.resultCode,
+                    insuranceApp.recordstate,
+                    user
+                };
+                // return 4o0 Bad Data with banner settings
+                return responseBuilderwithAppResult.BadRequest(
+                    res,
+                     [casUpdateResult.apiError],
+                    casUpdateResult.appResult
+                };
+            }
+            logger.debug('Insurance App Stats:', {
+                correlationId: corrId,
+                resultCode: insuranceApp.resultCode,
+                recordstate: insuranceApp.recordstate,
+            }];
+
+            // check if need to return 4oo Bad Data with redirect settings
+const redirectResult = checkCasAppstatuses(insuranceApp, dataFieldsMap, corrId, logData);
+            if (redirectResult){
+                logger.debug('Submit Redirect Result Code', {
+                    correlationId: corrId,
+                    recordstate: insuranceApp.recordstate,
+                    redirectResult,
+                }};
+                return responseBuilderWithAppResult.BadRequest(res, [l, redirectResult);
+            }
+        } catch (updateLifeError){
+            logger.error('ERRoR - Updating Life Systems: ${updateLifeError.message}', {
+                correlationId: corrId,
+                actorId: user,
+                tenantId,
+                schema,
+                error: updateLifeError,
+            }];
+
+            return responseBuilder.InternalServerError(res);
+        }
+
+// clear any sensitive payment fields from our version of the application, now that theapplication has been successfully submitted to CAs
+        dataFieldsMap.delete(dfi.EnteredBillingAccountNumber);
+        dataFieldsMap.delete(dfi.EncryptedBillingAccountNumber);
+        dataFieldsMap.delete(dfi.CreditCardPaymentTokenId);
+        dataFieldsMap.delete(dfi.CreditCardPaymentCustomerReferenceNumber);
+        dataFieldsMap.delete(dfi.CreditCardPaymentEncryptedReferenceNumber);
+insuranceAppControllerUtils.reattachDataFieldsToInsuranceApplication(corrId,insuranceApp, dataFieldsMap);
+
+        logger.debug('Save submitted Insurance App',  correlationId: corrId, insuranceApp });
+const cnt = await insuranceAppRepo.updateInsuranceAppAsync(corrId, schema, insuranceApp, user, now);
+        if (cnt !== 1){
+logger.error('ERRoR - ${opName}: Cannot update Insurance Application submittedDate and recordstate', {
+                correlationId: corrId,
+                actorId: user,
+                tenantId,
+                schema,
+                insuranceAppId,
+            }];
+            return responseBuilder.InternalServerError(res);
+        }
+
+// build response (don't include "progress" or any segment data, do include decrypted lastFoursSN)
+        const respBody = await insuranceAppControllerUtils.buildResponseFromInsuranceApp(
+            corrId,
+            insuranceApp,
+            null, // sectionNumber
+            null, // segmentNumber
+            null, // segmentCode
+            null, // dataFieldsMap
+            false, // includeAllVisited
+            true, // isConsumer
+            false // underwritingstatusChanged
+        };
+// attach an AppResult structure to the Submit 2oo response to indicate the resultCode,and redirect to Summary Page.
+        logger.debug('Insurance App Stats:', {
+            correlationId: corrId,
+            resultCode: insuranceApp.resultCode,
+            recordstate: insuranceApp.recordstate,
+        }];
+        const appResult = new AppResult(insuranceApp.resultCode, 'Application Submitted');
+        appResult.redirect = true;
+appResult.redirectUrl = dataFieldsMap.get(dfi.StartAppUrlSuccessRedirect)?.value; //set the Success override redirect URL, if set for the application
+        respBody.appResult = appResult;
+
+        logger.debug('Submit App Response:', { correlationId: corrId, respBody );
+return responseBuilder.Ok(res, await decryptInsuranceAppResponse(corrId, jwt, respBody));
+    } catch (err){
+        logger.error('ERRoR - ${opName}: $lerr?.message ? err.message : err}', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            error: err,
+            errorCode: 'ERR_SUBMIT_APP',
+        }];
+        return responseBuilder.InternalserverError(res);
+    }
+};
+
+[>>
+* This method is used by both the Direct-To-Consumer and Agent-Assisted
+  experiences to 'cancel' an insurance application. AA applications will NoT
+  * have a session token generated for them and can only be read by agents from
+  the same organization (checked via partner contract number in application
+  data fields), while DTc applications require a session token that must match
+  the one stored on the application record.
+   @param req
+   @param res
+   @param appExperience
+   @param opName
+   @returns
+>[
+export const cancelInsuranceApp = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse,
+    appExperience: AppExperience, // "DTc" or "AA"
+    opName: string.
+    logData: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = logData.correlationId as string;
+    const tenantId = logData.tenantId as string;
+    const insuranceAppId = logData.insuranceAppId as string;
+    const schema = logData.schema as string;
+    const user = (logData.agentId as string) ?? 'Trustage';
+    const jwt = getJwt(req);
+    const reason = req.query.reason as string;
+
+    logData.reason = reason;
+
+    try {
+// if Insurance App does not exist for the specified consumer, in the tenant in the JwT, return 404
+        const insuranceApp = await insuranceAppRepo.getConsumerInsuranceAppAsync(
+            corrId,
+            schema,
+            insuranceAppId,
+            tenantId,
+            {}
+        };
+
+        if(!insuranceApp){
+            logger.warn('${opName} - could not find insurance app in db', logData);
+            return responseBuilder.NotFound(res);
+        }
+
+        // validate session or agent authentication and authorization to cancel this application
+const authValidation = validateSessionAuthentication(appExperience, insuranceApp, logData, opName, res);
+        if (authValidation){
+            return authValidation;
+        }
+
+        if (insuranceApputils.isAppExpired(insuranceApp)) {
+await insuranceAppRepo.updateInsuranceAppstateAsync(corrId, schema, insuranceApp, 'Expired', user);
+            return responseBuilder.NotFound(res);
+        }
+
+        // if Insurance App not 'In Progress' or 'started', return 4o0
+if (APP_STATE_IN_PROGRESS !== insuranceApp.recordState && APP_STATE_STARTED !== insuranceApp.recordstate){
+            logger.warn(
+'$opName} - Cannot cancel Insurance Application ${insuranceAppId}, state: ${insuranceApp.recordstate}, submitted:${insuranceApp.submittedDate}',
+                { correlationId: corrId, actorId: user, tenantId, schema, insuranceAppId }
+            };
+            // 4oo Bad Request - The specified Insurance Application in no longer inprogress.
+const appResult = new AppResult(appResultCode.RC_BAD_DATA, 'Application no longer In Progress');
+            appResult.setBanner(
+                bannerType.ERROR,
+                true,
+                'Application Timeout',
+                'This application is no longer accessible.'
+            };
+            return responseBuilderWithAppResult.BadRequest(
+                res,
+                [
+                    new ApiError(
+                         'ERR_APPLICATION_CANNOT_CANCEL',
+"The Insurance Application specified is not in a 'In Progress' state, allowing it to be canceled",
+                         'insuranceAppId'
+                    ],
+                ],
+                appResult
+            };
+        }
+
+const dataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(corrId, insuranceApp);
+
+        // validate agent organization authorization for AA experiences
+        const orgValidation = validateAgentorganizationAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+           (orgValidation){
+            return orgValidation;
+        }
+
+        // validate agent license authorization for AA experiences
+        const licenseValidation = await validateAgentLicenseAuthorization(
+            appExperience,
+            dataFieldsMap,
+            logData,
+            opName,
+            res
+        };
+        if ((licenseValidation){
+            return licenseValidation;
+        }
+
+        const now = insuranceApputils.makeSubmittedDate();
+        insuranceApp.recordState = APP_STATE_CANCELED;
+
+        switch (reason?.toLowerCase()) {
+            case 'no-rx-permission':
+                insuranceApp.resultCode = appResultCode.RC_NO_RX_PERMISSION;
+                break;
+            case 'no-consent':
+                insuranceApp.resultCode = appResultCode.RC_NO_CONSENT;
+                break;
+            case 'system-unavailable':
+                insuranceApp.resultCode = appResultCode.RC_SYSTEM_UNAVAILABLE;
+                break;
+            case 'user-voided':
+                insuranceApp.resultCode = appResultCode.RC_USER_VOIDED;
+                break;
+            default:
+                insuranceApp.resultCode = appResultCode.RC_USER_CANCELED;
+                break;
+        }
+
+const cnt = await insuranceAppRepo.updateInsuranceAppAsync(corrId, schema, insuranceApp, user, now);
+        if (cnt !== 1){
+            logger.error('ERRoR - $opName}: Cannot update Insurance Application recordstate', {
+                correlationId: corrId,
+                actorId: user,
+                tenantId,
+                schema,
+                insuranceAppId,
+            }];
+            return responseBuilder.InternalServerError(res);
+        }
+
+        // send an update to CAs to close out the app
+        if (reason?.toLowerCase() === 'no-rx-permission') {
+            await ipaApiclient.updatePermissionsForCancelApp(insuranceApp, corrId, logData):
+        }
+           (reason?.toLowerCase() === 'user-voided') {
+            await ipaApiclient.abandonApp(insuranceApp, dataFieldsMap, corrId, logData);
+        }
+
+        // build response (don't include "progress" or any segment data)
+        const respBody = new InsuranceApplicationResponse();
+        respBody.insuranceAppId = insuranceApp.insuranceAppId;
+
+// attach an AppResult structure to the Submit 2oo response to indicate the resultCode,and redirect to Summary Page.
+        const appResult = new AppResult(insuranceApp.resultCode, 'Application Canceled');
+        appResult.redirect = true;
+appResult.redirectUrl = dataFieldsMap.get(dfi.StartAppUrlCancel)?.value; // default theredirect URL from the product spec
+        const rxDeclineUrl = dataFieldsMap.get(dfi.StartAppUrlPrescriptionDecline)?.value;
+        if (reason === 'No-Rx-Permission' && rxDeclineUrl) {
+            appResult.redirectUrl = rxDeclineUrl;
+            appResult.reason = 'Application Canceled - no Rx permission';
+        }
+        respBody.appResult = appResult;
+
+return responseBuilder.Ok(res, await decryptInsuranceAppResponse(corrId, jwt, respBody));
+    catch(err){
+        logger.error('ERRoR - ${opName}: ${err?.message ? err.message : err}', {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            error: err,
+            errorCode: 'ERR_CANCEL_APP',
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 150. ‘InsuranceApp/src/orchestrators/Documentorchestrator.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/orchestrators/DocumentOrchestrator.ts" type=".ts" size="3822" lines="94" chars="3822" -->
+   'ts
+import type { MicroserviceResponse } from 'cmfg-dlx-common';
+import { logger, responseBuilder } from 'cmfg-dlx-common';
+import { ipaApiclient } from '../utils/InsuranceProviderAdapterApiclient.js';
+import { insuranceAppRepo } from '../repositories/InsuranceAppRepo.js';
+import type { LogData } from '../models/LogData.js';
+import * as applicationorchestrator from './Applicationorchestrator.js';
+import * as insuranceAppControllerutils from '../utils/InsuranceAppControllerutils.js';
+import { AppExperience } from '../models/AppExperience.js';
+
+[>>
+* This method is used by both the Direct-To-Consumer and Agent-Assisted
+* experiences to read the contents of a document attached to an insurance
+* application. AA applications will NoT have a session token generated for them
+* and can only be read by agents from the same organization (checked via
+   partner contract number in application data fields), while DTc applications
+   require a session token that must match the one stored on the application
+* record.
+   @param res The response object we are using for the express Js response.
+  @param appExperience Either "DTc" or "AA" for Web (Online) or Agent Assisted, respectively.
+  @param opName The operation name, for logging purposes.
+@param logData The additional data we want to log. Contains correlation ID, appID, tenantID,and the schema (TTRUSTAGE).
+@returns An Internal Server Error if something went wrong while reading the document contents, a 404 if the document was not found, or a 20oo otherwise.
+>[
+export const readDocumentContents = async (
+    res: MicroserviceResponse,
+    appExperience: AppExperience, // "DTc" or "AA"
+    opName: string.
+    logData: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = logData.correlationId as string;
+    const tenantId = logData.tenantId as string;
+    const appId = logData.insuranceAppId as string;
+    const schema = logData.schema as string;
+
+const insuranceApp = await insuranceAppRepo.getConsumerInsuranceAppAsync(corrId, schema,appId, tenantId, logData);
+
+    if (!insuranceApp){
+        logger.warn('wARN - ${opName} - insurance app not found', logData);
+        return responseBuilder.NotFound(res):
+    }
+
+    // validate session or agent authentication and authorization to access this application
+    const authValidation = applicationorchestrator.validateSessionAuthentication(
+        appExperience,
+        insuranceApp,
+        logData,
+        opName,
+        res
+    ];
+       (authValidation){
+        return authValidation;
+    }
+
+    // build a map of the existing insurance application data fields
+    const dataFieldsMap =
+
+    // validate agent organization authorization for AA experiences
+    const orgValidation = applicationorchestrator.validateAgentorganizationAuthorization(
+        appExperience,
+        dataFieldsMap,
+        logData,
+        opName,
+        res
+    ];
+    if (orgValidation){
+        return orgValidation;
+    }
+
+    // validate agent license authorization for AA experiences
+    const licenseValidation = await applicationorchestrator.validateAgentLicenseAuthorization(
+        appExperience,
+        dataFieldsMap,
+        logData,
+        opName,
+        res
+    ];
+    if (licenseValidation) {
+        return licenseValidation;
+    }
+
+    try {
+const stream = await ipaApiclient.getDocumentContents(corrId, insuranceApp, logData.documentId as string);
+
+        if(!stream){
+            return responseBuilder.NotFound(res);
+        }
+
+        return stream.pipe(res).status(200);
+    } catch(error){
+logger.error('ERRoR - ${opName} - Error fetching file: ${error.message}', { error, ...logData });
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 151. ‘InsuranceApp/src/orchestrators/Paymentorchestrator.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/orchestrators/PaymentOrchestrator.ts" type=".ts" size="11487" lines="337" chars="11487" -->
+   'ts
+import type { MicroserviceRequest, MicroserviceResponse  from 'cmfg-dlx-common';
+import { ApiError, getCorrelationId, getuserFromJwt, logger, responseBuilder } from 'cmfg-dlx-common';
+
+import { responseBuilderwithAppResult } from '../utils/ResponseBuilderWithAppResult.js';
+import { AppResult, appResultCode } from '../models/AppResult.js';
+import { dlxTenantApiclient } from '../utils/DlxTenantApiclient.js';
+import { insuranceAppRepo } from '../repositories/InsuranceAppRepo.js';
+import { paymentsutils } from '../utils/Paymentsutils.js';
+import { checkCaptcha } from '../utils/Captchautils.js';
+import { { paymentsService } from '../utils/PaymentsApiclient.js';
+import { InsuranceApplication } from '../models/InsuranceApp.js';
+import { LogData } from '../models/LogData.js';
+import * as applicationorchestrator from './Applicationorchestrator.js';
+import { insuranceApputils } from '../utils/InsuranceApputils.js';
+import * as insuranceAppControllerutils from '../utils/InsuranceAppControllerutils.js';
+import { AppExperience } from '../models/AppExperience.js';
+import { CaptchaAction } from '../models/CaptchaAction.js';
+import { getJwt } from '../utils/Authorizationutils.js';
+
+// interface to facilitate the return of the validation helper function below
+interface ValidateAndPrepareResult {
+    success: boolean;
+    response?: MicroserviceResponse:
+}
+
+// Encapsulates operation context to keep helper parameter count low (Sonarcloud compliance)
+interface PaymentoperationContext {
+    corrId: string;
+    schema: string;
+    tenantId: string;
+    user: string;
+    appExperience: AppExperience;
+    opName: string;
+    res: MicroserviceResponse;
+}
+
+const isMicroserviceResponse = (res: any): res is MicroserviceResponse => {
+    return res?.getHeader !== undefined;
+};
+
+I/ split this out for sonarcloud's sake. less cognitive complexity! yay!
+const validateAndPrepareInsuranceApp = async (
+    insuranceApp: InsuranceApplication,
+    logData: LogData,
+    context: PaymentoperationContext
+): Promise<ValidateAndPrepareResult> => {
+    const { corrId, schema, tenantId, user, appExperience, opName, res } = context;
+    // validate session or agent authentication and authorization to update this application
+    const authValidation = applicationorchestrator.validateSessionAuthentication(
+        appExperience,
+        insuranceApp,
+        logData,
+        opName,
+        res
+    ];
+       (authValidation){
+        return { success: false, response: authValidation };
+    }
+
+    if (insuranceApputils.isAppExpired(insuranceApp)) {
+await insuranceAppRepo.updateInsuranceAppStateAsync(corrId, schema, insuranceApp, 'Expired', user);
+        return { success: false, response: responseBuilder.NotFound(res) };
+    }
+
+    const insuranceFormId = insuranceApp.insuranceForm.formId;
+const insuranceFormName = '${insuranceApp.insuranceForm.formName}, ${insuranceApp.insuranceForm.formVersion}';
+    logger.debug('Read ${insuranceApp.segments.length) segments from database', {
+        correlationId: corrId,
+        actorId: user,
+        tenantId,
+        schema,
+        insuranceFormId,
+        insuranceFormName,
+        insuranceAppId: insuranceApp.insuranceAppId,
+    }};
+
+    // parse the JsoN structure of each segment to inflate into objects
+    insuranceAppControllerUtils.inflateSegments(corrId, insuranceApp.segments, logData);
+    logger.debug('Inflated segments', {
+        correlationId: corrId,
+        actorId: user,
+        tenantId,
+        schema,
+        insuranceFormId,
+        insuranceFormName,
+        insuranceAppId: insuranceApp.insuranceAppId,
+    }};
+
+    // build a map of the existing insurance application data fields
+const dataFieldsMap = insuranceAppControllerUtils.buildMapFromInsuranceAppDataFields(corrId, insuranceApp);
+
+    // validate agent organization authorization for AA experiences
+    const orgValidation = applicationorchestrator.validateAgentorganizationAuthorization(
+        appExperience,
+        dataFieldsMap,
+        logData,
+        opName,
+        res
+    ];
+    if (orgValidation){
+        return { success: false, response: orgValidation };
+    }
+
+    // validate agent license authorization for AA experiences
+    const licenseValidation = await applicationorchestrator.validateAgentLicenseAuthorization(
+        appExperience,
+        dataFieldsMap,
+        logData,
+        opName,
+        res
+    ];
+       (licenseValidation){
+        return { success: false, response: licenseValidation ;
+    }
+
+    return { success: true };
+};
+
+export const getCreditCardPaymentDetails = async (
+    req: MicroserviceRequest,
+    res: MicroserviceResponse,
+    appExperience: AppExperience,
+    opName: string.
+    outerLogData?: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(req, res);
+    const user = getUserFromJwt():
+    const tenant = await dlxTenantApiclient.getTenant(corrId);
+    const { id: tenantId, tenantSchema: schema } = tenant;
+    const { insuranceAppId } = req.params;
+    const { uID } = req.params;
+    const sessionId = req.header('X-SESSION-ID');
+
+    try {
+        const logData = {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            sessionId,
+              ..outerLogData,
+        };
+
+        const route = appExperience === AppExperience.AGENT_ASSISTED ? 'agent' : 'public';
+        logger.info('GET /v1/${route}/card-payment/metadata', logData);
+
+        const insuranceAppResult = await applicationorchestrator.getInsuranceAppFromRepo(
+            res,
+            corrId,
+            insuranceAppId,
+            true,
+            logData,
+            false
+        };
+        if (isMicroserviceResponse(insuranceAppResult)) {
+            return insuranceAppResult as MicroserviceResponse;
+        }
+        const insuranceApp = insuranceAppResult as InsuranceApplication;
+
+        const prepResult = await validateAndPrepareInsuranceApp(insuranceApp, logData, {
+            corrId,
+            schema,
+            tenantId,
+            user,
+            appExperience,
+            opName,
+            res,
+        }];
+        if (!prepResult.success) {
+            return prepResult.response as MicroserviceResponse;
+        }
+
+        const paymentDetails = await paymentsService.getPaymentDetails(
+            corrId,
+            tenantId,
+            tenant.contractNumber,
+            tenant.defaultMerchantId,
+            uID,
+            logData,
+            getJwt(req)
+        };
+const ccFields: Record<string, string> I undefined = await paymentsUtils.updateAppFields(
+            corrId,
+            schema,
+            insuranceApp,
+            paymentDetails
+        };
+
+        if(!ccFields){
+            logger.warn('${opName} - uID provided has not been processed', logData);
+            return responseBuilder.NotFound(res);
+        }
+
+        return responseBuilder.Ok(res, ccFields);
+    } catch (err) {
+        logger.error('ERRoR - $opName} Error: ${err.message}', {
+            corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            error: err,
+            errorCode: 'ERR_GET_CREDIT_CARD_PAYMENT_DETAILS',
+        }];
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+export const getCreditCardPaymentIframe = async (
+    reg: MicroserviceRequest,
+    res: MicroserviceResponse,
+    appExperience: AppExperience,
+    opName: string.
+    outerLogData?: LogData
+): Promise<MicroserviceResponse> => {
+    const corrId = getCorrelationId(req, res);
+    const user = getuserFromJwt()
+    const tenant = await dlxTenantApiclient.getTenant(corrId);
+    const { id: tenantId, tenantSchema: schema } = tenant;
+    const { insuranceAppId } = req.params;
+    const sessionId = req.header('X-SESSION-ID');
+
+    const isAgent: boolean = appExperience === AppExperience.AGENT_ASSISTED;
+if (!isAgent && (process.env.CREDIT_CARD_PAYMENT_ENABLED ?? 'true').toLowerCase() !=='true'){
+        logger.warn('wARN - $opName} - credit card payment is disabled', {
+            correlationId: corrId,
+            insuranceAppId,
+        }];
+        return responseBuilder.BadRequest(res, [
+new ApiError('ERR_FEATURE_UNAVAILABLE', 'Credit card payment is temporarily unavailable.'),
+        ]];
+    }
+
+    let insuranceApp: InsuranceApplication I undefined;
+
+    try {
+        const logData = {
+            correlationId: corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            sessionId,
+             ..outerLogData,
+        };
+
+        const route = isAgent ? 'agent' : 'public';
+
+        logger.info('GET /v1/${route}/card-payment-url/${insuranceAppId}', logData);
+
+        const insuranceAppResult = await applicationorchestrator.getInsuranceAppFromRepo(
+            res,
+            corrId,
+            insuranceAppId,
+            true,
+            logData,
+            false
+        };
+        if (isMicroserviceResponse(insuranceAppResult)) {
+            return insuranceAppResult as MicroserviceResponse;
+        }
+        insuranceApp = insuranceAppResult as InsuranceApplication;
+
+        const prepResult = await validateAndPrepareInsuranceApp(insuranceApp, logData, {
+            corrId,
+            schema,
+            tenantId,
+            user,
+            appExperience,
+            opName,
+            res,
+        }];
+        if (!prepResult.success) {
+            return prepResult.response as MicroserviceResponse:
+        }
+
+        const captcha = await checkCaptcha(
+            corrId,
+            req,
+            res,
+            appExperience,
+            CaptchaAction.PAYMENT,
+            insuranceApp,
+            logData
+        };
+        if (isMicroserviceResponse(captcha)) {
+            return captcha;
+        }
+
+        const iframeResponse = await paymentsService.getIFrameUrl(
+            corrId,
+            tenantId,
+            tenant.contractNumber,
+            tenant.defaultMerchantId,
+            process.enV.FICUS_BOOKING_EXAMPLE_CHASE_FORM_NAME,
+            logData,
+            getJwt(req)
+        };
+        if (!iframeResponse.iframeUrl){
+            throw new Error('Payments service did not return an iframe URL');
+        }
+        return responseBuilder.Ok(res, iframeResponse.iframeUrl);
+    } catch(err){
+        logger.error('ERRoR - $opName} Error: ${err.message}', {
+            corrId,
+            actorId: user,
+            tenantId,
+            schema,
+            insuranceAppId,
+            error: err,
+            errorCode: 'ERR_GET_CREDIT_CARD_PAYMENT_IFRAME',
+        }];
+
+        // Check if error has a status code (from payment API)
+        if (err.status === 400) {
+return responseBuilder.BadRequest(res, [new ApiError('ERR_INVALID_PAYMENT_REQUEST', err.message)J);
+        }
+        if (err.status === 429) {
+            if(insuranceApp){
+                await insuranceAppRepo.updateInsuranceAppstateAsync(
+                    corrId,
+                    schema,
+                    insuranceApp,
+                     'Rate Limit Reached',
+                    user
+                };
+            }
+const result = new AppResult(appResultCode.RC_MAX_BILL_VERIFY, 'Could not verify Card info');
+            result.redirect = true;
+            return responseBuilderwithAppResult.BadRequest(res, [l, result);
+        }
+
+        return responseBuilder.InternalServerError(res);
+    }
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 152. 'InsuranceApp/src/repositories/__test__/AppLanguageRepo.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/repositories/__test__/AppLanguageRepo.test.ts" type=".ts" size="2767" lines="69" chars="2767" -->
+   'ts
+import { sqlExecutor } from 'cmfg-dlx-common';
+import type * as Tedious from 'tedious';
+import { readAppLanguageRecords } from '../AppLanguageRepo.js';
+import { AppUsageCodes } from '../../models/AppLanguageRecord.js';
+
+describe('AppLanguageRepo Test Cases', () => {
+    let generatedQueries: any[] = [];
+    let params: any = {};
+
+    afterEach(() => {
+        jest.clearAllMocks();
+        jest.resetAllMocks();
+        generatedQueries = [];
+        params = {};
+    }};
+
+    function setupSqlExecutorMock(returnValue: any[j) {
+        sqlExecutor.executeAsync = jest
+            .fn()
+.mockImplementation((query: string, beforeExecute: (request: Tedious.Request) => void)=>{
+                beforeExecute({
+                    // eslint-disable-next-line no-return-assign
+addParameter: (paramName: string, value: any) => (params[paramName] = value),
+                } as any);
+                generatedQueries.push(query);
+                return returnValue;
+            }];
+    }
+
+    const resultMap = new Map<string, any>();
+
+    function setupSqlExecutorGetMock() {
+        setupSqlExecutorMock([resultMap]);
+    }
+
+    // create a map of column values to return in mocked db call
+    resultMap.set('App_Usage_Code', AppUsageCodes.USAGE_RX_AUTH):
+    resultMap.set('Product_Code', '2016 SITERM80');
+    resultMap.set('states_List', '*');
+resultMap.set('App_Language_Text', '## Prescription Record AuthorizationlnlnLanguage forall states.');
+    resultMap.set('Create_Date', new Date('2025-01-01'));
+
+    test('Read App Language records - query string', async () => {
+        setupSqlExecutorGetMock():
+        const readQuery: string =
+              SELECT App_Usage_Code, Product_Code, States_List, App_Language_Text ' +
+              FRoM dbo.Product_State_App_Language_tb ‘ +
+              WHERE App_Usage_Code = @usageCode AND Product_Code = @productCode  +
+              ORDER BY States_List ASC ';
+
+const recs = await readAppLanguageRecords('corr-id', AppUsageCodes.USAGE_RX_AUTH, '2016SITERM80');
+
+        expect(generatedQueries[o]).toEqual(readQuery);
+        expect(recs?.length).toBe(1);
+        if (undefined !== recs) {
+            expect(recs[O].appUsageCode).toBe(AppUsageCodes.USAGE_RX_AUTH);
+            expect(recs[0].productCode).toBe('2016 SITERM80');
+            expect(recs[o].stateslist).toBe('*');
+            expect(recs[o].appLanguage).toContain('Language for all states');
+        }
+    }};
+
+    test('Read App Language records - No records found', async () => {
+        sqlExecutor.executeAsync = jest.fn().mockResolvedValue([J);
+const recs = await readAppLanguageRecords('corr-id', AppUsageCodes.USAGE_RX_AUTH, "UNKNOWN');
+        expect(recs).toBeUndefined();
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 153. ‘InsuranceApp/src/repositories/AppLanguageRepo.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/repositories/AppLanguageRepo.ts" type=".ts" size="1732" lines="46" chars="1732" -->
+  'ts
+oo import { logger, sqlExecutor } from 'cmfg-dlx-common';
+import * as Tedious from 'tedious';
+import { AppLanguageRecord } from '../models/AppLanguageRecord.js';
+
+export const readAppLanguageRecords = async (
+    correlationId: string.
+    usageCode: string,
+    productCode: string
+): Promise<AppLanguageRecord[] | undefined> => {
+    const readQuery =
+          SELECT App_Usage_Code, Product_Code, States_List, App_Language_Text ' +
+          FRoM dbo.Product_State_App_Language_tb ' +
+          WHERE App_Usage_Code = @usageCode AND Product_Code = @productCode  +
+          ORDER BY States_List ASC ';
+
+    const result = await sqlExecutor.executeAsync(readQuery, (request) => {
+        logger.debug('Read App Language records', { correlationId, usageCode, productCode );
+        request.addParameter('usageCode', Tedious.TYPES.NVarChar, usageCode);
+        request.addParameter('productCode', Tedious.TYPES.NVarChar, productCode):
+    }};
+
+    if (result.length > o) {
+        logger.debug('Read App Language records found', {
+            correlationId,
+            recordCount: result.length,
+            usageCode,
+            productCode,
+        }];
+
+        const records: AppLanguageRecord[] = [];
+        for (let i: number = O; i < result.length; i++) {
+            const rec = new AppLanguageRecord(
+                result[i].get('App_Usage_Code'),
+                result[i].get('Product_Code'),
+                result[i].get('states_List'),
+                result[i].get('App_Language_Text')
+            };
+            records.push(rec);
+        }
+        return records;
+    }
+
+logger.warn('wARN - No Application Language records found in DB', { correlationId, usageCode, productCode });
+    return undefined;
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 154. ‘InsuranceApp/src/repositories/InsuranceAppRepo.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/repositories/InsuranceAppRepo.ts" type=".ts" size="80943" lines="1635" chars="80943" -->
+ts
+/* istanbul ignore file */
+/* eslint-disable class-methods-use-this, no-param-reassign */
+import { dlxConnectionPool, logger, setTenantSchemawithstring } from 'cmfg-dlx-common';
+import * as Tedious from 'tedious';
+import { Base64 } from 'js-base64';
+import moment from 'moment';
+import { InsuranceApplication } from '../models/InsuranceApp.js';
+import type { LogData } from '../models/LogData.js';
+import { insuranceApputils } from '../utils/InsuranceApputils.js';
+import { extractTokenSubsFromTemplateSpec  from '../utils/TemplateTokenUtils.js';
+import type { InsuranceAppstate } from '../models/InsuranceAppstates.js';
+
+class InsuranceApplicationRepo
+    // get a Insurance Application record from a Insurance Application Template
+// (used when creating a new Insurance Application based on a Insurance Application Template created for a specific Insurance Form)
+    public getInsuranceAppFromTemplateAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceFormId: string,
+        tenantId: string,
+        logData: LogData = {}
+    ): Promise<InsuranceApplication | undefined> => {
+        return new Promise<InsuranceApplication>((resolve, reject) =>
+            const recSet = [];
+
+            dlxConnectionPool().acquire((err, connection) =>
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        tenantId,
+                        schema,
+                        insuranceFormId,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                           .logData,
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                const readQuery = setTenantSchemawithstring(
+                    schema,
+SELECT ToP 1 t.Insurance_App_Template_ID, t.Insurance_App_Data_Values, t.Progress_JsoN, ' +
+                           t.Sections_Count, t.Sections_Required, t.Segments_Count,
+                           t.Insurance_Form_Specification_JsoN, f.Form_Name, f.Form_Version, ' +
+                           p.Product_ID, p.Product_Name, p.Product_Version, ' +
+                           p.Product_Category, p.Product_Type, p.Product_SubType, ' +
+                           p.Product_App_Idle_Duration, p.Product_App_Expiry_Duration ' +
+: FRoM tenant-schema.Insurance_Application_Template_tb t, tenant-schema.Insurance_Form_Reference_tb f, tenant-schema.Product_Reference_tb p ' +
+wHERE t.Insurance_Form_ID = f.Insurance_Form_ID AND f.Form_Core_Product_ID = p.Product_ID ' +
+" AND f.Tenant_ID = @tenantId AND t.Insurance_Form_ID =@insuranceFormId AND f.Insurance_Form_Record_State = 'Active' " +
+                          ORDER BY Create_Date DESC '
+                };
+
+                const request = new Tedious.Request(readQuery, async (sqlErr, rc, _) => {
+logger.debug('Insurance App Template Count: ${rc}', { correlationId: corrId, ...logData );
+                    if(sqlErr)
+                        logger.exception('ERRoR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            sqlQuery: readQuery.
+                            tenantId,
+                            insuranceFormId,
+                            errorCode: 'ERR_SQL_REQUEST',
+                               .logData,
+                        }};
+                        reject(sqlErr);
+                    }
+                }};
+
+request.addParameter('insuranceFormId', Tedious.TYPEs.NVarChar, insuranceFormId);
+                request.addParameter('tenantId', Tedious.TYPES.NVarChar, tenantId);
+
+                logger.info('Read Insurance Application Template record for Form',
+                    correlationId: corrId,
+                    tenantId,
+                    schema,
+                    insuranceFormId,
+                       .logData,
+                }};
+
+                request.on('row',(columns) => {
+                    try {
+                        let i = o:
+                        const rec = new InsuranceApplication();
+                        rec.insuranceForm.formId = insuranceFormId;
+
+                        rec.insuranceAppTemplateId = columns[i++].value;
+                        rec.insuranceAppDataValues = columns[i++].value;
+                        rec.progressJsoN = columns[i++].value;
+                        rec.sectionsCount = columns[i++].value;
+                        rec.sectionsRequired = columns[i++].value;
+                        rec.segmentsCount = columns[i++].value;
+                        rec.segmentsRequired = columns[i++].value;
+
+                        const specJson: any = columns[i++].value;
+rec.tokenSubstitutions = extractTokenSubsFromTemplateSpec(corrId, specJson);
+
+                        rec.insuranceForm.formName = columns[i++].value;
+                        rec.insuranceForm.formVersion = columns[i++].value;
+                        rec.coreProduct.productId = columns[i++].value;
+                        rec.coreProduct.name = columns[i++].value;
+                        rec.coreProduct.version = columns[i++].value;
+                        rec.coreProduct.category = columns[i++].value;
+                        rec.coreProduct.type = columns[i++].value;
+                        rec.coreProduct.subtype = columns[i++].value;
+
+                        const idleDays = columns[i++].value;
+                        rec.idleDays = idleDays != null ? idleDays : O;
+                        const expireDays = columns[i++].value;
+                        rec.expireDays = expireDays != null ? expireDays : O;
+
+                        recSet.push(rec);
+                     } catch(err){
+logger.exception('ERRoR - mapping db result to InsuranceApplication()', err,{
+                            correlationId: corrId,
+                            tenantId,
+                            schema,
+                            errorCode:'ERR_DB_RESULT_MAPPING',
+                              ..logData,
+                        }};
+                        reject(err);
+                    }
+                }};
+
+                request.on('doneProc',(_rc,_more, status,_rows) => {
+                    logger.debug(
+'Status: ${status}, Found ${recSet.length} Insurance Application Template record in database',
+                        {
+                            correlationId: corrId,
+                              .logData,
+                        }
+                    ];
+                    if (recSet.length > 1){
+                        logger.warn(
+'wARN - Found ${recSet.length} Insurance App Template records for Insurance Form $insuranceFormId}, expect only 1, using most recent',
+                            logData
+                        ];
+                    }
+                    if (recSet.length > 0) {
+                        resolve(recSet[o]);
+                        return;
+                    }
+                    resolve(undefined); // record not found
+                }};
+
+                request.on('requestCompleted', () => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // create a new Insurance Application record
+    public createInsuranceAppAsync = async (
+        corrId: string,
+        schema: string,
+        insuranceApp: InsuranceApplication,
+        memberNumber: string I undefined,
+        user: string.
+        logData: LogData = {}
+    ): Promise<number> => {
+        user = user ?? 'TRUSTAGE';
+
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                          ..logData,
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+                      INSERT INTo tenant-schema.Insurance_Application_tb ' +
+( Insurance_App_ID, Consumer_ID, Consumer_Member_Number, Product_Code, CoBrand_Contract_Number, CoBrand_Display_Name, CU_Contract_Number, Core_Product_ID, Insurance_Form_ID, Insurance_App_Recordstate,' +
+External_System, External_Application_ID, External_App_Status, External_App_Substatus, External_Billing_Status, External_Insured_status, External_Underwriting_Status, ' +
+                            Insurance_App_Version, Insurance_App_Data_Values,
+Sections_Count, Sections_Complete, Sections_Required, Segments_Count, Segments_Complete, Segments_Required, ' +
+                            Submitted_Date, Quote_JSoN, Health_Questions_JSoN, ' +
+Core_Product_Specification_JsoN, Created_By, Updated_By, Insurance_App_First_Name, Insurance_App_Last_Name, Insurance_App_Hash_Last_Four_ssN, Insurance_App_Encrypted_Last_Four_ssN, a.Insurance_App_Encrypted_ssN, ' +
+Traversal_Sequence, Progress_Rule_Results, Create_Date, Last_Updated_Date, Last_Activity_Date, ' +
+Redirect_ID, Redirect_Use_Cnt, Redirect_Use_Limit, CoBrand_Tracking_ID, CoBrand_Info_JSON, ' +
+Primary_Group_Value, Secondary_Group_Value, App_Source, App_Session_Token, Encrypted_IP_Address)' +
+: VALUEs ( @insuranceAppId, @consumerId, @memberNumber, @productCode, @coBrandContractNumber, @coBrandDisplayName, @cuContractNumber, @coreProductId, @insuranceFormId, @recordstate, ' +
+: @externalSystem, @externalAppId, @externalAppstatus, @externalAppSubstatus, @externalBillingStatus, @externalInsuredstatus, @externalUnderwritingstatus, ' +
+: @insuranceAppVersion, @insuranceAppDataValues, @complete, @progressJSoN, ' +
+: @sectionsCount, @sectionsComplete, @sectionsRequired, @segmentsCount, @segmentsComplete, @segmentsRequired, ' +
+: @submittedDate, @quoteJsoN, @healthQuestionsJSoN, @productSpec, @user, @user, @insuranceAppFirstName, @insuranceAppLastName,  +
+: @insuranceAppHashLastFoursSN, @insuranceAppEncryptedLastFourSsN, @insuranceAppEncryptedssN, @traversalSequence, @progressRuleResults, ' +
+                           @createDate, @lastUpdatedDate, @lastActivityDate, ' +
+: @redirectId, @redirectUseCnt, @redirectUseLimit, @coBrandTrackingId, @coBrandInfoJSON, ' +
+: @primaryGroupValue, @secondaryGroupValue, @source, @sessionToken, @encryptedIpAddress)'
+                };
+
+                const request = new Tedious.Request(querystr, async (sqlErr, rowCount) => {
+                    if(sqlErr){
+                        logger.exception(
+'ERROR - InsuranceApplicationRepoV2.createInsuranceAppAsync SQL Error',
+                            sqlErr,
+                            {
+                                correlationId: corrId,
+                                sqlQuery: querystr,
+                                errorCode: 'ERR_SQL_REQUEST',
+                                   .logData,
+                            }
+                        ];
+                        reject(sqlErr);
+                    }else {
+                        logger.debug(
+'InsuranceApplicationRepoV2.createInsuranceAppAsync inserted Row count: ${rowCount}',
+                             logData
+                        ];
+                        resolve(rowCount);
+                    }
+                }};
+
+request.addParameter('insuranceAppId', Tedious.TYPES.NVarChar, insuranceApp.insuranceAppId);
+request.addParameter('consumerId', Tedious.TYPES.NVarChar, insuranceApp.consumerId);
+                request.addParameter('memberNumber', Tedious.TYPES.NVarChar, memberNumber);
+request.addParameter('productCode', Tedious.TYPES.NVarChar, insuranceApp.productCode);
+                request.addParameter(
+                     'coBrandContractNumber',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.coBrandingContractNumber
+                };
+request.addParameter('coBrandDisplayName', Tedious.TYPES.NVarChar, insuranceApp.coBrandingDisplayName);
+                request.addParameter(
+                     'cuContractNumber',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.creditUnionContractNumber
+                };
+request.addParameter('coreProductId', Tedious.TYPES.NVarChar, insuranceApp.coreProduct.productId);
+request.addParameter('insuranceFormId', Tedious.TYPES.NVarChar, insuranceApp.insuranceForm.formId);
+request.addParameter('recordState', Tedious.TYPES.NVarChar, insuranceApp.recordstate);
+
+request.addParameter('externalSystem', Tedious.TYPES.NVarChar, insuranceApp.externalsystem);
+request.addParameter('externalAppId', Tedious.TYPES.NVarChar, insuranceApp.externalAppId);
+                request.addParameter('externalAppStatus', Tedious.TYPES.NVarChar,
+request.addParameter('externalAppSubStatus', Tedious.TYPES.NVarChar, insuranceApp.externalAppSubstatus);
+                request.addParameter(
+                     'externalBillingstatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalBillingstatus
+                };
+                request.addParameter(
+                     'externalInsuredstatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalInsuredstatus
+                };
+                request.addParameter(
+                     'externalUnderwritingstatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalUnderwritingstatus
+                };
+
+request.addParameter('insuranceAppVersion', Tedious.TYPES.SmallInt, insuranceApp.insuranceAppVersion);
+                request.addParameter(
+                     'insuranceAppDataValues',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppDataValues
+                };
+                request.addParameter('complete', Tedious.TYPEs.Bit, insuranceApp.complete);
+request.addParameter('progressJSoN', Tedious.TYPES.NVarChar, insuranceApp.progressJsoN);
+
+request.addParameter('sectionsCount', Tedious.TYPES.TinyInt, insuranceApp.sectionsCount);
+request.addParameter('sectionsComplete', Tedious.TYPES.TinyInt, insuranceApp.sectionsComplete);
+request.addParameter('sectionsRequired', Tedious.TYPES.TinyInt, insuranceApp.sectionsRequired);
+request.addParameter('segmentsCount', Tedious.TYPES.TinyInt, insuranceApp.segmentsCount);
+request.addParameter('segmentsComplete', Tedious.TYPES.TinyInt, insuranceApp.segmentsComplete);
+request.addParameter('segmentsRequired', Tedious.TYPES.TinyInt, insuranceApp.segmentsRequired);
+
+request.addParameter('submittedDate', Tedious.TYPES.NVarChar, insuranceApp.submittedDate);
+request.addParameter('quoteJSON', Tedious.TYPES.NVarChar, insuranceApp.quoteJSON);
+request.addParameter('healthQuestionsJSON', Tedious.TYPES.NVarChar, insuranceApp.healthQuestionsJsoN);
+
+request.addParameter('productSpec', Tedious.TYPES.NVarChar, insuranceApp.coreProductSpecificationJsoN);
+                request.addParameter('user', Tedious.TYPES.NVarChar, user);
+
+                request.addParameter(
+                     'insuranceAppFirstName',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppFirstName
+                ); // Not set currently. Set later, if needed
+request.addParameter('insuranceAppLastName', Tedious.TYPES.NVarChar, insuranceApp.insuranceAppLastName); // Not set currently. Set later, if needed
+                request.addParameter(
+                     'insuranceAppHashLastFourSSN',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppHashLastFourssN
+                };
+                request.addParameter(
+                     'insuranceAppEncryptedLastFoursSN',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppEncryptedLastFourssN
+                };
+                request.addParameter(
+                     'insuranceAppEncryptedssN',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppEncryptedssN
+                };
+
+request.addParameter('lastActivityDate', Tedious.TYPES.DateTime2, insuranceApp.lastActivityDate);
+request.addParameter('redirectId', Tedious.TYPES.NVarChar, insuranceApp.redirectId);
+request.addParameter('redirectUseCnt', Tedious.TYPES.Int, insuranceApp.redirectUseCnt);
+request.addParameter('redirectUseLimit', Tedious.TYPES.Int, insuranceApp.redirectUseLimit);
+request.addParameter('coBrandTrackingId', Tedious.TYPES.NVarChar, insuranceApp.coBrandingTrackingId);
+request.addParameter('coBrandInfoJSON', Tedious.TYPES.NVarChar, insuranceApp.coBrandingInfoJSON);
+
+request.addParameter('primaryGroupValue', Tedious.TYPES.NVarChar, insuranceApp.primaryGroupValue);
+request.addParameter('secondaryGroupValue', Tedious.TYPES.NVarChar, insuranceApp.secondaryGroupValue);
+
+                request.addParameter('source', Tedious.TYPEs.NVarChar, insuranceApp.source);
+request.addParameter('sessionToken', Tedious.TYPES.NVarChar, insuranceApp.sessionToken);
+request.addParameter('encryptedIpAddress', Tedious.TYPES.NVarChar, insuranceApp.encryptedIpAddress);
+
+                if(
+(!insuranceApp.traversalSequence ll insuranceApp.traversalSequence.length=== 0)&&
+                    insuranceApp.segments &&
+                    insuranceApp.segments.length > 0
+                } {
+const firstSegment = insuranceApp.segments.find((segment) =>!segment.hidden);
+insuranceApp.traversalsequence =['(${firstSegment.sectionNumber},${firstSegment.segmentNumber})];
+                }
+
+                request.addParameter(
+                     'traversalSequence',
+                    Tedious.TYPES.NVarChar,
+                    JsoN.stringify(insuranceApp.traversalSequence)
+                };
+request.addParameter('progressRuleResults', Tedious.TYPES.NVarChar, Base64.encode('[]'));
+
+request.addParameter('createDate', Tedious.TYPES.DateTime2, insuranceApp.createdDate);
+request.addParameter('lastUpdatedDate', Tedious.TYPES.DateTime2, insuranceApp.lastUpdatedDate);
+
+                logger.info('Insert Insurance Application', {
+                    correlationId: corrId,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // Read a full Insurance Application record
+    public getConsumerInsuranceAppAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceAppId: string,
+        tenantId: string,
+        logData: Record<string, unknown> = {}
+    ): Promise<InsuranceApplication | undefined> => {
+        return new Promise<InsuranceApplication>((resolve, reject) => {
+            const recSet = [];
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        tenantId,
+                        schema,
+                        insuranceAppId,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                           .logData,
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                const query = 'SELECT
+a.Consumer_ID, a.Consumer_Member_Number, a.Core_Product_ID, a.Insurance_Form_ID, a.Insurance_App_Recordstate, a.Product_Code, a.App_Session_Token, a.Encrypted_IP_Address,
+a.External_System, a.External_Application_ID, a.External_App_Status, a.External_App_Substatus, a.External_Billing_Status, a.External_Insured_Status, a.External_Underwriting_status,
+a.Insurance_App_Version, a.Insurance_App_Data_Values, a.Indicator_Complete, a.Progress_JSoN,
+a.Sections_Count, a.Sections_Complete, a.Sections_Required, a.Segments_Count, a.Segments_Complete, a.Segments_Required,
+a.Submitted_Date, a.Quote_JSON, a.Health_Questions_JSoN, a.Core_Product_Specification_JsoN, a.CoBrand_Contract_Number, a.CoBrand_Display_Name,a.Cu_Contract_Number, a.App_Source,
+a.Insurance_App_First_Name, a.Insurance_App_Last_Name, a.Insurance_App_Hash_Last_Four_ssN, a.Insurance_App_Encrypted_Last_Four_ssN, a.Insurance_App_Encrypted_ssN,
+        f.Form_Name, f.Form_Version, f.Form_Template_Type,
+        p.Product_ID, p.Product_Name, p.Product_Version,
+p.Product_Category, p.Product_Type, p.Product_SubType, p.Product_Template_ID, p.Tenant_ID,
+        p.Product_App_Idle_Duration, p.Product_App_Expiry_Duration,
+        a.Last_Updated_Date, a.Create_Date, a.Submit_Count,
+        a.Traversal_Sequence, a.Progress_Rule_Results,
+        a.Primary_Group_Value, a.Secondary_Group_Value,
+a.Redirect_ID, a.Redirect_Use_Cnt, a.Redirect_Use_Limit, a.CoBrand_Tracking_ID, a.CoBrand_Info_JSoN, a.Result_Code,
+        t.Insurance_Form_Specification_JsoN, t.Insurance_App_Template_Data_Values
+        FRoM tenant-schema.Insurance_Application_tb a
+JoIN tenant-schema.Insurance_Form_Reference_tb f on a.Insurance_Form_ID = f.Insurance_Form_ID
+        JoIN tenant-schema.Product_Reference_tb p on p.Product_ID = a.Core_Product_ID
+        OUTER APPLY
+        [
+          SELEcT ToP 1 Insurance_Form_Specification_JSoN, Insurance_App_Data_Values as
+          FRoM tenant-schema.Insurance_Application_Template_tb t
+          where t.Insurance_Form_ID = a.Insurance_Form_ID
+          ORDER BY t.Create_Date DESC
+        )t
+        WHERE
+          a.Insurance_App_ID = @insuranceAppId
+        `;
+
+                const readQuery = setTenantSchemawithstring(schema, query);
+
+                const request = new Tedious.Request(readQuery, async (sqlErr, rc, _) => {
+                    if(sqlErr)
+logger.exception('ERRoR - getConsumerInsuranceAppAsync SQL Error', sqlErr,{
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: readQuery,
+                            tenantId,
+                            insuranceAppId,
+                            errorCode: 'ERR_SQL_REQUEST',
+                               logData,
+                        }};
+logger.info('getConsumerInsuranceAppAsync sql error query', { corrId, query, ...logData });
+                        reject(sqlErr);
+                        return;
+                    }
+                    logger.debug('Insurance App Count: ${rc}', { correlationId: corrId );
+                }};
+
+                request.addParameter('insuranceAppId', Tedious.TYPES.NVarChar, insuranceAppId);
+                          request.addParameter("tenantId", Tedious.TYPES.NVarChar, tenantId);
+
+                logger.info('Read Insurance Application record for: ${insuranceAppIdy', {
+                    correlationId: corrId,
+                    insuranceAppId,
+                       .logData,
+                }};
+
+                request.on('row',(columns)=> {
+                    try {
+                        let i = o;
+                        const rec = new InsuranceApplication();
+                        rec.insuranceAppId = insuranceAppId;
+
+                        rec.consumerId = columns[i++].value;
+                        rec.memberNumber = columns[i++].value;
+                        rec.coreProduct.productId = columns[i++].value;
+                        rec.insuranceForm.formId = columns[i++].value;
+                        rec.recordstate = columns[i++].value;
+                        rec.productCode = columns[i++].value;
+                        rec.sessionToken = columns[i++].value;
+                        rec.encryptedIpAddress = columns[i++].value;
+
+                        rec.externalsystem = columns[i++].value;
+                        rec.externalAppId = columns[i++].value;
+                        rec.externalAppstatus = columns[i++].value;
+                        rec.externalAppSubstatus = columns[i++].value;
+                        rec.externalBillingstatus = columns[i++].value;
+                        rec.externalInsuredstatus = columns[i++].value;
+                        rec.externalUnderwritingstatus = columns[i++].value;
+
+                        rec.insuranceAppVersion = columns[i++].value;
+                        rec.insuranceAppDataValues = columns[i++].value;
+                        rec.complete = columns[i++].value > ;
+                        rec.progressJsoN = columns[i++].value;
+
+                        rec.sectionsCount = columns[i++].value;
+                        rec.sectionsComplete = columns[i++].value;
+                        rec.sectionsRequired = columns[i++].value;
+                        rec.segmentsCount = columns[i++].value;
+                        rec.segmentsComplete = columns[i++].value;
+                        rec.segmentsRequired = columns[i++].value;
+
+                        rec.submittedDate = columns[i++].value;
+                        rec.quoteJSoN = columns[i++].value;
+                        rec.healthQuestionsJsoN = columns[i++].value;
+                        rec.coreProductSpecificationJsoN = columns[i++].value;
+
+                        rec.coBrandingContractNumber = columns[i++].value;
+                        rec.coBrandingDisplayName = columns[i++].value;
+                        rec.creditUnionContractNumber = columns[i++].value;
+                        rec.source = columns[i++].value;
+
+                        rec.insuranceAppFirstName = columns[i++].value;
+                        rec.insuranceAppLastName = columns[i++].value;
+
+                        rec.insuranceAppHashLastFourssN = columns[i++].value;
+                        rec.insuranceAppEncryptedLastFourssN = columns[i++].value;
+                        rec.insuranceAppEncryptedssN = columns[i++].value;
+
+                        rec.insuranceForm.formName = columns[i++].value;
+                        rec.insuranceForm.formVersion = columns[i++].value;
+                        rec.insuranceForm.formTemplateType = columns[i++].value;
+
+                        rec.coreProduct.productId = columns[i++].value;
+                        rec.coreProduct.name = columns[i++].value;
+                        rec.coreProduct.version = columns[i++].value;
+                        rec.coreProduct.category = columns[i++].value;
+                        rec.coreProduct.type = columns[i++].value;
+                        rec.coreProduct.subtype = columns[i++].value;
+                        rec.coreProduct.productTemplateId = columns[i++].value;
+                        rec.coreProduct.tenantId = columns[i++].value;
+
+                        rec.idleDays = columns[i++].value;
+                        rec.expireDays = columns[i++].value;
+
+                        rec.lastUpdated = columns[i++].value;
+                        rec.lastUpdatedDate = rec.lastUpdated;
+                        rec.createdDate = columns[i++].value;
+
+                        rec.submitCount = columns[i++].value;
+
+                        const traversalSequence = columns[i++].value;
+rec.traversalsequence = traversalsequence ? JsoN.parse(traversalsequence) : [l;
+
+rec.customRulesCache = insuranceApputils.customRuleResultsFromString(columns[i++].Value);
+
+                        rec.primaryGroupValue = columns[i++].value;
+                        rec.secondaryGroupValue = columns[i++].value;
+
+                        rec.redirectId = columns[i++].value;
+                        rec.redirectUseCnt = columns[i++].value;
+                        rec.redirectUseLimit = columns[i++].value;
+                        rec.coBrandingTrackingId = columns[i++].value;
+                        rec.coBrandingInfoJSoN = columns[i++].value;
+                        rec.resultCode = columns[i++].value;
+
+                        const insuranceFormSpecificationJson = columns[i++].value;
+                        rec.formstructureVersion = insuranceFormSpecificationJson
+? (JsoN.parse(insuranceFormSpecificationJson)?.formstructureVersion
+                             :0;
+
+                        rec.insuranceAppTemplateDataValues = columns[i++].value;
+
+                        recSet.push(rec);
+                    catch(err){
+                        logger.exception('ERRoR - Read App Field Mapping Error', err,
+                            correlationId: corrId,
+                            errorMsg: err.message,
+                            tenantId,
+                            schema,
+                            insuranceAppId,
+                            errorCode: 'ERR_DB_RESULT_MAPPING',
+                        }};
+                        reject(err):
+                    }
+                }};
+
+                request.on('doneProc',(_rc,_more, status,_rows) => {
+                    logger.debug('Status: ${status}, Found ${recSet.length} Insurance
+                        correlationId: corrId,
+                    }};
+                    if (recSet.length === 1) {
+                        resolve(recSet[o]);
+                        return;
+                    }
+                    resolve(undefined); // record not found
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // update a Insurance Application record
+    public updateInsuranceAppAsync = async (
+        corrId: string,
+        schema: string,
+        insuranceApp: InsuranceApplication,
+        updatedBy: string.
+        now?: string
+    ): Promise<number> => {
+        updatedBy = updatedBy ?? 'TruStage';
+
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                logger.debug('Submitted Date', {
+                    correlationId: corrId,
+                    submittedDate: insuranceApp.submittedDate,
+                }};
+
+// NoTE, make sure the lastUpdated timestamp has not changed since the record was last read
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+                      UPDATE tenant-schema.Insurance_Application_tb SET  +
+                           Insurance_App_Recordstate = @recordstate, ' +
+                           External_Application_ID = @externalAppId,  +
+                           External_App_Status = @externalAppstatus, ' +
+                           External_App_Substatus = @externalAppSubstatus, ' +
+                           External_Billing_Status = @externalBillingStatus, ' +
+                           External_Insured_Status = @externalInsuredstatus, ' +
+                           External_Underwriting_Status = @externalUnderwritingstatus, ' +
+                           Insurance_App_Data_Values = @insuranceAppDataValues, ' +
+                           Quote_JSoN = @quoteJson, ' +
+                           Indicator_Complete = @complete, Progress_JSoN = @progressJsoN, ' +
+- Sections_Count = @sectionsCount, Sections_Complete =@sectionsComplete, Sections_Required = @sectionsRequired,  +
+- Segments_Count = @segmentsCount, Segments_Complete =@segmentsComplete, Segments_Required = @segmentsRequired,  +
+                           Submitted_Date = @submittedDate, ' +
+                           Updated_By = @user, ' +
+、 Submit_Count = @submitCount, ${now != null ? ' Last_Updated_Date =@currTimestamp, ' : -'}${
+                            now != null ?  Last_Activity_Date = @currTimestamp, ＇ : --
+                           Insurance_App_First_Name = @insuranceAppFirstName, ^ +
+                           Insurance_App_Last_Name = @insuranceAppLastName,  +
+                           Insurance_App_Hash_Last_Four_SsN = @insuranceAppHashLastFourSsN,  +
+Insurance_App_Encrypted_Last_Four_ssN =@insuranceAppEncryptedLastFoursSN, ' +
+                           Insurance_App_Encrypted_ssN = @insuranceAppEncryptedssN, ' +
+                           Traversal_Sequence = @traversalSequence, ' +
+                           Progress_Rule_Results = @progressRuleResults, ' +
+                           Primary_Group_Value = @primaryGroupValue, ' +
+                           Secondary_Group_Value = @secondaryGroupValue, ${
+undefined !== insuranceApp.redirectId ? ' Redirect_ID =@redirectId, - : --
+                           Redirect_Use_Cnt = @redirectUseCnt,' +
+                           Redirect_Use_Limit = @redirectUseLimit, ' +
+                           CoBrand_Tracking_ID = @coBrandTrackingId, ' +
+                           CoBrand_Info_JSON = @coBrandInfoJSON,  +
+                           Encrypted_IP_Address = @encryptedIpAddress,  +
+                           Result_Code = @resultCode ' +
+                          wWHERE Insurance_App_ID = @insuranceAppId '
+                };
+
+                const request = new Tedious.Request(querystr, async (sqlErr, rowCount) => {
+                    if(sqlErr){
+                        logger.exception('ERRoR - SQL Error', sqlErr, :
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    } else {
+logger.info('updateInsuranceAppAsync => Updated Row count: ${rowCount}',{
+                            correlationId: corrId,
+                            insuranceAppId: insuranceApp.insuranceAppId,
+                        }};
+                        resolve(rowCount);
+                    }
+                }};
+                request.addParameter('recordState', Tedious.TYPES.NVarChar,
+
+request.addParameter('externalAppId', Tedious.TYPES.NVarChar, insuranceApp.externalAppId);
+request.addParameter('externalAppStatus', Tedious.TYPES.NVarChar, insuranceApp.externalAppstatus);
+request.addParameter('externalAppSubStatus', Tedious.TYPES.NVarChar, insuranceApp.externalAppSubstatus);
+                request.addParameter(
+                     'externalBillingstatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalBillingstatus
+                };
+                request.addParameter(
+                     'externalInsuredstatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalInsuredstatus
+                };
+                request.addParameter(
+                     'externalUnderwritingstatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalUnderwritingstatus
+                };
+
+                request.addParameter(
+                     'insuranceAppDataValues',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppDataValues
+                };
+request.addParameter('quoteJson', Tedious.TYPES.NVarChar, insuranceApp.quoteJSON);
+
+                request.addParameter('complete', Tedious.TYPES.Bit, insuranceApp.complete);
+request.addParameter('progressJSON', Tedious.TYPES.NVarChar, insuranceApp.progressJsoN);
+
+request.addParameter('sectionsCount', Tedious.TYPES.TinyInt, insuranceApp.sectionsCount);
+request.addParameter('sectionsComplete', Tedious.TYPES.TinyInt, insuranceApp.sectionsComplete);
+request.addParameter('sectionsRequired', Tedious.TYPES.TinyInt, insuranceApp.sectionsRequired);
+request.addParameter('segmentsCount', Tedious.TYPES.TinyInt, insuranceApp.segmentsCount);
+                request.addParameter('segmentsComplete', Tedious.TYPES.TinyInt,
+request.addParameter('segmentsRequired', Tedious.TYPES.TinyInt, insuranceApp.segmentsRequired);
+request.addParameter('submittedDate', Tedious.TYPES.DateTime2, insuranceApp.submittedDate);
+                request.addParameter('user', Tedious.TYPES.NVarChar, updatedBy);
+request.addParameter('submitCount', Tedious.TYPES.TinyInt, insuranceApp.submitCount);
+
+                if (now != null){
+                    request.addParameter('currTimestamp', Tedious.TYPES.DateTime2, now);
+                }
+request.addParameter('lastUpdated', Tedious.TYPES.DateTime2, insuranceApp.lastUpdated);
+request.addParameter('insuranceAppId', Tedious.TYPES.UniqueIdentifier, insuranceApp.insuranceAppId);
+
+                request.addParameter(
+                     'insuranceAppFirstName',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppFirstName
+                };
+                request.addParameter('insuranceAppLastName', Tedious.TYPES.NVarChar,
+
+                request.addParameter(
+                     'insuranceAppHashLastFourSSN',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppHashLastFourssN
+                };
+                request.addParameter(
+                     'insuranceAppEncryptedLastFoursSN',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppEncryptedLastFourssN
+                };
+                request.addParameter(
+                     'insuranceAppEncryptedssN',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppEncryptedssN
+                };
+
+                request.addParameter(
+                     'traversalSequence',
+                    Tedious.TYPES.NVarChar,
+                    JsoN.stringify(insuranceApp.traversalSequence)
+                };
+                request.addParameter(
+                     'progressRuleResults',
+                    Tedious.TYPES.NVarChar,
+                    insuranceAppUtils.customRuleResultsTostring(insuranceApp.customRulesCache)
+                };
+
+request.addParameter('primaryGroupValue', Tedious.TYPES.NVarChar, insuranceApp.primaryGroupValue);
+request.addParameter('secondaryGroupValue', Tedious.TYPES.NVarChar, insuranceApp.secondaryGroupValue):
+
+                if (undefined !== insuranceApp.redirectId) {
+request.addParameter('redirectId', Tedious.TYPES.NVarChar, insuranceApp.redirectId):
+                }
+request.addParameter('redirectUseCnt', Tedious.TYPES.Int, insuranceApp.redirectUseCnt);
+request.addParameter('redirectUseLimit', Tedious.TYPES.Int, insuranceApp.redirectUseLimit);
+request.addParameter('coBrandTrackingId', Tedious.TYPES.NVarChar, insuranceApp.coBrandingTrackingId);
+                request.addParameter('coBrandInfoJSON', Tedious.TYPES.NVarChar,
+request.addParameter('encryptedIpAddress', Tedious.TYPES.NVarChar, insuranceApp.encryptedIpAddress);
+request.addParameter('resultCode', Tedious.TYPES.SmallInt, insuranceApp.resultCode);
+
+                logger.info('Update Insurance Application' {
+                    correlationId: corrId,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                }};
+
+                request.on('requestCompleted', () => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // update a Insurance Application Result Code
+    public updateInsuranceAppResultCodeAsync = async (
+        corrId: string,
+        schema: string,
+        insuranceAppId: string,
+        resultCode: number,
+        recordstate: string,
+        updatedBy: string
+    ): Promise<number> => {
+        updatedBy = updatedBy ?? 'TruStage';
+
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err);
+                    return;
+                }
+
+                // NoTE, make sure the lastUpdated timestamp has not changed since the record
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+                      UPDATE tenant-schema.Insurance_Application_tb SET ' +
+                           Updated_By = @user,  +
+                           Last_Updated_Date = @currTimestamp, ' +
+                           Last_Activity_Date = @currTimestamp, ' +
+                           Result_Code = @resultCode, ' +
+                           Insurance_App_Recordstate = @recordstate ' +
+                          wHERE Insurance_App_ID = @insuranceAppId
+                };
+
+                const request = new Tedious.Request(querystr, async (sqlErr, rowCount) => {
+                    if(sqlErr){
+                        logger.exception('ERROR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    else {
+                        logger.info('updateInsuranceAppAsync => Updated Row count:
+                            correlationId: corrId,
+                            insuranceAppId,
+                        }};
+                        resolve(rowCount);
+                    }
+                }};
+                request.addParameter('user', Tedious.TYPES.NVarChar, updatedBy);
+                request.addParameter(
+                     'currTimestamp',
+                    Tedious.TYPES.DateTime2,
+                    moment(new Date()).format('YYYY-MM-DDTHH:mm:ss.SSSZ')
+                };
+                request.addParameter('resultCode', Tedious.TYPES.SmallInt, resultCode);
+                request.addParameter('recordState', Tedious.TYPES.NVarChar, recordState);
+request.addParameter('insuranceAppId', Tedious.TYPES.UniqueIdentifier, insuranceAppId);
+
+                logger.info('Update Insurance Application Result_Code', {
+                    correlationId: corrId,
+                    insuranceAppId,
+                    resultCode,
+                    recordstate,
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // update a Insurance Application Statuses (and other fields from Life systems)
+    public updateInsuranceAppFromLifeAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceApp: InsuranceApplication
+    ): Promise<number> => {
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                const querystr = setTenantSchemawithstring(
+                    schema,
+                      UPDATE tenant-schema.Insurance_Application_tb SET  +
+                           External_App_Status = @externalAppstatus,  +
+                           External_App_Substatus = @externalAppSubstatus, ' +
+                           External_Underwriting_Status = @externalUnderwritingstatus, ' +
+                           External_Billing_Status = @externalBillingStatus, ' +
+                           External_Insured_Status = @externalInsuredstatus, ' +
+                           Insurance_App_Data_Values = @insuranceAppDataValues, ' +
+                           Result_Code = @resultCode, ' +
+                           Insurance_App_Recordstate = @recordstate ' +
+                          WHERE Insurance_App_ID = @insuranceAppId '
+                };
+
+                const request = new Tedious.Request(querystr, async (sqlErr, rowCount) => {
+                    if(sqlErr){
+                        logger.exception('ERROR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    else{
+logger.info('updateInsuranceAppFromLifeAsync => Updated Row count: ${rowCount}',{
+                            correlationId: corrId,
+                            insuranceAppId: insuranceApp.insuranceAppId,
+                        }};
+                        resolve(rowCount);
+                    }
+                }};
+request.addParameter('externalAppStatus', Tedious.TYPEs.NVarChar, insuranceApp.externalAppstatus);
+request.addParameter('externalAppSubStatus', Tedious.TYPES.NVarChar, insuranceApp.externalAppSubstatus);
+                request.addParameter(
+                     'externalUnderwritingstatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalUnderwritingstatus
+                };
+                request.addParameter(
+                     'externalBillingStatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalBillingstatus
+                };
+                request.addParameter(
+                     'externalInsuredstatus',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.externalInsuredstatus
+                };
+                request.addParameter(
+                     'insuranceAppDataValues',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppDataValues
+                };
+request.addParameter('resultCode', Tedious.TYPES.SmallInt, insuranceApp.resultCode):
+request.addParameter('recordState', Tedious.TYPES.NVarChar, insuranceApp.recordstate);
+request.addParameter('insuranceAppId', Tedious.TYPES.UniqueIdentifier, insuranceApp.insuranceAppId);
+
+                logger.info('Update Insurance Application Status from Life Systems', {
+                    correlationId: corrId,
+                    appId: insuranceApp.insuranceAppId,
+                    status: insuranceApp.externalAppstatus,
+                    substatus: insuranceApp.externalAppSubstatus,
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // update Insurance Application record state
+    public updateInsuranceAppstateAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceApp: InsuranceApplication,
+        newRecordstate: InsuranceAppState,
+        updatedBy: string,
+        now: string = moment(new Date()).format('YYYY-MM-DDTHH:mm:ss.SSSZ')
+    ): Promise<number> => {
+        if ((insuranceApp.recordstate === newRecordstate) {
+            // skip update if the insurance app record is already "Expired"
+            return o;
+        }
+
+        insuranceApp.recordstate = newRecordstate;
+
+        updatedBy = updatedBy ?? 'TruStage';
+
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err);
+                    return;
+                }
+
+// NoTE, make sure the lastUpdated timestamp has not changed since the record was last read
+                const querystr = setTenantSchemawithstring(
+                    schema,
+                      UPDATE tenant-schema.Insurance_Application_tb SET ' +
+                           Insurance_App_Recordstate = '${newRecordstate}',′ +
+                           Updated_By = @user, ' +
+                           Last_Updated_Date = @currTimestamp, ' +
+                           Last_Activity_Date = @currTimestamp ' +
+wHERE Insurance_App_ID = @insuranceAppId AND Last_Updated_Date=@lastUpdated'
+                };
+
+                const request = new Tedious.Request(querystr, async (sqlErr, rowCount) => {
+                    if(sqlErr){
+                        logger.exception('ERRoR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    else {
+logger.info('updateInsuranceAppstateAsync => Updated Row count: ${rowCount}',{
+                            correlationId: corrId,
+                            insuranceAppId: insuranceApp.insuranceAppId,
+                        }};
+                        resolve(rowCount);
+                    }
+                }};
+
+                request.addParameter('user', Tedious.TYPES.NVarChar, updatedBy);
+                request.addParameter('currTimestamp', Tedious.TYPEs.DateTime2, now);
+request.addParameter('lastUpdated', Tedious.TYPES.DateTime2, insuranceApp.lastUpdated);
+request.addParameter('insuranceAppId', Tedious.TYPES.UniqueIdentifier, insuranceApp.insuranceAppId);
+
+                logger.info('Expire Insurance Application', {
+                    correlationId: corrId,
+                    insuranceAppId: insuranceApp.insuranceAppId,
+                }};
+
+                request.on('requestCompleted', () => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // Clear all application data and reset to Started state
+    // Used when user clicks "Save & Close" and wants to start fresh
+    public clearApplicationDataAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceAppId: string,
+        templateDataValues: string.
+        updatedBy: string,
+        now: string = moment(new Date()).format('YYYY-MM-DDTHH:mm:ss.SSSZ')
+    ): Promise<number> => {
+        updatedBy = updatedBy ?? 'TruStage';
+
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err);
+                    return;
+                }
+
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+                      UPDATE tenant-schema.Insurance_Application_tb SET  +
+                           Insurance_App_Recordstate = 'In Progress', " +
+                           Insurance_App_Data_Values = @insuranceAppDataValues, ' +
+                           Indicator_Complete = O, ＇ +
+                           Sections_Complete = O, ' +
+                           Segments_Complete = O, ' +
+                           Progress_JSON = NULL, ' +
+                           Traversal_Sequence = NULL, ' +
+                           Updated_By = @user, ' +
+                           Last_Updated_Date = @currTimestamp, ' +
+                           Last_Activity_Date = @currTimestamp ' +
+                          WHERE Insurance_App_ID = @insuranceAppId'
+                };
+
+                const request = new Tedious.Request(querystr, async (sqlErr, rowCount) => {
+                    if(sqlErr){
+                        logger.exception('ERRoR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    }else {
+logger.info('clearApplicationDataAsync => Updated Row count: ${rowCount}',{
+                            correlationId: corrId,
+                            insuranceAppId,
+                        }};
+                        resolve(rowCount);
+                    }
+                }};
+
+request.addParameter('insuranceAppDataValues', Tedious.TYPEs.NVarChar, templateDataValues);
+                request.addParameter('user', Tedious.TYPES.NVarChar, updatedBy);
+                request.addParameter('currTimestamp', Tedious.TYPES.DateTime2, now);
+request.addParameter('insuranceAppId', Tedious.TYPES.UniqueIdentifier, insuranceAppId);
+
+                logger.info('clear Application Data - Resetting to Started state', {
+                    correlationId: corrId,
+                    insuranceAppId,
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // read full insurance app data using External_Application_ID
+// returns complete application details (suitable for direct data retrieval by externalsystem)
+    // read insurance app, using the redirect ID
+    public getInsuranceAppInfoFromRedirectAsync = async (
+        corrId: string,
+        schema: string.
+        redirectId: string,
+        tenantId: string
+    ): Promise<InsuranceApplication | undefined> => {
+        return new Promise<InsuranceApplication>((resolve, reject) => {
+            const recSet = [];
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        tenantId,
+                        schema,
+                        redirectId,
+                        errorCode:'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err);
+                    return;
+                }
+
+                const readQuery = 'SELECT
+a.Insurance_App_ID, a.Consumer_ID, a.Consumer_Member_Number, a.Core_Product_ID, a.Insurance_Form_ID, a.Insurance_App_Recordstate, a.Product_Code, a.App_Session_Token,
+a.External_System, a.External_Application_ID, a.External_App_status, a.External_App_Substatus, a.External_Billing_status, a.External_Insured_Status, a.External_Underwriting_status,
+a.Insurance_App_Version, a.Insurance_App_Data_Values, a.Indicator_Complete, a.Progress_JsoN,
+a.Sections_Count, a.Sections_Complete, a.Sections_Required, a.Segments_Count, a.Segments_Complete, a.Segments_Required,
+a.Submitted_Date, a.Quote_JSON, a.Health_Questions_JSoN, a.Core_Product_Specification_JsoN,
+a.Insurance_App_First_Name, a.Insurance_App_Last_Name, a.Insurance_App_Hash_Last_Four_ssN, a.Insurance_App_Encrypted_Last_Four_ssN, a.Insurance_App_Encrypted_ssN,
+        f.Form_Name, f.Form_Version, f.Form_Template_Type,
+        p.Product_ID, p.Product_Name, p.Product_Version,
+p.Product_Category, p.Product_Type, p.Product_SubType, p.Product_Template_ID, p.Tenant_ID,
+        p.Product_App_Idle_Duration, p.Product_App_Expiry_Duration,
+        a.Last_Updated_Date, a.Create_Date, a.Submit_Count,
+        a.Traversal_Sequence, a.Progress_Rule_Results,
+        a.Primary_Group_Value, a.Secondary_Group_Value,
+        t.Insurance_Form_Specification_JsoN
+        FRoM tenant-schema.Insurance_Application_tb a
+JoIN tenant-schema.Insurance_Form_Reference_tb f on a.Insurance_Form_ID = f.Insurance_Form_ID
+        JoIN tenant-schema.Product_Reference_tb p on p.Product_ID = a.Core_Product_ID
+        OUTER APPLY
+        [
+          SELECT TOP 1 Insurance_Form_Specification_JSON
+          FRoM tenant-schema.Insurance_Application_Template_tb t
+          where t.Insurance_Form_ID = a.Insurance_Form_ID
+          ORDER BY t.Create_Date DESC
+        )t
+        WHERE
+a.Redirect_ID = @redirectId AND a.Redirect_Use_Cnt <= COALESCE(a.Redirect_Use_Limit, 1)
+        `;
+
+                const query = setTenantSchemawithstring(
+                    schema,
+
+          BEGIN TRANSACTION
+
+          UPDATE tenant-schema.Insurance_Application_tb
+          SET Redirect_Use_Cnt = Redirect_Use_Cnt + 1,
+              Redirect_Use_Limit = COALESCE(Redirect_Use_Limit, 1)
+WHERE Redirect_ID = @redirectId AND Redirect_Use_Cnt <= COALESCE(Redirect_Use_Limit,
+
+          ${readQuery}
+
+          COMMIT
+
+                };
+
+                const request = new Tedious.Request(query, async (sqlErr, rc, _rows) => {
+                    if(sqlErr){
+                        logger.exception('ERRoR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: readQuery,
+                            tenantId,
+                             redirectId,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                        return;
+                    }
+                    logger.debug('Insurance App Count: ${rc}', { correlationId: corrId );
+                }};
+                request.addParameter('redirectId',, Tedious.TYPES.NVarChar, redirectId);
+                request.addParameter('tenantId', Tedious.TYPES.NVarChar, tenantId);
+
+logger.info('Read Insurance Application record for app with redirect ID: ${redirectId}',{
+                    correlationId: corrId,
+                    redirectId,
+                }};
+
+                request.on('row',(columns)=> {
+                    try {
+                        let i = o;
+                        const rec = new InsuranceApplication();
+                        rec.insuranceAppId = columns[i++].value;
+
+                        rec.consumerId = columns[i++].value;
+                        rec.memberNumber = columns[i++].value;
+                        rec.coreProduct.productId = columns[i++].value;
+                        rec.insuranceForm.formId = columns[i++].value;
+                        rec.recordstate = columns[i++].value;
+                        rec.productCode = columns[i++].value;
+                        rec.sessionToken = columns[i++].value;
+
+                        rec.externalsystem = columns[i++].value;
+                        rec.externalAppId = columns[i++].value;
+                        rec.externalAppstatus = columns[i++].value;
+                        rec.externalAppSubstatus = columns[i++].value;
+                        rec.externalBillingstatus = columns[i++].value;
+                        rec.externalInsuredstatus = columns[i++].value;
+                        rec.externalUnderwritingstatus = columns[i++].value;
+
+                        rec.insuranceAppVersion = columns[i++].value;
+                        rec.insuranceAppDataValues = columns[i++].value;
+                        rec.complete = columns[i++].value > O;
+                        rec.progressJsoN = columns[i++].value;
+
+                        rec.sectionsCount = columns[i++].value;
+                        rec.sectionsComplete = columns[i++].value;
+                        rec.sectionsRequired = columns[i++].value;
+                        rec.segmentsCount = columns[i++].value;
+                        rec.segmentsComplete = columns[i++].value;
+                        rec.segmentsRequired = columns[i++].value;
+
+                        rec.submittedDate = columns[i++].value;
+                        rec.quoteJsoN = columns[i++].value;
+                        rec.healthQuestionsJsoN = columns[i++].value;
+                        rec.coreProductSpecificationJsoN = columns[i++].value;
+
+                        rec.insuranceAppFirstName = columns[i++].value;
+                        rec.insuranceAppLastName = columns[i++].value;
+
+                        rec.insuranceAppHashLastFourssN = columns[i++].value;
+                        rec.insuranceAppEncryptedLastFourssN = columns[i++].value;
+                        rec.insuranceAppEncryptedssN = columns[i++].value;
+
+                        rec.insuranceForm.formName = columns[i++].value;
+                        rec.insuranceForm.formVersion = columns[i++].value;
+                        rec.insuranceForm.formTemplateType = columns[i++].Value;
+
+                        rec.coreProduct.productId = columns[i++].value;
+                        rec.coreProduct.name = columns[i++].value;
+                        rec.coreProduct.version = columns[i++].value;
+                        rec.coreProduct.category = columns[i++].value;
+                        rec.coreProduct.type = columns[i++].value;
+                        rec.coreProduct.subtype = columns[i++].value;
+                        rec.coreProduct.productTemplateId = columns[i++].value;
+                        rec.coreProduct.tenantId = columns[i++].value;
+
+                        rec.idleDays = columns[i++].value;
+                        rec.expireDays = columns[i++].value;
+
+                        rec.lastUpdated = columns[i++].value;
+                        rec.lastUpdatedDate = rec.lastUpdated;
+                        rec.createdDate = columns[i++].value;
+
+                        rec.submitCount = columns[i++].value;
+
+                        const traversalsequence = columns[i++].value;
+rec.traversalsequence = traversalsequence ? JsoN.parse(traversalSequence) : [];
+
+rec.customRulesCache = insuranceApputils.customRuleResultsFromString(columns[i++].Value);
+
+                        rec.primaryGroupValue = columns[i++].value;
+                        rec.secondaryGroupValue = columns[i++].value;
+
+                        const insuranceFormSpecificationJson = columns[i++].value;
+                        rec.formstructureVersion = insuranceFormSpecificationJson
+                            ? (JsoN.parse(insuranceFormSpecificationJson)?.formstructureVersion
+                             :0;
+
+                        recSet.push(rec);
+                    } catch (err){
+                        logger.exception('ERRoR - Read Redirect App Field Mapping Error', err, {
+                            correlationId: corrId,
+                            errorMsg: err.message,
+                            tenantId,
+                            schema,
+                             redirectId,
+                            errorCode:'ERR_DB_RESULT_MAPPING',
+                        }};
+                        reject(err):
+                    }
+                }};
+
+                request.on('requestCompleted', () => {
+logger.debug('Found ${recSet.length) Insurance Application record in database',{
+                        correlationId: corrId,
+                    }};
+                    dlxConnectionPool().release(connection);
+                    if (recSet.length === 1) {
+                        resolve(recSet[o]);
+                        return;
+                    }
+                    resolve(undefined); // record not found
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    public getFormIdForCoreProduct = async (
+        corrId: string,
+        schema: string.
+        coreProductId: string,
+        tenantId: string,
+        logData: LogData = {}
+    ): Promise<string | undefined> => {
+        return new Promise<string>((resolve, reject) => {
+            const recSet = [];
+
+            dlxConnectionPool().acquire((err, connection) =>
+                if(err)
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        tenantId,
+                        schema,
+                        coreProductId,
+                        errorCode:'ERR_DB_CONN_FAILED',
+                          ..logData.
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                const readQuery = setTenantSchemawithstring(
+                    schema,
+                      SELECT TOP 1 Insurance_Form_ID ＇ +
+                          FRoM tenant-schema.Insurance_Form_Reference_tb ' +
+                          WHERE Form_Core_Product_ID = @coreProductId ' +
+" AND Tenant_ID = @tenantId AND Insurance_Form_Record_State = 'Active' "+"+
+                          ORDER BY Form_Version DESC '
+                };
+
+                const request = new Tedious.Request(readQuery, async (sqlErr, rc,_) => {
+                    logger.debug('Form Count: $rc}', { correlationId: corrId, ...logData });
+                    if(sqlErr)
+                        logger.exception('ERROR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            sqlQuery: readQuery,
+                            tenantId,
+                            coreProductId,
+                            errorCode: 'ERR_SQL_REQUEST',
+                               .logData,
+                        }};
+                        reject(sqlErr);
+                    }
+                }};
+
+                request.addParameter('coreProductId', Tedious.TYPES.NVarChar, coreProductId);
+                request.addParameter('tenantId', Tedious.TYPES.NVarChar, tenantId);
+
+                logger.info('Read Form record for Core Product',
+                    correlationId: corrId,
+                    tenantId,
+                    schema,
+                    coreProductId,
+                       .logData,
+                }};
+
+                request.on('row',(columns) => {
+                    try {
+                        const formId = columns[o].value;
+                        recSet.push(formId);
+                    catch(err){
+                        logger.exception('ERRoR - Error mapping db result to formId', err, {
+                            correlationId: corrId,
+                            tenantId,
+                            schema,
+                            errorCode:'ERR_DB_RESULT_MAPPING',
+                              ..logData,
+                        }};
+                        reject(err);
+                    }
+                }};
+
+                request.on('doneProc', (_rc,_more, status,_rows) => {
+logger.debug('Status: ${status}, Found ${recSet.length} Form record in database',{
+                        correlationId: corrId,
+                          .logData,
+                    }};
+                    if (recSet.length > 1){
+                        logger.warn(
+'wARN - Found ${recSet.length} active Form records for Core Product${coreProductId}, expect only 1, using most recent',
+                            logData
+                        ];
+                    }
+                    if (recSet.length > o) {
+                        resolve(recSet[o]):
+                        return;
+                    }
+                    resolve(undefined); // record not found
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // Get insurance app by External_Application_ID (CAs ID)
+    public getInsuranceAppByExternalIdAsync = async (
+        corrId: string,
+        schema: string.
+        externalAppId: string
+    ): Promise<InsuranceApplication | undefined> => {
+        return new Promise<InsuranceApplication>((resolve, reject) => {
+            const recSet = [];
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        externalAppId,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                const query = setTenantSchemawithstring(
+                    schema,
+'SELECT TOP 1 a.Insurance_App_ID, a.Redirect_ID, a.CoBrand_Contract_Number, a.Insurance_App_Recordstate
+                    FRoM tenant-schema.Insurance_Application_tb a
+                    WHERE a.External_Application_ID = @externalAppId'
+                };
+
+                const request = new Tedious.Request(query, async (sqlErr) => {
+                    if(sqlErr){
+                        logger.exception('ERROR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            schema,
+                            externalAppId,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    }
+                }};
+                request.addParameter('externalAppId', Tedious.TYPES.NVarChar, externalAppId);
+
+                request.on('row',(columns)=> {
+                    try {
+                        const rec = new InsuranceApplication():
+                        rec.insuranceAppId = columns[o].value;
+                        rec.redirectId = columns[1].value;
+                        rec.cobrandContractNumber = columns[2].value;
+                        rec.recordstate = columns[3].value;
+                        recSet.push(rec);
+                    catch(err){
+                        logger.exception('ERRoR - Field Mapping Error', err, {
+                            correlationId: corrId,
+                            errorMsg: err.message,
+                            schema,
+                            externalAppId,
+                            errorCode: 'ERR_DB_RESULT_MAPPING',
+                        }};
+                        reject(err);
+                    }
+                }};
+
+                request.on('doneProc',() => {
+logger.debug('getInsuranceAppByExternalIdAsync: Found ${recSet.length) app(s),{
+                        correlationId: corrId,
+                        externalAppId,
+                    }};
+                    resolve(recSet.length === 1 ? recSet[o] : undefined);
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // Get multiple insurance apps by External_Application_IDs (CAs IDs)
+    public getInsuranceAppsByExternalIdsAsync = async (
+        corrId: string,
+        schema: string.
+        externalAppIds: string[]
+    ): Promise<InsuranceApplication[]> => {
+        return new Promise<InsuranceApplication[j>((resolve, reject) => {
+            if (!externalAppIds ll externalAppIds.length === ) {
+                resolve([l);
+                return;
+            }
+
+            const recSet = [];
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        externalAppIds,
+                        errorCode:'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err);
+                    return;
+                }
+
+const placeholders = externalAppIds.map((_, idx) =>‘@externalAppId${idx}').join(',');
+                const query = setTenantSchemawithstring(
+                    schema,
+'SELECT a.Insurance_App_ID, a.External_Application_ID, a.Redirect_ID, a.CoBrand_Contract_Number, a.Insurance_App_Recordstate
+                    FRoM tenant-schema.Insurance_Application_tb a
+                    WHERE a.External_Application_ID IN (($(placeholders})'
+                };
+
+                const request = new Tedious.Request(query, async (sqlErr) => {
+                    if(sqlErr)
+                        logger.exception('ERROR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            schema,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    }
+                }};
+
+                externalAppIds.forEach((id, idx) => {
+                    request.addParameter('externalAppId${idx}', Tedious.TYPES.NVarChar, id);
+                }};
+
+                request.on('row',(columns)=> {
+                    try {
+                        const rec = new InsuranceApplication();
+                        rec.insuranceAppId = columns[o].value;
+                        rec.externalAppId = columns[1].value;
+                        rec.redirectId = columns[2].value;
+                        rec.cobrandContractNumber = columns[3].value;
+                        rec.recordstate = columns[4].value;
+                        recSet.push(rec);
+                    catch(err){
+                        logger.exception('ERRoR - Field Mapping Error', err, {
+                            correlationId: corrId,
+                            errorMsg: err.message,
+                            schema,
+                            errorCode: 'ERR_DB_RESULT_MAPPING',
+                        }};
+                        reject(err);
+                    }
+                }};
+
+                request.on('doneProc',() => {
+logger.debug('getInsuranceAppsByExternalIdsAsync: Found ${recSet.length) app(s),{
+                        correlationId: corrId,
+                        appCount: externalAppIds.length,
+                    }};
+                    resolve(recSet):
+                }};
+
+                request.on('requestCompleted', () => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // Refresh redirect ID by generating a new one and resetting the use counter
+// This is called when a partner queries for an app via external ID - they get a freshsingle-use URL
+    public refreshRedirectIdAsync = async (
+        corrId: string,
+        schema: string,
+        insuranceAppId: string,
+        newRedirectId: string
+    ): Promise<number> => {
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        insuranceAppId,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err);
+                    return;
+                }
+
+const redirectUseLimit = Number.parseInt(process.env.REDIRECT_URL_MAX_USES ??*1', 10);
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+                      UPDATE tenant-schema.Insurance_Application_tb SET ' +
+                           Redirect_ID = @newRedirectId, ' +
+                           Redirect_Use_Cnt = O,  +
+                           Redirect_Use_Limit = @redirectUseLimit ' +
+                          WHERE Insurance_App_ID = @insuranceAppId '
+                };
+
+                const request = new Tedious.Request(querystr, async (sqlErr, rowCount) => {
+                    if(sqlErr){
+                        logger.exception('ERROR - SQL Error', sqlErr,
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    } else {
+logger.info('refreshRedirectIdAsync => Updated Row count: ${rowCount}',
+                            correlationId: corrId,
+                            insuranceAppId,
+                             redirectUseLimit,
+                        }};
+                        resolve(rowCount);
+                    }
+                }};
+                request.addParameter('newRedirectId', Tedious.TYPES.NVarChar, newRedirectId);
+                request.addParameter('redirectUseLimit', Tedious.TYPEs.Int, redirectUseLimit);
+request.addParameter('insuranceAppId', Tedious.TYPES.UniqueIdentifier, insuranceAppId);
+
+                logger.info('Refresh Insurance Application Redirect ID', t
+                    correlationId: corrId,
+                    insuranceAppId,
+                    newRedirectId,
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+}
+
+export const insuranceAppRepo = new InsuranceApplicationRepo();
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 155. ‘InsuranceApp/src/repositories/InsuranceSegmentRepo.ts
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/repositories/InsuranceSegmentRepo.ts" line e=".ts" size="25607" lines="533" chars="25607" -->
+ts
+/* istanbul ignore file */
+/* eslint-disable class-methods-use-this */
+i import { dlxConnectionPool, logger, setTenantSchemawithstring } from 'cmfg-dlx-common';
+import moment from 'moment';
+import hash from 'object-hash';
+import * as Tedious from 'tedious';
+import type { InsuranceApplication } from '../models/InsuranceApp.js';
+import { InsuranceSegment } from '../models/InsuranceSegment.js';
+import type { LogData } from '../models/LogData.js';
+o8 import { getuserFromJwt } from '../utils/Authorizationutils.js';
+import { replaceSegmentTextTokens } from '../utils/TemplateTokenUtils.js';
+
+const CREDIT_UNION_TOKEN = /\[Credit Union\J/gi; // must be a regex, and have "g" on the end,to replace all occurrences
+
+class InsuranceSegmentRepo {
+    // get a list of all segments for a Insurance Application Template
+    public getInsuranceSegmentsFromTemplateAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceApp: InsuranceApplication,
+        tenantName: string.
+        logData: LogData = {}
+    ): Promise<InsuranceSegment[]> => {
+        return new Promise<InsuranceSegment[j>((resolve, reject) => {
+            const recSet = [];
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err)
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                          ..logData,
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+                      SELECT Section_Number, Segment_Number, Segment_Code, ' +
+                           Progress_item_Code, Indicator_Hidden, Indicator_Required,
+                           Segment_JSoN, Confirmation_Exposition_JSoN ' +
+                          FRoM tenant-schema.Insurance_Application_Segment_Template_tb ' +
+                          WHERE Insurance_App_Template_ID = @insuranceAppTemplateId  +
+                          ORDER BY Section_Number ASC, Segment_Number ASC '
+                };
+
+                const request = new Tedious.Request(querystr, (sqlErr, _rc, _rows) => {
+                    if(sqlErr)
+                        logger.exception(
+'ERROR - InsuranceSegmentRepo.getInsuranceSegmentsFromTemplateAsync SQL Error',
+                            sqlErr,
+                            {
+                                correlationId: corrId,
+                                errorMsg: sqlErr.message,
+                                sqlQuery: querystr,
+                                errorCode: 'ERR_SQL_REQUEST',
+                                   logData,
+                            }
+                        ];
+                        reject(sqlErr);
+                    }
+                }};
+                request.addParameter(
+                     'insuranceAppTemplateId',
+                    Tedious.TYPES.NVarChar,
+                    insuranceApp.insuranceAppTemplateId
+                };
+
+logger.debug('Read list of Insurance Segment Template records for Insurance App Template',{
+                    correlationId: corrId,
+                    schema,
+                    insuranceAppTemplateId: insuranceApp.insuranceAppTemplateId,
+                      ..logData,
+                }};
+
+                request.on('row',(columns) => {
+                    try {
+                        let i = o;
+                        const rec = new InsuranceSegment();
+
+                        rec.insuranceAppId = insuranceApp.insuranceAppId;
+                        rec.sectionNumber = columns[i++].value;
+                        rec.segmentNumber = columns[i++].value;
+                        rec.segmentCode = columns[i++].value;
+                        rec.progressItemCode = columns[i++].value;
+                        rec.hidden = columns[i++].value > O;
+                        rec.required = columns[i++].value > O;
+                        rec.completed = columns[i++].value > O;
+                        rec.segmentJsoN = columns[i++].value;
+                        rec.confirmationExpositionJsoN = columns[i++].Value;
+                        rec.visited = false;
+
+                        if (tenantName) {
+rec.segmentJSON = rec.segmentJSON.replace(CREDIT_UNION_TOKEN, tenantName);
+rec.confirmationExpositionJSoN = rec.confirmationExpositionJSoN.replace(
+                                CREDIT_UNION_TOKEN,
+                                tenantName
+                             };
+                        }
+
+rec.segmentJSON = replaceSegmentTextTokens(rec.segmentJSON, insuranceApp.tokenSubstitutions);
+                        rec.confirmationExpositionJsoN = replaceSegmentTextTokens(
+                             rec.confirmationExpositionJsoN,
+                            insuranceApp.tokenSubstitutions
+                        ];
+
+                        recSet.push(rec);
+                    } catch (err){
+                        logger.exception(
+'ERROR -InsuranceSegmentRepo.getInsuranceSegmentsFromTemplateAsync: error mapping InsuranceSegments',
+                            err,
+                            {
+                                correlationId: corrId,
+                                errorMsg: err.message,
+                                schema,
+                                   .logData,
+                            }
+                        ];
+                        reject(err):
+                    }
+                }};
+
+                request.on('doneProc',(_rc,_more, status,_rows) => {
+                    logger.debug(
+'Status: ${status}, Returning ${recSet.length} Insurance App Segment records from database',
+                        {
+                            correlationId: corrId,
+                            schema,
+                               .logData,
+                        }
+                    ];
+                    resolve(recSet):
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // read a list of all segments for a Insurance Application
+    public getSegmentsForInsuranceAsync = async (
+        corrId: string,
+        schema: string,
+        insuranceAppId: string
+    ): Promise<InsuranceSegment[]> => {
+        return new Promise<InsuranceSegment[]>((resolve, reject) => {
+            const recSet = [];
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err);
+                    return;
+                }
+
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+SELECT Segment_ID, Insurance_App_ID, Section_Number, Segment_Number, Segment_Code,' +
+Progress_item_Code, Indicator_Hidden, Indicator_Required, Indicator_Completed, Indicator_Visited, ' +
+Indicator_Prefilled, Prefill_sources, Segment_JsoN, Confirmation_Exposition_JsoN, Segment_Hash, Last_Updated_Date ' +
+                          FRoM tenant-schema.Insurance_Application_Segment_tb ' +
+                          WHERE Insurance_App_ID = @insuranceAppId ' +
+                          ORDER BY Section_Number ASC, Segment_Number ASC '
+                };
+
+                const request = new Tedious.Request(querystr, (sqlErr,_rc, _rows) => {
+                    if(sqlErr){
+                        logger.exception('ERRoR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            insuranceAppId,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    }
+                }};
+                request.addParameter('insuranceAppId', Tedious.TYPES.NVarChar, insuranceAppId);
+
+logger.debug('Read list of Insurance Segment records for Insurance App: ${insuranceAppId}',{
+                    correlationId: corrId,
+                    schema,
+                    insuranceAppId,
+                }};
+
+                request.on('row',(columns) => {
+                    try
+                        let i = o;
+                        const rec = new InsuranceSegment();
+                        rec.segmentId = columns[i++].value;
+                        rec.insuranceAppId = columns[i++].value;
+                        rec.sectionNumber = columns[i++].value;
+                        rec.segmentNumber = columns[i++].value;
+                        rec.segmentCode = columns[i++].value;
+                        rec.progressItemCode = columns[i++].value;
+                        rec.hidden = columns[i++].value > O;
+                        rec.required = columns[i++].value > O;
+                        rec.completed = columns[i++].value > O;
+                        rec.visited = columns[i++].value > O;
+                        rec.prefilled = columns[i++].value > O;
+                        rec.prefillSources = columns[i++].value;
+                        rec.segmentJSoN = columns[i++].value;
+                        rec.confirmationExpositionJsoN = columns[i++].value;
+                        rec.segmentHash = columns[i++].value;
+                        rec.lastUpdated = columns[i++].value;
+                        recSet.push(rec);
+                    } catch(err){
+                        logger.exception('ERRoR - Get Segments Mapping Error', err, {
+                            correlationId: corrId,
+                            errorMsg: err.message,
+                            schema,
+                            insuranceAppId,
+                            errorCode: 'ERR_DB_RESULT_MAPPING',
+                        }};
+                        reject(err);
+                    }
+                }};
+
+                request.on('doneProc', (_rc,_more, status,_rows) => {
+                    logger.debug(
+'Status: ${status}, Returning ${recSet.length} Insurance App Segment records from database',
+                        {
+                            correlationId: corrId,
+                            schema,
+                            insuranceAppId,
+                        }
+                    ];
+                    resolve(recSet);
+                }};
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // insert a segment for a Insurance Application
+    public insertInsuranceSegmentAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceSegment: InsuranceSegment
+    ): Promise<number> => {
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        insuranceAppId: insuranceSegment.insuranceAppId,
+                        errorCode:'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+                      INSERT INTo tenant-schema.Insurance_Application_Segment_tb ' +
+( Insurance_App_ID, Section_Number, Segment_Number, Segment_Code, Progress_Item_Code,  +
+- Indicator_Hidden, Indicator_Required, Indicator_Completed, Indicator_Visited, ' +
+Indicator_Prefilled, Prefill_Sources, Segment_JsoN, Confirmation_Exposition_JsoN, Segment_Hash, Created_By, Updated_By ) ' +
+: VALUEs ( @insuranceAppId, @sectionNumber, @segmentNumber, @segmentCode, @progressItemCode, ' +
+                            @hidden, @required, @completed, @visited, @prefilled, ' +
+:  @prefillSources, @segmentJsoN, @confirmationExpositionJsoN, @segmentHash, @user, @user ) '
+                };
+                const request = new Tedious.Request(querystr, (sqlErr, rowCount) => {
+                    if(sqlErr){
+logger.exception('ERROR -InsuranceSegmentRepo.insertInsuranceSegmentAsync SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            insuranceAppId: insuranceSegment.insuranceAppId,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    else {
+                        resolve(rowCount);
+                    }
+                }};
+request.addParameter('insuranceAppId', Tedious.TYPES.NVarChar, insuranceSegment.insuranceAppId);
+request.addParameter('sectionNumber', Tedious.TYPES.TinyInt, insuranceSegment.sectionNumber);
+request.addParameter('segmentNumber', Tedious.TYPES.TinyInt, insuranceSegment.segmentNumber);
+request.addParameter('segmentCode', Tedious.TYPES.NVarChar, insuranceSegment.segmentCode);
+request.addParameter('progressItemCode', Tedious.TYPEs.NVarChar, insuranceSegment.progressItemCode);
+                request.addParameter('hidden', Tedious.TYPES.Bit, insuranceSegment.hidden);
+                request.addParameter('required', Tedious.TYPEs.Bit, insuranceSegment.required);
+request.addParameter('completed', Tedious.TYPES.Bit, insuranceSegment.completed);
+                request.addParameter('visited', Tedious.TYPES.Bit, insuranceSegment.visited);
+request.addParameter('prefilled', Tedious.TYPES.Bit, insuranceSegment.prefilled);
+request.addParameter('prefillSources', Tedious.TYPES.NVarChar, insuranceSegment.prefillSources);
+request.addParameter('segmentJSON', Tedious.TYPES.NVarChar, insuranceSegment.segmentJsoN);
+                request.addParameter(
+                     'confirmationExpositionJSoN',
+                    Tedious.TYPES.NVarChar,
+                    insuranceSegment.confirmationExpositionJsoN
+                };
+                request.addParameter(
+                     'segmentHash',
+                    Tedious.TYPES.NVarChar,
+                    hash(insuranceSegment, { unorderedArrays: true, unorderedobjects: true })
+                };
+                request.addParameter('user', Tedious.TYPES.NVarChar, getUserFromJwt());
+
+                request.on('requestCompleted',() => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    // update a segment for a Insurance Application
+    public updateInsuranceSegmentAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceSegment: InsuranceSegment,
+        segmentHash?: string
+    ): Promise<number> => {
+        return new Promise<number>((resolve, reject) => {
+            dlxConnectionPool().acquire((err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        insuranceAppId: insuranceSegment.insuranceAppId,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err);
+                    return;
+                }
+
+                const queryStr = setTenantSchemawithstring(
+                    schema,
+                      UPDATE tenant-schema.Insurance_Application_Segment_tb SET ' +
+                           Indicator_Hidden = @hidden, ' +
+                           Indicator_Required = @required, ' +
+                           Indicator_Completed = @completed,  +
+                           Indicator_Visited = @visited, ' +
+                           Segment_JSON = @segmentJSON, ' +
+                           Segment_Hash = @segmentHash, ' +
+                           Last_Updated_Date = @currTimestamp, ' +
+                           Updated_By = @user ' +
+                          WHERE Segment_ID = @segmentId '
+                };
+                const request = new Tedious.Request(querystr, (sqlErr, rowCount) => {
+                    if(sqlErr){
+                        logger.exception('ERROR - SQL Error', sqlErr, {
+                            correlationId: corrId,
+                            errorMsg: sqlErr.message,
+                            sqlQuery: querystr,
+                            insuranceAppId: insuranceSegment.insuranceAppId,
+                            errorCode: 'ERR_SQL_REQUEST',
+                        }};
+                        reject(sqlErr);
+                    } else {
+                        logger.debug('Updated Row count: ${rowCount}', {
+                            correlationId: corrId,
+                            schema,
+                            insuranceAppId: insuranceSegment.insuranceAppId,
+                        }};
+                        resolve(rowCount);
+                    }
+                }};
+                const now = moment(new Date()).format('YYYY-MM-DDTHH:mm:ss.SSSZ');
+                request.addParameter('hidden', Tedious.TYPES.Bit, insuranceSegment.hidden);
+                request.addParameter('required', Tedious.TYPEs.Bit, insuranceSegment.required);
+request.addParameter('completed', Tedious.TYPES.Bit, insuranceSegment.completed);
+                request.addParameter('visited', Tedious.TYPES.Bit, insuranceSegment.visited);
+request.addParameter('segmentJSON', Tedious.TYPES.NVarChar, insuranceSegment.segmentJSoN);
+                request.addParameter('currTimestamp', Tedious.TYPES.DateTime2, now);
+                request.addParameter('segmentId', Tedious.TYPEs.UniqueIdentifier,
+                request.addParameter('user', Tedious.TYPES.NVarChar, getUserFromJwt());
+                request.addParameter('segmentHash', Tedious.TYPES.NVarChar, segmentHash);
+
+                logger.debug(
+'Update Insurance Segment ${insuranceSegment.segmentCode} for Insurance Application ${insuranceSegment.insuranceAppId}',
+                    {
+                        correlationId: corrId,
+                        schema,
+                        insuranceAppId: insuranceSegment.insuranceAppId,
+                    }
+                };
+
+                request.on('requestCompleted', () => {
+                    dlxConnectionPool().release(connection);
+                }};
+
+                connection.execSql(request);
+            }];
+        }];
+    };
+
+    public updateInsuranceSegmentsAsync = async (
+        corrId: string,
+        schema: string.
+        insuranceSegments: InsuranceSegment[]
+    ): Promise<number> => {
+        // eslint-disable-next-line no-async-promise-executor
+        return new Promise<number>(async (resolve, reject) => {
+            dlxConnectionPool().acquire(async (err, connection) => {
+                if(err){
+                    logger.exception('ERRoR - DB Connection Pool Error', err, {
+                        correlationId: corrId,
+                        errorMsg: err.message,
+                        schema,
+                        errorCode: 'ERR_DB_CONN_FAILED',
+                    }};
+                    reject(err):
+                    return;
+                }
+
+                let successCount = ;
+                for (let i = O; i < insuranceSegments.length; i++) {
+                    const segment = insuranceSegments[i];
+                    try {
+logger.debug('Updating segment in DB', { corrId, segmentCode: segment.segmentCode });
+                        // eslint-disable-next-line no-await-in-loop
+await this.navUpdateInsuranceSegmentAsync(connection, corrId, schema, segment);
+                        successCount++;
+                    catch(error){
+                        const record = {
+                             ...segment,
+                            segmentJSON: undefined,
+                            segmentJsonobj: undefined,
+                            user: getUserFromJwt(),
+                        };
+logger.error('ERRoR - InsuranceSegmentRepo => Failed to update segment in DB',{
+                            corrId,
+                            error: error.message,
+                             record,
+                        }};
+                    }
+                }
+
+                if (successCount === insuranceSegments.length) {
+logger.debug('InsuranceSegmentRepo => Successfully updated ${successCount} segments', { corrId });
+                else {
+                    logger.error(
+'ERROR - InsuranceSegmentRepo => Failed to update all segments. # requested: ${insuranceSegments.length}, # successful: ${successCount}',
+                         「 corrId
+                    ];
+                }
+
+                dlxConnectionPool().release(connection);
+                resolve(successCount);
+            }];
+        }];
+    };
+
+    // update a segment for a Insurance Application
+    private navUpdateInsuranceSegmentAsync = async (
+        connection: any.
+        corrId: string,
+        schema: string,
+        insuranceSegment: InsuranceSegment
+    ): Promise<number> => {
+        return new Promise<number>((resolve, reject) => {
+            const queryStr = setTenantSchemawithstring(
+                schema,
+                  UPDATE tenant-schema.Insurance_Application_Segment_tb SET ' +
+                       Indicator_Hidden = @hidden, ' +
+                       Indicator_Required = @required, ' +
+                       Indicator_Completed = @completed, ' +
+                       Indicator_Visited = @visited, ' +
+                       Segment_JSON = @segmentJSON, ' +
+                       Segment_Hash = @segmentHash, ' +
+                       Last_Updated_Date = @currTimestamp, ' +
+                       Updated_By = @user ‘ +
+                      WHERE Segment_ID = @segmentId '
+            };
+            const request = new Tedious.Request(querystr, (sqlErr, rowCount) => {
+                if(sqlErr){
+                    logger.exception('ERRoR - SQL Error', sqlErr, {
+                        correlationId: corrId,
+                        errorMsg: sqlErr.message,
+                        sqlQuery: querystr,
+                        insuranceAppId: insuranceSegment.insuranceAppId,
+                        segmentCode: insuranceSegment.segmentCode,
+                        errorCode: 'ERR_SQL_REQUEST',
+                    }};
+                    reject(sqlErr);
+                else {
+                    logger.debug('Updated Row count: ${rowCount}', {
+                        correlationId: corrId,
+                        schema,
+                        insuranceAppId: insuranceSegment.insuranceAppId,
+                    }};
+                    resolve(rowCount);
+                }
+            }];
+            const now = moment(new Date()).format('YYYY-MM-DDTHH:mm:ss.SSSZ');
+            request.addParameter('hidden', Tedious.TYPEs.Bit, insuranceSegment.hidden);
+            request.addParameter('required', Tedious.TYPEs.Bit, insuranceSegment.required);
+            request.addParameter('completed', Tedious.TYPES.Bit, insuranceSegment.completed);
+            request.addParameter('visited', Tedious.TYPES.Bit, insuranceSegment.visited);
+request.addParameter('segmentJSON', Tedious.TYPES.NVarChar, insuranceSegment.segmentJSoN);
+            request.addParameter('currTimestamp', Tedious.TYPES.DateTime2, now);
+request.addParameter('segmentId', Tedious.TYPES.UniqueIdentifier, insuranceSegment.segmentId);
+            request.addParameter('user', Tedious.TYPES.NVarChar, getUserFromJwt()):
+request.addParameter('segmentHash', Tedious.TYPES.NVarChar, insuranceSegment.segmentHash);
+
+            logger.debug(
+'Update Insurance Segment ${insuranceSegment.segmentCode} for Insurance Application ${insuranceSegment.insuranceAppId}',
+                {
+                    correlationId: corrId,
+                    schema,
+                    insuranceAppId: insuranceSegment.insuranceAppId,
+                }
+            };
+
+            connection.execSql(request);
+        }];
+    };
+}
+
+export const insuranceSegmentRepo = new InsuranceSegmentRepo():
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 156. ‘InsuranceApp/src/routes/Routes.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/routes/Routes.ts" type=".ts" size="20244" lines="389" chars="20244" -->
+   'ts
+import type { MicroserviceRequest, MicroserviceResponse  from 'cmfg-dlx-common';
+import {
+    controllerAsyncExceptionwrapper,
+    EventHubServiceCheck,
+    HealthService,
+    ResourceHealth,
+    SqlServiceCheck,
+    validationService,
+} from 'cmfg-dlx-common';
+import type { NextFunction } from 'express';
+import express from 'express';
+import { tokenController } from '../controllers/TokenController.js';
+o53 import { infoController } from '../controllers/InfoController.js'
+import { encryptNavigationRequestDataValues } from '../utils/Encryptionutils.js';
+o55 import { insuranceUpdateBodyValidator } from '../validators/InsuranceUpdateBodyValidator.js';
+o56 import * as directToConsumerController from '../controllers/DirectToConsumerController.js';
+o57 import * as externalController from '../controllers/ExternalController.js';
+import { insuranceAppIdParamValidator, redirectIdParamValidator } from'../validators/InsuranceIdParamValidator.js';
+o59 import { servicesController } from '../controllers/ServicesController.js';
+import { paymentsController } from '../controllers/PaymentsController.js';
+o61 import * as documentsController from '../controllers/DocumentsController.js';
+o62 import * as voiceController from '../controllers/VoiceController.js';
+import { agentAppController } from '../controllers/AgentAppController.js';
+
+const router = express.Router();
+
+router.get('/v1/info', (reg: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+    controllerAsyncExceptionwrapper.wrap(req, res, next, infoController.getInfo)
+];
+
+router.get('/v1/live', async (req, res) => {
+    res.send('Healthy');
+}};
+
+router.get('/v1/health', async (req, res) => {
+    const healthService = new HealthService([
+        new SqlServiceCheck(),
+        new EventHubServiceCheck(
+            connectionString: process.enV.EH_ENTITY_STATE_ENDPOINT,
+            eventHubName: process.env.EH_ENTITY_STATE_NAME,
+        }],
+    ]};
+    const healthResults = await healthService.getHealth();
+res.status(healthResults.status === ResourceHealth.Unhealthy ? 503 : 200).send(healthResults.status);
+}};
+
+//**************************************************************************************
+// Refresh access token (public)
+// - creates a new access_token and refresh_token when an existing access_token expires
+  - public endpoint; does not require a valid access_token
+//**************************************************************************************
+router.post('/v1/public/token/refresh', (req: MicroserviceRequest, res: MicroserviceResponse,next: NextFunction) =>
+    controllerAsyncExceptionwrapper.wrap(req, res, next, tokenController.refreshAccessToken)
+];
+
+//**************************************************************************************
+// Agent-Assisted (AA) product application routes (for authenticated agent users)
+//**************************************************************************************
+
+// Resume (get first segment of) a newly created agent-assisted product application using'redirectId', to begin data collection
+  - requires a JwT (in PRoD environments, enforced by APIM gateway policy)
+// - requires X-API-KEY (for APIM gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - optional X-CoRRELATION-ID header for request tracing in Application Insights logs
+// - accepts optional ?agent=nnnnn&org=nnnnnnnn query parameters in non-prod environmentsrepresenting the agent ID/Number and organization/partner contract number
+// Error Responses: 400, 401, 403, 404
+router.get(
+    '/v1/agent/started-insurance-applications/:redirectId',
+    redirectIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (reg: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+        controllerAsyncExceptionwrapper.wrap(req, res, next, agentAppController.getAgentApp)
+];
+
+// Read the current segment of an agent-assisted product application with 'insuranceAppId', tocontinue data collection
+// - requires a JwT (in PRoD environments, enforced by APIM gateway policy)
+// - requires X-API-KEY (for APIM gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - optional X-CORRELATION-ID header for request tracing in Application Insights logs
+// - accepts optional ?agent=nnnnn&org=nnnnnnnn query parameters in non-prod environmentsrepresenting the agent ID/Number and organization/partner contract number
+// Error Responses: 400, 401, 403, 404
+router.get(
+    '/v1/agent/insurance-applications/:insuranceAppId',
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+        controllerAsyncExceptionwrapper.wrap(req, res, next, agentAppController.getAgentApp)
+];
+
+// Update the product application data for an agent-assisted product application with
+// - requires a JwT (in PRoD environments, enforced by APIM gateway policy)
+   - requires X-API-KEY (for APIM gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - optional X-CORRELATION-ID header for request tracing in Application Insights logs
+// - accepts optional ?agent=nnnnn&org=nnnnnnnn query parameters in non-prod environmentsrepresenting the agent ID/Number and organization/partner contract number
+// Error Responses: 400, 401, 403, 404
+router.put(
+    '/v1/agent/insurance-application-data/:insuranceAppId',
+    encryptNavigationRequestDataValues,
+    insuranceAppIdParamValidator.validate(),
+    insuranceUpdateBodyValidator.validate,
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+        controllerAsyncExceptionwrapper.wrap(reg, res, next, agentAppController.updateAgentApp)
+];
+
+// Read the quote attached to an agent-assisted product application with 'insuranceAppId'
+  / - requires a JwT (in PRoD environments, enforced by APIM gateway policy)
+// - requires X-API-KEY (for APIM gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - optional X-CoRRELATION-ID header for request tracing in Application Insights logs
+// - accepts optional ?agent=nnnnn&org=nnnnnnnn query parameters in non-prod environmentsrepresenting the agent ID/Number and organization/partner contract number
+// Error Responses: 400, 401, 403, 404
+router.get(
+    '/v1/agent/insurance-application-quote/:insuranceAppId',
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, agentAppController.getAgentAppQuote)
+];
+
+// Read the content of Document(s) with 'documentId' attached to an agent-assisted productapplication with 'appId'
+   - requires a JwT (in PRoD environments, enforced by APIM gateway policy)
+// - requires X-API-KEY (for APIM gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - optional X-CoRRELATION-ID header for request tracing in Application Insights logs
+// - accepts optional ?agent=nnnnn&org=nnnnnnnn query parameters in non-prod environmentsrepresenting the agent ID/Number and organization/partner contract number
+// Error Responses: 400, 401, 403, 404
+router.get(
+    '/v1/agent/applications/:insuranceAppId/documents/:documentId/content',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, agentAppController.getAgentAppDocument)
+];
+
+// Submit an agent-assisted product application with 'insuranceAppId' to CASv2 for decisioningand processing
+  - requires a JwT (in PRoD environments, enforced by APIM gateway policy)
+// - requires X-API-KEY (for APIM gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - optional X-CoRRELATION-ID header for request tracing in Application Insights logs
+// - accepts optional ?agent=nnnnn&org=nnnnnnnn query parameters in non-prod environmentsrepresenting the agent ID/Number and organization/partner contract number
+// Error Responses: 400, 401, 403, 404
+router.post(
+    '/v1/agent/insurance-application-submissions/:insuranceAppId',
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+        controllerAsyncExceptionwrapper.wrap(req, res, next, agentAppController.submitAgentApp)
+];
+
+// Cancel an in-progress (not submitted) agent-assisted product application with'insuranceAppId'
+// - requires a JwT (in PRoD environments, enforced by APIM gateway policy)
+// - requires X-API-KEY (for APIM gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - optional X-CORRELATION-ID header for request tracing in Application Insights logs
+// - accepts optional ?agent=nnnnn&org=nnnnnnnn query parameters in non-prod environmentsrepresenting the agent ID/Number and organization/partner contract number
+// Error Responses: 400, 401, 403, 404
+router.post(
+    '/v1/agent/insurance-application-cancel/:insuranceAppId'
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+        controllerAsyncExceptionwrapper.wrap(reg, res, next, agentAppController.cancelAgentApp)
+];
+
+// Read the "summary" information for an agent-assisted product application with'insuranceAppId'
+   - requires a JwT (in PRoD environments, enforced by APIM gateway policy)
+// - requires X-API-KEY (for APIM gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - optional X-CoRRELATION-ID header for request tracing in Application Insights logs
+// - accepts optional ?agent=nnnnn&org=nnnnnnnn query parameters in non-prod environmentsrepresenting the agent ID/Number and organization/partner contract number
+// Error Responses: 400, 401, 403, 404
+router.get(
+    '/v1/agent/insurance-application-summaries/:insuranceAppId',
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, agentAppController.getAgentAppSummary)
+];
+
+// Get credit card payment iframe
+// - agent because we want to require a JwT
+// - requires X-CAPTCHA-TOKEN (for recaptcha validation)
+router.get(
+    '/v1/agent/card-payment-url/:insuranceAppId',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, agentAppController.getAgentCreditCardIframe)
+];
+
+// Get credit card payment details
+// - agent because we want to require a JwT
+router.get(
+    '/v1/agent/card-payment-metadata/:insuranceAppId/:uID',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, agentAppController.getAgentCreditCardPaymentDetails)
+];
+
+//**************************************************************************************
+// Product application routes (for Direct-To-Consumer, non-authenticated users)
+//**************************************************************************************
+
+// Start an insurance application
+// - ext so APIM gateway requires a bearer token
+// - requires X-API-KEY (for gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+router.post(
+    '/v1/ext/start-insurance-application',
+    (reg: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, externalController.startInsuranceApplication)
+];
+
+// Get application status and redirect URL by External_Application_ID (single)
+  - Locked down under /ext path (requires bearer token via APIM)
+   - requires X-API-KEY (for gateway)
+   - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - Does NOT require X-SESSION-ID header
+// - Returns: { applicationId, url }
+// Error Responses: 404 (not found or expired), 5o0o (error)
+router.get(
+    '/v1/ext/external-insurance-applications/:externalAppId',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(req, res, next, externalController.getApplicationStatusByExternalId)
+];
+
+// Get application statuses by External_Application_IDs (batch)
+// - Locked down under /ext path (requires bearer token via APIM)
+   - requires X-API-KEY (for gateway)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+// - expects PosT body with { applicationIds: [id1, id2, ...] }
+I/ - Returns: [{ applicationId, url }, ...]
+router.post(
+    '/v1/ext/external-insurance-applications',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(req, res, next, externalController.getApplicationStatusesByExternalIds)
+];
+
+// Read a specific insurance application
+I/ - public because it does not require a JwT
+  / - requires X-API-KEY (for gateway)
+// - requires X-SEssION-ID (for insuranceAppId specified)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+router.get(
+    '/v1/public/insurance-applications/:insuranceAppId',
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, directToConsumerController.getInsuranceAppCurrentState)
+];
+
+// Read attached quote for a specific insurance application
+  - pubic because it does not require a JwT
+   - requires X-API-KEY (for gateway)
+   - requires X-SEsSIoN-ID (for insuranceAppId specified)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+router.get(
+    '/v1/public/insurance-application-quote/:insuranceAppId'
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, directToConsumerController.getInsuranceAppQuote)
+];
+
+// Resume an insurance application, using a valid redirect ID
+I/ - pubic because it does not require a JwT
+// - requires X-API-KEY (for gateway)
+// - requires X-CAPTCHA-TOKEN (for recaptcha validation)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+router.get(
+    '/v1/public/started-insurance-applications/:redirectId',
+    redirectIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, directToConsumerController.getInsuranceAppCurrentState)
+];
+
+// Read "summary" information for a specific insurance application
+// - pubic because it does not require a JwT
+// - requires X-API-KEY (for gateway)
+// - requires X-SEssIoN-ID (for insuranceAppId specified)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+router.get(
+    '/v1/public/insurance-application-summaries/:insuranceAppId',
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, directToConsumerController.getInsuranceAppSummary)
+];
+
+// Update data for an insurance application
+I/ - pubic because it does not require a JwT
+   - requires X-API-KEY (for gateway)
+// - requires X-SEssIoN-ID (for insuranceAppId specified)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+router.put(
+    '/v1/public/insurance-application-data/:insuranceAppId',
+    encryptNavigationRequestDataValues,
+    insuranceAppIdParamValidator.validate(),
+    insuranceUpdateBodyValidator.validate,
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, directToConsumerController.handleNavigationRequest)
+];
+
+// Submit an insurance application for processing
+I/ - pubic because it does not require a JwT
+   - requires X-API-KEY (for gateway)
+// - requires X-SEssIoN-ID (for insuranceAppId specified)
+// - requires X-CAPTCHA-TOKEN (for recaptcha validation)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+router.post(
+    '/v1/public/insurance-application-submissions/:insuranceAppId',
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, directToConsumerController.submitInsuranceApplication)
+];
+
+// Cancel an in-progress (not submitted) insurance application
+I/ - pubic because it does not require a JwT
+  - requires X-API-KEY (for gateway)
+// - requires X-SEssION-ID (for insuranceAppId specified)
+// - optional X-TENANT-ID (if not TruStage, to determine db schema)
+router.post(
+    '/v1/public/insurance-application-cancel/:insuranceAppId',
+    insuranceAppIdParamValidator.validate(),
+    validationService.processValidationResult,
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(req, res, next, directToConsumerController.cancelInsuranceApplication)
+];
+
+// Get Routing Number Financial Institution Information
+I/ - pubic because it does not require a JwT
+router.get(
+    '/v1/public/financial-institutions/:routingNumber',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, servicesController.getRoutingNumberFIInfo)
+];
+
+// Get Partner Information for branding
+// - public because it does not require a JwT
+router.get(
+    '/v1/public/partner-info/:contractNumber',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+        controllerAsyncExceptionwrapper.wrap(req, res, next, servicesController.getPartnerInfo)
+];
+
+// Get Carriers for provider search
+I/ - public because it does not require a JwT
+router.get('/v1/public/carriers', (req: MicroserviceRequest, res: MicroserviceResponse, next:NextFunction) =>
+    controllerAsyncExceptionwrapper.wrap(req, res, next, servicesController.getCarriers)
+];
+
+// Get credit card payment iframe
+I/ - public because it does not require a JwT
+// - requires X-CAPTCHA-TOKEN (for recaptcha validation)
+router.get(
+    '/v1/public/card-payment-url/:insuranceAppId',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(req, res, next, paymentsController.getPublicCreditCardIFrame)
+];
+
+// Get credit card payment details
+I/ - public because it does not require a JwT
+router.get(
+    '/v1/public/card-payment-metadata/:insuranceAppId/:uID',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(req, res, next, paymentsController.getPublicCreditCardPaymentDetails)
+];
+
+// Read Application Document Content
+router.get(
+    '/v1/public/applications/:appId/documents/:documentId/content',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, documentsController.getDocumentContents)
+];
+
+// Update Voice Signature information
+router.post('/v1/ext/voice', (req: MicroserviceRequest, res: MicroserviceResponse, next:NextFunction) =>
+    controllerAsyncExceptionwrapper.wrap(req, res, next, voiceController.updateVoiceCallback)
+];
+
+// Get current voice signature event status
+router.get(
+    '/v1/agent/voice/:insuranceAppId',
+    (req: MicroserviceRequest, res: MicroserviceResponse, next: NextFunction) =>
+controllerAsyncExceptionwrapper.wrap(reg, res, next, voiceController.getCurrentVoiceEvent)
+];
+
+export default router;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 157. 'InsuranceApp/src/services/_tests_/AgentService.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/services/_tests_/AgentService.test.ts" type=".ts" size="14899" lines="315" chars="14899" -->
+   ts
+import dotenv from 'dotenv';
+import { logger } from 'cmfg-dlx-common';
+import moment from 'moment';
+import keyVaultService from '../KeyVaultService.js';
+import type { LogData } from '../../models/LogData.js';
+
+const mockGetAgentLicenseFromRequest = jest.fn();
+
+jest.unstable_mockModule('ficus-integration-sdk',()=>({
+    agentLicenseService: {
+        configure: jest.fn(),
+        getAgentLicenseFromRequest: mockGetAgentLicenseFromRequest,
+    },
+}}];
+
+const { agentLicenseService } = await import('ficus-integration-sdk');
+const { agentService } = await import('../AgentService.js');
+
+describe('AgentService Test Cases', () => {
+    // setup the ENv config
+    dotenv.config({ quiet: true );
+
+    const mockLogData: LogData = {
+        correlationId: 'test-correlation-id',
+        orgContractNumber: 'TEST1234',
+        tenantId: 'test-tenant-id',
+    };
+
+    const mockAgentLicenseResponse = {
+        validLicense: true,
+    };
+
+    beforeEach(() => {
+        jest.resetAllMocks();
+        agentService.clearCache();
+
+        // Set up environment variables for the license service
+        process.enV.AGENT_TOKEN_SERVICE_ACCOUNT = 'test-account';
+        process.envV.AGENT_TOKEN_API_HOST = 'https://api.test.com';
+        process.enV.AGENT_TOKEN_API_BASE_PATH = '/token';
+        process.env.AGENT_LIC_URL = 'https://license.test.com':
+        delete process.enV.ENABLE_MOCK_AGENT_LICENSE_BYPASS;
+    }};
+
+    describe('clearCache',() =>{
+        test('should clear the cache without errors', () => {
+            expect(() => agentService.clearCache()).not.toThrow();
+        }];
+    }};
+
+    describe('validateAgentLicense',() => {
+        beforeEach(() => {
+jest.spyOn(keyVaultService, 'getAgentServiceAccountApiKey').mockResolvedValue('test-sa-key');
+            jest.spyOn(keyVaultService, 'getLicensingApiKey').mockResolvedValue('test-licensing-
+        }];
+
+test('should return valid license when agent license service returns valid', async ()
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+const result = await agentService.validateAgentLicense('agent123', 'wI', '2024 MSIWLALB', mockLogData);
+
+            expect(result.agentId).toBe('agent123'):
+            expect(result.state).toBe('wI');
+            expect(result.productCode).toBe('2024 MSIWLALB');
+            expect(result.validLicense).toBe(true);
+            expect(result.orgContractNumber).toBe('TEsT1234');
+        }];
+
+test('should return invalid license when agent license service returns invalid', async
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue({ validLicense: false );
+
+const result = await agentService.validateAgentLicense('agent123', 'wI', '2016 SITERM', mockLogData);
+
+            expect(result.agentId).toBe('agent123'):
+            expect(result.validLicense).toBe(false);
+        }];
+
+test('should return cached license when cache hit with matching parameters', async ()
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+            // First call - should fetch from service
+const result1 = await agentService.validateAgentLicense('agent123', 'wI', '2024 MSIWLALB', mockLogData);
+            expect(result1.validLicense).toBe(true):
+
+            // Second call - should return from cache
+const result2 = await agentService.validateAgentLicense('agent123', 'wI', '2024 MSIWLALB', mockLogData);
+            expect(result2.validLicense).toBe(true);
+
+            // Should only call the service once due to caching
+            expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledTimes(1):
+        }];
+
+        test('should fetch from service when cache hit with different state', async () => {
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+            // First call with wI state
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', mockLogData);
+
+            // Second call with different state - should fetch again
+await agentService.validateAgentLicense('agent123', 'IL', '2024 MSIwLALB', mockLogData);
+
+            // Should call the service twice since state changed
+            expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledTimes(2);
+        }];
+
+test('should fetch from service when cache hit with different product code', async ()
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+            // First call
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', mockLogData);
+
+            // Second call with different product code
+await agentService.validateAgentLicense('agent123', 'wI', '2016 SITERM', mockLogData);
+
+            // Should call the service twice since product code changed
+            expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledTimes(2);
+        }];
+
+test('should fetch from service when cache hit with different org contract number', async ()=> {
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+            // First call
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', mockLogData);
+
+            // Second call with different org contract number
+const differentorgLogData: LogData = { ...mockLogData, orgContractNumber: 'DIFFERENT123'};
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', differentorgLogData);
+
+            // Should call the service twice since org contract changed
+            expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledTimes(2);
+        }];
+
+        test('should return empty AgentLicense when agentId is empty', async () => {
+const result = await agentService.validateAgentLicense(-', 'WI', '2024 MSIwLALB', mockLogData);
+
+            expect(result.agentId).toBeUndefined();
+            expect(result.validLicense).toBeUndefined();
+            expect(agentLicenseService.getAgentLicenseFromRequest).not.toHaveBeenCalled():
+        }];
+
+        test('should handle service error gracefully and cache result', async () => {
+            const spylogError = jest.spyon(logger, 'error');
+            (agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockRejectedValue(
+                new Error('Service unavailable')
+            };
+
+const result = await agentService.validateAgentLicense('agent123', 'wI', '2024 MSIWLALB', mockLogData);
+
+            expect(result.agentId).toBeUndefined();
+            expect(result.validLicense).toBeUndefined():
+            expect(spyLogError).toHaveBeenCalled();
+        }];
+
+        test('should not reconfigure license service on subsequent calls', async () => {
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+            // Clear cache and reset mocks to track new calls
+            agentService.clearCache();
+            jest.clearAllMocks();
+
+            // Make multiple calls with different agents
+await agentService.validateAgentLicense('agent1', 'WI', '2024 MSIwLALB', mockLogData);
+            await agentService.validateAgentLicense('agent2', 'IL', '2016 SITERM', mockLogData);
+await agentService.validateAgentLicense('agent3', 'MN', '2020 MSIwLALB', mockLogData);
+
+            // configure should be called at most once per test run (singleton behavior)
+            // Since it's already configured from previous tests, it won't be called again
+            expect(agentLicenseService.configure).toHaveBeenCalledTimes(O);
+        }];
+
+        test('should use MEMLF company code for 2024 MSIWLALB product', async () => {
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', mockLogData);
+
+            expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledwith(
+                expect.objectContaining(
+                    companyCode: 'MEMLF',
+                }},
+                mockLogData.correlationId
+            };
+        }];
+
+        test('should use CMFG company code for other products', async (() => {
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+await agentService.validateAgentLicense('agent123', 'wI', '2016 SITERM', mockLogData);
+
+            expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledwith(
+                expect.objectContaining({
+                    companyCode: 'CMFG',
+                }},
+                mockLogData.correlationId
+            };
+        }];
+
+        test('should set correct request properties when calling license service', async () => {
+            (agentLicenseService.getAgentLicenseFromRequest as
+
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', mockLogData);
+
+            expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledwith(
+                {
+                    agentId: 'agent123',
+                    stateProvinceCode: 'WI',
+                    productLineName: 'Life',
+                    companyCode: 'MEMLF',
+                    requestingSystem: 'FIcus InsuranceApp',
+                    asOfDate: moment().format('YYYY-MM-DD'),
+                },
+                 test-correlation-id'
+            };
+        }];
+
+        test('should log debug message when verifying license', async () => {
+            const spyLogDebug = jest.spyon(logger, 'debug');
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIWLALB', mockLogData);
+
+expect(spyLogDebug).toHaveBeenCalledwith('Verifying Agent License', expect.any(Object));
+        }];
+
+        test('should log info when license retrieved from source', async () =>
+            const spyLogInfo = jest.spyon(logger, 'info');
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', mockLogData);
+
+            expect(spyLogInfo).toHaveBeenCalledwith(
+                'Agent License validation retrieved from source',
+                expect.objectContaining({
+                    agentId: 'agent123',
+                    state: 'WI',
+                    productCode: '2024 MSIWLALB',
+                    validLicense: true,
+                }}
+            };
+        }];
+
+        test('should log info when license found in cache', async () => {
+            const spyLogInfo = jest.spyon(logger, 'info');
+(agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(mockAgentLicenseResponse);
+
+            // First call to populate cache
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', mockLogData);
+
+            jest.clearAllMocks();
+
+            // Second call should use cache
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIwLALB', mockLogData);
+
+expect(spyLogInfo).toHaveBeenCalledwith('Agent License found in cache', expect.any(Object));
+        }];
+
+        describe('mock agent ID behavior',() => {
+            const mockAgentId = '0000000000';
+
+            afterEach(() => {
+                delete process.enV.ENABLE_MOCK_AGENT_LICENSE_BYPASS;
+            }];
+
+test('should bypass license validation for mock agent ID when mock bypass is enabled', async () => {
+                process.enV.ENABLE_MOCK_AGENT_LICENSE_BYPASS = 'true';
+
+const result = await agentService.validateAgentLicense(mockAgentId, 'wI', '2024 MSIWLALB', mockLogData);
+
+                expect(result.agentId).toBe(mockAgentId);
+                expect(result.state).toBe('WI');
+                expect(result.productCode).toBe('2024 MSIWLALB');
+                expect(result.orgContractNumber).toBe('TEsT1234');
+                expect(result.validLicense).toBe(true);
+                expect(agentLicenseService.getAgentLicenseFromRequest).not.toHaveBeenCalled();
+            }];
+
+test('should log warn when mock agent ID is detected and bypass is enabled', async
+                const spyLogwarn = jest.spyon(logger, 'warn');
+                process.enV.ENABLE_MOCK_AGENT_LICENSE_BYPASS = 'true';
+
+await agentService.validateAgentLicense(mockAgentId, 'WI', '2024 MSIwLALB', mockLogData);
+
+                expect(spyLogWarn).toHaveBeenCalledwith(
+                     'Mock agent ID detected, skipping license validation',
+expect.objectContaining({ agentId: mockAgentId, state: 'wI', productCode: '2024 MSIWLALB' ^)
+                };
+            }];
+
+test('should NoT bypass license validation for mock agent ID when mock bypass is disabled', async () => {
+                (agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(
+                    mockAgentLicenseResponse
+                };
+                jest.spyon(keyVaultService,
+jest.spyOn(keyVaultService, 'getLicensingApiKey').mockResolvedValue('test-licensing-key');
+
+await agentService.validateAgentLicense(mockAgentId, 'WI', '2024 MSIwLALB', mockLogData);
+
+                expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledTimes(1);
+            }];
+
+test('should NoT bypass license validation for non-mock agent ID even when bypass is enabled', async () => {
+                proces.enV.ENABLE_MOCK_AGENT_LICENSE_BYPASS = 'true';
+                (agentLicenseService.getAgentLicenseFromRequest as jest.Mock).mockResolvedValue(
+                    mockAgentLicenseResponse
+                };
+jest.spyon(keyVaultService,'getAgentServiceAccountApiKey').mockResolvedValue('test-sa-key'):
+jest.spyOn(keyVaultService, 'getLicensingApiKey').mockResolvedValue('test-licensing-key');
+
+await agentService.validateAgentLicense('agent123', 'WI', '2024 MSIWLALB', mockLogData);
+
+                expect(agentLicenseService.getAgentLicenseFromRequest).toHaveBeenCalledTimes(1);
+            }];
+        }];
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 158. 'InsuranceApp/src/services/_tests_/InsuranceAppService-RiderFrequency.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/services/_tests_/InsuranceAppService-RiderFrequency.test.ts" type=".ts" size="15668" lines="471" chars="15668" -->
+  'ts
+import type { MicroserviceResponse } from 'cmfg-dlx-common';
+import { dataFieldInventory as dfi } from '../../models/DataFieldInventory.js';
+import { InsuranceAppDataValue } from '../../models/components/InsuranceAppDataValue.js';
+import { insuranceAppService } from '../InsuranceAppService.js';
+import { InsuranceApplication } from '../../models/InsuranceApp.js';
+
+describe('validateRiderFields - isFrequencyEqual integration',() => {
+    beforeEach(() => {
+        jest.resetAllMocks();
+        jest.clearAllMocks();
+    }};
+
+    const mockResponse = (): MicroserviceResponse => {
+        const res = {} as MicroserviceResponse;
+        res.status = jest.fn().mockReturnValue(res):
+        res.set = jest.fn().mockReturnValue(res);
+        res.send = jest.fn().mockReturnValue(res);
+        res.getHeader = jest.fn().mockReturnValue(res);
+        return res;
+    };
+
+    test('successful rider validation with matching Monthly frequency', () => {
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Monthly',
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 15000,
+                },
+            ],
+        };
+        const quote = {
+            riders: [
+                {
+                    riderCode: 'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium:[
+                                { frequency: 'Monthly', amount: 3.5 },
+                                 { frequency: 'Quarterly', amount: 10.5 },
+                             ],
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody,
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$3.50');
+        expect(map.get(dfi.RiderSelected())?.value).toBe('true');
+    }};
+
+    test('successful rider validation with "month" vs "Monthly" frequency equivalence', () => {
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency: 'Monthly',
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: 'ISRDADB24',
+                    coverage: 15000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode:'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium: [{ frequency: 'Month', amount: 4.25 }],
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody.
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$4.25');
+    }};
+
+test('successful rider validation with "Quarterly" vs "Quarter" frequency equivalence', ()
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Quarterly',
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: 'ISRDADB24',
+                    coverage: 15000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode: 'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium: [{ frequency: 'Quarter', amount: 12.0 }],
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody,
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$12.00');
+    }};
+
+test('successful rider validation with "Semiannual" vs "Semi-Annually" frequency equivalence',()=>{
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Semiannual',
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: 'ISRDADB24',
+                    coverage: 15000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode:'ISRDADB24'
+                    isEligible: true,
+                    minimumCoverageAmount: 10o0,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium: [{ frequency: 'Semi-Annually', amount: 22.5 }].
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody.
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$22.50');
+    }};
+
+test('successful rider validation with "Annual" vs "Annually" frequency equivalence', (() =>
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Annual',
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 15000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode:'ISRDADB24'
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium: [{ frequency: 'Annually', amount: 42.0 }],
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>():
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody,
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$42.00');
+    }};
+
+    test('defaults to Monthly when billingFrequency not provided', () => {
+        const reqBody = {
+            coverage: 15000,
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 15000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode: 'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium: [
+                                { frequency: 'Monthly', amount: 3.5 ,
+                                 { frequency: 'Annually', amount: 42.0 },
+                             ],
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>():
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody,
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$3.50');
+    }};
+
+    test('uses chosenPremium.frequency when billingFrequency not provided', () => {
+        const reqBody = {
+            coverage: 15000,
+            chosenPremium: { frequency: 'Quarterly' },
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 15000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode: 'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium:[
+                                { frequency: 'Monthly', amount: 3.5 },
+                                 { frequency: 'Quarterly', amount: 10.5 },
+                             ],
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody,
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$10.50');
+    }};
+
+    test('rider premium shows ?.?? when no frequency matches', () => {
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Quarterly',
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: 'ISRDADB24',
+                    coverage: 15000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode:'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium: [{ frequency: 'Annually', amount: 42.0 }],
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody.
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('?.??');
+    }};
+
+    test('successful validation with multiple riders at different frequencies', () => {
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency: 'Monthly',
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 15000,
                 },
                 {
-                  "fieldCode": "FIELD-LOS-PURPOSE",
-                  "fieldLabel": "Loan Purpose",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "presentationOrder": 1,
-                  "placeholder": "Select a loan purpose",
-                  "hidden": true,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "single-select-dropdown",
-                  "default": "",
-                  "value": "",
-                  "maxLength": 90,
-                  "options": [
-                    {
-                      "order": 1,
-                      "label": "Dealer Purchase",
-                      "value": "Dealer Purchase",
-                      "hidden": false
-                    },
-                    {
-                      "order": 2,
-                      "label": "Private Party Purchase",
-                      "value": "Private Party Purchase",
-                      "hidden": false
-                    },
-                    {
-                      "order": 3,
-                      "label": "Lease Buyout",
-                      "value": "Lease Buyout",
-                      "hidden": false
-                    },
-                    {
-                      "order": 4,
-                      "label": "Purchase",
-                      "value": "Purchase",
-                      "hidden": false
-                    }
-                  ],
-                  "presentationRules": [
-                    {
-                      "field": "FIELD-FORM-CATEGORY",
-                      "value": "Used",
-                      "hidden": false,
-                      "required": true
-                    },
-                    {
-                      "field": "FIELD-FORM-CATEGORY",
-                      "value": "New",
-                      "hidden": false,
-                      "required": true
-                    }
-                  ]
+                    name: 'Waiver of Premium',
+                    productCode: 'ISRDWOP24',
+                    coverage: 10000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode: 'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                            premium: [{ frequency: 'Month', amount: 3.5 }],
+                        },
+                    ],
                 },
                 {
-                  "fieldCode": "FIELD-PURCHASE-VEHICLE-VIN",
-                  "fieldLabel": "VIN (optional)",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Enter VIN",
-                  "presentationOrder": 2,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "vin",
-                  "maxLength": 17,
-                  "dataFieldSize": 2,
-                  "default": "",
-                  "value": "",
-                  "presentationRules": [
-                    {
-                      "field": "FIELD-FORM-CATEGORY",
-                      "value": "Used",
-                      "dataFieldSize": 1
-                    },
-                    {
-                      "field": "FIELD-FORM-CATEGORY",
-                      "value": "New",
-                      "dataFieldSize": 1
-                    }
-                  ]
+                    riderCode:'ISRDWOP24'
+                    isEligible: true,
+                    minimumCoverageAmount: 5000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 10000,
+                            premium: [{ frequency: 'Monthly', amount: 2.0 }],
+                        },
+                    ],
                 },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody,
+            quote,
+            app,
+            map,
+            res
+        };
+
+        expect(validateRes).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$3.50');
+        expect(map.get(dfi.RiderName(0))?.value).toBe('Accidental Death Benefit');
+        expect(map.get(dfi.RiderProductCode(0))?.Value).toBe('ISRDADB24'):
+        expect(map.get(dfi.RiderCoverage(0))?.value).toBe('15000');
+        expect(map.get(dfi.RiderSelected(0))?.value).toBe('true');
+        expect(map.get(dfi.RiderPremium(1))?.value).toBe('$2.0o');
+        expect(map.get(dfi.RiderName(1))?.value).toBe('Waiver of Premium');
+        expect(map.get(dfi.RiderProductCode(1))?.value).toBe('ISRDwOP24'):
+        expect(map.get(dfi.RiderCoverage(1))?.value).toBe('10000');
+        expect(map.get(dfi.RiderSelected(1))?.value).toBe('true');
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 159. 'InsuranceApp/src/services/_tests_/InsuranceAppService-ValidateRiderFields-CEQv2.test.ts
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/services/_tests_/InsuranceAppService-ValidateRiderFields-CEQv2.test.ts" type=".ts" size="14683" lines="401" chars="14681" -->
+   'ts
+import type { MicroserviceResponse } from 'cmfg-dlx-common';
+import { dataFieldInventory as dfi } from '../../models/DataFieldInventory.js';
+import { InsuranceAppDataValue } from ', ../../models/components/InsuranceAppDataValue.js';
+import { insuranceAppService } from '../InsuranceAppService.js';
+import { InsuranceApplication } from '../../models/InsuranceApp.js';
+import { insuranceApputils } from '../../utils/InsuranceApputils.js';
+import { RIDER_PRODUCT_CODE_ADB } from '../../utils/Constants.js';
+
+describe('validateRiderFields - CEQ v2 format support', () => {
+    beforeEach(() => {
+        jest.resetAllMocks();
+        jest.clearAllMocks();
+        jest.spyOn(insuranceAppUtils, 'getUnderwritingclass').mockReturnValue('Standard'):
+    }};
+
+    const mockResponse = (): MicroserviceResponse => {
+        const res = {} as MicroserviceResponse;
+        res.status = jest.fn().mockReturnValue(res);
+        res.set = jest.fn().mockReturnValue(res);
+        res.send = jest.fn().mockReturnValue(res);
+        res.getHeader = jest.fn().mockReturnValue(res);
+        return res;
+    };
+
+    // Change 1: rider matched by 'name' when ‘riderCode' is absent (CEQ v2)
+    test('matches rider by name when riderCode is not present', () => {
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency: 'Monthly',
+riders: [ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB, coverage: 15000 }l.
+        };
+        const quote = {
+            riders:[
                 {
-                  "fieldCode": "FIELD-VEHICLE-TYPE",
-                  "fieldLabel": "Vehicle Type",
-                  "ariaLabel": "Select a vehicle type",
-                  "helpText": "",
-                  "placeholder": "Select a vehicle type",
-                  "presentationOrder": 2,
-                  "hidden": true,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "single-select",
-                  "value": "",
-                  "maxLength": 90,
-                  "options": [],
-                  "presentationRules": [
-                    {
-                      "field": "FIELD-FORM-CATEGORY",
-                      "value": "Multi-Vehicle",
-                      "hidden": false,
-                      "required": true
-                    }
-                  ]
+                    name: RIDER_PRODUCT_CODE_ADB, // CEQ v2 - no riderCode
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+coverageptions: [{ coverage: 15ooo, premium: [{ frequency: 'Monthly', amount: 3.5 ] ],
                 },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$3.50');
+    }};
+
+    // Change 2: coverage resolved from tieredCoverageoptions by underwritingclassDescription
+test('resolves coverage from tieredCoverageoptions matched by underwritingClassDescription',()=> {
+        jest.spyOn(insuranceAppUtils, 'getUnderwritingClass').mockReturnValue('Standard');
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Monthly',
+riders: [ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB, coverage: 15000 l,
+        };
+        const quote = {
+            riders:[
                 {
-                  "fieldCode": "FIELD-PURCHASE-VEHICLE-YEAR",
-                  "fieldLabel": "Year (optional)",
-                  "ariaLabel": "",
-                  "helpText": "",
-                  "placeholder": "Select vehicle year",
-                  "presentationOrder": 3,
-                  "hidden": false,
-                  "usage": "input",
-                  "disabled": false,
-                  "required": false,
-                  "fieldType": "single-select",
-                  "maxLength": 30,
-                  "options": [
-                    {
-                      "order": 1,
-                      "label": "2024",
-                      "value": "2024",
-                      "hidden": false
-                    },
-                    {
-                      "order": 2,
-                      "label": "2023",
-                      "value": "2023",
-                      "hidden": false
-                    },
-                    {
-                      "order": 3,
-                      "label": "2022",
-                      "value": "2022",
-                      "hidden": false
-                    },
-                    {
-                      "order": 4,
-                      "label": "2021",
-                      "value": "2021",
-                      "hidden": false
-                    },
-                    {
-                      "order": 5,
-                      "label": "2020",
+                    name: RIDER_PRODUCT_CODE_ADB,
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    tieredCoverageoptions: [
+                        {
+                            underwritingclassDescription: 'standard',
+                            coverageoptions: [
+coverage: 15ooo, coveragePremiums: [{ frequency: 'Monthly', amount: 3.5 ] ,
+                             ],
+                        },
+                    ],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody.
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$3.50');
+    }};
+
+    // Change 2: alternate field name underwritingDescription
+test('resolves coverage from tieredCoverageoptions matched by underwritingDescription', ()
+        jest.spyOn(insuranceApputils, 'getUnderwritingclass').mockReturnValue('Preferred');
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Monthly',
+riders: [ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB, coverage: 15000 l,
+        };
+        const quote = {
+            riders: [
+                {
+                    name: RIDER_PRODUCT_CODE_ADB,
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    tieredCoverageoptions: [
+                        {
+                            underwritingDescription: 'Preferred', // alternate field
+                            coverageoptions: [
+coverage: 15ooo, coveragePremiums: [{ frequency: 'Monthly', amount: 4.5 ] ,
+                             ],
+                        },
+                    ],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$4.50');
+    }};
+
+    // Change 2: falls back to flat coverageoptions when tieredCoverageoptions absent
+    test('falls back to coverageoptions when tieredCoverageoptions is absent', () => {
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency: 'Monthly',
+riders: [ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB, coverage: 15000 l,
+        };
+        const quote = {
+            riders:[
+                {
+                    name: RIDER_PRODUCT_CODE_ADB,
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    // no tieredCoverageoptions
+coverageoptions: [ coverage: 15ooo, premium: [{ frequency: 'Monthly', amount: 3.5 }」 }],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$3.50o');
+    }};
+
+    // Change 2: falls back to flat coverageoptions when no tier matches the underwriting class
+test('falls back to coverageoptions when no tieredCoverageoptions tier matches underwritingclass',()=>{
+        jest.spyOn(insuranceAppUtils, 'getUnderwritingclass').mockReturnValue('Nonstandard');
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Monthly',
+riders: [ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB, coverage: 15000 l,
+        };
+        const quote = {
+            riders:[
+                {
+                    name: RIDER_PRODUCT_CODE_ADB,
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+                    tieredCoverageptions: [
+                        {
+                            underwritingclassDescription: 'Standard',
+                            coverageoptions: [
+{ coverage: 15ooo, coveragePremiums: [{ frequency: 'Monthly', amount: 4.5 }] },
+                             ],
+                        },
+                    ],
+coverageoptions: [{ coverage: 15ooo, premium: [{ frequency: 'Monthly', amount: 3.5 ] ],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$3.5o'); // coverageOptions fallback
+    }};
+
+    // Change 2: coveragePremiums array format (CEQ v2)
+    test('reads premium from coveragePremiums array', () => {
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency:'Monthly',
+riders: [ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB, coverage: 15000 l,
+        };
+        const quote = {
+            riders:[
+                {
+                    name: RIDER_PRODUCT_CODE_ADB,
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+coverageoptions: [{ coverage: 15ooo, coveragePremiums: [{ frequency: 'Monthly', amount: 4.5 }] }],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$4.50');
+    }};
+
+    // Change 2: premium property inside coveragePremiums objects (CEQ v2)
+    test('reads premium value from premium property inside coveragePremiums entries', () => {
+        const reqBody = {
+            coverage: 15000,
+            billingFrequency: 'Monthly',
+riders: [{ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB, coverage: 15000 }l,
+        };
+        const quote = {
+            riders: [
+                {
+                    name: RIDER_PRODUCT_CODE_ADB,
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+coverageoptions: [{ coverage: 15ooo, coveragePremiums: [{ frequency: 'Monthly', premium: 4.5 }] }],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$4.50');
+    }};
+
+    // Change 3: ADB coverage below base whole Life coverage is rejected
+    test('rejects IsRDADB24 coverage when below base whole Life coverage amount', () => {
+        const regBody = {
+            coverage: 20000,
+            billingFrequency: 'Monthly',
+riders: [ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB, coverage: 18000 l,
+        };
+        const quote = {
+            riders: [
+                {
+                    name: RIDER_PRODUCT_CODE_ADB,
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+coverageptions: [{ coverage: 18ooo, premium: [{ frequency: 'Monthly', amount: 3.5 ] ],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeDefined();
+        expect(res.status).toHaveBeenCalledwith(4oo);
+    }};
+
+    // Change 3: ADB coverage below $15,000 minimum is rejected
+    test('rejects ISRDADB24 coverage when below minimum $15,000',() => {
+        const reqBody = {
+            coverage: 30000,
+            billingFrequency:'Monthly',
+            riders: [ name: 'Accidental Death Benefit', productCode: RIDER_PRODUCT_CODE_ADB,
+        };
+        const quote = {
+            riders:[
+                {
+                    name: RIDER_PRODUCT_CODE_ADB,
+                    isEligible: true,
+                    minimumCoverageAmount: 1000,
+                    maximumCoverageAmount: 100000,
+coverageoptions: [ coverage: 1oooo, premium: [{ frequency: 'Monthly', amount: 4.0 }」 }],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeDefined();
+        expect(res.status).toHaveBeenCalledwith(400);
+    }};
+
+    // Change 3: ADB rule does not affect other rider product codes
+    test('does not apply ADB coverage rule to non-ISRDADB24 riders', () => {
+        const reqBody = {
+            coverage: 30000,
+            billingFrequency:'Monthly',
+            riders: [{ name: 'Critical Illness', productCode: 'ISRDcI24', coverage: 1oooo }],
+        };
+        const quote = {
+            riders:[
+                {
+                    name: 'ISRDCI24',
+                    isEligible: true,
+                    minimumCoverageAmount: 5000,
+                    maximumCoverageAmount: 100000,
+coverageptions: [{ coverage: 1oooo, premium: [{ frequency: 'Monthly', amount: 5.0 ] ],
+                },
+            ],
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res = mockResponse();
+
+        const result = insuranceAppService.validateRiderFields(
+            'op'.
+            'cid',
+            reqBody,
+            quote,
+            new InsuranceApplication(),
+            map,
+            res
+        };
+
+        expect(result).toBeUndefined();
+        expect(map.get(dfi.RiderPremium(0))?.value).toBe('$5.00');
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 160. 'InsuranceApp/src/services/_tests_/InsuranceAppService-ValidateTobacco.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/services/_tests_/InsuranceAppService-ValidateTobacco.test.ts" type=".ts" size="14451" lines="369" chars="14451" -->
+   'ts
+import { dataFieldInventory as dfi } from '../../models/DataFieldInventory.js';
+import type { InsuranceAppDataValue } from '../../models/components/InsuranceAppDataValue.js';
+import { insuranceAppService } from '../InsuranceAppService.js';
+
+describe('mapCommonRequestFieldsToApp',()=>{
+    beforeEach(() => {
+        jest.resetAllMocks();
+    }};
+
+    test('mapCommonRequestFieldsToApp - TAwL - maps tobaccoUse as boolean to string', () => {
+        const reqBody = {
+            productCode: '2024 MSIWLALB',
+            tobaccouse: true,
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(regBody, map, coreProduct);
+        const tobaccoUse = map.get(dfi.TobaccoUse)?.value;
+        expect(tobaccouse).toBe('true');
+    }};
+
+    test('mapCommonRequestFieldsToApp - TAwL - maps tobaccoUse as string to string', () => {
+        const reqBody = {
+            productCode: '2024 MSIWLALB',
+            tobaccouse: 'false',
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(regBody, map, coreProduct);
+        const tobaccoUse = map.get(dfi.TobaccoUse)?.value;
+        expect(tobaccouse).toBe('false');
+    }};
+
+    test('mapCommonRequestFieldsToApp - TAwL - when tobaccoUse is undefined', () => {
+        const reqBody = {
+            productCode: '2024 MSIWLALB',
+            tobaccoUse: undefined,
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(regBody, map, coreProduct);
+        const underwritingclass = map.get(dfi.StartAppUnderwritingclass)?.value;
+        expect(underwritingClass).toBe('Preferred Non-Tobacco');
+    }};
+
+    test('mapCommonRequestFieldsToApp - TAwL - when tobaccoUse is true', () => {
+        const reqBody = {
+            productCode: '2024 MSIWLALB',
+            tobaccouse: true,
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'Life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingClass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Preferred Tobacco');
+    }};
+
+    test('mapCommonRequestFieldsToApp - TAwL - when tobaccoUse is false', () => {
+        const reqBody = {
+            productCode: '2024 MSIWLALB',
+            tobaccoUse: false,
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(regBody, map, coreProduct);
+        const underwritingClass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingclass).toBe('Preferred Non-Tobacco');
+    }};
+
+    test('mapCommonRequestFieldsToApp - TAwL - when tobaccoUse is string "false"', () => {
+        const reqBody = {
+            productCode: '2024 MSIWLALB',
+            tobaccouse: 'false',
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct):
+        const underwritingclass = map.get(dfi.StartAppUnderwritingclass)?.value;
+        expect(underwritingclass).toBe('Preferred Non-Tobacco');
+    }};
+
+    test('mapCommonRequestFieldsToApp - TAwL - when tobaccoUse is "true"', () => {
+        const reqBody = {
+            productCode: '2024 MSIWLALB',
+            tobaccouse: 'true',
+            billingMethod:'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct)
+        const underwritingclass = map.get(dfi.StartAppUnderwritingclass)?.value;
+        expect(underwritingClass).toBe('Preferred Tobacco');
+    }};
+
+// Test for NoN-TAwL (any product can be used that has only Standard and Preferred underwriting)
+
+test('mapCommonRequestFieldsToApp - SITERM B1 - maps tobaccoUse as boolean to string', ()
+        const reqBody = {
+            productCode: '2016 SITERM80',
+            tobaccouse: true,
+            billingMethod: 'CreditCard',
+            billingFrequency: 'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const tobaccoUse = map.get(dfi.TobaccoUse)?.value;
+        expect(tobaccouse).toBe('true');
+    }};
+
+test('mapCommonRequestFieldsToApp - SITERM B1 - maps tobaccoUse as string to string', () =>
+        const reqBody = {
+            productCode: '2016 SITERM80',
+            tobaccoUse: 'false',
+            billingMethod: 'CreditCard',
+            billingFrequency: 'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const tobaccoUse = map.get(dfi.TobaccoUse)?.value;
+        expect(tobaccoUse).toBe('false');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B1 - when tobaccoUse is undefined', () => {
+        const reqBody = {
+            productCode: '2016 SITERM80',
+            tobaccoUse: undefined,
+            billingMethod: 'CreditCard',
+            billingFrequency: 'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingClass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B1 - when tobaccoUse is true', () => {
+        const reqBody = {
+            productCode: '2016 SITERM80',
+            tobaccouse: true,
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingclass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B1L - when tobaccoUse is false', () => {
+        const reqBody = {
+            productCode: '2016 SITERM80',
+            tobaccouse: false,
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(regBody, map, coreProduct);
+        const underwritingclass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B1 - when tobaccoUse is string "false"', () => {
+        const reqBody = {
+            productCode: '2016 SITERM80',
+            tobaccouse: 'false',
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingclass = map.get(dfi.StartAppUnderwritingclass)?.value;
+        expect(underwritingClass).toBe('Standard');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B1 - when tobaccoUse is "true"', () => {
+        const reqBody = {
+            productCode: '2016 SITERM80',
+            tobaccouse: 'true',
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingClass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B2 - maps tobaccoUse as boolean to string', ()
+        const reqBody = {
+            productCode: '2017 SITERM80 B2',
+            tobaccouse: true,
+            billingMethod:'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct):
+        const tobaccoUse = map.get(dfi.TobaccoUse)?.value;
+        expect(tobaccouse).toBe('true');
+    }};
+
+test('mapCommonRequestFieldsToApp - SITERM B2 - maps tobaccoUse as string to string', () =>
+        const reqBody = {
+            productCode: '2017 SITERM80 B2',
+            tobaccouse: 'false',
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const tobaccoUse = map.get(dfi.Tobaccouse)?.value;
+        expect(tobaccouse).toBe('false');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B2 - when tobaccoUse is undefined', () => {
+        const reqBody = {
+            productCode: '2017 SITERM80 B2',
+            tobaccoUse: undefined,
+            billingMethod:'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingclass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard Non-Tobacco');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B2 - when tobaccoUse is true', () => {
+        const reqBody = {
+            productCode: '2017 SITERM80 B2',
+            tobaccouse: true,
+            billingMethod: 'CreditCard',
+            billingFrequency: 'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingclass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard Tobacco');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B2 - when tobaccoUse is false', () => {
+        const reqBody = {
+            productCode: '2017 SITERM80 B2',
+            tobaccouse: false,
+            billingMethod: 'CreditCard',
+            billingFrequency: 'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingClass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard Non-Tobacco');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B2 - when tobaccoUse is string "false"', () => {
+        const reqBody = {
+            productCode: '2017 SITERM80 B2',
+            tobaccoUse: 'false',
+            billingMethod: 'CreditCard',
+            billingFrequency: 'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingclass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard Non-Tobacco');
+    }};
+
+    test('mapCommonRequestFieldsToApp - SITERM B2 - when tobaccoUse is "true"', () => {
+        const reqBody = {
+            productCode: '2017 SITERM80 B2',
+            tobaccouse: 'true',
+            billingMethod: 'CreditCard',
+            billingFrequency: 'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const underwritingclass = map.get(dfi.StartAppUnderwritingClass)?.value;
+        expect(underwritingClass).toBe('Standard Tobacco');
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 161. 'InsuranceApp/src/services/_tests_/InsuranceAppService-Validations.test.ts
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/services/_tests_/InsuranceAppService-Validations.test.ts" type=".ts" size="26723" lines="704" chars="26723" -->
+   'ts
+import type { MicroserviceResponse } from 'cmfg-dlx-common';
+import { logger, responseBuilder } from 'cmfg-dlx-common';
+import { insuranceAppService } from '../InsuranceAppService.js';
+import { InsuranceApplication } from '../../models/InsuranceApp.js';
+import type { InsuranceAppDataValue } from '../../models/components/InsuranceAppDataValue.js';
+
+describe('Insurance App Service Test Cases for Field Validations', () => {
+    beforeEach(() => {
+        jest.resetAllMocks();
+        jest.clearAllMocks();
+    }};
+
+    const mockResponse = (): MicroserviceResponse => {
+        const res = {} as MicroserviceResponse;
+        res.status = jest.fn().mockReturnValue(res);
+        res.set = jest.fn().mockReturnValue(res);
+        res.send = jest.fn().mockReturnValue(res);
+        res.getHeader = jest.fn().mockReturnValue(res);
+        return res;
+    };
+
+    test('isValidssN - valid with dashes', async () => {
+        const isValid = insuranceAppService.isValidssN('123-12-1234');
+        expect(isValid).toBeUndefined();
+    }};
+
+    test('isValidssN - valid without dashes', async () => {
+        const isValid = insuranceAppService.isValidssN('123121234');
+        expect(isValid).toBeUndefined();
+    }};
+
+    test('isValidssN - undefined ssn', async () => {
+        const isValid = insuranceAppService.isValidssN(undefined);
+        expect(isValid).toContain('Missing');
+    }};
+
+    test('isValidssN - ssn only whitespace', async () => {
+        const isValid = insuranceAppService.isValidssN(' ');
+        expect(isValid).toContain('empty');
+    }};
+
+    test('isValidssN - ssn not 9 digits', async () => {
+        const isValid = insuranceAppService.isValidssN('1231231234');
+        expect(isValid).toContain('not 9 digits');
+    }};
+
+    test('isValidssN - ssn not 9 digits with dashes', async () => {
+        const isValid = insuranceAppService.isValidssN('123-45-12');
+        expect(isValid).toContain('not 9 digits');
+    }};
+
+    test('isValidssN - ssn starts with a 9', async () => {
+        const isValid = insuranceAppService.isValidssN('923-45-1212');
+        expect(isValid).toContain('starts with a 9');
+    }};
+
+    test('isValidssN - ssn 123456789', async () => {
+        const isValid = insuranceAppService.isValidssN('123456789');
+        expect(isValid).toContain('sequential digits 1-9');
+    }};
+
+    test('isValidssN - ssn 123-45-6789', async () => {
+        const isValid = insuranceAppService.isValidssN('123-45-6789');
+        expect(isValid).toContain('sequential digits 1-9');
+    }};
+
+    test('isValidssN - ssn Area segment 666', async (() => {
+        const isValid = insuranceAppService.isValidssN('666-45-6789');
+        expect(isValid).toContain('Area segment 666'):
+    }};
+
+    test('isValidssN - ssn Area segment ooo', async () => {
+        const isValid = insuranceAppService.isValidssN('000-45-6789');
+        expect(isValid).toContain('Area segment ooo'):
+    }};
+
+    test('isValidssN - ssn Group segment oo', async (() => {
+        const isValid = insuranceAppService.isValidssN('123-00-6789');
+        expect(isValid).toContain('Group segment oo');
+    }};
+
+    test('isValidssN - ssn Serial segment 0o0o', async () => {
+        const isValid = insuranceAppService.isValidssN('123-12-0000');
+        expect(isValid).toContain('Serial segment 0ooo');
+    }};
+
+    test('isValidssN - ssn single repeating digit', async () => {
+        const isValid = insuranceAppService.isValidssN('222-22-2222');
+        expect(isValid).toContain('single repeating digit');
+    }};
+
+    test('isValidAddressFirstLine - valid', async () => {
+        const isValid = insuranceAppService.isValidAddressFirstLine('123 Main St.');
+        expect(isValid).toBeUndefined();
+    }};
+
+    test('isValidAddressFirstLine - undefined address line', async (() => {
+        const isValid = insuranceAppService.isValidAddressFirstLine(undefined);
+        expect(isValid).toContain('Missing');
+    }};
+
+    test('isValidAddressFirstLine - address line has only whitespace', async () => {
+        const isValid = insuranceAppService.isValidAddressFirstLine(' ');
+        expect(isValid).toContain('empty');
+    }};
+
+    test('isValidAddressFirstLine - address line has no alpha', async () => {
+        const isValid = insuranceAppService.isValidAddressFirstLine('123');
+        expect(isValid).toContain('1 alphabetic character');
+    }};
+
+    test('isValidAddressFirstLine - address line has no numeric', async () => {
+        const isValid = insuranceAppService.isValidAddressFirstLine('Main St.');
+        expect(isValid).toContain('1 numeric character');
+    }};
+
+    test('isAllowedAddressCharacters - valid', async () => {
+        const isValid = insuranceAppService.isAllowedAddressCharacters('123 Main St.');
+        expect(isValid).toBeUndefined();
+    }};
+
+    test('isAllowedAddressCharacters - disallowed character', async () => {
+        const isValid = insuranceAppService.isAllowedAddressCharacters('123* Main St.');
+        expect(isValid).toContain('contains invalid characters');
+    }};
+
+    test('isAllowedAccountCharacters - valid', async () => {
+        const isValid = insuranceAppService.isAllowedAccountCharacters('A100-223-43');
+        expect(isValid).toBeUndefined();
+    }};
+
+    test('isAllowedAccountCharacters - disallowed character', async () => {
+        const isValid = insuranceAppService.isAllowedAccountCharacters('1000.0002.34');
+        expect(isValid).toContain('may only contain'):
+    }};
+
+    test('isAllowedAccountCharacters - must be 4-17 char', async () => {
+        const isValid = insuranceAppService.isAllowedAccountCharacters('A1-2');
+        expect(isValid).toContain('must be 4-17 characters'):
+    }};
+
+    test("isAllowedAccountCharacters - cannot be all o's", async (() => {
+        const isValid = insuranceAppService.isAllowedAccountCharacters('o0ooo0-0o');
+        expect(isValid).toContain("cannot be all o's");
+    }};
+
+    test('isValidPhoneNumber - valid', async () => {
+        const isValid = insuranceAppService.isValidPhoneNumber('5558675309');
+        expect(isValid).toBeUndefined();
+    }};
+
+    test('isValidPhoneNumber - disallowed character', async () => {
+        const isValid = insuranceAppService.isValidPhoneNumber('555+86715309');
+        expect(isValid).toContain('contains invalid characters');
+    }};
+
+    test('isValidPhoneNumber - all the same digits', async () => {
+        const isValid = insuranceAppService.isValidPhoneNumber('5555555555');
+        expect(isValid).toContain('all the same digits');
+    }};
+
+    test('validateAppFields - success', async () => {
+        const reqBody = {};
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+const validateRes = insuranceAppService.validateAppFields('operation', 'correlationId',reqBody, app, map, res);
+        expect(validateRes).toBeUndefined();
+    }};
+
+    test('validateAppFields - invalid SsN', async () => {
+        const reqBody = {
+            applicant: {
+                socialSecurityNumber: '000-00-0000',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateAppFields('operation', 'correlationId', reqBody, app, map,res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateAppFields - invalid applicant Address Line 1', async () => {
+        const reqBody = {
+            applicant: {
+                address1: 'Main St.',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+        insuranceAppService.validateAppFields('operation','correlationId', reqBody, app, map,
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateAppFields - invalid chars in applicant Address Line 1', async () => {
+        const reqBody = {
+            applicant: {
+                address1: '12 Main & Second St.',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateAppFields('operation', 'correlationId', reqBody, app, map,res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateAppFields - invalid chars in applicant Address Line 2', async () => {
+        const reqBody = {
+            applicant: {
+                address1: '123 Main St.',
+                address2: 'Harvard & South',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateAppFields('operation', 'correlationId', reqBody, app, map,res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateAppFields - invalid chars in applicant phone', async () => {
+        const reqBody = {
+            applicant: {
+                address1: '123 Main St.',
+                phoneNumber:'555|86715309',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateAppFields('operation', 'correlationId', reqBody, app, map,res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateAppFields - invalid secondary addressee Address Line 1', async () => {
+        const reqBody = {
+            secondaryAddressee: {
+                address1: '1234',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateAppFields('operation', 'correlationId', reqBody, app, map,res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+test('validateAppFields - invalid chars in secondary addressee Address Line 1', async () =>
+        const reqBody = {
+            secondaryAddressee: {
+                address1: '123 & 4th St.',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateAppFields('operation', 'correlationId', reqBody, app, map,res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+test('validateAppFields - invalid chars in secondary addressee Address Line 2', async () =>
+        const reqBody = {
+            secondaryAddressee: {
+                address1: '123 4th St.',
+                address2: 'william & Mary',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateAppFields('operation', 'correlationId', reqBody, app, map,res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateAppFields - invalid chars in secondary addressee phone number', async () => {
+        const reqBody = {
+            secondaryAddressee: {
+                address1: '123 4th St.',
+                phoneNumber:'555|86715309',
+            },
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateAppFields('operation', 'correlationId', reqBody, app, map,res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - empty riders collection', async () => {
+        const reqBody = {
+            riders: [],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+        const validateRes = insuranceAppService.validateRiderFields(
+            'operation',
+            'correlationId',
+            reqBody,
+            {},
+            app,
+            map,
+            res
+        };
+        expect(validateRes).toBeUndefined();
+    }};
+
+    test('validateRiderFields - missing rider productCode', async () => {
+        const reqBody = {
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    coverage: 1000,
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, {}, app,map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - empty rider productCode', async () => {
+        const reqBody = {
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: ' ',
+                    coverage: 1000,
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation','correlationId', reqBody, {, app, map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - missing rider name', async () => {
+        const reqBody = {
+            riders:[
+                {
+                    productCode:'ISRDADB24',
+                    coverage: 1000,
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, {}, app,map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - empty rider name', async () => {
+        const reqBody = {
+            riders:[
+                {
+                    name: ' ',
+                    productCode: 'ISRDADB24',
+                    coverage: 1000,
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, {}, app,map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - missing coverage', async () => {
+        const reqBody = {
+            coverage: 5000,
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: 'ISRDADB24',
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, {}, app,map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - coverage too large', async () => {
+        const reqBody = {
+            coverage: 5000,
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 10000,
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, {}, app,map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - negative coverage amount', async () => {
+        const reqBody = {
+            coverage: 5000,
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: -1000,
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, {}, app,map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - non-integer coverage amount', async () => {
+        const regBody = {
+            coverage: 5000,
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: 'ISRDADB24',
+                    coverage: 1000.5,
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, {}, app,map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - invalid coverage amount', async () => {
+        const reqBody = {
+            coverage: 5000,
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 'None',
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>():
+        const res: MicroserviceResponse = mockResponse();
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation','correlationId', reqBody, {, app, map, res);
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - rider coverage amount too low', async () => {
+        const reqBody = {
+            coverage: 5000,
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 2000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode: 'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 5000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 5000,
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        const spyInfologger = jest.spyon(logger, 'info');
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, quote, app, map, res);
+        expect(spyInfoLogger).toHaveBeenCalledwith(
+            expect.stringContaining('Rider "coverage" amount below minimum'),
+            expect.anything()
+        };
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - rider coverage amount too high', async () => {
+        const reqBody = {
+            coverage: 5000,
+            riders:[
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: 'ISRDADB24',
+                    coverage: 400000,
+                },
+            ],
+        };
+        const quote = {
+            riders: [
+                {
+                    riderCode:'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 5000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 5000,
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        const spyInfologger = jest.spyon(logger, 'info');
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, quote, app, map, res);
+        expect(spyInfoLogger).toHaveBeenCalledwith(
+            expect.stringContaining('Rider "coverage" amount above maximum'),
+            expect.anything()
+        };
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - rider coverage amount not in quote', async () => {
+        const reqBody = {
+            coverage: 15000,
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode: 'ISRDADB24',
+                    coverage: 15500,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode: 'ISRDADB24',
+                    isEligible: true,
+                    minimumCoverageAmount: 5000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 15000,
+                        },
+                        {
+                            coverage: 16000,
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        const spyInfologger = jest.spyon(logger, 'info');
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, quote, app, map,res);
+        expect(spyInfoLogger).toHaveBeenCalledwith(
+            expect.stringContaining('Rider "coverage" amount not in quote'),
+            expect.anything()
+        };
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - rider ineligible', async () => {
+        const reqBody = {
+            coverage: 5000,
+            riders: [
+                {
+                    name: 'Accidental Death Benefit',
+                    productCode:'ISRDADB24',
+                    coverage: 5000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode: 'ISRDADB24',
+                    isEligible: false,
+                    minimumCoverageAmount: 5000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 5000,
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        const spyInfologger = jest.spyon(logger, 'info');
+        jest.spyon(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, quote, app, map, res);
+expect(spyInfoLogger).toHaveBeenCalledwith(expect.stringContaining('Ineligible for rider'), expect.anything());
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+
+    test('validateRiderFields - rider not found in quote', async () => {
+        const reqBody = {
+            coverage: 5000,
+            riders:[
+                {
+                    name: 'Extra',
+                    productCode: 'EXTRA',
+                    coverage: 5000,
+                },
+            ],
+        };
+        const quote = {
+            riders:[
+                {
+                    riderCode:'ISRDADB24',
+                    isEligible: false,
+                    minimumCoverageAmount: 5000,
+                    maximumCoverageAmount: 100000,
+                    coverageoptions: [
+                        {
+                            coverage: 5000,
+                        },
+                    ],
+                },
+            ],
+        };
+        const app = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+        const spyInfologger = jest.spyon(logger, 'info');
+        jest.spyOn(responseBuilder, 'BadRequest');
+
+insuranceAppService.validateRiderFields('operation', 'correlationId', reqBody, quote, app, map,res);
+        expect(spyInfoLogger).toHaveBeenCalledwith(
+            expect.stringContaining('Invalid rider "productCode"'),
+            expect.anything()
+        };
+        expect(responseBuilder.BadRequest).toHaveBeenCalled();
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 162. 'InsuranceApp/src/services/_tests_/InsuranceAppService-ValidEmail.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/services/_tests_/InsuranceAppService-ValidEmail.test.ts" type=".ts" size="4925" lines="125" chars="4925" -->
+   'ts
+import { insuranceAppService } from '../InsuranceAppService.js';
+
+describe('Insurance App Service Test Cases for Email', (() => {
+    beforeEach(() => {
+        jest.resetAllMocks();
+    }};
+
+    test('isValidEmail - valid', async () => {
+        const isValid = insuranceAppService.isValidEmail('test@gmail.com');
+        expect(isValid).toBeTruthy();
+    }};
+
+    test('isValidEmail - valid, hyphens allowed', async () => {
+        const isValid = insuranceAppService.isValidEmail('test-mail@gmail.com');
+        expect(isValid).toBeTruthy();
+    }};
+
+    test('isValidEmail - valid, periods allowed', async () => {
+        const isValid = insuranceAppService.isValidEmail('test.mail@gmail.com');
+        expect(isValid).toBeTruthy();
+    }};
+
+    test('isValidEmail - emails with comments in () not validated', async () => {
+        const isValid = insuranceAppService.isValidEmail('test(test#1)@gmail');
+        expect(isValid).toBeTruthy();
+    }};
+
+    test('isValidEmail - emails with quoted strings not validated', async () => {
+        const isValid = insuranceAppService.isValidEmail('test"test#1"@gmail');
+        expect(isValid).toBeTruthy();
+    }};
+
+    test('isValidEmail - undefined', async () => {
+        const email = undefined;
+        const isValid = insuranceAppService.isValidEmail(email);
+        expect(isValid).toBeFalsy():
+    }};
+
+    test('isValidEmail - null', async () => {
+        const email: string | null = null;
+        const isValid = insuranceAppService.isValidEmail(email);
+        expect(isValid).toBeFalsy();
+    }};
+
+    test('isValidEmail - empty', async () => {
+        const isValid = insuranceAppService.isValidEmail(');
+        expect(isValid).toBeFalsy();
+    }};
+
+    test('isValidEmail - email does not have an @', async () => {
+        const isValid = insuranceAppService.isValidEmail('test.gmail.com');
+        expect(isValid).toBeFalsy():
+    }};
+
+    test('isValidEmail - email does not have a period', async () => {
+        const isValid = insuranceAppService.isValidEmail('test@gmail');
+        expect(isValid).toBeFalsy();
+    }};
+
+    test('isValidEmail - email contains consecutive periods', async () => {
+        const isValid = insuranceAppService.isValidEmail('test@gmail..com');
+        expect(isValid).toBeFalsy():
+    }};
+
+    test('isValidEmail - email contains multiple @ chars', async (() => {
+        const isValid = insuranceAppService.isValidEmail('test@mail@gmail.com');
+        expect(isValid).toBeFalsy():
+    }};
+
+    test('isValidEmail - email has empty parts (such as "test@.com")', async () => {
+        const isValid = insuranceAppService.isValidEmail('test@.com');
+        expect(isValid).toBeFalsy();
+    }};
+
+    test('isValidEmail - email has empty parts (such as "@gmail.com")', async () => {
+        const isValid = insuranceAppService.isValidEmail('@gmail.com');
+        expect(isValid).toBeFalsy();
+    }};
+
+    test('isValidEmail - email has empty parts (such as "test@gmail")', async () => {
+        const isValid = insuranceAppService.isValidEmail('test@gmail');
+        expect(isValid).toBeFalsy():
+    }};
+
+test('isValidEmail - local part starts with a period (such as ".test@gmail.com")"', async
+        const isValid = insuranceAppService.isValidEmail('.test@gmail.com');
+        expect(isValid).toBeFalsy();
+    }};
+
+    test('isValidEmail - local part ends with period (such as "test.@gmail.com")', async () => {
+        const isValid = insuranceAppService.isValidEmail('test.@gmail.com');
+        expect(isValid).toBeFalsy();
+    }};
+
+test('isValidEmail - domain part starts with period or hyphen (such as "test@.gmail.com")',async ()=> {
+        const isValid = insuranceAppService.isValidEmail('test@.gmail.com');
+        expect(isValid).toBeFalsy();
+    }};
+
+test('isValidEmail - domain part starts with period or hyphen (such as "test@-gmail.com")',async () =>
+        const isValid = insuranceAppService.isValidEmail('test@-gmail.com');
+        expect(isValid).toBeFalsy();
+    }};
+
+test('isValidEmail - domain part ends with period or hyphen (such as "test@gmail.com.")',async ()=> {
+        const isValid = insuranceAppService.isValidEmail('test@gmail.com.');
+        expect(isValid).toBeFalsy():
+    }};
+
+test('isValidEmail - domain part ends with period or hyphen (such as "test@gmail.com-")',async ()=> {
+        const isValid = insuranceAppService.isValidEmail('test@gmail.com-');
+        expect(isValid).toBeFalsy():
+    }};
+
+test('isValidEmail - invalid characters in local part (such as "te[st@gmail.com")', async
+        const isValid = insuranceAppService.isValidEmail('te[st@gmail.com');
+        expect(isValid).toBeFalsy();
+    }};
+
+test('isValidEmail - invalid characters in domain part (such as "test@gmail.com")', async
+        const isValid = insuranceAppService.isValidEmail('test@gm^ail.com');
+        expect(isValid).toBeFalsy():
+    }};
+}};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 163. 'InsuranceApp/src/services/_tests_/InsuranceAppService.test.ts'
+
+<!-- CODESCAN_FILE_START path="InsuranceApp/src/services/_tests_/InsuranceAppService.test.ts" type=".ts" size="54199" lines="1358" chars="54195" -->
+   ts
+import dotenv from 'dotenv';
+import type { MicroserviceResponse } from 'cmfg-dlx-common';
+import { logger } from 'cmfg-dlx-common';
+import { dataFieldInventory as dfi } from '../../models/DataFieldInventory.js';
+import { InsuranceAppDataValue } from '../../models/components/InsuranceAppDataValue.js';
+import { insuranceAppService } from '../InsuranceAppService.js';
+import { InsuranceApplication } from '../../models/InsuranceApp.js';
+import { InsuranceSegment } from '../../models/InsuranceSegment.js';
+import { insuranceSegmentRepo } from ', ../../repositories/InsuranceSegmentRepo.js'
+import { dlxEncryptionApiclient } from '../../utils/DlxEncryptionApiclient.js';
+import { ipaApiclient } from '../../utils/InsuranceProviderAdapterApiclient.js';
+import { dlxUSPSApiclient } from ' '../../utils/DlxUSPSApiclient.js';
+import { insuranceApputils } from '../../utils/InsuranceApputils.js';
+import type { RequestContext } from '../../utils/RequestContext.js';
+
+describe('Insurance App Service Test Cases', () => {
+    // setup the ENv config
+    dotenv.config({ quiet: true });
+
+    beforeEach(() => {
+        jest.resetAllMocks();
+    }};
+
+    const mockResponse = (): MicroserviceResponse => {
+        const res = {} as MicroserviceResponse;
+        res.status = jest.fn().mockReturnValue(res):
+        res.set = jest.fn().mockReturnValue(res);
+        res.send = jest.fn().mockReturnValue(res);
+        res.getHeader = jest.fn().mockReturnValue(res);
+        return res;
+    };
+
+    test('Map Common Request Fields', async () => {
+        const reqBody = {
+            productCode: '2024 MSIWLALB',
+            tobaccouse: true,
+            billingMethod: 'CreditCard',
+            billingFrequency:'Quarterly',
+        };
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(regBody, map, coreProduct);
+        const pType = map.get(dfi.LifeInsuranceProductType)?.value;
+        expect(pType).toBe('Term Life');
+    }};
+
+    test('Map Common Request Fields - empty request', async () => {
+        const reqBody = {};
+        const coreProduct = {
+            type: 'life',
+            subtype: 'Term',
+        };
+        const map = new Map<string, InsuranceAppDataValue>();
+        insuranceAppService.mapCommonRequestFieldsToApp(reqBody, map, coreProduct);
+        const pType = map.get(dfi.LifeInsuranceProductType)?.value;
+        expect(pType).toBe('Term Life');
+        const billMethod = map.get(dfi.BillingMethod)?.value;
+        expect(billMethod).toBe('ACH');
+        const billFreq = map.get(dfi.BillingFrequency)?.value;
+        expect(billFreq).toBe('Monthly');
+    }};
+
+    test('verifyRequiredAppFields - minimal', async () => {
+        const reqBody = {
+            productCode: '2016 SITERM',
+            coverage: 10000,
+            applicant: {
+                state: 'WI',
+                gender: 'Male',
+                date0fBirth: ^1980-01-15',
+            },
+        };
+        const iApp = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>();
+        const res: MicroserviceResponse = mockResponse();
+
+const resp = insuranceAppService.verifyRequiredAppFields('test', '1234', reqBody, iApp,map, res);
+
+        expect(resp).toBeUndefined();
+
+        const pCode = map.get(dfi.LifeInsuranceProductCode)?.value;
+        expect(pCode).toBe('2016 SITERM');
+        expect(iApp.productCode).toBe('2016 SITERM');
+
+        const age = map.get(dfi.ApplicantAge)?.value;
+        expect(age).toBeDefined();
+    }};
+
+    test('verifyRequiredAppFields - alternate DoB format mm/dd/yyyy', async () => {
+        const reqBody = {
+            productCode: '2016 SITERM',
+            coverage: 10000,
+            applicant: {
+                state: 'WI',
+                gender: 'Male',
+                date0fBirth:'01/15/1980',
+            },
+        };
+        const iApp = new InsuranceApplication();
+        const map = new Map<string, InsuranceAppDataValue>():
+        const res: MicroserviceResponse = mockResponse();
+
+const resp = insuranceAppService.verifyRequiredAppFields('test', '1234', reqBody, iApp,map, res);
+
+        expect(resp).toBeUndefined();
+
+        const pCode = map.get(dfi.LifeInsuranceProductCode)?.value;
+        expect(pCode).toBe('2016 SITERM');
+        expect(iApp.productCode).toBe('2016 SITERM');
+
+        const age = map.get(dfi.ApplicantAge)?.value;
+        expect(age).toBeDefined():
+    }};
+
+    test('verifyRequiredAppFields - DoB fields', async () => {
+        const reqBody = {
+            productCode: '2016 SITERM',
+            coverage: 10000,
+            applicant: {
+                state: 'WI',
+                gender: 'Male',
+                date0fBirth: '1980-01-15',
+            },

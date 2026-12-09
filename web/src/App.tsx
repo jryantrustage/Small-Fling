@@ -37,15 +37,26 @@ import { AnalyzerSandboxWorkspace } from './components/analyzer/AnalyzerSandboxW
 import { loadOcrInspectorState } from './utils/workspaceStateStore';
 
 const env = import.meta.env;
-const API_BASE = (() => {
+const CONFIGURED_API_BASE = (() => {
   const u = env.VITE_API_BASE_URL;
   if (!u || u === 'http://127.0.0.1:8000' || u === 'http://localhost:8000') {
     return '';
   }
   return u || '';
 })();
+const getDirectBackendBase = (): string => {
+  if (typeof window === 'undefined') return 'http://127.0.0.1:8000';
+  const host = window.location.hostname || '127.0.0.1';
+  const proto = window.location.protocol === 'https:' ? 'https:' : 'http:';
+  return `${proto}//${host}:8000`;
+};
+let runtimeApiBase = CONFIGURED_API_BASE;
+const getActiveApiBase = () => runtimeApiBase;
+const setActiveApiBase = (next: string) => {
+  runtimeApiBase = next;
+};
 const POLL_INTERVAL_MS = Number(env.VITE_POLL_INTERVAL_MS) || 1200;
-const api = async (p: string, o?: RequestInit) => fetch(`${API_BASE}${p}`, o);
+const api = async (p: string, o?: RequestInit) => fetch(`${runtimeApiBase}${p}`, o);
 const apiJson = async <T,>(p: string, o?: RequestInit): Promise<T | null> => {
   try {
     const res = await api(p, o);
@@ -234,7 +245,11 @@ function AppContent() {
   const [wsConnected, setWsConnected] = useState(false);
   const [backendConnected, setBackendConnected] = useState(true);
   const [backendUnreachableReason, setBackendUnreachableReason] = useState<string>('');
+  const [activeApiBase, setActiveApiBaseState] = useState<string>(CONFIGURED_API_BASE);
+  const [connectionBannerKind, setConnectionBannerKind] = useState<'none' | 'vite_failover' | 'fastapi_down' | 'both_down'>('none');
+  const API_BASE = activeApiBase;
   const consecutivePollFailuresRef = useRef<number>(0);
+  const lastProxyRecoveryProbeRef = useRef<number>(0);
   const pollTickCounterRef = useRef<number>(0);
   const [liveMode, setLiveMode] = useState<'desktop' | 'phone'>(() => {
     try {
@@ -1383,17 +1398,89 @@ function AppContent() {
       if (okCount > 0) {
         consecutivePollFailuresRef.current = 0;
         setBackendConnected(true);
-        setBackendUnreachableReason('');
+
+        // If running in direct port-8000 failover mode, periodically check if Vite proxy (port 5173) recovered
+        if (getActiveApiBase() !== CONFIGURED_API_BASE) {
+          const now = Date.now();
+          if (now - lastProxyRecoveryProbeRef.current >= 6000) {
+            lastProxyRecoveryProbeRef.current = now;
+            const probeOpts: RequestInit = {};
+            if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+              probeOpts.signal = (AbortSignal as any).timeout(2000);
+            }
+            fetch(`${CONFIGURED_API_BASE}/api/health`, probeOpts)
+              .then((r) => {
+                if (r.ok) {
+                  setActiveApiBase(CONFIGURED_API_BASE);
+                  setActiveApiBaseState(CONFIGURED_API_BASE);
+                  setConnectionBannerKind('none');
+                  setBackendUnreachableReason('');
+                  addTelemetryEvent('SYSTEM', 'Vite web server proxy recovered — restored primary connection');
+                }
+              })
+              .catch(() => {});
+          }
+        } else {
+          setConnectionBannerKind('none');
+          setBackendUnreachableReason('');
+        }
       } else {
-        consecutivePollFailuresRef.current += 1;
-        const diagSummary = `${failureDetails.slice(0, 2).join(' | ')} (${elapsedMs}ms, attempt #${consecutivePollFailuresRef.current})`;
-        console.warn('[Small-Fling API Poll Failure]', diagSummary);
-        // Require 2 consecutive full-poll failures to avoid false-positive banners on transient socket resets
-        if (consecutivePollFailuresRef.current >= 2) {
-          setBackendConnected(false);
-          setBackendUnreachableReason(diagSummary);
-          if (consecutivePollFailuresRef.current === 2) {
-            addTelemetryEvent('ERROR', `FastAPI unreachable: ${diagSummary}`);
+        const hadHttpProxyError = failureDetails.some((d) => d.includes('-> HTTP 502') || d.includes('-> HTTP 503') || d.includes('-> HTTP 504'));
+        const usingSameOriginProxy = getActiveApiBase() === '' && CONFIGURED_API_BASE === '';
+        let failedOverToDirect = false;
+        let directProbeAlsoFailed = false;
+
+        // When same-origin /api/* throws a network error (e.g. TypeError: Failed to fetch in ~12ms),
+        // Vite (port 5173) itself may have stopped while FastAPI (port 8000) is still healthy.
+        if (usingSameOriginProxy && !hadHttpProxyError) {
+          const directBase = getDirectBackendBase();
+          try {
+            const probeOpts: RequestInit = {};
+            if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+              probeOpts.signal = (AbortSignal as any).timeout(2500);
+            }
+            const directRes = await fetch(`${directBase}/api/health`, probeOpts);
+            if (directRes.ok) {
+              failedOverToDirect = true;
+              setActiveApiBase(directBase);
+              setActiveApiBaseState(directBase);
+              consecutivePollFailuresRef.current = 0;
+              lastProxyRecoveryProbeRef.current = Date.now();
+              setBackendConnected(true);
+              setConnectionBannerKind('vite_failover');
+              const portLabel = typeof window !== 'undefined' && window.location.port ? window.location.port : '5173';
+              const failoverNote = `Vite dev server (port ${portLabel}) unreachable — connected directly to ${directBase}`;
+              setBackendUnreachableReason(failoverNote);
+              addTelemetryEvent('SYSTEM', failoverNote);
+            } else {
+              directProbeAlsoFailed = true;
+            }
+          } catch {
+            directProbeAlsoFailed = true;
+          }
+        } else if (getActiveApiBase() !== CONFIGURED_API_BASE) {
+          // Direct failover itself failed — reset back to configured base so next tick checks both
+          setActiveApiBase(CONFIGURED_API_BASE);
+          setActiveApiBaseState(CONFIGURED_API_BASE);
+        }
+
+        if (!failedOverToDirect) {
+          consecutivePollFailuresRef.current += 1;
+          const diagSummary = `${failureDetails.slice(0, 2).join(' | ')} (${elapsedMs}ms, attempt #${consecutivePollFailuresRef.current})`;
+          console.warn('[Small-Fling API Poll Failure]', diagSummary);
+          // Require 2 consecutive full-poll failures to avoid false-positive banners on transient socket resets
+          if (consecutivePollFailuresRef.current >= 2) {
+            setBackendConnected(false);
+            setConnectionBannerKind(directProbeAlsoFailed ? 'both_down' : 'fastapi_down');
+            setBackendUnreachableReason(diagSummary);
+            if (consecutivePollFailuresRef.current === 2) {
+              addTelemetryEvent(
+                'ERROR',
+                directProbeAlsoFailed
+                  ? `Vite proxy and FastAPI unreachable: ${diagSummary}`
+                  : `FastAPI unreachable: ${diagSummary}`
+              );
+            }
           }
         }
       }
@@ -2597,7 +2684,7 @@ function AppContent() {
     const connect = () => {
       if (isDisposed) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const base = API_BASE.startsWith('http') ? API_BASE.replace(/^http/, 'ws') : `${proto}//${window.location.host}`;
+      const base = activeApiBase.startsWith('http') ? activeApiBase.replace(/^http/, 'ws') : `${proto}//${window.location.host}`;
       ws = new WebSocket(`${base}/ws`);
       ws.onopen = () => {
         if (isDisposed) { ws?.close(); return; }
@@ -3008,7 +3095,7 @@ function AppContent() {
         ws = null;
       }
     };
-  }, [addTelemetryEvent, fetchData]);
+  }, [addTelemetryEvent, fetchData, activeApiBase]);
 
   const handleTogglePipelineMode = async (mode: 'cloud' | 'local') => {
     if (mode === 'cloud' && !apiKeyConfigured) {
@@ -3792,9 +3879,28 @@ function AppContent() {
           style={{ backgroundColor: '#ff7b7218', borderBottom: '1px solid #ff7b7233', color: '#ff7b72', padding: '6px 16px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'center', fontWeight: 500, flexWrap: 'wrap' }}
         >
           <AlertCircle size={14} />
-          <span>FastAPI backend unreachable. Retrying connection to port 8000...</span>
+          <span>
+            {connectionBannerKind === 'both_down'
+              ? 'Vite web server (port 5173) and FastAPI backend (port 8000) unreachable. Retrying...'
+              : 'FastAPI backend unreachable. Retrying connection to port 8000...'}
+          </span>
           {backendUnreachableReason && (
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: '#ffa198', opacity: 0.9 }}>
+              ({backendUnreachableReason})
+            </span>
+          )}
+        </div>
+      )}
+
+      {backendConnected && connectionBannerKind === 'vite_failover' && (
+        <div
+          data-testid="vite-failover-banner"
+          style={{ backgroundColor: '#d2992218', borderBottom: '1px solid #d2992244', color: '#e3b341', padding: '6px 16px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '8px', justifyContent: 'center', fontWeight: 500, flexWrap: 'wrap' }}
+        >
+          <AlertTriangle size={14} />
+          <span>Vite dev server (port 5173) unreachable — Live failover active directly on FastAPI port 8000.</span>
+          {backendUnreachableReason && (
+            <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: '#f2cc60', opacity: 0.9 }}>
               ({backendUnreachableReason})
             </span>
           )}

@@ -26,11 +26,31 @@ def _ensure_storage_db_migrated():
 
 _ensure_storage_db_migrated()
 
+_ENSURED_DIRS: set[str] = set()
+_WAL_INITIALIZED_PATHS: set[str] = set()
+
+
+def _ensure_dir_once(d: Path) -> None:
+    key = str(d)
+    if key in _ENSURED_DIRS:
+        return
+    d.mkdir(parents=True, exist_ok=True)
+    _ENSURED_DIRS.add(key)
+
+
 def get_connection() -> sqlite3.Connection:
-    DATA_DIR.mkdir(parents=True, exist_ok=True); FRAMES_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH), timeout=10.0)
+    _ensure_dir_once(DATA_DIR)
+    _ensure_dir_once(FRAMES_DIR)
+    db_parent = DB_PATH.parent
+    if db_parent != DATA_DIR:
+        _ensure_dir_once(db_parent)
+    db_key = str(DB_PATH)
+    conn = sqlite3.connect(db_key, timeout=10.0)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=10000;")
+    if db_key not in _WAL_INITIALIZED_PATHS:
+        conn.execute("PRAGMA journal_mode=WAL;")
+        _WAL_INITIALIZED_PATHS.add(db_key)
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
     return conn
