@@ -1,5 +1,6 @@
 import asyncio
 import json
+import os
 import sys
 from datetime import datetime
 from typing import Optional, Dict, Any
@@ -97,7 +98,8 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.error("Lifespan startup task error: %s", e)
     yield
-    # Clean shutdown: immediately cancel background loops and close all WebSockets
+    # Clean shutdown: log shutdown, cancel background loops, and close all WebSockets
+    logger.info("FastAPI lifespan shutdown initiated (pid=%s)", os.getpid() if "os" in globals() else "?")
     for t in tasks:
         t.cancel()
     try:

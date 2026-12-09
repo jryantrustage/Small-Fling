@@ -16,17 +16,19 @@ Provides:
 """
 
 import asyncio
+import atexit
 import collections
 import faulthandler
 import logging
 import os
+import queue
 import sys
 import threading
 import time
 import traceback
 import uuid
 from datetime import datetime
-from logging.handlers import RotatingFileHandler
+from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional
 
@@ -37,6 +39,7 @@ CRASH_LOG_PATH = LOGS_DIR / "backend_crash.log"
 
 _initialized = False
 _crash_file_handle = None
+_log_queue_listener: Optional[QueueListener] = None
 _start_time = time.time()
 
 # In-memory bounded diagnostic ring buffers (never grow unbounded)
@@ -121,8 +124,8 @@ def get_process_memory_mb() -> Dict[str, Any]:
 
 
 def setup_backend_logging() -> logging.Logger:
-    """Configure persistent rotating file logging & native crash handlers (idempotent)."""
-    global _initialized, _crash_file_handle
+    """Configure non-blocking rotating file logging & native crash handlers (idempotent)."""
+    global _initialized, _crash_file_handle, _log_queue_listener
     logger = logging.getLogger("matrix_capture")
     if _initialized:
         return logger
@@ -130,12 +133,14 @@ def setup_backend_logging() -> logging.Logger:
 
     LOGS_DIR.mkdir(parents=True, exist_ok=True)
     logger.setLevel(logging.INFO)
+    logger.propagate = False
 
     fmt = logging.Formatter(
         "%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 
+    downstream_handlers: List[logging.Handler] = []
     try:
         file_handler = RotatingFileHandler(
             str(BACKEND_LOG_PATH),
@@ -145,20 +150,54 @@ def setup_backend_logging() -> logging.Logger:
         )
         file_handler.setLevel(logging.INFO)
         file_handler.setFormatter(fmt)
-        logger.addHandler(file_handler)
-
-        # Also forward uvicorn error/access warnings into backend.log
-        for uv_name in ("uvicorn.error", "fastapi"):
-            uv_log = logging.getLogger(uv_name)
-            uv_log.addHandler(file_handler)
+        downstream_handlers.append(file_handler)
     except Exception as e:
         print(f"[Diagnostics] Failed to initialize rotating log file: {e}", flush=True)
 
-    if not any(isinstance(h, logging.StreamHandler) and not isinstance(h, RotatingFileHandler) for h in logger.handlers):
-        stream_h = logging.StreamHandler(sys.stdout)
-        stream_h.setLevel(logging.WARNING)
-        stream_h.setFormatter(fmt)
-        logger.addHandler(stream_h)
+    stream_h = logging.StreamHandler(sys.stdout)
+    stream_h.setLevel(logging.WARNING)
+    stream_h.setFormatter(fmt)
+    downstream_handlers.append(stream_h)
+
+    # Offload blocking Windows file/stdout log writes onto a dedicated QueueListener thread
+    # so logging.emit() never stalls the FastAPI asyncio event loop.
+    log_q: queue.SimpleQueue = queue.SimpleQueue()
+    queue_handler = QueueHandler(log_q)
+    queue_handler.setLevel(logging.INFO)
+    logger.addHandler(queue_handler)
+
+    # Forward uvicorn error/fastapi logs through the same non-blocking queue
+    for uv_name in ("uvicorn.error", "fastapi"):
+        uv_log = logging.getLogger(uv_name)
+        if not any(isinstance(h, QueueHandler) for h in uv_log.handlers):
+            uv_log.addHandler(queue_handler)
+
+    _log_queue_listener = QueueListener(log_q, *downstream_handlers, respect_handler_level=True)
+    _log_queue_listener.start()
+
+    def _on_backend_atexit():
+        try:
+            mem_exit = get_process_memory_mb()
+            uptime_s = round(time.time() - _start_time, 1)
+            logger.info(
+                "Backend process exiting (pid=%s, uptime=%.1fs, rss=%.1fMB, private=%.1fMB, reqs=%d, stalls=%d, 5xx=%d)",
+                mem_exit["pid"],
+                uptime_s,
+                mem_exit["rss_mb"],
+                mem_exit["private_mb"],
+                _metrics_summary["total_requests"],
+                _metrics_summary["loop_stall_count"],
+                _metrics_summary["error_5xx_count"],
+            )
+        except Exception:
+            pass
+        try:
+            if _log_queue_listener is not None:
+                _log_queue_listener.stop()
+        except Exception:
+            pass
+
+    atexit.register(_on_backend_atexit)
 
     # Enable Python faulthandler for native segfaults / C++ crashes (OpenCV / ONNX / OpenVINO)
     try:

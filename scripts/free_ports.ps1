@@ -3,7 +3,8 @@
 
 param(
     [string[]]$Ports = @("8000", "5173"),
-    [int]$TimeoutMs = 2000
+    [int]$TimeoutMs = 5000,
+    [int[]]$ExcludePids = @()
 )
 
 $targetPorts = @()
@@ -16,64 +17,136 @@ foreach ($p in $Ports) {
 }
 $targetPorts = @($targetPorts | Select-Object -Unique)
 
+$excludedSet = [System.Collections.Generic.HashSet[int]]::new()
+[void]$excludedSet.Add([int]$PID)
+[void]$excludedSet.Add(0)
+[void]$excludedSet.Add(4)
+foreach ($ep in $ExcludePids) {
+    if ($ep -gt 0) { [void]$excludedSet.Add([int]$ep) }
+}
+
+function ConvertTo-IntPid {
+    param($Value)
+    if ($null -eq $Value) { return 0 }
+    try {
+        return [int]$Value
+    } catch {
+        return 0
+    }
+}
+
 function Get-ListeningPidsForPort {
     param([int]$Port)
 
-    $pids = @()
+    $pidSet = [System.Collections.Generic.HashSet[int]]::new()
 
-    # 1. Prefer Get-NetTCPConnection strictly on Listen/Bound states to avoid killing outbound clients
+    # 1. Query Get-NetTCPConnection strictly on Listen/Bound states.
+    # NOTE: OwningProcess is [uint32], so convert explicitly to [int] (never test `$_ -is [int]` directly!).
     try {
         $conns = Get-NetTCPConnection -LocalPort $Port -State Listen,Bound -ErrorAction SilentlyContinue
         if ($conns) {
-            $pids += @($conns | Select-Object -ExpandProperty OwningProcess -Unique)
+            foreach ($conn in $conns) {
+                $ownerPid = ConvertTo-IntPid $conn.OwningProcess
+                if ($ownerPid -gt 0 -and -not $excludedSet.Contains($ownerPid)) {
+                    [void]$pidSet.Add($ownerPid)
+                }
+            }
         }
     } catch {}
 
-    # 2. Fallback to netstat strictly matching local listening sockets on the target port
-    if ($pids.Count -eq 0) {
-        try {
-            $pattern = "^\s*TCP\s+\S+:$Port\s+\S+\s+LISTENING\s+(\d+)\s*$"
-            $lines = netstat -ano 2>$null
-            foreach ($line in $lines) {
-                if ($line -match $pattern) {
-                    $ownerPid = [int]$Matches[1]
-                    if ($ownerPid -gt 0) {
-                        $pids += $ownerPid
+    # 2. Always union with netstat -ano strictly matching local LISTENING sockets (IPv4 & IPv6).
+    try {
+        $pattern = "^\s*TCP\s+\S+:$Port\s+\S+\s+LISTENING\s+(\d+)\s*$"
+        $lines = netstat -ano 2>$null
+        foreach ($line in $lines) {
+            if ($line -match $pattern) {
+                $ownerPid = ConvertTo-IntPid $Matches[1]
+                if ($ownerPid -gt 0 -and -not $excludedSet.Contains($ownerPid)) {
+                    [void]$pidSet.Add($ownerPid)
+                }
+            }
+        }
+    } catch {}
+
+    return @($pidSet)
+}
+
+function Get-SupervisorParentPids {
+    param([int[]]$ChildPids)
+
+    $supervisorPids = [System.Collections.Generic.HashSet[int]]::new()
+    if (-not $ChildPids -or $ChildPids.Count -eq 0) { return @() }
+
+    try {
+        foreach ($cpid in $ChildPids) {
+            $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $cpid" -ErrorAction SilentlyContinue
+            if ($procInfo -and $procInfo.ParentProcessId) {
+                $ppid = ConvertTo-IntPid $procInfo.ParentProcessId
+                if ($ppid -gt 0 -and -not $excludedSet.Contains($ppid)) {
+                    $parentInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ppid" -ErrorAction SilentlyContinue
+                    if ($parentInfo -and $parentInfo.CommandLine -match 'run_vite_dev\.mjs') {
+                        [void]$supervisorPids.Add($ppid)
                     }
                 }
             }
-        } catch {}
-    }
+        }
+    } catch {}
 
-    return @($pids | Select-Object -Unique | Where-Object { $_ -ne $PID -and $_ -ne 0 -and $_ -ne 4 })
+    return @($supervisorPids)
 }
 
+function Stop-PidTree {
+    param([int]$TargetPid, [string]$Label)
+
+    $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+    $procName = if ($proc) { $proc.ProcessName } else { "PID $TargetPid" }
+    Write-Host "[free_ports] Releasing $Label held by $procName ($TargetPid)..."
+
+    & taskkill.exe /F /T /PID $TargetPid 2>$null | Out-Null
+    if (Get-Process -Id $TargetPid -ErrorAction SilentlyContinue) {
+        Stop-Process -Id $TargetPid -Force -ErrorAction SilentlyContinue
+    }
+}
+
+$anyFailed = $false
+
 foreach ($port in $targetPorts) {
-    $foundPids = @(Get-ListeningPidsForPort -Port $port | Where-Object { $_ -is [int] -and $_ -gt 0 })
+    $foundPids = @(Get-ListeningPidsForPort -Port $port)
 
     if ($foundPids.Count -eq 0) {
         Write-Host "[free_ports] Port $port is already free."
         continue
     }
 
-    foreach ($p in $foundPids) {
-        $proc = Get-Process -Id $p -ErrorAction SilentlyContinue
-        $procName = if ($proc) { $proc.ProcessName } else { "PID $p" }
-        Write-Host "[free_ports] Releasing port $port held by $procName ($p)..."
-
-        # Kill full process tree
-        & taskkill.exe /F /T /PID $p 2>$null | Out-Null
-        if (Get-Process -Id $p -ErrorAction SilentlyContinue) {
-            Stop-Process -Id $p -Force -ErrorAction SilentlyContinue
-        }
+    # Stop any stale Vite supervisor parent first so it cannot immediately respawn a child while clearing the port
+    $supervisorPids = @(Get-SupervisorParentPids -ChildPids $foundPids)
+    foreach ($spid in $supervisorPids) {
+        Stop-PidTree -TargetPid $spid -Label "port $port supervisor"
     }
 
-    # Wait briefly for OS socket release so subsequent bind succeeds immediately
+    foreach ($p in $foundPids) {
+        Stop-PidTree -TargetPid $p -Label "port $port"
+    }
+
+    # Wait for OS socket release so subsequent strictPort bind succeeds immediately
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $remaining = @()
     while ($sw.ElapsedMilliseconds -lt $TimeoutMs) {
         $remaining = @(Get-ListeningPidsForPort -Port $port)
         if ($remaining.Count -eq 0) { break }
         Start-Sleep -Milliseconds 100
     }
+
+    if ($remaining.Count -gt 0) {
+        Write-Host "[free_ports] ERROR: Port $port is still occupied after ${TimeoutMs}ms by PID(s): $($remaining -join ', ')" -ForegroundColor Red
+        $anyFailed = $true
+    } else {
+        Write-Host "[free_ports] Port $port cleanly released in $($sw.ElapsedMilliseconds)ms."
+    }
+}
+
+if ($anyFailed) {
+    exit 1
 }
 Write-Host "[free_ports] Port release check complete."
+exit 0

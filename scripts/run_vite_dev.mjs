@@ -2,18 +2,21 @@
 /**
  * Resilient auto-restarting supervisor for the Small-Fling Vite dev server.
  *
- * Prevents silent web-server abends by:
- * 1. Running Vite directly via Node (avoiding npm/cmd wrapper signal issues) with
+ * Prevents silent web-server abends and port-5173 collisions by:
+ * 1. Proactively detecting and reclaiming any stale listener on the target port
+ *    (via `scripts/free_ports.ps1`) before spawning Vite and on rapid EADDRINUSE exits.
+ * 2. Running Vite directly via Node (avoiding npm/cmd wrapper signal issues) with
  *    stdin detached + CI=true so ConPTY/terminal stdin EOF cannot trigger Vite's
  *    `process.stdin.on('end', closeServerAndExit)` shutdown hook.
- * 2. Logging every launch, unexpected exit code/signal, and automatic restart to
+ * 3. Logging every launch, unexpected exit code/signal, port reclaim, and restart to
  *    `server/storage/logs/vite_web.log` and `server/storage/logs/vite_crash.log`.
- * 3. Automatically restarting Vite with bounded backoff if it exits unexpectedly,
- *    while shutting down cleanly without restarting on SIGINT / SIGTERM / SIGHUP.
+ * 4. Automatically restarting Vite with bounded backoff if it exits unexpectedly,
+ *    while terminating the full child process tree cleanly on SIGINT / SIGTERM / SIGHUP.
  */
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -21,6 +24,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const PROJECT_ROOT = path.resolve(__dirname, '..')
 const WEB_DIR = path.join(PROJECT_ROOT, 'web')
 const VITE_BIN = path.join(WEB_DIR, 'node_modules', 'vite', 'bin', 'vite.js')
+const FREE_PORTS_SCRIPT = path.join(PROJECT_ROOT, 'scripts', 'free_ports.ps1')
 const LOG_DIR = path.join(PROJECT_ROOT, 'server', 'storage', 'logs')
 const VITE_LOG_FILE = path.join(LOG_DIR, 'vite_web.log')
 const VITE_CRASH_LOG_FILE = path.join(LOG_DIR, 'vite_crash.log')
@@ -46,13 +50,118 @@ const customScript = process.env.SMALL_FLING_VITE_SUPERVISOR_TARGET || ''
 const targetEntry = customScript ? path.resolve(customScript) : VITE_BIN
 const targetCwd = customScript ? process.cwd() : WEB_DIR
 
+function parseTargetPort(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const a = args[i]
+    if (a === '--port' || a === '-p') {
+      const next = Number(args[i + 1])
+      if (Number.isInteger(next) && next > 0 && next <= 65535) return next
+    } else if (a.startsWith('--port=')) {
+      const val = Number(a.slice('--port='.length))
+      if (Number.isInteger(val) && val > 0 && val <= 65535) return val
+    }
+  }
+  return customScript ? 0 : 5173
+}
+
+const TARGET_PORT = parseTargetPort(viteArgs)
+
+function canBindPort(port, host) {
+  return new Promise((resolve) => {
+    const srv = net.createServer()
+    srv.unref()
+    srv.once('error', () => resolve(false))
+    srv.once('listening', () => {
+      srv.close(() => resolve(true))
+    })
+    srv.listen({ port, host, exclusive: true })
+  })
+}
+
+async function isPortOccupied(port) {
+  if (!port || port <= 0) return false
+  const canBindAny = await canBindPort(port, '0.0.0.0')
+  if (!canBindAny) return true
+  const canBindLoopback = await canBindPort(port, '127.0.0.1')
+  return !canBindLoopback
+}
+
+async function ensureTargetPortFree(reason) {
+  if (!TARGET_PORT || TARGET_PORT <= 0) return true
+  if (!(await isPortOccupied(TARGET_PORT))) return true
+
+  const msg = `Port ${TARGET_PORT} is occupied (${reason}) — reclaiming stale listener before starting Vite...`
+  appendLog(VITE_LOG_FILE, 'WARN', msg)
+  console.warn(`[Vite Supervisor] ${msg}`)
+
+  if (process.platform === 'win32' && fs.existsSync(FREE_PORTS_SCRIPT)) {
+    const res = spawnSync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        FREE_PORTS_SCRIPT,
+        '-Ports',
+        String(TARGET_PORT),
+        '-TimeoutMs',
+        '5000',
+        '-ExcludePids',
+        String(process.pid),
+      ],
+      { encoding: 'utf8', timeout: 10_000 }
+    )
+    const out = `${res.stdout || ''} ${res.stderr || ''}`.trim().replace(/\s+/g, ' ')
+    appendLog(VITE_LOG_FILE, res.status === 0 ? 'INFO' : 'ERROR', `free_ports.ps1 exit=${res.status}: ${out}`)
+  }
+
+  // Wait briefly for OS socket release
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline) {
+    if (!(await isPortOccupied(TARGET_PORT))) {
+      appendLog(VITE_LOG_FILE, 'INFO', `Port ${TARGET_PORT} confirmed free and ready for Vite bind.`)
+      return true
+    }
+    await new Promise((r) => setTimeout(r, 150))
+  }
+
+  const stillBusy = `Port ${TARGET_PORT} is still occupied after reclaim attempt.`
+  appendLog(VITE_CRASH_LOG_FILE, 'PORT_OCCUPIED', stillBusy)
+  appendLog(VITE_LOG_FILE, 'ERROR', stillBusy)
+  console.error(`[Vite Supervisor] ${stillBusy}`)
+  return false
+}
+
 let child = null
 let shuttingDown = false
 let rapidCrashCount = 0
 let restartCount = 0
 let restartTimer = null
 
-function startChild() {
+function forceKillChildTree(pid) {
+  if (!pid) return
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill.exe', ['/F', '/T', '/PID', String(pid)], { stdio: 'ignore', timeout: 3000 })
+    } catch {
+      // ignore
+    }
+  } else {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // ignore
+    }
+  }
+}
+
+async function startChild() {
+  if (shuttingDown) return
+
+  if (TARGET_PORT > 0) {
+    await ensureTargetPortFree(`pre-launch attempt #${restartCount + 1}`)
+  }
   if (shuttingDown) return
 
   const launchedAt = Date.now()
@@ -82,7 +191,7 @@ function startChild() {
     console.error(`[Vite Supervisor] ${msg}`)
   })
 
-  child.on('exit', (code, signal) => {
+  child.on('exit', async (code, signal) => {
     const livedMs = Date.now() - launchedAt
     child = null
 
@@ -116,7 +225,7 @@ function startChild() {
     console.warn(`[Vite Supervisor] ${detail} — auto-restarting in ${delayMs}ms...`)
     restartTimer = setTimeout(() => {
       restartTimer = null
-      startChild()
+      void startChild()
     }, delayMs)
   })
 }
@@ -130,19 +239,19 @@ function shutdown(sig) {
   }
   appendLog(VITE_LOG_FILE, 'INFO', `Supervisor received ${sig}; stopping Vite child...`)
   if (child && !child.killed) {
+    const childPid = child.pid
     try {
       child.kill('SIGTERM')
     } catch {
       // ignore
     }
     const forceTimer = setTimeout(() => {
-      try {
-        if (child && !child.killed) child.kill('SIGKILL')
-      } catch {
-        // ignore
+      if (child && !child.killed) {
+        appendLog(VITE_LOG_FILE, 'WARN', `Force-killing Vite child tree pid=${childPid} after ${sig} grace timeout`)
+        forceKillChildTree(childPid)
       }
       process.exit(0)
-    }, 2000)
+    }, 1500)
     forceTimer.unref()
   } else {
     process.exit(0)
@@ -153,4 +262,4 @@ process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('SIGHUP', () => shutdown('SIGHUP'))
 
-startChild()
+void startChild()

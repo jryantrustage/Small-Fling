@@ -92,6 +92,12 @@ function isRecoverableDevError(err: unknown): boolean {
 }
 
 const PROCESS_GUARDS_KEY = '__smallFlingViteProcessGuardsInstalled__'
+const ACTIVE_SERVER_KEY = '__smallFlingActiveViteServer__'
+const SIGNAL_SHUTDOWN_KEY = '__smallFlingViteSignalShuttingDown__'
+
+interface CloseableViteServer {
+  close: () => Promise<void>
+}
 
 interface DevMetrics {
   proxyErrors: number
@@ -107,6 +113,42 @@ const devMetrics: DevMetrics = {
   watcherErrors: 0,
   recoveredExceptions: 0,
   startedAtMs: Date.now(),
+}
+
+function triggerGracefulSignalExit(sig: NodeJS.Signals): void {
+  const g = globalThis as Record<string, unknown>
+  if (g[SIGNAL_SHUTDOWN_KEY]) {
+    process.exit(0)
+    return
+  }
+  g[SIGNAL_SHUTDOWN_KEY] = true
+
+  const uptimeSec = Math.round((Date.now() - devMetrics.startedAtMs) / 1000)
+  appendViteLog(
+    VITE_LOG_FILE,
+    'INFO',
+    `Received signal ${sig} — shutting down Vite dev server (uptime=${uptimeSec}s ${getMemSummary()} proxyErrs=${devMetrics.proxyErrors} streamErrs=${devMetrics.streamErrors} watcherErrs=${devMetrics.watcherErrors})`
+  )
+
+  // Hard deadline so open keep-alive/WS sockets can never turn Vite into a port-holding zombie
+  const forceExitTimer = setTimeout(() => {
+    appendViteLog(VITE_LOG_FILE, 'WARN', `Force-exiting Vite after ${sig} close timeout`)
+    process.exit(0)
+  }, 1500)
+  forceExitTimer.unref()
+
+  const activeServer = g[ACTIVE_SERVER_KEY] as CloseableViteServer | undefined
+  if (activeServer && typeof activeServer.close === 'function') {
+    Promise.resolve(activeServer.close())
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(forceExitTimer)
+        process.exit(0)
+      })
+  } else {
+    clearTimeout(forceExitTimer)
+    process.exit(0)
+  }
 }
 
 function installProcessResilienceGuards(): void {
@@ -145,15 +187,11 @@ function installProcessResilienceGuards(): void {
     console.warn(`[Vite Warning] Unhandled promise rejection (${code}): ${err.message}`)
   })
 
+  // IMPORTANT: In Node.js, attaching a signal listener overrides default process termination.
+  // Always close the HTTP server and explicitly exit so SIGINT/SIGTERM/SIGHUP never leave
+  // an orphaned zombie process holding port 5173.
   for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
-    process.on(sig, () => {
-      const uptimeSec = Math.round((Date.now() - devMetrics.startedAtMs) / 1000)
-      appendViteLog(
-        VITE_LOG_FILE,
-        'INFO',
-        `Received signal ${sig} (uptime=${uptimeSec}s ${getMemSummary()} proxyErrs=${devMetrics.proxyErrors} streamErrs=${devMetrics.streamErrors} watcherErrs=${devMetrics.watcherErrors})`
-      )
-    })
+    process.on(sig, () => triggerGracefulSignalExit(sig))
   }
 
   process.on('exit', (code) => {
@@ -171,6 +209,8 @@ function smallFlingDevResiliencePlugin(): Plugin {
     name: 'small-fling-dev-resilience',
     apply: 'serve',
     configureServer(server) {
+      const g = globalThis as Record<string, unknown>
+      g[ACTIVE_SERVER_KEY] = server
       installProcessResilienceGuards()
 
       // 1. Guard chokidar watcher: Vite 8.3.0 does not attach watcher.on('error'),
