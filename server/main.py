@@ -423,9 +423,25 @@ if __name__ == "__main__":
             if is_port_in_use and attempt < max_retries - 1:
                 print(f"[RETRY] Port {config.SERVER_PORT} busy or releasing during restart. Retrying in 1s (attempt {attempt + 1}/{max_retries})...")
                 try:
+                    exclude_pids = [str(os.getpid())]
+                    if os.environ.get("SMALL_FLING_FASTAPI_SUPERVISED") == "1":
+                        ppid = os.getppid()
+                        if ppid and ppid > 0:
+                            exclude_pids.append(str(ppid))
                     subprocess.run(
-                        ["powershell", "-ExecutionPolicy", "Bypass", "-File", str(config.PROJECT_ROOT / "scripts" / "free_ports.ps1"), "-Ports", str(config.SERVER_PORT)],
-                        timeout=4,
+                        [
+                            "powershell",
+                            "-NoProfile",
+                            "-ExecutionPolicy",
+                            "Bypass",
+                            "-File",
+                            str(config.PROJECT_ROOT / "scripts" / "free_ports.ps1"),
+                            "-Ports",
+                            str(config.SERVER_PORT),
+                            "-ExcludePids",
+                            ",".join(exclude_pids),
+                        ],
+                        timeout=6,
                         capture_output=True
                     )
                 except Exception:

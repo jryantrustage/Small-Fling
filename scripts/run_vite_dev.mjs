@@ -25,9 +25,11 @@ const PROJECT_ROOT = path.resolve(__dirname, '..')
 const WEB_DIR = path.join(PROJECT_ROOT, 'web')
 const VITE_BIN = path.join(WEB_DIR, 'node_modules', 'vite', 'bin', 'vite.js')
 const FREE_PORTS_SCRIPT = path.join(PROJECT_ROOT, 'scripts', 'free_ports.ps1')
+const FASTAPI_SUPERVISOR_SCRIPT = path.join(PROJECT_ROOT, 'scripts', 'run_fastapi_server.py')
 const LOG_DIR = path.join(PROJECT_ROOT, 'server', 'storage', 'logs')
 const VITE_LOG_FILE = path.join(LOG_DIR, 'vite_web.log')
 const VITE_CRASH_LOG_FILE = path.join(LOG_DIR, 'vite_crash.log')
+const FASTAPI_STATE_FILE = path.join(LOG_DIR, 'fastapi_supervisor.json')
 
 const MAX_RAPID_CRASHES = 5
 const HEALTHY_UPTIME_MS = 30_000
@@ -65,6 +67,34 @@ function parseTargetPort(args) {
 }
 
 const TARGET_PORT = parseTargetPort(viteArgs)
+
+// FastAPI backend self-healing watchdog configuration:
+// Enabled by default for standard studio runs (no custom test target) unless explicitly disabled
+// via SMALL_FLING_AUTO_ENSURE_BACKEND=0. Never interferes with an active/starting debugpy or
+// standalone FastAPI supervisor; only self-heals when port 8000 is persistently ECONNREFUSED
+// with zero backend processes running.
+const BACKEND_PORT = Number(process.env.SMALL_FLING_BACKEND_PORT || process.env.SERVER_PORT || 8000)
+const AUTO_ENSURE_BACKEND =
+  process.env.SMALL_FLING_AUTO_ENSURE_BACKEND !== undefined
+    ? process.env.SMALL_FLING_AUTO_ENSURE_BACKEND !== '0'
+    : !customScript
+const BACKEND_WATCHDOG_GRACE_MS = Math.max(
+  0,
+  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_GRACE_MS || 12_000)
+)
+const BACKEND_WATCHDOG_INTERVAL_MS = Math.max(
+  250,
+  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_INTERVAL_MS || 5_000)
+)
+const BACKEND_WATCHDOG_THRESHOLD = Math.max(
+  1,
+  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_THRESHOLD || 3)
+)
+const BACKEND_WATCHDOG_COOLDOWN_MS = Math.max(
+  2_000,
+  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_COOLDOWN_MS || 30_000)
+)
+const PYTHON_EXECUTABLE = process.env.SMALL_FLING_PYTHON || 'python'
 
 function canBindPort(port, host) {
   return new Promise((resolve) => {
@@ -134,10 +164,211 @@ async function ensureTargetPortFree(reason) {
 }
 
 let child = null
+let managedBackendChild = null
+let backendWatchdogTimer = null
+let backendWatchdogStartTimer = null
+let backendWatchdogBusy = false
+let consecutiveBackendRefused = 0
+let lastBackendAutoLaunchAt = 0
 let shuttingDown = false
 let rapidCrashCount = 0
 let restartCount = 0
 let restartTimer = null
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function probeBackendTcp(port) {
+  return new Promise((resolve) => {
+    if (!port || port <= 0) {
+      resolve('disabled')
+      return
+    }
+    const sock = net.createConnection({ host: '127.0.0.1', port })
+    let settled = false
+    const finish = (status) => {
+      if (settled) return
+      settled = true
+      try {
+        sock.destroy()
+      } catch {
+        // ignore
+      }
+      resolve(status)
+    }
+    sock.setTimeout(1500)
+    sock.once('connect', () => finish('open'))
+    sock.once('timeout', () => finish('timeout'))
+    sock.once('error', (err) => {
+      const code = err && typeof err === 'object' ? err.code : ''
+      finish(code === 'ECONNREFUSED' ? 'refused' : 'error')
+    })
+  })
+}
+
+function hasActiveExternalBackendProcess() {
+  // 1. Check FastAPI supervisor state file (only when monitoring the standard port)
+  try {
+    if (fs.existsSync(FASTAPI_STATE_FILE)) {
+      const state = JSON.parse(fs.readFileSync(FASTAPI_STATE_FILE, 'utf8'))
+      if (Number(state?.port) === BACKEND_PORT) {
+        if (isPidAlive(Number(state?.supervisor_pid)) || isPidAlive(Number(state?.child_pid))) {
+          return true
+        }
+      }
+    }
+  } catch {
+    // ignore malformed or racing state file
+  }
+
+  // 2. On Windows, verify no debugpy or standalone python server/main.py is mid-startup on standard port 8000
+  if (process.platform === 'win32' && BACKEND_PORT === 8000 && !process.env.SMALL_FLING_FASTAPI_SUPERVISOR_TARGET) {
+    try {
+      const psCmd =
+        "Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%'\" -ErrorAction SilentlyContinue | " +
+        "Where-Object { $_.CommandLine -match '(^|[\\\\/\\s\"\\x27])server[\\\\/]main\\.py|run_fastapi_server\\.py' } | " +
+        'Select-Object -First 1 -ExpandProperty ProcessId'
+      const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', psCmd], {
+        encoding: 'utf8',
+        timeout: 4000,
+      })
+      const foundPid = Number((res.stdout || '').trim())
+      if (Number.isInteger(foundPid) && foundPid > 0) {
+        return true
+      }
+    } catch {
+      // ignore probe failure
+    }
+  }
+  return false
+}
+
+function launchManagedBackend(reason) {
+  if (shuttingDown) return
+  if (managedBackendChild && !managedBackendChild.killed && managedBackendChild.exitCode === null) {
+    return
+  }
+  if (!fs.existsSync(FASTAPI_SUPERVISOR_SCRIPT)) {
+    appendLog(VITE_LOG_FILE, 'WARN', `Cannot auto-recover FastAPI backend: missing ${FASTAPI_SUPERVISOR_SCRIPT}`)
+    return
+  }
+
+  lastBackendAutoLaunchAt = Date.now()
+  const msg = `FastAPI backend on port ${BACKEND_PORT} unreachable (${reason}) — auto-launching supervised FastAPI backend...`
+  appendLog(VITE_LOG_FILE, 'WARN', msg)
+  console.warn(`[Vite Supervisor] ${msg}`)
+
+  const childEnv = {
+    ...process.env,
+    PYTHONUNBUFFERED: '1',
+    PYTHONIOENCODING: 'utf-8',
+    SERVER_PORT: String(BACKEND_PORT),
+    SMALL_FLING_SUPERVISOR_EXCLUDE_PIDS: String(process.pid),
+  }
+
+  const backendProc = spawn(
+    PYTHON_EXECUTABLE,
+    [FASTAPI_SUPERVISOR_SCRIPT, '--port', String(BACKEND_PORT)],
+    {
+      cwd: PROJECT_ROOT,
+      stdio: ['ignore', 'inherit', 'inherit'],
+      env: childEnv,
+    }
+  )
+
+  managedBackendChild = backendProc
+  backendProc.on('error', (err) => {
+    const errMsg = `Failed to auto-launch FastAPI supervisor: ${err?.code || err?.name}: ${err?.message || err}`
+    appendLog(VITE_LOG_FILE, 'ERROR', errMsg)
+    console.error(`[Vite Supervisor] ${errMsg}`)
+    if (managedBackendChild === backendProc) {
+      managedBackendChild = null
+    }
+  })
+  backendProc.on('exit', (code, signal) => {
+    appendLog(
+      VITE_LOG_FILE,
+      shuttingDown ? 'INFO' : 'WARN',
+      `Auto-launched FastAPI supervisor exited (code=${code}, signal=${signal})`
+    )
+    if (managedBackendChild === backendProc) {
+      managedBackendChild = null
+    }
+  })
+}
+
+async function runBackendWatchdogTick() {
+  if (shuttingDown || !AUTO_ENSURE_BACKEND || backendWatchdogBusy) return
+  backendWatchdogBusy = true
+  try {
+    const status = await probeBackendTcp(BACKEND_PORT)
+    if (status === 'open') {
+      if (consecutiveBackendRefused > 0) {
+        appendLog(VITE_LOG_FILE, 'INFO', `FastAPI backend on port ${BACKEND_PORT} recovered and accepting connections.`)
+      }
+      consecutiveBackendRefused = 0
+      return
+    }
+    if (status !== 'refused') {
+      // Timeout or transient network error (backend may be busy on heavy OCR/LLM call) — never interfere
+      return
+    }
+
+    consecutiveBackendRefused += 1
+    if (consecutiveBackendRefused < BACKEND_WATCHDOG_THRESHOLD) {
+      return
+    }
+
+    const now = Date.now()
+    if (now - lastBackendAutoLaunchAt < BACKEND_WATCHDOG_COOLDOWN_MS) {
+      return
+    }
+
+    if (managedBackendChild && !managedBackendChild.killed && managedBackendChild.exitCode === null) {
+      return
+    }
+
+    if (hasActiveExternalBackendProcess()) {
+      appendLog(
+        VITE_LOG_FILE,
+        'INFO',
+        `Port ${BACKEND_PORT} refused (${consecutiveBackendRefused}x) but an existing FastAPI/debugpy process is active — waiting for startup.`
+      )
+      return
+    }
+
+    launchManagedBackend(`ECONNREFUSED x${consecutiveBackendRefused}`)
+    consecutiveBackendRefused = 0
+  } finally {
+    backendWatchdogBusy = false
+  }
+}
+
+function startBackendWatchdog() {
+  if (!AUTO_ENSURE_BACKEND || !BACKEND_PORT || BACKEND_PORT <= 0) return
+  appendLog(
+    VITE_LOG_FILE,
+    'INFO',
+    `FastAPI backend watchdog armed (port=${BACKEND_PORT}, grace=${BACKEND_WATCHDOG_GRACE_MS}ms, interval=${BACKEND_WATCHDOG_INTERVAL_MS}ms, threshold=${BACKEND_WATCHDOG_THRESHOLD})`
+  )
+  backendWatchdogStartTimer = setTimeout(() => {
+    backendWatchdogStartTimer = null
+    if (shuttingDown) return
+    void runBackendWatchdogTick()
+    backendWatchdogTimer = setInterval(() => {
+      void runBackendWatchdogTick()
+    }, BACKEND_WATCHDOG_INTERVAL_MS)
+    backendWatchdogTimer.unref()
+  }, BACKEND_WATCHDOG_GRACE_MS)
+  backendWatchdogStartTimer.unref()
+}
 
 function forceKillChildTree(pid) {
   if (!pid) return
@@ -237,7 +468,31 @@ function shutdown(sig) {
     clearTimeout(restartTimer)
     restartTimer = null
   }
+  if (backendWatchdogStartTimer) {
+    clearTimeout(backendWatchdogStartTimer)
+    backendWatchdogStartTimer = null
+  }
+  if (backendWatchdogTimer) {
+    clearInterval(backendWatchdogTimer)
+    backendWatchdogTimer = null
+  }
   appendLog(VITE_LOG_FILE, 'INFO', `Supervisor received ${sig}; stopping Vite child...`)
+
+  if (managedBackendChild && !managedBackendChild.killed && managedBackendChild.exitCode === null) {
+    const bPid = managedBackendChild.pid
+    appendLog(VITE_LOG_FILE, 'INFO', `Stopping auto-launched FastAPI supervisor pid=${bPid}...`)
+    try {
+      managedBackendChild.kill('SIGTERM')
+    } catch {
+      // ignore
+    }
+    setTimeout(() => {
+      if (managedBackendChild && !managedBackendChild.killed && managedBackendChild.exitCode === null) {
+        forceKillChildTree(bPid)
+      }
+    }, 1000).unref()
+  }
+
   if (child && !child.killed) {
     const childPid = child.pid
     try {
@@ -250,10 +505,16 @@ function shutdown(sig) {
         appendLog(VITE_LOG_FILE, 'WARN', `Force-killing Vite child tree pid=${childPid} after ${sig} grace timeout`)
         forceKillChildTree(childPid)
       }
+      if (managedBackendChild && !managedBackendChild.killed && managedBackendChild.exitCode === null) {
+        forceKillChildTree(managedBackendChild.pid)
+      }
       process.exit(0)
     }, 1500)
     forceTimer.unref()
   } else {
+    if (managedBackendChild && !managedBackendChild.killed && managedBackendChild.exitCode === null) {
+      forceKillChildTree(managedBackendChild.pid)
+    }
     process.exit(0)
   }
 }
@@ -262,4 +523,5 @@ process.on('SIGINT', () => shutdown('SIGINT'))
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('SIGHUP', () => shutdown('SIGHUP'))
 
+startBackendWatchdog()
 void startChild()

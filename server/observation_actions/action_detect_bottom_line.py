@@ -4,6 +4,7 @@ Detects missing/unreadable bottom gutter line number; runs localized bottom-gutt
 and forward-projects using calibrated visual row capacity L and wrapped line analysis.
 """
 
+import asyncio
 from typing import Dict, Any, Tuple
 import cv2
 import numpy as np
@@ -49,16 +50,6 @@ class DetectBottomLineAction(ObservationActionPlugin):
         await dismiss_keyboard(serial, disp_id)
         actions_taken.append(f"Dismissed IME/bottom overlay on display {disp_id}")
 
-        img = ctx.image_cv
-        if img is None and ctx.image_bytes:
-            nparr = np.frombuffer(ctx.image_bytes, np.uint8)
-            img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
-
-        if img is None and ctx.blackboard and getattr(ctx.blackboard, "current_image_path", None):
-            img = cv2.imread(str(ctx.blackboard.current_image_path))
-
-        recovered_bot = 0
-
         # Calibrated visual row capacity L
         prof = DEVICE_PROFILES.get(current_device_model, DEVICE_PROFILES.get("pixel_8", {"lines_per_page": 31}))
         lpp = prof.get("lines_per_page", 31)
@@ -71,39 +62,56 @@ class DetectBottomLineAction(ObservationActionPlugin):
             or 1
         )
 
-        if img is not None:
-            h, w = img.shape[:2]
-            scale_x = w / 1920.0
-            gutter_w = int(max(130.0, min(360.0, 180.0 * scale_x)))
-            bot_y1 = max(int(h * 0.50), h - int(h * 0.35))
-            bot_y2 = min(h, int(h * 0.96))
+        def _detect_bottom_sync():
+            img = ctx.image_cv
+            if img is None and ctx.image_bytes:
+                nparr = np.frombuffer(ctx.image_bytes, np.uint8)
+                img = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
 
-            # 2. Localized bottom-gutter OCR slice
-            bot_crop = img[bot_y1:bot_y2, :gutter_w]
-            bot_scaled = cv2.resize(bot_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-            slice_nums = extract_numbers_from_slice(bot_scaled)
+            if img is None and ctx.blackboard and getattr(ctx.blackboard, "current_image_path", None):
+                img = cv2.imread(str(ctx.blackboard.current_image_path))
 
-            if slice_nums and slice_nums[-1] > top_ref:
-                recovered_bot = slice_nums[-1]
-                actions_taken.append(f"Localized bottom OCR detected Ln {recovered_bot}")
-            else:
-                # 3. Gutter cluster sequence analysis
-                gutter_pairs = find_gutter_numbers_cluster(img)
-                if gutter_pairs:
-                    corrected = correct_gutter_sequence(gutter_pairs)
-                    if corrected:
-                        recovered_bot = corrected[-1][1]
-                        actions_taken.append(f"Resolved from gutter cluster Ln {recovered_bot}")
+            local_recovered_bot = 0
+            local_actions = []
 
-            # 4. Check for line wrap expansion in viewport
-            try:
-                wrap_info = detect_line_wrap_state(img)
-                if wrap_info.get("is_wrapped_page"):
-                    wrap_deduction = wrap_info.get("wrapped_line_count", 0)
-                    if wrap_deduction > 0 and recovered_bot > (top_ref + wrap_deduction):
-                        actions_taken.append(f"Factored {wrap_deduction} wrapped visual rows into bottom bounds")
-            except Exception:
-                pass
+            if img is not None:
+                h, w = img.shape[:2]
+                scale_x = w / 1920.0
+                gutter_w = int(max(130.0, min(360.0, 180.0 * scale_x)))
+                bot_y1 = max(int(h * 0.50), h - int(h * 0.35))
+                bot_y2 = min(h, int(h * 0.96))
+
+                # 2. Localized bottom-gutter OCR slice
+                bot_crop = img[bot_y1:bot_y2, :gutter_w]
+                bot_scaled = cv2.resize(bot_crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
+                slice_nums = extract_numbers_from_slice(bot_scaled)
+
+                if slice_nums and slice_nums[-1] > top_ref:
+                    local_recovered_bot = slice_nums[-1]
+                    local_actions.append(f"Localized bottom OCR detected Ln {local_recovered_bot}")
+                else:
+                    # 3. Gutter cluster sequence analysis
+                    gutter_pairs = find_gutter_numbers_cluster(img)
+                    if gutter_pairs:
+                        corrected = correct_gutter_sequence(gutter_pairs)
+                        if corrected:
+                            local_recovered_bot = corrected[-1][1]
+                            local_actions.append(f"Resolved from gutter cluster Ln {local_recovered_bot}")
+
+                # 4. Check for line wrap expansion in viewport
+                try:
+                    wrap_info = detect_line_wrap_state(img)
+                    if wrap_info.get("is_wrapped_page"):
+                        wrap_deduction = wrap_info.get("wrapped_line_count", 0)
+                        if wrap_deduction > 0 and local_recovered_bot > (top_ref + wrap_deduction):
+                            local_actions.append(f"Factored {wrap_deduction} wrapped visual rows into bottom bounds")
+                except Exception:
+                    pass
+
+            return local_recovered_bot, local_actions
+
+        recovered_bot, extra_actions = await asyncio.to_thread(_detect_bottom_sync)
+        actions_taken.extend(extra_actions)
 
         if recovered_bot <= top_ref:
             recovered_bot = top_ref + lpp - 1

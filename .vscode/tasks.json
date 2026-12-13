@@ -93,7 +93,7 @@
         {
             "label": "server: run fastapi",
             "type": "shell",
-            "command": "python server/main.py",
+            "command": "python scripts/run_fastapi_server.py",
             "options": {
                 "env": {
                     "PYTHONUNBUFFERED": "1",
@@ -116,7 +116,7 @@
                     ],
                     "background": {
                         "activeOnStart": true,
-                        "beginsPattern": ".*(Uvicorn running|Started server process|Waiting for application startup|Starting MatrixCapture).*",
+                        "beginsPattern": ".*(FastAPI Supervisor|Launching FastAPI|Uvicorn running|Started server process|Waiting for application startup|Starting MatrixCapture).*",
                         "endsPattern": ".*Application startup complete.*"
                     }
                 }

@@ -9,7 +9,37 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const LOG_DIR = path.resolve(__dirname, '..', 'server', 'storage', 'logs')
 const VITE_LOG_FILE = path.join(LOG_DIR, 'vite_web.log')
 const VITE_CRASH_LOG_FILE = path.join(LOG_DIR, 'vite_crash.log')
+const FASTAPI_STATE_FILE = path.join(LOG_DIR, 'fastapi_supervisor.json')
 const MAX_LOG_BYTES = 5 * 1024 * 1024
+const ECONNREFUSED_LOG_THROTTLE_MS = 30_000
+
+const refusedThrottleState: Record<string, { lastLoggedAt: number; suppressed: number }> = {}
+
+function logThrottledRefused(bucket: string, level: string, message: string, emitConsole = false): void {
+  const now = Date.now()
+  const entry = refusedThrottleState[bucket]
+  if (!entry || now - entry.lastLoggedAt >= ECONNREFUSED_LOG_THROTTLE_MS) {
+    const suffix = entry && entry.suppressed > 0 ? ` (+${entry.suppressed} suppressed in last ${Math.round(ECONNREFUSED_LOG_THROTTLE_MS / 1000)}s)` : ''
+    refusedThrottleState[bucket] = { lastLoggedAt: now, suppressed: 0 }
+    appendViteLog(VITE_LOG_FILE, level, `${message}${suffix}`)
+    if (emitConsole) {
+      console.warn(`[Vite Proxy ${new Date().toISOString()}] ${message}${suffix}`)
+    }
+  } else {
+    entry.suppressed += 1
+  }
+}
+
+function readFastApiSupervisorStatus(): string | null {
+  try {
+    if (!fs.existsSync(FASTAPI_STATE_FILE)) return null
+    const raw = JSON.parse(fs.readFileSync(FASTAPI_STATE_FILE, 'utf8'))
+    const status = typeof raw?.status === 'string' ? raw.status : null
+    return status
+  } catch {
+    return null
+  }
+}
 
 let logDirReady = false
 function ensureLogDir(): void {
@@ -288,7 +318,11 @@ function smallFlingDevResiliencePlugin(): Plugin {
 }
 
 // Reusable keep-alive HTTP agent prevents TIME_WAIT localhost ephemeral port churn
-// during 1.2s UI polling (~300-500 req/min) against FastAPI on 127.0.0.1:8000.
+// during 1.2s UI polling (~300-500 req/min) against FastAPI on 127.0.0.1:<BACKEND_PORT>.
+const BACKEND_PORT = Number(process.env.SMALL_FLING_BACKEND_PORT || process.env.SERVER_PORT || 8000) || 8000
+const BACKEND_HTTP_TARGET = `http://127.0.0.1:${BACKEND_PORT}`
+const BACKEND_WS_TARGET = `ws://127.0.0.1:${BACKEND_PORT}`
+
 const backendKeepAliveAgent = new http.Agent({
   keepAlive: true,
   keepAliveMsecs: 15_000,
@@ -314,7 +348,7 @@ export default defineConfig({
     },
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: BACKEND_HTTP_TARGET,
         changeOrigin: true,
         agent: backendKeepAliveAgent,
         timeout: 180000,
@@ -380,18 +414,32 @@ export default defineConfig({
               msg.toLowerCase().includes('socket hang up')
             if (!isBenignClientAbort) {
               const logMsg = `${req?.method || 'REQ'} ${req?.url || '?'} -> ${code}: ${msg}`
-              appendViteLog(VITE_LOG_FILE, 'WARN', `HTTP Proxy Error: ${logMsg}`)
-              console.warn(`[Vite Proxy Error ${new Date().toISOString()}] ${logMsg}`)
+              if (code === 'ECONNREFUSED') {
+                logThrottledRefused('http_econnrefused', 'WARN', `HTTP Proxy Error: ${logMsg}`, true)
+              } else {
+                appendViteLog(VITE_LOG_FILE, 'WARN', `HTTP Proxy Error: ${logMsg}`)
+                console.warn(`[Vite Proxy Error ${new Date().toISOString()}] ${logMsg}`)
+              }
             }
             try {
               if (res && 'writeHead' in res && !res.headersSent && !res.writableEnded && !res.destroyed) {
-                res.writeHead(503, { 'Content-Type': 'application/json' })
+                const supervisorStatus = code === 'ECONNREFUSED' ? readFastApiSupervisorStatus() : null
+                res.writeHead(503, {
+                  'Content-Type': 'application/json',
+                  'Retry-After': '2',
+                  'X-Small-Fling-Proxy-Error': code,
+                })
                 res.end(
                   JSON.stringify({
                     status: 'unavailable',
                     code,
+                    backend_down: code === 'ECONNREFUSED',
+                    supervisor_status: supervisorStatus,
                     url: req?.url || '',
-                    message: 'Backend restarting or reconnecting...',
+                    message:
+                      supervisorStatus === 'restarting' || supervisorStatus === 'starting'
+                        ? 'FastAPI backend restarting — reconnecting...'
+                        : 'Backend restarting or reconnecting...',
                     detail: `${code}: ${msg}`,
                   })
                 )
@@ -403,14 +451,19 @@ export default defineConfig({
         },
       },
       '/ws': {
-        target: 'ws://127.0.0.1:8000',
+        target: BACKEND_WS_TARGET,
         ws: true,
         configure: (proxy, _options) => {
           proxy.on('proxyReqWs', (proxyReq, req, socket) => {
             proxyReq.on('error', (err) => {
               const code = (err as NodeJS.ErrnoException)?.code || err?.name || 'WS_REQ_ERR'
               if (code !== 'ECONNRESET' && code !== 'EPIPE') {
-                appendViteLog(VITE_LOG_FILE, 'WARN', `WS proxyReq error ${req?.url || '/ws'} -> ${code}: ${err?.message || err}`)
+                const logMsg = `WS proxyReq error ${req?.url || '/ws'} -> ${code}: ${err?.message || err}`
+                if (code === 'ECONNREFUSED') {
+                  logThrottledRefused('ws_req_econnrefused', 'WARN', logMsg, false)
+                } else {
+                  appendViteLog(VITE_LOG_FILE, 'WARN', logMsg)
+                }
               }
             })
             socket.on('error', (err) => {
@@ -435,8 +488,12 @@ export default defineConfig({
             const code = (err as NodeJS.ErrnoException)?.code || err.name || 'WS_PROXY_ERR'
             if (code !== 'ECONNRESET' && code !== 'EPIPE') {
               const logMsg = `${req?.url || '/ws'} -> ${code}: ${err.message}`
-              appendViteLog(VITE_LOG_FILE, 'WARN', `WS Proxy Error: ${logMsg}`)
-              console.warn(`[Vite WS Proxy ${new Date().toISOString()}] ${logMsg}`)
+              if (code === 'ECONNREFUSED') {
+                logThrottledRefused('ws_proxy_econnrefused', 'WARN', `WS Proxy Error: ${logMsg}`, true)
+              } else {
+                appendViteLog(VITE_LOG_FILE, 'WARN', `WS Proxy Error: ${logMsg}`)
+                console.warn(`[Vite WS Proxy ${new Date().toISOString()}] ${logMsg}`)
+              }
             }
             try {
               if (socket && !('writeHead' in socket) && !(socket as { destroyed?: boolean }).destroyed) {

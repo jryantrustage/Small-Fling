@@ -4,7 +4,7 @@
 param(
     [string[]]$Ports = @("8000", "5173"),
     [int]$TimeoutMs = 5000,
-    [int[]]$ExcludePids = @()
+    [string[]]$ExcludePids = @()
 )
 
 $targetPorts = @()
@@ -22,7 +22,19 @@ $excludedSet = [System.Collections.Generic.HashSet[int]]::new()
 [void]$excludedSet.Add(0)
 [void]$excludedSet.Add(4)
 foreach ($ep in $ExcludePids) {
-    if ($ep -gt 0) { [void]$excludedSet.Add([int]$ep) }
+    if ($null -eq $ep) { continue }
+    $epStr = [string]$ep
+    if ($epStr -match ',') {
+        foreach ($part in ($epStr -split ',')) {
+            if ($part.Trim() -match '^\d+$') {
+                $val = [int]$part.Trim()
+                if ($val -gt 0) { [void]$excludedSet.Add($val) }
+            }
+        }
+    } elseif ($epStr.Trim() -match '^\d+$') {
+        $val = [int]$epStr.Trim()
+        if ($val -gt 0) { [void]$excludedSet.Add($val) }
+    }
 }
 
 function ConvertTo-IntPid {
@@ -79,15 +91,19 @@ function Get-SupervisorParentPids {
 
     try {
         foreach ($cpid in $ChildPids) {
-            $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $cpid" -ErrorAction SilentlyContinue
-            if ($procInfo -and $procInfo.ParentProcessId) {
+            $curPid = $cpid
+            for ($depth = 0; $depth -lt 4; $depth++) {
+                $procInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $curPid" -ErrorAction SilentlyContinue
+                if (-not $procInfo -or -not $procInfo.ParentProcessId) { break }
                 $ppid = ConvertTo-IntPid $procInfo.ParentProcessId
-                if ($ppid -gt 0 -and -not $excludedSet.Contains($ppid)) {
+                if ($ppid -le 0 -or $ppid -eq $curPid) { break }
+                if (-not $excludedSet.Contains($ppid)) {
                     $parentInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ppid" -ErrorAction SilentlyContinue
-                    if ($parentInfo -and $parentInfo.CommandLine -match 'run_vite_dev\.mjs') {
+                    if ($parentInfo -and $parentInfo.CommandLine -match 'run_vite_dev\.mjs|run_fastapi_server\.py') {
                         [void]$supervisorPids.Add($ppid)
                     }
                 }
+                $curPid = $ppid
             }
         }
     } catch {}

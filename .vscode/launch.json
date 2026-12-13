@@ -40,6 +40,15 @@
             "webRoot": "${workspaceFolder}/web",
             "sourceMaps": true,
             "preLaunchTask": "web: dev"
+        },
+        {
+            "name": "Web Studio (Supervised Full Stack)",
+            "type": "chrome",
+            "request": "launch",
+            "url": "http://localhost:5173",
+            "webRoot": "${workspaceFolder}/web",
+            "sourceMaps": true,
+            "preLaunchTask": "dev: all"
         }
     ],
     "compounds": [
@@ -49,7 +58,7 @@
                 "FastAPI Studio Backend",
                 "Web Studio (Browser)"
             ],
-            "stopAll": true
+            "stopAll": false
         },
         {
             "name": "Complete Pipeline (MatrixCapture App + Studio)",

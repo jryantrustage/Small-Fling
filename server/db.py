@@ -1,4 +1,4 @@
-import sqlite3, json
+import atexit, sqlite3, json, threading, weakref
 from pathlib import Path
 from datetime import datetime
 from typing import Dict, Any, List, Optional
@@ -28,6 +28,74 @@ _ensure_storage_db_migrated()
 
 _ENSURED_DIRS: set[str] = set()
 _WAL_INITIALIZED_PATHS: set[str] = set()
+_thread_local = threading.local()
+_pool_lock = threading.Lock()
+_live_pooled_conns: "weakref.WeakSet[_PooledSQLiteConnection]" = weakref.WeakSet()
+
+
+class _PooledSQLiteConnection(sqlite3.Connection):
+    """
+    Thread-local reusable SQLite connection with re-entrant transaction context management.
+    Eliminates per-query unclosed sqlite3.Connection leaks (~0.5MB/call native WAL/cache growth)
+    and ~40ms Windows connection-open + PRAGMA event-loop stalls.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._tx_depth = 0
+        self._is_closed = False
+
+    def __enter__(self):
+        self._tx_depth += 1
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self._tx_depth = max(0, self._tx_depth - 1)
+        if self._is_closed:
+            return False
+        try:
+            if exc_type is not None:
+                self.rollback()
+            elif self._tx_depth == 0:
+                self.commit()
+        except sqlite3.Error:
+            pass
+        return False
+
+    def close(self):
+        if not self._is_closed:
+            self._is_closed = True
+            self._tx_depth = 0
+            try:
+                super().close()
+            except sqlite3.Error:
+                pass
+
+
+def close_thread_connection() -> None:
+    """Close and clear the current thread's cached SQLite connection (if any)."""
+    conn = getattr(_thread_local, "conn", None)
+    _thread_local.conn = None
+    _thread_local.db_key = None
+    if conn is not None:
+        conn.close()
+
+
+def close_all_connections() -> None:
+    """Close all live pooled SQLite connections across threads (called on shutdown / tests)."""
+    with _pool_lock:
+        conns = list(_live_pooled_conns)
+        _live_pooled_conns.clear()
+    for conn in conns:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    _thread_local.conn = None
+    _thread_local.db_key = None
+
+
+atexit.register(close_all_connections)
 
 
 def _ensure_dir_once(d: Path) -> None:
@@ -45,7 +113,18 @@ def get_connection() -> sqlite3.Connection:
     if db_parent != DATA_DIR:
         _ensure_dir_once(db_parent)
     db_key = str(DB_PATH)
-    conn = sqlite3.connect(db_key, timeout=10.0)
+
+    existing = getattr(_thread_local, "conn", None)
+    existing_key = getattr(_thread_local, "db_key", None)
+    if existing is not None and not getattr(existing, "_is_closed", False):
+        if existing_key == db_key:
+            return existing
+        # DB_PATH changed (e.g. isolated test fixture) — close stale handle cleanly
+        existing.close()
+        _thread_local.conn = None
+        _thread_local.db_key = None
+
+    conn = sqlite3.connect(db_key, timeout=10.0, factory=_PooledSQLiteConnection)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout=10000;")
     if db_key not in _WAL_INITIALIZED_PATHS:
@@ -53,6 +132,11 @@ def get_connection() -> sqlite3.Connection:
         _WAL_INITIALIZED_PATHS.add(db_key)
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA cache_size=-4000;")
+    _thread_local.conn = conn
+    _thread_local.db_key = db_key
+    with _pool_lock:
+        _live_pooled_conns.add(conn)
     return conn
 
 def _execute(sql: str, params: tuple = (), commit: bool = True, fetchone: bool = False, fetchall: bool = False):
@@ -180,6 +264,10 @@ def init_db():
             ('prof_pixel_8', 'Pixel 8 Pro', 'Pixel 8 Pro (1080p @ 220 DPI)', 'pixel_8', 'Google', '', 220, 1920, 1080, 0, 24, 28, 4, 56, 28, 50, ?, 1, ?, ?),
             ('prof_pixel_10', 'Pixel 10 Pro XL', 'Pixel 10 Pro XL (1080p @ 220 DPI)', 'pixel_10', 'Google', '', 220, 1920, 1080, 0, 24, 28, 4, 56, 28, 50, ?, 0, ?, ?);
             """, (default_hid_json, now, now, default_hid_json, now, now))
+
+        # Performance indexes for frequent /api/projects, /api/telemetry, and /api/dag/status counts
+        c.execute("CREATE INDEX IF NOT EXISTS idx_frames_project_id ON frames(project_id);")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_document_lines_project_verified ON document_lines(project_id, is_verified);")
 
         # Clean up any legacy default project and orphaned frames
         c.execute("DELETE FROM projects WHERE id = 'proj_default';")

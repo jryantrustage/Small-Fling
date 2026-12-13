@@ -155,16 +155,27 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     }
   }, [activeProject?.id, activeProject?.lines_per_page, activeProject?.scroll_padding_lines, activeProject?.settle_delay_ms]);
 
+  const dagFailSkipRef = useRef<number>(0);
+
   const fetchDagStatus = useCallback(async () => {
+    if (dagFailSkipRef.current > 0) {
+      dagFailSkipRef.current -= 1;
+      return;
+    }
     try {
       const res = await fetch(`${apiBase}/api/dag/status`);
       if (res.ok) {
+        dagFailSkipRef.current = 0;
         const d: DagStatusData = await res.json();
         setDagStatus(d);
         const hm = Boolean(d?.dag?.headless_mode ?? d?.headless_mode);
         setHeadlessMode(hm);
+      } else if (res.status >= 500) {
+        dagFailSkipRef.current = 3;
       }
-    } catch {}
+    } catch {
+      dagFailSkipRef.current = 3;
+    }
   }, [apiBase]);
 
   useEffect(() => {

@@ -251,6 +251,8 @@ function AppContent() {
   const consecutivePollFailuresRef = useRef<number>(0);
   const lastProxyRecoveryProbeRef = useRef<number>(0);
   const pollTickCounterRef = useRef<number>(0);
+  const wsReconnectNowRef = useRef<(() => void) | null>(null);
+  const [backendSupervisorStatus, setBackendSupervisorStatus] = useState<string | null>(null);
   const [liveMode, setLiveMode] = useState<'desktop' | 'phone'>(() => {
     try {
       return (localStorage.getItem('mc_live_mode') as 'desktop' | 'phone') || 'desktop';
@@ -1355,12 +1357,100 @@ function AppContent() {
     };
 
     try {
+      const wasOffline = consecutivePollFailuresRef.current >= 2;
+      // Offline circuit-breaker: when backend is already known unreachable, probe ONLY /api/health
+      // instead of firing 7-10 parallel requests that flood Vite with ECONNREFUSED proxy errors.
+      if (wasOffline) {
+        let probeRes: Response | null = null;
+        let probeFailureDetail = '';
+        let probeSupervisorStatus: string | null = null;
+        try {
+          const probeOpts: RequestInit = {};
+          if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+            probeOpts.signal = (AbortSignal as any).timeout(2500);
+          }
+          probeRes = await api('/api/health', probeOpts);
+          if (!probeRes.ok) {
+            probeFailureDetail = `/api/health -> HTTP ${probeRes.status}`;
+            try {
+              const errJson = await probeRes.clone().json();
+              if (typeof errJson?.supervisor_status === 'string') {
+                probeSupervisorStatus = errJson.supervisor_status;
+              }
+            } catch {}
+          }
+        } catch (err: any) {
+          probeFailureDetail = `/api/health -> ${err?.name || 'NetworkError'}: ${err?.message || 'fetch failed'}`;
+        }
+
+        if (!probeRes || !probeRes.ok) {
+          const elapsedMs = Math.round(performance.now() - t0);
+          setLatencyMs(elapsedMs);
+          setBackendSupervisorStatus(probeSupervisorStatus);
+          const hadHttpProxyError = probeFailureDetail.includes('-> HTTP 502') || probeFailureDetail.includes('-> HTTP 503') || probeFailureDetail.includes('-> HTTP 504');
+          const usingSameOriginProxy = getActiveApiBase() === '' && CONFIGURED_API_BASE === '';
+          let failedOverToDirect = false;
+          let directProbeAlsoFailed = false;
+
+          if (usingSameOriginProxy && !hadHttpProxyError) {
+            const directBase = getDirectBackendBase();
+            try {
+              const directOpts: RequestInit = {};
+              if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+                directOpts.signal = (AbortSignal as any).timeout(2500);
+              }
+              const directRes = await fetch(`${directBase}/api/health`, directOpts);
+              if (directRes.ok) {
+                failedOverToDirect = true;
+                setActiveApiBase(directBase);
+                setActiveApiBaseState(directBase);
+                consecutivePollFailuresRef.current = 0;
+                lastProxyRecoveryProbeRef.current = Date.now();
+                setBackendConnected(true);
+                setConnectionBannerKind('vite_failover');
+                const portLabel = typeof window !== 'undefined' && window.location.port ? window.location.port : '5173';
+                const failoverNote = `Vite dev server (port ${portLabel}) unreachable — connected directly to ${directBase}`;
+                setBackendUnreachableReason(failoverNote);
+                addTelemetryEvent('SYSTEM', failoverNote);
+                wsReconnectNowRef.current?.();
+              } else {
+                directProbeAlsoFailed = true;
+              }
+            } catch {
+              directProbeAlsoFailed = true;
+            }
+          } else if (getActiveApiBase() !== CONFIGURED_API_BASE) {
+            setActiveApiBase(CONFIGURED_API_BASE);
+            setActiveApiBaseState(CONFIGURED_API_BASE);
+          }
+
+          if (!failedOverToDirect) {
+            consecutivePollFailuresRef.current += 1;
+            const statusSuffix = probeSupervisorStatus ? `, supervisor=${probeSupervisorStatus}` : '';
+            const diagSummary = `${probeFailureDetail} (${elapsedMs}ms, attempt #${consecutivePollFailuresRef.current}${statusSuffix})`;
+            setBackendConnected(false);
+            setConnectionBannerKind(directProbeAlsoFailed ? 'both_down' : 'fastapi_down');
+            setBackendUnreachableReason(diagSummary);
+            return;
+          }
+        } else {
+          // /api/health just recovered! Reset failure counter and wake WebSocket immediately before full refresh.
+          consecutivePollFailuresRef.current = 0;
+          setBackendSupervisorStatus(null);
+          setBackendConnected(true);
+          setConnectionBannerKind('none');
+          setBackendUnreachableReason('');
+          addTelemetryEvent('SYSTEM', 'FastAPI backend recovered — restored live connection');
+          wsReconnectNowRef.current?.();
+        }
+      }
+
       const coreSpecs: Array<{ key: string; url: string }> = [
         { key: 'projects', url: '/api/projects' },
         { key: 'document', url: '/api/document?summary_only=true' },
         { key: 'telemetry', url: '/api/telemetry' },
       ];
-      if (fetchHeavyMeta) {
+      if (fetchHeavyMeta || wasOffline) {
         coreSpecs.push(
           { key: 'frames', url: '/api/frames' },
           { key: 'queue', url: '/api/recapture-queue' },
@@ -1375,6 +1465,7 @@ function AppContent() {
 
       const resByKey: Record<string, Response | null> = {};
       const failureDetails: string[] = [];
+      let detectedSupervisorStatus: string | null = null;
       let okCount = 0;
 
       for (let i = 0; i < coreSpecs.length; i++) {
@@ -1386,6 +1477,14 @@ function AppContent() {
             okCount++;
           } else {
             failureDetails.push(`${spec.url} -> HTTP ${outcome.value.status}`);
+            if (outcome.value.status === 503 && !detectedSupervisorStatus) {
+              try {
+                const errJson = await outcome.value.clone().json();
+                if (typeof errJson?.supervisor_status === 'string') {
+                  detectedSupervisorStatus = errJson.supervisor_status;
+                }
+              } catch {}
+            }
           }
         } else {
           resByKey[spec.key] = null;
@@ -1396,8 +1495,13 @@ function AppContent() {
       }
 
       if (okCount > 0) {
+        const recoveredFromFailure = consecutivePollFailuresRef.current >= 2;
         consecutivePollFailuresRef.current = 0;
+        setBackendSupervisorStatus(null);
         setBackendConnected(true);
+        if (recoveredFromFailure) {
+          wsReconnectNowRef.current?.();
+        }
 
         // If running in direct port-8000 failover mode, periodically check if Vite proxy (port 5173) recovered
         if (getActiveApiBase() !== CONFIGURED_API_BASE) {
@@ -1466,6 +1570,7 @@ function AppContent() {
 
         if (!failedOverToDirect) {
           consecutivePollFailuresRef.current += 1;
+          setBackendSupervisorStatus(detectedSupervisorStatus);
           const diagSummary = `${failureDetails.slice(0, 2).join(' | ')} (${elapsedMs}ms, attempt #${consecutivePollFailuresRef.current})`;
           console.warn('[Small-Fling API Poll Failure]', diagSummary);
           // Require 2 consecutive full-poll failures to avoid false-positive banners on transient socket resets
@@ -1603,7 +1708,7 @@ function AppContent() {
     }
     finally { isFetchingRef.current = false; }
 
-    const shouldPollDeviceMeta = tick === 0 || tick % 2 === 0;
+    const shouldPollDeviceMeta = (tick === 0 || tick % 2 === 0) && consecutivePollFailuresRef.current === 0;
     if (shouldPollDeviceMeta && !isFetchingDeviceRef.current) {
       isFetchingDeviceRef.current = true;
       Promise.allSettled([
@@ -2676,18 +2781,27 @@ function AppContent() {
     await api(`/api/frames/${id}/position`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ custom_offset_y: newOffset }) });
   };
 
-  // WebSocket handling
+  // WebSocket handling with bounded exponential backoff & instant wakeup when HTTP recovers
   useEffect(() => {
     let ws: WebSocket | null = null, timer: any = null;
     let isDisposed = false;
+    let wsRetryAttempt = 0;
 
     const connect = () => {
       if (isDisposed) return;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const base = activeApiBase.startsWith('http') ? activeApiBase.replace(/^http/, 'ws') : `${proto}//${window.location.host}`;
       ws = new WebSocket(`${base}/ws`);
       ws.onopen = () => {
         if (isDisposed) { ws?.close(); return; }
+        wsRetryAttempt = 0;
         setWsConnected(true);
         setBackendConnected(true);
         addTelemetryEvent('WS', 'Connected to telemetry stream');
@@ -2695,7 +2809,9 @@ function AppContent() {
       ws.onclose = () => {
         if (isDisposed) return;
         setWsConnected(false);
-        timer = setTimeout(connect, 3000);
+        const delayMs = Math.min(12000, Math.round(2000 * Math.pow(1.5, Math.min(wsRetryAttempt, 5))));
+        wsRetryAttempt += 1;
+        timer = setTimeout(connect, delayMs);
       };
       ws.onerror = () => {
         if (isDisposed) return;
@@ -3079,9 +3195,21 @@ function AppContent() {
         } catch {}
       };
     };
+    wsReconnectNowRef.current = () => {
+      if (isDisposed) return;
+      wsRetryAttempt = 0;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
+        connect();
+      }
+    };
     connect();
     return () => {
       isDisposed = true;
+      wsReconnectNowRef.current = null;
       if (timer) {
         clearTimeout(timer);
         timer = null;
@@ -3882,13 +4010,35 @@ function AppContent() {
           <span>
             {connectionBannerKind === 'both_down'
               ? 'Vite web server (port 5173) and FastAPI backend (port 8000) unreachable. Retrying...'
-              : 'FastAPI backend unreachable. Retrying connection to port 8000...'}
+              : (backendSupervisorStatus === 'restarting' || backendSupervisorStatus === 'starting')
+                ? 'FastAPI backend restarting on port 8000. Reconnecting automatically...'
+                : 'FastAPI backend unreachable. Retrying connection to port 8000...'}
           </span>
           {backendUnreachableReason && (
             <span style={{ fontFamily: 'var(--font-mono)', fontSize: '10.5px', color: '#ffa198', opacity: 0.9 }}>
               ({backendUnreachableReason})
             </span>
           )}
+          <button
+            type="button"
+            data-testid="backend-retry-now-btn"
+            onClick={() => {
+              void fetchData();
+              wsReconnectNowRef.current?.();
+            }}
+            style={{
+              background: 'rgba(255, 123, 114, 0.16)',
+              border: '1px solid rgba(255, 123, 114, 0.45)',
+              borderRadius: '4px',
+              color: '#ffdcd7',
+              padding: '2px 8px',
+              fontSize: '11px',
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+          >
+            Retry Now
+          </button>
         </div>
       )}
 
