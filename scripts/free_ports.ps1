@@ -99,8 +99,15 @@ function Get-SupervisorParentPids {
                 if ($ppid -le 0 -or $ppid -eq $curPid) { break }
                 if (-not $excludedSet.Contains($ppid)) {
                     $parentInfo = Get-CimInstance Win32_Process -Filter "ProcessId = $ppid" -ErrorAction SilentlyContinue
-                    if ($parentInfo -and $parentInfo.CommandLine -match 'run_vite_dev\.mjs|run_fastapi_server\.py') {
-                        [void]$supervisorPids.Add($ppid)
+                    if ($parentInfo) {
+                        $pName = [string]$parentInfo.Name
+                        $pCmd = [string]$parentInfo.CommandLine
+                        $isViteSup = ($pName -match '^node(\.exe)?$') -and ($pCmd -match 'run_vite_dev\.mjs')
+                        $isFastApiSup = ($pName -match '^python') -and ($pCmd -match 'run_fastapi_server\.py')
+                        if ($isViteSup -or $isFastApiSup) {
+                            [void]$supervisorPids.Add($ppid)
+                            break
+                        }
                     }
                 }
                 $curPid = $ppid

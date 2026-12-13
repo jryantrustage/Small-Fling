@@ -243,7 +243,7 @@ def _probe_health_async(port: int, child_pid: int, stop_event: threading.Event, 
         return
     url = f"http://127.0.0.1:{port}/api/health"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    deadline = time.monotonic() + 30.0
+    deadline = time.monotonic() + 60.0
     while not stop_event.is_set() and time.monotonic() < deadline:
         try:
             with opener.open(url, timeout=1.5) as resp:
