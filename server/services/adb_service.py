@@ -4350,6 +4350,8 @@ async def navigate_to_target_top_line(
     bottom_text_anchor: str = "",
     target_top_text_anchor: str = "",
     bottom_anchor_window: Optional[List[str]] = None,
+    pre_scroll_image_bytes: Optional[bytes] = None,
+    require_forward_progress: bool = False,
 ) -> Dict[str, Any]:
     """
     Deterministically navigates the markdown editor viewport from ANY current gutter top/bottom range
@@ -4375,6 +4377,7 @@ async def navigate_to_target_top_line(
         is_eof_reached_with_offline_awareness,
         locate_character_anchor_row,
         detect_line_wrap_state,
+        editor_viewport_changed,
     )
 
     target_top = max(1, int(target_top))
@@ -4470,7 +4473,18 @@ async def navigate_to_target_top_line(
     last_dir: Optional[str] = "down" if (actual_top is None or target_top >= actual_top) else "up"
     caret_pos: str = "top" if (target_top == 1 or actual_top == 1) else "bottom"
     stall_count = 0
+    char_stall_count = 0
     caret_span = 23  # The 1080p editor viewport always contains 24 visual rows (0..23 -> 23 row traversal)
+    pre_scroll_img: Optional[np.ndarray] = None
+    if pre_scroll_image_bytes and len(pre_scroll_image_bytes) >= 1500:
+        try:
+            pre_scroll_img = await asyncio.to_thread(
+                lambda raw_b: cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR),
+                pre_scroll_image_bytes,
+            )
+        except Exception:
+            pre_scroll_img = None
+    prev_attempt_img: Optional[np.ndarray] = None
 
     # Fast-path for target_top == 1 if currently far down the document
     if target_top == 1 and (actual_top is None or actual_top > page_span):
@@ -4519,10 +4533,26 @@ async def navigate_to_target_top_line(
         else:
             cur_bot = (cur_t or target_top) + page_span - 1
 
+        scrolled_from_start = True
+        if pre_scroll_img is not None:
+            scrolled_from_start, _ = editor_viewport_changed(pre_scroll_img, img)
+        attempt_visual_moved = True
+        if prev_attempt_img is not None:
+            attempt_visual_moved, _ = editor_viewport_changed(prev_attempt_img, img)
+
+        if pre_scroll_img is not None and not scrolled_from_start:
+            char_stall_count += 1
+        elif prev_attempt_img is not None and not attempt_visual_moved:
+            char_stall_count += 1
+        else:
+            char_stall_count = 0
+
         is_exact_or_wrapped_top = (
             (bool(gutter) and first_g == target_top and first_y <= max_top_row_y)
             or (not gutter and det_top == target_top and not char_mode)
         )
+        if require_forward_progress and not scrolled_from_start and target_top > 1:
+            is_exact_or_wrapped_top = False
         # Safe contiguous overlap: after >=2 adjustment attempts, if cur_t is 1..5 lines above target_top
         # and the viewport includes target_top..cur_bot with forward progress, ZERO lines are skipped!
         is_contiguous_overlap = (
@@ -4532,6 +4562,7 @@ async def navigate_to_target_top_line(
             and max(1, target_top - 5) <= cur_t <= target_top
             and cur_bot >= target_top + 2
             and (current_top is None or cur_t > current_top or target_top <= 2)
+            and (not require_forward_progress or scrolled_from_start)
         )
 
         # Auto-activate Character Tracking Mode if called in Gutter Mode while the current viewport's bottom line
@@ -4589,11 +4620,15 @@ async def navigate_to_target_top_line(
 
             if loc.get("found") and loc.get("target_top_row_idx") is not None:
                 k_row = int(loc["target_top_row_idx"])
-                # Accept k_row == 0 immediately, or after >=2 attempts accept -1 <= k_row <= 1 to prevent oscillation
+                # HARD FORWARD-PROGRESS INVARIANT: never declare aligned on an unchanged viewport
+                # (prevents repetitive JSON rows from false-matching k_row == 0 with 0 arrows pressed).
                 is_char_aligned = bool(
-                    k_row == 0
-                    or (attempt >= 2 and -1 <= k_row <= 1)
-                    or (attempt >= 3 and -2 <= k_row <= 2)
+                    (not require_forward_progress or scrolled_from_start)
+                    and (
+                        k_row == 0
+                        or (attempt >= 2 and -1 <= k_row <= 1)
+                        or (attempt >= 3 and -2 <= k_row <= 2)
+                    )
                 )
                 if is_char_aligned:
                     if latest_snap:
@@ -4682,12 +4717,56 @@ async def navigate_to_target_top_line(
                 if attempt > max_attempts:
                     break
 
+                # If viewport has not scrolled at all yet and repetitive text falsely matched k_row <= 0,
+                # force downward progression instead of oscillating Up or returning early.
+                if require_forward_progress and not scrolled_from_start and k_row <= 0:
+                    if char_stall_count >= 2:
+                        tap_x = int(350 * (w_img / 1920.0))
+                        tap_y = min(int(820 * scale_y), max(int(420 * scale_y), int(top_row_y + 12 * row_pitch)))
+                        await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
+                        await asyncio.sleep(0.06)
+                        await dismiss_keyboard(ser, valid_d)
+                        actions_taken.append(f"Refocused editor at ({tap_x}, {tap_y}) during wrapped CharTrack stall #{char_stall_count}")
+                    if char_stall_count == 4:
+                        total_page_keys += 1
+                        await run_adb_shell(f"input {disp_pfx}keyevent 93 >/dev/null 2>&1", ser)
+                        caret_pos = "bottom"
+                        last_dir = "down"
+                        actions_taken.append(f"Attempt {attempt} [CharTrack Ln {tracked_ln}]: Unstall PageDown(93) after unchanged viewport")
+                        prev_attempt_img = img
+                        await asyncio.sleep(0.20)
+                        await dismiss_keyboard(ser, valid_d)
+                        continue
+                    elif char_stall_count >= 5:
+                        break
+                    step_cnt = (caret_span + 18) if (total_arrows > 0 and not attempt_visual_moved) else 20
+                    keys = " ".join(["20"] * step_cnt)
+                    total_arrows += step_cnt
+                    await run_adb_shell(f"input {disp_pfx}keyevent {keys} >/dev/null 2>&1", ser)
+                    caret_pos = "bottom"
+                    last_dir = "down"
+                    actions_taken.append(
+                        f"Attempt {attempt} [CharTrack Ln {tracked_ln}]: viewport unchanged despite k_row={k_row} -> forced {step_cnt} Down(20) arrows"
+                    )
+                    prev_attempt_img = img
+                    await asyncio.sleep(0.18)
+                    await dismiss_keyboard(ser, valid_d)
+                    continue
+
                 cur_dir = "down" if k_row > 0 else "up"
                 arrow_key = "20" if k_row > 0 else "19"
                 needs_traverse = (
                     (cur_dir == "up" and caret_pos == "bottom")
                     or (cur_dir == "down" and caret_pos == "top")
+                    or (prev_attempt_img is not None and not attempt_visual_moved)
                 )
+                if char_stall_count >= 2:
+                    tap_x = int(350 * (w_img / 1920.0))
+                    tap_y = min(int(820 * scale_y), max(int(420 * scale_y), int(top_row_y + 12 * row_pitch)))
+                    await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
+                    await asyncio.sleep(0.06)
+                    await dismiss_keyboard(ser, valid_d)
+                    actions_taken.append(f"Refocused editor at ({tap_x}, {tap_y}) during CharTrack trim stall #{char_stall_count}")
                 if k_row >= 21 and not needs_traverse:
                     step_cnt = 20
                 else:
@@ -4701,15 +4780,20 @@ async def navigate_to_target_top_line(
                 actions_taken.append(
                     f"Attempt {attempt} [CharTrack Ln {tracked_ln}]: anchor+1 at row {k_row} (conf={loc.get('confidence')}) -> dispatched {step_cnt} {'Down(20)' if cur_dir == 'down' else 'Up(19)'} arrows (traverse={needs_traverse})"
                 )
+                prev_attempt_img = img
                 await asyncio.sleep(0.18)
                 await dismiss_keyboard(ser, valid_d)
                 continue
 
             # Fallback inside Character Tracking Mode when loc["found"] is False:
-            # 1) If gutter numbers have reappeared near tracked_ln / target_top (e.g. transitioning out of a
-            #    multi-page wrapped SVG line), accept the transition frame immediately so we NEVER press UpArrows
-            #    back into the 0-gutter wrapped block!
-            if gutter and first_g and tracked_ln <= first_g <= max(target_top, tracked_ln) + 6:
+            # 1) If gutter numbers have reappeared near tracked_ln / target_top AND viewport genuinely advanced,
+            #    accept the transition frame immediately so we NEVER press UpArrows back into the 0-gutter wrapped block!
+            if (
+                gutter
+                and first_g
+                and tracked_ln <= first_g <= max(target_top, tracked_ln) + 6
+                and (not require_forward_progress or scrolled_from_start)
+            ):
                 wrap_now = await asyncio.to_thread(detect_line_wrap_state, img, dpi_factor=dpi_factor, gutter=gutter)
                 still_wrapped_bot = bool(wrap_now.get("is_bottom_wrapped", False))
                 has_leading_wrapped_rows = bool(first_y > max_top_row_y)
@@ -4744,14 +4828,68 @@ async def navigate_to_target_top_line(
                 }
 
             # 2) If 0 gutter numbers are visible (still inside the multi-page wrapped line) and anchor match
-            #    had low confidence: if ArrowDownPagerNode already stepped 20 rows (caller_node == "arrow_down"),
-            #    trim 2 DownArrows on attempt 1 so r=22 lands at r=0 and accept on attempt >= 2!
+            #    had low confidence: NEVER accept an unchanged viewport when require_forward_progress=True!
             if not gutter:
                 v_rows = loc.get("visual_rows") or []
                 non_empty_v = [r for r in v_rows if len((r.get("text") or "").strip()) >= 3]
                 if len(non_empty_v) >= 3:
-                    if attempt == 1 and total_arrows == 0:
-                        trim_step = 2 if caller_node == "arrow_down" else 22
+                    if require_forward_progress and not scrolled_from_start:
+                        if attempt > max_attempts:
+                            break
+                        if char_stall_count >= 2:
+                            tap_x = int(350 * (w_img / 1920.0))
+                            tap_y = min(int(820 * scale_y), max(int(420 * scale_y), int(top_row_y + 12 * row_pitch)))
+                            await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
+                            await asyncio.sleep(0.06)
+                            await dismiss_keyboard(ser, valid_d)
+                            actions_taken.append(f"Refocused editor at ({tap_x}, {tap_y}) on 0-gutter CharTrack stall #{char_stall_count}")
+                        if char_stall_count == 4:
+                            total_page_keys += 1
+                            await run_adb_shell(f"input {disp_pfx}keyevent 93 >/dev/null 2>&1", ser)
+                            caret_pos = "bottom"
+                            last_dir = "down"
+                            actions_taken.append(f"Attempt {attempt} [CharTrack Ln {tracked_ln}]: Unstall PageDown(93) on 0-gutter wrapped screen")
+                            prev_attempt_img = img
+                            await asyncio.sleep(0.20)
+                            await dismiss_keyboard(ser, valid_d)
+                            continue
+                        elif char_stall_count >= 5:
+                            if target_total_lines > 0 and tracked_ln >= target_total_lines - 4:
+                                reconciled = state.reconcile_eof_total_lines_and_complete_project(
+                                    actual_eof_line=tracked_ln,
+                                    eof_reason=f"Physical EOF verified inside wrapped Line {tracked_ln:,}",
+                                )
+                                corr_tot = int(reconciled.get("target_total_lines") or tracked_ln)
+                                return {
+                                    "status": "ok",
+                                    "reached": True,
+                                    "eof_reached": True,
+                                    "character_tracking_mode": True,
+                                    "target_top": tracked_ln,
+                                    "actual_top": tracked_ln,
+                                    "actual_bottom": corr_tot,
+                                    "arrows_pressed": total_arrows,
+                                    "page_keys_pressed": total_page_keys,
+                                    "attempts": min(attempt, max_attempts),
+                                    "snapshot_bytes": latest_snap,
+                                    "actions_taken": actions_taken,
+                                }
+                            break
+                        step_cnt = (caret_span + 18) if (total_arrows > 0 and not attempt_visual_moved) else 20
+                        keys = " ".join(["20"] * step_cnt)
+                        total_arrows += step_cnt
+                        await run_adb_shell(f"input {disp_pfx}keyevent {keys} >/dev/null 2>&1", ser)
+                        caret_pos = "bottom"
+                        last_dir = "down"
+                        actions_taken.append(
+                            f"Attempt {attempt} [CharTrack Ln {tracked_ln}]: 0-gutter viewport unchanged -> stepped {step_cnt} Down(20) arrows"
+                        )
+                        prev_attempt_img = img
+                        await asyncio.sleep(0.18)
+                        await dismiss_keyboard(ser, valid_d)
+                        continue
+                    if attempt == 1 and total_arrows == 0 and not scrolled_from_start:
+                        trim_step = 20
                         keys = " ".join(["20"] * trim_step)
                         total_arrows += trim_step
                         await run_adb_shell(f"input {disp_pfx}keyevent {keys} >/dev/null 2>&1", ser)
@@ -4760,6 +4898,7 @@ async def navigate_to_target_top_line(
                         actions_taken.append(
                             f"Attempt 1 [CharTrack Ln {tracked_ln}]: 0 gutter numbers, stepped {trim_step} Down(20) arrows for wrapped continuation"
                         )
+                        prev_attempt_img = img
                         await asyncio.sleep(0.18)
                         await dismiss_keyboard(ser, valid_d)
                         continue
@@ -4848,6 +4987,55 @@ async def navigate_to_target_top_line(
             if wrap_zero.get("content_row_count", 0) >= 3:
                 eff_tracked = int(tracked_ln or max(1, target_top - 1))
                 row0_txt = str(wrap_zero.get("top_text_anchor") or "")
+                # HARD FORWARD-PROGRESS INVARIANT: when require_forward_progress=True (e.g. Node 6 arrow_down),
+                # NEVER return reached=True with 0 movement on an identical viewport! Auto-enter Character
+                # Tracking Mode, snapshot the bottom anchor window, and dispatch downward arrows!
+                if require_forward_progress and not scrolled_from_start:
+                    char_mode = True
+                    tracked_ln = eff_tracked
+                    if not bot_anchor:
+                        bot_anchor = str(wrap_zero.get("bottom_text_anchor") or "")
+                    if not tgt_top_anchor:
+                        tgt_top_anchor = str(wrap_zero.get("target_top_text_anchor") or "")
+                    if not active_anchor_win:
+                        active_anchor_win = list(wrap_zero.get("bottom_anchor_window") or [])
+                    state.orchestration_state.update({
+                        "character_tracking_mode": True,
+                        "character_tracking_line": eff_tracked,
+                        "bottom_text_anchor": bot_anchor,
+                        "target_top_text_anchor": tgt_top_anchor,
+                        "bottom_anchor_window": active_anchor_win,
+                    })
+                    if attempt > max_attempts or char_stall_count >= 5:
+                        break
+                    if char_stall_count >= 2:
+                        tap_x = int(350 * (w_img / 1920.0))
+                        tap_y = min(int(820 * scale_y), max(int(420 * scale_y), int(top_row_y + 12 * row_pitch)))
+                        await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
+                        await asyncio.sleep(0.06)
+                        await dismiss_keyboard(ser, valid_d)
+                        actions_taken.append(f"Refocused editor at ({tap_x}, {tap_y}) on 0-gutter auto-enter stall #{char_stall_count}")
+                    if char_stall_count == 4:
+                        total_page_keys += 1
+                        await run_adb_shell(f"input {disp_pfx}keyevent 93 >/dev/null 2>&1", ser)
+                        caret_pos = "bottom"
+                        last_dir = "down"
+                        actions_taken.append(f"Attempt {attempt}: 0-gutter wrapped screen unchanged -> unstall PageDown(93) on Ln {eff_tracked}")
+                    else:
+                        step_cnt = (caret_span + 18) if (total_arrows > 0 and not attempt_visual_moved) else 20
+                        keys = " ".join(["20"] * step_cnt)
+                        total_arrows += step_cnt
+                        await run_adb_shell(f"input {disp_pfx}keyevent {keys} >/dev/null 2>&1", ser)
+                        caret_pos = "bottom"
+                        last_dir = "down"
+                        actions_taken.append(
+                            f"Attempt {attempt}: 0-gutter wrapped Ln {eff_tracked} unchanged -> auto-entered CharTrack & stepped {step_cnt} Down(20) arrows"
+                        )
+                    prev_attempt_img = img
+                    await asyncio.sleep(0.18)
+                    await dismiss_keyboard(ser, valid_d)
+                    continue
+
                 state.orchestration_state.update({
                     "character_tracking_mode": True,
                     "character_tracking_line": eff_tracked,
@@ -4887,6 +5075,7 @@ async def navigate_to_target_top_line(
                 actions_taken.append(
                     f"Attempt {attempt}: No gutter numbers visible -> backed up {backup_cnt} Up(19) arrows toward Ln {target_top}"
                 )
+            prev_attempt_img = img
             await dismiss_keyboard(ser, valid_d)
             await asyncio.sleep(0.18)
             continue
@@ -4898,8 +5087,8 @@ async def navigate_to_target_top_line(
 
         # Check whether the viewport actually moved on the previous attempt
         viewport_moved = (
-            prev_top is not None
-            and (cur_t != prev_top or (prev_first_y is not None and abs(first_y - prev_first_y) >= 14))
+            (prev_top is not None and (cur_t != prev_top or (prev_first_y is not None and abs(first_y - prev_first_y) >= 14)))
+            or (prev_attempt_img is not None and attempt_visual_moved)
         )
         if prev_top is not None:
             if viewport_moved:
@@ -5137,6 +5326,7 @@ async def navigate_to_target_top_line(
 
         prev_top = cur_t
         prev_first_y = first_y
+        prev_attempt_img = img
         last_dir = cur_dir
         await asyncio.sleep(0.18)
         await dismiss_keyboard(ser, valid_d)

@@ -40,6 +40,10 @@ class DagBlackboard:
     scroll_padding_bottom: int = 5
     caret_pinned: bool = True
     total_lines: int = 0
+    character_tracking_mode: bool = False
+    character_tracking_line: int = 0
+    is_wrapped_continuation: bool = False
+    viewport_hash: str = ""
 
     # Pipeline configurations & outputs
     config: Dict[str, Any] = field(default_factory=dict)

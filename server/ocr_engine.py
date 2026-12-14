@@ -343,9 +343,8 @@ def clean_slice_numbers(nums: List[int]) -> List[int]:
 def fast_detect_gutter_bounds(img: np.ndarray, dpi_factor: float = 1.0, precomputed_gutter: Optional[List[Tuple[int, int]]] = None) -> Tuple[int, int]:
     """
     Rapidly extracts top line and bottom line from the editor gutter.
-    Uses full-column sequence consensus on the primary gutter strip first so right-aligned
-    multi-digit numbers (up to x=89 at 220 DPI) are never truncated and code column 0 (x >= 96)
-    is strictly excluded.
+    Uses canonical achromatic gutter-vs-code geometry (`detect_editor_gutter_geometry`) so
+    0-gutter wrapped continuation pages immediately return (0, 0) and code column 0 is strictly excluded.
     """
     if img is None: return 0, 0
     gutter = precomputed_gutter if precomputed_gutter is not None else find_gutter_numbers_cluster(img, dpi_factor=dpi_factor)
@@ -357,20 +356,17 @@ def fast_detect_gutter_bounds(img: np.ndarray, dpi_factor: float = 1.0, precompu
     h, w = img.shape[:2]
     dpi_scale = (h / 1080.0) if h < 720 else 1.0
     scale_x = dpi_scale
+    scale_y = dpi_scale
 
-    # Fast 0.05ms ink check: if the unobstructed gutter column (y=295..880, x=24..94) is blank dark background,
-    # this is a 0-gutter wrapped continuation screen — return (0, 0) immediately without redundant OCR!
-    chk_y1, chk_y2 = max(295, int(295 * dpi_scale)), min(h - 120, int(880 * dpi_scale))
-    chk_x1, chk_x2 = int(24 * scale_x), int(94 * scale_x)
-    if chk_y2 > chk_y1 and chk_x2 > chk_x1:
-        g_roi = img[chk_y1:chk_y2, chk_x1:chk_x2]
-        g_gray = cv2.cvtColor(g_roi, cv2.COLOR_BGR2GRAY) if g_roi.ndim == 3 else g_roi
-        if float(np.mean(g_gray)) < 48.0 and int(np.count_nonzero(g_gray > 65)) < 8:
-            return 0, 0
+    # Canonical achromatic gutter geometry gate: if no achromatic gutter column precedes the
+    # separator channel on a dark-mode editor screen, this is a 0-gutter wrapped continuation page.
+    geom = detect_editor_gutter_geometry(img, scale_x, scale_y)
+    if not geom["has_gutter_column"] and geom["bg_gray"] < 65:
+        return 0, 0
 
-    # 1. Primary: standard fullscreen gutter with right padding (x <= 142) and strict x_min filter (x_min <= 90)
-    gutter_w = int(max(126.0, min(142.0, 142.0 * scale_x)))
-    max_gutter_xmin = int(90 * scale_x)
+    # 1. Primary: standard fullscreen gutter cropped strictly around detected gutter_right
+    gutter_w = int(min(w, max(88.0, geom["gutter_right"] + 28.0 * scale_x)))
+    max_gutter_xmin = int(geom["gutter_right"] + 2 * scale_x)
     top_y1 = max(275, int(h * 0.255))
     top_y2 = min(h - 150, int(h * 0.65))
     top_crop = img[top_y1:top_y2, :gutter_w]
@@ -635,45 +631,298 @@ def is_eof_reached_with_offline_awareness(
     return False, ""
 
 
-def _detect_dynamic_gutter_right(img: np.ndarray, scale_x: float = 1.0, scale_y: float = 1.0) -> int:
+def detect_editor_gutter_geometry(
+    img: np.ndarray,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> Dict[str, Any]:
     """
-    Dynamically detects the right edge X coordinate of right-aligned gutter digits
-    (e.g. x=73..89 for 3/4-digit files, x=95..99 for 5-digit files) followed by the
-    >=6px empty vertical separator channel before code column 0 (x >= 99 or x >= 109).
+    Single source of truth for separating the right-aligned achromatic line-number gutter
+    from code column 0 across resolutions (1280x1024, 1920x1080) and digit widths (1..5+ digits).
+
+    Physical invariants verified across dark/light Teams Markdown editor captures:
+      1. Real gutter digits are pure achromatic neutral gray (chroma = max(B,G,R)-min(B,G,R) <= 24).
+      2. An empty vertical separator channel (>= 10px at 1.0 scale, typically 13-15px; fallback >= 8px)
+         separates `gutter_right` from `code_left_x` (strictly wider than the <= 6px inter-digit gap next to '1').
+      3. On 0-gutter wrapped continuation pages, no achromatic gutter band precedes the separator channel;
+         `code_left_x` is measured directly from the first code ink column (e.g. x=88 on 1280x1024),
+         `x_code_start` is placed safely to the left of `code_left_x` (never clipping col-0 chars),
+         and `gutter_right`/`gx_ink_x2` stay strictly left of `code_left_x` (never bleeding into code).
     """
+    default_geom = {
+        "has_gutter_column": False,
+        "gutter_left": max(14, int(round(30 * scale_x))),
+        "gutter_right": max(48, int(round(78 * scale_x))),
+        "code_left_x": max(76, int(round(94 * scale_x))),
+        "x_code_start": max(68, int(round(84 * scale_x))),
+        "gx_ink_x1": max(14, int(round(24 * scale_x))),
+        "gx_ink_x2": max(48, int(round(78 * scale_x))),
+        "bg_gray": 31,
+        "gutter_achromatic_px": 0,
+        "gutter_total_px": 0,
+        "separator_width": 0,
+    }
     if img is None or img.size == 0:
-        return int(round(90 * scale_x))
+        return default_geom
+
     h, w = img.shape[:2]
     ed_top = max(0, int(round(295 * scale_y)))
     ed_bot = min(h, int(round(943 * scale_y)), h - int(round(135 * scale_y)))
-    gutter_right = int(round(90 * scale_x))
+    if ed_bot <= ed_top + 20:
+        ed_top = max(0, int(h * 0.28))
+        ed_bot = min(h, int(h * 0.86))
+
+    sep_probe_w = min(w, int(round(155 * scale_x)))
+    probe_strip = img[ed_top:ed_bot, 0:sep_probe_w]
+    if probe_strip.size == 0:
+        return default_geom
+
     try:
-        sep_probe_w = min(w, int(round(140 * scale_x)))
-        probe_strip = img[ed_top:ed_bot, 0:sep_probe_w]
-        if probe_strip.size > 0:
-            probe_gray = cv2.cvtColor(probe_strip, cv2.COLOR_BGR2GRAY) if probe_strip.ndim == 3 else probe_strip
-            probe_bg = int(np.median(probe_gray))
-            probe_fg = np.abs(probe_gray.astype(np.int16) - probe_bg) > 20
-            col_counts = probe_fg.sum(axis=0)
-            min_gx = int(round(52 * scale_x))
-            max_gx = min(sep_probe_w - 10, int(round(103 * scale_x)))
-            gap_w = max(5, int(round(7 * scale_x)))
-            found_gr = 0
+        probe_gray = cv2.cvtColor(probe_strip, cv2.COLOR_BGR2GRAY) if probe_strip.ndim == 3 else probe_strip
+        bg_gray = int(np.median(probe_gray))
+        fg_all = np.abs(probe_gray.astype(np.int16) - bg_gray) > 20
+        if probe_strip.ndim == 3:
+            chroma = probe_strip.max(axis=2).astype(np.int16) - probe_strip.min(axis=2).astype(np.int16)
+            fg_achrom = fg_all & (chroma <= 24)
+        else:
+            fg_achrom = fg_all
+
+        col_all = fg_all.sum(axis=0)
+        col_achrom = fg_achrom.sum(axis=0)
+
+        left_margin = max(14, int(round(20 * scale_x)))
+        min_gx = max(left_margin + 6, int(round(32 * scale_x)))
+        max_gx = min(sep_probe_w - 8, int(round(101 * scale_x)))
+
+        found_gr = 0
+        sep_width = 0
+        sep_end = 0
+        band_ach_found = 0
+        band_all_found = 0
+
+        # Primary gap threshold (10px) strictly exceeds the 5-6px inter-digit gap beside '1';
+        # fallback (8px) catches narrower fonts while still ignoring inter-digit gaps.
+        for gap_w in (max(7, int(round(10 * scale_x))), max(6, int(round(8 * scale_x)))):
             for x_col in range(min_gx, max_gx):
-                if col_counts[x_col] >= 2 and np.all(col_counts[x_col + 1 : x_col + 1 + gap_w] <= 1):
-                    found_gr = x_col
+                if x_col + 1 + gap_w > sep_probe_w:
+                    break
+                if col_achrom[x_col] < 2:
+                    continue
+                if not np.all(col_all[x_col + 1 : x_col + 1 + gap_w] <= 1):
+                    continue
+                band_all = int(col_all[left_margin : x_col + 1].sum())
+                band_ach = int(col_achrom[left_margin : x_col + 1].sum())
+                if band_ach < 12 or (band_ach / float(max(1, band_all))) < 0.78:
+                    continue
+                # Measure full empty separator channel right after x_col
+                s_end = x_col + 1 + gap_w
+                while s_end < sep_probe_w and col_all[s_end] <= 1:
+                    s_end += 1
+                found_gr = x_col
+                sep_end = s_end if s_end < sep_probe_w else (x_col + int(round(14 * scale_x)))
+                sep_width = max(gap_w, sep_end - x_col - 1)
+                band_ach_found = band_ach
+                band_all_found = band_all
+                break
             if found_gr > 0:
-                gutter_right = found_gr
+                break
+
+        if found_gr > 0:
+            nz_ach = [x for x in range(left_margin, found_gr + 1) if col_achrom[x] >= 2]
+            gutter_left = nz_ach[0] if nz_ach else max(left_margin, int(round(30 * scale_x)))
+            code_left_x = sep_end if sep_end > found_gr + 5 else (found_gr + int(round(14 * scale_x)))
+            x_code_start = min(code_left_x - int(round(4 * scale_x)), found_gr + int(round(6 * scale_x)))
+            x_code_start = max(found_gr + int(round(4 * scale_x)), x_code_start)
+            gx_ink_x1 = max(left_margin, gutter_left - int(round(4 * scale_x)))
+            gx_ink_x2 = min(code_left_x - int(round(4 * scale_x)), found_gr + int(round(3 * scale_x)))
+            gx_ink_x2 = max(gx_ink_x1 + 4, gx_ink_x2)
+            return {
+                "has_gutter_column": True,
+                "gutter_left": int(gutter_left),
+                "gutter_right": int(found_gr),
+                "code_left_x": int(code_left_x),
+                "x_code_start": int(x_code_start),
+                "gx_ink_x1": int(gx_ink_x1),
+                "gx_ink_x2": int(gx_ink_x2),
+                "bg_gray": int(bg_gray),
+                "gutter_achromatic_px": int(band_ach_found),
+                "gutter_total_px": int(band_all_found),
+                "separator_width": int(sep_width),
+            }
+
+        # No achromatic gutter column detected (0-gutter wrapped continuation page or blank/sidebar screen).
+        # Locate code column 0 directly so code slicing never clips column 0 and gutter checks stay strictly left of it.
+        code_search_start = max(left_margin, int(round(68 * scale_x)))
+        first_code_x = 0
+        for x_col in range(code_search_start, sep_probe_w):
+            if col_all[x_col] >= 3:
+                first_code_x = x_col
+                break
+        if first_code_x > 0:
+            code_left_x = first_code_x
+            x_code_start = max(int(round(60 * scale_x)), code_left_x - int(round(6 * scale_x)))
+            gutter_right = max(int(round(52 * scale_x)), x_code_start - int(round(4 * scale_x)))
+        else:
+            code_left_x = int(round(96 * scale_x))
+            x_code_start = int(round(84 * scale_x))
+            gutter_right = int(round(78 * scale_x))
+        gx_ink_x1 = max(left_margin, int(round(24 * scale_x)))
+        gx_ink_x2 = max(gx_ink_x1 + 4, gutter_right)
+        return {
+            "has_gutter_column": False,
+            "gutter_left": int(gx_ink_x1),
+            "gutter_right": int(gutter_right),
+            "code_left_x": int(code_left_x),
+            "x_code_start": int(x_code_start),
+            "gx_ink_x1": int(gx_ink_x1),
+            "gx_ink_x2": int(gx_ink_x2),
+            "bg_gray": int(bg_gray),
+            "gutter_achromatic_px": int(col_achrom[gx_ink_x1:gx_ink_x2].sum()),
+            "gutter_total_px": int(col_all[gx_ink_x1:gx_ink_x2].sum()),
+            "separator_width": 0,
+        }
     except Exception:
-        pass
-    return gutter_right
+        return default_geom
+
+
+def _is_valid_achromatic_gutter_box(
+    img: np.ndarray,
+    x1: int,
+    y1: int,
+    x2: int,
+    y2: int,
+    geom: Dict[str, Any],
+    scale_x: float = 1.0,
+) -> bool:
+    """
+    Validates that a candidate OCR gutter-number bounding box actually belongs to the achromatic
+    left line-number gutter and is NOT a syntax-colored or col-0 code token (e.g. orange '7,\\r\\n' at x=88).
+    """
+    if img is None or img.size == 0:
+        return False
+    h, w = img.shape[:2]
+    max_end = int(geom["gutter_right"] + round(4 * scale_x))
+    max_start = int(geom["code_left_x"] - round(4 * scale_x))
+    if x2 > max_end or x1 >= max_start:
+        return False
+
+    by1 = max(0, min(h - 1, int(y1)))
+    by2 = max(by1 + 1, min(h, int(y2)))
+    bx1 = max(0, min(w - 1, int(x1)))
+    bx2 = max(bx1 + 1, min(w, int(x2)))
+    crop = img[by1:by2, bx1:bx2]
+    if crop.size == 0:
+        return False
+
+    bg_gray = int(geom.get("bg_gray", 31))
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY) if crop.ndim == 3 else crop
+    fg = np.abs(gray.astype(np.int16) - bg_gray) > 18
+    fg_cnt = int(np.count_nonzero(fg))
+    if fg_cnt < 4:
+        return False
+
+    if crop.ndim == 3:
+        chroma = crop.max(axis=2).astype(np.int16) - crop.min(axis=2).astype(np.int16)
+        ach_cnt = int(np.count_nonzero(fg & (chroma <= 24)))
+        if (ach_cnt / float(fg_cnt)) < 0.72:
+            return False
+
+    # Reject digits that have adjacent code punctuation/characters within 2..6px on the same row
+    sep_x1 = min(w, bx2 + max(2, int(round(2 * scale_x))))
+    sep_x2 = min(w, bx2 + max(6, int(round(6 * scale_x))))
+    if sep_x2 > sep_x1:
+        sep_crop = img[by1:by2, sep_x1:sep_x2]
+        sep_gray = cv2.cvtColor(sep_crop, cv2.COLOR_BGR2GRAY) if sep_crop.ndim == 3 else sep_crop
+        if int(np.count_nonzero(np.abs(sep_gray.astype(np.int16) - bg_gray) > 20)) >= 3:
+            return False
+
+    return True
+
+
+def _crop_editor_body_gray(img: np.ndarray) -> Optional[np.ndarray]:
+    """Crops the document editor body strictly excluding status bar clock, toolbar, and bottom dock/badge."""
+    if img is None or img.size == 0:
+        return None
+    h, w = img.shape[:2]
+    dpi_scale = (h / 1080.0) if h < 720 else 1.0
+    ed_top = max(0, int(round(295 * dpi_scale)))
+    ed_bot = min(h, int(round(943 * dpi_scale)), h - int(round(135 * dpi_scale)))
+    x1 = max(0, int(round(24 * dpi_scale)))
+    x2 = max(x1 + 40, w - int(round(24 * dpi_scale)))
+    if ed_bot <= ed_top + 20 or x2 <= x1 + 20:
+        return None
+    body = img[ed_top:ed_bot, x1:x2]
+    return cv2.cvtColor(body, cv2.COLOR_BGR2GRAY) if body.ndim == 3 else body
+
+
+def compute_editor_viewport_hash(img: np.ndarray) -> str:
+    """
+    Computes a clock- and taskbar-immune SHA-256 fingerprint of the editor document viewport body.
+    Unlike a full-PNG hash, Android status-bar clock ticks (e.g. 9:10 -> 9:40) never alter this hash.
+    """
+    body_g = _crop_editor_body_gray(img)
+    if body_g is None or body_g.size == 0:
+        return ""
+    bg = int(np.median(body_g))
+    fg = (np.abs(body_g.astype(np.int16) - bg) > 20).astype(np.uint8)
+    # Pool into 8px-tall x 16px-wide tiles and binarize (> 4 ink px) so a 1-2px blinking cursor
+    # or minor subpixel jitter never perturbs the viewport fingerprint while any 1-row scroll changes it.
+    bh, bw = fg.shape
+    th = max(1, bh // 8)
+    tw = max(1, bw // 16)
+    trimmed = fg[: th * 8, : tw * 16].reshape(th, 8, tw, 16).sum(axis=(1, 3))
+    # Quantize ink density into coarse bins (0, 1, 2, 3) to suppress blinking-caret deltas (~16px in 1 tile)
+    quant = np.clip(trimmed // 20, 0, 3).astype(np.uint8)
+    return hashlib.sha256(quant.tobytes()).hexdigest()
+
+
+def editor_viewport_changed(
+    img_before: Optional[np.ndarray],
+    img_after: Optional[np.ndarray],
+) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Deterministically checks whether the editor document viewport visually scrolled/changed between
+    two screenshots. Completely immune to Android clock ticks, notification badges, and blinking
+    text carets (which perturb at most 1 visual row / <= 120 pixels).
+    """
+    if img_before is None or img_after is None:
+        return True, {"reason": "missing_image", "diff_px": -1, "changed_rows": -1}
+    ga = _crop_editor_body_gray(img_before)
+    gb = _crop_editor_body_gray(img_after)
+    if ga is None or gb is None or ga.shape != gb.shape:
+        return True, {"reason": "shape_mismatch", "diff_px": -1, "changed_rows": -1}
+
+    diff_mask = np.abs(ga.astype(np.int16) - gb.astype(np.int16)) > 20
+    diff_px = int(np.count_nonzero(diff_mask))
+    h_body = ga.shape[0]
+    row_h = max(16, int(round(27.0 * (img_after.shape[0] / 1080.0 if img_after.shape[0] < 720 else 1.0))))
+    changed_rows = 0
+    for y0 in range(0, h_body, row_h):
+        band = diff_mask[y0 : min(h_body, y0 + row_h), :]
+        if int(np.count_nonzero(band)) >= 25:
+            changed_rows += 1
+
+    changed = bool((changed_rows >= 2 and diff_px >= 180) or diff_px >= 600)
+    return changed, {
+        "changed": changed,
+        "diff_px": diff_px,
+        "changed_rows": changed_rows,
+    }
+
+
+def _detect_dynamic_gutter_right(img: np.ndarray, scale_x: float = 1.0, scale_y: float = 1.0) -> int:
+    """
+    Backwards-compatible wrapper around `detect_editor_gutter_geometry`.
+    """
+    return int(detect_editor_gutter_geometry(img, scale_x, scale_y)["gutter_right"])
 
 
 def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> List[Tuple[int, int]]:
     """
     Finds the vertical gutter column of line numbers in an editor image.
     Self-adapts whether the editor is fullscreen or has a sidebar open.
-    Applies dpi_factor to scale scan slices and X-clustering tolerance.
+    Uses canonical achromatic gutter geometry + per-box color/separator checks so
+    0-gutter wrapped continuation pages NEVER hallucinate code column-0 digits as line numbers.
     """
     global _last_gutter_offline_info
     if img is None: return []
@@ -698,10 +947,13 @@ def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> Lis
     offline_bbox_in_gutter: List[int] = []
     offline_conf_in_gutter = 0.0
 
+    geom = detect_editor_gutter_geometry(img, scale_x, scale_y)
+
     def _parse_ocr_candidates(
         ocr_results,
         max_x: Optional[int] = None,
         max_end_x: Optional[int] = None,
+        validate_achromatic: bool = False,
     ) -> List[Tuple[int, int, int]]:
         nonlocal offline_hit_in_gutter, offline_bbox_in_gutter, offline_conf_in_gutter
         cands = []
@@ -714,6 +966,7 @@ def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> Lis
             x_min = int(np.min(pts[:, 0]))
             x_max = int(np.max(pts[:, 0]))
             y_min = crop_top_y + int(np.min(pts[:, 1]))
+            y_max = crop_top_y + int(np.max(pts[:, 1]))
             if y_min >= int(840 * scale_y) and any(k in low_clean for k in ("offline", "offlin", "ffline")):
                 offline_hit_in_gutter = True
                 offline_conf_in_gutter = float(score)
@@ -730,8 +983,10 @@ def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> Lis
                 continue
             if max_end_x is not None and x_max > max_end_x:
                 continue
-            # Reject decimal/float coordinates or punctuation (e.g. '205.143', '58.4777')
+            # Reject decimal/float coordinates or punctuation (e.g. '205.143', '58.4777', '7,')
             if any(ch in clean for ch in ('.', ',', ':', ';', '-', '+', '=', '(', ')', '[', ']', '{', '}', '"', "'")):
+                continue
+            if validate_achromatic and not _is_valid_achromatic_gutter_box(img, x_min, y_min, x_max, y_max, geom, scale_x):
                 continue
             clean_num = clean.replace('B', '8').replace('S', '5').replace('O', '0').replace('o', '0').replace('I', '1').replace('l', '1').replace('/', '7').replace('|', '1')
             clean_num = re.sub(r'(\d)\s+(\d)', r'\1\2', clean_num).strip()
@@ -744,39 +999,35 @@ def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> Lis
                     pass
         return cands
 
-    # Fast 0.05ms ink check on the unobstructed gutter column (y=295..880, x=24..94):
-    # On 0-gutter wrapped continuation screens (e.g. wrapped SVG <path> lines), this region is
-    # 100% blank dark background (gutter_ink_px == 0, mean < 48). Return [] immediately in < 1ms!
-    chk_y1, chk_y2 = max(valid_min_y, int(295 * scale_y)), min(valid_max_y, int(880 * scale_y))
-    chk_x1, chk_x2 = int(24 * scale_x), int(94 * scale_x)
-    gutter_bg_mean = 30.0
-    gutter_ink_px = 100
-    if chk_y2 > chk_y1 and chk_x2 > chk_x1:
-        g_roi = img[chk_y1:chk_y2, chk_x1:chk_x2]
-        g_gray = cv2.cvtColor(g_roi, cv2.COLOR_BGR2GRAY) if g_roi.ndim == 3 else g_roi
-        gutter_bg_mean = float(np.mean(g_gray))
-        gutter_ink_px = int(np.count_nonzero(g_gray > 65))
-        if gutter_bg_mean < 48.0 and gutter_ink_px < 8:
-            cv_chk = detect_offline_editor_overlay(img, use_ocr=False)
-            _last_gutter_offline_info = {
-                "detected": bool(cv_chk.get("detected")),
-                "ocr_verified": False,
-                "badge_detected": bool(cv_chk.get("badge_detected")),
-                "bbox": cv_chk.get("bbox") or [int(22 * scale_x), h - int(140 * scale_y), int(112 * scale_x), int(36 * scale_y)],
-                "confidence": float(cv_chk.get("confidence", 0.0)),
-                "last_visible_gutter_line": 0,
-            }
-            return []
+    # Fast <1ms canonical geometry gate: on dark-mode 0-gutter wrapped continuation pages
+    # (no achromatic gutter column before the separator channel), return [] immediately!
+    gutter_bg_mean = float(geom["bg_gray"])
+    if not geom["has_gutter_column"] and gutter_bg_mean < 65.0:
+        cv_chk = detect_offline_editor_overlay(img, use_ocr=False)
+        _last_gutter_offline_info = {
+            "detected": bool(cv_chk.get("detected")),
+            "ocr_verified": False,
+            "badge_detected": bool(cv_chk.get("badge_detected")),
+            "bbox": cv_chk.get("bbox") or [int(22 * scale_x), h - int(140 * scale_y), int(112 * scale_x), int(36 * scale_y)],
+            "confidence": float(cv_chk.get("confidence", 0.0)),
+            "last_visible_gutter_line": 0,
+        }
+        return []
 
-    # 1. Primary fast scan on the dedicated left gutter strip (adapts dynamically to 3/4/5-digit gutter widths)
-    gutter_right = _detect_dynamic_gutter_right(img, scale_x, scale_y)
-    primary_w = int(min(w, max(126, int(142 * scale_x))))
-    max_gutter_x = max(int(90 * scale_x), gutter_right - int(6 * scale_x))
-    max_gutter_end_x = max(int(102 * scale_x), gutter_right + int(4 * scale_x))
+    # 1. Primary fast scan strictly bounded by the detected achromatic gutter column
+    gutter_right = int(geom["gutter_right"])
+    primary_w = int(min(w, max(92, gutter_right + int(round(28 * scale_x)))))
+    max_gutter_x = max(int(36 * scale_x), gutter_right - int(round(2 * scale_x)))
+    max_gutter_end_x = min(int(geom["code_left_x"] - round(3 * scale_x)), gutter_right + int(round(4 * scale_x)))
     candidates = []
     try:
         res_primary, _ = ocr(img[crop_top_y:crop_bot_y, :primary_w])
-        candidates = _parse_ocr_candidates(res_primary, max_x=max_gutter_x, max_end_x=max_gutter_end_x)
+        candidates = _parse_ocr_candidates(
+            res_primary,
+            max_x=max_gutter_x,
+            max_end_x=max_gutter_end_x,
+            validate_achromatic=True,
+        )
     except Exception as e:
         print(f"[find_gutter_numbers_cluster] Primary strip error: {e}")
 
@@ -1030,10 +1281,10 @@ def extract_visual_editor_rows(
         if abs(gy0 - (y0 + r0 * pitch_y)) <= 9.0 * dpi_scale:
             y0 = gy0 - r0 * pitch_y
 
-    gutter_right = _detect_dynamic_gutter_right(img, dpi_scale, dpi_scale)
-    gx1 = max(0, int(round(30 * dpi_scale)))
-    gx2 = min(w, gutter_right + int(round(3 * dpi_scale)))
-    code_x_normal = gutter_right + int(round(6 * dpi_scale))
+    geom = detect_editor_gutter_geometry(img, dpi_scale, dpi_scale)
+    gx1 = int(geom["gx_ink_x1"])
+    gx2 = min(w, int(geom["gx_ink_x2"]))
+    code_x_normal = int(geom["x_code_start"])
     code_x_badge = int(round(140 * dpi_scale))
     code_x_end = max(code_x_badge + 40, w - int(round(20 * dpi_scale)))
     max_row_yc = min(942.0 * dpi_scale, float(h) - 82.0 * dpi_scale)
@@ -1053,11 +1304,14 @@ def extract_visual_editor_rows(
         x1_code = code_x_badge if is_obstructed_left else code_x_normal
 
         gutter_ink_px = 0
-        if not is_obstructed_left and gx2 > gx1:
+        if not is_obstructed_left and geom["has_gutter_column"] and gx2 > gx1:
             g_strip = img[y1:y2, gx1:gx2]
             if g_strip.size > 0:
                 g_gray = cv2.cvtColor(g_strip, cv2.COLOR_BGR2GRAY) if g_strip.ndim == 3 else g_strip
-                g_fg = np.abs(g_gray.astype(np.int16) - float(np.median(g_gray))) > 18
+                g_fg = np.abs(g_gray.astype(np.int16) - float(geom["bg_gray"])) > 18
+                if g_strip.ndim == 3:
+                    g_chroma = g_strip.max(axis=2).astype(np.int16) - g_strip.min(axis=2).astype(np.int16)
+                    g_fg = g_fg & (g_chroma <= 24)
                 gutter_ink_px = int(np.count_nonzero(g_fg))
 
         c_strip = img[y1:y2, x1_code:code_x_end]
@@ -1298,8 +1552,10 @@ def _compute_row_text_similarity(s_text: str, p_text: str, p_was_obstructed_left
     as well as minor OCR digit/letter confusions on dense SVG path strings.
     """
     from difflib import SequenceMatcher
-    a = re.sub(r"\s+", "", str(s_text or ""))
-    b = re.sub(r"\s+", "", str(p_text or ""))
+    a_raw = str(s_text or "").translate(_FULLWIDTH_TRANSLATE_TABLE)
+    b_raw = str(p_text or "").translate(_FULLWIDTH_TRANSLATE_TABLE)
+    a = re.sub(r"\s+", "", a_raw)
+    b = re.sub(r"\s+", "", b_raw)
     if not a or not b:
         return 0.0
     if a == b:
@@ -1331,11 +1587,25 @@ def _compute_row_text_similarity(s_text: str, p_text: str, p_was_obstructed_left
         best = max(best, min(0.95, 0.72 + (longest.size / max(24.0, float(min(len(a_norm), len(b_norm))))) * 0.25))
 
     if p_was_obstructed_left and len(a_norm) >= 12:
-        for trim_left in (1, 2, 3, 4, 5, 6, 7):
+        for trim_left in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
             if len(a_norm) > trim_left + 8:
                 r_trimmed = SequenceMatcher(None, a_norm[trim_left:], b_norm).ratio()
                 if r_trimmed > best:
                     best = r_trimmed
+
+    # Penalize identifier/value mismatches on repetitive structured data (e.g. 'MedicalChk_AlcoholDrug' vs
+    # 'MedicalChk_ChronicDepression' or 'HC05' vs 'HC09') that otherwise score high via shared JSON punctuation.
+    a_toks = set(re.findall(r"[A-Za-z0-9_]{3,}", a_norm.lower()))
+    b_toks = set(re.findall(r"[A-Za-z0-9_]{3,}", b_norm.lower()))
+    # Exclude first token when p_was_obstructed_left (left edge behind Offline badge may truncate first word)
+    if p_was_obstructed_left and b_toks:
+        first_m = re.search(r"[A-Za-z0-9_]{3,}", b_norm.lower())
+        if first_m:
+            b_toks.discard(first_m.group(0))
+    if len(a_toks) >= 2 and len(b_toks) >= 2:
+        tok_overlap = len(a_toks & b_toks) / float(max(1, len(b_toks)))
+        if tok_overlap < 0.50:
+            best = min(best, 0.45 + 0.40 * tok_overlap)
     return best
 
 
@@ -1381,6 +1651,8 @@ def locate_character_anchor_row(
         weight_total = 0.0
         max_single = 0.0
         matched_rows = 0
+        in_bounds_rows = 0
+        target_row_sim: Optional[float] = None
         for w_idx, p_str in enumerate(win):
             if not p_str or len(p_str.strip()) < 4:
                 continue
@@ -1391,22 +1663,35 @@ def locate_character_anchor_row(
             s_str = row_map[s_idx].get("text", "")
             if not s_str:
                 continue
+            in_bounds_rows += 1
             # Rows originally at index >= 4 (r=22, 23) came from behind the Offline badge
             was_obstructed = bool(w_idx >= 4)
             sim = _compute_row_text_similarity(s_str, p_str, p_was_obstructed_left=was_obstructed)
-            w = 1.6 if rel in (-1, 0) else 1.0
+            if rel == 0:
+                target_row_sim = sim
+            w = 2.2 if rel == 0 else (1.6 if rel == -1 else 1.0)
             weighted_sum += sim * w
             weight_total += w
             if sim > max_single:
                 max_single = sim
-            if sim >= 0.62:
+            if sim >= 0.68:
                 matched_rows += 1
 
         if weight_total > 0:
             avg_score = weighted_sum / weight_total
-            # Prefer candidates supported by multiple matching rows in the sliding window
-            effective_score = avg_score + min(0.08, 0.025 * max(0, matched_rows - 1))
-            if effective_score > best_score and (max_single >= 0.60 or avg_score >= 0.56):
+            # Resist repetitive JSON/code false matches when only 1 window row is in-bounds (e.g. k==0 with empty r23):
+            # require high similarity for single-row matches, use match_fraction (not raw count!) so k==0 (2/2=100%)
+            # is never beaten by a lower-similarity boilerplate match at k==11, and penalize candidates whose
+            # target_top_anchor row itself (rel==0) fails to match.
+            if in_bounds_rows == 1 and max_single < 0.72:
+                continue
+            if in_bounds_rows >= 2 and matched_rows == 0:
+                continue
+            match_fraction = matched_rows / float(max(1, in_bounds_rows))
+            single_row_penalty = -0.06 if in_bounds_rows == 1 else 0.0
+            target_miss_penalty = -0.22 if (target_row_sim is not None and target_row_sim < 0.62) else 0.0
+            effective_score = avg_score + (0.08 * match_fraction) + single_row_penalty + target_miss_penalty
+            if effective_score > best_score and (max_single >= 0.62 or avg_score >= 0.58):
                 best_score = effective_score
                 best_max_single = max_single
                 best_k = k
@@ -2069,9 +2354,36 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
     scale_x = dpi_scale
     scale_y = dpi_scale
 
+    # 1. Canonical Left Gutter ROI & Editor Boundaries (single source of truth across all OCR passes):
+    gutter_roi_y1 = max(0, int(round(280 * scale_y)))
+    gutter_roi_y2 = min(h, h - int(round(95 * scale_y)))
+
+    # Strict unclipped editor line vertical bounds above the bottom-left badge (excludes top toolbar <=292 and badge >=h-135)
+    ed_top = max(gutter_roi_y1, int(round(295 * scale_y)))
+    ed_bot = min(gutter_roi_y2, int(round(943 * scale_y)), h - int(round(135 * scale_y)))
+
+    geom = detect_editor_gutter_geometry(img, scale_x, scale_y)
+    gutter_right = int(geom["gutter_right"])
+    has_gutter_column = bool(geom["has_gutter_column"])
+    viewport_hash = compute_editor_viewport_hash(img)
+
+    gx_min = int(geom["gx_ink_x1"])
+    gx_max = min(int(geom["code_left_x"] - round(3 * scale_x)), gutter_right + int(round(4 * scale_x)))
+    gutter_roi_x_max = gx_max
+    x_code_start = int(geom["x_code_start"])
+    code_col0_x = float(geom["code_left_x"])
+    x_code_end = max(x_code_start + 1, w - 24)
+    content_min_x = x_code_start
+    content_max_x = max(content_min_x + 1, w - 24)
+
+    mean_lum = round(float(np.mean(img)), 1)
+
     ocr_boxes: List[Dict[str, Any]] = []
     ocr = get_rapid_ocr()
-    if ocr is not None:
+    # Skip redundant full-frame DBNet pass on dark-mode 0-gutter wrapped continuation pages
+    # (saves ~1s per page and prevents col-0 code digits from ever leaking into gutter pairs)
+    skip_full_dbnet = bool((not has_gutter_column) and geom["bg_gray"] < 65 and mean_lum <= 85.0)
+    if ocr is not None and not skip_full_dbnet:
         try:
             results, _ = ocr(img)
             if results:
@@ -2092,32 +2404,11 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         except Exception as e:
             print(f"[worker_scan_image] RapidOCR error: {e}")
 
-    # 1. Left Gutter ROI & Editor Boundaries:
-    gutter_roi_y1 = max(0, int(round(280 * scale_y)))
-    gutter_roi_y2 = min(h, h - int(round(95 * scale_y)))
-
-    # Strict unclipped editor line vertical bounds above the bottom-left badge (excludes top toolbar <=292 and badge >=h-135)
-    ed_top = max(gutter_roi_y1, int(round(295 * scale_y)))
-    ed_bot = min(gutter_roi_y2, int(round(943 * scale_y)), h - int(round(135 * scale_y)))
-
-    # Dynamically detect the right edge of right-aligned gutter digits (e.g. x=73 for 3-digit files, x=98 for 5-digit files)
-    # followed by the >=7px empty vertical separator channel before code column 0
-    gutter_right = _detect_dynamic_gutter_right(img, scale_x, scale_y)
-
-    gx_min = max(14, int(round(20 * scale_x)))
-    gx_max = gutter_right + int(round(4 * scale_x))
-    gutter_roi_x_max = gx_max
-    x_code_start = gutter_right + int(round(6 * scale_x))
-    code_col0_x = float(gutter_right) + 15.0 * scale_x
-    x_code_end = max(x_code_start + 1, w - 24)
-    content_min_x = x_code_start
-    content_max_x = max(content_min_x + 1, w - 24)
-
     def _clean_gutter_digits(s: str) -> str:
         c = s.strip().replace('B', '8').replace('S', '5').replace('O', '0').replace('o', '0').replace('I', '1').replace('l', '1').replace('/', '7').replace('|', '1')
         return re.sub(r'(\d)\s+(\d)', r'\1\2', c)
 
-    # 2. Detect all gutter numbers in the left gutter ROI (x: 0..92px, y: 280..960px scaled)
+    # 2. Detect all gutter numbers strictly within the validated achromatic left gutter column
     raw_gutter_pairs: List[Tuple[float, int, Dict[str, Any]]] = []
     content_boxes: List[Dict[str, Any]] = []
 
@@ -2130,16 +2421,26 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         txt = b["text"].strip()
         bx = b["x"]
         bw = b["width"]
+        by = b["y"]
+        bh = b["height"]
 
         # Filter Android/Teams status pills like "Offline" appearing near the bottom bar
         if txt.lower() in ["offline", "online", "syncing", "saved"] and cy > (ed_bot - 30 * scale_y):
             continue
 
-        if bx <= gx_max:
+        if has_gutter_column and bx <= gx_max:
             clean_g = _clean_gutter_digits(txt)
-            if clean_g.isdigit() and 0 < int(clean_g) < 500000:
+            if (
+                clean_g.isdigit()
+                and 0 < int(clean_g) < 500000
+                and _is_valid_achromatic_gutter_box(img, bx, by, bx + bw, by + bh, geom, scale_x)
+            ):
                 raw_gutter_pairs.append((cy, int(clean_g), b))
-            elif m := re.match(r'^(\d{1,6})\s*(.+)$', txt):
+            elif (
+                bx < int(geom["gutter_right"])
+                and (m := re.match(r'^(\d{1,6})\s+(.+)$', txt))
+                and _is_valid_achromatic_gutter_box(img, bx, by, min(bx + bw, int(geom["gutter_right"])), by + bh, geom, scale_x)
+            ):
                 g_num = int(m.group(1))
                 c_txt = m.group(2).strip()
                 raw_gutter_pairs.append((cy, g_num, {**b, "width": max(24, gx_max - bx)}))
@@ -2156,11 +2457,12 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         elif bx < content_max_x:
             content_boxes.append(b)
 
-    # Dedicated left-gutter ROI pass (with slight right margin to prevent clipping right-aligned last digit)
-    if ocr is not None:
+    # Dedicated left-gutter ROI pass ONLY when an achromatic gutter column actually exists,
+    # cropped strictly inside [0 : gutter_right + 8] so code column 0 is never included!
+    if ocr is not None and has_gutter_column:
         try:
-            gutter_crop_w = min(w, int(round(104 * scale_x)))
-            gutter_crop = img[gutter_roi_y1:gutter_roi_y2, 0:gutter_crop_w]
+            gutter_crop_w = min(w, int(geom["code_left_x"] - round(2 * scale_x)), gutter_right + int(round(8 * scale_x)))
+            gutter_crop = img[gutter_roi_y1:gutter_roi_y2, 0:max(1, gutter_crop_w)]
             if gutter_crop.size > 0:
                 g_res, _ = ocr(gutter_crop)
                 for bbox, text, score in (g_res or []):
@@ -2169,6 +2471,8 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                     gx2, gy2 = int(np.max(pts[:, 0])), gutter_roi_y1 + int(np.max(pts[:, 1]))
                     gcy = (gy1 + gy2) / 2.0
                     if gx1 <= gx_max and ed_top <= gcy <= ed_bot:
+                        if not _is_valid_achromatic_gutter_box(img, gx1, gy1, gx2, gy2, geom, scale_x):
+                            continue
                         clean_g = _clean_gutter_digits(text)
                         if m_g := re.match(r'^(\d{1,6})$', clean_g):
                             g_num = int(m_g.group(1))
@@ -2235,7 +2539,6 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
 
     pitch_y = float(np.median(pitch_samples)) if pitch_samples else default_pitch
 
-    mean_lum = round(float(np.mean(img)), 1)
     gutter_count = len(valid_pairs)
     all_ocr_text_low = " ".join(b.get("text", "").lower() for b in ocr_boxes)
     all_ocr_nospace = _RE_MULTI_SPACE.sub("", all_ocr_text_low)
@@ -2251,6 +2554,7 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
             "gutter_count": 0,
             "mean_luminance": mean_lum,
             "invalid_editor_frame": True,
+            "viewport_hash": viewport_hash,
             "pitch_y": round(pitch_y, 3),
             "lines": [],
             "image_width": w,
@@ -2274,11 +2578,16 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         sy2 = min(h, int(round(yc_row + 0.42 * pitch_y)))
         if sy2 <= sy1 + 4:
             return 0, 0, "", 0.0
-        g_strip = img[sy1:sy2, max(0, int(round(30 * scale_x))) : min(w, int(round(99 * scale_x)))]
         g_ink = 0
-        if g_strip.size > 0:
-            gg = cv2.cvtColor(g_strip, cv2.COLOR_BGR2GRAY) if g_strip.ndim == 3 else g_strip
-            g_ink = int(np.count_nonzero(np.abs(gg.astype(np.int16) - float(np.median(gg))) > 18))
+        if has_gutter_column and int(geom["gx_ink_x2"]) > int(geom["gx_ink_x1"]):
+            g_strip = img[sy1:sy2, int(geom["gx_ink_x1"]) : min(w, int(geom["gx_ink_x2"]))]
+            if g_strip.size > 0:
+                gg = cv2.cvtColor(g_strip, cv2.COLOR_BGR2GRAY) if g_strip.ndim == 3 else g_strip
+                g_fg = np.abs(gg.astype(np.int16) - float(geom["bg_gray"])) > 18
+                if g_strip.ndim == 3:
+                    g_chroma = g_strip.max(axis=2).astype(np.int16) - g_strip.min(axis=2).astype(np.int16)
+                    g_fg = g_fg & (g_chroma <= 24)
+                g_ink = int(np.count_nonzero(g_fg))
         c_strip = img[sy1:sy2, x_code_start:x_code_end]
         c_ink = 0
         r_txt = ""
@@ -2490,11 +2799,36 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         m_fn = re.search(r"frame_(\d+)_(\d+)", Path(image_path).name)
         active_ln = int(m_fn.group(1)) if (m_fn and int(m_fn.group(1)) > 0) else 1
         if non_empty_rows:
+            joined_wrap_text = join_wrapped_row_slices([r["text"] for r in non_empty_rows])
+            low_wrap = joined_wrap_text.lower()
+            nospace_wrap = _RE_MULTI_SPACE.sub("", low_wrap)
+            if any(
+                kw in low_wrap or kw.replace(" ", "") in nospace_wrap
+                for kw in ("enter your pin", "managed by your organization", "forgot your pin", "need to change it")
+            ):
+                return {
+                    "top_line": 0,
+                    "bottom_line": 0,
+                    "gutter_count": 0,
+                    "mean_luminance": mean_lum,
+                    "invalid_editor_frame": True,
+                    "viewport_hash": viewport_hash,
+                    "pitch_y": round(pitch_y, 3),
+                    "lines": [],
+                    "image_width": w,
+                    "image_height": h,
+                    "bounding_boxes": {
+                        "first_line": {},
+                        "last_line": {},
+                        "wrapped_lines": [],
+                        "line_boxes": {},
+                        "gutter_boxes": {},
+                    },
+                }
             character_tracking_mode = True
             is_wrapped_continuation = True
             top_line = active_ln
             bottom_line = active_ln
-            joined_wrap_text = join_wrapped_row_slices([r["text"] for r in non_empty_rows])
             y1_wrap = unobstructed[0]["min_y"] if unobstructed else int(round(297 * scale_y))
             y2_wrap = unobstructed[-1]["max_y"] if unobstructed else int(round(888 * scale_y))
             yc_wrap = 0.5 * (y1_wrap + y2_wrap)
@@ -2535,7 +2869,7 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                 "bbox": cbox_wrap,
                 "gutter_bbox": gbox_wrap,
             }
-            return {
+            wrap_scan_result = {
                 "top_line": active_ln,
                 "bottom_line": active_ln,
                 "gutter_count": 0,
@@ -2543,6 +2877,9 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                 "invalid_editor_frame": False,
                 "character_tracking_mode": True,
                 "is_wrapped_continuation": True,
+                "is_bottom_wrapped": True,
+                "bottom_wrapped_extra_rows": len(non_empty_rows),
+                "viewport_hash": viewport_hash,
                 "leading_wrapped_continuation": None,
                 "pitch_y": round(pitch_y, 3),
                 "lines": [wrap_line_entry],
@@ -2556,6 +2893,12 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                     "gutter_boxes": {active_ln: gbox_wrap},
                 },
             }
+            if frame_cache_key is not None:
+                with _FRAME_SCAN_CACHE_LOCK:
+                    if len(_FRAME_SCAN_CACHE) >= _FRAME_SCAN_CACHE_MAX:
+                        _FRAME_SCAN_CACHE.clear()
+                    _FRAME_SCAN_CACHE[frame_cache_key] = copy.deepcopy(wrap_scan_result)
+            return wrap_scan_result
         else:
             top_line = active_ln
             bottom_line = active_ln + 23
@@ -2846,8 +3189,10 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         "invalid_editor_frame": False,
         "character_tracking_mode": bool(character_tracking_mode or bottom_wrapped_extra_rows > 0),
         "is_wrapped_continuation": is_wrapped_continuation,
+        "is_bottom_wrapped": bool(bottom_wrapped_extra_rows > 0),
         "leading_wrapped_continuation": leading_wrapped_continuation,
         "bottom_wrapped_extra_rows": bottom_wrapped_extra_rows,
+        "viewport_hash": viewport_hash,
         "pitch_y": round(pitch_y, 3),
         "lines": lines_list,
         "image_width": w,

@@ -305,6 +305,43 @@ class FrameOcrNode(BaseDagNode):
         scan_res["line_position_verification"] = ver_report
 
         is_wrap_continuation_page = bool(ws_ver.get("is_wrapped_continuation") or (top_ln == bot_ln and ws_ver.get("gutter_count", 0) == 0))
+        viewport_hash = str(ws_ver.get("viewport_hash") or blackboard.viewport_hash or "")
+        if not viewport_hash:
+            try:
+                from ocr_engine import compute_editor_viewport_hash as _vh_fn_n5
+                _im_vh5 = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+                if _im_vh5 is not None:
+                    viewport_hash = _vh_fn_n5(_im_vh5)
+            except Exception:
+                viewport_hash = ""
+
+        # Monotonic Frontier Guard: once the project has progressed beyond Line 25 and Page 1 exists,
+        # NEVER allow a stray low line-number reading (<= 15) to silently overwrite Page 1!
+        has_page_1 = any(f.get("page_index") == 1 for f in other_frames)
+        if has_page_1 and expected_top > 25 and not is_wrap_continuation_page and top_ln <= 15:
+            _im_guard = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+            _wr_guard = detect_line_wrap_state(_im_guard, dpi_factor=dpi_factor) if _im_guard is not None else {}
+            if int(_wr_guard.get("gutter_count", 0) or 0) == 0 and int(_wr_guard.get("content_row_count", 0) or 0) >= 3:
+                tracked_guard = int(
+                    blackboard.character_tracking_line
+                    or state.orchestration_state.get("character_tracking_line")
+                    or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_line")
+                    or max(1, expected_top - 1)
+                )
+                is_wrap_continuation_page = True
+                top_ln = tracked_guard
+                bot_ln = tracked_guard
+                for l_g in lines_detected:
+                    l_g["line_number"] = tracked_guard
+                    l_g["gutter_number"] = tracked_guard
+                    l_g["is_wrapped"] = True
+                    l_g["is_wrapped_continuation"] = True
+                scan_res["top_line"] = top_ln
+                scan_res["bottom_line"] = bot_ln
+            else:
+                raise RuntimeError(
+                    f"Gutter frontier violation: captured Ln {top_ln}–{bot_ln} regressed far behind expected frontier Ln {expected_top}; refusing to overwrite Page 1."
+                )
 
         # Resolve logical page index and check duplicate content against prior frames
         is_duplicate = False
@@ -312,7 +349,7 @@ class FrameOcrNode(BaseDagNode):
 
         if not other_frames:
             pidx = 1
-        elif (top_ln == 1 and not is_wrap_continuation_page) or not any(f.get("page_index") == 1 for f in other_frames):
+        elif (top_ln == 1 and not is_wrap_continuation_page and expected_top <= 25) or not has_page_1:
             pidx = 1
             p1_frames = [f for f in other_frames if f.get("page_index") == 1]
             if p1_frames:
@@ -320,7 +357,11 @@ class FrameOcrNode(BaseDagNode):
                 duplicate_fid = p1_frames[0]["frame_id"]
         else:
             last_f = other_frames[-1]
-            if last_f.get("content_hash") == content_hash:
+            same_viewport = bool(
+                last_f.get("content_hash") == content_hash
+                or (viewport_hash and last_f.get("viewport_hash") == viewport_hash)
+            )
+            if same_viewport:
                 is_duplicate = True
                 duplicate_fid = last_f["frame_id"]
                 pidx = last_f.get("page_index", len(other_frames))
@@ -475,6 +516,8 @@ class FrameOcrNode(BaseDagNode):
         frame_info["lines"] = lines_detected
         frame_info["bounding_boxes"] = bboxes_for_ver
         frame_info["line_position_verification"] = ver_report
+        if viewport_hash:
+            frame_info["viewport_hash"] = viewport_hash
 
         fn_to_save = frame_info.get("filename") or f"{fid}.png"
         if pid:
@@ -607,7 +650,7 @@ class FrameOcrNode(BaseDagNode):
             blackboard.latest_frame_bgr = img_wrap
             ws_gcnt = int(ws_ver.get("gutter_count", 0) or 0)
             ws_bot_extra = int(ws_ver.get("bottom_wrapped_extra_rows", 0) or 0)
-            if ws_gcnt >= 1 and ws_bot_extra == 0 and not is_wrap_continuation_page:
+            if ws_gcnt >= 1 and ws_bot_extra == 0 and not ws_ver.get("is_bottom_wrapped") and not is_wrap_continuation_page:
                 # Fast path: bottom row has a verified gutter number and 0 wrapped extra rows below it
                 top_anchor_text = str((lines_detected[0].get("text") or "") if lines_detected else "")
                 bottom_anchor_text = str((lines_detected[-1].get("text") or "") if lines_detected else "")
@@ -620,7 +663,7 @@ class FrameOcrNode(BaseDagNode):
                 target_top_anchor_text = wrap_info.get("target_top_text_anchor", "")
                 bottom_anchor_window = wrap_info.get("bottom_anchor_window", [])
                 is_wrapped_page = wrap_info.get("is_wrapped_page", False)
-                is_bottom_wrapped = bool(wrap_info.get("is_bottom_wrapped", False))
+                is_bottom_wrapped = bool(wrap_info.get("is_bottom_wrapped", False) or ws_bot_extra > 0)
             offline_overlay_detected = bool(_last_gutter_offline_info.get("detected"))
             if not offline_overlay_detected and img_wrap is not None:
                 off_chk = detect_offline_editor_overlay(img_wrap, use_ocr=False)
@@ -656,6 +699,10 @@ class FrameOcrNode(BaseDagNode):
         blackboard.top_line = top_ln
         blackboard.bottom_line = bot_ln
         blackboard.target_next_top = target_top
+        blackboard.character_tracking_mode = next_char_track_mode
+        blackboard.character_tracking_line = next_char_track_line
+        blackboard.is_wrapped_continuation = is_wrap_continuation_page
+        blackboard.viewport_hash = viewport_hash
         blackboard.ocr_results = scan_res
         await state.ws_manager.broadcast({
             "type": "alignment_status",
@@ -731,6 +778,11 @@ class FrameOcrNode(BaseDagNode):
                 "top_line": top_ln,
                 "bottom_line": bot_ln,
                 "target_top_line": target_top,
+                "viewport_hash": viewport_hash,
+                "character_tracking_mode": next_char_track_mode,
+                "character_tracking_line": next_char_track_line,
+                "is_wrapped_continuation": is_wrap_continuation_page,
+                "is_bottom_wrapped": is_bottom_wrapped,
                 "lines_extracted": len(lines_detected) if lines_detected else lpp,
                 "position_verified": True,
                 "verified_lines_count": ver_cnt,

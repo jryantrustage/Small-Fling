@@ -117,7 +117,11 @@ class LocalAiOcrNode(BaseDagNode):
             else:
                 raise RuntimeError("No captured frame found. Please execute DAG Node 3 (Screen Capture) first.")
 
-        exp_top = blackboard.top_line or cfg.get("expected_top", 1)
+        exp_top = (
+            blackboard.top_line
+            or state.dag_state.get("nodes", {}).get("frame_acquire", {}).get("top_line")
+            or cfg.get("expected_top", 1)
+        )
 
         async def _purge_invalid_frame_and_abort(fid: str, img_file: Path, reason: str):
             if fid and fid.startswith("frame_"):
@@ -163,7 +167,8 @@ class LocalAiOcrNode(BaseDagNode):
                 raw_lines = quick_scan.get("lines", [])
                 if quick_scan.get("is_wrapped_continuation"):
                     tracked_ln = int(
-                        state.orchestration_state.get("character_tracking_line")
+                        blackboard.character_tracking_line
+                        or state.orchestration_state.get("character_tracking_line")
                         or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_line")
                         or exp_top
                         or 1

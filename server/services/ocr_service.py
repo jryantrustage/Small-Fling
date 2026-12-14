@@ -331,9 +331,11 @@ def render_row_anchored_visual_prompt(
     scale_y = dpi_scale
 
     if ground_truth_lines:
+        from ocr_engine import detect_editor_gutter_geometry
         canvas = rgb.copy()
-        gutter_x_end = int(round(99 * scale_x))
-        code_x_start = int(round(101 * scale_x))
+        geom_p = detect_editor_gutter_geometry(rgb, scale_x, scale_y)
+        gutter_x_end = min(w - 2, max(int(round(56 * scale_x)), int(geom_p["gutter_right"]) + int(round(3 * scale_x))))
+        code_x_start = int(geom_p["x_code_start"])
         code_x_end = max(code_x_start + 1, w - 24)
         font_scale = max(0.35, 0.42 * scale_y)
 
@@ -850,7 +852,10 @@ def rescan_lines_on_image_sync(
     if ocr is None:
         raise RuntimeError("RapidOCR engine is not available")
 
-    x_code_start = int(round(101 * scale_x))
+    from ocr_engine import detect_editor_gutter_geometry
+    geom_rs = detect_editor_gutter_geometry(img, scale_x, scale_y)
+    x_code_start = int(geom_rs["x_code_start"])
+    code_col0_rel = max(0.0, float(geom_rs["code_left_x"]) - float(x_code_start))
     x_code_end = max(x_code_start + 1, w - 24)
     char_pitch_x = 11.4 * scale_x
     sep_end_col = max(6, int(round(14 * scale_x)))
@@ -927,7 +932,7 @@ def rescan_lines_on_image_sync(
         ink_x2 = int(xs_fg.max()) if len(xs_fg) else int(code_strip.shape[1] - 1)
         ink_w = max(1, ink_x2 - ink_x1 + 1)
         is_wrapped = bool(target_line.get("is_wrapped", False))
-        indent_spaces = max(0, int(round((ink_x1 - 17.5 * scale_x) / max(1.0, char_pitch_x))))
+        indent_spaces = max(0, int(round((ink_x1 - code_col0_rel) / max(1.0, char_pitch_x))))
         indent_prefix = " " * indent_spaces if indent_spaces >= 2 else ""
 
         new_text = ""

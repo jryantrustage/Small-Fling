@@ -115,20 +115,48 @@ class FrameAcquireNode(BaseDagNode):
         )
 
         char_track_mode = bool(
-            state.orchestration_state.get("character_tracking_mode")
+            blackboard.character_tracking_mode
+            or state.orchestration_state.get("character_tracking_mode")
             or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_mode")
         )
-        if t_det > 0 and b_det >= t_det:
-            # Visible gutter numbers detected on screen — exit 0-gutter character tracking mode
-            char_track_mode = False
-            state.orchestration_state["character_tracking_mode"] = False
-            if "frame_ocr" in state.dag_state.get("nodes", {}):
-                state.dag_state["nodes"]["frame_ocr"]["character_tracking_mode"] = False
         tracked_ln = int(
-            state.orchestration_state.get("character_tracking_line")
+            blackboard.character_tracking_line
+            or state.orchestration_state.get("character_tracking_line")
             or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_line")
             or (expected_top - 1 if (expected_top and expected_top > 1) else 1)
         )
+        frontier_bot = max(0, int((expected_top or 1) - 1))
+
+        # Monotonic Frontier Guard: only exit character tracking when real gutter numbers reappear
+        # near the forward frontier (never let a stray low digit like 1..15 collapse a wrapped line at Ln 234).
+        if t_det > 0 and b_det >= t_det:
+            suspicious_low_jump = bool(
+                len(existing_frames) >= 2
+                and frontier_bot >= 25
+                and t_det <= 15
+                and not is_auto_resume
+            )
+            if suspicious_low_jump or (char_track_mode and tracked_ln >= 25 and t_det < tracked_ln - 15):
+                try:
+                    import cv2 as _cv2
+                    import numpy as _np
+                    from ocr_engine import detect_line_wrap_state as _detect_wrap_chk
+                    _chk_im = _cv2.imdecode(_np.frombuffer(snap, _np.uint8), _cv2.IMREAD_COLOR)
+                    _chk_wr = _detect_wrap_chk(_chk_im, dpi_factor=dpi_factor) if _chk_im is not None else {}
+                    if int(_chk_wr.get("gutter_count", 0) or 0) == 0 and int(_chk_wr.get("content_row_count", 0) or 0) >= 3:
+                        t_det, b_det = 0, 0
+                        char_track_mode = True
+                        tracked_ln = max(tracked_ln, frontier_bot or 1)
+                        state.orchestration_state["character_tracking_mode"] = True
+                        state.orchestration_state["character_tracking_line"] = tracked_ln
+                except Exception:
+                    pass
+            else:
+                # Valid visible gutter numbers detected near frontier — exit 0-gutter continuation mode
+                char_track_mode = False
+                state.orchestration_state["character_tracking_mode"] = False
+                if "frame_ocr" in state.dag_state.get("nodes", {}):
+                    state.dag_state["nodes"]["frame_ocr"]["character_tracking_mode"] = False
 
         # Ensure exact `last_line + 1` alignment on top of the next image capture & OCR when auto-resuming,
         # OR whenever the viewport jumped outside the contiguous window [expected_top - 6, expected_top + 2].
@@ -256,6 +284,17 @@ class FrameAcquireNode(BaseDagNode):
             page_idx = len(existing_frames) + 1
 
         content_hash = hashlib.sha256(snap).hexdigest()
+        viewport_hash = ""
+        try:
+            import cv2 as _cv2
+            import numpy as _np
+            from ocr_engine import compute_editor_viewport_hash as _vh_fn
+            _im_vh = _cv2.imdecode(_np.frombuffer(snap, _np.uint8), _cv2.IMREAD_COLOR)
+            if _im_vh is not None:
+                viewport_hash = _vh_fn(_im_vh)
+                blackboard.latest_frame_bgr = _im_vh
+        except Exception:
+            viewport_hash = ""
 
         # Accurate arrow_count resolution for this frame
         if page_idx <= 1 or (top_ln <= 1 and not char_track_mode):
@@ -300,6 +339,10 @@ class FrameAcquireNode(BaseDagNode):
         blackboard.top_line = top_ln
         blackboard.bottom_line = bot_ln
         blackboard.arrow_count = arr_count
+        blackboard.character_tracking_mode = char_track_mode
+        blackboard.character_tracking_line = tracked_ln if char_track_mode else 0
+        blackboard.is_wrapped_continuation = is_wrap_cont
+        blackboard.viewport_hash = viewport_hash
         state.orchestration_state["last_acquired_frame_id"] = fid
         pid = blackboard.project_id or state.get_current_project_id()
 
@@ -340,6 +383,7 @@ class FrameAcquireNode(BaseDagNode):
             "page_index": page_idx,
             "file_size": len(snap),
             "content_hash": content_hash,
+            "viewport_hash": viewport_hash,
             "status": "acquired",
             "created_at": now_dt.isoformat(),
             "extracted_line_count": 0,
@@ -379,7 +423,7 @@ class FrameAcquireNode(BaseDagNode):
             "error": None
         }
         state.latest_telemetry["current_page"] = page_idx
-        state.sync_alignment_gutter_lines(top_ln, bot_ln)
+        state.sync_alignment_gutter_lines(top_ln, bot_ln, character_tracking_mode=char_track_mode)
         marker_note = ""
         if cap_codescan_starts:
             first_cs = cap_codescan_starts[0]
@@ -450,6 +494,10 @@ class FrameAcquireNode(BaseDagNode):
                 "capture_ms": cap_duration_ms,
                 "top_line": top_ln,
                 "bottom_line": bot_ln,
+                "viewport_hash": viewport_hash,
+                "character_tracking_mode": char_track_mode,
+                "character_tracking_line": tracked_ln if char_track_mode else 0,
+                "is_wrapped_continuation": is_wrap_cont,
                 "detected_part_header": cap_part_header if cap_part_header else None,
                 "codescan_starts": cap_codescan_starts,
                 "codescan_ends": cap_codescan_ends,

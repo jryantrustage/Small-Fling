@@ -88,7 +88,7 @@ const BACKEND_WATCHDOG_INTERVAL_MS = Math.max(
 )
 const BACKEND_WATCHDOG_THRESHOLD = Math.max(
   1,
-  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_THRESHOLD || 3)
+  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_THRESHOLD || 5)
 )
 const BACKEND_WATCHDOG_COOLDOWN_MS = Math.max(
   2_000,
@@ -214,10 +214,14 @@ function probeBackendTcp(port) {
 }
 
 function hasActiveExternalBackendProcess() {
-  // 1. Check FastAPI supervisor state file (only when monitoring the standard port)
+  // 1. Check FastAPI supervisor state file (matching the monitored port)
+  const statePath =
+    BACKEND_PORT === 8000
+      ? FASTAPI_STATE_FILE
+      : path.join(LOG_DIR, `fastapi_supervisor_${BACKEND_PORT}.json`)
   try {
-    if (fs.existsSync(FASTAPI_STATE_FILE)) {
-      const state = JSON.parse(fs.readFileSync(FASTAPI_STATE_FILE, 'utf8'))
+    if (fs.existsSync(statePath)) {
+      const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
       if (Number(state?.port) === BACKEND_PORT) {
         if (isPidAlive(Number(state?.supervisor_pid)) || isPidAlive(Number(state?.child_pid))) {
           return true
@@ -228,16 +232,29 @@ function hasActiveExternalBackendProcess() {
     // ignore malformed or racing state file
   }
 
-  // 2. On Windows, verify no debugpy or standalone python server/main.py is mid-startup on standard port 8000
-  if (process.platform === 'win32' && BACKEND_PORT === 8000 && !process.env.SMALL_FLING_FASTAPI_SUPERVISOR_TARGET) {
+  // 2. On Windows, verify no debugpy, standalone python server/main.py, run_fastapi_server.py,
+  // or ports:clean server task is mid-startup. Use -EncodedCommand (UTF-16LE Base64) so
+  // PowerShell CLI argument parsing never strips quotes around -Filter or regex patterns.
+  const customPattern = process.env.SMALL_FLING_EXTERNAL_BACKEND_PATTERN || ''
+  const shouldInspectProcesses =
+    process.platform === 'win32' &&
+    (Boolean(customPattern) || (BACKEND_PORT === 8000 && !process.env.SMALL_FLING_FASTAPI_SUPERVISOR_TARGET))
+  if (shouldInspectProcesses) {
     try {
-      const psCmd =
-        "Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%'\" -ErrorAction SilentlyContinue | " +
-        "Where-Object { $_.CommandLine -match '(^|[\\\\/\\s\"\\x27])server[\\\\/]main\\.py|run_fastapi_server\\.py' } | " +
-        'Select-Object -First 1 -ExpandProperty ProcessId'
-      const res = spawnSync('powershell.exe', ['-NoProfile', '-Command', psCmd], {
+      const matchExpr =
+        customPattern ||
+        '(^|[\\\\/\\s"\'])server[\\\\/]main\\.py|run_fastapi_server\\.py|free_ports\\.ps1.*8000'
+      const escapedExpr = matchExpr.replace(/'/g, "''")
+      const psScript = [
+        `$pat = '${escapedExpr}'`,
+        "$procs = Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%' OR Name LIKE 'powershell%'\" -ErrorAction SilentlyContinue",
+        '$hit = $procs | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine -match $pat) } | Select-Object -First 1 -ExpandProperty ProcessId',
+        'if ($hit) { Write-Output $hit }',
+      ].join('; ')
+      const encoded = Buffer.from(psScript, 'utf16le').toString('base64')
+      const res = spawnSync('powershell.exe', ['-NoProfile', '-EncodedCommand', encoded], {
         encoding: 'utf8',
-        timeout: 4000,
+        timeout: 5000,
       })
       const foundPid = Number((res.stdout || '').trim())
       if (Number.isInteger(foundPid) && foundPid > 0) {

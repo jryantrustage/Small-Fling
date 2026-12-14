@@ -3298,7 +3298,12 @@ def sync_resume_frontier_state(
         char_track_anchor = ""
         char_track_target_anchor = ""
         char_track_win: List[str] = []
-        if last_frame and ((last_bot - last_top + 1) < 22 or "_wrap" in str(last_frame.get("frame_id") or "")):
+        if last_frame and (
+            (last_bot - last_top + 1) < 22
+            or "_wrap" in str(last_frame.get("frame_id") or "")
+            or bool(last_frame.get("character_tracking_mode"))
+            or bool(last_frame.get("is_wrapped_continuation"))
+        ):
             try:
                 import cv2 as _cv2
                 from ocr_engine import detect_line_wrap_state, find_gutter_numbers_cluster

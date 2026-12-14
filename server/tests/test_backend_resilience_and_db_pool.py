@@ -377,6 +377,64 @@ def test_vite_supervisor_watchdog_auto_heals_dead_fastapi_backend(tmp_path):
             )
 
 
+def test_vite_supervisor_watchdog_defers_when_external_debugpy_or_backend_starting(tmp_path):
+    """
+    Verifies hasActiveExternalBackendProcess() (via PowerShell -EncodedCommand) detects an
+    externally launching backend/debugpy process and does NOT spawn a colliding FastAPI supervisor.
+    """
+    if sys.platform != "win32":
+        pytest.skip("Windows PowerShell process-detection regression test")
+
+    vite_stub = tmp_path / "stub_vite.mjs"
+    vite_stub.write_text("setInterval(() => {}, 1000);\n", encoding="utf-8")
+    backend_stub = _write_stub_http_server(tmp_path / "stub_backend.py")
+    # Simulate a slow-starting debugpy / server/main.py process that has not bound the port yet
+    marker_token = f"small_fling_external_startup_{os.getpid()}_{int(time.time())}"
+    slow_external = tmp_path / f"{marker_token}.py"
+    slow_external.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    backend_port = _get_free_port()
+
+    ext_proc = subprocess.Popen(
+        [sys.executable, str(slow_external)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    vite_sup = None
+    try:
+        time.sleep(0.3)
+        env = os.environ.copy()
+        env["SMALL_FLING_VITE_SUPERVISOR_TARGET"] = str(vite_stub)
+        env["SMALL_FLING_AUTO_ENSURE_BACKEND"] = "1"
+        env["SMALL_FLING_BACKEND_PORT"] = str(backend_port)
+        env["SMALL_FLING_BACKEND_WATCHDOG_GRACE_MS"] = "200"
+        env["SMALL_FLING_BACKEND_WATCHDOG_INTERVAL_MS"] = "250"
+        env["SMALL_FLING_BACKEND_WATCHDOG_THRESHOLD"] = "2"
+        env["SMALL_FLING_FASTAPI_SUPERVISOR_TARGET"] = str(backend_stub)
+        env["SMALL_FLING_EXTERNAL_BACKEND_PATTERN"] = marker_token
+        env["SMALL_FLING_PYTHON"] = sys.executable
+
+        vite_sup = subprocess.Popen(
+            ["node", str(VITE_SUPERVISOR)],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+
+        # Wait past multiple watchdog ticks; watchdog MUST defer and leave backend_port unbound
+        time.sleep(2.5)
+        assert _wait_port_closed(backend_port, timeout_s=0.5), (
+            "Vite watchdog spawned a duplicate backend even though an external backend process was starting!"
+        )
+    finally:
+        if vite_sup is not None and vite_sup.poll() is None:
+            _kill_pid_tree(vite_sup.pid)
+        if ext_proc.poll() is None:
+            _kill_pid_tree(ext_proc.pid)
+
+
 def test_observation_ocr_actions_do_not_block_asyncio_event_loop(monkeypatch):
     """Verifies DetectTopLineAction offloads blocking OCR to asyncio.to_thread without stalling the loop."""
     import numpy as np

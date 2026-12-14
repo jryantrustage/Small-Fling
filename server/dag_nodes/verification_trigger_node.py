@@ -55,7 +55,7 @@ class VerificationTriggerNode(BaseDagNode):
         )
         n6_needs_check = (
             not eof_reached
-            and not (char_track_active and n6_info.get("reached") is True)
+            and not (char_track_active and n6_info.get("reached") is True and n6_info.get("advanced") is True)
             and (
                 n6_info.get("status") in ("error", "prevented")
                 or n6_info.get("reached") is not True

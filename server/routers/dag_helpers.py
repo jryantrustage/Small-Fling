@@ -448,7 +448,7 @@ async def recover_gutter_bounds_with_healing(
             )
 
     if top_ln > 0 and bot_ln >= top_ln:
-        if char_track_active:
+        if char_track_active and (tracked_ln < 25 or top_ln >= tracked_ln - 15):
             char_track_active = False
             state.orchestration_state["character_tracking_mode"] = False
             if "frame_ocr" in state.dag_state.get("nodes", {}):
@@ -911,8 +911,14 @@ async def align_viewport_for_auto_resume(
             dpi_factor, _ = await fetch_current_display_dpi_factor(active_serial, disp_id)
             cur_top, cur_bot = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
 
-        if cur_top == expected_top:
-            msg = f"🔄 Auto-Resume Verified: Line {expected_top:,} (last line {last_bot:,} + 1) is already at top of viewport ✔"
+        resume_char_mode = bool(state.orchestration_state.get("character_tracking_mode", False))
+        resume_char_line = int(state.orchestration_state.get("character_tracking_line") or last_bot or 1)
+        if cur_top == expected_top or (resume_char_mode and cur_top == 0):
+            msg = (
+                f"🔄 Auto-Resume Verified: Wrapped Character Tracking active on Line {resume_char_line:,} (0 gutter lines) ✔"
+                if (resume_char_mode and cur_top == 0)
+                else f"🔄 Auto-Resume Verified: Line {expected_top:,} (last line {last_bot:,} + 1) is already at top of viewport ✔"
+            )
             state.latest_telemetry["status_message"] = msg
             await emit_dag_telemetry_event(
                 category="PACER", message=msg, dag="position_navigation", node_id="frame_acquire", serial=active_serial
@@ -920,9 +926,10 @@ async def align_viewport_for_auto_resume(
             return {
                 "status": "already_aligned",
                 "expected_top": expected_top,
-                "actual_top": cur_top,
-                "actual_bottom": cur_bot,
+                "actual_top": resume_char_line if (resume_char_mode and cur_top == 0) else cur_top,
+                "actual_bottom": resume_char_line if (resume_char_mode and cur_top == 0) else cur_bot,
                 "last_bottom_line": last_bot,
+                "character_tracking_mode": resume_char_mode,
             }
 
         align_msg = (
@@ -954,9 +961,11 @@ async def align_viewport_for_auto_resume(
             display_id=disp_id,
             current_top=cur_top if cur_top > 0 else None,
             current_bottom=cur_bot if cur_bot > 0 else None,
-            use_page_keys=True,
+            use_page_keys=not resume_char_mode,
             max_attempts=18,
             caller_node="auto_resume",
+            character_tracking_mode=resume_char_mode,
+            character_tracking_line=resume_char_line if resume_char_mode else None,
         )
         if nav_res.get("snapshot_bytes") and len(nav_res["snapshot_bytes"]) >= 2000:
             with open(temp_calib, "wb") as f:
@@ -1893,12 +1902,30 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
         _save_dag2_loop_record(loop_idx, loop_start_ms, int(time.time() * 1000), max(1, int((time.perf_counter() - loop_t0) * 1000)), "error", loop_nodes, failed_node="frame_ocr", error_reason=err_msg)
         return {"status": "error", "group": "position_navigation", "node_id": "frame_ocr", "error": err_msg, "message": err_msg, "result": n5_res}
 
-    bot_ln = n5_res.get("bottom_line") or state.dag_state["nodes"].get("frame_ocr", {}).get("bottom_line") or 0
-    top_ln = n5_res.get("top_line") or state.dag_state["nodes"].get("frame_ocr", {}).get("top_line") or 1
+    f_ocr_state_n5 = state.dag_state["nodes"].get("frame_ocr", {})
+    bot_ln = n5_res.get("bottom_line") or f_ocr_state_n5.get("bottom_line") or 0
+    top_ln = n5_res.get("top_line") or f_ocr_state_n5.get("top_line") or 1
     if bot_ln > 0:
         opts["prev_bottom"] = bot_ln
         opts["cur_top"] = top_ln
         opts["target_top"] = bot_ln + 1
+    # Propagate authoritative wrap/character-tracking state from Node 5 -> Node 6 explicitly
+    n5_char_mode = bool(
+        n5_res.get("character_tracking_mode")
+        if n5_res.get("character_tracking_mode") is not None
+        else f_ocr_state_n5.get("character_tracking_mode", False)
+    )
+    opts["character_tracking_mode"] = n5_char_mode
+    opts["character_tracking_line"] = int(
+        n5_res.get("character_tracking_line")
+        or f_ocr_state_n5.get("character_tracking_line")
+        or (bot_ln if n5_char_mode else 0)
+    )
+    opts["bottom_text_anchor"] = str(f_ocr_state_n5.get("bottom_text_anchor") or state.orchestration_state.get("bottom_text_anchor") or "")
+    opts["target_top_text_anchor"] = str(f_ocr_state_n5.get("target_top_text_anchor") or state.orchestration_state.get("target_top_text_anchor") or "")
+    opts["bottom_anchor_window"] = list(f_ocr_state_n5.get("bottom_anchor_window") or state.orchestration_state.get("bottom_anchor_window") or [])
+    if n3_res.get("filename"):
+        opts["pre_scroll_image_filename"] = str(n3_res["filename"])
 
     # Node 5b: file_marker_detect (between 5. Line Pos Verify and 6. Pacer Down)
     n5b_res: Dict[str, Any] = {}
@@ -2305,6 +2332,8 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
             consecutive_recovery_attempts = 0
             max_recovery_attempts = 8
             advance_to_next_multipart = False
+            last_cycle_viewport_hash = ""
+            consecutive_stalled_viewport_cycles = 0
 
             while state.capture_loop_running:
                 is_headless = bool(getattr(state, "headless_mode", False) or state.dag_state.get("headless_mode"))
@@ -2319,6 +2348,29 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                         "node_id": state.dag_state.get("current_active_node") or "frame_acquire",
                         "error": "Cycle watchdog timeout (120s exceeded) — auto-resetting ADB focus & retrying"
                     }
+
+                # Stalled-Viewport Circuit Breaker: if two consecutive P2 cycles capture the exact same
+                # editor body (clock- & caret-immune viewport_hash) without EOF, immediately escalate to
+                # recovery instead of silently looping forever on an unchanged wrapped screen.
+                if res.get("status") == "success" and not res.get("node6", {}).get("eof_reached") and not res.get("node8", {}).get("is_complete"):
+                    cur_vhash = str(
+                        (res.get("node5") or {}).get("viewport_hash")
+                        or (res.get("node3") or {}).get("viewport_hash")
+                        or ""
+                    )
+                    if cur_vhash and cur_vhash == last_cycle_viewport_hash:
+                        consecutive_stalled_viewport_cycles += 1
+                        if consecutive_stalled_viewport_cycles >= 1:
+                            res = {
+                                "status": "error",
+                                "group": "position_navigation",
+                                "node_id": "arrow_down",
+                                "error": f"Stalled viewport detected: P2 captured identical editor body across consecutive cycles (viewport_hash={cur_vhash[:10]}).",
+                                "message": "Stalled viewport detected: editor did not scroll between P2 cycles",
+                            }
+                    else:
+                        last_cycle_viewport_hash = cur_vhash
+                        consecutive_stalled_viewport_cycles = 0
 
                 if res.get("status") in ("error", "prevented"):
                     failed_node = res.get("node_id") or "arrow_down"
@@ -2485,9 +2537,23 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                         )
 
                         if failed_node in ("arrow_down", "verification_trigger", "document_assemble") and n6_tgt > 0:
+                            rec_char_mode = bool(
+                                state.orchestration_state.get("character_tracking_mode")
+                                or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_mode")
+                            )
+                            rec_pre_bytes = None
+                            try:
+                                _tmp_rec = state.FRAMES_DIR / "dag_node3_capture_temp.png"
+                                if _tmp_rec.exists() and _tmp_rec.stat().st_size >= 1500:
+                                    rec_pre_bytes = _tmp_rec.read_bytes()
+                            except Exception:
+                                rec_pre_bytes = None
                             nav_rec = await navigate_to_target_top_line(
                                 target_top=int(n6_tgt), serial=active_serial, display_id=disp_id,
-                                use_page_keys=True, max_attempts=14, caller_node="loop_auto_recovery",
+                                use_page_keys=not rec_char_mode, max_attempts=14, caller_node="loop_auto_recovery",
+                                character_tracking_mode=rec_char_mode,
+                                pre_scroll_image_bytes=rec_pre_bytes if failed_node == "arrow_down" else None,
+                                require_forward_progress=bool(failed_node == "arrow_down"),
                             )
                             rec_top = int(nav_rec.get("actual_top") or 0)
                             rec_bot = int(nav_rec.get("actual_bottom") or 0)
@@ -2854,12 +2920,30 @@ async def execute_dag_group_position_navigation(serial: Optional[str] = None, pa
         position_group["status"] = "error"
         return {"status": "error", "group": "position_navigation", "node_id": "frame_ocr", "result": n5_res}
 
-    bot_ln = n5_res.get("bottom_line") or state.dag_state["nodes"].get("frame_ocr", {}).get("bottom_line") or 0
-    top_ln = n5_res.get("top_line") or state.dag_state["nodes"].get("frame_ocr", {}).get("top_line") or 1
+    f_ocr_state_n5 = state.dag_state["nodes"].get("frame_ocr", {})
+    bot_ln = n5_res.get("bottom_line") or f_ocr_state_n5.get("bottom_line") or 0
+    top_ln = n5_res.get("top_line") or f_ocr_state_n5.get("top_line") or 1
     if bot_ln > 0:
         opts["prev_bottom"] = bot_ln
         opts["cur_top"] = top_ln
         opts["target_top"] = bot_ln + 1
+    # Propagate authoritative wrap/character-tracking state from Node 5 -> Node 6 explicitly
+    n5_char_mode = bool(
+        n5_res.get("character_tracking_mode")
+        if n5_res.get("character_tracking_mode") is not None
+        else f_ocr_state_n5.get("character_tracking_mode", False)
+    )
+    opts["character_tracking_mode"] = n5_char_mode
+    opts["character_tracking_line"] = int(
+        n5_res.get("character_tracking_line")
+        or f_ocr_state_n5.get("character_tracking_line")
+        or (bot_ln if n5_char_mode else 0)
+    )
+    opts["bottom_text_anchor"] = str(f_ocr_state_n5.get("bottom_text_anchor") or state.orchestration_state.get("bottom_text_anchor") or "")
+    opts["target_top_text_anchor"] = str(f_ocr_state_n5.get("target_top_text_anchor") or state.orchestration_state.get("target_top_text_anchor") or "")
+    opts["bottom_anchor_window"] = list(f_ocr_state_n5.get("bottom_anchor_window") or state.orchestration_state.get("bottom_anchor_window") or [])
+    if n3_res.get("filename"):
+        opts["pre_scroll_image_filename"] = str(n3_res["filename"])
 
     n5b_res = await _call_run_single_dag_node("file_marker_detect", {
         **opts,

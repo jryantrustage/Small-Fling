@@ -209,17 +209,34 @@ class ArrowDownPagerNode(BaseDagNode):
         use_page_keys = bool(payload.get("use_page_keys", cfg.get("use_page_keys", True)))
         max_attempts = max(12, int(cfg.get("max_adjust_attempts", 12)))
 
-        # Only perform an open-loop initial step if running inside a fresh fast_loop cycle AND
-        # the viewport has not already been moved toward target_top by an earlier attempt/manual click.
+        # Capture the exact pre-scroll frame bytes so navigate_to_target_top_line and our post-scroll
+        # forward-progress invariant can deterministically verify that the editor body actually moved.
+        pre_scroll_snap = blackboard.current_image_bytes or blackboard.latest_frame_bytes
+        if not pre_scroll_snap:
+            pre_fn = payload.get("pre_scroll_image_filename")
+            pre_candidates = []
+            if pre_fn:
+                pre_candidates.append(state.FRAMES_DIR / str(pre_fn))
+            if blackboard.current_image_path:
+                pre_candidates.append(blackboard.current_image_path)
+            pre_candidates.append(state.FRAMES_DIR / "dag_node3_capture_temp.png")
+            for pre_path in pre_candidates:
+                if pre_path and pre_path.exists() and pre_path.stat().st_size >= 1500:
+                    try:
+                        pre_scroll_snap = pre_path.read_bytes()
+                        break
+                    except Exception:
+                        pass
+
+        # Inside a fresh fast_loop P2 capture cycle, Node 6 ALWAYS advances from the just-captured frame.
+        # Never skip scrolling based on stale prev_n6.new_top_line != cur_top mismatches!
         prev_n6 = state.dag_state["nodes"].get("arrow_down", {})
-        if char_track_mode and payload.get("fast_loop") and prev_n6.get("status") != "error":
+        if payload.get("fast_loop"):
             already_moved = False
         else:
             already_moved = (
-                not payload.get("fast_loop")
-                or prev_n6.get("status") == "error"
-                or state.latest_telemetry.get("current_top_line") == target_top
-                or (prev_n6.get("new_top_line") and prev_n6.get("new_top_line") != cur_top)
+                prev_n6.get("status") == "error"
+                or (not char_track_mode and state.latest_telemetry.get("current_top_line") == target_top)
             )
 
         total_arrows_pressed = 0
@@ -250,6 +267,8 @@ class ArrowDownPagerNode(BaseDagNode):
             bottom_text_anchor=bottom_text_anchor,
             target_top_text_anchor=target_top_text_anchor,
             bottom_anchor_window=bottom_anchor_window,
+            pre_scroll_image_bytes=pre_scroll_snap,
+            require_forward_progress=True,
         )
 
         snap_after = nav_res.get("snapshot_bytes")
@@ -321,11 +340,36 @@ class ArrowDownPagerNode(BaseDagNode):
         ):
             matched = True
 
+        # Hard Forward-Progress Verification: when advancing forward (not EOF), verify the editor body
+        # visually changed relative to pre_scroll_snap so Node 6 NEVER reports advanced=True on a frozen screen.
+        stall_reason = ""
+        if matched and not eof_reached and pre_scroll_snap and snap_after and (nav_char_mode or actual_top == cur_top):
+            try:
+                import cv2 as _cv2
+                import numpy as _np
+                from ocr_engine import editor_viewport_changed as _viewport_changed
+                pre_im = _cv2.imdecode(_np.frombuffer(pre_scroll_snap, _np.uint8), _cv2.IMREAD_COLOR)
+                aft_im = _cv2.imdecode(_np.frombuffer(snap_after, _np.uint8), _cv2.IMREAD_COLOR)
+                if pre_im is not None and aft_im is not None:
+                    v_changed, v_meta = _viewport_changed(pre_im, aft_im)
+                    if not v_changed:
+                        matched = False
+                        stall_reason = (
+                            f"Viewport remained visually identical after {total_arrows_pressed} arrows "
+                            f"(diff_px={v_meta.get('diff_px')}, changed_rows={v_meta.get('changed_rows')})"
+                        )
+            except Exception:
+                pass
+
         if not matched:
             error_msg = (
-                f"Navigation alignment blocked: Expected top Line {target_top} "
-                f"(previous page bottom {prev_bottom} + 1), but viewport settled at Line {actual_top or 'unknown'}. "
-                f"Halting capture to prevent gaps or duplicate pages."
+                f"Navigation stalled: {stall_reason}. Halting capture to trigger scroll recovery."
+                if stall_reason
+                else (
+                    f"Navigation alignment blocked: Expected top Line {target_top} "
+                    f"(previous page bottom {prev_bottom} + 1), but viewport settled at Line {actual_top or 'unknown'}. "
+                    f"Halting capture to prevent gaps or duplicate pages."
+                )
             )
             state.dag_state.setdefault("nodes", {}).setdefault("arrow_down", {}).update({
                 "status": "error",
