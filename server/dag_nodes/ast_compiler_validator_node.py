@@ -11,6 +11,7 @@ import asyncio
 import re
 import subprocess
 import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
@@ -226,6 +227,7 @@ class AstCompilerValidatorNode(BaseDagNode):
         "auto_heal_syntax_errors": True,
         "max_heal_attempts_per_file": 8,
         "max_image_reocr_lines_total": 40,
+        "max_heal_wall_seconds": 12.0,
         "validate_css_and_json": True,
     }
     config = default_config.copy()
@@ -288,14 +290,20 @@ class AstCompilerValidatorNode(BaseDagNode):
             from services.ocr_post_processor import auto_resolve_ocr_line, collect_declared_symbols
             declared_symbols = collect_declared_symbols(vfs_files)
             max_per_file = int(cfg.get("max_heal_attempts_per_file", 8))
+            max_heal_wall_s = float(cfg.get("max_heal_wall_seconds", 12.0))
+            t_heal_start = time.perf_counter()
 
             # Process files with fewest errors first (maximizes full-file compilation wins cleanly!)
             sorted_failing_files = sorted(diags_by_file.items(), key=lambda kv: len(kv[1]))
 
             for norm_path, file_diags in sorted_failing_files:
+                if (time.perf_counter() - t_heal_start) >= max_heal_wall_s:
+                    break
                 file_entry = files_by_norm[norm_path]
                 file_ext = str(file_entry.get("ext") or Path(norm_path).suffix or ".ts")
-                code_lines = (file_entry.get("content") or "").split("\n")
+                file_raw_content = file_entry.get("content") or ""
+                is_oversized_file = len(file_raw_content) > 120_000
+                code_lines = file_raw_content.split("\n")
                 start_md_line = int(file_entry.get("start_md_line", 0))
                 file_hmap = by_file_hmap.get(norm_path) or {}
                 attr_deltas = {
@@ -322,7 +330,7 @@ class AstCompilerValidatorNode(BaseDagNode):
                         break
 
                 for file_line, d in target_line_tasks[:max_per_file]:
-                    if cur_err_count == 0:
+                    if cur_err_count == 0 or (time.perf_counter() - t_heal_start) >= max_heal_wall_s:
                         break
                     if file_line in attempted_file_lines or not (1 <= file_line <= len(code_lines)):
                         continue
@@ -339,28 +347,30 @@ class AstCompilerValidatorNode(BaseDagNode):
                     bbox = h_rec.get("line_bbox") or d.get("bbox")
                     gbox = h_rec.get("gutter_bbox")
 
-                    img_path = _locate_frame_png_fast(fid)
-                    if not img_path and not fid:
+                    orig_line_txt = code_lines[file_line - 1]
+                    is_giant_line = len(orig_line_txt) > 2500
+                    img_path = None if is_giant_line else _locate_frame_png_fast(fid)
+                    if not is_giant_line and not img_path and not fid:
                         fid, img_path, bbox = _resolve_frame_and_bbox_for_md_line(
                             global_md_line, file_entry, project_id=part_pid or project_id
                         )
 
-                    orig_line_txt = code_lines[file_line - 1]
                     rc_cat, rc_summary, rc_proposed = _classify_root_cause(
-                        orig_line_txt, str(d.get("code") or ""), str(d.get("message") or ""), attr_deltas
+                        orig_line_txt[:500], str(d.get("code") or ""), str(d.get("message") or ""), attr_deltas
                     )
 
                     candidate_entries: List[Tuple[str, str]] = []  # (candidate_text, source_tag)
 
-                    # 2a. Symbol & pattern repair candidates first (zero I/O, microsecond speed)
-                    for sym_c in generate_ocr_symbol_repair_candidates(
-                        orig_line_txt, str(d.get("message") or ""), ext=file_ext, declared_symbols=declared_symbols
-                    ):
-                        if sym_c != orig_line_txt and not any(x[0] == sym_c for x in candidate_entries):
-                            candidate_entries.append((sym_c, "pattern_ast_heal"))
+                    # 2a. Symbol & pattern repair candidates first (skip for giant minified lines or >120KB files)
+                    if not is_giant_line and not is_oversized_file:
+                        for sym_c in generate_ocr_symbol_repair_candidates(
+                            orig_line_txt, str(d.get("message") or ""), ext=file_ext, declared_symbols=declared_symbols
+                        ):
+                            if sym_c != orig_line_txt and not any(x[0] == sym_c for x in candidate_entries):
+                                candidate_entries.append((sym_c, "pattern_ast_heal"))
 
                     # 2b. Source PNG Frame Crop Re-OCR when disk image exists (within fast run budget)
-                    if img_path and img_path.exists() and image_reocr_attempts < max_img_reocr_budget:
+                    if not is_giant_line and not is_oversized_file and img_path and img_path.exists() and image_reocr_attempts < max_img_reocr_budget:
                         image_reocr_attempts += 1
                         line_item = {
                             "line_number": gutter_ln,
@@ -465,8 +475,8 @@ class AstCompilerValidatorNode(BaseDagNode):
                             ),
                             "healed_via": applied_via if healed_this_line else "pending_crop_verify",
                             "resolved": healed_this_line,
-                            "before": orig_line_txt,
-                            "after": applied_cand if healed_this_line else orig_line_txt,
+                            "before": orig_line_txt if len(orig_line_txt) <= 320 else (orig_line_txt[:320] + "…"),
+                            "after": (applied_cand if healed_this_line else orig_line_txt)[:320] + ("…" if len(applied_cand if healed_this_line else orig_line_txt) > 320 else ""),
                             "attribute_deltas": attr_deltas,
                         })
 

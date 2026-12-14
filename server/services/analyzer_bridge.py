@@ -332,7 +332,8 @@ class AnalyzerBridge:
                 if not d.get("snippet") and f_meta.get("content"):
                     content_lines = str(f_meta["content"]).splitlines()
                     if 1 <= f_line <= len(content_lines):
-                        d["snippet"] = content_lines[f_line - 1]
+                        raw_snip = content_lines[f_line - 1]
+                        d["snippet"] = raw_snip if len(raw_snip) <= 320 else (raw_snip[:320] + "…")
 
                 d["file"] = d.get("file") or norm_p
                 d["line"] = f_line
@@ -377,27 +378,38 @@ class AnalyzerBridge:
         ) as tf:
             json.dump(payload, tf, ensure_ascii=False)
             temp_in_path = Path(tf.name)
+        temp_out_path = temp_in_path.with_name(f"{temp_in_path.stem}_out.json")
 
         try:
             proc = subprocess.run(
-                ["node", str(self.worker_path), "--input", str(temp_in_path)],
+                [
+                    "node",
+                    str(self.worker_path),
+                    "--input",
+                    str(temp_in_path),
+                    "--output",
+                    str(temp_out_path),
+                ],
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
                 timeout=30,
                 cwd=str(self.worker_path.parent.parent),
             )
-            out_line = (proc.stdout or "").strip()
-            if not out_line:
-                return {
-                    "status": "error",
-                    "error": (proc.stderr or "Empty output from ts_analyzer_worker.mjs").strip(),
-                    "total_files": len(files_map),
-                    "compilable_files": 0,
-                    "syntax_errors_count": 0,
-                    "diagnostics": [],
-                }
-            resp = json.loads(out_line.splitlines()[-1])
+            if temp_out_path.exists():
+                resp = json.loads(temp_out_path.read_text(encoding="utf-8"))
+            else:
+                out_line = (proc.stdout or "").strip()
+                if not out_line:
+                    return {
+                        "status": "error",
+                        "error": (proc.stderr or "Empty output from ts_analyzer_worker.mjs").strip(),
+                        "total_files": len(files_map),
+                        "compilable_files": 0,
+                        "syntax_errors_count": 0,
+                        "diagnostics": [],
+                    }
+                resp = json.loads(out_line.splitlines()[-1])
             return self._enrich_worker_response(resp, files_map, project_id=project_id, hierarchical_line_map=hierarchical_line_map)
         except Exception as e:
             return {
@@ -409,11 +421,12 @@ class AnalyzerBridge:
                 "diagnostics": [],
             }
         finally:
-            try:
-                if temp_in_path.exists():
-                    temp_in_path.unlink()
-            except Exception:
-                pass
+            for p_tmp in (temp_in_path, temp_out_path):
+                try:
+                    if p_tmp.exists():
+                        p_tmp.unlink()
+                except Exception:
+                    pass
 
     def validate_files_sync(
         self,

@@ -37,11 +37,11 @@ router = APIRouter(tags=["Projects"])
 
 @router.get("/api/projects")
 async def list_projects():
-    return db.get_projects()
+    return await asyncio.to_thread(db.get_projects)
 
 @router.get("/api/projects/active")
 async def get_active_project():
-    return db.get_active_project()
+    return await asyncio.to_thread(db.get_active_project)
 
 @router.post("/api/projects/active/reconcile-eof")
 async def reconcile_active_project_eof_endpoint(req: Request):

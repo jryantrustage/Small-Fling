@@ -1551,19 +1551,117 @@ def generate_enhanced_repair_candidates(
 # 6. Structured Diff Builder (with Inline Char Spans & Gutter Lineage)
 # ---------------------------------------------------------------------------
 
+_MAX_INLINE_DIFF_MID_CHARS = 600
+_MAX_DIFF_LINE_DISPLAY_CHARS = 2400
+_LONG_LINE_CONTEXT_CHARS = 180
+
+
+def _common_prefix_len_fast(a: str, b: str) -> int:
+    """C-speed O(N log N -> effectively O(N) via memcmp) common prefix length."""
+    lo, hi = 0, min(len(a), len(b))
+    if hi == 0 or a[0] != b[0]:
+        return 0
+    if a[:hi] == b[:hi]:
+        return hi
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[:mid] == b[:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _common_suffix_len_fast(a: str, b: str, max_len: int) -> int:
+    """C-speed common suffix length bounded by `max_len`."""
+    if max_len <= 0 or a[-1] != b[-1]:
+        return 0
+    if a[len(a) - max_len:] == b[len(b) - max_len:]:
+        return max_len
+    lo, hi = 0, max_len
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[len(a) - mid:] == b[len(b) - mid:]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _truncate_diff_line_preview(text: str, focus_start: int = 0, max_chars: int = _MAX_DIFF_LINE_DISPLAY_CHARS) -> str:
+    if len(text) <= max_chars:
+        return text
+    half = max_chars // 2
+    start = max(0, min(focus_start - 160, len(text) - max_chars))
+    end = min(len(text), start + max_chars)
+    prefix = f"…[{start} chars]…" if start > 0 else ""
+    suffix = f"…[+{len(text) - end} chars]" if end < len(text) else ""
+    return f"{prefix}{text[start:end]}{suffix}"
+
+
 def _inline_char_diff(before: str, after: str) -> List[Dict[str, str]]:
-    sm = difflib.SequenceMatcher(None, before, after, autojunk=False)
+    """
+    Fast, bounded inline character diff that NEVER hits O(N^2)/O(N^3) SequenceMatcher hangs
+    on giant minified/JSON lines (e.g. 937KB single-line bundles).
+    1. Trims identical prefix & suffix at C memcmp speed.
+    2. Runs exact SequenceMatcher only when the differing middle span is <= 600 chars.
+    3. Emits compact bounded context ops for huge minified lines so JSON stays fast & small.
+    """
+    before = before or ""
+    after = after or ""
+    if before == after:
+        if not before:
+            return []
+        return [{"type": "equal", "text": _truncate_diff_line_preview(before, 0, _MAX_DIFF_LINE_DISPLAY_CHARS)}]
+
+    is_huge_line = max(len(before), len(after)) > _MAX_DIFF_LINE_DISPLAY_CHARS
+    pref_len = _common_prefix_len_fast(before, after)
+    rem_max = min(len(before) - pref_len, len(after) - pref_len)
+    suff_len = _common_suffix_len_fast(before, after, rem_max) if rem_max > 0 else 0
+
+    b_end = len(before) - suff_len
+    a_end = len(after) - suff_len
+    mid_b = before[pref_len:b_end]
+    mid_a = after[pref_len:a_end]
+
     ops: List[Dict[str, str]] = []
-    for tag, i1, i2, j1, j2 in sm.get_opcodes():
-        if tag == "equal":
-            ops.append({"type": "equal", "text": before[i1:i2]})
-        elif tag == "delete":
-            ops.append({"type": "delete", "text": before[i1:i2]})
-        elif tag == "insert":
-            ops.append({"type": "insert", "text": after[j1:j2]})
-        elif tag == "replace":
-            ops.append({"type": "delete", "text": before[i1:i2]})
-            ops.append({"type": "insert", "text": after[j1:j2]})
+    if pref_len > 0:
+        if is_huge_line and pref_len > _LONG_LINE_CONTEXT_CHARS:
+            ops.append({"type": "equal", "text": f"…[{pref_len - _LONG_LINE_CONTEXT_CHARS} chars]…{before[pref_len - _LONG_LINE_CONTEXT_CHARS:pref_len]}"})
+        else:
+            ops.append({"type": "equal", "text": before[:pref_len]})
+
+    if len(mid_b) <= _MAX_INLINE_DIFF_MID_CHARS and len(mid_a) <= _MAX_INLINE_DIFF_MID_CHARS:
+        sm = difflib.SequenceMatcher(None, mid_b, mid_a, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                ops.append({"type": "equal", "text": mid_b[i1:i2]})
+            elif tag == "delete":
+                ops.append({"type": "delete", "text": mid_b[i1:i2]})
+            elif tag == "insert":
+                ops.append({"type": "insert", "text": mid_a[j1:j2]})
+            elif tag == "replace":
+                ops.append({"type": "delete", "text": mid_b[i1:i2]})
+                ops.append({"type": "insert", "text": mid_a[j1:j2]})
+    else:
+        # Huge differing middle span (e.g. multi-edit 100KB+ minified JSON): emit bounded summary without O(N^2) diff
+        if mid_b:
+            snippet_b = mid_b[:_MAX_INLINE_DIFF_MID_CHARS] + (
+                f"…[+{len(mid_b) - _MAX_INLINE_DIFF_MID_CHARS} chars]" if len(mid_b) > _MAX_INLINE_DIFF_MID_CHARS else ""
+            )
+            ops.append({"type": "delete", "text": snippet_b})
+        if mid_a:
+            snippet_a = mid_a[:_MAX_INLINE_DIFF_MID_CHARS] + (
+                f"…[+{len(mid_a) - _MAX_INLINE_DIFF_MID_CHARS} chars]" if len(mid_a) > _MAX_INLINE_DIFF_MID_CHARS else ""
+            )
+            ops.append({"type": "insert", "text": snippet_a})
+
+    if suff_len > 0:
+        if is_huge_line and suff_len > _LONG_LINE_CONTEXT_CHARS:
+            ops.append({"type": "equal", "text": f"{before[b_end:b_end + _LONG_LINE_CONTEXT_CHARS]}…[+{suff_len - _LONG_LINE_CONTEXT_CHARS} chars]"})
+        else:
+            ops.append({"type": "equal", "text": before[b_end:]})
+
     return ops
 
 
@@ -1600,6 +1698,9 @@ def build_file_diff_entry(
     for bf in b_fixes:
         fl = int(bf.get("file_line") or 1)
         lm = file_line_map.get(min(fl, max(1, len(fixed_lines)))) or {}
+        bf_before = bf.get("before", "") or ""
+        bf_after = bf.get("after", "") or ""
+        bf_pref = _common_prefix_len_fast(bf_before, bf_after) if max(len(bf_before), len(bf_after)) > _MAX_DIFF_LINE_DISPLAY_CHARS else 0
         changed_lines.append({
             "file_line": fl,
             "bundle_line": lm.get("bundle_line") or (int(file_entry.get("tag_start_md_line") or 0) + fl),
@@ -1611,9 +1712,9 @@ def build_file_diff_entry(
             "image_gutter_line": lm.get("image_gutter_line") or lm.get("bundle_line") or fl,
             "gutter_bbox": lm.get("gutter_bbox"),
             "line_bbox": lm.get("line_bbox"),
-            "before": bf.get("before", ""),
-            "after": bf.get("after", ""),
-            "inline_ops": _inline_char_diff(bf.get("before", ""), bf.get("after", "")),
+            "before": _truncate_diff_line_preview(bf_before, bf_pref),
+            "after": _truncate_diff_line_preview(bf_after, bf_pref),
+            "inline_ops": _inline_char_diff(bf_before, bf_after),
             "rules": [bf.get("rule_id", "BOUNDARY_CLEANUP")],
             "categories": ["boundary_cleanup"],
             "descriptions": [bf.get("description", "Boundary cleanup")],
@@ -1639,6 +1740,8 @@ def build_file_diff_entry(
             f"AST Compile Heal: {h.get('diagnostic_message', 'syntax fixed')}" for h in ast_items
         ]
         stage = "pre_compile+ast" if (pre_fixes and ast_items) else ("ast_compile_heal" if ast_items else "pre_compile")
+        is_huge = max(len(orig_ln), len(fixed_ln)) > _MAX_DIFF_LINE_DISPLAY_CHARS
+        focus_pos = _common_prefix_len_fast(orig_ln, fixed_ln) if is_huge else 0
         changed_lines.append({
             "file_line": file_ln,
             "bundle_line": lm.get("bundle_line") or (int(file_entry.get("start_md_line") or 0) + file_ln),
@@ -1650,8 +1753,11 @@ def build_file_diff_entry(
             "image_gutter_line": lm.get("image_gutter_line") or lm.get("bundle_line") or file_ln,
             "gutter_bbox": lm.get("gutter_bbox"),
             "line_bbox": lm.get("line_bbox"),
-            "before": orig_ln,
-            "after": fixed_ln,
+            "before": _truncate_diff_line_preview(orig_ln, focus_pos),
+            "after": _truncate_diff_line_preview(fixed_ln, focus_pos),
+            "before_truncated": is_huge,
+            "before_length": len(orig_ln),
+            "after_length": len(fixed_ln),
             "inline_ops": _inline_char_diff(orig_ln, fixed_ln),
             "rules": rules or ["OCR_POST_FIX"],
             "categories": cats or ["delimiters_brackets"],
@@ -1660,16 +1766,22 @@ def build_file_diff_entry(
             "stage": stage,
         })
 
-    unified = list(
-        difflib.unified_diff(
-            raw_lines,
-            fixed_lines,
+    # Guard unified_diff against multi-MB single lines or massive files
+    unified: List[str] = []
+    if changed_lines and (len(raw_lines) + len(fixed_lines)) <= 20000:
+        safe_raw = [ln if len(ln) <= 1000 else f"{ln[:1000]}…[+{len(ln) - 1000} chars]" for ln in raw_lines]
+        safe_fixed = [ln if len(ln) <= 1000 else f"{ln[:1000]}…[+{len(ln) - 1000} chars]" for ln in fixed_lines]
+        for u_ln in difflib.unified_diff(
+            safe_raw,
+            safe_fixed,
             fromfile=f"ocr_raw/{file_entry.get('renamed_from') or norm_path}",
             tofile=f"vfs_corrected/{norm_path}",
             lineterm="",
             n=2,
-        )
-    )
+        ):
+            unified.append(u_ln)
+            if len(unified) >= 400:
+                break
 
     first_lm = next(iter(file_line_map.values()), {})
     return {

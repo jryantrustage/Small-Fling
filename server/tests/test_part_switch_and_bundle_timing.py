@@ -561,3 +561,122 @@ def test_multi_bundle_precision_timing_lifecycle_and_delay_logging(monkeypatch, 
             assert ep_diag["bundle_timeline"]["bundle_id"] == bid
 
     asyncio.run(check_endpoints())
+
+
+def test_inline_char_diff_and_accuracy_verifier_handle_1mb_minified_line_fast():
+    """
+    Guards against the O(N^2)/O(N^3) difflib.SequenceMatcher hang reproduced on
+    InsuranceApp_impact_part7.md (which contains a 937,006-char single-line JSON entry).
+    """
+    from services.ocr_post_processor import _inline_char_diff, build_file_diff_entry
+    from services.accuracy_verifier import calculate_character_fidelity
+
+    chunk = '{"questionType":"component","code":"Med01","text":"Chronic Disease"},'
+    # Build ~950KB single line with localized edits AND widely separated edits
+    huge_before = "[" + (chunk * 14000) + '{"end":true}]'
+    assert len(huge_before) > 900_000
+    huge_after_local = huge_before[:500000] + "FIXED_TOKEN" + huge_before[500011:]
+    huge_after_wide = huge_before[:100] + "EDIT_A" + huge_before[106:-100] + "EDIT_B" + huge_before[-94:]
+
+    t0 = time.perf_counter()
+    ops_local = _inline_char_diff(huge_before, huge_after_local)
+    ops_wide = _inline_char_diff(huge_before, huge_after_wide)
+    diff_entry = build_file_diff_entry(
+        file_entry={"normalized_path": "data/huge.json", "ext": ".json", "start_md_line": 10},
+        raw_content=huge_before,
+        fixed_content=huge_after_wide,
+        file_line_map={},
+        line_fixes_by_ln={},
+    )
+    acc_local, discs_local = calculate_character_fidelity(huge_after_local, huge_before)
+    acc_wide, discs_wide = calculate_character_fidelity(huge_after_wide, huge_before)
+    elapsed = time.perf_counter() - t0
+
+    assert elapsed < 1.5, f"Huge-line diff & fidelity took {elapsed:.2f}s (expected <1.5s)"
+    assert any(op["type"] == "insert" and "FIXED_TOKEN" in op["text"] for op in ops_local)
+    assert any(op["type"] in ("delete", "insert") for op in ops_wide)
+    assert diff_entry["changed_lines_count"] == 1
+    cl = diff_entry["changed_lines"][0]
+    assert cl["before_truncated"] is True
+    assert len(cl["before"]) < 3000 and len(cl["after"]) < 3000
+    assert acc_local > 99.0 and len(discs_local) >= 1
+    assert acc_wide > 99.0 and len(discs_wide) >= 1
+
+
+def test_ts_analyzer_worker_handles_1mb_corrupted_json_without_timeout():
+    """
+    Guards against the 30s Node worker timeout caused by embedding a 937KB line snippet
+    into thousands of cascading JSON parseDiagnostics.
+    """
+    from services.analyzer_bridge import analyzer_bridge
+
+    bad_chunk = '{"k":"v", "bad" 1},'
+    huge_corrupted_json = "[" + (bad_chunk * 48000) + "]"
+    assert len(huge_corrupted_json) > 900_000
+
+    t0 = time.perf_counter()
+    res = analyzer_bridge.validate_files_sync(
+        [{"path": "data/corrupted_huge.json", "normalized_path": "data/corrupted_huge.json", "ext": ".json", "content": huge_corrupted_json, "start_md_line": 1}],
+        include_semantic_in_diagnostics=False,
+        syntactic_only=True,
+    )
+    elapsed = time.perf_counter() - t0
+
+    assert res.get("status") == "ok", f"Worker failed: {res.get('error')}"
+    assert elapsed < 8.0, f"Worker took {elapsed:.2f}s on 900KB corrupted JSON (expected <8s)"
+    diags = res.get("diagnostics") or []
+    assert 1 <= len(diags) <= 120
+    assert all(len(str(d.get("snippet") or "")) <= 340 for d in diags)
+
+
+def test_p3_post_capture_analyzer_single_flight_coalesces_concurrent_requests(monkeypatch, tmp_path):
+    """
+    Verifies concurrent calls to execute_dag_group_post_capture_analyzer for the same
+    project_id coalesce onto a single in-flight execution instead of launching duplicate
+    runs and records P3_ANALYZER_PARSE timing telemetry.
+    """
+    _isolate_db(monkeypatch, tmp_path)
+    _isolate_timing_storage(monkeypatch, tmp_path)
+
+    import routers.dag_helpers as dh
+
+    monkeypatch.setattr(dh, "_inflight_p3_analyzer_tasks", {})
+    call_counts = {"markdown_tag_parser": 0, "ast_compiler_validator": 0, "sandbox_ide": 0}
+
+    async def fake_run_node(node_id: str, payload: dict):
+        call_counts[node_id] = call_counts.get(node_id, 0) + 1
+        await asyncio.sleep(0.15)
+        return {"status": "success", "node_id": node_id, "vfs_files_count": 3}
+
+    async def run_concurrent():
+        with (
+            patch.object(dh, "_call_run_single_dag_node", side_effect=fake_run_node),
+            patch.object(dh, "emit_dag_telemetry_event", new_callable=AsyncMock),
+            patch.object(state, "is_edge_connected", return_value=True),
+            patch.object(state.ws_manager, "broadcast", new_callable=AsyncMock),
+            patch.object(
+                dh,
+                "_get_active_bundle_timing_ctx",
+                return_value={
+                    "bundle_id": "bundle_p3_sf",
+                    "bundle_name": "P3SingleFlight",
+                    "part_number": 1,
+                    "total_parts": 1,
+                    "file_name": "P3SingleFlight_part1.md",
+                    "project_id": "proj_sf",
+                },
+            ),
+        ):
+            results = await asyncio.gather(
+                *[dh.execute_dag_group_post_capture_analyzer(project_id="proj_sf") for _ in range(5)]
+            )
+            assert all(r["status"] == "success" and r["project_id"] == "proj_sf" for r in results)
+
+    asyncio.run(run_concurrent())
+    assert call_counts == {"markdown_tag_parser": 1, "ast_compiler_validator": 1, "sandbox_ide": 1}
+
+    tl = btt.get_bundle_timeline("bundle_p3_sf")
+    p1 = next((p for p in tl["parts"] if p["part_number"] == 1), None)
+    assert p1 is not None
+    assert any(pr["process_name"] == "P3_ANALYZER_PARSE" and pr["status"] == "completed" for pr in p1["processes"])
+

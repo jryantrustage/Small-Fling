@@ -3211,14 +3211,15 @@ async def execute_dag_group_verify_assemble(serial: Optional[str] = None, payloa
     }
 
 
-async def execute_dag_group_post_capture_analyzer(
-    project_id: Optional[str] = None,
-    payload: Optional[Dict[str, Any]] = None,
+_inflight_p3_analyzer_tasks: Dict[str, asyncio.Task] = {}
+
+
+async def _execute_dag_group_post_capture_analyzer_impl(
+    pid: str,
+    payload: Dict[str, Any],
 ) -> Dict[str, Any]:
-    payload = dict(payload or {})
-    pid = project_id or payload.get("project_id") or state.get_current_project_id() or "default"
-    payload["project_id"] = pid
-    payload.setdefault("allow_concurrent", True)
+    t_p3_start = time.perf_counter()
+    p3_start_ms = int(time.time() * 1000)
 
     analyzer_group = state.dag_state.setdefault("groups", {}).setdefault("post_capture_analyzer", {
         "id": "post_capture_analyzer",
@@ -3235,9 +3236,32 @@ async def execute_dag_group_post_capture_analyzer(
         category="SYSTEM", message="Running Post-Capture Analyzer DAG Group (Nodes 10 → 11 → 12)...", dag="post_capture_analyzer"
     )
 
+    def _record_p3_timing(status_val: str, err_msg: Optional[str] = None, vfs_cnt: int = 0) -> None:
+        try:
+            from services.bundle_timing_telemetry import record_bundle_process
+            tctx = _get_active_bundle_timing_ctx(project_id=pid)
+            record_bundle_process(
+                bundle_id=tctx["bundle_id"],
+                bundle_name=tctx["bundle_name"],
+                part_number=tctx["part_number"],
+                total_parts=tctx["total_parts"],
+                file_name=tctx["file_name"],
+                project_id=pid,
+                process_name="P3_ANALYZER_PARSE",
+                started_at_ms=p3_start_ms,
+                ended_at_ms=int(time.time() * 1000),
+                duration_ms=max(1, int((time.perf_counter() - t_p3_start) * 1000)),
+                status=status_val,
+                error_reason=err_msg,
+                details={"vfs_files_count": vfs_cnt},
+            )
+        except Exception:
+            pass
+
     n10_res = await _call_run_single_dag_node("markdown_tag_parser", payload)
     if n10_res.get("status") == "error":
         analyzer_group["status"] = "error"
+        _record_p3_timing("error", str(n10_res.get("error") or n10_res.get("message") or "Node 10 error"))
         return {
             "status": "error", "group": "post_capture_analyzer", "node_id": "markdown_tag_parser",
             "result": n10_res, "error": n10_res.get("error") or n10_res.get("message"),
@@ -3250,6 +3274,7 @@ async def execute_dag_group_post_capture_analyzer(
         n11_res = await _call_run_single_dag_node("ast_compiler_validator", payload)
         if n11_res.get("status") == "error":
             analyzer_group["status"] = "error"
+            _record_p3_timing("error", str(n11_res.get("error") or n11_res.get("message") or "Node 11 error"))
             return {
                 "status": "error", "group": "post_capture_analyzer", "node_id": "ast_compiler_validator",
                 "node10": n10_res, "result": n11_res, "error": n11_res.get("error") or n11_res.get("message"),
@@ -3259,6 +3284,7 @@ async def execute_dag_group_post_capture_analyzer(
             n12_res = await _call_run_single_dag_node("sandbox_ide", payload)
             if n12_res.get("status") == "error":
                 analyzer_group["status"] = "error"
+                _record_p3_timing("error", str(n12_res.get("error") or n12_res.get("message") or "Node 12 error"))
                 return {
                     "status": "error", "group": "post_capture_analyzer", "node_id": "sandbox_ide",
                     "node10": n10_res, "node11": n11_res, "result": n12_res,
@@ -3267,6 +3293,7 @@ async def execute_dag_group_post_capture_analyzer(
 
     analyzer_group["status"] = "completed"
     ws_data = (getattr(state, "analyzer_workspaces", {}) or {}).get(pid) or {}
+    _record_p3_timing("completed", None, len(ws_data.get("vfs_files") or []))
     dual_scores_full = ws_data.get("ocr_and_correction_scores") or (n11_res or {}).get("ocr_and_correction_scores") or (n10_res or {}).get("ocr_and_correction_scores") or {}
     dual_scores_slim = {k: v for k, v in dual_scores_full.items() if k != "per_file_scores"} if isinstance(dual_scores_full, dict) else {}
     attr_audit_raw = ws_data.get("bundle_attribute_audit") or {}
@@ -3317,6 +3344,33 @@ async def execute_dag_group_post_capture_analyzer(
         "root_cause_analyses_count": len(ws_data.get("root_cause_analyses") or []),
         "workspace_endpoint": f"/api/analyzer/workspace/{pid}",
     }
+
+
+async def execute_dag_group_post_capture_analyzer(
+    project_id: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Runs P3 Post-Capture Analyzer (Nodes 10 -> 11 -> 12) with single-flight coalescing per project_id.
+    Concurrent requests for the same project (e.g. GET /api/analyzer/workspace + POST /post_capture_analyzer/run
+    or user retries) share the single in-flight task instead of multiplying RAM/CPU/GIL pressure.
+    """
+    payload = dict(payload or {})
+    pid = project_id or payload.get("project_id") or state.get_current_project_id() or "default"
+    payload["project_id"] = pid
+    payload.setdefault("allow_concurrent", True)
+
+    existing_task = _inflight_p3_analyzer_tasks.get(pid)
+    if existing_task is not None and not existing_task.done():
+        return await asyncio.shield(existing_task)
+
+    task = asyncio.create_task(_execute_dag_group_post_capture_analyzer_impl(pid, payload))
+    _inflight_p3_analyzer_tasks[pid] = task
+    try:
+        return await asyncio.shield(task)
+    finally:
+        if _inflight_p3_analyzer_tasks.get(pid) is task and task.done():
+            _inflight_p3_analyzer_tasks.pop(pid, None)
 
 
 async def transition_to_next_multipart_project(

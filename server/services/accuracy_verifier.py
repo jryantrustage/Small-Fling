@@ -18,6 +18,82 @@ AUDIT_CACHE_FILE = Path(__file__).parent.parent / "data" / "dag2_accuracy_audit.
 
 CODE_SYMBOLS = set("|_\\/[]{}(),;:\"'<>+-=*&%$#@!~`^?")
 
+_MAX_SEQMATCH_LINE_CHARS = 2500
+
+
+def _fast_common_prefix_len(a: str, b: str) -> int:
+    lo, hi = 0, min(len(a), len(b))
+    if hi == 0 or a[0] != b[0]:
+        return 0
+    if a[:hi] == b[:hi]:
+        return hi
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[:mid] == b[:mid]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _fast_common_suffix_len(a: str, b: str, max_len: int) -> int:
+    if max_len <= 0 or a[-1] != b[-1]:
+        return 0
+    if a[len(a) - max_len:] == b[len(b) - max_len:]:
+        return max_len
+    lo, hi = 0, max_len
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if a[len(a) - mid:] == b[len(b) - mid:]:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def _safe_line_ratio_and_opcodes(ref_str: str, ocr_str: str) -> Tuple[float, List[Tuple[str, int, int, int, int]]]:
+    """Bounded O(N)-safe similarity ratio + opcodes that never hangs on 100KB+ minified lines."""
+    if ref_str == ocr_str:
+        return 1.0, [("equal", 0, len(ref_str), 0, len(ocr_str))]
+    if max(len(ref_str), len(ocr_str)) <= _MAX_SEQMATCH_LINE_CHARS:
+        m = difflib.SequenceMatcher(None, ref_str, ocr_str)
+        return m.ratio(), m.get_opcodes()
+    pref = _fast_common_prefix_len(ref_str, ocr_str)
+    rem = min(len(ref_str) - pref, len(ocr_str) - pref)
+    suff = _fast_common_suffix_len(ref_str, ocr_str, rem) if rem > 0 else 0
+    r_end = len(ref_str) - suff
+    o_end = len(ocr_str) - suff
+    mid_r = ref_str[pref:r_end]
+    mid_o = ocr_str[pref:o_end]
+    if max(len(mid_r), len(mid_o)) <= _MAX_SEQMATCH_LINE_CHARS:
+        m = difflib.SequenceMatcher(None, mid_r, mid_o)
+        matched_mid = sum(blk.size for blk in m.get_matching_blocks())
+        total_len = max(1, len(ref_str) + len(ocr_str))
+        ratio = (2.0 * (pref + suff + matched_mid)) / total_len
+        ops: List[Tuple[str, int, int, int, int]] = []
+        if pref > 0:
+            ops.append(("equal", 0, pref, 0, pref))
+        for tag, i1, i2, j1, j2 in m.get_opcodes():
+            ops.append((tag, pref + i1, pref + i2, pref + j1, pref + j2))
+        if suff > 0:
+            ops.append(("equal", r_end, len(ref_str), o_end, len(ocr_str)))
+        return ratio, ops
+    # Truly massive differing span (e.g. 937KB minified JSON): use linear O(N) quick estimate
+    from collections import Counter
+    rc = Counter(mid_r)
+    oc = Counter(mid_o)
+    shared = sum((rc & oc).values())
+    total_len = max(1, len(ref_str) + len(ocr_str))
+    ratio = min(1.0, (2.0 * (pref + suff + shared)) / total_len)
+    ops = []
+    if pref > 0:
+        ops.append(("equal", 0, pref, 0, pref))
+    ops.append(("replace", pref, r_end, pref, o_end))
+    if suff > 0:
+        ops.append(("equal", r_end, len(ref_str), o_end, len(ocr_str)))
+    return ratio, ops
+
+
 def calculate_character_fidelity(ocr_text: str, ref_text: str) -> Tuple[float, List[Dict[str, Any]]]:
     """
     Computes character-level accuracy percentage and pinpoints character discrepancies.
@@ -28,15 +104,15 @@ def calculate_character_fidelity(ocr_text: str, ref_text: str) -> Tuple[float, L
     if ocr_str == ref_str:
         return 100.0, []
         
-    matcher = difflib.SequenceMatcher(None, ref_str, ocr_str)
-    ratio = round(matcher.ratio() * 100, 1)
+    raw_ratio, raw_ops = _safe_line_ratio_and_opcodes(ref_str, ocr_str)
+    ratio = round(raw_ratio * 100, 1)
     
     discrepancies = []
-    for tag, i1, i2, j1, j2 in matcher.get_opcodes():
+    for tag, i1, i2, j1, j2 in raw_ops:
         if tag == "equal":
             continue
-        expected = ref_str[i1:i2]
-        got = ocr_str[j1:j2]
+        expected = ref_str[i1:i2][:240]
+        got = ocr_str[j1:j2][:240]
         dtype = "substitution" if tag == "replace" else ("missing" if tag == "delete" else "extra")
         discrepancies.append({
             "type": dtype,
@@ -45,6 +121,8 @@ def calculate_character_fidelity(ocr_text: str, ref_text: str) -> Tuple[float, L
             "ocr_char": got,
             "description": f"{dtype.capitalize()}: expected '{expected}' but got '{got}'"
         })
+        if len(discrepancies) >= 100:
+            break
         
     return ratio, discrepancies
 
@@ -964,12 +1042,16 @@ def score_against_reference_markdown(
                 syntax_totals[cat] += denom
                 if r_list == o_list:
                     syntax_matched[cat] += float(denom)
+                elif denom > _MAX_SEQMATCH_LINE_CHARS:
+                    from collections import Counter as _TokCounter
+                    matched_cnt = sum((_TokCounter(r_list) & _TokCounter(o_list)).values())
+                    syntax_matched[cat] += float(matched_cnt)
                 else:
                     tok_matcher = difflib.SequenceMatcher(None, r_list, o_list)
                     matched_cnt = sum(block.size for block in tok_matcher.get_matching_blocks())
                     syntax_matched[cat] += float(matched_cnt)
 
-        # 5. SequenceMatcher ratio & opcodes for mismatched lines
+        # 5. SequenceMatcher ratio & opcodes for mismatched lines (bounded for giant single lines)
         if is_exact:
             total_char_ratios += 1.0
             if hasattr(state, "document_lines") and ln in state.document_lines:
@@ -979,10 +1061,10 @@ def score_against_reference_markdown(
                     existing_ml.meta["ground_truth_verified"] = True
                     existing_ml.meta.pop("failure_category", None)
         else:
-            matcher = difflib.SequenceMatcher(None, ref_txt, ocr_txt)
-            ratio = round(matcher.ratio(), 4)
+            raw_ratio, raw_opcodes = _safe_line_ratio_and_opcodes(ref_txt, ocr_txt)
+            ratio = round(raw_ratio, 4)
             total_char_ratios += ratio
-            opcodes = [list(op) for op in matcher.get_opcodes()]
+            opcodes = [list(op) for op in raw_opcodes[:200]]
             failure_cat = classify_mismatch_failure_category(
                 ocr_txt=ocr_txt,
                 ref_txt=ref_txt,

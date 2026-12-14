@@ -165,10 +165,34 @@ function getScriptKindForExt(ext) {
   return ts.ScriptKind.TS;
 }
 
-function getLineSnippet(content, lineOneBased) {
-  const lines = String(content ?? "").split(/\r?\n/);
-  const idx = Math.max(0, Math.min(lines.length - 1, (lineOneBased || 1) - 1));
-  return lines[idx] !== undefined ? lines[idx] : "";
+const MAX_SNIPPET_CHARS = 320;
+const MAX_DIAGNOSTICS_PER_FILE = 120;
+
+function getLineSnippet(content, lineOneBased, colOneBased = 1) {
+  const str = String(content ?? "");
+  const targetIdx = Math.max(0, (lineOneBased || 1) - 1);
+  // Locate line boundaries via indexOf without re-splitting megabyte strings per diagnostic
+  let start = 0;
+  let curLine = 0;
+  while (curLine < targetIdx) {
+    const nl = str.indexOf("\n", start);
+    if (nl === -1) return "";
+    start = nl + 1;
+    curLine++;
+  }
+  let end = str.indexOf("\n", start);
+  if (end === -1) end = str.length;
+  if (end > start && str.charCodeAt(end - 1) === 13) end--;
+  const lineLen = end - start;
+  if (lineLen <= MAX_SNIPPET_CHARS) {
+    return str.slice(start, end);
+  }
+  const col0 = Math.max(0, Math.min(lineLen, (colOneBased || 1) - 1));
+  const winStart = Math.max(0, Math.min(col0 - 100, lineLen - MAX_SNIPPET_CHARS));
+  const winEnd = Math.min(lineLen, winStart + MAX_SNIPPET_CHARS);
+  const pre = winStart > 0 ? "…" : "";
+  const suf = winEnd < lineLen ? "…" : "";
+  return pre + str.slice(start + winStart, start + winEnd) + suf;
 }
 
 function formatDiagnosticEntry({
@@ -189,7 +213,7 @@ function formatDiagnosticEntry({
   const safeCol = Math.max(1, Number(column || 1));
   const startMd = Number(startMdLine || 0);
   const globalMdLine = startMd > 0 ? startMd + safeLine : safeLine;
-  const snippet = getLineSnippet(content, safeLine);
+  const snippet = getLineSnippet(content, safeLine, safeCol);
   const fids = Array.isArray(frameIds) ? frameIds : [];
 
   return {
@@ -362,9 +386,19 @@ function validateCssContent(meta) {
  */
 function validateJsonContent(meta) {
   const diagnostics = [];
-  const sf = ts.parseJsonText(meta.normRel || meta.rawPath, String(meta.content ?? ""));
+  const rawStr = String(meta.content ?? "");
+  // Fast path: valid JSON needs no TS AST parse overhead (especially for 1MB minified JSON files)
+  try {
+    JSON.parse(rawStr);
+    return diagnostics;
+  } catch {
+    // Fall through to TypeScript parseJsonText for precise line/col diagnostics
+  }
+  const sf = ts.parseJsonText(meta.normRel || meta.rawPath, rawStr);
   const parseDiags = sf.parseDiagnostics || [];
-  for (const d of parseDiags) {
+  const limit = Math.min(parseDiags.length, MAX_DIAGNOSTICS_PER_FILE);
+  for (let idx = 0; idx < limit; idx++) {
+    const d = parseDiags[idx];
     const pos = typeof d.start === "number" ? d.start : 0;
     const lc = sf.getLineAndCharacterOfPosition(pos);
     const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
@@ -380,7 +414,7 @@ function validateJsonContent(meta) {
         message: msg,
         startMdLine: meta.start_md_line,
         frameIds: meta.frame_ids,
-        content: meta.content,
+        content: rawStr,
         sourceType: "syntactic",
       })
     );
@@ -484,7 +518,10 @@ function validateVfsFiles(payload) {
     }
   }
 
-  vfs.fromJSON(jsonVolumeInit);
+  const syntacticOnly = payload.syntactic_only === true || payload.include_semantic_in_diagnostics === false;
+  if (!syntacticOnly) {
+    vfs.fromJSON(jsonVolumeInit);
+  }
 
   // Build CompilerOptions from payload.tsconfig (if provided) + defaults
   const rawTsConfig = payload.tsconfig && typeof payload.tsconfig === "object" ? payload.tsconfig : {};
@@ -586,8 +623,6 @@ function validateVfsFiles(payload) {
     return false;
   }
 
-  const syntacticOnly = payload.syntactic_only === true || payload.include_semantic_in_diagnostics === false;
-
   if (tsFileNames.length > 1) {
     if (syntacticOnly) {
       // Ultra-fast AST syntactic validation without loading lib.*.d.ts / node_modules or building full Program!
@@ -600,7 +635,9 @@ function validateVfsFiles(payload) {
         const parseDiags = sf.parseDiagnostics || [];
         const fileSyntacticDiags = [];
 
-        for (const d of parseDiags) {
+        const diagLimit = Math.min(parseDiags.length, MAX_DIAGNOSTICS_PER_FILE);
+        for (let di = 0; di < diagLimit; di++) {
+          const d = parseDiags[di];
           const pos = typeof d.start === "number" ? d.start : 0;
           const lc = sf.getLineAndCharacterOfPosition(pos);
           const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
