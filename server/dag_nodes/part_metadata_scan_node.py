@@ -268,6 +268,8 @@ class PartMetadataScanNode(BaseDagNode):
                     except Exception:
                         pass
 
+                part_meta_st_ms = int(time.time() * 1000)
+                part_meta_t0 = time.perf_counter()
                 hdr_res = await inspect_part_header_with_retry(
                     serial=serial,
                     display_id=disp_id,
@@ -280,6 +282,27 @@ class PartMetadataScanNode(BaseDagNode):
                     on_attempt_cb=_on_attempt,
                     scan_codescan_index=bool(cfg.get("scan_codescan_index", True)),
                 )
+                try:
+                    from services.bundle_timing_telemetry import record_bundle_process
+                    record_bundle_process(
+                        bundle_id=bundle_id,
+                        bundle_name=bundle_name,
+                        part_number=pno,
+                        total_parts=total_parts,
+                        file_name=p_fn,
+                        process_name="P0_PART_METADATA_SCAN",
+                        started_at_ms=part_meta_st_ms,
+                        ended_at_ms=int(time.time() * 1000),
+                        duration_ms=max(1, int((time.perf_counter() - part_meta_t0) * 1000)),
+                        status="completed" if hdr_res.get("success") else "error",
+                        error_reason=None if hdr_res.get("success") else f"Header scan incomplete after {hdr_res.get('attempts', 1)} attempt(s)",
+                        details={
+                            "attempts": int(hdr_res.get("attempts") or 1),
+                            "codescan_index_count": len(hdr_res.get("codescan_index") or []),
+                        },
+                    )
+                except Exception:
+                    pass
 
                 attempts_used = int(hdr_res.get("attempts") or 1)
                 if attempts_used > 1:

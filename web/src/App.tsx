@@ -253,6 +253,21 @@ function AppContent() {
   const lastProxyRecoveryProbeRef = useRef<number>(0);
   const pollTickCounterRef = useRef<number>(0);
   const wsReconnectNowRef = useRef<(() => void) | null>(null);
+  const activatePartAbortRef = useRef<AbortController | null>(null);
+  const isViteDevServerAlive = useCallback(async (): Promise<boolean> => {
+    try {
+      const opts: RequestInit = { method: 'HEAD', cache: 'no-store' };
+      if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+        opts.signal = (AbortSignal as any).timeout(1500);
+      }
+      // Probe Vite itself (not proxied to FastAPI) so slow/saturated API requests never trigger false Vite failover
+      const r = await fetch('/@vite/client', opts);
+      return r.ok || r.status < 500;
+    } catch {
+      return false;
+    }
+  }, []);
+
   const [backendSupervisorStatus, setBackendSupervisorStatus] = useState<string | null>(null);
   const [liveMode, setLiveMode] = useState<'desktop' | 'phone'>(() => {
     try {
@@ -1435,36 +1450,41 @@ function AppContent() {
           setLatencyMs(elapsedMs);
           setBackendSupervisorStatus(probeSupervisorStatus);
           const hadHttpProxyError = probeFailureDetail.includes('-> HTTP 502') || probeFailureDetail.includes('-> HTTP 503') || probeFailureDetail.includes('-> HTTP 504');
+          const hadTimeoutError = probeFailureDetail.includes('AbortError') || probeFailureDetail.includes('TimeoutError');
           const usingSameOriginProxy = getActiveApiBase() === '' && CONFIGURED_API_BASE === '';
           let failedOverToDirect = false;
           let directProbeAlsoFailed = false;
 
-          if (usingSameOriginProxy && !hadHttpProxyError) {
-            const directBase = getDirectBackendBase();
-            try {
-              const directOpts: RequestInit = {};
-              if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
-                directOpts.signal = (AbortSignal as any).timeout(2500);
-              }
-              const directRes = await fetch(`${directBase}/api/health`, directOpts);
-              if (directRes.ok) {
-                failedOverToDirect = true;
-                setActiveApiBase(directBase);
-                setActiveApiBaseState(directBase);
-                consecutivePollFailuresRef.current = 0;
-                lastProxyRecoveryProbeRef.current = Date.now();
-                setBackendConnected(true);
-                setConnectionBannerKind('vite_failover');
-                const portLabel = typeof window !== 'undefined' && window.location.port ? window.location.port : '5173';
-                const failoverNote = `Vite dev server (port ${portLabel}) unreachable — connected directly to ${directBase}`;
-                setBackendUnreachableReason(failoverNote);
-                addTelemetryEvent('SYSTEM', failoverNote);
-                wsReconnectNowRef.current?.();
-              } else {
+          if (usingSameOriginProxy && !hadHttpProxyError && !hadTimeoutError) {
+            // Confirm Vite itself is actually unreachable before failing over directly to port 8000
+            const viteStillAlive = await isViteDevServerAlive();
+            if (!viteStillAlive) {
+              const directBase = getDirectBackendBase();
+              try {
+                const directOpts: RequestInit = {};
+                if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+                  directOpts.signal = (AbortSignal as any).timeout(2500);
+                }
+                const directRes = await fetch(`${directBase}/api/health`, directOpts);
+                if (directRes.ok) {
+                  failedOverToDirect = true;
+                  setActiveApiBase(directBase);
+                  setActiveApiBaseState(directBase);
+                  consecutivePollFailuresRef.current = 0;
+                  lastProxyRecoveryProbeRef.current = Date.now();
+                  setBackendConnected(true);
+                  setConnectionBannerKind('vite_failover');
+                  const portLabel = typeof window !== 'undefined' && window.location.port ? window.location.port : '5173';
+                  const failoverNote = `Vite dev server (port ${portLabel}) unreachable — connected directly to ${directBase}`;
+                  setBackendUnreachableReason(failoverNote);
+                  addTelemetryEvent('SYSTEM', failoverNote);
+                  wsReconnectNowRef.current?.();
+                } else {
+                  directProbeAlsoFailed = true;
+                }
+              } catch {
                 directProbeAlsoFailed = true;
               }
-            } catch {
-              directProbeAlsoFailed = true;
             }
           } else if (getActiveApiBase() !== CONFIGURED_API_BASE) {
             setActiveApiBase(CONFIGURED_API_BASE);
@@ -1548,12 +1568,13 @@ function AppContent() {
         setBackendConnected(true);
         if (recoveredFromFailure) {
           wsReconnectNowRef.current?.();
+          setStreamKey(Date.now());
         }
 
         // If running in direct port-8000 failover mode, periodically check if Vite proxy (port 5173) recovered
         if (getActiveApiBase() !== CONFIGURED_API_BASE) {
           const now = Date.now();
-          if (now - lastProxyRecoveryProbeRef.current >= 6000) {
+          if (now - lastProxyRecoveryProbeRef.current >= 3000) {
             lastProxyRecoveryProbeRef.current = now;
             const probeOpts: RequestInit = {};
             if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
@@ -1577,37 +1598,41 @@ function AppContent() {
         }
       } else {
         const hadHttpProxyError = failureDetails.some((d) => d.includes('-> HTTP 502') || d.includes('-> HTTP 503') || d.includes('-> HTTP 504'));
+        const hadTimeoutError = failureDetails.some((d) => d.includes('AbortError') || d.includes('TimeoutError'));
         const usingSameOriginProxy = getActiveApiBase() === '' && CONFIGURED_API_BASE === '';
         let failedOverToDirect = false;
         let directProbeAlsoFailed = false;
 
-        // When same-origin /api/* throws a network error (e.g. TypeError: Failed to fetch in ~12ms),
-        // Vite (port 5173) itself may have stopped while FastAPI (port 8000) is still healthy.
-        if (usingSameOriginProxy && !hadHttpProxyError) {
-          const directBase = getDirectBackendBase();
-          try {
-            const probeOpts: RequestInit = {};
-            if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
-              probeOpts.signal = (AbortSignal as any).timeout(2500);
-            }
-            const directRes = await fetch(`${directBase}/api/health`, probeOpts);
-            if (directRes.ok) {
-              failedOverToDirect = true;
-              setActiveApiBase(directBase);
-              setActiveApiBaseState(directBase);
-              consecutivePollFailuresRef.current = 0;
-              lastProxyRecoveryProbeRef.current = Date.now();
-              setBackendConnected(true);
-              setConnectionBannerKind('vite_failover');
-              const portLabel = typeof window !== 'undefined' && window.location.port ? window.location.port : '5173';
-              const failoverNote = `Vite dev server (port ${portLabel}) unreachable — connected directly to ${directBase}`;
-              setBackendUnreachableReason(failoverNote);
-              addTelemetryEvent('SYSTEM', failoverNote);
-            } else {
+        // Only fail over to port 8000 when Vite itself (/@vite/client) is genuinely unreachable,
+        // NOT when an API call timed out or browser sockets were saturated by heavy work.
+        if (usingSameOriginProxy && !hadHttpProxyError && !hadTimeoutError) {
+          const viteStillAlive = await isViteDevServerAlive();
+          if (!viteStillAlive) {
+            const directBase = getDirectBackendBase();
+            try {
+              const probeOpts: RequestInit = {};
+              if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+                probeOpts.signal = (AbortSignal as any).timeout(2500);
+              }
+              const directRes = await fetch(`${directBase}/api/health`, probeOpts);
+              if (directRes.ok) {
+                failedOverToDirect = true;
+                setActiveApiBase(directBase);
+                setActiveApiBaseState(directBase);
+                consecutivePollFailuresRef.current = 0;
+                lastProxyRecoveryProbeRef.current = Date.now();
+                setBackendConnected(true);
+                setConnectionBannerKind('vite_failover');
+                const portLabel = typeof window !== 'undefined' && window.location.port ? window.location.port : '5173';
+                const failoverNote = `Vite dev server (port ${portLabel}) unreachable — connected directly to ${directBase}`;
+                setBackendUnreachableReason(failoverNote);
+                addTelemetryEvent('SYSTEM', failoverNote);
+              } else {
+                directProbeAlsoFailed = true;
+              }
+            } catch {
               directProbeAlsoFailed = true;
             }
-          } catch {
-            directProbeAlsoFailed = true;
           }
         } else if (getActiveApiBase() !== CONFIGURED_API_BASE) {
           // Direct failover itself failed — reset back to configured base so next tick checks both
@@ -1914,10 +1939,21 @@ function AppContent() {
     bundleName?: string,
     totalParts?: number
   ) => {
+    // Cancel any prior in-flight bundle part switch immediately so rapid sidebar browsing
+    // never queues multiple concurrent POSTs or saturates browser HTTP/1.1 connections.
+    activatePartAbortRef.current?.abort();
+    const controller = new AbortController();
+    activatePartAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+    // Only navigate Microsoft Teams on the phone when actively scanning in Capture mode;
+    // when browsing parts in OCR Inspector / Analyzer Sandbox or while idle, switch UI instantly!
+    const shouldSwitchDevice = workspaceMode === 'capture_dag' && isCaptureLoopRunning;
+    let hydratedDirectly = false;
     try {
       const res = await api('/api/dag/multipart/activate-part', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           part_number: partNumber,
           file_name: fileName,
@@ -1925,12 +1961,15 @@ function AppContent() {
           bundle_name: bundleName,
           total_parts: totalParts,
           serial: deviceInfo?.active_serial,
-          switch_device_file: true,
-          resume_scan_if_running: true
+          switch_device_file: shouldSwitchDevice,
+          resume_scan_if_running: isCaptureLoopRunning
         })
       });
+      if (controller.signal.aborted) return;
       if (res.ok) {
         const data = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        hydratedDirectly = Boolean(data?.project);
         if (data?.project) setActiveProject(data.project);
         if (Array.isArray(data?.projects)) {
           setProjects(data.projects.filter((p: any) => p && !deletedProjectIdsRef.current.has(p.id)));
@@ -1972,10 +2011,19 @@ function AppContent() {
           addTelemetryEvent('SYSTEM', data.message, null, 'markdown_file_change');
         }
       }
-    } catch (e) {
-      console.error('[App] handleActivateBundlePart error:', e);
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') {
+        console.error('[App] handleActivateBundlePart error:', e);
+      }
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (activatePartAbortRef.current === controller) {
+        activatePartAbortRef.current = null;
+      }
     }
-    await fetchData();
+    if (!hydratedDirectly && !controller.signal.aborted) {
+      await fetchData();
+    }
   };
 
   const isCreatingProjectRef = useRef(false);
@@ -6240,6 +6288,7 @@ function AppContent() {
                       <LiveResponsiveViewport
                         streamUrl={`${API_BASE}/api/device/stream?mode=${liveMode}&serial=${encodeURIComponent(deviceInfo?.active_serial || '')}&t=${streamKey}`}
                         fallbackUrl={`${API_BASE}/api/device/screen?mode=${liveMode}&serial=${encodeURIComponent(deviceInfo?.active_serial || '')}&t=${streamKey}`}
+                        paused={!backendConnected}
                         liveMode={liveMode}
                         onSwitchLiveMode={handleSwitchLiveMode}
                         alignmentData={alignmentData}
@@ -6914,6 +6963,7 @@ function AppContent() {
               <LiveResponsiveViewport
                 streamUrl={`${API_BASE}/api/device/stream?mode=${liveMode}&serial=${encodeURIComponent(deviceInfo?.active_serial || '')}&t=${streamKey}`}
                 fallbackUrl={`${API_BASE}/api/device/screen?mode=${liveMode}&serial=${encodeURIComponent(deviceInfo?.active_serial || '')}&t=${streamKey}`}
+                paused={!backendConnected}
                 liveMode={liveMode}
                 onSwitchLiveMode={handleSwitchLiveMode}
                 alignmentData={alignmentData}

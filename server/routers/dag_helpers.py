@@ -818,6 +818,25 @@ async def resolve_and_enforce_dag_device_environment(project_id: Optional[str] =
     }
 
 
+def _get_active_bundle_timing_ctx() -> Dict[str, Any]:
+    proj = db.get_active_project() or {}
+    mp = dict(getattr(state, "multipart_bundle_state", {}) or {})
+    bundle_id = str(proj.get("bundle_id") or mp.get("bundle_id") or "")
+    bundle_name = str(proj.get("bundle_name") or mp.get("base_prefix") or proj.get("name") or "Bundle")
+    part_number = int(proj.get("part_number") or mp.get("current_part") or 1)
+    total_parts = int(proj.get("total_parts") or mp.get("total_parts") or max(1, part_number))
+    file_name = str(proj.get("part_file_name") or mp.get("active_file_name") or proj.get("name") or "")
+    project_id = str(proj.get("id") or state.get_current_project_id() or "")
+    return {
+        "bundle_id": bundle_id,
+        "bundle_name": bundle_name,
+        "part_number": part_number,
+        "total_parts": total_parts,
+        "file_name": file_name,
+        "project_id": project_id,
+    }
+
+
 def _save_dag2_loop_record(
     loop_idx: int,
     start_ms: int,
@@ -833,9 +852,10 @@ def _save_dag2_loop_record(
     from services.performance_analyzer import format_duration_min_sec
     key_evs = list(state.active_dag2_loop_key_events)
     nav_away = any(e.get("navigated_away", False) for e in key_evs)
+    resolved_loop_id = loop_id or (state.current_dag2_loop_id or f"loop_{loop_idx:04d}_{datetime.now().strftime('%Y%m%d_%H%M%S')}")
     rec = {
         "loop_index": loop_idx,
-        "loop_id": loop_id or (state.current_dag2_loop_id or f"loop_{loop_idx:04d}_{datetime.now().strftime('%Y%m%d_%H%M%S')}"),
+        "loop_id": resolved_loop_id,
         "status": status,
         "started_at_ms": start_ms,
         "finished_at_ms": end_ms,
@@ -851,6 +871,48 @@ def _save_dag2_loop_record(
         "viewport_navigated_away": nav_away,
     }
     state.record_dag2_loop_result(rec)
+    try:
+        from services.bundle_timing_telemetry import record_dag_loop_timing
+        ctx = _get_active_bundle_timing_ctx()
+        t_ln = 0
+        b_ln = 0
+        ext_lns = 0
+        for nd in (nodes or []):
+            det = nd.get("details") or {}
+            if nd.get("node_id") == "frame_ocr":
+                t_ln = int(det.get("top_line") or t_ln)
+                b_ln = int(det.get("bottom_line") or b_ln)
+                ext_lns = int(det.get("extracted_lines") or ext_lns)
+            elif nd.get("node_id") == "local_ai_ocr" and not ext_lns:
+                ext_lns = int(det.get("lines_count") or ext_lns)
+        if not t_ln:
+            t_ln = int(state.latest_telemetry.get("current_top_line") or 0)
+        if not b_ln:
+            b_ln = int(state.latest_telemetry.get("current_bottom_line") or 0)
+        record_dag_loop_timing(
+            bundle_id=ctx["bundle_id"],
+            bundle_name=ctx["bundle_name"],
+            part_number=ctx["part_number"],
+            total_parts=ctx["total_parts"],
+            file_name=ctx["file_name"],
+            project_id=ctx["project_id"],
+            loop_index=loop_idx,
+            loop_id=resolved_loop_id,
+            started_at_ms=start_ms,
+            finished_at_ms=end_ms,
+            duration_ms=dur_ms,
+            status=status,
+            nodes=nodes,
+            page_index=int(state.latest_telemetry.get("current_page") or len(state.captured_frames) or 1),
+            top_line=t_ln,
+            bottom_line=b_ln,
+            extracted_lines=ext_lns,
+            failed_node=failed_node,
+            error_reason=error_reason,
+            recovery_applied=recovery_applied,
+        )
+    except Exception:
+        pass
     state.current_dag2_loop_id = None
     state.current_dag2_loop_index = None
     state.active_dag2_loop_key_events = []
@@ -2152,9 +2214,11 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
 
     stop_reason_logged = False
     is_headless = False
+    active_part_completed_in_ledger = False
 
     try:
         while state.capture_loop_running:
+            active_part_completed_in_ledger = False
             state.sync_multipart_state_from_alignment()
             resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
             has_existing_progress = bool(resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0)
@@ -2168,6 +2232,22 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                 or node1_state.get("total_lines", 0)
                 or 0
             )
+            try:
+                from services.bundle_timing_telemetry import record_part_started
+                b_ctx = _get_active_bundle_timing_ctx()
+                record_part_started(
+                    bundle_id=b_ctx["bundle_id"],
+                    bundle_name=b_ctx["bundle_name"],
+                    part_number=b_ctx["part_number"],
+                    total_parts=b_ctx["total_parts"],
+                    file_name=b_ctx["file_name"],
+                    project_id=b_ctx["project_id"],
+                    start_line=int(resume_info.get("next_top_line") or 1),
+                    target_lines=target_lines_pre,
+                    reason="Auto-resumed part scan" if has_existing_progress else "Fresh part scan started",
+                )
+            except Exception:
+                pass
             is_initialized = bool(
                 (has_existing_progress and target_lines_pre > 0)
                 or (init_group.get("status") == "completed" and node2_state.get("verified", False) and target_lines_pre > 0)
@@ -2196,11 +2276,32 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                     "dag": state.dag_state, "telemetry": state.latest_telemetry,
                 })
 
+                init_st_ms = int(time.time() * 1000)
+                init_t0 = time.perf_counter()
                 init_res = await execute_dag_group_initialize(
                     serial=active_serial,
                     project_id=state.get_current_project_id(),
                     force_reset=False,
                 )
+                try:
+                    from services.bundle_timing_telemetry import record_bundle_process
+                    b_ctx = _get_active_bundle_timing_ctx()
+                    record_bundle_process(
+                        bundle_id=b_ctx["bundle_id"],
+                        bundle_name=b_ctx["bundle_name"],
+                        part_number=b_ctx["part_number"],
+                        total_parts=b_ctx["total_parts"],
+                        file_name=b_ctx["file_name"],
+                        project_id=b_ctx["project_id"],
+                        process_name="P1_INITIALIZE_GROUP",
+                        started_at_ms=init_st_ms,
+                        ended_at_ms=int(time.time() * 1000),
+                        duration_ms=max(1, int((time.perf_counter() - init_t0) * 1000)),
+                        status="error" if init_res.get("status") in ("error", "failed") else "completed",
+                        error_reason=init_res.get("error") if init_res.get("status") in ("error", "failed") else None,
+                    )
+                except Exception:
+                    pass
                 if init_res.get("status") in ("error", "failed") or not state.capture_loop_running:
                     err_msg = init_res.get("error") or "DAG Group 1 Initialization failed"
                     state.latest_telemetry["status_message"] = f"Loop halted during DAG 1: {err_msg}"
@@ -2232,11 +2333,32 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
 
             align_res: Dict[str, Any] = {}
             if has_existing_progress:
+                al_st_ms = int(time.time() * 1000)
+                al_t0 = time.perf_counter()
                 align_res = await align_viewport_for_auto_resume(
                     serial=active_serial,
                     disp_id=disp_id,
                     override_resume_top_line=resume_from_line,
                 )
+                try:
+                    from services.bundle_timing_telemetry import record_bundle_process
+                    b_ctx = _get_active_bundle_timing_ctx()
+                    record_bundle_process(
+                        bundle_id=b_ctx["bundle_id"],
+                        bundle_name=b_ctx["bundle_name"],
+                        part_number=b_ctx["part_number"],
+                        total_parts=b_ctx["total_parts"],
+                        file_name=b_ctx["file_name"],
+                        project_id=b_ctx["project_id"],
+                        process_name="P2_AUTO_RESUME_ALIGN",
+                        started_at_ms=al_st_ms,
+                        ended_at_ms=int(time.time() * 1000),
+                        duration_ms=max(1, int((time.perf_counter() - al_t0) * 1000)),
+                        status="completed",
+                        details={"expected_top": align_res.get("expected_top"), "actual_top": align_res.get("actual_top")},
+                    )
+                except Exception:
+                    pass
                 resume_from_line = None
 
                 from ocr_engine import is_eof_reached_with_offline_awareness
@@ -2782,6 +2904,24 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                         event_type="LAST_LINE_OCR_COMPLETED", top_line=top_l, bottom_line=bot_l, target_top_line=target_lines,
                         node_id="document_assemble", reason=comp_msg, recovery_action=f"Exported markdown to {export_rec.get('export_path')}",
                     )
+                    try:
+                        from services.bundle_timing_telemetry import record_part_ended
+                        b_ctx = _get_active_bundle_timing_ctx()
+                        record_part_ended(
+                            bundle_id=b_ctx["bundle_id"],
+                            bundle_name=b_ctx["bundle_name"],
+                            part_number=b_ctx["part_number"],
+                            total_parts=b_ctx["total_parts"],
+                            file_name=b_ctx["file_name"],
+                            project_id=b_ctx["project_id"],
+                            status="completed",
+                            end_line=int(bot_l or 0),
+                            target_lines=int(target_lines or 0),
+                            reason="100% EOF reached and markdown exported",
+                        )
+                        active_part_completed_in_ledger = True
+                    except Exception:
+                        pass
                     if reconciled_loop.get("project"):
                         await state.ws_manager.broadcast({"type": "project_updated", "project": reconciled_loop["project"]})
                     await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "telemetry": state.latest_telemetry})
@@ -2859,6 +2999,25 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
             state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason=f"Unhandled exception in loop: {e}")
             stop_reason_logged = True
     finally:
+        if not active_part_completed_in_ledger:
+            try:
+                from services.bundle_timing_telemetry import record_part_ended
+                b_ctx = _get_active_bundle_timing_ctx()
+                end_st = "completed" if state.project_diagnostics_trace.get("is_completed") else "paused"
+                record_part_ended(
+                    bundle_id=b_ctx["bundle_id"],
+                    bundle_name=b_ctx["bundle_name"],
+                    part_number=b_ctx["part_number"],
+                    total_parts=b_ctx["total_parts"],
+                    file_name=b_ctx["file_name"],
+                    project_id=b_ctx["project_id"],
+                    status=end_st,
+                    end_line=int(state.latest_telemetry.get("current_bottom_line") or 0),
+                    target_lines=int(state.latest_telemetry.get("target_total_lines") or 0),
+                    reason=str(state.latest_telemetry.get("status_message") or "Capture loop paused/stopped"),
+                )
+            except Exception:
+                pass
         if not stop_reason_logged and not state.project_diagnostics_trace.get("is_completed"):
             state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason=state.latest_telemetry.get("status_message") or "Capture loop stopped")
         state.capture_loop_running = False
@@ -3198,14 +3357,49 @@ async def transition_to_next_multipart_project(
     state.multipart_bundle_state["last_transition_message"] = f"Exiting {cur_file or 'current markdown'} via Back Arrow and opening Part {(cur_part or 1) + 1}..."
     await state.ws_manager.broadcast({"type": "multipart_transition_status", "multipart_state": state.multipart_bundle_state})
 
+    trans_start_ms = int(time.time() * 1000)
+    trans_t0 = time.perf_counter()
     trans_res = await select_and_open_next_markdown_part(
         serial=ser, display_id=disp_id, current_file_name=cur_file, current_part_number=cur_part, base_prefix=base_prefix
     )
+    trans_dur_ms = max(1, int((time.perf_counter() - trans_t0) * 1000))
 
     if trans_res.get("available_parts"):
         state.multipart_bundle_state["available_parts"] = trans_res["available_parts"]
     if trans_res.get("total_parts"):
         state.multipart_bundle_state["total_parts"] = trans_res["total_parts"]
+
+    try:
+        from services.bundle_timing_telemetry import record_bundle_process, record_part_ended
+        record_bundle_process(
+            bundle_id=str(active_proj.get("bundle_id") or mp_state.get("bundle_id") or ""),
+            bundle_name=str(base_prefix or active_proj.get("bundle_name") or ""),
+            part_number=int(cur_part or 1),
+            total_parts=int(trans_res.get("total_parts") or mp_state.get("total_parts") or 1),
+            file_name=str(cur_file or ""),
+            project_id=str(active_proj.get("id") or ""),
+            process_name="PART_TRANSITION_OPEN_NEXT",
+            started_at_ms=trans_start_ms,
+            ended_at_ms=int(time.time() * 1000),
+            duration_ms=trans_dur_ms,
+            status="completed" if (trans_res.get("status") == "success" or trans_res.get("bundle_completed")) else "error",
+            error_reason=None if (trans_res.get("status") == "success" or trans_res.get("bundle_completed")) else str(trans_res.get("message") or "Transition failed"),
+            details={"next_part_number": trans_res.get("next_part_number"), "opened_file_name": trans_res.get("opened_file_name")},
+        )
+        if trans_res.get("bundle_completed"):
+            record_part_ended(
+                bundle_id=str(active_proj.get("bundle_id") or mp_state.get("bundle_id") or ""),
+                bundle_name=str(base_prefix or active_proj.get("bundle_name") or ""),
+                part_number=int(cur_part or 1),
+                total_parts=int(trans_res.get("total_parts") or mp_state.get("total_parts") or int(cur_part or 1)),
+                file_name=str(cur_file or ""),
+                project_id=str(active_proj.get("id") or ""),
+                status="completed",
+                reason="All bundle parts completed",
+                bundle_completed=True,
+            )
+    except Exception:
+        pass
 
     if trans_res.get("bundle_completed"):
         state.multipart_bundle_state["bundle_completed"] = True
@@ -3529,6 +3723,10 @@ async def handle_scan_direct(request: Any, file: Any, engine: Optional[str] = "a
         temp_path.unlink(missing_ok=True)
 
 
+_part_switch_seq: int = 0
+_active_device_switch_task: Optional[asyncio.Task] = None
+
+
 async def switch_active_bundle_part_and_resume(
     part_number: int,
     file_name: Optional[str] = None,
@@ -3543,22 +3741,22 @@ async def switch_active_bundle_part_and_resume(
 ) -> Dict[str, Any]:
     """
     Interactive bundle part switch with automatic target-file resolution and
-    resume-where-left-off handoff:
-      1. Determines the exact bundle part file (`resolved_file_name`) for the clicked part.
-      2. If a capture scan loop is currently running (`was_running`), pauses/cancels the active
-         loop cleanly without marking the previous part failed.
-      3. Activates (or creates) the SQLite project row for the clicked part while preserving
-         every other part's captured frames & document lines.
-      4. Calculates where this part last left off (`last_bottom_line` -> `resume_from_line =
-         last_bottom_line + 1`, or `1` if fresh) and syncs resume frontier state.
-      5. When a device is connected and `switch_device_file=True`, switches Microsoft Teams on
-         the external display to that exact part file (`open_specific_bundle_part_in_teams`).
-      6. If a bundle scan was running (`was_running and resume_scan_if_running`) and the target
-         part is not already 100% complete, resumes the capture loop automatically at
-         `resume_from_line` so scanning proceeds seamlessly where that part last left off!
+    resume-where-left-off handoff.
+
+    Critically, UI/database project activation completes and returns in <150ms so clicking
+    parts in the sidebar or OCR Inspector can NEVER block browser HTTP/1.1 connections.
+    Any physical Android/Teams file switch (`open_specific_bundle_part_in_teams`) executes
+    in a single cancellable, timeout-bounded background task superseded automatically by
+    newer clicks.
     """
+    global _part_switch_seq, _active_device_switch_task
     import routers.orchestration as orch_mod
     from services.ui_automator_service import open_specific_bundle_part_in_teams
+
+    _part_switch_seq += 1
+    my_seq = _part_switch_seq
+    if _active_device_switch_task is not None and not _active_device_switch_task.done():
+        _active_device_switch_task.cancel()
 
     target_part = max(1, int(part_number or 1))
     was_running = bool(getattr(state, "capture_loop_running", False))
@@ -3609,7 +3807,7 @@ async def switch_active_bundle_part_and_resume(
         if existing_task and not existing_task.done():
             existing_task.cancel()
             try:
-                await asyncio.wait_for(asyncio.shield(existing_task), timeout=1.5)
+                await asyncio.wait_for(asyncio.shield(existing_task), timeout=1.2)
             except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
                 pass
         state.record_diagnostics_trace_event(
@@ -3638,7 +3836,7 @@ async def switch_active_bundle_part_and_resume(
         or resolved_file_name
     )
 
-    # 4. Determine exactly where this bundle part last left off
+    # 4. Determine exactly where this bundle part last left off (NEVER run blocking OCR during switch)
     max_doc_line = max(state.document_lines.keys(), default=0) if state.document_lines else 0
     max_frame_bot = max((int(f.get("bottom_line") or 0) for f in frames_list), default=0)
     proj_max_ln = max(int(switched_proj.get("max_line") or 0), int(switched_proj.get("line_count") or 0))
@@ -3662,52 +3860,109 @@ async def switch_active_bundle_part_and_resume(
     resume_from_line = 1 if last_bottom_line <= 0 else (
         target_total_lines if is_already_complete else (last_bottom_line + 1)
     )
-    state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
+    state.sync_resume_frontier_state(override_resume_top_line=resume_from_line, allow_ocr_wrap_check=False)
 
-    # 5. Switch Teams on external display to the target bundle part file when connected
-    device_switched = False
-    device_switch_result: Optional[Dict[str, Any]] = None
-    active_serial = await get_active_adb_serial(serial)
-    disp_id = display_id if display_id is not None else (
-        await detect_external_display_id(active_serial) if active_serial else 0
-    )
-    if switch_device_file and active_serial and "mock" not in str(active_serial).lower():
-        try:
-            device_switch_result = await open_specific_bundle_part_in_teams(
-                serial=active_serial,
-                display_id=disp_id,
-                target_part_number=target_part,
-                target_file_name=resolved_file_name,
-                base_prefix=resolved_bundle_name or switched_proj.get("bundle_name"),
-                ensure_editor_ready=True,
+    # 5. Offload physical Android/Teams file switch & optional scan resume to a single cancellable background task
+    # so the HTTP response ALWAYS returns immediately (<150ms) and never saturates browser HTTP/1.1 sockets.
+    device_switch_queued = False
+    should_resume_scan = bool(was_running and resume_scan_if_running and not is_already_complete)
+    if switch_device_file or should_resume_scan:
+        async def _bg_device_switch_and_resume() -> None:
+            t_sw0 = time.perf_counter()
+            sw_start_ms = int(time.time() * 1000)
+            active_ser = await get_active_adb_serial(serial)
+            if my_seq != _part_switch_seq:
+                return
+            disp = display_id if display_id is not None else (
+                await detect_external_display_id(active_ser) if active_ser else 0
             )
-            device_switched = bool(device_switch_result.get("success") or device_switch_result.get("status") == "success")
-            if device_switched and not (was_running and resume_scan_if_running) and align_viewport_if_idle and resume_from_line > 1:
-                await navigate_to_target_top_line(
-                    target_top=resume_from_line,
-                    serial=active_serial,
-                    display_id=disp_id,
-                    use_page_keys=True,
-                    max_attempts=10,
-                    caller_node="part_switch_resume",
-                )
-        except Exception as sw_err:
-            device_switch_result = {"status": "error", "success": False, "message": str(sw_err)}
+            dev_ok = False
+            err_detail: Optional[str] = None
+            if switch_device_file and active_ser and "mock" not in str(active_ser).lower():
+                try:
+                    sw_res = await asyncio.wait_for(
+                        open_specific_bundle_part_in_teams(
+                            serial=active_ser,
+                            display_id=disp,
+                            target_part_number=target_part,
+                            target_file_name=resolved_file_name,
+                            base_prefix=resolved_bundle_name or switched_proj.get("bundle_name"),
+                            ensure_editor_ready=True,
+                        ),
+                        timeout=45.0,
+                    )
+                    dev_ok = bool(sw_res.get("success") or sw_res.get("status") == "success")
+                    if not dev_ok:
+                        err_detail = str(sw_res.get("message") or sw_res.get("error") or "Teams switch returned non-success")
+                    if my_seq != _part_switch_seq:
+                        return
+                    if dev_ok and not should_resume_scan and align_viewport_if_idle and resume_from_line > 1:
+                        await asyncio.wait_for(
+                            navigate_to_target_top_line(
+                                target_top=resume_from_line,
+                                serial=active_ser,
+                                display_id=disp,
+                                use_page_keys=True,
+                                max_attempts=10,
+                                caller_node="part_switch_resume",
+                            ),
+                            timeout=30.0,
+                        )
+                except asyncio.CancelledError:
+                    return
+                except asyncio.TimeoutError:
+                    err_detail = f"Teams device switch to Part {target_part} timed out after 45s"
+                except Exception as sw_err:
+                    err_detail = str(sw_err)
 
-    # 6. If scan was running, automatically resume scanning this part right where it last left off
-    resumed_scan = False
-    if was_running and resume_scan_if_running and not is_already_complete:
-        state.capture_loop_running = True
-        orch_mod.capture_loop_task = asyncio.create_task(
-            run_continuous_capture_loop_worker(active_serial, resume_from_line=resume_from_line)
-        )
-        resumed_scan = True
-        await state.ws_manager.broadcast({
-            "type": "capture_loop_status",
-            "running": True,
-            "dag": state.dag_state,
-            "telemetry": state.latest_telemetry,
-        })
+            if my_seq != _part_switch_seq:
+                return
+
+            try:
+                from services.bundle_timing_telemetry import record_bundle_process
+                sw_dur_ms = max(1, int((time.perf_counter() - t_sw0) * 1000))
+                record_bundle_process(
+                    bundle_id=str(switched_proj.get("bundle_id") or bundle_id or ""),
+                    bundle_name=str(resolved_bundle_name or switched_proj.get("bundle_name") or ""),
+                    part_number=target_part,
+                    file_name=resolved_file_name,
+                    project_id=str(switched_proj.get("id") or ""),
+                    process_name="PART_SWITCH_DEVICE",
+                    started_at_ms=sw_start_ms,
+                    ended_at_ms=int(time.time() * 1000),
+                    duration_ms=sw_dur_ms,
+                    status="completed" if (dev_ok or not switch_device_file) else "error",
+                    error_reason=err_detail,
+                )
+            except Exception:
+                pass
+
+            if should_resume_scan and my_seq == _part_switch_seq:
+                state.capture_loop_running = True
+                orch_mod.capture_loop_task = asyncio.create_task(
+                    run_continuous_capture_loop_worker(active_ser, resume_from_line=resume_from_line)
+                )
+                try:
+                    await state.ws_manager.broadcast({
+                        "type": "capture_loop_status",
+                        "running": True,
+                        "dag": state.dag_state,
+                        "telemetry": state.latest_telemetry,
+                    })
+                except Exception:
+                    pass
+
+            try:
+                await state.ws_manager.broadcast({
+                    "type": "dag_updated",
+                    "dag": state.dag_state,
+                    "telemetry": state.latest_telemetry,
+                })
+            except Exception:
+                pass
+
+        _active_device_switch_task = asyncio.create_task(_bg_device_switch_and_resume())
+        device_switch_queued = True
 
     switch_msg = (
         f"🔀 Switched to Part {target_part}/{resolved_total_parts} ('{resolved_file_name}') — "
@@ -3716,8 +3971,8 @@ async def switch_active_bundle_part_and_resume(
             if is_already_complete
             else (
                 f"resuming active scan at Line {resume_from_line:,} (after Line {last_bottom_line:,})"
-                if resumed_scan
-                else f"ready to resume at Line {resume_from_line:,} (last captured Line {last_bottom_line:,})"
+                if should_resume_scan
+                else f"ready at Line {resume_from_line:,} (last captured Line {last_bottom_line:,})"
             )
         )
     )
@@ -3727,7 +3982,7 @@ async def switch_active_bundle_part_and_resume(
         message=switch_msg,
         dag="markdown_file_change",
         level="success",
-        serial=active_serial,
+        serial=serial,
     )
     await state.ws_manager.broadcast({
         "type": "dag_updated",
@@ -3745,9 +4000,10 @@ async def switch_active_bundle_part_and_resume(
         "target_total_lines": target_total_lines,
         "is_already_complete": is_already_complete,
         "was_running": was_running,
-        "resumed_scan": resumed_scan,
-        "device_switched": device_switched,
-        "device_switch_result": device_switch_result,
+        "resumed_scan": should_resume_scan,
+        "device_switched": False,
+        "device_switch_queued": device_switch_queued,
+        "device_switch_result": {"status": "queued_background" if device_switch_queued else "skipped"},
         "message": switch_msg,
     }
 

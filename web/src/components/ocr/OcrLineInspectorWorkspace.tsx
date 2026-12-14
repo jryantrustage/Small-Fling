@@ -250,6 +250,8 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
   const onClearInitialTargetRef = useRef(onClearInitialTarget);
   const inspectAbortRef = useRef<AbortController | null>(null);
   const corrAbortRef = useRef<AbortController | null>(null);
+  const gtAbortRef = useRef<AbortController | null>(null);
+  const inspectClientCacheRef = useRef<Map<string, NonNullable<typeof inspectData>>>(new Map());
   const loadedInspectKeyRef = useRef<string>('');
   const inFlightInspectKeyRef = useRef<string>('');
   const loadedCorrKeyRef = useRef<string>('');
@@ -351,7 +353,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     inlineMdDrawerHeight,
   ]);
 
-  // Load inspect data for selected frame (StrictMode-safe, deduplicated)
+  // Load inspect data for selected frame (StrictMode-safe, deduplicated, instant LRU cache)
   const fetchFrameInspect = useCallback(
     async (frameId: string, forceRescan = false) => {
       if (!frameId) return;
@@ -361,9 +363,18 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
           setIsLoadingInspect(false);
           return;
         }
+        const cachedPayload = inspectClientCacheRef.current.get(inspKey);
+        if (cachedPayload) {
+          loadedInspectKeyRef.current = inspKey;
+          setInspectData(cachedPayload);
+          setIsLoadingInspect(false);
+          return;
+        }
         if (inFlightInspectKeyRef.current === inspKey) {
           return;
         }
+      } else {
+        inspectClientCacheRef.current.delete(inspKey);
       }
 
       inspectAbortRef.current?.abort();
@@ -380,8 +391,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         if (res.ok && !controller.signal.aborted && isMountedRef.current) {
           const data = await res.json();
           if (controller.signal.aborted || !isMountedRef.current) return;
-          loadedInspectKeyRef.current = inspKey;
-          setInspectData({
+          const payload = {
             image_id: data.image_id || frameId,
             project_id: data.project_id || projectId,
             page_index: data.page_index,
@@ -394,7 +404,14 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
             model_used: data.model_used || 'MiniCPM-V + RapidOCR',
             lines: Array.isArray(data.lines) ? data.lines : [],
             bounding_boxes: data.bounding_boxes || {},
-          });
+          };
+          if (inspectClientCacheRef.current.size >= 40) {
+            const firstKey = inspectClientCacheRef.current.keys().next().value;
+            if (firstKey) inspectClientCacheRef.current.delete(firstKey);
+          }
+          inspectClientCacheRef.current.set(inspKey, payload);
+          loadedInspectKeyRef.current = inspKey;
+          setInspectData(payload);
         }
       } catch {
         // Ignore aborts / transient network errors (loadedInspectKeyRef stays unset for retry)
@@ -414,6 +431,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
     setLineSliceCache({});
     setDocWindowLines(new Map());
     setGtScore(null);
+    if (!isActive) return;
     if (activeFrame?.frame_id) {
       fetchFrameInspect(activeFrame.frame_id, false);
     } else {
@@ -421,37 +439,43 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
       inFlightInspectKeyRef.current = '';
       setInspectData(null);
     }
-  }, [projectId, activeFrame?.frame_id, fetchFrameInspect]);
+  }, [isActive, projectId, activeFrame?.frame_id, fetchFrameInspect]);
 
-  // Load Ground-Truth Score if reference markdown exists for project
+  // Load Ground-Truth Score if reference markdown exists for project (with AbortController on rapid switches)
   const fetchGroundTruthScore = useCallback(async () => {
-    if (!projectId) return;
+    if (!projectId || !isActive) return;
+    gtAbortRef.current?.abort();
+    const controller = new AbortController();
+    gtAbortRef.current = controller;
     setIsScoringGt(true);
     try {
-      const res = await fetch(`${apiBase}/api/projects/${encodeURIComponent(projectId)}/ground-truth-score`);
-      if (res.ok && isMountedRef.current) {
+      const res = await fetch(`${apiBase}/api/projects/${encodeURIComponent(projectId)}/ground-truth-score`, {
+        signal: controller.signal,
+      });
+      if (res.ok && !controller.signal.aborted && isMountedRef.current) {
         const data = await res.json();
-        if (data && typeof data.exact_line_match_rate === 'number') {
+        if (!controller.signal.aborted && isMountedRef.current && data && typeof data.exact_line_match_rate === 'number') {
           setGtScore(data);
         }
       }
     } catch {
-      // No reference markdown uploaded yet
+      // No reference markdown uploaded yet or aborted by part switch
     } finally {
-      if (isMountedRef.current) {
+      if (gtAbortRef.current === controller && isMountedRef.current) {
         setIsScoringGt(false);
       }
     }
-  }, [apiBase, projectId]);
+  }, [apiBase, projectId, isActive]);
 
   useEffect(() => {
-    if (projectId) {
+    if (projectId && isActive) {
       fetchGroundTruthScore();
     }
-  }, [projectId, fetchGroundTruthScore]);
+  }, [projectId, isActive, fetchGroundTruthScore]);
 
   // Fetch lightweight (~4 KB) per-frame VFS <-> Source Gutter correlations on demand (StrictMode-safe, deduplicated)
   const fetchLineageCorrelation = useCallback(async () => {
+    if (!isActive) return;
     const pid = projectId || 'default';
     const fId = inspectData?.image_id || activeFrame?.frame_id || '';
     const partPid = inspectData?.project_id || projectId || '';
@@ -495,7 +519,7 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
         inFlightCorrKeyRef.current = '';
       }
     }
-  }, [apiBase, projectId, inspectData?.image_id, inspectData?.project_id, inspectData?.top_line, inspectData?.bottom_line, activeFrame?.frame_id, activeFrame?.top_line, activeFrame?.bottom_line]);
+  }, [isActive, apiBase, projectId, inspectData?.image_id, inspectData?.project_id, inspectData?.top_line, inspectData?.bottom_line, activeFrame?.frame_id, activeFrame?.top_line, activeFrame?.bottom_line]);
 
   useEffect(() => {
     fetchLineageCorrelation();

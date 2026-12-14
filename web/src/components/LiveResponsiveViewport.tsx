@@ -22,6 +22,7 @@ export interface LiveResponsiveViewportProps {
   extraOverlay?: React.ReactNode;
   headlessMode?: boolean;
   onToggleHeadlessMode?: () => void;
+  paused?: boolean;
 }
 
 export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
@@ -43,9 +44,12 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
   extraOverlay,
   headlessMode = false,
   onToggleHeadlessMode,
+  paused = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const streamErrorStageRef = useRef<'stream' | 'fallback' | 'halted'>('stream');
+  const streamRetryTimerRef = useRef<number | null>(null);
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
@@ -148,19 +152,39 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
 
   // Ensure DOM element resets to new stream URL when device/mode/streamKey updates
   useEffect(() => {
+    if (streamRetryTimerRef.current !== null) {
+      window.clearTimeout(streamRetryTimerRef.current);
+      streamRetryTimerRef.current = null;
+    }
+    streamErrorStageRef.current = 'stream';
     const img = imgRef.current;
+    if (paused) {
+      if (img) {
+        img.removeAttribute('src');
+      }
+      return;
+    }
     if (img && activeStreamUrl) {
       img.src = activeStreamUrl;
     }
     return () => {
+      if (streamRetryTimerRef.current !== null) {
+        window.clearTimeout(streamRetryTimerRef.current);
+        streamRetryTimerRef.current = null;
+      }
       if (img) {
         img.src = '';
       }
     };
-  }, [activeStreamUrl]);
+  }, [activeStreamUrl, paused]);
 
   // Image load handler to capture true stream aspect ratio and resolution
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    streamErrorStageRef.current = 'stream';
+    if (streamRetryTimerRef.current !== null) {
+      window.clearTimeout(streamRetryTimerRef.current);
+      streamRetryTimerRef.current = null;
+    }
     const img = e.currentTarget;
     if (img.naturalWidth > 0 && img.naturalHeight > 0) {
       setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
@@ -877,13 +901,35 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
               <img
                 ref={imgRef}
                 className="live-viewport-stream-img"
-                src={activeStreamUrl || streamUrl}
+                src={paused ? undefined : (activeStreamUrl || streamUrl)}
                 alt={`Live ${effectiveLiveMode} display`}
                 onLoad={handleImageLoad}
                 onClick={handleStageClick}
                 onError={(e) => {
-                  if (activeFallbackUrl || fallbackUrl) {
-                    (e.target as HTMLImageElement).src = (activeFallbackUrl || fallbackUrl)!;
+                  const imgEl = e.currentTarget;
+                  if (paused) return;
+                  const fb = activeFallbackUrl || fallbackUrl;
+                  // Guard against infinite onError retry loops (previously caused 100+ req/s storms on 503):
+                  // try fallbackUrl at most once, then back off gently instead of mutating img.src synchronously.
+                  if (streamErrorStageRef.current === 'stream' && fb && imgEl.src !== fb) {
+                    streamErrorStageRef.current = 'fallback';
+                    imgEl.src = fb;
+                    return;
+                  }
+                  if (streamErrorStageRef.current !== 'halted') {
+                    streamErrorStageRef.current = 'halted';
+                    if (streamRetryTimerRef.current !== null) {
+                      window.clearTimeout(streamRetryTimerRef.current);
+                    }
+                    streamRetryTimerRef.current = window.setTimeout(() => {
+                      streamRetryTimerRef.current = null;
+                      if (!paused && imgRef.current && (activeStreamUrl || streamUrl)) {
+                        streamErrorStageRef.current = 'stream';
+                        const base = activeStreamUrl || streamUrl;
+                        const sep = base.includes('?') ? '&' : '?';
+                        imgRef.current.src = `${base}${sep}_retry=${Date.now()}`;
+                      }
+                    }, 5000);
                   }
                 }}
                 style={{

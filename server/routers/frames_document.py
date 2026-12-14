@@ -337,10 +337,22 @@ async def inspect_ocr_image(
     if force_rescan:
         _ocr_inspect_cache.pop(cache_key, None)
 
+    # Fast-path: an already-captured frame with stored lines from SQLite/memory should NEVER
+    # trigger a full slow RapidOCR/MiniCPM re-scan unless the user explicitly clicked Rescan.
+    has_stored_frame_lines = bool(
+        not force_rescan
+        and cached_frame
+        and isinstance(cached_frame.get("lines"), list)
+        and len(cached_frame["lines"]) > 0
+        and isinstance(cached_frame.get("bounding_boxes"), dict)
+        and bool(cached_frame["bounding_boxes"].get("gutter_boxes"))
+    )
+
     can_use_cache = (
         not force_rescan and
         (
             (cache_key in _ocr_inspect_cache and _is_valid_entry(_ocr_inspect_cache[cache_key].get("lines"), _ocr_inspect_cache[cache_key].get("bboxes"))) or
+            has_stored_frame_lines or
             (cached_frame and _is_valid_entry(cached_frame.get("lines"), cached_frame.get("bounding_boxes"))) or
             (n4_state.get("image_id") == target_id and _is_valid_entry(n4_state.get("lines"), n4_state.get("bounding_boxes")))
         )
@@ -361,7 +373,7 @@ async def inspect_ocr_image(
             img_w = entry["img_w"]
             img_h = entry["img_h"]
             ver_report = entry.get("line_position_verification") or {}
-        elif cached_frame and _is_valid_entry(cached_frame.get("lines"), cached_frame.get("bounding_boxes")):
+        elif has_stored_frame_lines or (cached_frame and _is_valid_entry(cached_frame.get("lines"), cached_frame.get("bounding_boxes"))):
             lines = cached_frame.get("lines", [])
             bboxes = cached_frame.get("bounding_boxes", {})
             model_used = cached_frame.get("model_used", "MiniCPM-V (Ollama)")
@@ -381,6 +393,22 @@ async def inspect_ocr_image(
             ver_report = await asyncio.to_thread(verify_and_repair_ocr_line_positions, lines, None, bboxes)
             lines = ver_report.get("lines", lines)
             bboxes = ver_report.get("bounding_boxes", bboxes)
+            if cached_frame is not None:
+                cached_frame["line_position_verification"] = ver_report
+        if cache_key not in _ocr_inspect_cache:
+            if len(_ocr_inspect_cache) >= _OCR_INSPECT_CACHE_MAX:
+                _ocr_inspect_cache.pop(next(iter(_ocr_inspect_cache)), None)
+            _ocr_inspect_cache[cache_key] = {
+                "lines": lines,
+                "bboxes": bboxes,
+                "model_used": model_used,
+                "extracted_text": extracted_text,
+                "top_ln": top_ln,
+                "bot_ln": bot_ln,
+                "img_w": img_w,
+                "img_h": img_h,
+                "line_position_verification": ver_report,
+            }
     else:
         exp_top = cached_frame.get("top_line") if cached_frame else None
         res = await ocr_svc.scan_image_with_minicpm(ipath, expected_top=exp_top, live_capture=False)
@@ -541,9 +569,16 @@ async def rescan_ocr_lines(
         except Exception:
             pass
 
-    if cached_frame and not force_rescan and cached_frame.get("lines"):
+    if cached_frame and cached_frame.get("lines"):
         cb = cached_frame.get("bounding_boxes")
         if not isinstance(cb, dict) or not cb.get("gutter_boxes"):
+            img_w, img_h = 1920, 1080
+            try:
+                from PIL import Image as _PILImage
+                with _PILImage.open(ipath) as _im:
+                    img_w, img_h = _im.size
+            except Exception:
+                pass
             g_boxes = {}
             l_boxes = {}
             scale_y = img_h / 1080.0

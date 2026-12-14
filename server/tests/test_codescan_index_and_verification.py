@@ -378,6 +378,12 @@ def test_db_persistence_and_p2_file_marker_live_verification(tmp_path, monkeypat
 
 
 def test_p0_part_metadata_scan_preemptively_persists_codescan_index(tmp_path, monkeypatch):
+    from services import bundle_timing_telemetry as btt
+    monkeypatch.setattr(btt, "TIMELINES_DIR", tmp_path / "bundle_scan_timelines")
+    monkeypatch.setattr(btt, "TIMING_LOG_FILE", tmp_path / "logs" / "bundle_timing.log")
+    monkeypatch.setattr(btt, "_TIMELINES_CACHE", {})
+    monkeypatch.setattr(btt, "_LAST_ACTIVE_BUNDLE_ID", "")
+
     test_db_path = tmp_path / "test_p0_index.db"
     monkeypatch.setattr(db, "DB_PATH", test_db_path)
     db.init_db()

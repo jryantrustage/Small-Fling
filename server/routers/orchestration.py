@@ -558,12 +558,39 @@ async def scan_direct(request: Request, file: UploadFile = File(...), engine: Op
 @router.get("/api/dag/report/dag2")
 async def get_dag2_performance_report():
     from services.performance_analyzer import analyze_dag2_performance_report
+    from services.bundle_timing_telemetry import get_bundle_timeline
     report = analyze_dag2_performance_report(state.get_dag2_loop_history(), state.latest_telemetry)
     report["diagnostics_trace"] = state.get_project_diagnostics_trace()
+    active_p = db.get_active_project() or {}
+    report["bundle_timeline"] = get_bundle_timeline(
+        bundle_id=active_p.get("bundle_id") or state.multipart_bundle_state.get("bundle_id") or None,
+        include_loops=True,
+        max_loops=300,
+    )
     return report
 @router.get("/api/dag/diagnostics-trace")
 async def get_dag_diagnostics_trace_endpoint():
-    return {"status": "success", "diagnostics_trace": state.get_project_diagnostics_trace()}
+    from services.bundle_timing_telemetry import get_bundle_timeline
+    active_p = db.get_active_project() or {}
+    return {
+        "status": "success",
+        "diagnostics_trace": state.get_project_diagnostics_trace(),
+        "bundle_timeline": get_bundle_timeline(
+            bundle_id=active_p.get("bundle_id") or state.multipart_bundle_state.get("bundle_id") or None,
+            include_loops=True,
+            max_loops=300,
+        ),
+    }
+@router.get("/api/dag/bundle-timeline")
+async def get_dag_bundle_timeline_endpoint(bundle_id: Optional[str] = None, include_loops: bool = True, max_loops: int = 500):
+    from services.bundle_timing_telemetry import get_bundle_timeline
+    active_p = db.get_active_project() or {}
+    resolved_bid = bundle_id or active_p.get("bundle_id") or state.multipart_bundle_state.get("bundle_id") or None
+    return get_bundle_timeline(bundle_id=resolved_bid, include_loops=include_loops, max_loops=max_loops)
+@router.get("/api/dag/bundle-timelines")
+async def list_dag_bundle_timelines_endpoint():
+    from services.bundle_timing_telemetry import list_bundle_timelines
+    return {"status": "ok", "bundles": list_bundle_timelines()}
 @router.post("/api/dag/diagnostics-trace/rebuild")
 async def rebuild_dag_diagnostics_trace_endpoint():
     state.project_diagnostics_trace["backfilled_up_to_frame_count"] = 0
