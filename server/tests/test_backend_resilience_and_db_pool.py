@@ -479,3 +479,126 @@ def test_observation_ocr_actions_do_not_block_asyncio_event_loop(monkeypatch):
     assert res["top_line"] == 42
     assert ticks >= 4, f"Event loop starved during OCR workaround (ticks={ticks})"
     assert max_gap_ms < 150.0, f"Event loop stalled {max_gap_ms:.1f}ms during OCR workaround"
+
+
+def test_backend_startup_does_not_block_on_synchronous_rapidocr():
+    """
+    Regression test for 25-30s startup ECONNREFUSED window:
+    importing server/main.py MUST NOT synchronously initialize RapidOCR/ONNX Runtime
+    during module import, so Uvicorn binds port 8000 rapidly.
+    """
+    probe = textwrap.dedent(
+        f"""
+        import json, sys, time
+        sys.path.insert(0, {str(SERVER_DIR)!r})
+        import ocr_engine
+        calls = 0
+        orig = ocr_engine.get_rapid_ocr
+        def spy(*a, **kw):
+            global calls
+            calls += 1
+            return orig(*a, **kw)
+        ocr_engine.get_rapid_ocr = spy
+        t0 = time.perf_counter()
+        import main  # noqa: F401
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        print(json.dumps({{"rapid_ocr_calls": calls, "elapsed_ms": round(elapsed_ms, 1)}}))
+        """
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        capture_output=True,
+        text=True,
+        timeout=25,
+    )
+    assert proc.returncode == 0, f"main.py import failed: {proc.stderr}"
+    last_line = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip().startswith("{")][-1]
+    data = json.loads(last_line)
+    assert data["rapid_ocr_calls"] == 0, f"RapidOCR was invoked synchronously during startup import: {data}"
+    assert data["elapsed_ms"] < 12000.0, f"main.py cold import took too long ({data['elapsed_ms']}ms)"
+
+
+def test_vite_proxy_readiness_gate_suppresses_econnrefused_spam_and_recovers(tmp_path):
+    """
+    Regression test for Vite terminal ECONNREFUSED proxy error spam:
+    starts an isolated Vite dev server pointing at an unbound backend port, sends repeated
+    /api/health and /api/dag/status requests, asserts clean JSON 503 responses with ZERO raw
+    '[vite] http proxy error' / 'TCPConnectWrap.afterConnect' stack traces, then starts the
+    stub backend and verifies automatic HTTP 200 recovery via the readiness probe.
+    """
+    vite_port = _get_free_port()
+    backend_port = _get_free_port()
+    stub_script = _write_stub_http_server(tmp_path / "stub_backend_gate.py")
+
+    env = os.environ.copy()
+    env["SMALL_FLING_BACKEND_PORT"] = str(backend_port)
+    env["SMALL_FLING_AUTO_ENSURE_BACKEND"] = "0"
+    env["CI"] = "true"
+
+    vite_bin = PROJECT_ROOT / "web" / "node_modules" / "vite" / "bin" / "vite.js"
+    vite_proc = subprocess.Popen(
+        ["node", str(vite_bin), "--host", "127.0.0.1", "--port", str(vite_port), "--strictPort"],
+        cwd=str(PROJECT_ROOT / "web"),
+        env=env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    backend_proc = None
+    try:
+        # Wait for Vite TCP port to open
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(0.25)
+            try:
+                if sock.connect_ex(("127.0.0.1", vite_port)) == 0:
+                    break
+            finally:
+                sock.close()
+            time.sleep(0.15)
+        else:
+            raise AssertionError("Timed out waiting for isolated Vite server to bind")
+
+        # Give initial 250ms non-blocking probe a moment to settle as unreachable
+        time.sleep(0.45)
+
+        # Hit /api/health and /api/dag/status repeatedly while backend port is closed
+        for path in ("/api/health", "/api/dag/status", "/api/health", "/api/health", "/api/dag/status"):
+            req_url = f"http://127.0.0.1:{vite_port}{path}"
+            try:
+                _NO_PROXY_OPENER.open(req_url, timeout=2.0)
+                raise AssertionError(f"Expected HTTP 503 while backend down for {path}")
+            except urllib.error.HTTPError as err:
+                assert err.code == 503, f"Expected 503, got {err.code}"
+                body = json.loads(err.read().decode("utf-8"))
+                assert body.get("backend_down") is True
+                assert body.get("code") == "ECONNREFUSED"
+
+        # Now start stub backend on backend_port and confirm Vite readiness probe recovers to 200 OK
+        b_env = os.environ.copy()
+        b_env["SERVER_PORT"] = str(backend_port)
+        backend_proc = subprocess.Popen(
+            [sys.executable, str(stub_script)],
+            env=b_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        status, payload = _wait_http_ok(f"http://127.0.0.1:{vite_port}/api/health", timeout_s=8.0)
+        assert status == 200
+        assert payload.get("status") == "healthy"
+    finally:
+        if backend_proc is not None and backend_proc.poll() is None:
+            _kill_pid_tree(backend_proc.pid)
+        if vite_proc.poll() is None:
+            _kill_pid_tree(vite_proc.pid)
+        out_text = ""
+        try:
+            out_text, _ = vite_proc.communicate(timeout=4)
+        except Exception:
+            pass
+
+    assert "TCPConnectWrap.afterConnect" not in out_text, f"Raw proxy stack trace leaked to terminal:\n{out_text}"
+    assert "http proxy error:" not in out_text, f"Vite built-in http proxy error leaked:\n{out_text}"

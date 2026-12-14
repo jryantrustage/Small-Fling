@@ -1,9 +1,10 @@
 import fs from 'node:fs'
 import http from 'node:http'
+import net from 'node:net'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import react from '@vitejs/plugin-react'
-import { defineConfig, type Plugin } from 'vite'
+import { createLogger, defineConfig, type Plugin } from 'vite'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const LOG_DIR = path.resolve(__dirname, '..', 'server', 'storage', 'logs')
@@ -323,6 +324,139 @@ const BACKEND_PORT = Number(process.env.SMALL_FLING_BACKEND_PORT || process.env.
 const BACKEND_HTTP_TARGET = `http://127.0.0.1:${BACKEND_PORT}`
 const BACKEND_WS_TARGET = `ws://127.0.0.1:${BACKEND_PORT}`
 
+// Lightweight TCP readiness gate for FastAPI on 127.0.0.1:<BACKEND_PORT>.
+// While FastAPI is booting or restarting, requests to /api and /ws are cleanly short-circuited
+// with structured HTTP 503 JSON instead of hammering http-proxy and spamming ECONNREFUSED stacks.
+let backendPortReachable = false
+let backendProbeInitialized = false
+let backendRecoveryTimer: ReturnType<typeof setInterval> | null = null
+let backendProbeInFlight = false
+
+function probeBackendTcpOnce(timeoutMs = 350): Promise<boolean> {
+  return new Promise((resolve) => {
+    const sock = net.createConnection({ host: '127.0.0.1', port: BACKEND_PORT })
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      try {
+        sock.destroy()
+      } catch {
+        // ignore
+      }
+      resolve(ok)
+    }
+    sock.setTimeout(timeoutMs)
+    sock.once('connect', () => finish(true))
+    sock.once('timeout', () => finish(false))
+    sock.once('error', () => finish(false))
+  })
+}
+
+function stopBackendRecoveryProbe(): void {
+  if (backendRecoveryTimer) {
+    clearInterval(backendRecoveryTimer)
+    backendRecoveryTimer = null
+  }
+}
+
+function ensureBackendRecoveryProbe(): void {
+  if (backendRecoveryTimer) return
+  backendRecoveryTimer = setInterval(() => {
+    if (backendProbeInFlight) return
+    backendProbeInFlight = true
+    void probeBackendTcpOnce(300)
+      .then((ok) => {
+        if (ok) {
+          const wasDown = !backendPortReachable
+          backendPortReachable = true
+          backendProbeInitialized = true
+          stopBackendRecoveryProbe()
+          if (wasDown) {
+            appendViteLog(VITE_LOG_FILE, 'INFO', `FastAPI backend on 127.0.0.1:${BACKEND_PORT} is accepting connections.`)
+            console.info(`[Vite Proxy] FastAPI backend on 127.0.0.1:${BACKEND_PORT} is ready.`)
+          }
+        }
+      })
+      .finally(() => {
+        backendProbeInFlight = false
+      })
+  }, 400)
+  backendRecoveryTimer.unref()
+}
+
+function markBackendUnreachable(reason: string): void {
+  const wasUp = backendPortReachable
+  backendPortReachable = false
+  backendProbeInitialized = true
+  ensureBackendRecoveryProbe()
+  if (wasUp) {
+    logThrottledRefused(
+      'backend_gate_down',
+      'WARN',
+      `FastAPI backend on 127.0.0.1:${BACKEND_PORT} unavailable (${reason}) — holding proxy traffic with HTTP 503 until port ${BACKEND_PORT} opens`,
+      true
+    )
+  }
+}
+
+// Kick off an immediate non-blocking check when Vite config loads so an already-running backend is live at t=0.
+void probeBackendTcpOnce(250).then((ok) => {
+  backendPortReachable = ok
+  backendProbeInitialized = true
+  if (!ok) {
+    ensureBackendRecoveryProbe()
+  }
+})
+
+function sendBackendUnavailableJson(res: http.ServerResponse, url: string, code = 'ECONNREFUSED', detail = ''): void {
+  if (!res || res.headersSent || res.writableEnded || res.destroyed) return
+  const supervisorStatus = readFastApiSupervisorStatus()
+  res.writeHead(503, {
+    'Content-Type': 'application/json',
+    'Retry-After': '2',
+    'X-Small-Fling-Proxy-Error': code,
+  })
+  res.end(
+    JSON.stringify({
+      status: 'unavailable',
+      code,
+      backend_down: code === 'ECONNREFUSED',
+      supervisor_status: supervisorStatus,
+      url,
+      message:
+        supervisorStatus === 'restarting' || supervisorStatus === 'starting'
+          ? 'FastAPI backend starting — reconnecting...'
+          : 'FastAPI backend starting or reconnecting...',
+      detail: detail || `${code}: connect ECONNREFUSED 127.0.0.1:${BACKEND_PORT}`,
+    })
+  )
+}
+
+const baseViteLogger = createLogger()
+const smallFlingViteLogger: typeof baseViteLogger = {
+  ...baseViteLogger,
+  error(msg, options) {
+    const errObj = options?.error as (NodeJS.ErrnoException & { stack?: string }) | undefined
+    const errCode = String(errObj?.code || '')
+    const text = String(msg || '')
+    const isProxyRefused =
+      (text.includes('http proxy error') || text.includes('ws proxy error') || text.includes('ws proxy socket error')) &&
+      (errCode === 'ECONNREFUSED' || text.includes('ECONNREFUSED'))
+    if (isProxyRefused) {
+      markBackendUnreachable('ECONNREFUSED')
+      logThrottledRefused(
+        'vite_builtin_proxy_econnrefused',
+        'WARN',
+        `Waiting for FastAPI backend on 127.0.0.1:${BACKEND_PORT} (ECONNREFUSED suppressed)`,
+        true
+      )
+      return
+    }
+    baseViteLogger.error(msg, options)
+  },
+}
+
 const backendKeepAliveAgent = new http.Agent({
   keepAlive: true,
   keepAliveMsecs: 15_000,
@@ -333,6 +467,7 @@ const backendKeepAliveAgent = new http.Agent({
 
 // https://vite.dev/config/
 export default defineConfig({
+  customLogger: smallFlingViteLogger,
   plugins: [react(), smallFlingDevResiliencePlugin()],
   envDir: '..',
   server: {
@@ -353,6 +488,20 @@ export default defineConfig({
         agent: backendKeepAliveAgent,
         timeout: 180000,
         proxyTimeout: 180000,
+        bypass: (req, res) => {
+          if (backendProbeInitialized && !backendPortReachable && res) {
+            devMetrics.proxyErrors += 1
+            logThrottledRefused(
+              'http_econnrefused',
+              'WARN',
+              `HTTP Proxy Gate: ${req?.method || 'GET'} ${req?.url || '/api'} -> waiting for FastAPI on 127.0.0.1:${BACKEND_PORT}`,
+              true
+            )
+            sendBackendUnavailableJson(res, req?.url || '/api', 'ECONNREFUSED')
+            return req?.url || '/api'
+          }
+          return undefined
+        },
         configure: (proxy, _options) => {
           // Guard upstream response (proxyRes) and downstream response (res) streams.
           // Vite 8.3.0 / http-proxy-3 does NOT attach proxyRes.on('error'), so mid-stream
@@ -415,6 +564,7 @@ export default defineConfig({
             if (!isBenignClientAbort) {
               const logMsg = `${req?.method || 'REQ'} ${req?.url || '?'} -> ${code}: ${msg}`
               if (code === 'ECONNREFUSED') {
+                markBackendUnreachable(logMsg)
                 logThrottledRefused('http_econnrefused', 'WARN', `HTTP Proxy Error: ${logMsg}`, true)
               } else {
                 appendViteLog(VITE_LOG_FILE, 'WARN', `HTTP Proxy Error: ${logMsg}`)
@@ -422,27 +572,8 @@ export default defineConfig({
               }
             }
             try {
-              if (res && 'writeHead' in res && !res.headersSent && !res.writableEnded && !res.destroyed) {
-                const supervisorStatus = code === 'ECONNREFUSED' ? readFastApiSupervisorStatus() : null
-                res.writeHead(503, {
-                  'Content-Type': 'application/json',
-                  'Retry-After': '2',
-                  'X-Small-Fling-Proxy-Error': code,
-                })
-                res.end(
-                  JSON.stringify({
-                    status: 'unavailable',
-                    code,
-                    backend_down: code === 'ECONNREFUSED',
-                    supervisor_status: supervisorStatus,
-                    url: req?.url || '',
-                    message:
-                      supervisorStatus === 'restarting' || supervisorStatus === 'starting'
-                        ? 'FastAPI backend restarting — reconnecting...'
-                        : 'Backend restarting or reconnecting...',
-                    detail: `${code}: ${msg}`,
-                  })
-                )
+              if (res && 'writeHead' in res) {
+                sendBackendUnavailableJson(res as http.ServerResponse, req?.url || '', code, `${code}: ${msg}`)
               }
             } catch {
               // Never allow double-end or closed-socket writeHead to throw inside proxy error emitter
@@ -453,6 +584,18 @@ export default defineConfig({
       '/ws': {
         target: BACKEND_WS_TARGET,
         ws: true,
+        bypass: (req) => {
+          if (backendProbeInitialized && !backendPortReachable) {
+            logThrottledRefused(
+              'ws_proxy_econnrefused',
+              'WARN',
+              `WS Proxy Gate: ${req?.url || '/ws'} -> waiting for FastAPI on 127.0.0.1:${BACKEND_PORT}`,
+              false
+            )
+            return false
+          }
+          return undefined
+        },
         configure: (proxy, _options) => {
           proxy.on('proxyReqWs', (proxyReq, req, socket) => {
             proxyReq.on('error', (err) => {
@@ -489,6 +632,7 @@ export default defineConfig({
             if (code !== 'ECONNRESET' && code !== 'EPIPE') {
               const logMsg = `${req?.url || '/ws'} -> ${code}: ${err.message}`
               if (code === 'ECONNREFUSED') {
+                markBackendUnreachable(logMsg)
                 logThrottledRefused('ws_proxy_econnrefused', 'WARN', `WS Proxy Error: ${logMsg}`, true)
               } else {
                 appendViteLog(VITE_LOG_FILE, 'WARN', `WS Proxy Error: ${logMsg}`)

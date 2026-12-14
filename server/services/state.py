@@ -3018,6 +3018,7 @@ def update_headless_telemetry_session(
 def sync_resume_frontier_state(
     exclude_frame_id: Optional[str] = None,
     override_resume_top_line: Optional[int] = None,
+    allow_ocr_wrap_check: bool = False,
 ) -> Dict[str, Any]:
     """
     Computes the authoritative resume frontier from the last OCR'd frame / screen capture
@@ -3294,15 +3295,28 @@ def sync_resume_frontier_state(
             "verified": True,
             "is_active": False,
         })
-        char_track_resume = False
-        char_track_anchor = ""
-        char_track_target_anchor = ""
-        char_track_win: List[str] = []
-        if last_frame and (
-            (last_bot - last_top + 1) < 22
-            or "_wrap" in str(last_frame.get("frame_id") or "")
-            or bool(last_frame.get("character_tracking_mode"))
-            or bool(last_frame.get("is_wrapped_continuation"))
+        char_track_resume = bool(
+            last_frame
+            and (
+                last_frame.get("character_tracking_mode")
+                or last_frame.get("is_wrapped_continuation")
+                or "_wrap" in str(last_frame.get("frame_id") or "")
+            )
+        )
+        char_track_anchor = str((last_frame or {}).get("bottom_text_anchor") or "")
+        char_track_target_anchor = str((last_frame or {}).get("target_top_text_anchor") or "")
+        char_track_win: List[str] = list((last_frame or {}).get("bottom_anchor_window") or [])
+        if (
+            allow_ocr_wrap_check
+            and not proj_is_completed
+            and not char_track_anchor
+            and last_frame
+            and (
+                (last_bot - last_top + 1) < 22
+                or "_wrap" in str(last_frame.get("frame_id") or "")
+                or bool(last_frame.get("character_tracking_mode"))
+                or bool(last_frame.get("is_wrapped_continuation"))
+            )
         ):
             try:
                 import cv2 as _cv2
@@ -5704,5 +5718,19 @@ def update_dag_after_frame(frame_id: str, top_line: int, bottom_line: int):
         refresh_codescan_hierarchy_telemetry()
     except Exception:
         pass
+
+
+async def warmup_startup_ocr_and_wrap_state() -> None:
+    """
+    Runs AFTER Uvicorn has bound port 8000 (scheduled in FastAPI lifespan) so cold RapidOCR /
+    ONNX Runtime initialization (~20s) and wrapped-page frontier hydration never delay HTTP
+    readiness or cause Vite ECONNREFUSED errors during startup.
+    """
+    await asyncio.sleep(0.2)
+    try:
+        await asyncio.to_thread(sync_resume_frontier_state, allow_ocr_wrap_check=True)
+    except Exception as exc:
+        print(f"[warmup_startup_ocr_and_wrap_state] note: {exc}")
+
 
 load_persisted_state()

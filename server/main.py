@@ -91,6 +91,7 @@ async def lifespan(app: FastAPI):
     install_asyncio_exception_handler()
     try:
         tasks.append(asyncio.create_task(event_loop_watchdog_loop()))
+        tasks.append(asyncio.create_task(state.warmup_startup_ocr_and_wrap_state()))
         tasks.append(asyncio.create_task(ensure_adb_keyboard_closed()))
         tasks.append(asyncio.create_task(calibrate_display_dpi()))
         tasks.append(asyncio.create_task(alignment_monitor_loop()))
@@ -414,9 +415,10 @@ if __name__ == "__main__":
         uvicorn_kwargs["reload_excludes"] = ["*/storage/*", "storage/*", "storage/**", "*/data/*", "data/*", "*.db*", "*.json", "*.log", "__pycache__"]
 
     max_retries = 4
+    uvicorn_target = "main:app" if reload_enabled else app
     for attempt in range(max_retries):
         try:
-            uvicorn.run("main:app", **uvicorn_kwargs)
+            uvicorn.run(uvicorn_target, **uvicorn_kwargs)
             break
         except OSError as e:
             is_port_in_use = getattr(e, "winerror", None) in (10048, 10013) or getattr(e, "errno", None) in (10048, 10013)

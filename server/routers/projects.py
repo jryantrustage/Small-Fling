@@ -1180,7 +1180,7 @@ async def export_bundle_markdown(bundle_id: str):
     total_md_count = 0
     for p in bundle_parts:
         pid = p["id"]
-        part_md = _reconstruct_project_markdown(pid)
+        part_md = await asyncio.to_thread(_reconstruct_project_markdown, pid)
         sections.append(part_md)
         upd = db.increment_project_download_count(pid, "markdown") or p
         total_md_count = max(total_md_count, int(upd.get("markdown_download_count") or 1))
@@ -1330,7 +1330,7 @@ async def export_bundle_zip(bundle_id: str):
         pass
 
     primary_proj = next((p for p in updated_parts if p.get("is_active")), updated_parts[0])
-    zip_bytes, zip_filename, _ = _build_project_or_bundle_zip(primary_proj, updated_parts)
+    zip_bytes, zip_filename, _ = await asyncio.to_thread(_build_project_or_bundle_zip, primary_proj, updated_parts)
     return Response(
         content=zip_bytes,
         media_type="application/zip",
@@ -1373,7 +1373,7 @@ async def export_project_zip(project_id: str, include_bundle: bool = True):
     except Exception:
         pass
 
-    zip_bytes, zip_filename, _ = _build_project_or_bundle_zip(updated_proj, updated_parts)
+    zip_bytes, zip_filename, _ = await asyncio.to_thread(_build_project_or_bundle_zip, updated_proj, updated_parts)
     return Response(
         content=zip_bytes,
         media_type="application/zip",
