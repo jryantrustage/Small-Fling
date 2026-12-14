@@ -1,3 +1,45 @@
+export interface CodescanAttributeCheck {
+  expected: number | string;
+  actual: number | string;
+  delta?: number;
+  matched: boolean;
+}
+
+export interface CodescanIndexEntry {
+  file_number: number;
+  path: string;
+  normalized_path: string;
+  short_name: string;
+  start_line: number;
+  end_line: number;
+  lines: number;
+  size: number;
+  type?: string;
+  chars?: number;
+  verification_status: 'pending' | 'matched' | 'mismatch';
+  scanned?: boolean;
+  markers_paired?: boolean;
+  start_marker_detected?: boolean;
+  actual_start_line?: number;
+  actual_end_line?: number;
+  actual_lines?: number;
+  actual_size?: number;
+  actual_chars?: number;
+  actual_type?: string;
+  attribute_checks?: Record<string, CodescanAttributeCheck>;
+  mismatch_reasons?: string[];
+  source_frame_ids?: string[];
+  source?: string;
+}
+
+export interface CodescanIndexSummary {
+  total: number;
+  matched: number;
+  mismatch: number;
+  pending: number;
+  has_index: boolean;
+}
+
 export interface ProjectData {
   id: string;
   name: string;
@@ -49,6 +91,8 @@ export interface ProjectData {
   declared_part_chars?: number;
   declared_chars?: number;
   part_header?: Record<string, any> | null;
+  codescan_index?: CodescanIndexEntry[];
+  codescan_index_summary?: CodescanIndexSummary;
 }
 
 export interface ProjectBundleGroup {
@@ -217,6 +261,8 @@ export interface PredeterminedBundlePart {
   target_total_lines?: number;
   part_title_tag?: string;
   header_verified?: boolean;
+  codescan_index?: CodescanIndexEntry[];
+  codescan_index_summary?: CodescanIndexSummary;
 }
 
 export interface BundleTotalsSummary {

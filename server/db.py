@@ -228,7 +228,8 @@ def init_db():
             ("declared_part_size_bytes", "INTEGER DEFAULT 0"),
             ("declared_part_lines", "INTEGER DEFAULT 0"),
             ("declared_part_chars", "INTEGER DEFAULT 0"),
-            ("part_header_json", "TEXT DEFAULT '{}'")
+            ("part_header_json", "TEXT DEFAULT '{}'"),
+            ("codescan_index_json", "TEXT DEFAULT '[]'")
         ]
         for col_name, col_def in columns_to_add:
             if col_name not in existing_cols:
@@ -474,6 +475,16 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
             part_hdr_obj = {}
     except Exception:
         part_hdr_obj = {}
+    try:
+        codescan_idx_list = json.loads(d.get("codescan_index_json") or "[]")
+        if not isinstance(codescan_idx_list, list):
+            codescan_idx_list = []
+    except Exception:
+        codescan_idx_list = []
+
+    idx_matched = sum(1 for item in codescan_idx_list if isinstance(item, dict) and item.get("verification_status") == "matched")
+    idx_mismatch = sum(1 for item in codescan_idx_list if isinstance(item, dict) and item.get("verification_status") == "mismatch")
+    idx_pending = max(0, len(codescan_idx_list) - idx_matched - idx_mismatch)
 
     d["declared_files_in_part"] = decl_files
     d["files_in_part"] = decl_files
@@ -487,6 +498,14 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
     d["declared_part_chars"] = decl_chars
     d["declared_chars"] = decl_chars
     d["part_header"] = part_hdr_obj
+    d["codescan_index"] = codescan_idx_list
+    d["codescan_index_summary"] = {
+        "total": len(codescan_idx_list),
+        "matched": idx_matched,
+        "mismatch": idx_mismatch,
+        "pending": idx_pending,
+        "has_index": len(codescan_idx_list) > 0,
+    }
 
     b_meta = _infer_bundle_metadata(
         name=d.get("name") or "",
@@ -974,6 +993,12 @@ def update_project_part_header_details(
             )
         conn.commit()
 
+    if isinstance(header_details.get("codescan_index"), list) and header_details["codescan_index"]:
+        try:
+            update_project_codescan_index(project_id, header_details["codescan_index"], merge=True)
+        except Exception:
+            pass
+
     if any(header_details.get(k) for k in ("bundle_id", "bundle_name", "part_number", "total_parts", "file_name", "part_file_name")):
         try:
             update_project_bundle_metadata(
@@ -986,6 +1011,109 @@ def update_project_part_header_details(
             )
         except Exception:
             pass
+    return get_project(project_id)
+
+
+def update_project_codescan_index(
+    project_id: str,
+    entries: List[Dict[str, Any]],
+    merge: bool = True,
+) -> Optional[Dict[str, Any]]:
+    """
+    Persists per-file CODESCAN_INDEX entries (and their live VFS verification statuses:
+    'pending' | 'matched' | 'mismatch') onto the SQLite `projects.codescan_index_json` column.
+    """
+    if not project_id or not isinstance(entries, list):
+        return None
+    proj = get_project(project_id)
+    if not proj:
+        return None
+
+    def _entry_key(item: Dict[str, Any]) -> Tuple[int, str]:
+        fnum = int(item.get("file_number") or 0)
+        npath = str(item.get("normalized_path") or item.get("path") or "").strip().lower()
+        return (fnum, npath)
+
+    if merge:
+        existing_list = proj.get("codescan_index") or []
+        by_num: Dict[int, Dict[str, Any]] = {}
+        by_path: Dict[str, Dict[str, Any]] = {}
+        merged_order: List[Dict[str, Any]] = []
+        for ex in existing_list:
+            if not isinstance(ex, dict):
+                continue
+            copy_ex = dict(ex)
+            merged_order.append(copy_ex)
+            fn = int(copy_ex.get("file_number") or 0)
+            np = str(copy_ex.get("normalized_path") or copy_ex.get("path") or "").strip().lower()
+            if fn > 0:
+                by_num[fn] = copy_ex
+            if np:
+                by_path[np] = copy_ex
+
+        for inc in entries:
+            if not isinstance(inc, dict):
+                continue
+            fn = int(inc.get("file_number") or 0)
+            np = str(inc.get("normalized_path") or inc.get("path") or "").strip().lower()
+            target = (by_num.get(fn) if fn > 0 else None) or (by_path.get(np) if np else None)
+            if target is not None:
+                for k, v in inc.items():
+                    if k in ("verification_status", "scanned", "markers_paired", "start_marker_detected", "mismatch_reasons", "attribute_checks"):
+                        # Only downgrade verified status back to pending if explicitly requested via merge=False
+                        if k == "verification_status" and v == "pending" and target.get("verification_status") in ("matched", "mismatch"):
+                            continue
+                        target[k] = v
+                    elif v not in (None, "", 0, [], {}):
+                        target[k] = v
+                    elif k not in target:
+                        target[k] = v
+                if fn > 0:
+                    by_num[fn] = target
+                if np:
+                    by_path[np] = target
+            else:
+                new_item = dict(inc)
+                merged_order.append(new_item)
+                if fn > 0:
+                    by_num[fn] = new_item
+                if np:
+                    by_path[np] = new_item
+
+        final_entries = sorted(
+            merged_order,
+            key=lambda x: (
+                int(x.get("file_number") or 0) if int(x.get("file_number") or 0) > 0 else 999999,
+                int(x.get("start_line") or 0),
+                str(x.get("path") or ""),
+            ),
+        )
+    else:
+        final_entries = sorted(
+            [dict(e) for e in entries if isinstance(e, dict)],
+            key=lambda x: (
+                int(x.get("file_number") or 0) if int(x.get("file_number") or 0) > 0 else 999999,
+                int(x.get("start_line") or 0),
+                str(x.get("path") or ""),
+            ),
+        )
+
+    payload_json = json.dumps(final_entries)
+    now = datetime.now().isoformat()
+    with get_connection() as conn:
+        c = conn.cursor()
+        try:
+            c.execute(
+                "UPDATE projects SET codescan_index_json = ?, updated_at = ? WHERE id = ?;",
+                (payload_json, now, project_id),
+            )
+        except sqlite3.OperationalError:
+            init_db()
+            c.execute(
+                "UPDATE projects SET codescan_index_json = ?, updated_at = ? WHERE id = ?;",
+                (payload_json, now, project_id),
+            )
+        conn.commit()
     return get_project(project_id)
 
 

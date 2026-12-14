@@ -203,6 +203,7 @@ class PartMetadataScanNode(BaseDagNode):
                     and int(pt_item.get("declared_lines") or 0) > 0
                     and int(pt_item.get("declared_chars") or 0) > 0
                     and float(pt_item.get("part_size_kb") or 0.0) > 0
+                    and (pt_item.get("codescan_index_checked") or bool(pt_item.get("codescan_index")))
                 )
 
                 if already_complete and not force_rescan_verified:
@@ -277,6 +278,7 @@ class PartMetadataScanNode(BaseDagNode):
                     base_wait_s=base_wait_s,
                     actions=actions_log,
                     on_attempt_cb=_on_attempt,
+                    scan_codescan_index=bool(cfg.get("scan_codescan_index", True)),
                 )
 
                 attempts_used = int(hdr_res.get("attempts") or 1)
@@ -289,13 +291,14 @@ class PartMetadataScanNode(BaseDagNode):
 
                 is_verified = bool(hdr_res.get("success") or p_hdr.get("has_part_header"))
                 is_complete = bool(hdr_res.get("metadata_complete") or p_hdr.get("metadata_complete"))
+                scanned_codescan_index = list(hdr_res.get("codescan_index") or pt_item.get("codescan_index") or [])
 
                 pt_item.update({
                     "file_name": p_hdr.get("file_name") or p_fn,
                     "file_part_tag": p_hdr.get("file_part_tag") or f"part{pno}",
                     "part_title_tag": p_hdr.get("part_title_tag") or f"(Part {pno} of {total_parts})",
                     "total_parts": total_parts,
-                    "files_in_part": int(p_hdr.get("files_in_part") or pt_item.get("files_in_part") or 0),
+                    "files_in_part": int(p_hdr.get("files_in_part") or pt_item.get("files_in_part") or len(scanned_codescan_index) or 0),
                     "total_project_files": int(p_hdr.get("total_project_files") or pt_item.get("total_project_files") or 0),
                     "part_size_kb": round(float(p_hdr.get("part_size_kb") or pt_item.get("part_size_kb") or 0.0), 2),
                     "part_size_bytes": int(p_hdr.get("part_size_bytes") or pt_item.get("part_size_bytes") or 0),
@@ -306,6 +309,10 @@ class PartMetadataScanNode(BaseDagNode):
                     "generated_by_label": p_hdr.get("generated_by_label") or "",
                     "generated_at": p_hdr.get("generated_at") or pt_item.get("generated_at") or "",
                     "pipe_attributes": dict(p_hdr.get("pipe_attributes") or hdr_res.get("pipe_attributes") or {}),
+                    "codescan_index": scanned_codescan_index,
+                    "codescan_index_count": len(scanned_codescan_index),
+                    "codescan_index_complete": bool(hdr_res.get("codescan_index_complete")),
+                    "codescan_index_checked": True,
                     "header_verified": is_verified,
                     "metadata_complete": is_complete,
                     "attempts": attempts_used,
@@ -475,6 +482,7 @@ class PartMetadataScanNode(BaseDagNode):
                 await state.ws_manager.broadcast({
                     "type": "multipart_transition_status",
                     "multipart_state": state.multipart_bundle_state,
+                    "projects": db.get_projects(),
                 })
                 await state.ws_manager.broadcast({
                     "type": "dag_updated",
@@ -523,6 +531,9 @@ class PartMetadataScanNode(BaseDagNode):
             "generated_by_label": str(pt.get("generated_by_label") or ""),
             "generated_at": str(pt.get("generated_at") or ""),
             "pipe_attributes": dict(pt.get("pipe_attributes") or {}),
+            "codescan_index": list(pt.get("codescan_index") or []),
+            "codescan_index_count": len(pt.get("codescan_index") or []),
+            "codescan_index_complete": bool(pt.get("codescan_index_complete")),
             "attempts": int(pt.get("attempts") or 1),
             "header_verified": bool(pt.get("header_verified")),
             "metadata_complete": bool(pt.get("metadata_complete")),

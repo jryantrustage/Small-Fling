@@ -1135,7 +1135,179 @@ async def inspect_opened_part_header_details(
         "pipe_attributes": dict(part_hdr.get("pipe_attributes") or {}),
         "title_bar_file_name": extracted.get("title_bar_file_name") or expected_file_name,
         "codescan_starts": extracted.get("codescan_starts", []),
+        "codescan_index_entries": extracted.get("codescan_index_entries", []),
+        "has_codescan_index_start": bool(extracted.get("has_codescan_index_start")),
+        "has_codescan_index_end": bool(extracted.get("has_codescan_index_end")),
+        "has_file_contents_header": bool(extracted.get("has_file_contents_header")),
+        "top_line": int(extracted.get("top_line") or 0),
+        "bottom_line": int(extracted.get("bottom_line") or 0),
         "prepared_editor": prepared_editor,
+    }
+
+
+async def scan_part_codescan_index_pages(
+    serial: Optional[str] = None,
+    display_id: Optional[int] = None,
+    expected_part_number: int = 1,
+    expected_file_name: str = "",
+    initial_extract: Optional[Dict[str, Any]] = None,
+    expected_files_in_part: int = 0,
+    max_pages: int = 14,
+    actions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Preemptively scrolls through the top `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->`
+    section during Phase 0 (`part_metadata_scan`) to capture every file's `#`, full `Path`, `Start Line`,
+    `End Line`, `Lines`, and `Bytes`/`Size` before Phase II begins, then returns the editor to Line 1 (`Ctrl+Home`).
+    """
+    from dag_nodes.markdown_tag_parser_node import (
+        extract_capture_image_metadata_markers,
+        merge_codescan_index_entries,
+    )
+    from services import state
+
+    act_log = actions if actions is not None else []
+    init_res = dict(initial_extract or {})
+    entries: List[Dict[str, Any]] = list(init_res.get("codescan_index_entries") or [])
+    saw_start = bool(init_res.get("has_codescan_index_start"))
+    saw_end = bool(init_res.get("has_codescan_index_end"))
+    saw_contents = bool(init_res.get("has_file_contents_header") or init_res.get("codescan_starts"))
+
+    if saw_end or saw_contents:
+        return {
+            "codescan_index": entries,
+            "codescan_index_complete": bool(saw_end and entries),
+            "pages_scanned": 1,
+            "has_codescan_index": bool(saw_start or saw_end or entries),
+        }
+
+    ser = await get_active_adb_serial(serial)
+    if not ser or "mock" in str(ser).lower():
+        return {
+            "codescan_index": entries,
+            "codescan_index_complete": bool(saw_end and entries),
+            "pages_scanned": 1,
+            "has_codescan_index": bool(saw_start or saw_end or entries),
+        }
+
+    disp_id = display_id or await detect_external_display_id(ser)
+    disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
+    prev_bottom = int(init_res.get("bottom_line") or 0)
+    stalls = 0
+    pages_scanned = 1
+    scrolled_away = False
+
+    if not init_res.get("prepared_editor"):
+        try:
+            prep_res = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
+            act_log.extend(prep_res.get("actions", []))
+            await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.5)
+            await asyncio.sleep(0.45)
+            await dismiss_keyboard(ser, disp_id)
+        except Exception:
+            pass
+
+    for pg in range(1, max(1, int(max_pages or 14)) + 1):
+        try:
+            await run_adb_shell(f"input {disp_pfx}keyevent 93", ser, timeout=2.5)
+            scrolled_away = True
+            await asyncio.sleep(0.42)
+        except Exception:
+            break
+
+        snap = await capture_external_screenshot(ser, bypass_lock=True)
+        snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, act_log)
+        if not snap:
+            stalls += 1
+            if stalls >= 2:
+                break
+            continue
+
+        pages_scanned += 1
+        try:
+            idx_img_path = state.FRAMES_DIR / f"bundle_detect_part{max(1, int(expected_part_number or 1))}_index_p{pg}.png"
+            idx_img_path.parent.mkdir(parents=True, exist_ok=True)
+            idx_img_path.write_bytes(snap)
+        except Exception:
+            idx_img_path = None
+
+        ext_pg = await asyncio.to_thread(
+            extract_capture_image_metadata_markers,
+            idx_img_path if idx_img_path is not None else snap,
+            max(1, prev_bottom),
+            expected_file_name,
+            f"bundle_detect_part{max(1, int(expected_part_number or 1))}_idx_{pg}",
+            pg,
+        )
+        pg_entries = list(ext_pg.get("codescan_index_entries") or [])
+        if pg_entries:
+            entries = merge_codescan_index_entries(entries, pg_entries)
+        if ext_pg.get("has_codescan_index_start"):
+            saw_start = True
+        if ext_pg.get("has_codescan_index_end"):
+            saw_end = True
+        if ext_pg.get("has_file_contents_header") or ext_pg.get("codescan_starts"):
+            saw_contents = True
+
+        cur_bottom = int(ext_pg.get("bottom_line") or 0)
+        if cur_bottom > 0 and cur_bottom <= prev_bottom:
+            # Fallback to Down arrows if PageDown didn't scroll the webview editor
+            try:
+                down_seq = " ".join(["20"] * 18)
+                await run_adb_shell(f"input {disp_pfx}keyevent {down_seq}", ser, timeout=3.0)
+                await asyncio.sleep(0.35)
+                snap_fb = await capture_external_screenshot(ser, bypass_lock=True)
+                if snap_fb:
+                    ext_fb = await asyncio.to_thread(
+                        extract_capture_image_metadata_markers,
+                        snap_fb,
+                        max(1, prev_bottom),
+                        expected_file_name,
+                        f"bundle_detect_part{max(1, int(expected_part_number or 1))}_idx_{pg}_fb",
+                        pg,
+                    )
+                    if ext_fb.get("codescan_index_entries"):
+                        entries = merge_codescan_index_entries(entries, ext_fb["codescan_index_entries"])
+                    saw_start = saw_start or bool(ext_fb.get("has_codescan_index_start"))
+                    saw_end = saw_end or bool(ext_fb.get("has_codescan_index_end"))
+                    saw_contents = saw_contents or bool(ext_fb.get("has_file_contents_header") or ext_fb.get("codescan_starts"))
+                    cur_bottom = max(cur_bottom, int(ext_fb.get("bottom_line") or 0))
+            except Exception:
+                pass
+            if cur_bottom <= prev_bottom:
+                stalls += 1
+            else:
+                stalls = 0
+        else:
+            stalls = 0
+        if cur_bottom > prev_bottom:
+            prev_bottom = cur_bottom
+
+        if saw_end or saw_contents:
+            break
+        if expected_files_in_part > 0 and len(entries) >= expected_files_in_part and not pg_entries:
+            break
+        if stalls >= 2:
+            break
+
+    # Return cleanly to Line 1 so subsequent P1/P2 steps start at top-of-file
+    if scrolled_away:
+        try:
+            await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.5)
+            await asyncio.sleep(0.45)
+        except Exception:
+            pass
+
+    if entries:
+        act_log.append(
+            f"[CODESCAN Index] Part {expected_part_number}: preemptively extracted {len(entries)} indexed file(s) "
+            f"across {pages_scanned} viewport(s) (end_marker={'yes' if saw_end else 'no'})"
+        )
+    return {
+        "codescan_index": entries,
+        "codescan_index_complete": bool(saw_end and entries),
+        "pages_scanned": pages_scanned,
+        "has_codescan_index": bool(saw_start or saw_end or entries),
     }
 
 
@@ -1149,6 +1321,7 @@ async def inspect_part_header_with_retry(
     base_wait_s: float = 1.4,
     actions: Optional[List[str]] = None,
     on_attempt_cb: Optional[Any] = None,
+    scan_codescan_index: bool = True,
 ) -> Dict[str, Any]:
     """
     Examines the top-of-file Analyzer header (`**Generated by Analyzer ...**`) and extracts
@@ -1245,8 +1418,27 @@ async def inspect_part_header_with_retry(
                 f"[Part Metadata] Captured complete header for Part {expected_part_number} "
                 f"on attempt {attempt}/{eff_max}"
             )
+            idx_scan_res: Dict[str, Any] = {
+                "codescan_index": list(res.get("codescan_index_entries") or []),
+                "codescan_index_complete": bool(res.get("has_codescan_index_end") and res.get("codescan_index_entries")),
+            }
+            if scan_codescan_index:
+                try:
+                    idx_scan_res = await scan_part_codescan_index_pages(
+                        serial=ser,
+                        display_id=disp_id,
+                        expected_part_number=expected_part_number,
+                        expected_file_name=expected_file_name,
+                        initial_extract=res,
+                        expected_files_in_part=int(hdr.get("files_in_part") or 0),
+                        actions=act_log,
+                    )
+                except Exception as idx_err:
+                    act_log.append(f"[CODESCAN Index] Part {expected_part_number} scan note: {idx_err}")
             return {
                 **res,
+                "codescan_index": idx_scan_res.get("codescan_index", []),
+                "codescan_index_complete": bool(idx_scan_res.get("codescan_index_complete")),
                 "success": True,
                 "metadata_complete": True,
                 "attempts": attempt,
@@ -1276,8 +1468,27 @@ async def inspect_part_header_with_retry(
 
     best_hdr = dict((best_res or {}).get("part_header") or {})
     has_partial = bool(best_hdr.get("has_part_header") or int(best_hdr.get("declared_lines") or 0) > 0)
+    idx_entries_fb = list((best_res or {}).get("codescan_index_entries") or [])
+    idx_complete_fb = bool((best_res or {}).get("has_codescan_index_end") and idx_entries_fb)
+    if has_partial and scan_codescan_index and not idx_complete_fb:
+        try:
+            idx_res_fb = await scan_part_codescan_index_pages(
+                serial=ser,
+                display_id=disp_id,
+                expected_part_number=expected_part_number,
+                expected_file_name=expected_file_name,
+                initial_extract=best_res,
+                expected_files_in_part=int(best_hdr.get("files_in_part") or 0),
+                actions=act_log,
+            )
+            idx_entries_fb = list(idx_res_fb.get("codescan_index") or idx_entries_fb)
+            idx_complete_fb = bool(idx_res_fb.get("codescan_index_complete"))
+        except Exception as idx_err:
+            act_log.append(f"[CODESCAN Index] Part {expected_part_number} fallback scan note: {idx_err}")
     return {
         **(best_res or {"has_part_header": False, "part_header": {}, "pipe_attributes": {}}),
+        "codescan_index": idx_entries_fb,
+        "codescan_index_complete": idx_complete_fb,
         "success": has_partial,
         "metadata_complete": bool(best_hdr.get("metadata_complete")),
         "attempts": eff_max,

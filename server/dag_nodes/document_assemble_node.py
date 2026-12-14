@@ -104,6 +104,7 @@ class DocumentAssembleNode(BaseDagNode):
                 self_heal=bool(is_complete),
                 recover_wrapped_from_png=bool(is_complete),
                 preloaded_frame_ranges=frame_ranges,
+                is_part_complete=bool(is_complete),
             )
             # If any closed file block has a metric mismatch, run targeted steering-guided rescan from correlated PNG frames
             rescan_info = auto_rescan_mismatched_files_with_steering_guide(
@@ -123,14 +124,35 @@ class DocumentAssembleNode(BaseDagNode):
                     self_heal=bool(is_complete),
                     recover_wrapped_from_png=False,
                     preloaded_frame_ranges=frame_ranges,
+                    is_part_complete=bool(is_complete),
                 )
 
             part_header_metadata = cs_res.get("part_header_metadata", {})
             hierarchical_progress = cs_res.get("hierarchical_progress", {})
             ocr_steering_guide = cs_res.get("ocr_steering_guide", {})
             process_accuracy = cs_res.get("process_accuracy", {})
+            reconciled_codescan_index = list(cs_res.get("codescan_index") or [])
+            codescan_index_summary = dict(cs_res.get("codescan_index_summary") or {})
             if rescan_info.get("repairs"):
                 ocr_steering_guide["recent_auto_repairs"] = rescan_info["repairs"]
+
+            # Persist reconciled CODESCAN_INDEX statuses back to SQLite & multipart state
+            if blackboard.project_id and reconciled_codescan_index:
+                try:
+                    import db as _db
+                    _db.update_project_codescan_index(
+                        blackboard.project_id,
+                        reconciled_codescan_index,
+                        merge=False,
+                    )
+                    cur_part_no = int(part_header_metadata.get("part_number") or state.multipart_bundle_state.get("current_part") or 1)
+                    for pp in (state.multipart_bundle_state.get("predetermined_parts") or []):
+                        if int(pp.get("part_number") or 0) == cur_part_no:
+                            pp["codescan_index"] = reconciled_codescan_index
+                            pp["codescan_index_summary"] = codescan_index_summary
+                            break
+                except Exception:
+                    pass
 
             # Sync per-file content marker accuracy & CODESCAN_FILE_START driver state to project_diagnostics_trace.json
             state.sync_codescan_verification_to_trace(cs_res, persist=True)
@@ -152,6 +174,8 @@ class DocumentAssembleNode(BaseDagNode):
                 "hierarchical_progress": hierarchical_progress,
                 "ocr_steering_guide": ocr_steering_guide,
                 "process_accuracy": process_accuracy,
+                "codescan_index": reconciled_codescan_index,
+                "codescan_index_summary": codescan_index_summary,
                 "markers_summary": {
                     "total_start_markers": ms["total_start_markers"],
                     "total_end_markers": ms["total_end_markers"],
@@ -203,10 +227,14 @@ class DocumentAssembleNode(BaseDagNode):
             state.latest_telemetry["codescan_hierarchy"] = hierarchical_progress
             state.latest_telemetry["ocr_steering_guide"] = ocr_steering_guide
             state.latest_telemetry["process_accuracy"] = process_accuracy
+            state.latest_telemetry["codescan_index"] = reconciled_codescan_index
+            state.latest_telemetry["codescan_index_summary"] = codescan_index_summary
             state.orchestration_state["part_header_metadata"] = part_header_metadata
             state.orchestration_state["codescan_hierarchy"] = hierarchical_progress
             state.orchestration_state["ocr_steering_guide"] = ocr_steering_guide
             state.orchestration_state["process_accuracy"] = process_accuracy
+            state.orchestration_state["codescan_index"] = reconciled_codescan_index
+            state.orchestration_state["codescan_index_summary"] = codescan_index_summary
         except Exception as cs_err:
             print(f"[DocumentAssembleNode] codescan verification note: {cs_err}")
 

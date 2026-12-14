@@ -4537,6 +4537,9 @@ def sync_multipart_state_from_alignment(
                     pt.get("declared_lines") or pt.get("files_in_part") or pt.get("declared_chars")
                 ):
                     pt["header_verified"] = True
+                if bp_row.get("codescan_index"):
+                    pt["codescan_index"] = list(bp_row["codescan_index"])
+                    pt["codescan_index_summary"] = dict(bp_row.get("codescan_index_summary") or {})
             sum_files += int(pt.get("files_in_part") or 0)
             max_proj_files = max(max_proj_files, int(pt.get("total_project_files") or 0))
             sum_size_kb += float(pt.get("part_size_kb") or 0.0)
@@ -5324,19 +5327,32 @@ def refresh_codescan_hierarchy_telemetry(project_id: Optional[str] = None) -> Di
         hier = cs_res.get("hierarchical_progress", {})
         guide = cs_res.get("ocr_steering_guide", {})
         proc_acc = cs_res.get("process_accuracy", {})
+        cs_index = cs_res.get("codescan_index", [])
+        cs_index_summary = cs_res.get("codescan_index_summary", {})
         latest_telemetry["part_header_metadata"] = part_hdr
         latest_telemetry["codescan_hierarchy"] = hier
         latest_telemetry["ocr_steering_guide"] = guide
         latest_telemetry["process_accuracy"] = proc_acc
+        latest_telemetry["codescan_index"] = cs_index
+        latest_telemetry["codescan_index_summary"] = cs_index_summary
         orchestration_state["part_header_metadata"] = part_hdr
         orchestration_state["codescan_hierarchy"] = hier
         orchestration_state["ocr_steering_guide"] = guide
         orchestration_state["process_accuracy"] = proc_acc
+        orchestration_state["codescan_index"] = cs_index
+        orchestration_state["codescan_index_summary"] = cs_index_summary
         if "document_assemble" in dag_state.get("nodes", {}):
             dag_state["nodes"]["document_assemble"]["hierarchical_progress"] = hier
             dag_state["nodes"]["document_assemble"]["part_header_metadata"] = part_hdr
             dag_state["nodes"]["document_assemble"]["ocr_steering_guide"] = guide
             dag_state["nodes"]["document_assemble"]["process_accuracy"] = proc_acc
+            dag_state["nodes"]["document_assemble"]["codescan_index"] = cs_index
+            dag_state["nodes"]["document_assemble"]["codescan_index_summary"] = cs_index_summary
+        if pid and cs_index:
+            try:
+                db.update_project_codescan_index(pid, cs_index, merge=False)
+            except Exception:
+                pass
         sync_codescan_verification_to_trace(cs_res, persist=True)
         return hier
     except Exception as e:

@@ -1,0 +1,349 @@
+import { test, expect } from '@playwright/test';
+
+const MOCK_CODESCAN_INDEX = [
+  {
+    file_number: 1,
+    path: 'C:\\Projects\\Analyzer\\.vscode\\launch.json',
+    normalized_path: '.vscode/launch.json',
+    short_name: 'launch.json',
+    start_line: 88,
+    end_line: 239,
+    lines: 148,
+    size: 4170,
+    type: '.json',
+    chars: 4168,
+    verification_status: 'matched',
+    scanned: true,
+    markers_paired: true,
+    start_marker_detected: true,
+    actual_start_line: 88,
+    actual_end_line: 239,
+    actual_lines: 148,
+    actual_size: 4170,
+    actual_chars: 4168,
+    actual_type: '.json',
+    attribute_checks: {
+      start_line: { expected: 88, actual: 88, delta: 0, matched: true },
+      end_line: { expected: 239, actual: 239, delta: 0, matched: true },
+      lines: { expected: 148, actual: 148, delta: 0, matched: true },
+      size: { expected: 4170, actual: 4170, delta: 0, matched: true },
+      chars: { expected: 4168, actual: 4168, delta: 0, matched: true },
+      type: { expected: '.json', actual: '.json', matched: true },
+    },
+    mismatch_reasons: [],
+  },
+  {
+    file_number: 2,
+    path: 'C:\\Projects\\Analyzer\\.vscode\\tasks.json',
+    normalized_path: '.vscode/tasks.json',
+    short_name: 'tasks.json',
+    start_line: 245,
+    end_line: 292,
+    lines: 44,
+    size: 885,
+    type: '.json',
+    chars: 885,
+    verification_status: 'mismatch',
+    scanned: true,
+    markers_paired: true,
+    start_marker_detected: true,
+    actual_start_line: 245,
+    actual_end_line: 292,
+    actual_lines: 44,
+    actual_size: 890,
+    actual_chars: 890,
+    actual_type: '.json',
+    attribute_checks: {
+      start_line: { expected: 245, actual: 245, delta: 0, matched: true },
+      end_line: { expected: 292, actual: 292, delta: 0, matched: true },
+      lines: { expected: 44, actual: 44, delta: 0, matched: true },
+      size: { expected: 885, actual: 890, delta: 5, matched: false },
+      chars: { expected: 885, actual: 890, delta: 5, matched: false },
+      type: { expected: '.json', actual: '.json', matched: true },
+    },
+    mismatch_reasons: ['size mismatch (890B vs 885B)', 'chars mismatch (890 vs 885)'],
+  },
+  {
+    file_number: 3,
+    path: 'C:\\Projects\\Analyzer\\e2e\\helpers\\copilotPlaywrightRunner.ts',
+    normalized_path: 'e2e/helpers/copilotPlaywrightRunner.ts',
+    short_name: 'copilotPlaywrightRunner.ts',
+    start_line: 298,
+    end_line: 446,
+    lines: 145,
+    size: 5109,
+    type: '.ts',
+    chars: 0,
+    verification_status: 'pending',
+    scanned: false,
+    markers_paired: false,
+    start_marker_detected: false,
+    mismatch_reasons: [],
+  },
+];
+
+const MOCK_SUMMARY = {
+  total: 3,
+  matched: 1,
+  mismatch: 1,
+  pending: 1,
+  has_index: true,
+};
+
+test.describe('Left Sidebar CODESCAN_INDEX Expandable Part Chips & Live VFS Verification Colors', () => {
+  test('expands part chevron (> to v), shows filenames with mouseover full path, attribute chips, and green/red/grey verification states', async ({ page }) => {
+    const mockProject = {
+      id: 'proj_analyzer_p1',
+      name: 'Analyzer_monolythic_part1.md',
+      description: 'Part 1 of 4',
+      target_total_lines: 25876,
+      status: 'active',
+      is_active: 1,
+      created_at: '2026-12-13T10:00:00',
+      updated_at: '2026-12-13T10:00:00',
+      frame_count: 15,
+      line_count: 295,
+      verified_lines: 295,
+      total_lines: 295,
+      bundle_id: 'bundle_analyzer_monolythic',
+      bundle_name: 'Analyzer_monolythic',
+      part_number: 1,
+      total_parts: 2,
+      part_file_name: 'Analyzer_monolythic_part1.md',
+      is_bundle_part: true,
+      declared_files_in_part: 3,
+      files_in_part: 3,
+      total_project_files: 6,
+      declared_part_size_kb: 1003.1,
+      part_size_kb: 1003.1,
+      declared_part_lines: 25876,
+      declared_lines: 25876,
+      declared_part_chars: 1027073,
+      declared_chars: 1027073,
+      codescan_index: MOCK_CODESCAN_INDEX,
+      codescan_index_summary: MOCK_SUMMARY,
+    };
+
+    const mockMultipart = {
+      auto_chain_enabled: true,
+      is_multipart: true,
+      bundle_id: 'bundle_analyzer_monolythic',
+      base_prefix: 'Analyzer_monolythic',
+      current_part: 1,
+      total_parts: 2,
+      active_file_name: 'Analyzer_monolythic_part1.md',
+      available_parts: [1, 2],
+      predetermined_parts: [
+        {
+          file_name: 'Analyzer_monolythic_part1.md',
+          part_number: 1,
+          total_parts: 2,
+          status: 'scanning',
+          files_in_part: 3,
+          part_size_kb: 1003.1,
+          declared_lines: 25876,
+          declared_chars: 1027073,
+          header_verified: true,
+          codescan_index: MOCK_CODESCAN_INDEX,
+          codescan_index_summary: MOCK_SUMMARY,
+        },
+        {
+          file_name: 'Analyzer_monolythic_part2.md',
+          part_number: 2,
+          total_parts: 2,
+          status: 'pending',
+          files_in_part: 3,
+          part_size_kb: 980.0,
+          declared_lines: 22000,
+          declared_chars: 910000,
+          header_verified: true,
+          codescan_index: [
+            {
+              file_number: 1,
+              path: 'C:\\Projects\\Analyzer\\src\\App.tsx',
+              normalized_path: 'src/App.tsx',
+              short_name: 'App.tsx',
+              start_line: 60,
+              end_line: 420,
+              lines: 357,
+              size: 14200,
+              type: '.tsx',
+              chars: 0,
+              verification_status: 'pending',
+            },
+          ],
+          codescan_index_summary: { total: 1, matched: 0, mismatch: 0, pending: 1, has_index: true },
+        },
+      ],
+      bundle_totals: {
+        total_parts: 2,
+        total_project_files: 6,
+        total_bundle_size_kb: 1983.1,
+        total_bundle_lines: 47876,
+        total_bundle_chars: 1937073,
+      },
+    };
+
+    // Isolate WebSocket from any live running capture session on port 8000
+    await page.routeWebSocket('**/ws', ws => {
+      ws.onMessage(() => {});
+    });
+
+    await page.route('**/api/projects', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([mockProject]),
+      });
+    });
+    await page.route('**/api/projects/active', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(mockProject),
+      });
+    });
+    await page.route('**/api/dag/multipart/status', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', multipart_state: mockMultipart }),
+      });
+    });
+    await page.route('**/api/device/alignment', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'aligned',
+          is_aligned: true,
+          file_name: 'Analyzer_monolythic_part1.md',
+          part_number: 1,
+          total_parts: 2,
+          is_multipart: true,
+        }),
+      });
+    });
+    await page.route('**/api/dag/config/headless-mode', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ headless_mode: false }),
+      });
+    });
+    await page.route('**/api/dag/status', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ running: false, nodes: {}, groups: {} }),
+      });
+    });
+    await page.route('**/api/telemetry', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          phase: 'STANDBY',
+          current_top_line: 245,
+          current_bottom_line: 295,
+          target_total_lines: 25876,
+          codescan_index: MOCK_CODESCAN_INDEX,
+          codescan_index_summary: MOCK_SUMMARY,
+        }),
+      });
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+    // Ensure the left sidebar is open (if collapsed on startup, click to expand)
+    const collapsedRail = page.getByTestId('projects-collapsed-rail');
+    if (await collapsedRail.isVisible().catch(() => false)) {
+      await collapsedRail.click();
+    }
+
+    // 1. Verify top strip part chevron (> -> v) expands Part 1 files
+    const stripChevron1 = page.getByTestId('strip-part-chevron-1');
+    await expect(stripChevron1).toBeVisible({ timeout: 10000 });
+    await expect(stripChevron1).toHaveAttribute('data-expanded', 'false');
+    await stripChevron1.click();
+    await expect(stripChevron1).toHaveAttribute('data-expanded', 'true');
+
+    const stripList = page.getByTestId('predetermined-parts-strip').getByTestId('part-codescan-files-list-1');
+    await expect(stripList).toBeVisible();
+    await expect(stripList.getByTestId('codescan-file-chip')).toHaveCount(3);
+    // Collapse strip again so we cleanly test the main bundle-part-card chevron next
+    await stripChevron1.click();
+    await expect(stripChevron1).toHaveAttribute('data-expanded', 'false');
+
+    // 2. Ensure the bundle parts drawer is expanded, then click the part chevron to the left of MD 1 / 2
+    const drawer = page.getByTestId('bundle-parts-drawer');
+    if (!(await drawer.isVisible().catch(() => false))) {
+      await page.getByTestId('bundle-toggle-parts-btn').click();
+    }
+    await expect(drawer).toBeVisible({ timeout: 10000 });
+    const partCard = page.getByTestId('bundle-part-card').first();
+    await expect(partCard).toBeVisible({ timeout: 10000 });
+    const partChevron = partCard.getByTestId('part-files-chevron');
+    await expect(partChevron).toBeVisible();
+    await expect(partChevron).toHaveAttribute('data-expanded', 'false');
+
+    await partChevron.click();
+    await expect(partChevron).toHaveAttribute('data-expanded', 'true');
+
+    const fileList = partCard.getByTestId('part-codescan-files-list-1');
+    await expect(fileList).toBeVisible();
+    const chips = fileList.getByTestId('codescan-file-chip');
+    await expect(chips).toHaveCount(3);
+
+    // 3. Verify File #1 (matched -> green border, short name, mouseover full path, all attributes)
+    const chip1 = chips.nth(0);
+    await expect(chip1).toHaveAttribute('data-verification-status', 'matched');
+    await expect(chip1.getByTestId('codescan-file-name')).toHaveText('launch.json');
+    await expect(chip1.getByTestId('codescan-file-name')).toHaveAttribute(
+      'title',
+      'C:\\Projects\\Analyzer\\.vscode\\launch.json'
+    );
+    await expect(chip1.getByTestId('codescan-attr-number')).toHaveText('#1');
+    await expect(chip1.getByTestId('codescan-attr-startline')).toHaveText('S:88');
+    await expect(chip1.getByTestId('codescan-attr-endline')).toHaveText('E:239');
+    await expect(chip1.getByTestId('codescan-attr-lines')).toHaveText('148 ln');
+    await expect(chip1.getByTestId('codescan-attr-size')).toContainText('KB');
+    await expect(chip1.getByTestId('codescan-attr-type')).toHaveText('.json');
+    await expect(chip1.getByTestId('codescan-attr-chars')).toContainText('4,168 ch');
+    const chip1Border = await chip1.evaluate(el => getComputedStyle(el).borderColor);
+    expect(chip1Border).toBe('rgb(34, 197, 94)'); // #22c55e green border!
+
+    // 4. Verify File #2 (mismatch -> red highlight & mismatch note)
+    const chip2 = chips.nth(1);
+    await expect(chip2).toHaveAttribute('data-verification-status', 'mismatch');
+    await expect(chip2.getByTestId('codescan-file-name')).toHaveText('tasks.json');
+    await expect(chip2.getByTestId('codescan-file-mismatch-note')).toContainText('size mismatch');
+    const chip2Border = await chip2.evaluate(el => getComputedStyle(el).borderColor);
+    expect(chip2Border).toBe('rgb(248, 81, 73)'); // #f85149 red border!
+    const chip2Bg = await chip2.evaluate(el => getComputedStyle(el).backgroundColor);
+    expect(chip2Bg).toContain('248, 81, 73');
+
+    // 5. Verify File #3 (pending -> grey color)
+    const chip3 = chips.nth(2);
+    await expect(chip3).toHaveAttribute('data-verification-status', 'pending');
+    await expect(chip3.getByTestId('codescan-file-name')).toHaveText('copilotPlaywrightRunner.ts');
+    await expect(chip3.getByTestId('codescan-file-name')).toHaveAttribute(
+      'title',
+      'C:\\Projects\\Analyzer\\e2e\\helpers\\copilotPlaywrightRunner.ts'
+    );
+    const chip3Color = await chip3.getByTestId('codescan-file-name').evaluate(el => getComputedStyle(el).color);
+    expect(chip3Color).toBe('rgb(139, 148, 158)'); // #8b949e grey!
+
+    // 6. Verify queued Part 2 chevron ALSO expands preemptive P0 indexed files!
+    const queuedCard = page.getByTestId('bundle-queued-part-card').first();
+    await expect(queuedCard).toBeVisible();
+    const queuedChevron = queuedCard.getByTestId('part-files-chevron');
+    await queuedChevron.click();
+    await expect(queuedChevron).toHaveAttribute('data-expanded', 'true');
+    const queuedList = queuedCard.getByTestId('part-codescan-files-list-2');
+    await expect(queuedList.getByTestId('codescan-file-name')).toHaveText('App.tsx');
+
+    // Capture full visual screenshot of the expanded sidebar with matched (green), mismatch (red), and pending (grey) chips
+    await page.screenshot({ path: 'test-results/sidebar-codescan-index-verified.png', fullPage: false });
+  });
+});

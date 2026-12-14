@@ -1890,12 +1890,14 @@ _STITCHER_TRANSLATE_TABLE = str.maketrans({
     "\uff1b": ";",
     "\uff0c": ",",
 })
-_RE_CODESCAN_END_SEARCH = re.compile(r"(?:<\s*!?\s*\-*\s*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*END\b", re.IGNORECASE)
-_RE_CODESCAN_END_MATCH = re.compile(r"^\s*(?:<[\-!\s]*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*END[\-\s>]*$", re.IGNORECASE)
-_RE_CODESCAN_START_MATCH = re.compile(r"^\s*(?:<\s*!?\s*\-*\s*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*START\b(.*)$", re.IGNORECASE)
-_RE_CODESCAN_TAIL_STRIP = re.compile(r"[\-\s>]+$")
-_RE_CODESCAN_ATTR = re.compile(r'(?:^|(?<=[\s"\']))[0-9Il|]?(path|type|size|lines|chars)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s"\'>]+)', re.IGNORECASE)
-_RE_CODESCAN_UNCLOSED_ATTR = re.compile(r'(?:^|(?<=[\s"\']))[0-9Il|]?(path|type|size|lines|chars)\s*=\s*["\']([^"\'\s>]+)$', re.IGNORECASE)
+_RE_CODESCAN_INDEX_START_MATCH = re.compile(r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*INDEX[_\-\s]*START[\-=—–\s>]*$", re.IGNORECASE)
+_RE_CODESCAN_INDEX_END_MATCH = re.compile(r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*INDEX[_\-\s]*END[\-=—–\s>]*$", re.IGNORECASE)
+_RE_CODESCAN_END_SEARCH = re.compile(r"(?:<\s*!?\s*[\-=]*\s*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*END\b", re.IGNORECASE)
+_RE_CODESCAN_END_MATCH = re.compile(r"^\s*(?:<[\-=!\s]*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*END[\-=\s>]*$", re.IGNORECASE)
+_RE_CODESCAN_START_MATCH = re.compile(r"^\s*(?:<\s*!?\s*[\-=]*\s*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*START\b(.*)$", re.IGNORECASE)
+_RE_CODESCAN_TAIL_STRIP = re.compile(r"[\-=\s>]+$")
+_RE_CODESCAN_ATTR = re.compile(r'(?:^|(?<=[\s"\']))[0-9Il|]?(path|type|size|lines|chars|start[l1I|]ine|end[l1I|]ine)\s*=\s*("[^"]*"|\'[^\']*\'|[^\s"\'>]+)', re.IGNORECASE)
+_RE_CODESCAN_UNCLOSED_ATTR = re.compile(r'(?:^|(?<=[\s"\']))[0-9Il|]?(path|type|size|lines|chars|start[l1I|]ine|end[l1I|]ine)\s*=\s*["\']([^"\'\s>]+)$', re.IGNORECASE)
 _OCR_DIGIT_FIX_TABLE = str.maketrans({"o": "0", "O": "0", "l": "1", "I": "1", "|": "1"})
 _RE_OCR_CODE_FENCE_AFTER_START = re.compile(
     r"^\s*[\s`'*‘’\"\-]*(typescript|tsx|ts|javascript|jsx|js|json|css|scss|less|html|markdown|md|yaml|yml|xml|sql|sh|bash|python|py)\s*$",
@@ -1953,29 +1955,40 @@ def _recognize_row_slice_cached(ocr_inst, tight_crop: np.ndarray) -> Tuple[str, 
     return txt_out, conf_out
 
 
+def _canonical_codescan_attr_key(raw_key: str) -> str:
+    k = raw_key.lower()
+    if k.startswith("start") and k.endswith("ine"):
+        return "startLine"
+    if k.startswith("end") and k.endswith("ine"):
+        return "endLine"
+    return k
+
+
 def _fix_codescan_attr_match(m_attr: re.Match) -> str:
-    key = m_attr.group(1).lower()
+    key = _canonical_codescan_attr_key(m_attr.group(1))
     raw_val = m_attr.group(2).strip().strip("\"'`")
-    if key in ("size", "lines", "chars"):
+    if key in ("size", "lines", "chars", "startLine", "endLine"):
         raw_val = raw_val.translate(_OCR_DIGIT_FIX_TABLE)
     return f'{key}="{raw_val}"'
 
 
 def _fix_codescan_unclosed_attr_match(m_attr: re.Match) -> str:
-    key = m_attr.group(1).lower()
+    key = _canonical_codescan_attr_key(m_attr.group(1))
     raw_val = m_attr.group(2).strip()
-    if key in ("size", "lines", "chars"):
+    if key in ("size", "lines", "chars", "startLine", "endLine"):
         raw_val = raw_val.translate(_OCR_DIGIT_FIX_TABLE)
     return f'{key}="{raw_val}"'
 
 
 def _normalize_codescan_tags(text: str) -> str:
     """
-    Normalizes common OCR corruptions on CODESCAN_FILE_END and CODESCAN_FILE_START tags,
+    Normalizes common OCR corruptions on CODESCAN_INDEX_START/END and CODESCAN_FILE_START/END tags,
     as well as fullwidth CJK punctuation emitted by PP-OCRv3:
+      - Auto-corrects '<!==CODESCAN_INDEX_END' / '<!-- CODESCAN_INDEX_START ---' to canonical HTML comments.
       - Auto-corrects '<--- CODESCAN_FILE_END ---' or '<!-- CODESCAN_FILE_END ---' (and variants)
         to '<!-- CODESCAN_FILE_END -->'.
-      - Validates and normalizes '<!-- CODESCAN_FILE_START ... -->' syntax and key="value" attributes.
+      - Validates and normalizes '<!-- CODESCAN_FILE_START ... -->' syntax and key="value" attributes
+        (path, type, size, lines, chars, startLine, endLine).
     """
     if not text:
         return text
@@ -1986,8 +1999,14 @@ def _normalize_codescan_tags(text: str) -> str:
         return text
 
     # Fast-path guard: skip tag regexes when line cannot possibly be a CODESCAN tag (>99% of lines)
-    if "<" not in stripped and "codescan" not in stripped.lower():
+    if "<" not in stripped and "codescan" not in stripped.lower() and "c0descan" not in stripped.lower():
         return text
+
+    # 0. Normalize CODESCAN_INDEX_START / CODESCAN_INDEX_END variants
+    if _RE_CODESCAN_INDEX_START_MATCH.match(stripped):
+        return "<!-- CODESCAN_INDEX_START -->"
+    if _RE_CODESCAN_INDEX_END_MATCH.match(stripped):
+        return "<!-- CODESCAN_INDEX_END -->"
 
     # 1. Normalize CODESCAN_FILE_END variants
     if _RE_CODESCAN_END_SEARCH.search(stripped) or _RE_CODESCAN_END_MATCH.match(stripped):
@@ -1999,7 +2018,7 @@ def _normalize_codescan_tags(text: str) -> str:
         rest = m_start.group(1).strip()
         # Strip trailing comment closure variants (--->, -->, ---, --, ->, >)
         rest = _RE_CODESCAN_TAIL_STRIP.sub("", rest).strip()
-        # Validate and normalize known attributes: path, type, size, lines, chars
+        # Validate and normalize known attributes: path, type, size, lines, chars, startLine, endLine
         rest = _RE_CODESCAN_ATTR.sub(_fix_codescan_attr_match, rest)
         # Catch trailing unclosed quote on final attribute
         rest = _RE_CODESCAN_UNCLOSED_ATTR.sub(_fix_codescan_unclosed_attr_match, rest)

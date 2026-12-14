@@ -27,18 +27,28 @@ HEADER_FILE_RE = re.compile(
     r"^\s*#{2,4}\s*([\doOlI]+)\.\s*[`'‘’\"]?([^`'‘’\"\r\n]+?)[`'‘’\"]?\s*$"
 )
 
+CODESCAN_INDEX_START_RE = re.compile(
+    r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*INDEX[_\-\s]*START\b.*$",
+    re.IGNORECASE,
+)
+
+CODESCAN_INDEX_END_RE = re.compile(
+    r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*INDEX[_\-\s]*END\b.*$",
+    re.IGNORECASE,
+)
+
 CODESCAN_START_RESILIENT_RE = re.compile(
-    r"^\s*(?:<[!—\-–\s]{0,4})?\s*C[O0]DESCAN[_\-\s]*FILE[_\-\s]*START\b(.*)$",
+    r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*FILE[_\-\s]*START\b(.*)$",
     re.IGNORECASE,
 )
 
 CODESCAN_END_RESILIENT_RE = re.compile(
-    r"^\s*(?:<[!—\-–\s]{0,4})?\s*C[O0]DESCAN[_\-\s]*FILE[_\-\s]*END\b.*$",
+    r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*FILE[_\-\s]*END\b.*$",
     re.IGNORECASE,
 )
 
 ATTR_PAIR_RE = re.compile(
-    r'(?:^|(?<=[\s"\']))[0-9Il|]?(pat+h|type|size|[l1I|]ines|chars)\s*[=:]\s*["\']?([^"\'\s>]+(?:\s+[^"\'=<>]+)*?)["\']?(?=(?:\s+|(?<=["\']))[0-9Il|]?(?:pat+h|type|size|[l1I|]ines|chars)\s*[=:]|\s*[-—–]*>|\s*$)',
+    r'(?:^|(?<=[\s"\']))[0-9Il|]?(pat+h|type|size|[l1I|]ines|chars|start[l1I|]ine|end[l1I|]ine)\s*[=:]\s*["\']?([^"\'\s>]+(?:\s+[^"\'=<>]+)*?)["\']?(?=(?:\s+|(?<=["\']))[0-9Il|]?(?:pat+h|type|size|[l1I|]ines|chars|start[l1I|]ine|end[l1I|]ine)\s*[=:]|\s*[\-=—–]*>|\s*$)',
     re.IGNORECASE,
 )
 
@@ -64,6 +74,8 @@ _RE_WIN_DRIVE = re.compile(r"^[a-zA-Z]:/+")
 _RE_NON_DIGITS = re.compile(r"[^\d]")
 _RE_DIR_STRUCTURE = re.compile(r"^#{1,3}\s*Directory\s+Structure\b", re.IGNORECASE)
 _RE_TREE_ENTRY_PREFIX = re.compile(r"^[│├└─\s]+")
+_RE_TREE_LINE_RANGE_SUFFIX = re.compile(r"\s*\[L\d+\s*[-–]\s*L\d+\]\s*$", re.IGNORECASE)
+_RE_INDEX_SEP_ROW = re.compile(r"^[\s|:\-—–=]+$")
 
 _RE_FILE_PART_SUFFIX = re.compile(
     r"(?:^|[_\-\s])(part\s*(\d+))(?=\.md$|\b)",
@@ -458,8 +470,8 @@ def normalize_vfs_path(raw_path: str) -> str:
 
 def parse_codescan_start_attributes(line_text: str, fallback_path: str = "") -> Dict[str, Any]:
     """
-    Resiliently extracts path (including OCR typo variants like `patth`), type, size, lines, and chars
-    attributes from a CODESCAN_FILE_START tag.
+    Resiliently extracts path (including OCR typo variants like `patth`), type, size, lines, chars,
+    startLine, and endLine attributes from a CODESCAN_FILE_START tag.
     """
     attrs: Dict[str, str] = {}
     raw_path_attr_name = "path"
@@ -469,6 +481,10 @@ def parse_codescan_start_attributes(line_text: str, fallback_path: str = "") -> 
         if k.startswith("pat"):
             raw_path_attr_name = k_orig
             k = "path"
+        elif k.startswith("start") and k.endswith("ine"):
+            k = "startLine"
+        elif k.startswith("end") and k.endswith("ine"):
+            k = "endLine"
         elif k.endswith("ines"):
             k = "lines"
         v = m.group(2).strip().strip('"').strip("'")
@@ -497,9 +513,13 @@ def parse_codescan_start_attributes(line_text: str, fallback_path: str = "") -> 
     raw_size_str = attrs.get("size")
     raw_lines_str = attrs.get("lines")
     raw_chars_str = attrs.get("chars")
+    raw_start_line_str = attrs.get("startLine")
+    raw_end_line_str = attrs.get("endLine")
     expected_size = _to_int(raw_size_str)
     expected_lines = _to_int(raw_lines_str)
     expected_chars = _to_int(raw_chars_str)
+    expected_start_line = _to_int(raw_start_line_str)
+    expected_end_line = _to_int(raw_end_line_str)
     has_all_attributes = bool(
         raw_path
         and ext
@@ -508,12 +528,18 @@ def parse_codescan_start_attributes(line_text: str, fallback_path: str = "") -> 
         and raw_chars_str is not None
     )
 
-    canonical_tag = (
-        f'<!-- CODESCAN_FILE_START path="{raw_path}" type="{ext}" '
-        f'size="{expected_size}" lines="{expected_lines}" chars="{expected_chars}" -->'
-        if raw_path
-        else _normalize_codescan_tags(line_text.strip())
-    )
+    if raw_path:
+        range_suffix = ""
+        if expected_start_line > 0:
+            range_suffix += f' startLine="{expected_start_line}"'
+        if expected_end_line > 0:
+            range_suffix += f' endLine="{expected_end_line}"'
+        canonical_tag = (
+            f'<!-- CODESCAN_FILE_START path="{raw_path}" type="{ext}" '
+            f'size="{expected_size}" lines="{expected_lines}" chars="{expected_chars}"{range_suffix} -->'
+        )
+    else:
+        canonical_tag = _normalize_codescan_tags(line_text.strip())
 
     return {
         "path": raw_path,
@@ -525,13 +551,547 @@ def parse_codescan_start_attributes(line_text: str, fallback_path: str = "") -> 
         "size": expected_size,
         "lines": expected_lines,
         "chars": expected_chars,
+        "start_line": expected_start_line,
+        "end_line": expected_end_line,
         "expected_size": expected_size,
         "expected_lines": expected_lines,
         "expected_chars": expected_chars,
+        "expected_start_line": expected_start_line,
+        "expected_end_line": expected_end_line,
         "has_all_attributes": has_all_attributes,
         "raw_attributes": attrs,
         "canonical_tag": canonical_tag,
     }
+
+
+def _parse_single_codescan_index_row(line_text: str) -> Optional[Dict[str, Any]]:
+    """
+    Parses a single pipe-delimited CODESCAN_INDEX table row:
+      | 1 | `C:\\Projects\\Analyzer\\.vscode\\launch.json` | 88 | 239 | 148 | 4170 |
+    Tolerates OCR corruptions (missing outer pipes, commas in integers, O/0 and l/I/1 digit confusions,
+    stray spaces/quotes around backtick-wrapped paths).
+    """
+    stripped = (line_text or "").strip()
+    if not stripped or "|" not in stripped:
+        return None
+    if _RE_INDEX_SEP_ROW.match(stripped):
+        return None
+
+    # Strip leading/trailing pipes and split columns
+    inner = stripped.strip("|").strip()
+    cols = [c.strip() for c in inner.split("|")]
+    # Drop empty edge cells if OCR emitted double pipes
+    if len(cols) > 6:
+        non_empty = [c for c in cols if c != ""]
+        if len(non_empty) >= 6:
+            cols = non_empty[:6]
+    if len(cols) < 6:
+        return None
+
+    # Skip table header row: | # | Path | Start Line | End Line | Lines | Bytes | (or Size)
+    c0_low = cols[0].lower()
+    c1_low = cols[1].lower()
+    if c0_low in ("#", "no", "page", "file", "idx", "index") or c1_low in ("path", "file", "file path"):
+        return None
+
+    def _to_index_int(raw_v: str) -> int:
+        fixed = str(raw_v or "").translate(_OCR_DIGIT_FIX_TABLE)
+        digits = _RE_NON_DIGITS.sub("", fixed)
+        return int(digits) if digits else 0
+
+    file_num = _to_index_int(cols[0])
+    start_line = _to_index_int(cols[2])
+    end_line = _to_index_int(cols[3])
+    lines_cnt = _to_index_int(cols[4])
+    bytes_cnt = _to_index_int(cols[5])
+
+    if file_num <= 0 or start_line <= 0 or end_line < start_line:
+        return None
+
+    raw_path = cols[1].strip().strip("`").strip('"').strip("'").strip("‘").strip("’").strip()
+    if not raw_path:
+        return None
+    if "\\" in raw_path or ":" in raw_path:
+        raw_path = re.sub(
+            r"(\.(?:vscode|github|husky|circleci|agents|config))[lI|\\](?=[A-Za-z0-9_.\-])",
+            lambda m: m.group(1).lower() + "\\",
+            raw_path,
+            flags=re.IGNORECASE,
+        )
+
+    norm_path = normalize_vfs_path(raw_path)
+    short_name = Path(norm_path).name if norm_path else Path(raw_path.replace("\\", "/")).name
+    inferred_ext = Path(norm_path).suffix.lower() if norm_path else ""
+
+    return {
+        "file_number": file_num,
+        "path": raw_path,
+        "normalized_path": norm_path,
+        "short_name": short_name,
+        "start_line": start_line,
+        "end_line": end_line,
+        "lines": lines_cnt,
+        "size": bytes_cnt,
+        "type": inferred_ext,
+        "chars": 0,
+        "verification_status": "pending",
+        "scanned": False,
+        "markers_paired": False,
+        "start_marker_detected": False,
+        "actual_start_line": 0,
+        "actual_end_line": 0,
+        "actual_lines": 0,
+        "actual_size": 0,
+        "actual_chars": 0,
+        "actual_type": "",
+        "attribute_checks": {},
+        "mismatch_reasons": [],
+        "source_frame_ids": [],
+        "source": "codescan_index",
+    }
+
+
+def parse_codescan_index_entries(
+    md_lines: List[str],
+    start_line_offset: int = 1,
+    allow_unbracketed_rows: bool = False,
+) -> Dict[str, Any]:
+    """
+    Parses the top-of-part `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->`
+    pipe-delimited file index table produced by Analyzer.
+
+    Returns an ordered manifest of per-file attributes:
+      file_number (`#`), path, normalized_path, short_name, start_line, end_line, lines, size (Bytes).
+    When `allow_unbracketed_rows=True` (used for single-viewport P0 continuation screenshots), also
+    extracts valid 6-column pipe table rows visible even when CODESCAN_INDEX_START scrolled offscreen.
+    """
+    entries_by_num: Dict[int, Dict[str, Any]] = {}
+    has_start = False
+    has_end = False
+    has_file_contents = False
+    index_start_line = 0
+    index_end_line = 0
+    in_index = False
+
+    for offset, raw_line in enumerate(md_lines):
+        ln_num = start_line_offset + offset
+        stripped = str(raw_line or "").strip()
+        if not stripped:
+            continue
+
+        if FILE_CONTENTS_SECTION_RE.match(stripped):
+            has_file_contents = True
+            if in_index:
+                in_index = False
+                if index_end_line <= 0:
+                    index_end_line = ln_num - 1
+            break
+
+        if CODESCAN_START_RESILIENT_RE.match(stripped):
+            if in_index:
+                in_index = False
+                if index_end_line <= 0:
+                    index_end_line = ln_num - 1
+            break
+
+        if CODESCAN_INDEX_START_RE.match(stripped):
+            has_start = True
+            in_index = True
+            if index_start_line <= 0:
+                index_start_line = ln_num
+            continue
+
+        if CODESCAN_INDEX_END_RE.match(stripped):
+            has_end = True
+            in_index = False
+            index_end_line = ln_num
+            break
+
+        if in_index or allow_unbracketed_rows:
+            parsed_row = _parse_single_codescan_index_row(stripped)
+            if parsed_row is not None:
+                parsed_row["index_md_line"] = ln_num
+                entries_by_num[parsed_row["file_number"]] = parsed_row
+
+    ordered_entries = [entries_by_num[k] for k in sorted(entries_by_num.keys())]
+    return {
+        "has_codescan_index": bool(has_start or has_end or ordered_entries),
+        "has_codescan_index_start": has_start,
+        "has_codescan_index_end": has_end,
+        "has_file_contents_header": has_file_contents,
+        "index_complete": bool(has_end and len(ordered_entries) > 0),
+        "index_start_line": index_start_line,
+        "index_end_line": index_end_line,
+        "entry_count": len(ordered_entries),
+        "entries": ordered_entries,
+    }
+
+
+def merge_codescan_index_entries(
+    existing: Optional[List[Dict[str, Any]]],
+    incoming: Optional[List[Dict[str, Any]]],
+    overwrite_status: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Merges two CODESCAN_INDEX entry lists by `file_number` (or `normalized_path`),
+    preserving richer non-zero attributes and live verification status.
+    """
+    by_num: Dict[int, Dict[str, Any]] = {}
+    by_path: Dict[str, Dict[str, Any]] = {}
+    ordered: List[Dict[str, Any]] = []
+
+    for item in (existing or []):
+        if not isinstance(item, dict):
+            continue
+        cp = dict(item)
+        ordered.append(cp)
+        fnum = int(cp.get("file_number") or 0)
+        npath = str(cp.get("normalized_path") or cp.get("path") or "").strip().lower()
+        if fnum > 0:
+            by_num[fnum] = cp
+        if npath:
+            by_path[npath] = cp
+
+    for inc in (incoming or []):
+        if not isinstance(inc, dict):
+            continue
+        fnum = int(inc.get("file_number") or 0)
+        npath = str(inc.get("normalized_path") or inc.get("path") or "").strip().lower()
+        tgt = (by_num.get(fnum) if fnum > 0 else None) or (by_path.get(npath) if npath else None)
+        if tgt is not None:
+            for k, v in inc.items():
+                if k in ("verification_status", "scanned", "markers_paired", "start_marker_detected", "attribute_checks", "mismatch_reasons"):
+                    if not overwrite_status and k == "verification_status" and v == "pending" and tgt.get("verification_status") in ("matched", "mismatch"):
+                        continue
+                    tgt[k] = v
+                elif v not in (None, "", 0, [], {}):
+                    tgt[k] = v
+                elif k not in tgt:
+                    tgt[k] = v
+            if fnum > 0:
+                by_num[fnum] = tgt
+            if npath:
+                by_path[npath] = tgt
+        else:
+            cp = dict(inc)
+            ordered.append(cp)
+            if fnum > 0:
+                by_num[fnum] = cp
+            if npath:
+                by_path[npath] = cp
+
+    return sorted(
+        ordered,
+        key=lambda e: (
+            int(e.get("file_number") or 0) if int(e.get("file_number") or 0) > 0 else 999999,
+            int(e.get("start_line") or 0),
+            str(e.get("path") or ""),
+        ),
+    )
+
+
+def reconcile_codescan_index_with_vfs(
+    index_entries: Optional[List[Dict[str, Any]]],
+    vfs_files: Optional[List[Dict[str, Any]]],
+    start_markers: Optional[List[Dict[str, Any]]] = None,
+    current_bottom_line: int = 0,
+    is_part_complete: bool = False,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Cross-checks every file in the part's CODESCAN_INDEX against the actual VFS-extracted files
+    and `<!-- CODESCAN_FILE_START ... -->` attributes (`type`, `chars`, `size`, `lines`, `startLine`, `endLine`).
+
+    Assigns deterministic per-file `verification_status` for the Left Sidebar UI:
+      - 'pending'  (grey):  file has not finished OCR yet
+      - 'matched'  (green): OCR'd VFS attributes match CODESCAN_INDEX and CODESCAN_FILE_START
+      - 'mismatch' (red):   one or more attributes (startLine, endLine, lines, size, chars, type, path, or pairing) do not match
+    """
+    base_entries: List[Dict[str, Any]] = [dict(e) for e in (index_entries or []) if isinstance(e, dict)]
+    vfs_list = [vf for vf in (vfs_files or []) if isinstance(vf, dict)]
+    marker_list = [sm for sm in (start_markers or []) if isinstance(sm, dict)]
+
+    # Build lookup maps for VFS files
+    vf_by_num: Dict[int, Dict[str, Any]] = {}
+    vf_by_path: Dict[str, Dict[str, Any]] = {}
+    vf_by_start: Dict[int, Dict[str, Any]] = {}
+    used_vf_ids: set = set()
+
+    for pos, vf in enumerate(vfs_list):
+        vf_idx = int(vf.get("index") or 0)
+        vf_npath = str(vf.get("normalized_path") or normalize_vfs_path(str(vf.get("path") or ""))).strip().lower()
+        vf_sl = int(vf.get("tag_start_md_line") or 0)
+        if vf_idx > 0 and vf_idx not in vf_by_num:
+            vf_by_num[vf_idx] = vf
+        if vf_npath and vf_npath not in vf_by_path:
+            vf_by_path[vf_npath] = vf
+        if vf_sl > 0 and vf_sl not in vf_by_start:
+            vf_by_start[vf_sl] = vf
+
+    # Fallback: if no CODESCAN_INDEX existed (older markdown format), synthesize sidebar entries from VFS files
+    if not base_entries and vfs_list:
+        for pos, vf in enumerate(vfs_list, start=1):
+            raw_p = str(vf.get("path") or vf.get("normalized_path") or "")
+            norm_p = str(vf.get("normalized_path") or normalize_vfs_path(raw_p))
+            base_entries.append({
+                "file_number": int(vf.get("index") or pos),
+                "path": raw_p,
+                "normalized_path": norm_p,
+                "short_name": vf.get("short_name") or Path(norm_p or "unnamed").name,
+                "start_line": int(vf.get("expected_start_line") or vf.get("tag_start_md_line") or 0),
+                "end_line": int(vf.get("expected_end_line") or (vf.get("end_md_line") if vf.get("markers_paired") else 0) or 0),
+                "lines": int(vf.get("expected_lines") or 0),
+                "size": int(vf.get("expected_size") or 0),
+                "type": str(vf.get("ext") or vf.get("type") or Path(norm_p).suffix.lower()),
+                "chars": int(vf.get("expected_chars") or 0),
+                "source": "file_marker",
+            })
+
+    reconciled: List[Dict[str, Any]] = []
+    for entry in base_entries:
+        fnum = int(entry.get("file_number") or 0)
+        raw_p = str(entry.get("path") or "")
+        norm_p = str(entry.get("normalized_path") or normalize_vfs_path(raw_p))
+        norm_p_low = norm_p.strip().lower()
+        short_name = str(entry.get("short_name") or Path(norm_p or raw_p.replace("\\", "/") or "unnamed").name)
+        idx_start = int(entry.get("start_line") or 0)
+        idx_end = int(entry.get("end_line") or 0)
+        idx_lines = int(entry.get("lines") or 0)
+        idx_size = int(entry.get("size") or 0)
+        idx_type = str(entry.get("type") or Path(norm_p).suffix.lower() or "").lower()
+        idx_chars = int(entry.get("chars") or 0)
+
+        # Match corresponding VFS file (by path, then by file_number, then by start_line within +-2)
+        vf: Optional[Dict[str, Any]] = None
+        if norm_p_low and norm_p_low in vf_by_path:
+            vf = vf_by_path[norm_p_low]
+        elif fnum > 0 and fnum in vf_by_num:
+            cand = vf_by_num[fnum]
+            cand_np = str(cand.get("normalized_path") or "").strip().lower()
+            if not norm_p_low or cand_np == norm_p_low or Path(cand_np).name == Path(norm_p_low).name:
+                vf = cand
+        if vf is None and idx_start > 0:
+            for d_sl in (0, -1, 1, -2, 2):
+                if (idx_start + d_sl) in vf_by_start:
+                    vf = vf_by_start[idx_start + d_sl]
+                    break
+
+        if vf is not None:
+            used_vf_ids.add(id(vf))
+
+        # Check start_markers fallback for early type/chars enrichment
+        sm_match: Optional[Dict[str, Any]] = None
+        for sm in marker_list:
+            sm_np = normalize_vfs_path(str(sm.get("path") or "")).strip().lower()
+            sm_ln = int(sm.get("line_number") or sm.get("md_line") or 0)
+            if (norm_p_low and sm_np == norm_p_low) or (idx_start > 0 and sm_ln > 0 and abs(sm_ln - idx_start) <= 2):
+                sm_match = sm
+                break
+
+        marker_type = str(
+            (vf.get("ext") or vf.get("type") if vf else "")
+            or (sm_match.get("type") if sm_match else "")
+            or idx_type
+            or ""
+        ).lower()
+        if marker_type and not marker_type.startswith("."):
+            marker_type = "." + marker_type
+
+        marker_chars = int(
+            (vf.get("expected_chars") if vf else 0)
+            or (sm_match.get("chars") if sm_match else 0)
+            or idx_chars
+            or 0
+        )
+        marker_start_line = int(
+            (vf.get("expected_start_line") if vf else 0)
+            or (sm_match.get("start_line") if sm_match else 0)
+            or 0
+        )
+        marker_end_line = int(
+            (vf.get("expected_end_line") if vf else 0)
+            or (sm_match.get("end_line") if sm_match else 0)
+            or 0
+        )
+        marker_lines = int((vf.get("expected_lines") if vf else 0) or (sm_match.get("lines") if sm_match else 0) or 0)
+        marker_size = int((vf.get("expected_size") if vf else 0) or (sm_match.get("size") if sm_match else 0) or 0)
+
+        exp_start = idx_start or marker_start_line
+        exp_end = idx_end or marker_end_line
+        exp_lines = idx_lines or marker_lines
+        exp_size = idx_size or marker_size
+        exp_chars = marker_chars
+
+        status = "pending"
+        scanned = False
+        markers_paired = False
+        start_detected = bool(vf is not None or sm_match is not None)
+        act_start = int(vf.get("tag_start_md_line") or 0) if vf else (int(sm_match.get("line_number") or 0) if sm_match else 0)
+        act_end = int(vf.get("end_md_line") or 0) if (vf and vf.get("markers_paired")) else 0
+        act_lines = int(vf.get("actual_lines") or 0) if vf else 0
+        act_size = int(vf.get("actual_size") or 0) if vf else 0
+        act_chars = int(vf.get("actual_chars") or 0) if vf else 0
+        act_type = (Path(str(vf.get("normalized_path") or "")).suffix.lower() if vf else "") or marker_type
+        fids = list(vf.get("source_frame_ids") or []) if vf else []
+        mismatch_reasons: List[str] = []
+        attr_checks: Dict[str, Dict[str, Any]] = {}
+
+        if vf is not None and vf.get("markers_paired"):
+            scanned = True
+            markers_paired = True
+
+            # 1. startLine check (actual tag start line vs index & start marker)
+            sl_ok = True
+            if exp_start > 0:
+                sl_ok = (act_start == exp_start) and (marker_start_line <= 0 or marker_start_line == exp_start)
+                if not sl_ok:
+                    mismatch_reasons.append(f"startLine mismatch (actual L{act_start} vs expected L{exp_start})")
+            attr_checks["start_line"] = {"expected": exp_start, "actual": act_start, "delta": (act_start - exp_start) if exp_start > 0 else 0, "matched": sl_ok}
+
+            # 2. endLine check (actual tag end line vs index & start marker)
+            el_ok = True
+            if exp_end > 0:
+                el_ok = (act_end == exp_end) and (marker_end_line <= 0 or marker_end_line == exp_end)
+                if not el_ok:
+                    mismatch_reasons.append(f"endLine mismatch (actual L{act_end} vs expected L{exp_end})")
+            attr_checks["end_line"] = {"expected": exp_end, "actual": act_end, "delta": (act_end - exp_end) if exp_end > 0 else 0, "matched": el_ok}
+
+            # 3. lines check (actual VFS code lines vs index & start marker)
+            ln_ok = True
+            if exp_lines > 0:
+                ln_ok = (act_lines == exp_lines) and (marker_lines <= 0 or idx_lines <= 0 or marker_lines == idx_lines)
+                if not ln_ok:
+                    mismatch_reasons.append(f"lines mismatch ({act_lines} vs {exp_lines})")
+            attr_checks["lines"] = {"expected": exp_lines, "actual": act_lines, "delta": (act_lines - exp_lines) if exp_lines > 0 else 0, "matched": ln_ok}
+
+            # 4. size / bytes check (actual VFS UTF-8 byte length vs index & start marker)
+            sz_ok = True
+            if exp_size > 0:
+                sz_ok = bool(vf.get("size_matches") if marker_size == exp_size else (act_size == exp_size)) and (marker_size <= 0 or idx_size <= 0 or marker_size == idx_size)
+                if not sz_ok:
+                    mismatch_reasons.append(f"size mismatch ({act_size}B vs {exp_size}B)")
+            attr_checks["size"] = {"expected": exp_size, "actual": act_size, "delta": (act_size - exp_size) if exp_size > 0 else 0, "matched": sz_ok}
+
+            # 5. chars check (from CODESCAN_FILE_START)
+            ch_ok = True
+            if exp_chars > 0:
+                ch_ok = bool(vf.get("chars_matches"))
+                if not ch_ok:
+                    mismatch_reasons.append(f"chars mismatch ({act_chars} vs {exp_chars})")
+            attr_checks["chars"] = {"expected": exp_chars, "actual": act_chars, "delta": (act_chars - exp_chars) if exp_chars > 0 else 0, "matched": ch_ok}
+
+            # 6. type check
+            tp_ok = True
+            if marker_type and act_type:
+                tp_ok = (marker_type.lower() == act_type.lower())
+                if not tp_ok:
+                    mismatch_reasons.append(f"type mismatch ({act_type} vs {marker_type})")
+            attr_checks["type"] = {"expected": marker_type, "actual": act_type, "matched": tp_ok}
+
+            # 7. path check
+            vf_norm_low = str(vf.get("normalized_path") or "").strip().lower()
+            path_ok = (not norm_p_low or not vf_norm_low or vf_norm_low == norm_p_low or Path(vf_norm_low).name == Path(norm_p_low).name)
+            if not path_ok:
+                mismatch_reasons.append(f"path mismatch ({vf.get('normalized_path')} vs {norm_p})")
+            attr_checks["path"] = {"expected": norm_p, "actual": str(vf.get("normalized_path") or ""), "matched": path_ok}
+
+            all_ok = bool(sl_ok and el_ok and ln_ok and sz_ok and ch_ok and tp_ok and path_ok)
+            status = "matched" if all_ok else "mismatch"
+        elif vf is not None and not vf.get("markers_paired"):
+            # File started OCR; only mark mismatch if scan is already complete or clearly scrolled past end_line
+            passed_end = bool(is_part_complete or (exp_end > 0 and current_bottom_line >= exp_end + 8))
+            if passed_end:
+                scanned = True
+                status = "mismatch"
+                mismatch_reasons.append("missing CODESCAN_FILE_END marker")
+                attr_checks["end_line"] = {"expected": exp_end, "actual": 0, "delta": -exp_end if exp_end > 0 else 0, "matched": False}
+            else:
+                status = "pending"
+        elif is_part_complete and exp_end > 0:
+            # Part finished capturing completely, yet this indexed file was never found in VFS
+            scanned = True
+            status = "mismatch"
+            mismatch_reasons.append(f"file missing from OCR output (expected L{exp_start}-L{exp_end})")
+
+        reconciled.append({
+            "file_number": fnum,
+            "path": raw_p,
+            "normalized_path": norm_p,
+            "short_name": short_name,
+            "start_line": exp_start,
+            "end_line": exp_end,
+            "lines": exp_lines,
+            "size": exp_size,
+            "type": marker_type,
+            "chars": exp_chars,
+            "verification_status": status,
+            "scanned": scanned,
+            "markers_paired": markers_paired,
+            "start_marker_detected": start_detected,
+            "actual_start_line": act_start,
+            "actual_end_line": act_end,
+            "actual_lines": act_lines,
+            "actual_size": act_size,
+            "actual_chars": act_chars,
+            "actual_type": act_type,
+            "attribute_checks": attr_checks,
+            "mismatch_reasons": mismatch_reasons,
+            "source_frame_ids": fids,
+            "source": str(entry.get("source") or "codescan_index"),
+        })
+
+    # Include any extra VFS files not present in index_entries (edge case)
+    for vf in vfs_list:
+        if id(vf) in used_vf_ids:
+            continue
+        raw_p = str(vf.get("path") or vf.get("normalized_path") or "")
+        norm_p = str(vf.get("normalized_path") or normalize_vfs_path(raw_p))
+        paired = bool(vf.get("markers_paired"))
+        st = "pending" if not paired else ("matched" if vf.get("all_metrics_match") else "mismatch")
+        reconciled.append({
+            "file_number": int(vf.get("index") or (len(reconciled) + 1)),
+            "path": raw_p,
+            "normalized_path": norm_p,
+            "short_name": vf.get("short_name") or Path(norm_p or "unnamed").name,
+            "start_line": int(vf.get("expected_start_line") or vf.get("tag_start_md_line") or 0),
+            "end_line": int(vf.get("expected_end_line") or (vf.get("end_md_line") if paired else 0) or 0),
+            "lines": int(vf.get("expected_lines") or 0),
+            "size": int(vf.get("expected_size") or 0),
+            "type": str(vf.get("ext") or vf.get("type") or ""),
+            "chars": int(vf.get("expected_chars") or 0),
+            "verification_status": st,
+            "scanned": paired,
+            "markers_paired": paired,
+            "start_marker_detected": True,
+            "actual_start_line": int(vf.get("tag_start_md_line") or 0),
+            "actual_end_line": int(vf.get("end_md_line") or 0) if paired else 0,
+            "actual_lines": int(vf.get("actual_lines") or 0),
+            "actual_size": int(vf.get("actual_size") or 0),
+            "actual_chars": int(vf.get("actual_chars") or 0),
+            "actual_type": str(vf.get("ext") or ""),
+            "attribute_checks": {},
+            "mismatch_reasons": list(vf.get("mismatch_reasons") or []),
+            "source_frame_ids": list(vf.get("source_frame_ids") or []),
+            "source": "file_marker",
+        })
+
+    reconciled.sort(
+        key=lambda e: (
+            int(e.get("file_number") or 0) if int(e.get("file_number") or 0) > 0 else 999999,
+            int(e.get("start_line") or 0),
+        )
+    )
+
+    matched_cnt = sum(1 for e in reconciled if e["verification_status"] == "matched")
+    mismatch_cnt = sum(1 for e in reconciled if e["verification_status"] == "mismatch")
+    pending_cnt = max(0, len(reconciled) - matched_cnt - mismatch_cnt)
+    summary = {
+        "total": len(reconciled),
+        "matched": matched_cnt,
+        "mismatch": mismatch_cnt,
+        "pending": pending_cnt,
+        "has_index": len(reconciled) > 0,
+    }
+    return reconciled, summary
 
 
 def extract_capture_image_metadata_markers(
@@ -878,6 +1438,8 @@ def extract_capture_image_metadata_markers(
                 "size": p_attrs["size"],
                 "lines": p_attrs["expected_lines"],
                 "chars": p_attrs["expected_chars"],
+                "start_line": p_attrs["expected_start_line"],
+                "end_line": p_attrs["expected_end_line"],
                 "has_all_attributes": p_attrs["has_all_attributes"],
                 "is_wrapped": bool(row.get("is_wrapped")),
                 "confidence": float(row.get("confidence", 1.0) or 1.0),
@@ -906,6 +1468,13 @@ def extract_capture_image_metadata_markers(
         fallback_file_name=title_bar_file_name or fallback_file_name,
     )
 
+    row_texts = [str(r.get("text") or "") for r in logical_rows]
+    idx_scan = parse_codescan_index_entries(
+        row_texts,
+        start_line_offset=max(1, top_line or 1),
+        allow_unbracketed_rows=True,
+    )
+
     return {
         "has_part_header": bool(part_header.get("has_part_header")),
         "part_header": part_header,
@@ -913,6 +1482,10 @@ def extract_capture_image_metadata_markers(
         "title_bar_file_name": title_bar_file_name or part_header.get("file_name") or "",
         "codescan_starts": codescan_starts,
         "codescan_ends": codescan_ends,
+        "codescan_index_entries": idx_scan.get("entries", []),
+        "has_codescan_index_start": bool(idx_scan.get("has_codescan_index_start")),
+        "has_codescan_index_end": bool(idx_scan.get("has_codescan_index_end")),
+        "has_file_contents_header": bool(idx_scan.get("has_file_contents_header")),
         "leading_wrapped_continuation": leading_continuation,
         "top_line": top_line,
         "bottom_line": bottom_line,
@@ -1372,8 +1945,9 @@ def parse_directory_structure_tree(md_lines: List[str]) -> Dict[str, Any]:
             break
 
         tree_lines.append(line)
-        # Extract path/filename from tree lines like '├── DevCode/CommonUI/...' or '│   ├── index.ts'
+        # Extract path/filename from tree lines like '├── DevCode/CommonUI/...' or '│   ├── launch.json [L88-L239]'
         cleaned_entry = _RE_TREE_ENTRY_PREFIX.sub("", stripped).strip()
+        cleaned_entry = _RE_TREE_LINE_RANGE_SUFFIX.sub("", cleaned_entry).strip()
         if cleaned_entry and cleaned_entry != ".":
             discovered_entries.append(cleaned_entry)
 
@@ -1647,15 +2221,39 @@ def verify_codescan_file_markers_and_metrics(
     self_heal: bool = False,
     recover_wrapped_from_png: bool = True,
     preloaded_frame_ranges: Optional[List[Tuple[int, int, str]]] = None,
+    preemptive_codescan_index: Optional[List[Dict[str, Any]]] = None,
+    is_part_complete: bool = False,
 ) -> Dict[str, Any]:
     """
-    Tracks all <!-- CODESCAN_FILE_START ... --> and <!-- CODESCAN_FILE_END --> markers across md_lines,
+    Tracks all <!-- CODESCAN_INDEX_START/END --> and <!-- CODESCAN_FILE_START/END --> markers across md_lines,
     optionally self-heals OCR-corrupted tags/fences, and verifies distinctly for each file block whether:
-      1. size  (expected_size vs actual UTF-8 byte size) matches
-      2. lines (expected_lines vs actual line count) matches
-      3. chars (expected_chars vs actual character count) matches
-      4. start & end markers are properly paired.
+      1. startLine & endLine match the CODESCAN_INDEX and CODESCAN_FILE_START attributes
+      2. size  (expected_size vs actual UTF-8 byte size) matches
+      3. lines (expected_lines vs actual line count) matches
+      4. chars (expected_chars vs actual character count) matches
+      5. start & end markers are properly paired.
     """
+    # Parse CODESCAN_INDEX from top of markdown and merge with preemptively captured P0 index entries
+    parsed_idx_info = parse_codescan_index_entries(md_lines, start_line_offset=1, allow_unbracketed_rows=False)
+    saved_idx_entries: List[Dict[str, Any]] = []
+    if preemptive_codescan_index is not None:
+        saved_idx_entries = list(preemptive_codescan_index)
+    elif project_id:
+        try:
+            proj_rec = db.get_project(project_id)
+            if proj_rec and isinstance(proj_rec.get("codescan_index"), list):
+                saved_idx_entries = list(proj_rec["codescan_index"])
+        except Exception:
+            pass
+    merged_index_entries = merge_codescan_index_entries(saved_idx_entries, parsed_idx_info.get("entries", []))
+    idx_by_num = {int(e.get("file_number") or 0): e for e in merged_index_entries if int(e.get("file_number") or 0) > 0}
+    idx_by_norm_path = {
+        str(e.get("normalized_path") or "").strip().lower(): e
+        for e in merged_index_entries
+        if str(e.get("normalized_path") or "").strip()
+    }
+    idx_by_start_ln = {int(e.get("start_line") or 0): e for e in merged_index_entries if int(e.get("start_line") or 0) > 0}
+
     vfs_files: List[Dict[str, Any]] = []
     repaired_tags: List[Dict[str, Any]] = []
     line_count_mismatches: List[Dict[str, Any]] = []
@@ -1941,15 +2539,40 @@ def verify_codescan_file_markers_and_metrics(
             if tag_end_ln is None:
                 tag_end_ln = total_md_lines
 
+            # Cross-reference preemptive CODESCAN_INDEX entry for this file block
+            matched_idx_entry = (
+                idx_by_norm_path.get(str(parsed_attrs.get("normalized_path") or "").strip().lower())
+                or (idx_by_num.get(pending_header_index) if pending_header_index else None)
+                or idx_by_start_ln.get(tag_start_ln)
+                or idx_by_start_ln.get(tag_start_ln - 1)
+                or idx_by_start_ln.get(tag_start_ln + 1)
+            )
+            expected_start_line = int(
+                parsed_attrs.get("expected_start_line")
+                or (matched_idx_entry.get("start_line") if matched_idx_entry else 0)
+                or 0
+            )
+            expected_end_line = int(
+                parsed_attrs.get("expected_end_line")
+                or (matched_idx_entry.get("end_line") if matched_idx_entry else 0)
+                or 0
+            )
+            start_line_matches = bool(expected_start_line <= 0 or tag_start_ln == expected_start_line)
+            end_line_matches = bool(
+                expected_end_line <= 0 or (has_explicit_end_marker and tag_end_ln == expected_end_line)
+            )
+
             start_marker_entry = {
                 "line_number": tag_start_ln,
                 "raw_text": stripped,
                 "canonical_tag": canonical_start,
-                "path": parsed_attrs["path"] or pending_header_path or parsed_attrs["normalized_path"],
+                "path": parsed_attrs["path"] or pending_header_path or (matched_idx_entry.get("path") if matched_idx_entry else "") or parsed_attrs["normalized_path"],
                 "type": parsed_attrs["ext"],
-                "size": parsed_attrs["size"],
-                "lines": parsed_attrs["expected_lines"],
+                "size": parsed_attrs["size"] or int((matched_idx_entry or {}).get("size") or 0),
+                "lines": parsed_attrs["expected_lines"] or int((matched_idx_entry or {}).get("lines") or 0),
                 "chars": parsed_attrs["expected_chars"],
+                "start_line": expected_start_line,
+                "end_line": expected_end_line,
                 "has_all_attributes": parsed_attrs["has_all_attributes"],
                 "paired_end_line": tag_end_ln if has_explicit_end_marker else None,
                 "was_repaired": tag_was_repaired,
@@ -1966,9 +2589,9 @@ def verify_codescan_file_markers_and_metrics(
             else:
                 unclosed_start_markers.append(start_marker_entry)
 
-            # Compute distinct metrics for lines, chars, and size
+            # Compute distinct metrics for lines, chars, size, and line boundaries
             actual_lines = len(code_lines)
-            expected_lines = parsed_attrs["expected_lines"]
+            expected_lines = parsed_attrs["expected_lines"] or int((matched_idx_entry or {}).get("lines") or 0)
             line_delta = (actual_lines - expected_lines) if expected_lines > 0 else 0
             lines_matches = bool(expected_lines > 0 and actual_lines == expected_lines)
 
@@ -1986,7 +2609,7 @@ def verify_codescan_file_markers_and_metrics(
             chars_delta = (actual_chars - expected_chars) if expected_chars > 0 else 0
             chars_matches = bool(expected_chars > 0 and actual_chars == expected_chars)
 
-            expected_size = parsed_attrs["size"]
+            expected_size = parsed_attrs["size"] or int((matched_idx_entry or {}).get("size") or 0)
             actual_size_lf = len(content_str.encode("utf-8"))
             actual_size_crlf = len(content_crlf.encode("utf-8"))
             actual_size = (
@@ -1998,13 +2621,24 @@ def verify_codescan_file_markers_and_metrics(
             size_matches = bool(expected_size > 0 and actual_size == expected_size)
 
             markers_paired = bool(has_explicit_end_marker)
-            all_metrics_match = bool(size_matches and lines_matches and chars_matches and markers_paired)
+            all_metrics_match = bool(
+                size_matches
+                and lines_matches
+                and chars_matches
+                and markers_paired
+                and start_line_matches
+                and end_line_matches
+            )
 
             mismatch_reasons: List[str] = []
             if not markers_paired:
                 mismatch_reasons.append("missing CODESCAN_FILE_END marker")
             if not parsed_attrs["has_all_attributes"]:
                 mismatch_reasons.append("incomplete CODESCAN_FILE_START attributes")
+            if expected_start_line > 0 and not start_line_matches:
+                mismatch_reasons.append(f"startLine mismatch (L{tag_start_ln} vs expected L{expected_start_line})")
+            if expected_end_line > 0 and markers_paired and not end_line_matches:
+                mismatch_reasons.append(f"endLine mismatch (L{tag_end_ln} vs expected L{expected_end_line})")
             if expected_size > 0 and not size_matches:
                 mismatch_reasons.append(f"size mismatch ({actual_size} vs {expected_size}, {size_delta:+d}B)")
             if expected_lines > 0 and not lines_matches:
@@ -2023,7 +2657,12 @@ def verify_codescan_file_markers_and_metrics(
                 tag_status = "unpaired_marker"
             elif expected_lines > 0 and not lines_matches:
                 tag_status = "line_count_mismatch"
-            elif (expected_size > 0 and not size_matches) or (expected_chars > 0 and not chars_matches):
+            elif (
+                (expected_size > 0 and not size_matches)
+                or (expected_chars > 0 and not chars_matches)
+                or (expected_start_line > 0 and not start_line_matches)
+                or (expected_end_line > 0 and not end_line_matches)
+            ):
                 tag_status = "metric_mismatch"
             elif tag_was_repaired or end_tag_repaired or fence_was_repaired:
                 tag_status = "repaired"
@@ -2049,6 +2688,18 @@ def verify_codescan_file_markers_and_metrics(
                     "delta": chars_delta,
                     "matches": chars_matches,
                 },
+                "start_line": {
+                    "expected": expected_start_line,
+                    "actual": tag_start_ln,
+                    "delta": (tag_start_ln - expected_start_line) if expected_start_line > 0 else 0,
+                    "matches": start_line_matches,
+                },
+                "end_line": {
+                    "expected": expected_end_line,
+                    "actual": tag_end_ln if has_explicit_end_marker else 0,
+                    "delta": (tag_end_ln - expected_end_line) if (expected_end_line > 0 and has_explicit_end_marker) else 0,
+                    "matches": end_line_matches,
+                },
                 "markers": {
                     "start_md_line": tag_start_ln,
                     "end_md_line": tag_end_ln,
@@ -2064,8 +2715,8 @@ def verify_codescan_file_markers_and_metrics(
             }
 
             vfs_entry = {
-                "index": pending_header_index or (len(vfs_files) + 1),
-                "path": parsed_attrs["path"] or pending_header_path or parsed_attrs["normalized_path"],
+                "index": pending_header_index or int((matched_idx_entry or {}).get("file_number") or 0) or (len(vfs_files) + 1),
+                "path": parsed_attrs["path"] or pending_header_path or (matched_idx_entry.get("path") if matched_idx_entry else "") or parsed_attrs["normalized_path"],
                 "normalized_path": parsed_attrs["normalized_path"],
                 "ext": parsed_attrs["ext"],
                 "size": expected_size,
@@ -2081,6 +2732,10 @@ def verify_codescan_file_markers_and_metrics(
                 "actual_chars": actual_chars,
                 "chars_delta": chars_delta,
                 "chars_matches": chars_matches,
+                "expected_start_line": expected_start_line,
+                "expected_end_line": expected_end_line,
+                "start_line_matches": start_line_matches,
+                "end_line_matches": end_line_matches,
                 "has_start_marker": True,
                 "has_end_marker": has_explicit_end_marker,
                 "markers_paired": markers_paired,
@@ -2489,11 +3144,25 @@ def verify_codescan_file_markers_and_metrics(
             f"Preserve exact indentation, punctuation, and closing fence before <!-- CODESCAN_FILE_END -->."
         )
 
+    reconciled_codescan_index, codescan_index_summary = reconcile_codescan_index_with_vfs(
+        merged_index_entries,
+        vfs_files,
+        start_markers=start_markers,
+        current_bottom_line=cur_bot or actual_part_lines,
+        is_part_complete=is_part_complete,
+    )
+    next_expected_file = next(
+        (e for e in reconciled_codescan_index if e.get("verification_status") == "pending"),
+        None,
+    )
+
     ocr_steering_guide = {
         "scan_scope": "multipart_bundle" if part_header.get("is_multipart") else "single_markdown",
         "part_header_driver": part_header_verification,
         "bundle_metadata_driver": bundle_progress,
         "active_file_driver": active_file_compact,
+        "next_expected_file": next_expected_file,
+        "codescan_index_summary": codescan_index_summary,
         "distinct_metrics_summary": distinct_metrics_summary,
         "process_accuracy": part_process_accuracy,
         "rescan_targets_count": len(rescan_targets),
@@ -2519,7 +3188,7 @@ def verify_codescan_file_markers_and_metrics(
             "file_part_tag": part_header.get("file_part_tag", ""),
             "part_title_tag": part_header.get("part_title_tag", ""),
             "files_captured": total_files,
-            "files_declared": part_header.get("files_in_part", 0),
+            "files_declared": part_header.get("files_in_part", 0) or codescan_index_summary.get("total", 0),
             "total_project_files": part_header.get("total_project_files", 0),
             "size_kb_captured": actual_part_size_kb,
             "size_kb_declared": part_header.get("part_size_kb", 0.0),
@@ -2532,10 +3201,14 @@ def verify_codescan_file_markers_and_metrics(
             "progress_pct": part_progress_pct,
             "overall_accuracy_pct": overall_files_accuracy_pct,
             "process_accuracy": part_process_accuracy,
-            "verified_files_count": fully_verified_count,
-            "mismatched_files_count": len(rescan_targets),
+            "verified_files_count": codescan_index_summary.get("matched", fully_verified_count) if codescan_index_summary.get("has_index") else fully_verified_count,
+            "mismatched_files_count": codescan_index_summary.get("mismatch", len(rescan_targets)) if codescan_index_summary.get("has_index") else len(rescan_targets),
+            "codescan_index_summary": codescan_index_summary,
         },
         "active_file": active_file_compact,
+        "next_expected_file": next_expected_file,
+        "codescan_index": reconciled_codescan_index,
+        "codescan_index_summary": codescan_index_summary,
         "process_accuracy": part_process_accuracy,
     }
 
@@ -2544,6 +3217,8 @@ def verify_codescan_file_markers_and_metrics(
         "hierarchical_progress": hierarchical_progress,
         "ocr_steering_guide": ocr_steering_guide,
         "process_accuracy": part_process_accuracy,
+        "codescan_index": reconciled_codescan_index,
+        "codescan_index_summary": codescan_index_summary,
         "vfs_files": vfs_files,
         "repaired_tags": repaired_tags,
         "line_count_mismatches": line_count_mismatches,

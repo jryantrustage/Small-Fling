@@ -2,7 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Scan, Settings, Search, Coins, Layers, RotateCw, RefreshCw, AlertCircle, FolderKanban, Plus, Trash2,
   Camera, Cloud, Zap, Smartphone, Key, Cpu,
-  Monitor, ChevronRight, FolderOpen, PanelLeft, PanelLeftClose, Info, Eye, EyeOff, Sliders, Maximize2, Activity,
+  Monitor, ChevronRight, ChevronDown, FolderOpen, PanelLeft, PanelLeftClose, Info, Eye, EyeOff, Sliders, Maximize2, Activity,
   Check, FileText, X,
   Lock, ShieldCheck, ShieldAlert, ToggleLeft, ToggleRight, AlertTriangle,
   Upload, Download
@@ -12,8 +12,9 @@ import { FlowDag } from './FlowDag';
 import { useConfirm, Modal } from './ConfirmModal';
 import type {
   ProjectData, ProjectBundleGroup, LineData, FrameData, RecaptureItem, TokenStats, FrameBoundingBoxes, AlignmentData, DeviceInfoData,
-  DeviceProfile, DeviceHardwareSpecs, DesktopVerificationInfo, MultipartBundleState
+  DeviceProfile, DeviceHardwareSpecs, DesktopVerificationInfo, MultipartBundleState, CodescanIndexEntry, CodescanIndexSummary
 } from './types';
+import { PartCodescanFilesList } from './components/sidebar/PartCodescanFilesList';
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
 import { DeviceStudioDrawer } from './components/DeviceStudioDrawer';
 import { FrameTracePanel } from './components/FrameTracePanel';
@@ -875,6 +876,52 @@ function AppContent() {
       }
       return next;
     });
+  }, []);
+
+  const [expandedPartKeys, setExpandedPartKeys] = useState<Set<string>>(new Set());
+  const togglePartExpanded = useCallback((partKey: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setExpandedPartKeys(prev => {
+      const next = new Set(prev);
+      if (next.has(partKey)) {
+        next.delete(partKey);
+      } else {
+        next.add(partKey);
+      }
+      return next;
+    });
+  }, []);
+
+  const [expandedStripPartNum, setExpandedStripPartNum] = useState<number | null>(null);
+  const [verifyingCodescanProjectId, setVerifyingCodescanProjectId] = useState<string | null>(null);
+
+  const handleVerifyPartCodescanIndex = useCallback(async (projectId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!projectId) return;
+    setVerifyingCodescanProjectId(projectId);
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(projectId)}/codescan-index/verify`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const updatedIdx: CodescanIndexEntry[] = Array.isArray(data.codescan_index) ? data.codescan_index : [];
+        const updatedSum: CodescanIndexSummary | undefined = data.codescan_index_summary;
+        setProjects(prev =>
+          prev.map(p =>
+            p.id === projectId
+              ? { ...p, codescan_index: updatedIdx, codescan_index_summary: updatedSum }
+              : p
+          )
+        );
+        setActiveProject(prev =>
+          prev && prev.id === projectId
+            ? { ...prev, codescan_index: updatedIdx, codescan_index_summary: updatedSum }
+            : prev
+        );
+      }
+    } catch {}
+    setVerifyingCodescanProjectId(null);
   }, []);
 
   useEffect(() => {
@@ -3178,6 +3225,32 @@ function AppContent() {
               setStreamKey(Date.now());
               fetchData();
             }
+          } else if (msg.type === 'codescan_index_updated') {
+            const targetPid = msg.project_id;
+            const nextIdx: CodescanIndexEntry[] | undefined = Array.isArray(msg.codescan_index) ? msg.codescan_index : undefined;
+            const nextSum: CodescanIndexSummary | undefined = msg.codescan_index_summary;
+            if (msg.multipart_state) {
+              setMultipartState(msg.multipart_state);
+            }
+            if (targetPid && nextIdx) {
+              setProjects(prev =>
+                prev.map(p =>
+                  p.id === targetPid
+                    ? { ...p, codescan_index: nextIdx, codescan_index_summary: nextSum }
+                    : p
+                )
+              );
+              setActiveProject(prev =>
+                prev && prev.id === targetPid
+                  ? { ...prev, codescan_index: nextIdx, codescan_index_summary: nextSum }
+                  : prev
+              );
+              setTelemetry(prev => ({
+                ...prev,
+                codescan_index: nextIdx,
+                codescan_index_summary: nextSum,
+              }));
+            }
           } else if (msg.type === 'config_updated') {
             if (typeof msg.auto_enter_pin === 'boolean') setAutoEnterPin(msg.auto_enter_pin);
             if (msg.device_pin) setDevicePinInput(msg.device_pin);
@@ -4231,47 +4304,96 @@ function AppContent() {
                   }, new Map<number, typeof multipartState.predetermined_parts[number]>()).values()
                 ).sort((a, b) => (a.part_number || 0) - (b.part_number || 0));
                 if (uniqueStripParts.length === 0) return null;
+                const activeStripExpandedPart = expandedStripPartNum !== null
+                  ? uniqueStripParts.find(p => p.part_number === expandedStripPartNum) || null
+                  : null;
+                const activeStripProject = activeStripExpandedPart
+                  ? projects.find(
+                      pr =>
+                        pr.part_number === activeStripExpandedPart.part_number &&
+                        doesMultipartMatchBundleUI(pr.bundle_name || pr.part_file_name || pr.name, pr.bundle_id)
+                    )
+                  : undefined;
+                const activeStripEntries: CodescanIndexEntry[] = activeStripExpandedPart
+                  ? (
+                      (activeStripProject?.id && activeStripProject.id === activeProject?.id && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
+                        ? (telemetry as any).codescan_index
+                        : null) ||
+                      (activeStripProject?.codescan_index && activeStripProject.codescan_index.length > 0
+                        ? activeStripProject.codescan_index
+                        : null) ||
+                      activeStripExpandedPart.codescan_index ||
+                      []
+                    )
+                  : [];
                 return (
                 <div
                   data-testid="predetermined-parts-strip"
                   style={{
-                    display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px',
+                    display: 'flex', flexDirection: 'column', gap: '4px',
                     padding: '4px 8px', background: 'rgba(13, 17, 23, 0.9)', borderRadius: '6px', border: '1px solid rgba(163, 113, 247, 0.28)'
                   }}
                 >
-                  <span style={{ fontSize: '9.5px', color: '#a371f7', fontWeight: 700, marginRight: '2px' }}>
-                    Parts ({uniqueStripParts.length}):
-                  </span>
-                  {uniqueStripParts.map(pt => {
-                    const selectedPartNum = activeProject?.part_number || multipartState.current_part || alignmentData.part_number || 1;
-                    const st = pt.status || 'pending';
-                    const isScan = pt.part_number === selectedPartNum || st === 'scanning';
-                    const isPaused = !isScan && st === 'paused';
-                    const isDone = !isScan && !isPaused && st === 'completed';
-                    const ptDetailTooltip = pt.files_in_part || pt.declared_lines
-                      ? ` • ${pt.files_in_part ?? 0} files, ${pt.part_size_kb ?? 0} KB, ${(pt.declared_lines ?? 0).toLocaleString()} ln, ${(pt.declared_chars ?? 0).toLocaleString()} ch`
-                      : '';
-                    return (
-                      <span
-                        key={pt.part_number}
-                        onClick={() => handleActivateBundlePart(pt.part_number, pt.file_name, activeProject?.bundle_id, activeProject?.bundle_name, multipartState.total_parts || uniqueStripParts.length)}
-                        title={`${pt.file_name} • Status: ${isScan ? 'ACTIVE' : isDone ? 'DONE' : isPaused ? 'PAUSED' : st.toUpperCase()}${ptDetailTooltip}${pt.visual_row_index ? ` (Folder Row ${pt.visual_row_index})` : ''} (Click to activate)`}
-                        style={{
-                          fontSize: '9px',
-                          fontWeight: 800,
-                          padding: '1px 5px',
-                          borderRadius: '4px',
-                          cursor: 'pointer',
-                          fontFamily: 'var(--font-mono, monospace)',
-                          background: isDone ? 'rgba(0, 255, 157, 0.16)' : isScan ? 'rgba(56, 189, 248, 0.2)' : isPaused ? 'rgba(227, 179, 65, 0.18)' : 'rgba(48, 54, 61, 0.45)',
-                          color: isDone ? '#00ff9d' : isScan ? '#38bdf8' : isPaused ? '#e3b341' : '#8b949e',
-                          border: `1px solid ${isDone ? 'rgba(0, 255, 157, 0.4)' : isScan ? 'rgba(56, 189, 248, 0.5)' : isPaused ? 'rgba(227, 179, 65, 0.45)' : '#30363d'}`
-                        }}
-                      >
-                        P{pt.part_number}{pt.files_in_part ? `(${pt.files_in_part}f)` : ''}{isDone ? '✓' : isScan ? '●' : isPaused ? '◐' : ''}
-                      </span>
-                    );
-                  })}
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
+                    <span style={{ fontSize: '9.5px', color: '#a371f7', fontWeight: 700, marginRight: '2px' }}>
+                      Parts ({uniqueStripParts.length}):
+                    </span>
+                    {uniqueStripParts.map(pt => {
+                      const selectedPartNum = activeProject?.part_number || multipartState.current_part || alignmentData.part_number || 1;
+                      const st = pt.status || 'pending';
+                      const isScan = pt.part_number === selectedPartNum || st === 'scanning';
+                      const isPaused = !isScan && st === 'paused';
+                      const isDone = !isScan && !isPaused && st === 'completed';
+                      const isStripOpen = expandedStripPartNum === pt.part_number;
+                      const ptDetailTooltip = pt.files_in_part || pt.declared_lines
+                        ? ` • ${pt.files_in_part ?? 0} files, ${pt.part_size_kb ?? 0} KB, ${(pt.declared_lines ?? 0).toLocaleString()} ln, ${(pt.declared_chars ?? 0).toLocaleString()} ch`
+                        : '';
+                      return (
+                        <span
+                          key={pt.part_number}
+                          className="part-strip-chip-wrap"
+                          data-testid={`strip-part-chip-${pt.part_number}`}
+                          style={{
+                            background: isDone ? 'rgba(0, 255, 157, 0.16)' : isScan ? 'rgba(56, 189, 248, 0.2)' : isPaused ? 'rgba(227, 179, 65, 0.18)' : 'rgba(48, 54, 61, 0.45)',
+                            color: isDone ? '#00ff9d' : isScan ? '#38bdf8' : isPaused ? '#e3b341' : '#8b949e',
+                            border: `1px solid ${isDone ? 'rgba(0, 255, 157, 0.4)' : isScan ? 'rgba(56, 189, 248, 0.5)' : isPaused ? 'rgba(227, 179, 65, 0.45)' : '#30363d'}`
+                          }}
+                        >
+                          <button
+                            type="button"
+                            className="part-strip-chevron-btn"
+                            data-testid={`strip-part-chevron-${pt.part_number}`}
+                            data-expanded={isStripOpen ? 'true' : 'false'}
+                            onClick={e => {
+                              e.stopPropagation();
+                              setExpandedStripPartNum(prev => (prev === pt.part_number ? null : pt.part_number));
+                            }}
+                            title={isStripOpen ? `Collapse Part ${pt.part_number} files` : `Expand Part ${pt.part_number} indexed files`}
+                            aria-label={`Toggle files for Part ${pt.part_number}`}
+                          >
+                            {isStripOpen ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+                          </button>
+                          <span
+                            onClick={() => handleActivateBundlePart(pt.part_number, pt.file_name, activeProject?.bundle_id, activeProject?.bundle_name, multipartState.total_parts || uniqueStripParts.length)}
+                            title={`${pt.file_name} • Status: ${isScan ? 'ACTIVE' : isDone ? 'DONE' : isPaused ? 'PAUSED' : st.toUpperCase()}${ptDetailTooltip}${pt.visual_row_index ? ` (Folder Row ${pt.visual_row_index})` : ''} (Click to activate)`}
+                            style={{ cursor: 'pointer' }}
+                          >
+                            P{pt.part_number}{pt.files_in_part ? `(${pt.files_in_part}f)` : ''}{isDone ? '✓' : isScan ? '●' : isPaused ? '◐' : ''}
+                          </span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                  {activeStripExpandedPart && (
+                    <PartCodescanFilesList
+                      entries={activeStripEntries}
+                      summary={activeStripProject?.codescan_index_summary || activeStripExpandedPart.codescan_index_summary}
+                      partNumber={activeStripExpandedPart.part_number}
+                      projectId={activeStripProject?.id}
+                      isVerifying={Boolean(activeStripProject?.id && verifyingCodescanProjectId === activeStripProject.id)}
+                      onVerifyNow={handleVerifyPartCodescanIndex}
+                    />
+                  )}
                 </div>
                 );
               })()}
@@ -4625,6 +4747,24 @@ function AppContent() {
                               const partPct = partTargetLines > 0
                                 ? Math.min(100, Math.round((partCapturedLines / partTargetLines) * 100))
                                 : 0;
+                              const partExpandKey = `bundle_${group.bundle_id}_part_${partNum}`;
+                              const isPartFilesExpanded = expandedPartKeys.has(partExpandKey);
+                              const livePartIndex: CodescanIndexEntry[] = (
+                                (isPartSelected && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
+                                  ? (telemetry as any).codescan_index
+                                  : null) ||
+                                (Array.isArray(part.codescan_index) && part.codescan_index.length > 0
+                                  ? part.codescan_index
+                                  : null) ||
+                                (Array.isArray(predPt?.codescan_index) && predPt.codescan_index.length > 0
+                                  ? predPt.codescan_index
+                                  : null) ||
+                                []
+                              );
+                              const livePartIndexSummary =
+                                (isPartSelected ? (telemetry as any)?.codescan_index_summary : undefined) ||
+                                part.codescan_index_summary ||
+                                predPt?.codescan_index_summary;
 
                               return (
                                 <div
@@ -4646,6 +4786,22 @@ function AppContent() {
                                 >
                                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                                     <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
+                                      <button
+                                        type="button"
+                                        className={`part-chevron-btn ${isPartFilesExpanded ? 'expanded' : ''}`}
+                                        data-testid="part-files-chevron"
+                                        data-part-number={partNum}
+                                        data-expanded={isPartFilesExpanded ? 'true' : 'false'}
+                                        onClick={e => togglePartExpanded(partExpandKey, e)}
+                                        title={
+                                          isPartFilesExpanded
+                                            ? `Collapse ${scopeLabel} file list`
+                                            : `Expand ${scopeLabel} indexed files (${livePartIndex.length || part.files_in_part || predPt?.files_in_part || 0})`
+                                        }
+                                        aria-label={`Toggle files for ${scopeLabel}`}
+                                      >
+                                        {isPartFilesExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                      </button>
                                       <span className="part-index-badge" data-testid={`part-scope-badge-${partNum}`}>
                                         {scopeLabel}
                                       </span>
@@ -4726,50 +4882,75 @@ function AppContent() {
                                     </span>
                                     <span>•</span>
                                     <span style={{ color: '#00ff9d', fontWeight: 600 }}>{partVerifiedLines.toLocaleString()} verified</span>
-                                    {Boolean(part.files_in_part || predPt?.files_in_part || part.part_size_kb || predPt?.part_size_kb) && (
-                                      <>
-                                        <span>•</span>
-                                        <span style={{ color: '#d2a8ff', fontWeight: 600 }}>
-                                          {part.files_in_part || predPt?.files_in_part || 0} files
-                                          {Boolean(part.part_size_kb || predPt?.part_size_kb) ? ` • ${part.part_size_kb || predPt?.part_size_kb} KB` : ''}
-                                          {Boolean(part.declared_chars || predPt?.declared_chars) ? ` • ${(part.declared_chars || predPt?.declared_chars || 0).toLocaleString()} ch` : ''}
-                                        </span>
-                                      </>
+                                      {Boolean(part.files_in_part || predPt?.files_in_part || part.part_size_kb || predPt?.part_size_kb) && (
+                                        <>
+                                          <span>•</span>
+                                          <span style={{ color: '#d2a8ff', fontWeight: 600 }}>
+                                            {part.files_in_part || predPt?.files_in_part || 0} files
+                                            {Boolean(part.part_size_kb || predPt?.part_size_kb) ? ` • ${part.part_size_kb || predPt?.part_size_kb} KB` : ''}
+                                            {Boolean(part.declared_chars || predPt?.declared_chars) ? ` • ${(part.declared_chars || predPt?.declared_chars || 0).toLocaleString()} ch` : ''}
+                                          </span>
+                                        </>
+                                      )}
+                                    </div>
+                                    {isPartFilesExpanded && (
+                                      <PartCodescanFilesList
+                                        entries={livePartIndex}
+                                        summary={livePartIndexSummary}
+                                        partNumber={partNum}
+                                        projectId={part.id}
+                                        isVerifying={verifyingCodescanProjectId === part.id}
+                                        onVerifyNow={handleVerifyPartCodescanIndex}
+                                      />
                                     )}
                                   </div>
-                                </div>
-                              );
-                            }
+                                );
+                              }
 
-                            const queuedFileName = predPt?.file_name || `${group.bundle_name}_part${partNum}.md`;
-                            const isQueuedPartActive = (group.is_active && partNum === curActivePartNum) || predPt?.status === 'scanning';
-                            const queuedStatus = isQueuedPartActive ? 'scanning' : (predPt?.status || 'pending');
-                            return (
-                              <div
-                                key={`queued_part_${partNum}`}
-                                className={`bundle-part-card ${isQueuedPartActive ? 'active' : ''}`}
-                                data-testid="bundle-queued-part-card"
-                                data-part-number={partNum}
-                                onClick={() => handleActivateBundlePart(partNum, queuedFileName, group.bundle_id, group.bundle_name, expectedTotal)}
-                                style={{
-                                  opacity: isQueuedPartActive ? 1 : 0.78,
-                                  borderStyle: isQueuedPartActive ? 'solid' : 'dashed',
-                                  cursor: 'pointer'
-                                }}
-                                title={`Click to activate ${scopeLabel} (${queuedFileName})`}
-                              >
-                                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
-                                    <span
-                                      className="part-index-badge"
-                                      data-testid={`part-scope-badge-${partNum}`}
-                                      style={{
-                                        background: isQueuedPartActive ? 'rgba(0, 255, 157, 0.2)' : 'rgba(163, 113, 247, 0.18)',
-                                        color: isQueuedPartActive ? '#00ff9d' : '#d2a8ff'
-                                      }}
-                                    >
-                                      {scopeLabel}
-                                    </span>
+                              const queuedFileName = predPt?.file_name || `${group.bundle_name}_part${partNum}.md`;
+                              const isQueuedPartActive = (group.is_active && partNum === curActivePartNum) || predPt?.status === 'scanning';
+                              const queuedStatus = isQueuedPartActive ? 'scanning' : (predPt?.status || 'pending');
+                              const queuedExpandKey = `bundle_${group.bundle_id}_part_${partNum}`;
+                              const isQueuedExpanded = expandedPartKeys.has(queuedExpandKey);
+                              const queuedIndexEntries: CodescanIndexEntry[] = Array.isArray(predPt?.codescan_index) ? predPt.codescan_index : [];
+                              return (
+                                <div
+                                  key={`queued_part_${partNum}`}
+                                  className={`bundle-part-card ${isQueuedPartActive ? 'active' : ''}`}
+                                  data-testid="bundle-queued-part-card"
+                                  data-part-number={partNum}
+                                  onClick={() => handleActivateBundlePart(partNum, queuedFileName, group.bundle_id, group.bundle_name, expectedTotal)}
+                                  style={{
+                                    opacity: isQueuedPartActive ? 1 : 0.78,
+                                    borderStyle: isQueuedPartActive ? 'solid' : 'dashed',
+                                    cursor: 'pointer'
+                                  }}
+                                  title={`Click to activate ${scopeLabel} (${queuedFileName})`}
+                                >
+                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
+                                      <button
+                                        type="button"
+                                        className={`part-chevron-btn ${isQueuedExpanded ? 'expanded' : ''}`}
+                                        data-testid="part-files-chevron"
+                                        data-part-number={partNum}
+                                        data-expanded={isQueuedExpanded ? 'true' : 'false'}
+                                        onClick={e => togglePartExpanded(queuedExpandKey, e)}
+                                        title={isQueuedExpanded ? `Collapse ${scopeLabel} file list` : `Expand ${scopeLabel} indexed files (${queuedIndexEntries.length})`}
+                                        aria-label={`Toggle files for ${scopeLabel}`}
+                                      >
+                                        {isQueuedExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                      </button>
+                                      <span
+                                        className="part-index-badge"
+                                        data-testid={`part-scope-badge-${partNum}`}
+                                        style={{
+                                          background: isQueuedPartActive ? 'rgba(0, 255, 157, 0.2)' : 'rgba(163, 113, 247, 0.18)',
+                                          color: isQueuedPartActive ? '#00ff9d' : '#d2a8ff'
+                                        }}
+                                      >
+                                        {scopeLabel}
+                                      </span>
                                     <FileText size={11} color={isQueuedPartActive ? '#00ff9d' : '#8b949e'} style={{ flexShrink: 0 }} />
                                     <span
                                       className="part-file-name"
@@ -4823,6 +5004,13 @@ function AppContent() {
                                     )}
                                   </div>
                                 )}
+                                {isQueuedExpanded && (
+                                  <PartCodescanFilesList
+                                    entries={queuedIndexEntries}
+                                    summary={predPt?.codescan_index_summary}
+                                    partNumber={partNum}
+                                  />
+                                )}
                               </div>
                             );
                           })}
@@ -4837,6 +5025,17 @@ function AppContent() {
                 const pFrames = p.frame_count ?? 0;
                 const pTotalLines = p.total_lines ?? p.line_count ?? 0;
                 const pVerifiedLines = p.verified_lines ?? p.line_count ?? 0;
+                const singleExpandKey = `single_${p.id}`;
+                const isSingleFilesExpanded = expandedPartKeys.has(singleExpandKey);
+                const singleCodescanIndex: CodescanIndexEntry[] = (
+                  (isSingleActive && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
+                    ? (telemetry as any).codescan_index
+                    : null) ||
+                  (Array.isArray(p.codescan_index) ? p.codescan_index : [])
+                );
+                const singleCodescanSummary =
+                  (isSingleActive ? (telemetry as any)?.codescan_index_summary : undefined) ||
+                  p.codescan_index_summary;
                 return (
                   <div
                     key={p.id}
@@ -4847,6 +5046,18 @@ function AppContent() {
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                          <button
+                            type="button"
+                            className={`part-chevron-btn ${isSingleFilesExpanded ? 'expanded' : ''}`}
+                            data-testid="part-files-chevron"
+                            data-part-number={p.part_number || 1}
+                            data-expanded={isSingleFilesExpanded ? 'true' : 'false'}
+                            onClick={e => togglePartExpanded(singleExpandKey, e)}
+                            title={isSingleFilesExpanded ? 'Collapse indexed files' : `Expand indexed files (${singleCodescanIndex.length})`}
+                            aria-label={`Toggle files for ${p.name}`}
+                          >
+                            {isSingleFilesExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                          </button>
                           <span
                             style={{
                               width: '6px',
@@ -4863,6 +5074,9 @@ function AppContent() {
                         </div>
                         <div style={{ fontSize: '9.5px', color: '#8b949e', marginTop: '3px' }}>
                           {pFrames} frames • {pTotalLines} lines • <span style={{ color: '#00ff9d' }}>{pVerifiedLines} verified</span>
+                          {singleCodescanIndex.length > 0 && (
+                            <> • <span style={{ color: '#d2a8ff', fontWeight: 600 }}>{singleCodescanIndex.length} files</span></>
+                          )}
                         </div>
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
@@ -4913,6 +5127,16 @@ function AppContent() {
                         </button>
                       </div>
                     </div>
+                    {isSingleFilesExpanded && (
+                      <PartCodescanFilesList
+                        entries={singleCodescanIndex}
+                        summary={singleCodescanSummary}
+                        partNumber={p.part_number || 1}
+                        projectId={p.id}
+                        isVerifying={verifyingCodescanProjectId === p.id}
+                        onVerifyNow={handleVerifyPartCodescanIndex}
+                      />
+                    )}
                   </div>
                 );
               })}

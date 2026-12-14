@@ -1592,3 +1592,82 @@ async def import_project_zip(file: UploadFile = File(...)):
         "lines_imported": total_lines_imported
     }
 
+
+@router.get("/api/projects/{project_id}/codescan-index")
+async def get_project_codescan_index(project_id: str):
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return {
+        "status": "ok",
+        "project_id": project_id,
+        "part_number": int(proj.get("part_number") or 0),
+        "codescan_index": proj.get("codescan_index") or [],
+        "codescan_index_summary": proj.get("codescan_index_summary") or {
+            "total": 0,
+            "matched": 0,
+            "mismatch": 0,
+            "pending": 0,
+            "has_index": False,
+        },
+    }
+
+
+@router.post("/api/projects/{project_id}/codescan-index/verify")
+async def verify_project_codescan_index(project_id: str):
+    """
+    Runs VFS/Monaco attribute verification against the project's stored document lines
+    and CODESCAN_INDEX / CODESCAN_FILE_START markers, persists updated verification
+    statuses ('pending' | 'matched' | 'mismatch'), and broadcasts to the UI.
+    """
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+
+    from dag_nodes.markdown_tag_parser_node import verify_codescan_file_markers_and_metrics
+
+    lines_map = db.get_document_lines(project_id)
+    max_ln = max(lines_map.keys()) if lines_map else 0
+    md_lines = [str((lines_map.get(i) or {}).get("text") or "") for i in range(1, max_ln + 1)]
+    is_done = str(proj.get("status") or "").lower() == "completed"
+
+    cs_res = verify_codescan_file_markers_and_metrics(
+        md_lines,
+        project_id=project_id,
+        self_heal=False,
+        recover_wrapped_from_png=False,
+        preemptive_codescan_index=proj.get("codescan_index") or [],
+        is_part_complete=is_done,
+    )
+    reconciled = list(cs_res.get("codescan_index") or [])
+    summary = dict(cs_res.get("codescan_index_summary") or {})
+    if reconciled:
+        db.update_project_codescan_index(project_id, reconciled, merge=False)
+        part_no = int(proj.get("part_number") or 0)
+        for pp in (state.multipart_bundle_state.get("predetermined_parts") or []):
+            if part_no > 0 and int(pp.get("part_number") or 0) == part_no:
+                pp["codescan_index"] = reconciled
+                pp["codescan_index_summary"] = summary
+                break
+        if project_id == state.get_current_project_id():
+            state.latest_telemetry["codescan_index"] = reconciled
+            state.latest_telemetry["codescan_index_summary"] = summary
+        try:
+            await state.ws_manager.broadcast({
+                "type": "codescan_index_updated",
+                "project_id": project_id,
+                "part_number": part_no,
+                "codescan_index": reconciled,
+                "codescan_index_summary": summary,
+                "multipart_state": state.multipart_bundle_state,
+            })
+        except Exception:
+            pass
+
+    return {
+        "status": "ok",
+        "project_id": project_id,
+        "codescan_index": reconciled,
+        "codescan_index_summary": summary,
+    }
+
