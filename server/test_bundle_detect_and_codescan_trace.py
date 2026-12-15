@@ -192,10 +192,13 @@ def test_reference_images_and_parsers_extract_all_attributes():
 
 def test_bundle_detect_opens_each_part_and_populates_drivers(isolated_trace_and_multipart, monkeypatch):
     """
-    Verifies [Bundle Detect] opens EACH part file in a 3-part bundle, reads content details from
-    each part, persists each part's details in SQLite, computes bundle_totals, populates
-    project_diagnostics_trace.json drivers, and leaves the target uncompleted part open in Edit Mode.
+    Verifies Phase 0 [Bundle & Map Detect] catalogs `_map.md` separately from the 3 split parts
+    without opening individual part files, then runs single-pass `PartMetadataScanNode` (`0b -> 0c -> 0d`)
+    to read `_map.md`, persist all 3 parts in SQLite, compute `bundle_totals`, and populate
+    `project_diagnostics_trace.json` drivers!
     """
+    from dag_nodes.part_metadata_scan_node import PartMetadataScanNode
+
     trace_file = isolated_trace_and_multipart
 
     dummy_img = np.zeros((1024, 1280, 3), dtype=np.uint8)
@@ -209,7 +212,10 @@ def test_bundle_detect_opens_each_part_and_populates_drivers(isolated_trace_and_
         "base_prefix": "matrix_main_26-11-08-2-05pm",
         "total_parts": 3,
         "available_parts": [1, 2, 3],
+        "map_file": {"file_name": "matrix_main_26-11-08-2-05pm_map.md", "is_map_file": True, "tap_coords": [420, 240]},
+        "map_files": [{"file_name": "matrix_main_26-11-08-2-05pm_map.md", "is_map_file": True, "tap_coords": [420, 240]}],
         "files": [
+            {"file_name": "matrix_main_26-11-08-2-05pm_map.md", "is_map_file": True, "part_number": None, "tap_coords": [420, 240]},
             {"part_number": 1, "file_name": "matrix_main_26-11-08-2-05pm_part1.md", "tap_coords": [420, 310]},
             {"part_number": 2, "file_name": "matrix_main_26-11-08-2-05pm_part2.md", "tap_coords": [420, 380]},
             {"part_number": 3, "file_name": "matrix_main_26-11-08-2-05pm_part3.md", "tap_coords": [420, 450]},
@@ -221,62 +227,65 @@ def test_bundle_detect_opens_each_part_and_populates_drivers(isolated_trace_and_
         ],
     }
 
-    part_headers_by_num: Dict[int, Dict[str, Any]] = {
-        1: {
-            "has_part_header": True,
-            "is_multipart": True,
-            "file_name": "matrix_main_26-11-08-2-05pm_part1.md",
-            "file_part_tag": "part1",
-            "part_title_tag": "(Part 1 of 3)",
-            "bundle_name": "matrix_main_26-11-08-2-05pm",
-            "part_number": 1,
-            "total_parts": 3,
-            "files_in_part": 64,
-            "total_project_files": 174,
-            "part_size_kb": 980.0,
-            "part_size_bytes": int(980.0 * 1024),
-            "declared_lines": 21500,
-            "declared_chars": 1003520,
-            "generated_at": "2026-11-08T22:06:46.7477",
-        },
-        2: {
-            "has_part_header": True,
-            "is_multipart": True,
-            "file_name": "matrix_main_26-11-08-2-05pm_part2.md",
-            "file_part_tag": "part2",
-            "part_title_tag": "(Part 2 of 3)",
-            "bundle_name": "matrix_main_26-11-08-2-05pm",
-            "part_number": 2,
-            "total_parts": 3,
-            "files_in_part": 80,
-            "total_project_files": 174,
-            "part_size_kb": 1020.0,
-            "part_size_bytes": int(1020.0 * 1024),
-            "declared_lines": 23392,
-            "declared_chars": 1044109,
-            "generated_at": "2026-11-08T22:06:46.7477",
-        },
-        3: {
-            "has_part_header": True,
-            "is_multipart": True,
-            "file_name": "matrix_main_26-11-08-2-05pm_part3.md",
-            "file_part_tag": "part3",
-            "part_title_tag": "(Part 3 of 3)",
-            "bundle_name": "matrix_main_26-11-08-2-05pm",
-            "part_number": 3,
-            "total_parts": 3,
-            "files_in_part": 30,
-            "total_project_files": 174,
-            "part_size_kb": 410.5,
-            "part_size_bytes": int(round(410.5 * 1024)),
-            "declared_lines": 9108,
-            "declared_chars": 420352,
-            "generated_at": "2026-11-08T22:06:46.7477",
-        },
+    map_schema = {
+        "schemaVersion": "1.0",
+        "projectName": "matrix_main_26-11-08-2-05pm",
+        "generatedBy": "Analyzer",
+        "generatedAt": "2026-11-08T22:06:46.747Z",
+        "totalParts": 3,
+        "totalProjectFiles": 174,
+        "totalSize": "2410.5 KB",
+        "totalSizeBytes": int(round(2410.5 * 1024)),
+        "totalLines": 21500 + 23392 + 9108,
+        "totalChars": 1003520 + 1044109 + 420352,
+        "parts": [
+            {
+                "fileName": "matrix_main_26-11-08-2-05pm_part1.md",
+                "part": "1 of 3",
+                "partIndex": 1,
+                "totalParts": 3,
+                "filesInPart": 64,
+                "totalProjectFiles": 174,
+                "partSize": "980.0 KB",
+                "partSizeBytes": int(980.0 * 1024),
+                "partTotalLines": 21500,
+                "partTotalChars": 1003520,
+                "directoryStructure": [
+                    {"path": "src", "files": [{"name": "a.ts", "startLine": 3, "endLine": 21498, "code_scan_index": {"#": 1, "path": "src/a.ts", "lines": 21500, "bytes": int(980.0 * 1024)}}]}
+                ],
+            },
+            {
+                "fileName": "matrix_main_26-11-08-2-05pm_part2.md",
+                "part": "2 of 3",
+                "partIndex": 2,
+                "totalParts": 3,
+                "filesInPart": 80,
+                "totalProjectFiles": 174,
+                "partSize": "1020.0 KB",
+                "partSizeBytes": int(1020.0 * 1024),
+                "partTotalLines": 23392,
+                "partTotalChars": 1044109,
+                "directoryStructure": [
+                    {"path": "src", "files": [{"name": "b.ts", "startLine": 3, "endLine": 23390, "code_scan_index": {"#": 1, "path": "src/b.ts", "lines": 23392, "bytes": int(1020.0 * 1024)}}]}
+                ],
+            },
+            {
+                "fileName": "matrix_main_26-11-08-2-05pm_part3.md",
+                "part": "3 of 3",
+                "partIndex": 3,
+                "totalParts": 3,
+                "filesInPart": 30,
+                "totalProjectFiles": 174,
+                "partSize": "410.5 KB",
+                "partSizeBytes": int(round(410.5 * 1024)),
+                "partTotalLines": 9108,
+                "partTotalChars": 420352,
+                "directoryStructure": [
+                    {"path": "src", "files": [{"name": "c.ts", "startLine": 3, "endLine": 9106, "code_scan_index": {"#": 1, "path": "src/c.ts", "lines": 9108, "bytes": int(round(410.5 * 1024))}}]}
+                ],
+            },
+        ],
     }
-
-    inspected_calls: List[tuple] = []
-    tapped_commands: List[str] = []
 
     async def fake_serial(s=None):
         return "TEST_DEVICE_01"
@@ -291,24 +300,13 @@ def test_bundle_detect_opens_each_part_and_populates_drivers(isolated_trace_and_
         return snap
 
     async def fake_adb_shell(cmd, ser=None, timeout=2.5):
-        tapped_commands.append(cmd)
         return ""
+
+    async def fake_prep(serial=None, display_id=None):
+        return {"status": "success", "file_name": "matrix_main_26-11-08-2-05pm_part1.md", "actions": []}
 
     async def fake_sleep(_sec):
         return None
-
-    async def fake_inspect_header(
-        serial=None,
-        display_id=None,
-        expected_part_number=None,
-        expected_file_name="",
-        ensure_edit_mode=False,
-        actions=None,
-    ):
-        pno = int(expected_part_number or 1)
-        inspected_calls.append((pno, expected_file_name, bool(ensure_edit_mode)))
-        hdr = dict(part_headers_by_num[pno])
-        return {"has_part_header": True, "part_header": hdr}
 
     async def fake_exit_folder(serial=None, display_id=None):
         return {"status": "ok", "actions": ["Exited to folder list"], "folder_scan": folder_manifest}
@@ -319,32 +317,45 @@ def test_bundle_detect_opens_each_part_and_populates_drivers(isolated_trace_and_
     monkeypatch.setattr(ui_automator_service, "_ensure_teams_authenticated_if_needed", fake_auth)
     monkeypatch.setattr(ui_automator_service, "scan_folder_markdown_files_cv", lambda _img: folder_manifest)
     monkeypatch.setattr(ui_automator_service, "run_adb_shell", fake_adb_shell)
-    monkeypatch.setattr(ui_automator_service, "inspect_opened_part_header_details", fake_inspect_header)
+    monkeypatch.setattr(ui_automator_service, "prepare_markdown_editor_window", fake_prep)
     monkeypatch.setattr(ui_automator_service, "exit_markdown_to_folder_list", fake_exit_folder)
     monkeypatch.setattr(ui_automator_service.asyncio, "sleep", fake_sleep)
 
+    # Step 0: Folder detect catalogs `_map.md` and parts 1..3 without opening individual part files
     res = asyncio.run(
         ui_automator_service.predetermine_bundle_from_folder_screenshot(
             serial="TEST_DEVICE_01",
             display_id=2,
-            reopen_editor=True,
+            reopen_editor=False,
             force_rescan=True,
-            inspect_part_contents=True,
+            inspect_part_contents=False,
         )
     )
-
     assert res["status"] == "success"
     assert res["is_multipart"] is True
     assert res["current_part"] == 1
-    assert res["opened_file_name"] == "matrix_main_26-11-08-2-05pm_part1.md"
+    assert res["map_file_name"] == "matrix_main_26-11-08-2-05pm_map.md"
+    assert res["total_parts"] == 3
 
-    # Non-target parts (2, 3) inspected first without edit-mode lock, target Part 1 opened last WITH edit mode!
-    assert [c[0] for c in inspected_calls] == [2, 3, 1]
-    assert inspected_calls[0][2] is False
-    assert inspected_calls[1][2] is False
-    assert inspected_calls[2][2] is True
+    # Step 0b -> 0c -> 0d: Single-pass `_map.md` capture hydrates all 3 parts & drivers
+    pms = PartMetadataScanNode()
+    res_0b = asyncio.run(
+        pms.run(
+            DagBlackboard(
+                active_serial="mock_dev",
+                payload={
+                    "bundle_name": "matrix_main_26-11-08-2-05pm",
+                    "map_file_name": "matrix_main_26-11-08-2-05pm_map.md",
+                    "map_schema": map_schema,
+                    "predetermined_parts": res["predetermined_parts"],
+                    "reopen_target_part": False,
+                },
+            )
+        )
+    )
+    assert res_0b.status == "success"
 
-    bt = res["bundle_totals"]
+    bt = res_0b.data["bundle_totals"]
     assert bt["all_parts_headers_read"] is True
     assert bt["verified_headers_count"] == 3
     assert bt["total_parts"] == 3
@@ -788,6 +799,8 @@ def test_clear_dixui_bundle_and_detect_3part_matrix_bundle_without_stale_leak(is
     inspected_during_detect = []
     observed_queue_lengths_mid_detect = []
 
+    from dag_nodes.part_metadata_scan_node import PartMetadataScanNode
+
     async def fake_serial(s=None):
         return "TEST_DEVICE_01"
 
@@ -803,17 +816,11 @@ def test_clear_dixui_bundle_and_detect_3part_matrix_bundle_without_stale_leak(is
     async def fake_adb_shell(cmd, ser=None, timeout=2.5):
         return ""
 
+    async def fake_prep(serial=None, display_id=None):
+        return {"status": "success", "file_name": "matrix_main_26-11-08-2-05pm_part1.md", "actions": []}
+
     async def fake_sleep(_sec):
         return None
-
-    async def fake_inspect_header(serial=None, display_id=None, expected_part_number=None, expected_file_name="", ensure_edit_mode=False, actions=None):
-        pno = int(expected_part_number or 1)
-        inspected_during_detect.append(pno)
-        # Assert mid-inspection state NEVER shows 9 DIXUI parts or pdf.worker.js!
-        observed_queue_lengths_mid_detect.append(len(state.multipart_bundle_state.get("predetermined_parts") or []))
-        assert all("dixui" not in str(p.get("file_name", "")).lower() for p in (state.multipart_bundle_state.get("predetermined_parts") or []))
-        assert state.project_diagnostics_trace.get("active_codescan_file") is None
-        return {"has_part_header": True, "part_header": dict(part_hdrs[pno])}
 
     async def fake_exit_folder(serial=None, display_id=None):
         return {"status": "ok", "actions": ["Exited"], "folder_scan": matrix_manifest}
@@ -824,7 +831,7 @@ def test_clear_dixui_bundle_and_detect_3part_matrix_bundle_without_stale_leak(is
     monkeypatch.setattr(ui_automator_service, "_ensure_teams_authenticated_if_needed", fake_auth)
     monkeypatch.setattr(ui_automator_service, "scan_folder_markdown_files_cv", lambda _img: matrix_manifest)
     monkeypatch.setattr(ui_automator_service, "run_adb_shell", fake_adb_shell)
-    monkeypatch.setattr(ui_automator_service, "inspect_opened_part_header_details", fake_inspect_header)
+    monkeypatch.setattr(ui_automator_service, "prepare_markdown_editor_window", fake_prep)
     monkeypatch.setattr(ui_automator_service, "exit_markdown_to_folder_list", fake_exit_folder)
     monkeypatch.setattr(ui_automator_service.asyncio, "sleep", fake_sleep)
 
@@ -834,7 +841,7 @@ def test_clear_dixui_bundle_and_detect_3part_matrix_bundle_without_stale_leak(is
             display_id=2,
             reopen_editor=True,
             force_rescan=True,
-            inspect_part_contents=True,
+            inspect_part_contents=False,
         )
     )
 
@@ -842,8 +849,53 @@ def test_clear_dixui_bundle_and_detect_3part_matrix_bundle_without_stale_leak(is
     assert detect_res["total_parts"] == 3
     assert detect_res["current_part"] == 1
     assert detect_res["opened_file_name"] == "matrix_main_26-11-08-2-05pm_part1.md"
-    assert sorted(inspected_during_detect) == [1, 2, 3]
-    assert observed_queue_lengths_mid_detect == [3, 3, 3]
+
+    # Hydrate all 3 parts via single-pass `_map.md`
+    map_schema_matrix = {
+        "schemaVersion": "1.0",
+        "projectName": "matrix_main_26-11-08-2-05pm",
+        "generatedBy": "Analyzer",
+        "generatedAt": "2026-11-08T22:06:46.747Z",
+        "totalParts": 3,
+        "totalProjectFiles": 174,
+        "totalSize": "2410.5 KB",
+        "totalSizeBytes": int(round(2410.5 * 1024)),
+        "totalLines": 54000,
+        "totalChars": 2467981,
+        "parts": [
+            {
+                "fileName": f"matrix_main_26-11-08-2-05pm_part{i}.md",
+                "part": f"{i} of 3",
+                "partIndex": i,
+                "totalParts": 3,
+                "filesInPart": part_hdrs[i]["files_in_part"],
+                "totalProjectFiles": 174,
+                "partSize": f"{part_hdrs[i]['part_size_kb']} KB",
+                "partSizeBytes": int(round(part_hdrs[i]["part_size_kb"] * 1024)),
+                "partTotalLines": part_hdrs[i]["declared_lines"],
+                "partTotalChars": part_hdrs[i]["declared_chars"],
+                "directoryStructure": [
+                    {"path": "src", "files": [{"name": f"p{i}.ts", "startLine": 3, "endLine": 20, "code_scan_index": {"#": 1, "path": f"src/p{i}.ts", "lines": 15, "bytes": 400}}]}
+                ],
+            }
+            for i in range(1, 4)
+        ],
+    }
+    res_p0 = asyncio.run(
+        PartMetadataScanNode().run(
+            DagBlackboard(
+                active_serial="mock_dev",
+                payload={
+                    "bundle_name": "matrix_main_26-11-08-2-05pm",
+                    "map_file_name": "matrix_main_26-11-08-2-05pm_map.md",
+                    "map_schema": map_schema_matrix,
+                    "predetermined_parts": detect_res["predetermined_parts"],
+                    "reopen_target_part": False,
+                },
+            )
+        )
+    )
+    assert res_p0.status == "success"
     assert len(state.multipart_bundle_state["predetermined_parts"]) == 3
     assert state.multipart_bundle_state["total_parts"] == 3
     assert all(p["total_parts"] == 3 for p in db.get_projects())

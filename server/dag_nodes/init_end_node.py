@@ -140,12 +140,24 @@ class InitEndNode(BaseDagNode):
                     if t_fix > 0:
                         top_line = t_fix
 
-        # Resolve authoritative declared_lines from [Bundle Detect] part header driver if available
+        # Resolve authoritative expected markdown EOF line from `_map.md` driver (`expected_markdown_lines`
+        # = max(file.endLine) + 2 for headerless split parts), falling back to `declared_lines` if absent.
         pid = blackboard.project_id or state.get_current_project_id()
         proj_rec = db.get_project(pid) if pid else (db.get_active_project() or {})
         part_drv = (state.project_diagnostics_trace or {}).get("part_metadata_driver") or {}
+        proj_hdr = (proj_rec or {}).get("part_header") if isinstance((proj_rec or {}).get("part_header"), dict) else {}
+        expected_md_lines = int(
+            proj_hdr.get("expected_markdown_lines")
+            or part_drv.get("expected_markdown_lines")
+            or 0
+        )
+        if expected_md_lines <= 0 and isinstance((proj_rec or {}).get("codescan_index"), list) and proj_rec["codescan_index"]:
+            max_idx_end = max((int(e.get("end_line") or 0) for e in proj_rec["codescan_index"] if isinstance(e, dict)), default=0)
+            if max_idx_end > 0:
+                expected_md_lines = max_idx_end + 2
         declared_lines = int(
-            (proj_rec or {}).get("declared_lines")
+            expected_md_lines
+            or (proj_rec or {}).get("declared_lines")
             or (proj_rec or {}).get("declared_part_lines")
             or part_drv.get("declared_lines")
             or 0
@@ -154,7 +166,12 @@ class InitEndNode(BaseDagNode):
             active_part_num = int((proj_rec or {}).get("part_number") or part_drv.get("part_number") or 0)
             for p_entry in (state.multipart_bundle_state.get("predetermined_parts") or []):
                 if active_part_num > 0 and int(p_entry.get("part_number") or 0) == active_part_num:
-                    declared_lines = int(p_entry.get("declared_lines") or p_entry.get("target_total_lines") or 0)
+                    declared_lines = int(
+                        p_entry.get("expected_markdown_lines")
+                        or p_entry.get("declared_lines")
+                        or p_entry.get("target_total_lines")
+                        or 0
+                    )
                     break
 
         # Evaluate if stuck on line 1 or partial scroll, guided by declared_lines metadata driver

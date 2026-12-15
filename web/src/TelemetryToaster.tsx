@@ -85,14 +85,15 @@ const isEventForNode = (ev: TelemetryEvent, nodeId: string): boolean => {
       return msg.includes('markdown_file_change') || msg.includes('file change') ||
              msg.includes('folder') || msg.includes('multi-part') || msg.includes('node 0');
     case 'part_metadata_scan':
-      return msg.includes('part_metadata') || msg.includes('header capture') || msg.includes('preamble') ||
+      return msg.includes('part_metadata') || msg.includes('bundle map') || msg.includes('map capture') ||
+             msg.includes('_map.md') || msg.includes('header capture') || msg.includes('preamble') ||
              msg.includes('0b');
     case 'part_directory_structure':
-      return msg.includes('directory structure') || msg.includes('dirtree') || msg.includes('part_directory_structure') ||
-             msg.includes('0c');
+      return msg.includes('directory structure') || msg.includes('map dir tree') || msg.includes('dirtree') ||
+             msg.includes('part_directory_structure') || msg.includes('0c');
     case 'part_codescan_index':
-      return msg.includes('codescan_index') || msg.includes('stop gate') || msg.includes('part_codescan_index') ||
-             msg.includes('0d');
+      return msg.includes('codescan_index') || msg.includes('map index') || msg.includes('stop gate') ||
+             msg.includes('part_codescan_index') || msg.includes('0d');
     case 'init_end':
       return msg.includes('init') || msg.includes('calibrat') || msg.includes('ctrl+end') ||
              msg.includes('end') || msg.includes('eof') || msg.includes('node 1') || msg.includes('total_lines');
@@ -126,10 +127,10 @@ const isEventForNode = (ev: TelemetryEvent, nodeId: string): boolean => {
 };
 
 const NODE_LABELS: Record<string, { step: string; name: string }> = {
-  markdown_file_change: { step: '0', name: 'Bundle Queue' },
-  part_metadata_scan: { step: '0b', name: 'Header Capture' },
-  part_directory_structure: { step: '0c', name: 'Dir Structure' },
-  part_codescan_index: { step: '0d', name: 'Index & Stop' },
+  markdown_file_change: { step: '0', name: 'Bundle & Map' },
+  part_metadata_scan: { step: '0b', name: 'Map Capture' },
+  part_directory_structure: { step: '0c', name: 'Map Dir Tree' },
+  part_codescan_index: { step: '0d', name: 'Map Index' },
   init_end: { step: '1', name: 'Determine Lines' },
   reset_home: { step: '2', name: 'Reset Line 1' },
   frame_acquire: { step: '3', name: 'Capture Screen' },

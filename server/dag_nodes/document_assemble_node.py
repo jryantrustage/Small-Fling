@@ -157,8 +157,13 @@ class DocumentAssembleNode(BaseDagNode):
             # Sync per-file content marker accuracy & CODESCAN_FILE_START driver state to project_diagnostics_trace.json
             state.sync_codescan_verification_to_trace(cs_res, persist=True)
 
-            # Reconcile target_total_lines with part_header_metadata["declared_lines"] if uncalibrated or skewed by Offline badge
-            decl_part_lines = int(part_header_metadata.get("declared_lines") or 0)
+            # Reconcile target_total_lines with exact headerless markdown EOF (`expected_markdown_lines`
+            # from `_map.md`), falling back to `declared_lines` only when `expected_markdown_lines <= 0`.
+            decl_part_lines = int(
+                part_header_metadata.get("expected_markdown_lines")
+                or part_header_metadata.get("declared_lines")
+                or 0
+            )
             if decl_part_lines > 0 and (total_lines_target <= 0 or abs(total_lines_target - decl_part_lines) <= 15):
                 if total_lines_target != decl_part_lines:
                     total_lines_target = decl_part_lines

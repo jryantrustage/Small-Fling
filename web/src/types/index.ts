@@ -18,6 +18,8 @@ export interface DirectoryStructureFileRange {
 }
 
 export interface DirectoryStructureData {
+  source?: string;
+  map_file_name?: string;
   has_directory_structure?: boolean;
   directory_structure_complete?: boolean;
   start_md_line?: number;
@@ -33,6 +35,10 @@ export interface DirectoryStructureData {
 }
 
 export interface P0PartVerificationData {
+  source?: string;
+  map_file_name?: string;
+  map_frames_captured?: number;
+  map_end_line?: number;
   overall_status?: P0VerificationStatus;
   header_status?: P0VerificationStatus;
   header_match_pct?: number;
@@ -327,9 +333,13 @@ export interface PredeterminedBundlePart {
   part_size_kb?: number;
   part_size_bytes?: number;
   declared_lines?: number;
+  expected_markdown_lines?: number;
   declared_chars?: number;
   target_total_lines?: number;
   part_title_tag?: string;
+  source?: string;
+  map_file_name?: string;
+  map_frames_captured?: number;
   header_verified?: boolean;
   frame_count?: number;
   directory_structure?: DirectoryStructureData | null;
@@ -340,6 +350,10 @@ export interface PredeterminedBundlePart {
 }
 
 export interface BundleTotalsSummary {
+  source?: string;
+  map_file_name?: string;
+  map_files?: string[];
+  map_frames_captured?: number;
   total_parts?: number;
   inspected_parts_count?: number;
   total_project_files?: number;
@@ -356,6 +370,9 @@ export interface MultipartBundleState {
   bundle_id?: string;
   base_prefix: string;
   folder_name?: string;
+  map_file_name?: string;
+  map_file?: Record<string, any> | null;
+  map_files?: Array<Record<string, any>>;
   category_folder?: string;
   tech_stack_folders?: string[];
   active_tech_stack_folder?: string;

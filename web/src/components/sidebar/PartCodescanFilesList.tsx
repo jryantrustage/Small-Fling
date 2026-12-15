@@ -73,6 +73,7 @@ function formatP0StatusLabel(status: string, matchPct?: number): string {
 }
 
 function formatSectionTag(sec: string): string {
+  if (sec === 'bundle_map') return '_map.md';
   if (sec === 'header') return 'Header';
   if (sec === 'directory_structure') return 'DirTree';
   if (sec === 'codescan_index') return 'Index';
@@ -164,7 +165,11 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
   const hdrSizeKb = Number(partHeader?.part_size_kb ?? partStats?.part_size_kb ?? 0);
   const hdrLines = Number(partHeader?.declared_lines ?? partStats?.declared_lines ?? 0);
   const hdrChars = Number(partHeader?.declared_chars ?? partStats?.declared_chars ?? 0);
-  const hdrFramesSaved = Number(p0Verification?.preamble_frames_saved ?? frameCount ?? 0);
+  const hdrFramesSaved = Number(p0Verification?.map_frames_captured ?? p0Verification?.preamble_frames_saved ?? frameCount ?? 0);
+  const hdrMapName = String(p0Verification?.map_file_name || partHeader?.map_file_name || directoryStructure?.map_file_name || '');
+  const isFromBundleMap = Boolean(
+    p0Verification?.source === 'bundle_map' || partHeader?.source === 'bundle_map' || directoryStructure?.source === 'bundle_map' || hdrMapName
+  );
   const hdrSections = Array.isArray(p0Verification?.preamble_sections_captured)
     ? p0Verification!.preamble_sections_captured!
     : [];
@@ -240,9 +245,14 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
               {hdrSizeKb > 0 && <span className="codescan-attr-pill">{hdrSizeKb.toFixed(1)} KB</span>}
               {hdrLines > 0 && <span className="codescan-attr-pill">{hdrLines.toLocaleString()} ln</span>}
               {hdrChars > 0 && <span className="codescan-attr-pill">{hdrChars.toLocaleString()} ch</span>}
-              {hdrFramesSaved > 0 && (
-                <span className="codescan-attr-pill" title="Saved unique P0 preamble frames">
-                  {hdrFramesSaved}F{hdrSections.length > 0 ? ` · ${hdrSections.map(formatSectionTag).join('·')}` : ''}
+              {(hdrFramesSaved > 0 || isFromBundleMap) && (
+                <span
+                  className="codescan-attr-pill"
+                  title={isFromBundleMap ? `Hydrated in one pass from ${hdrMapName || '_map.md'}` : 'Saved unique P0 preamble frames'}
+                >
+                  {hdrFramesSaved > 0 ? `${hdrFramesSaved}F` : ''}
+                  {hdrFramesSaved > 0 && hdrSections.length > 0 ? ' · ' : ''}
+                  {hdrSections.length > 0 ? hdrSections.map(formatSectionTag).join('·') : (isFromBundleMap ? '_map.md' : '')}
                 </span>
               )}
             </div>

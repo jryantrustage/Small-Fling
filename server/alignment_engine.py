@@ -42,8 +42,51 @@ def normalize_bundle_identifier_ocr(raw_name: str) -> str:
     s = re.sub(rf"(?i)(?:^|(?<=[_\-\s]))part[_\-\s]*[Gb]{_part_tail}", "part6", s)
     s = re.sub(rf"(?i)(?:^|(?<=[_\-\s]))part[_\-\s]*[B]{_part_tail}", "part8", s)
     s = re.sub(rf"(?i)(?:^|(?<=[_\-\s]))part[_\-\s]*[gq]{_part_tail}", "part9", s)
+    s = re.sub(r"(?i)([_\-\s])rnap(?=[,\.]m|\.md|\.m\b|$|\s)", r"\1map", s)
     s = re.sub(r"(?i)[,\.]m(?:d)?$", ".md", s)
     return s
+
+
+_RE_MAP_FILENAME_SUFFIX = re.compile(
+    r"^(?P<prefix>.+?)(?P<sep>[_\-\s]+)map(?P<ext>\.md|\.markdown)?$",
+    re.IGNORECASE,
+)
+
+
+def is_markdown_map_filename(file_name: Optional[str]) -> bool:
+    """
+    Returns True when `file_name` (or path) is an Analyzer consolidated bundle map file
+    named `[project name]_map.md` (differentiating it strictly from `_part#.md` files).
+    """
+    raw = (file_name or "").strip()
+    if not raw:
+        return False
+    base = raw.replace("\\", "/").split("/")[-1].strip()
+    norm = normalize_bundle_identifier_ocr(base)
+    if not norm:
+        return False
+    return bool(_RE_MAP_FILENAME_SUFFIX.match(norm))
+
+
+def derive_bundle_map_filename(base_or_part_name: Optional[str]) -> str:
+    """
+    Derives `<clean_base>_map.md` from a bundle base prefix, part filename (`*_partN.md`),
+    or existing `*_map.md` filename.
+    """
+    raw = (base_or_part_name or "").strip()
+    if not raw:
+        return "Bundle_map.md"
+    base = raw.replace("\\", "/").split("/")[-1].strip()
+    norm = normalize_bundle_identifier_ocr(base)
+    stem = re.sub(r"\.(?:md|markdown)$", "", norm, flags=re.IGNORECASE).strip()
+    stem = re.sub(
+        r"[_\-\s]*(?:\(\s*)?(?:part|pt)[_\-\s#]*\d+(?:\s*(?:of|\.\.|\/)\s*\d+)?(?:\s*\))?$",
+        "",
+        stem,
+        flags=re.IGNORECASE,
+    ).strip("_- ")
+    stem = re.sub(r"[_\-\s]+map$", "", stem, flags=re.IGNORECASE).strip("_- ")
+    return f"{stem or 'Bundle'}_map.md"
 
 
 ONEDRIVE_MARKDOWNS_ROOT_NAME = "Markdowns"
@@ -133,6 +176,7 @@ def split_bundle_and_tech_stack(
         stem,
         flags=re.IGNORECASE,
     ).strip("_- ")
+    stem = re.sub(r"[_\-\s]+map$", "", stem, flags=re.IGNORECASE).strip("_- ")
 
     # 1. Explicit known_tech_stack match (exact suffix match, case/sep-insensitive)
     known = (known_tech_stack or "").strip()
@@ -185,6 +229,7 @@ def parse_multipart_markdown_filename(
     if not raw_name:
         return {
             "is_multipart": False,
+            "is_map_file": False,
             "file_name": "",
             "base_prefix": "",
             "parent_bundle_name": "",
@@ -197,6 +242,27 @@ def parse_multipart_markdown_filename(
         }
 
     norm_name = normalize_bundle_identifier_ocr(raw_name)
+
+    # Strictly differentiate consolidated `[project name]_map.md` files from `_part#.md` files
+    m_map = _RE_MAP_FILENAME_SUFFIX.match(norm_name)
+    if m_map:
+        map_prefix = normalize_bundle_identifier_ocr((m_map.group("prefix") or "").rstrip("_- ("))
+        map_ext = m_map.group("ext") or ".md"
+        clean_map_name = f"{map_prefix}_map{map_ext}" if map_prefix else norm_name
+        split_info = split_bundle_and_tech_stack(map_prefix, known_tech_stack=tech_stack_folder)
+        return {
+            "is_multipart": False,
+            "is_map_file": True,
+            "file_name": clean_map_name,
+            "base_prefix": map_prefix,
+            "parent_bundle_name": split_info["parent_bundle_name"] or map_prefix,
+            "tech_stack_folder": split_info["tech_stack_folder"],
+            "part_number": None,
+            "stack_part_number": None,
+            "next_part_number": None,
+            "next_file_name": None,
+            "total_parts": None,
+        }
     # Match '..._part1.md', '...part1.md', '...-part2.md', 'part 1 of 9', or standalone 'part1.md'
     m = re.match(
         r'^(?P<prefix>.*?)(?P<sep>[_\-\s]*)(?:part|pt)[_\-\s#]*(?P<part>\d+)(?:\s*(?:of|\.\.)\s*(?P<tot>\d+))?(?P<ext>\.md|\.markdown)?.*$',
@@ -227,6 +293,7 @@ def parse_multipart_markdown_filename(
         parent_b = split_info["parent_bundle_name"] or stem_no_ext
         return {
             "is_multipart": False,
+            "is_map_file": False,
             "file_name": norm_name,
             "base_prefix": stem_no_ext,
             "parent_bundle_name": parent_b,
@@ -253,6 +320,7 @@ def parse_multipart_markdown_filename(
     split_info = split_bundle_and_tech_stack(prefix, known_tech_stack=tech_stack_folder)
     return {
         "is_multipart": True,
+        "is_map_file": False,
         "file_name": clean_file_name,
         "base_prefix": prefix,
         "parent_bundle_name": split_info["parent_bundle_name"] or prefix,
@@ -450,6 +518,8 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
                 "base_prefix": base_pfx,
                 "predetermined_parts": pred_parts,
                 "available_parts": avail_parts,
+                "map_file": folder_scan.get("map_file"),
+                "map_files": folder_scan.get("map_files") or [],
                 "reason": folder_reason,
                 "missing": [folder_reason],
                 "first_line_number": 0,
@@ -1185,6 +1255,7 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
         "file_name": file_name,
         "multipart_info": multipart_info,
         "is_multipart": bool(multipart_info.get("is_multipart")),
+        "is_map_file": bool(multipart_info.get("is_map_file")),
         "part_number": multipart_info.get("part_number"),
         "total_parts": multipart_info.get("total_parts"),
         "next_part_number": multipart_info.get("next_part_number"),

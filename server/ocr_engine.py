@@ -1892,6 +1892,8 @@ _STITCHER_TRANSLATE_TABLE = str.maketrans({
 })
 _RE_CODESCAN_INDEX_START_MATCH = re.compile(r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*INDEX[_\-\s]*START[\-=—–\s>]*$", re.IGNORECASE)
 _RE_CODESCAN_INDEX_END_MATCH = re.compile(r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*INDEX[_\-\s]*END[\-=—–\s>]*$", re.IGNORECASE)
+_RE_CODESCAN_MAP_START_MATCH = re.compile(r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*MAP[_\-\s]*START[\-=—–\s>]*$", re.IGNORECASE)
+_RE_CODESCAN_MAP_END_MATCH = re.compile(r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*MAP[_\-\s]*END[\-=—–\s>]*$", re.IGNORECASE)
 _RE_CODESCAN_END_SEARCH = re.compile(r"(?:<\s*!?\s*[\-=]*\s*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*END\b", re.IGNORECASE)
 _RE_CODESCAN_END_MATCH = re.compile(r"^\s*(?:<[\-=!\s]*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*END[\-=\s>]*$", re.IGNORECASE)
 _RE_CODESCAN_START_MATCH = re.compile(r"^\s*(?:<\s*!?\s*[\-=]*\s*)?C[O0]DESCAN[_\-\s]*FILE[_\-\s]*START\b(.*)$", re.IGNORECASE)
@@ -2002,7 +2004,11 @@ def _normalize_codescan_tags(text: str) -> str:
     if "<" not in stripped and "codescan" not in stripped.lower() and "c0descan" not in stripped.lower():
         return text
 
-    # 0. Normalize CODESCAN_INDEX_START / CODESCAN_INDEX_END variants
+    # 0. Normalize CODESCAN_MAP_START / CODESCAN_MAP_END & CODESCAN_INDEX_START / END variants
+    if _RE_CODESCAN_MAP_START_MATCH.match(stripped):
+        return "<!-- CODESCAN_MAP_START -->"
+    if _RE_CODESCAN_MAP_END_MATCH.match(stripped):
+        return "<!-- CODESCAN_MAP_END -->"
     if _RE_CODESCAN_INDEX_START_MATCH.match(stripped):
         return "<!-- CODESCAN_INDEX_START -->"
     if _RE_CODESCAN_INDEX_END_MATCH.match(stripped):

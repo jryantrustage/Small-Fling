@@ -218,7 +218,9 @@ class FileMarkerDetectNode(BaseDagNode):
             or 0
         )
 
-        # Reset part-scoped catalog if the active project or part number changed
+        # Reset part-scoped catalog if the active project or part number changed.
+        # Split part files are headerless and begin directly at `### 1.` on Line 1,
+        # so `in_file_contents` defaults to True immediately.
         prev_project_id = str(node_state.get("project_id") or "")
         prev_part_number = int(node_state.get("part_number") or 0)
         part_changed = bool(
@@ -229,14 +231,14 @@ class FileMarkerDetectNode(BaseDagNode):
             catalog: List[Dict[str, Any]] = []
             active_marker: Optional[Dict[str, Any]] = None
             pending_heading: Optional[Dict[str, Any]] = None
-            in_file_contents = False
-            file_contents_start_line = 0
+            in_file_contents = True
+            file_contents_start_line = 1
         else:
             catalog = list(node_state.get("detected_file_markers") or [])
             active_marker = dict(node_state["active_file_marker"]) if isinstance(node_state.get("active_file_marker"), dict) else None
             pending_heading = dict(node_state["pending_file_heading"]) if isinstance(node_state.get("pending_file_heading"), dict) else None
-            in_file_contents = bool(node_state.get("in_file_contents_section", False))
-            file_contents_start_line = int(node_state.get("file_contents_start_line") or 0)
+            in_file_contents = bool(node_state.get("in_file_contents_section", True))
+            file_contents_start_line = int(node_state.get("file_contents_start_line") or 1)
 
         ordered_lines = _extract_ordered_lines_for_frame(blackboard, state, top_line, bottom_line)
         if ordered_lines and top_line <= 0:
@@ -248,37 +250,14 @@ class FileMarkerDetectNode(BaseDagNode):
         new_markers_on_frame: List[Dict[str, Any]] = []
         closed_markers_on_frame: List[Dict[str, Any]] = []
 
-        # Load preemptive CODESCAN_INDEX manifest (from P0 part_metadata_scan / DB / multipart state)
+        # Load authoritative CODESCAN_INDEX manifest hydrated from `_map.md` in Phase 0 (SQLite / multipart state)
         codescan_index: List[Dict[str, Any]] = merge_codescan_index_entries(
             active_proj.get("codescan_index") if isinstance(active_proj.get("codescan_index"), list) else [],
             pred_match.get("codescan_index") if isinstance(pred_match.get("codescan_index"), list) else [],
         )
         codescan_index_dirty = False
-
-        # Parse any CODESCAN_INDEX rows present in the current frame (Lines before `## File Contents`)
-        if ordered_lines and (not in_file_contents or top_line <= 400):
-            frame_idx_scan = parse_codescan_index_entries(
-                [txt for _, txt in ordered_lines],
-                start_line_offset=max(1, ordered_lines[0][0]),
-                allow_unbracketed_rows=(not in_file_contents),
-            )
-            if frame_idx_scan.get("entries"):
-                prev_cnt = len(codescan_index)
-                codescan_index = merge_codescan_index_entries(codescan_index, frame_idx_scan["entries"])
-                if len(codescan_index) != prev_cnt or frame_idx_scan["entries"]:
-                    codescan_index_dirty = True
-                if files_in_part <= 0 and len(codescan_index) > 0:
-                    files_in_part = len(codescan_index)
-
-        # Also check earlier lines in document_lines if we haven't seen `## File Contents` yet
-        if not in_file_contents and getattr(state, "document_lines", None):
-            for ln_k, ln_txt in sorted(state.document_lines.items()):
-                if ln_k >= (top_line or 1):
-                    break
-                if FILE_CONTENTS_SECTION_RE.match(str(ln_txt or "")):
-                    in_file_contents = True
-                    file_contents_start_line = int(ln_k)
-                    break
+        if files_in_part <= 0 and len(codescan_index) > 0:
+            files_in_part = len(codescan_index)
 
         idx = 0
         n_lines = len(ordered_lines)
@@ -600,7 +579,7 @@ class FileMarkerDetectNode(BaseDagNode):
         else:
             insight = (
                 f"Part {part_number}/{total_parts} Pg {page_index} (Ln {top_line}–{bottom_line}) · "
-                f"{'In File Contents' if in_file_contents else 'Header / Directory Tree'} · "
+                f"{'In File Contents' if in_file_contents else 'Scanning Part Content'} · "
                 f"{len(catalog)}{files_denom} files cataloged{idx_badge}"
             )
 

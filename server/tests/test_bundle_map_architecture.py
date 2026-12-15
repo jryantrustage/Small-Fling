@@ -1,0 +1,516 @@
+"""
+Comprehensive test suite for the consolidated `[project name]_map.md` and headerless
+split-part (`_part#.md`) architecture across alignment, OCR JSON repair, single-pass
+Phase 0 DAG hydration (0 -> 0b -> 0c -> 0d), strict data isolation, Phase I/II
+headerless part processing, and Phase III disk bundle stitching.
+"""
+
+import asyncio
+import json
+import sys
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+import cv2
+import numpy as np
+import pytest
+
+SERVER_DIR = Path(__file__).resolve().parents[1]
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+import db
+from alignment_engine import (
+    derive_bundle_map_filename,
+    is_markdown_map_filename,
+    parse_multipart_markdown_filename,
+    split_bundle_and_tech_stack,
+)
+from dag_nodes.base import DagBlackboard
+from dag_nodes.file_marker_detect_node import FileMarkerDetectNode
+from dag_nodes.markdown_tag_parser_node import (
+    MarkdownTagParserNode,
+    verify_codescan_file_markers_and_metrics,
+)
+from dag_nodes.part_metadata_scan_node import PartMetadataScanNode
+from dag_nodes.registry import dag_node_registry
+from ocr_engine import _normalize_codescan_tags
+from services import state
+from services import ui_automator_service as uia
+from services.bundle_map_parser import (
+    correlate_bundle_map_part_metadata,
+    merge_parsed_bundle_maps,
+    parse_bundle_map_markdown,
+    repair_ocr_json_text,
+)
+
+
+def _build_headerless_part1_lines() -> tuple[list[str], dict]:
+    """Builds a real headerless split part starting directly on Line 1 at `### 1.`"""
+    a_code = ["export const alpha = 1;", "export const beta = 2;"]
+    a_str = "\n".join(a_code)
+    b_code = ['{"ok": true,', '"count": 2}']
+    b_str = "\n".join(b_code)
+
+    lines = [
+        r"### 1. `C:\Projects\Demo\src\alpha.ts`",                                                          # 1
+        "",                                                                                                   # 2
+        (
+            f'<!-- CODESCAN_FILE_START path="C:\\Projects\\Demo\\src\\alpha.ts" type=".ts" '
+            f'size="{len(a_str.encode("utf-8"))}" lines="{len(a_code)}" chars="{len(a_str)}" '
+            f'startLine="3" endLine="8" -->'
+        ),                                                                                                    # 3
+        "```typescript",                                                                                      # 4
+        a_code[0],                                                                                            # 5
+        a_code[1],                                                                                            # 6
+        "```",                                                                                                # 7
+        "<!-- CODESCAN_FILE_END -->",                                                                         # 8
+        "",                                                                                                   # 9
+        "---",                                                                                                # 10
+        "",                                                                                                   # 11
+        r"### 2. `C:\Projects\Demo\src\beta.json`",                                                           # 12
+        "",                                                                                                   # 13
+        (
+            f'<!-- CODESCAN_FILE_START path="C:\\Projects\\Demo\\src\\beta.json" type=".json" '
+            f'size="{len(b_str.encode("utf-8"))}" lines="{len(b_code)}" chars="{len(b_str)}" '
+            f'startLine="14" endLine="19" -->'
+        ),                                                                                                    # 14
+        "```json",                                                                                            # 15
+        b_code[0],                                                                                            # 16
+        b_code[1],                                                                                            # 17
+        "```",                                                                                                # 18
+        "<!-- CODESCAN_FILE_END -->",                                                                         # 19
+        "",                                                                                                   # 20
+        "---",                                                                                                # 21
+    ]
+    part_schema = {
+        "fileName": "Demo_part1.md",
+        "part": "1 of 2",
+        "partIndex": 1,
+        "totalParts": 2,
+        "filesInPart": 2,
+        "totalProjectFiles": 3,
+        "partSize": "0.1 KB",
+        "partSizeBytes": len(a_str.encode("utf-8")) + len(b_str.encode("utf-8")),
+        "partFileBytes": len("\n".join(lines).encode("utf-8")),
+        "partTotalLines": len(a_code) + len(b_code),
+        "partTotalChars": len(a_str) + len(b_str),
+        "directoryStructure": [
+            {
+                "path": "src",
+                "files": [
+                    {
+                        "name": "alpha.ts",
+                        "startLine": 3,
+                        "endLine": 8,
+                        "code_scan_index": {
+                            "#": 1,
+                            "path": r"C:\Projects\Demo\src\alpha.ts",
+                            "lines": len(a_code),
+                            "bytes": len(a_str.encode("utf-8")),
+                        },
+                    },
+                    {
+                        "name": "beta.json",
+                        "startLine": 14,
+                        "endLine": 19,
+                        "code_scan_index": {
+                            "#": 2,
+                            "path": r"C:\Projects\Demo\src\beta.json",
+                            "lines": len(b_code),
+                            "bytes": len(b_str.encode("utf-8")),
+                        },
+                    },
+                ],
+            }
+        ],
+    }
+    return lines, part_schema
+
+
+def _build_sample_map_markdown(project_name: str = "Demo") -> str:
+    _, part1_obj = _build_headerless_part1_lines()
+    part2_obj = {
+        "fileName": f"{project_name}_part2.md",
+        "part": "2 of 2",
+        "partIndex": 2,
+        "totalParts": 2,
+        "filesInPart": 1,
+        "totalProjectFiles": 3,
+        "partSize": "0.1 KB",
+        "partSizeBytes": 84,
+        "partFileBytes": 210,
+        "partTotalLines": 3,
+        "partTotalChars": 84,
+        "directoryStructure": [
+            {
+                "path": "src/ui",
+                "files": [
+                    {
+                        "name": "Header.tsx",
+                        "startLine": 3,
+                        "endLine": 10,
+                        "code_scan_index": {
+                            "#": 1,
+                            "path": r"C:\Projects\Demo\src\ui\Header.tsx",
+                            "lines": 3,
+                            "bytes": 84,
+                        },
+                    }
+                ],
+            }
+        ],
+    }
+    schema = {
+        "schemaVersion": "1.0",
+        "projectName": project_name,
+        "generatedBy": "Analyzer",
+        "generatedAt": "2026-12-15T12:00:00.000Z",
+        "totalParts": 2,
+        "totalProjectFiles": 3,
+        "totalSize": "0.2 KB",
+        "totalSizeBytes": part1_obj["partSizeBytes"] + part2_obj["partSizeBytes"],
+        "totalPartFileBytes": part1_obj["partFileBytes"] + part2_obj["partFileBytes"],
+        "totalLines": part1_obj["partTotalLines"] + part2_obj["partTotalLines"],
+        "totalChars": part1_obj["partTotalChars"] + part2_obj["partTotalChars"],
+        "parts": [part1_obj, part2_obj],
+    }
+    return (
+        f"# {project_name} (Bundle Map)\n\n"
+        f"> **Generated by Analyzer** | 2026-12-15T12:00:00.000Z\n"
+        f"> Total Parts: **2** | Total Project Files: **3**\n\n"
+        f"<!-- CODESCAN_MAP_START -->\n"
+        f"```json\n"
+        f"{json.dumps(schema, indent=2)}\n"
+        f"```\n"
+        f"<!-- CODESCAN_MAP_END -->\n"
+    )
+
+
+def test_map_filename_differentiation_and_folder_scan_separation():
+    assert is_markdown_map_filename("InsuranceApp_map.md") is True
+    assert is_markdown_map_filename("DIXUI_impact_typescript-frontend_map.md") is True
+    assert is_markdown_map_filename("DIXUI_impact_rnap.md") is True
+    assert is_markdown_map_filename("InsuranceApp_part1.md") is False
+    assert is_markdown_map_filename("roadmap.md") is False
+
+    assert derive_bundle_map_filename("InsuranceApp_part1.md") == "InsuranceApp_map.md"
+    assert derive_bundle_map_filename("DIXUI_impact_typescript-frontend_part3.md") == "DIXUI_impact_typescript-frontend_map.md"
+
+    mp_map = parse_multipart_markdown_filename("DIXUI_impact_typescript-frontend_map.md")
+    assert mp_map["is_map_file"] is True
+    assert mp_map["is_multipart"] is False
+    assert mp_map["part_number"] is None
+    assert mp_map["parent_bundle_name"] == "DIXUI_impact"
+    assert mp_map["tech_stack_folder"] == "typescript-frontend"
+
+    sp_map = split_bundle_and_tech_stack("DIXUI_impact_typescript-frontend_map.md")
+    assert sp_map["parent_bundle_name"] == "DIXUI_impact"
+    assert sp_map["tech_stack_folder"] == "typescript-frontend"
+
+    assert state._identifiers_match_same_bundle("InsuranceApp_map.md", "InsuranceApp_part1.md") is True
+    assert state._identifiers_match_same_bundle("DIXUI_impact_typescript-frontend_map.md", "DIXUI_impact_shared-config_part1.md") is True
+
+    # OCR tag normalization for CODESCAN_MAP_START / END
+    assert _normalize_codescan_tags("<!-- C0DESCAN_MAP_START ---") == "<!-- CODESCAN_MAP_START -->"
+    assert _normalize_codescan_tags("<!==CODESCAN_MAP_END") == "<!-- CODESCAN_MAP_END -->"
+
+    # Folder screenshot containing `_map.md` + `_part1.md` + `_part2.md` MUST isolate `_map.md` from predetermined_parts!
+    folder_img = np.full((1024, 1280, 3), 20, dtype=np.uint8)
+    cv2.putText(folder_img, "Teams", (40, 48), cv2.FONT_HERSHEY_SIMPLEX, 0.85, (235, 235, 235), 2)
+    cv2.putText(folder_img, "DemoBundle", (110, 148), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (240, 240, 240), 2)
+    cv2.putText(folder_img, "DemoBundle_map.md", (95, 270), cv2.FONT_HERSHEY_SIMPLEX, 0.78, (240, 240, 240), 2)
+    cv2.putText(folder_img, "14.2 KB, Modified by Ryan on 12/15/26", (95, 305), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (170, 170, 170), 1)
+    cv2.putText(folder_img, "DemoBundle_part1.md", (95, 390), cv2.FONT_HERSHEY_SIMPLEX, 0.78, (240, 240, 240), 2)
+    cv2.putText(folder_img, "410.5 KB, Modified by Ryan on 12/15/26", (95, 425), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (170, 170, 170), 1)
+    cv2.putText(folder_img, "DemoBundle_part2.md", (95, 510), cv2.FONT_HERSHEY_SIMPLEX, 0.78, (240, 240, 240), 2)
+    cv2.putText(folder_img, "380.1 KB, Modified by Ryan on 12/15/26", (95, 545), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (170, 170, 170), 1)
+
+    scan = uia.scan_folder_markdown_files_cv(folder_img)
+    assert scan["is_folder_view"] is True
+    assert scan["map_file"] is not None
+    assert scan["map_file"]["file_name"] == "DemoBundle_map.md"
+    assert scan["map_file"]["is_map_file"] is True
+    assert scan["total_parts"] == 2
+    assert scan["available_parts"] == [1, 2]
+    assert [p["file_name"] for p in scan["predetermined_parts"]] == ["DemoBundle_part1.md", "DemoBundle_part2.md"]
+
+    # Open `_map.md` editor screen must be rejected as a folder view
+    map_editor_img = np.full((1024, 1280, 3), 20, dtype=np.uint8)
+    cv2.putText(map_editor_img, "DemoBundle_map.md", (110, 148), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (240, 240, 240), 2)
+    cv2.putText(map_editor_img, "<!-- CODESCAN_MAP_START -->", (80, 310), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (210, 210, 210), 2)
+    cv2.putText(map_editor_img, '"schemaVersion": "1.0"', (80, 380), cv2.FONT_HERSHEY_SIMPLEX, 0.72, (210, 210, 210), 2)
+    ed_scan = uia.scan_folder_markdown_files_cv(map_editor_img)
+    assert ed_scan["is_folder_view"] is False
+    assert ed_scan["predetermined_parts"] == []
+
+
+def test_parse_bundle_map_clean_ocr_repaired_and_multistack_merge():
+    # 1. Clean `_map.md` parsing
+    clean_md = _build_sample_map_markdown("Demo")
+    parsed = parse_bundle_map_markdown(clean_md, map_file_name="Demo_map.md")
+    assert parsed["success"] is True
+    assert parsed["parse_mode"] == "strict_json"
+    assert parsed["has_map_start"] is True
+    assert parsed["has_map_end"] is True
+    assert parsed["total_parts"] == 2
+    assert parsed["total_project_files"] == 3
+    assert len(parsed["parts"]) == 2
+
+    p1 = parsed["parts"][0]
+    p2 = parsed["parts"][1]
+    assert p1["file_name"] == "Demo_part1.md"
+    assert p1["part_number"] == 1
+    assert p1["expected_markdown_lines"] == 21  # max(endLine=19) + 2
+    assert len(p1["codescan_index"]) == 2
+    assert [e["file_number"] for e in p1["codescan_index"]] == [1, 2]
+    assert p2["file_name"] == "Demo_part2.md"
+    assert p2["part_number"] == 2
+    assert p2["expected_markdown_lines"] == 12  # max(endLine=10) + 2
+    # Per-part numbering resets to 1 in Part 2!
+    assert [e["file_number"] for e in p2["codescan_index"]] == [1]
+
+    # 2. OCR-corrupted JSON (smart quotes, unescaped Windows backslashes, trailing comma, noisy tags)
+    noisy_md = (
+        "1  # Demo (Bundle Map)\n"
+        "2  <!-- C0DESCAN_MAP_START ---\n"
+        "3  ```json\n"
+        "4  {\n"
+        '5    “schemaVersion”: “1.0”,\n'
+        '6    "projectName": "Demo",\n'
+        '7    "totalParts": 1,\n'
+        '8    "totalProjectFiles": 1,\n'
+        '9    "parts": [\n'
+        "10     {\n"
+        '11       "fileName": "Demo_part1.md",\n'
+        '12       "part": "1 of 1",\n'
+        '13       "partIndex": 1,\n'
+        '14       "totalParts": 1,\n'
+        '15       "filesInPart": 1,\n'
+        '16       "totalProjectFiles": 1,\n'
+        '17       "partSize": "1.2 KB",\n'
+        '18       "partSizeBytes": 1228,\n'
+        '19       "partTotalLines": 40,\n'
+        '20       "partTotalChars": 1228,\n'
+        '21       "directoryStructure": [\n'
+        "22         {\n"
+        '23           "path": "src",\n'
+        '24           "files": [\n'
+        "25             {\n"
+        '26               "name": "App.tsx",\n'
+        '27               "startLine": 3,\n'
+        '28               "endLine": 45,\n'
+        '29               "code_scan_index": {\n'
+        '30                 "#": 1,\n'
+        r'31                 "path": "C:\Projects\Demo\src\App.tsx",' + "\n"
+        '32                 "lines": 40,\n'
+        '33                 "bytes": 1228,\n'
+        "34               }\n"
+        "35             },\n"
+        "36           ]\n"
+        "37         }\n"
+        "38       ]\n"
+        "39     },\n"
+        "40   ]\n"
+        "41 }\n"
+        "42 ```\n"
+        "43 <!==CODESCAN_MAP_END\n"
+    )
+    repaired = parse_bundle_map_markdown(noisy_md, map_file_name="Demo_map.md")
+    assert repaired["success"] is True
+    assert len(repaired["parts"]) == 1
+    assert repaired["parts"][0]["codescan_index"][0]["normalized_path"] == "Projects/Demo/src/App.tsx"
+    assert repaired["parts"][0]["expected_markdown_lines"] == 47
+
+    # 3. Multi-stack map merge
+    ts_map = parse_bundle_map_markdown(
+        _build_sample_map_markdown("DIXUI_impact_typescript-frontend"),
+        map_file_name="DIXUI_impact_typescript-frontend_map.md",
+        tech_stack_folder="typescript-frontend",
+    )
+    cfg_map = parse_bundle_map_markdown(
+        _build_sample_map_markdown("DIXUI_impact_shared-config"),
+        map_file_name="DIXUI_impact_shared-config_map.md",
+        tech_stack_folder="shared-config",
+    )
+    merged = merge_parsed_bundle_maps([ts_map, cfg_map])
+    assert merged["success"] is True
+    assert merged["total_parts"] == 4
+    assert [p["part_number"] for p in merged["parts"]] == [1, 2, 3, 4]
+    assert [p["stack_part_number"] for p in merged["parts"]] == [1, 2, 1, 2]
+    assert [p["tech_stack_folder"] for p in merged["parts"]] == [
+        "typescript-frontend",
+        "typescript-frontend",
+        "shared-config",
+        "shared-config",
+    ]
+
+
+def test_single_pass_p0_map_hydration_isolates_part_frames_and_drives_headerless_p2_and_p3(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "map_e2e.db")
+    monkeypatch.setattr(state, "FRAMES_DIR", tmp_path / "frames")
+    db.init_db()
+
+    # Registry aliases & DAG edge graph (single-pass, NO legacy 0d -> 0b loopback)
+    assert dag_node_registry.get_node("bundle_map_scan") is not None
+    assert dag_node_registry.get_node("map_directory_structure") is not None
+    assert dag_node_registry.get_node("map_codescan_index") is not None
+    edge_pairs = {(e["from"], e["to"]) for e in state.DEFAULT_DAG_EDGES}
+    assert ("markdown_file_change", "part_metadata_scan") in edge_pairs
+    assert ("part_metadata_scan", "part_directory_structure") in edge_pairs
+    assert ("part_directory_structure", "part_codescan_index") in edge_pairs
+    assert ("part_codescan_index", "init_end") in edge_pairs
+    assert ("part_codescan_index", "part_metadata_scan") not in edge_pairs
+
+    # Guard: activating a `_map.md` filename as a part project must be rejected
+    bad_act = asyncio.run(
+        state.activate_or_create_bundle_part_project(
+            part_number=1,
+            file_name="Demo_map.md",
+            bundle_name="Demo",
+            total_parts=2,
+            broadcast=False,
+        )
+    )
+    assert bad_act["status"] == "ignored_map_file"
+
+    part1_lines, _ = _build_headerless_part1_lines()
+    map_md = _build_sample_map_markdown("Demo")
+    broadcast_events = []
+
+    async def _cap_broadcast(msg):
+        broadcast_events.append(dict(msg))
+
+    orig_mp = dict(state.multipart_bundle_state)
+    orig_tel = dict(state.latest_telemetry)
+    orig_doc = dict(state.document_lines)
+    orig_frames = dict(state.captured_frames)
+    orig_dag_nodes = {k: dict(v) for k, v in (state.dag_state.get("nodes") or {}).items()}
+    try:
+        # Step A: Single-pass Phase 0 (`0b -> 0c -> 0d`) hydrates BOTH parts from `_map.md`
+        node_0b = PartMetadataScanNode()
+        bb_0b = DagBlackboard(
+            active_serial="mock_dev",
+            payload={
+                "bundle_name": "Demo",
+                "bundle_id": "bundle_demo",
+                "map_file_name": "Demo_map.md",
+                "map_markdown": map_md,
+                "reopen_target_part": False,
+            },
+        )
+        with patch.object(state.ws_manager, "broadcast", side_effect=_cap_broadcast):
+            res_0b = asyncio.run(node_0b.run(bb_0b))
+
+        assert res_0b.status == "success"
+        assert res_0b.data["source"] == "bundle_map"
+        assert res_0b.data["verified_parts_count"] == 2
+        assert res_0b.data["total_parts"] == 2
+        assert res_0b.data["bundle_totals"]["total_project_files"] == 3
+
+        # DirTree chevron event fired BEFORE CODESCAN_INDEX completion event
+        ev_types = [e.get("type") for e in broadcast_events]
+        assert "part_directory_structure_updated" in ev_types
+        assert "codescan_index_updated" in ev_types
+        assert ev_types.index("part_directory_structure_updated") < ev_types.index("codescan_index_updated")
+
+        # Verify SQLite projects for BOTH Part 1 and Part 2 are hydrated AND strictly isolated (0 frames / 0 lines!)
+        all_projs = {int(p.get("part_number") or 0): p for p in db.get_projects()}
+        assert set(all_projs.keys()) == {1, 2}
+        p1_row = all_projs[1]
+        p2_row = all_projs[2]
+        assert p1_row["target_total_lines"] == 21
+        assert p2_row["target_total_lines"] == 12
+        assert len(p1_row["codescan_index"]) == 2
+        assert len(p2_row["codescan_index"]) == 1
+        assert p1_row["p0_verification"]["overall_status"] == "matched"
+        assert p1_row["p0_verification"]["source"] == "bundle_map"
+        assert p2_row["p0_verification"]["overall_status"] == "matched"
+        assert db.get_frames(p1_row["id"]) == []
+        assert db.get_frames(p2_row["id"]) == []
+        assert db.get_document_lines(p1_row["id"]) == {}
+        assert db.get_document_lines(p2_row["id"]) == {}
+
+        # Step B: Phase II `FileMarkerDetectNode` on headerless Part 1 starting directly at Line 1 (`### 1.`)
+        db.activate_project(p1_row["id"])
+        state.document_lines._suppress_tracking = True
+        state.document_lines.clear()
+        for idx_ln, txt in enumerate(part1_lines[:8], start=1):
+            state.document_lines[idx_ln] = txt
+        state.document_lines._suppress_tracking = False
+
+        fm_node = FileMarkerDetectNode()
+        bb_fm = DagBlackboard(
+            project_id=p1_row["id"],
+            frame_id="frame_0001",
+            page_index=1,
+            top_line=1,
+            bottom_line=8,
+            payload={
+                "part_number": 1,
+                "total_parts": 2,
+                "lines": [{"line_number": i, "text": part1_lines[i - 1]} for i in range(1, 9)],
+            },
+        )
+        with patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            res_fm = asyncio.run(fm_node.execute_core(bb_fm))
+
+        assert res_fm.status == "success"
+        assert res_fm.data["in_file_contents_section"] is True
+        reloaded_p1 = db.get_project(p1_row["id"])
+        assert reloaded_p1["codescan_index"][0]["verification_status"] == "matched"
+        assert reloaded_p1["codescan_index"][1]["verification_status"] == "pending"
+
+        # Step C: Full headerless Part 1 verification matches 100% against SQLite `_map.md` index & expected_markdown_lines
+        cs_res = verify_codescan_file_markers_and_metrics(
+            part1_lines,
+            project_id=p1_row["id"],
+            self_heal=False,
+            recover_wrapped_from_png=False,
+            is_part_complete=True,
+        )
+        assert cs_res["codescan_index_summary"]["matched"] == 2
+        assert cs_res["codescan_index_summary"]["mismatch"] == 0
+        assert cs_res["part_header_metadata"]["expected_markdown_lines"] == 21
+        assert cs_res["part_header_metadata"]["lines_matches"] is True
+
+        # Step D: Phase III `_load_markdown_lines` skips `*_map.md` in disk bundle folder!
+        fake_bundle_dir = Path(__file__).resolve().parents[2] / "storage" / "bundles" / "bundle_demo_map_skip_test"
+        fake_bundle_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            (fake_bundle_dir / "Demo_map.md").write_text(map_md, encoding="utf-8")
+            (fake_bundle_dir / "Demo_part1.md").write_text("\n".join(part1_lines), encoding="utf-8")
+            (fake_bundle_dir / "Demo_part2.md").write_text("### 1. `src/ui/Header.tsx`\n", encoding="utf-8")
+            db.update_project_bundle_metadata(
+                p1_row["id"],
+                bundle_id="bundle_demo_map_skip_test",
+                bundle_name="Demo",
+                part_number=1,
+                total_parts=2,
+                part_file_name="Demo_part1.md",
+            )
+            parser_node = MarkdownTagParserNode()
+            stitched_lines, sources, segments = parser_node._load_markdown_lines(
+                DagBlackboard(project_id=p1_row["id"]),
+                p1_row["id"],
+            )
+            assert "Demo_map.md" not in sources
+            assert sources == ["Demo_part1.md", "Demo_part2.md"]
+            assert len(segments) == 2
+            assert not any("CODESCAN_MAP_START" in ln for ln in stitched_lines)
+        finally:
+            for p_rm in fake_bundle_dir.glob("*"):
+                p_rm.unlink(missing_ok=True)
+            fake_bundle_dir.rmdir()
+    finally:
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+        state.document_lines._suppress_tracking = True
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.document_lines._suppress_tracking = False
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)
+        state.dag_state["nodes"] = orig_dag_nodes

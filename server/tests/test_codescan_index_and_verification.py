@@ -389,8 +389,61 @@ def test_p0_part_metadata_scan_preemptively_persists_codescan_index(tmp_path, mo
     monkeypatch.setattr(db, "DB_PATH", test_db_path)
     db.init_db()
 
-    full_lines = _sample_markdown_with_index()
-    idx_entries = parse_codescan_index_entries(full_lines)["entries"]
+    map_schema = {
+        "schemaVersion": "1.0",
+        "projectName": "DemoBundle",
+        "generatedBy": "Analyzer",
+        "generatedAt": "2026-12-15T00:00:00Z",
+        "totalParts": 2,
+        "totalProjectFiles": 3,
+        "totalSize": "2.0 KB",
+        "totalSizeBytes": 2048,
+        "totalLines": 6,
+        "totalChars": 120,
+        "parts": [
+            {
+                "fileName": "DemoBundle_part1.md",
+                "part": "1 of 2",
+                "partIndex": 1,
+                "totalParts": 2,
+                "filesInPart": 2,
+                "totalProjectFiles": 3,
+                "partSize": "1.5 KB",
+                "partSizeBytes": 1536,
+                "partTotalLines": 4,
+                "partTotalChars": 75,
+                "directoryStructure": [
+                    {
+                        "path": "src",
+                        "files": [
+                            {"name": "alpha.ts", "startLine": 3, "endLine": 8, "code_scan_index": {"#": 1, "path": r"C:\Projects\Demo\src\alpha.ts", "lines": 2, "bytes": 39}},
+                            {"name": "beta.json", "startLine": 14, "endLine": 19, "code_scan_index": {"#": 2, "path": r"C:\Projects\Demo\src\beta.json", "lines": 2, "bytes": 20}},
+                        ],
+                    }
+                ],
+            },
+            {
+                "fileName": "DemoBundle_part2.md",
+                "part": "2 of 2",
+                "partIndex": 2,
+                "totalParts": 2,
+                "filesInPart": 1,
+                "totalProjectFiles": 3,
+                "partSize": "0.5 KB",
+                "partSizeBytes": 512,
+                "partTotalLines": 2,
+                "partTotalChars": 45,
+                "directoryStructure": [
+                    {
+                        "path": "src",
+                        "files": [
+                            {"name": "gamma.ts", "startLine": 3, "endLine": 8, "code_scan_index": {"#": 1, "path": r"C:\Projects\Demo\src\gamma.ts", "lines": 2, "bytes": 45}},
+                        ],
+                    }
+                ],
+            },
+        ],
+    }
 
     orig_mp = dict(state.multipart_bundle_state)
     orig_dag_nodes = dict(state.dag_state.get("nodes", {}))
@@ -408,43 +461,17 @@ def test_p0_part_metadata_scan_preemptively_persists_codescan_index(tmp_path, mo
             ],
         })
 
-        async def _fake_inspect_hdr(**kwargs):
-            pno = int(kwargs.get("expected_part_number") or 1)
-            return {
-                "success": True,
-                "metadata_complete": True,
-                "attempts": 1,
-                "part_header": {
-                    "has_part_header": True,
-                    "metadata_complete": True,
-                    "file_name": f"DemoBundle_part{pno}.md",
-                    "part_number": pno,
-                    "total_parts": 2,
-                    "files_in_part": len(idx_entries),
-                    "total_project_files": len(idx_entries) * 2,
-                    "part_size_kb": 1.5,
-                    "part_size_bytes": 1536,
-                    "declared_lines": 41,
-                    "declared_chars": 700,
-                    "pipe_attributes": {"Part": f"{pno} of 2", "Files in this part": str(len(idx_entries))},
-                },
-                "codescan_index": idx_entries if pno == 1 else [],
-                "codescan_index_complete": (pno == 1),
-            }
-
-        async def _noop_async(*args, **kwargs):
-            return {"status": "ok", "actions": []}
-
         pms = PartMetadataScanNode()
         bb = DagBlackboard(
-            payload={"force_rescan_verified": True, "reopen_target": False},
-            config={"scan_codescan_index": True, "reopen_target_part_after_scan": False},
+            active_serial="mock-device",
+            payload={
+                "force_rescan_verified": True,
+                "reopen_target_part": False,
+                "map_file_name": "DemoBundle_map.md",
+                "map_schema": map_schema,
+            },
         )
-        with patch("services.adb_service.get_active_adb_serial", new=AsyncMock(return_value="mock-device")), \
-             patch("services.adb_service.detect_external_display_id", new=AsyncMock(return_value=0)), \
-             patch("services.ui_automator_service.inspect_part_header_with_retry", side_effect=_fake_inspect_hdr), \
-             patch("services.ui_automator_service.open_specific_bundle_part_in_teams", side_effect=_noop_async), \
-             patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+        with patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
             res = asyncio.run(pms.execute_core(bb))
 
         assert res.status == "success"
@@ -634,85 +661,76 @@ def test_part_identity_gate_refuses_cross_part_pollution_and_replaces_stale_inde
             ],
         })
 
-        # Phase A: Teams stubbornly opens Part 3 instead of Part 1 -> PartMetadataScanNode must SKIP & NOT save Part 3 files
-        async def _wrong_open(**kwargs):
-            return {
-                "status": "wrong_part_opened",
-                "success": False,
-                "wrong_part_opened": True,
-                "actual_part_number": 3,
-                "opened_file_name": "DIXUI_impact_typescript-frontend_part3.md",
-                "actions": ["Wrong part opened"],
-            }
+        # Phase A: If `_map.md` fails to open -> PartMetadataScanNode returns error and does NOT corrupt Part 1 SQLite!
+        async def _failed_open_map(**kwargs):
+            return {"status": "not_found", "success": False, "message": "Map not found", "actions": []}
 
         pms = PartMetadataScanNode()
         bb_wrong = DagBlackboard(
             active_serial="REAL-SERIAL-123",
             display_id=2,
             payload={"force_run": True, "force_rescan_verified": True, "reopen_target_part": False},
-            config={"scan_codescan_index": True, "reopen_target_part": False},
         )
-        with patch("services.ui_automator_service.open_specific_bundle_part_in_teams", side_effect=_wrong_open), \
-             patch("services.ui_automator_service.inspect_part_header_with_retry", new=AsyncMock(side_effect=AssertionError("Must not scan wrong part!"))), \
+        with patch("services.ui_automator_service.open_bundle_map_file_in_teams", side_effect=_failed_open_map), \
+             patch("services.ui_automator_service.inspect_bundle_map_with_retry", new=AsyncMock(side_effect=AssertionError("Must not scan unopened map!"))), \
              patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
-            asyncio.run(pms.execute_core(bb_wrong))
+            res_err = asyncio.run(pms.execute_core(bb_wrong))
 
-        p1_mp_after_wrong = state.multipart_bundle_state["predetermined_parts"][0]
-        assert p1_mp_after_wrong["metadata_status"] == "wrong_part_mismatch"
-        assert p1_mp_after_wrong["header_verified"] is False
+        assert res_err.status == "error"
+        assert res_err.data["verified_parts_count"] == 0
 
-        # Phase B: Verified Part 1 scan succeeds -> replaces stale #119 ProductService.ts cleanly in SQLite!
-        real_p1_entries = [
-            {"file_number": 1, "path": "DIXUI\\.storybook\\fonts.d.ts", "normalized_path": "DIXUI/.storybook/fonts.d.ts", "short_name": "fonts.d.ts", "start_line": 41, "end_line": 50, "lines": 6, "size": 190},
-            {"file_number": 7, "path": "DIXUI\\public\\no-cache\\web.config", "normalized_path": "DIXUI/public/no-cache/web.config", "short_name": "web.config", "start_line": 311, "end_line": 321, "lines": 7, "size": 280},
-        ]
-
-        async def _good_open(**kwargs):
-            return {
-                "status": "success",
-                "success": True,
-                "wrong_part_opened": False,
-                "actual_part_number": 1,
-                "opened_file_name": "DIXUI_impact_typescript-frontend_part1.md",
-                "actions": [],
-            }
-
-        async def _good_hdr(**kwargs):
-            return {
-                "success": True,
-                "metadata_complete": True,
-                "wrong_part_mismatch": False,
-                "actual_part_number": 1,
-                "attempts": 1,
-                "part_header": {
-                    "has_part_header": True,
-                    "metadata_complete": True,
-                    "file_name": "DIXUI_impact_typescript-frontend_part1.md",
-                    "part_number": 1,
-                    "total_parts": 1,
-                    "files_in_part": 7,
-                    "total_project_files": 543,
-                    "part_size_kb": 8.1,
-                    "part_size_bytes": 8297,
-                    "declared_lines": 223,
-                    "declared_chars": 8297,
-                    "pipe_attributes": {"Part": "1 of 13", "Files in this part": "7"},
-                },
-                "codescan_index": real_p1_entries,
-                "codescan_index_complete": True,
-            }
+        # Phase B: Verified `_map.md` hydration succeeds -> replaces stale #119 ProductService.ts cleanly in SQLite (`merge=False`)!
+        clean_map_schema = {
+            "schemaVersion": "1.0",
+            "projectName": "DIXUI_impact_typescript-frontend",
+            "generatedBy": "Analyzer",
+            "generatedAt": "2026-12-15T00:00:00Z",
+            "totalParts": 1,
+            "totalProjectFiles": 2,
+            "totalSize": "0.5 KB",
+            "totalSizeBytes": 470,
+            "totalLines": 13,
+            "totalChars": 470,
+            "parts": [
+                {
+                    "fileName": "DIXUI_impact_typescript-frontend_part1.md",
+                    "part": "1 of 1",
+                    "partIndex": 1,
+                    "totalParts": 1,
+                    "filesInPart": 2,
+                    "totalProjectFiles": 2,
+                    "partSize": "0.5 KB",
+                    "partSizeBytes": 470,
+                    "partTotalLines": 13,
+                    "partTotalChars": 470,
+                    "directoryStructure": [
+                        {
+                            "path": "DIXUI",
+                            "files": [
+                                {"name": "fonts.d.ts", "startLine": 3, "endLine": 12, "code_scan_index": {"#": 1, "path": r"DIXUI\.storybook\fonts.d.ts", "lines": 6, "bytes": 190}},
+                                {"name": "web.config", "startLine": 18, "endLine": 28, "code_scan_index": {"#": 2, "path": r"DIXUI\public\no-cache\web.config", "lines": 7, "bytes": 280}},
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
 
         bb_good = DagBlackboard(
-            active_serial="REAL-SERIAL-123",
+            active_serial="mock-device",
             display_id=2,
-            payload={"force_run": True, "force_rescan_verified": True, "reopen_target_part": False},
-            config={"scan_codescan_index": True, "reopen_target_part": False},
+            payload={
+                "force_run": True,
+                "force_rescan_verified": True,
+                "reopen_target_part": False,
+                "map_file_name": "DIXUI_impact_typescript-frontend_map.md",
+                "map_schema": clean_map_schema,
+            },
         )
-        with patch("services.ui_automator_service.open_specific_bundle_part_in_teams", side_effect=_good_open), \
-             patch("services.ui_automator_service.inspect_part_header_with_retry", side_effect=_good_hdr), \
-             patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
-            asyncio.run(pms.execute_core(bb_good))
+        with patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            res_good = asyncio.run(pms.execute_core(bb_good))
 
+        assert res_good.status == "success"
         reloaded_p1 = db.get_project(pid)
         short_names = [e["short_name"] for e in reloaded_p1["codescan_index"]]
         assert short_names == ["fonts.d.ts", "web.config"]

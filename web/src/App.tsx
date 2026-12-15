@@ -735,7 +735,7 @@ function AppContent() {
             : '';
           addTelemetryEvent(
             'SYSTEM',
-            `DAG Node 0 (Bundle Detect): Inspected ${partsCount} markdown part(s) (MD 1 / ${partsCount})${btSuffix} ✔`,
+            `DAG Node 0 (Bundle & Map Detect): Hydrated ${partsCount} markdown part(s) (MD 1 / ${partsCount})${btSuffix} ✔`,
             d,
             'markdown_file_change'
           );
@@ -4614,7 +4614,7 @@ function AppContent() {
                     data-testid="scan-folder-bundle-btn"
                     onClick={() => handlePredetermineFolderBundle(true)}
                     disabled={isScanningFolderBundle}
-                    title="Bundle Detect: Open each part file in the Teams / OneDrive folder and read its content detail attributes (total project files, files in part, part size, lines, characters)"
+                    title="Bundle & Map Detect: Scan Teams / OneDrive folder and read the consolidated _map.md file once to hydrate all part headers, directory structures, and code_scan_index entries"
                     style={{
                       padding: '2px 6px', borderRadius: '4px', fontSize: '9.5px', fontWeight: 700, cursor: 'pointer',
                       border: '1px solid rgba(56, 189, 248, 0.45)',

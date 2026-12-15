@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
 import db
+from alignment_engine import is_markdown_map_filename
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from ocr_engine import _normalize_codescan_tags
 from services import state
@@ -20,6 +21,16 @@ from services.accuracy_verifier import (
     find_frame_for_line,
     _re_ocr_strip_with_upscale,
     resolve_project_id,
+)
+from services.bundle_map_parser import (
+    CODESCAN_MAP_START_RE,
+    CODESCAN_MAP_END_RE,
+    parse_bundle_map_markdown,
+    normalize_map_part_entry,
+    correlate_bundle_map_part_metadata,
+    merge_parsed_bundle_maps,
+    repair_ocr_json_text,
+    render_ascii_tree_from_map_directory_structure,
 )
 
 
@@ -1777,9 +1788,13 @@ def extract_capture_image_metadata_markers(
             top_line = min(numbered)
             bottom_line = max(numbered)
 
-    # 3. Extract CODESCAN_FILE_START, CODESCAN_FILE_END, and top-of-file Part Header attributes
+    # 3. Extract CODESCAN_FILE_START, CODESCAN_FILE_END, CODESCAN_MAP_START/END, and top-of-file metadata
     codescan_starts: List[Dict[str, Any]] = []
     codescan_ends: List[Dict[str, Any]] = []
+    has_codescan_map_start = False
+    has_codescan_map_end = False
+    codescan_map_start_line = 0
+    codescan_map_end_line = 0
     pending_hdr_path = ""
     pending_hdr_idx: Optional[int] = None
     resolved_fid = frame_id or (img_path.stem if img_path else "")
@@ -1790,6 +1805,15 @@ def extract_capture_image_metadata_markers(
         if not raw_txt:
             continue
         norm_txt = _normalize_codescan_tags(raw_txt)
+        if CODESCAN_MAP_START_RE.match(norm_txt):
+            has_codescan_map_start = True
+            if codescan_map_start_line == 0:
+                codescan_map_start_line = ln_num
+            continue
+        if CODESCAN_MAP_END_RE.match(norm_txt):
+            has_codescan_map_end = True
+            codescan_map_end_line = ln_num
+            continue
         m_h = HEADER_FILE_RE.match(norm_txt) if norm_txt.startswith("#") else None
         if m_h:
             raw_hdr_idx = m_h.group(1).translate(_OCR_DIGIT_FIX_TABLE)
@@ -1904,7 +1928,24 @@ def extract_capture_image_metadata_markers(
         if int(r.get("line_number") or 0) > 0
     ]
 
+    resolved_title_name = detected_title_bar_file_name or part_header.get("file_name") or title_bar_file_name or ""
+    header_joined_lower = "\n".join(header_lines).lower()
+    is_map_file = bool(
+        is_markdown_map_filename(detected_title_bar_file_name)
+        or is_markdown_map_filename(resolved_title_name)
+        or is_markdown_map_filename(fallback_file_name)
+        or has_codescan_map_start
+        or has_codescan_map_end
+        or "(bundle map)" in header_joined_lower
+        or '"schemaversion"' in header_joined_lower
+    )
+
     return {
+        "is_map_file": is_map_file,
+        "has_codescan_map_start": has_codescan_map_start,
+        "has_codescan_map_end": has_codescan_map_end,
+        "codescan_map_start_line": codescan_map_start_line,
+        "codescan_map_end_line": codescan_map_end_line,
         "has_part_header": bool(part_header.get("has_part_header")),
         "part_header": part_header,
         "detected_part_header": part_header,
@@ -1913,7 +1954,7 @@ def extract_capture_image_metadata_markers(
         "detected_tech_stack_folder": str(part_header.get("tech_stack_folder") or ""),
         "header_part_number": header_part_number,
         "actual_part_number": actual_part_number,
-        "title_bar_file_name": detected_title_bar_file_name or part_header.get("file_name") or title_bar_file_name or "",
+        "title_bar_file_name": resolved_title_name,
         "codescan_starts": codescan_starts,
         "codescan_ends": codescan_ends,
         "codescan_index_entries": idx_scan.get("entries", []),
@@ -2072,6 +2113,18 @@ def _resolve_authoritative_part_and_bundle_drivers(
         proj_hdr.get("declared_chars"),
         trace_part_drv.get("declared_chars") if trace_matches_part else 0,
     )
+    expected_markdown_lines = _pick_int(
+        "expected_markdown_lines",
+        matching_pred.get("expected_markdown_lines"),
+        proj_hdr.get("expected_markdown_lines"),
+        trace_part_drv.get("expected_markdown_lines") if trace_matches_part else 0,
+    )
+    metadata_source = _pick_str(
+        "source",
+        matching_pred.get("source"),
+        proj_hdr.get("source"),
+        trace_part_drv.get("source") if trace_matches_part else "",
+    )
     bundle_name = _pick_str(
         "bundle_name",
         (proj_row or {}).get("bundle_name"),
@@ -2132,6 +2185,8 @@ def _resolve_authoritative_part_and_bundle_drivers(
         "part_size_bytes": part_size_bytes,
         "declared_lines": declared_lines,
         "declared_chars": declared_chars,
+        "expected_markdown_lines": expected_markdown_lines,
+        "source": metadata_source or ("bundle_map" if expected_markdown_lines > 0 else ""),
     })
 
     # Build aggregate bundle-wide telemetry across all parts (Part 1 .. total_parts)
@@ -3299,16 +3354,31 @@ def verify_codescan_file_markers_and_metrics(
       4. chars (expected_chars vs actual character count) matches
       5. start & end markers are properly paired.
     """
-    # Parse CODESCAN_INDEX from top of markdown and merge with preemptively captured P0 index entries
+    # Load authoritative CODESCAN_INDEX hydrated from `_map.md` (via preemptive param, SQLite, or matching multipart state)
+    # and merge any inline entries if present (single-part legacy documents).
     parsed_idx_info = parse_codescan_index_entries(md_lines, start_line_offset=1, allow_unbracketed_rows=False)
     saved_idx_entries: List[Dict[str, Any]] = []
+    proj_rec_for_idx: Optional[Dict[str, Any]] = None
     if preemptive_codescan_index is not None:
         saved_idx_entries = list(preemptive_codescan_index)
     elif project_id:
         try:
-            proj_rec = db.get_project(project_id)
-            if proj_rec and isinstance(proj_rec.get("codescan_index"), list):
-                saved_idx_entries = list(proj_rec["codescan_index"])
+            proj_rec_for_idx = db.get_project(project_id)
+            if proj_rec_for_idx and isinstance(proj_rec_for_idx.get("codescan_index"), list):
+                saved_idx_entries = list(proj_rec_for_idx["codescan_index"])
+        except Exception:
+            pass
+    if not saved_idx_entries and project_id and proj_rec_for_idx:
+        try:
+            mp_state = getattr(state, "multipart_bundle_state", {}) or {}
+            proj_bid = str(proj_rec_for_idx.get("bundle_id") or "")
+            mp_bid = str(mp_state.get("bundle_id") or "")
+            cur_pn = int(proj_rec_for_idx.get("part_number") or 0)
+            if cur_pn > 0 and (not proj_bid or not mp_bid or proj_bid == mp_bid):
+                for pp in (mp_state.get("predetermined_parts") or []):
+                    if int(pp.get("part_number") or 0) == cur_pn and isinstance(pp.get("codescan_index"), list):
+                        saved_idx_entries = list(pp["codescan_index"])
+                        break
         except Exception:
             pass
     merged_index_entries = merge_codescan_index_entries(saved_idx_entries, parsed_idx_info.get("entries", []))
@@ -3887,6 +3957,8 @@ def verify_codescan_file_markers_and_metrics(
 
     decl_files = part_header.get("files_in_part", 0) or total_files
     decl_lines = part_header.get("declared_lines", 0)
+    expected_md_lines = int(part_header.get("expected_markdown_lines") or 0)
+    effective_target_lines = expected_md_lines if expected_md_lines > 0 else decl_lines
     decl_chars = part_header.get("declared_chars", 0)
     decl_size_kb = part_header.get("part_size_kb", 0.0)
 
@@ -4076,8 +4148,9 @@ def verify_codescan_file_markers_and_metrics(
         "actual_part_size_bytes": actual_part_size_bytes,
         "part_size_delta_kb": round(actual_part_size_kb - decl_size_kb, 2) if decl_size_kb > 0 else 0.0,
         "actual_lines": actual_part_lines,
-        "lines_delta": (actual_part_lines - decl_lines) if decl_lines > 0 else 0,
-        "lines_matches": bool(decl_lines > 0 and actual_part_lines == decl_lines),
+        "expected_markdown_lines": expected_md_lines,
+        "lines_delta": (actual_part_lines - effective_target_lines) if effective_target_lines > 0 else 0,
+        "lines_matches": bool(effective_target_lines > 0 and actual_part_lines == effective_target_lines),
         "actual_chars": actual_part_chars,
         "chars_delta": (actual_part_chars - decl_chars) if decl_chars > 0 else 0,
         "chars_matches": bool(decl_chars > 0 and abs(actual_part_chars - decl_chars) <= max(2, actual_part_lines)),
@@ -4530,6 +4603,8 @@ class MarkdownTagParserNode(BaseDagNode):
                 for md_p in sorted(bundle_dir.glob("*.md")):
                     if md_p.stat().st_size <= 0:
                         continue
+                    if is_markdown_map_filename(md_p.name):
+                        continue
                     m_pn = _RE_FILE_PART_SUFFIX.search(md_p.name)
                     pn = int(m_pn.group(2)) if m_pn else (len(disk_part_files) + 1)
                     disk_part_files.append((pn, md_p))
@@ -4570,8 +4645,10 @@ class MarkdownTagParserNode(BaseDagNode):
                 sorted_parts = sorted(exported_parts, key=lambda r: (r.get("part_number") or 999, r.get("file_name") or ""))
                 total_p = len(sorted_parts)
                 for idx_p, part in enumerate(sorted_parts, start=1):
+                    if part.get("is_map_file") or is_markdown_map_filename(str(part.get("file_name") or "")):
+                        continue
                     ep = Path(part.get("export_path", ""))
-                    if ep.exists() and ep.is_file():
+                    if ep.exists() and ep.is_file() and not is_markdown_map_filename(ep.name):
                         part_lines = ep.read_text(encoding="utf-8-sig", errors="replace").splitlines()
                         b_start = len(stitched_lines) + 1
                         stitched_lines.extend(part_lines)
@@ -4631,6 +4708,52 @@ class MarkdownTagParserNode(BaseDagNode):
         dir_tree = await asyncio.to_thread(parse_directory_structure_tree, md_lines)
         preloaded_frame_ranges = await asyncio.to_thread(_build_frame_range_index, project_id)
         frames_by_part, part_project_ids = await asyncio.to_thread(self._load_bundle_part_frames, explicit_part_segments, project_id)
+
+        # Headerless split parts store their Directory Structure in SQLite from `_map.md` rather than in md_lines.
+        if not dir_tree.get("files") and not dir_tree.get("directories"):
+            def _load_db_directory_tree() -> Dict[str, Any]:
+                target_pids: List[str] = list(part_project_ids) if part_project_ids else ([project_id] if project_id else [])
+                merged_dirs: List[str] = []
+                merged_files: List[Dict[str, Any]] = []
+                merged_ranges: Dict[str, Dict[str, int]] = {}
+                raw_chunks: List[str] = []
+                seen_dirs = set()
+                seen_files = set()
+                for pid in target_pids:
+                    try:
+                        rec = db.get_project(pid)
+                    except Exception:
+                        rec = None
+                    ds = (rec or {}).get("directory_structure") if isinstance((rec or {}).get("directory_structure"), dict) else {}
+                    if not ds:
+                        continue
+                    for d in (ds.get("directories") or []):
+                        ds_str = str(d).strip()
+                        if ds_str and ds_str not in seen_dirs:
+                            seen_dirs.add(ds_str)
+                            merged_dirs.append(ds_str)
+                    for f in (ds.get("files") or []):
+                        fpath = str(f.get("path") or f.get("name") or "").strip()
+                        if fpath and fpath not in seen_files:
+                            seen_files.add(fpath)
+                            merged_files.append(dict(f))
+                    for rk, rv in (ds.get("file_ranges") or {}).items():
+                        if rk not in merged_ranges and isinstance(rv, dict):
+                            merged_ranges[rk] = dict(rv)
+                    rt = str(ds.get("raw_tree") or "").strip()
+                    if rt:
+                        raw_chunks.append(rt)
+                if merged_dirs or merged_files or raw_chunks:
+                    return {
+                        "has_directory_structure": True,
+                        "directories": merged_dirs,
+                        "files": merged_files,
+                        "file_ranges": merged_ranges,
+                        "raw_tree": "\n".join(raw_chunks),
+                        "source": "bundle_map",
+                    }
+                return dir_tree
+            dir_tree = await asyncio.to_thread(_load_db_directory_tree)
 
         total_md_lines = len(md_lines)
         # Skip expensive synchronous per-tag PNG re-OCR during initial multi-part stitched pass when tags are already complete

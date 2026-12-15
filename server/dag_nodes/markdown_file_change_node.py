@@ -26,8 +26,8 @@ class MarkdownFileChangeNode(BaseDagNode):
     step = "0"
     id = "markdown_file_change"
     node_id = "markdown_file_change"
-    title = "0. Bundle Detect (Part Content Details & Queue)"
-    short_name = "Bundle Detect"
+    title = "0. Bundle & Map Detect (Folder Queue)"
+    short_name = "Bundle & Map"
     category = "markdown_file_change"
     accent_color = "#a78bfa"
     default_position = {"x": 20.0, "y": 40.0}
@@ -202,10 +202,17 @@ class MarkdownFileChangeNode(BaseDagNode):
         mp_state = state.sync_multipart_state_from_alignment()
         predetermined = list(mp_state.get("predetermined_parts") or [])
         bundle_totals = dict(mp_state.get("bundle_totals") or scan_res.get("bundle_totals") or {})
+        map_files = list(scan_res.get("map_files") or mp_state.get("map_files") or [])
+        map_file = scan_res.get("map_file") or mp_state.get("map_file") or (map_files[0] if map_files else None)
+        map_file_name = str(scan_res.get("map_file_name") or (map_file or {}).get("file_name") or mp_state.get("map_file_name") or "")
         cur_part = int(mp_state.get("current_part") or 1)
         tot_parts = int(mp_state.get("total_parts") or len(predetermined) or 1)
         part_label = f"MD {cur_part} / {tot_parts}" if tot_parts > 0 else f"MD {cur_part}"
-        detected_files = [str(p.get("file_name") or "") for p in predetermined if p.get("file_name")]
+        detected_files = [
+            str(p.get("file_name") or "")
+            for p in predetermined
+            if p.get("file_name") and not p.get("is_map_file")
+        ]
 
         tot_proj_files = int(bundle_totals.get("total_project_files") or bundle_totals.get("sum_files_across_parts") or 0)
         tot_size_kb = float(bundle_totals.get("total_bundle_size_kb") or 0.0)
@@ -216,8 +223,11 @@ class MarkdownFileChangeNode(BaseDagNode):
             scan_res.get("success")
             or scan_res.get("status") in ("success", "cached", "single_file")
             or len(detected_files) > 0
+            or bool(map_file_name)
         )
         metrics_parts = []
+        if map_file_name:
+            metrics_parts.append(f"Map: {map_file_name}")
         if tot_proj_files > 0:
             metrics_parts.append(f"{tot_proj_files:,} files")
         if tot_size_kb > 0:
@@ -236,8 +246,8 @@ class MarkdownFileChangeNode(BaseDagNode):
         evaluator_obj = {
             "type": "markdown_file_change_scan_folder",
             "passed": passed,
-            "expected": ">= 1 markdown part inspected with header detail attributes in Teams/OneDrive queue",
-            "actual": f"{len(detected_files)} files inspected ({part_label}){metrics_suffix}",
+            "expected": ">= 1 split markdown part & consolidated _map.md discovered in Teams/OneDrive folder",
+            "actual": f"{len(detected_files)} part(s) queued ({part_label}){metrics_suffix}",
         }
         effective_mode = "navigate_to_part" if mode == "navigate_to_part" else "scan_folder"
         node_state.update({
@@ -245,6 +255,9 @@ class MarkdownFileChangeNode(BaseDagNode):
             "current_part": cur_part,
             "total_parts": tot_parts,
             "part_progress_label": part_label,
+            "map_file_name": map_file_name,
+            "map_file": map_file,
+            "map_files": map_files,
             "active_file_name": mp_state.get("last_opened_file") or (detected_files[0] if detected_files else None),
             "next_file_name": mp_state.get("next_file_name"),
             "detected_files": detected_files,
@@ -257,7 +270,7 @@ class MarkdownFileChangeNode(BaseDagNode):
             "bundle_completed": False,
             "fullscreen_verified": bool(reopen_editor),
             "dark_mode_verified": bool(reopen_editor),
-            "evaluator": "Bundle Detect & Part Header Evaluator",
+            "evaluator": "Bundle & Map Detect Evaluator",
             "evaluator_details": evaluator_obj,
             "telemetry_insight": detail,
             "error": None if passed else detail,
@@ -288,11 +301,14 @@ class MarkdownFileChangeNode(BaseDagNode):
             data={
                 "passed": passed,
                 "evaluator": evaluator_obj,
-                "evaluator_label": "Bundle Detect & Part Header Evaluator",
+                "evaluator_label": "Bundle & Map Detect Evaluator",
                 "mode": effective_mode,
                 "current_part": cur_part,
                 "total_parts": tot_parts,
                 "part_progress_label": part_label,
+                "map_file_name": map_file_name,
+                "map_file": map_file,
+                "map_files": map_files,
                 "active_file_name": mp_state.get("last_opened_file") or (detected_files[0] if detected_files else None),
                 "next_file_name": mp_state.get("next_file_name"),
                 "detected_files": detected_files,

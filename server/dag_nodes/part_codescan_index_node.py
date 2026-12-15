@@ -1,20 +1,21 @@
 """
-Node 0d: CODESCAN_INDEX Extraction, Preamble Correlation & Stop Gate.
+Node 0d: Map CODESCAN_INDEX Hydration, Cross-Validation & Stop Gate (All Parts).
 
-Runs inside Phase 0 ("Bundle Detect") after Node 0c (`part_directory_structure`).
+Runs inside Phase 0 ("Bundle & Map Detect") after Node 0c (`part_directory_structure`).
 Responsible for:
-  1. Extracting the `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->` table
-     (`# | Path | Start Line | End Line | Lines | Bytes`) for the current markdown part.
-  2. Correlating all three P0 stages:
-     - Node 0b Header (`files_in_part`, `part_size_kb`, `declared_lines`, `declared_chars`)
-     - Node 0c `## Directory Structure` (`file_ranges` `[Lstart-Lend]`)
-     - Node 0d `CODESCAN_INDEX` table entries
-  3. Enforcing the strict P0 Stop Gate: persisting the part's real preamble screen captures
-     into SQLite (`frames` + `document_lines` + PNGs) ONLY through `<!-- CODESCAN_INDEX_END -->`
-     (zero frames captured or saved past `CODESCAN_INDEX_END` during Phase 0).
-  4. Persisting the part's verified `codescan_index` to SQLite and broadcasting live UI updates
-     so each part expands in the left sidebar to display its pages & attributes, then signaling
-     loop-advance (`0d -> 0b`) to the next part or handoff (`0d -> 1`) once all parts finish.
+  1. Hydrating EVERY part's nested `code_scan_index` (`#`, `path`, `lines`, `bytes`) +
+     `startLine` / `endLine` bounds extracted from `[project name]_map.md` in a single pass.
+  2. Cross-validating all three consolidated `_map.md` structures per part via
+     `correlate_bundle_map_part_metadata`:
+       - Part header attributes (`filesInPart`, `partSize`, `partTotalLines`, `partTotalChars`)
+       - Nested `directoryStructure` file paths and `[Lstart-Lend]` ranges
+       - Nested `code_scan_index` entries (per-part numbering `1..N`, `path`, `lines`, `bytes`)
+  3. Preserving strict data isolation: `_map.md` screenshots and lines are NEVER written into
+     any split `_part#.md` project's SQLite `frames` or `document_lines` (split parts are
+     headerless and start directly at `### 1.` on Line 1 for Phase II capture).
+  4. Persisting verified `codescan_index`, `directory_structure`, and 4-tier `p0_verification`
+     for EVERY part to SQLite and broadcasting live UI updates so the sidebar populates all
+     parts before handing off to Phase I (`0d -> 1`).
 """
 
 import time
@@ -29,20 +30,17 @@ class PartCodescanIndexNode(BaseDagNode):
     step = "0d"
     group = "markdown_file_change"
     category = "markdown_file_change"
-    short_name = "Index & Stop"
+    short_name = "Map Index"
     accent_color = "#22d3ee"
-    title = "0d. CODESCAN_INDEX & Stop Gate (Next Part)"
+    title = "0d. Map CODESCAN_INDEX & Hydration (All Parts)"
     description = (
-        "Extracts `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->` file attributes "
-        "(`#`, `Path`, `Start Line`, `End Line`, `Lines`, `Bytes`), correlates against Node 0b Header "
-        "& Node 0c Directory Structure, saves the part's preamble frames strictly up to `CODESCAN_INDEX_END` "
-        "(hard Stop Gate), populates the left sidebar, and advances to the next bundle part."
+        "Hydrates and cross-validates every part's nested `code_scan_index` (`#`, `path`, "
+        "`lines`, `bytes`, `startLine`, `endLine`) from `_map.md`, records 4-tier verification "
+        "chips in SQLite without polluting split-part frames/lines, and hands off to Phase I."
     )
     default_position = {"x": 600.0, "y": 140.0}
     default_config = {
-        "stop_at_codescan_index_end": True,
-        "persist_preamble_frames": True,
-        "replace_existing_p0_frames": True,
+        "stop_at_codescan_map_end": True,
         "correlate_directory_structure": True,
     }
 
@@ -52,294 +50,299 @@ class PartCodescanIndexNode(BaseDagNode):
     async def execute_core(self, blackboard: DagBlackboard) -> NodeExecutionResult:
         import db
         from services import state
-        from services.ui_automator_service import persist_p0_preamble_frames_for_project
-        from dag_nodes.markdown_tag_parser_node import (
-            correlate_part_preamble_metadata,
-            estimate_max_markdown_lines_for_part,
-            parse_codescan_index_entries,
-            parse_directory_structure_tree,
+        from services.bundle_map_parser import (
+            correlate_bundle_map_part_metadata,
+            parse_bundle_map_markdown,
         )
 
         t_start = time.perf_counter()
         payload = dict(blackboard.payload or {})
-        cfg = {**self.get_default_config(), **(blackboard.config or {})}
         idx_node = state.dag_state.get("nodes", {}).setdefault(self.id, {})
 
-        part_number = int(payload.get("part_number") or 1)
-        total_parts = max(1, int(payload.get("total_parts") or 1))
-        file_name = str(payload.get("file_name") or "")
         bundle_id = str(payload.get("bundle_id") or state.multipart_bundle_state.get("bundle_id") or "")
-        project_id = str(payload.get("project_id") or state.get_current_project_id() or "")
-        part_header = dict(payload.get("part_header") or {})
-        dir_struct = dict(payload.get("directory_structure") or {})
-        preamble_frames: List[Dict[str, Any]] = list(payload.get("preamble_frames") or [])
-        raw_index: List[Dict[str, Any]] = list(payload.get("codescan_index") or [])
-        index_start_line = int(payload.get("codescan_index_start_line") or 0)
-        index_end_line = int(payload.get("codescan_index_end_line") or 0)
-        codescan_index_complete = bool(payload.get("codescan_index_complete"))
-        stop_gate_triggered = bool(payload.get("stop_gate_triggered") or codescan_index_complete or index_end_line > 0)
+        map_file_name = str(payload.get("map_file_name") or state.multipart_bundle_state.get("map_file_name") or "")
+        map_frames_captured = int(payload.get("map_frames_captured") or 0)
+        map_start_line = int(payload.get("map_start_line") or payload.get("codescan_index_start_line") or 0)
+        map_end_line = int(payload.get("map_end_line") or payload.get("codescan_index_end_line") or 0)
+        stop_gate_triggered = bool(payload.get("stop_gate_triggered") or map_end_line > 0)
         stop_gate_reason = str(payload.get("stop_gate_reason") or "")
-        has_next_part = bool(payload.get("has_next_part", False))
-        next_part_number = payload.get("next_part_number")
-        reset_parts = bool(payload.get("reset_parts_list", False))
-        persist_frames_enabled = bool(payload.get("persist_preamble_frames", cfg.get("persist_preamble_frames", True)))
-        replace_existing_p0 = bool(payload.get("replace_existing_p0_frames", cfg.get("replace_existing_p0_frames", True)))
-        verification_error = payload.get("verification_error")
+        reset_parts = bool(payload.get("reset_parts_list", True if payload.get("parts_codescan_indexes") else False))
 
-        # Support running Node 0d directly in isolation against an active project's saved document_lines
-        if not raw_index and project_id:
-            doc_lines = db.get_document_lines(project_id)
-            if doc_lines:
-                sorted_lns = sorted(doc_lines.keys())
-                start_off = sorted_lns[0]
-                max_ln = min(sorted_lns[-1], start_off + 1500)
-                md_lines = [str((doc_lines.get(ln) or {}).get("text") or "") for ln in range(start_off, max_ln + 1)]
-                parsed_idx = parse_codescan_index_entries(
-                    md_lines,
-                    start_line_offset=start_off,
-                    allow_unbracketed_rows=False,
-                    max_part_lines=estimate_max_markdown_lines_for_part(
-                        int(part_header.get("declared_lines") or 0),
-                        int(part_header.get("files_in_part") or 0),
-                    ),
-                )
-                raw_index = list(parsed_idx.get("entries") or [])
-                if index_start_line <= 0:
-                    index_start_line = int(parsed_idx.get("index_start_line") or 0)
-                if index_end_line <= 0:
-                    index_end_line = int(parsed_idx.get("index_end_line") or 0)
-                codescan_index_complete = bool(codescan_index_complete or parsed_idx.get("index_complete"))
-                stop_gate_triggered = bool(stop_gate_triggered or parsed_idx.get("has_codescan_index_end"))
-                if not dir_struct.get("file_ranges"):
-                    dir_struct = parse_directory_structure_tree(md_lines, start_line_offset=start_off)
-
-        # Filter out any out-of-part rows using the markdown line-count ceiling
-        decl_lines_val = int(part_header.get("declared_lines") or payload.get("declared_lines") or 0)
-        files_in_part_val = int(part_header.get("files_in_part") or payload.get("files_in_part") or 0)
-        if decl_lines_val > 0 and raw_index:
-            max_md_lines = estimate_max_markdown_lines_for_part(decl_lines_val, files_in_part_val)
-            raw_index = [
-                e for e in raw_index
-                if int(e.get("start_line") or 0) <= max_md_lines + 15
-                and int(e.get("end_line") or 0) <= max_md_lines + 25
-            ]
-
-        # Correlate Node 0b (Header) <-> Node 0c (Directory Structure) <-> Node 0d (CODESCAN_INDEX)
-        correlation = correlate_part_preamble_metadata(
-            part_header,
-            dir_struct,
-            raw_index,
-            verification_error=str(verification_error) if verification_error else None,
-        )
-        correlated_entries = list(correlation.get("correlated_entries") or raw_index)
-
-        # Persist real P0 preamble screen captures (showing Header, Directory Tree, and Index sections)
-        # strictly up to CODESCAN_INDEX_END AFTER header, dirtree, and index have completed!
-        persist_res = {
-            "saved_frames": [],
-            "saved_frame_count": 0,
-            "saved_line_count": 0,
-            "max_preamble_line": 0,
-            "stopped_at_index_end_line": index_end_line,
-            "preamble_sections_captured": [],
-        }
-        if persist_frames_enabled and project_id and preamble_frames:
-            persist_res = persist_p0_preamble_frames_for_project(
-                project_id=project_id,
-                part_number=part_number,
-                preamble_frames=preamble_frames,
-                index_end_line=index_end_line if bool(cfg.get("stop_at_codescan_index_end", True)) else 0,
-                replace_existing_p0=replace_existing_p0,
-            )
-
-        saved_frame_cnt = int(persist_res.get("saved_frame_count") or 0)
-        saved_line_cnt = int(persist_res.get("saved_line_count") or 0)
-        sections_captured: List[str] = list(persist_res.get("preamble_sections_captured") or [])
-
-        p0_verification_obj = {
-            "overall_status": str(correlation.get("overall_p0_status") or "undetermined"),
-            "header_status": str(correlation.get("header_status") or "undetermined"),
-            "header_match_pct": float(correlation.get("header_match_pct") or 0.0),
-            "dir_tree_status": str(correlation.get("dir_tree_status") or "undetermined"),
-            "dir_tree_match_pct": float(correlation.get("dir_tree_match_pct") or 0.0),
-            "codescan_index_status": str(correlation.get("codescan_index_status") or "undetermined"),
-            "codescan_index_match_pct": float(correlation.get("codescan_index_match_pct") or 0.0),
-            "p0_file_counts": dict(correlation.get("p0_file_counts") or {}),
-            "preamble_frames_saved": saved_frame_cnt,
-            "preamble_lines_saved": saved_line_cnt,
-            "preamble_sections_captured": sections_captured,
-            "stop_gate_triggered": stop_gate_triggered,
-            "codescan_index_end_line": index_end_line,
-            "discrepancies": list(correlation.get("discrepancies") or []),
-            "error": str(verification_error) if verification_error else None,
-        }
-
-        # Persist correlated CODESCAN_INDEX, updated Directory Tree status, & 4-tier P0 verification into SQLite
-        if project_id:
-            try:
-                if correlated_entries:
-                    db.update_project_codescan_index(project_id, correlated_entries, merge=False)
-                if dir_struct:
-                    ds_final = {
-                        **dir_struct,
-                        "verification_status": p0_verification_obj["dir_tree_status"],
-                        "match_pct": p0_verification_obj["dir_tree_match_pct"],
-                    }
-                    db.update_project_directory_structure(project_id, ds_final, p0_verification=p0_verification_obj)
-                else:
-                    db.update_project_p0_verification(project_id, p0_verification_obj)
-            except Exception:
-                pass
-
-        # Update Node 0c's stored verification_status for this part so 0c reflects post-correlation green/orange/red too!
-        try:
-            ds_node_state = state.dag_state.get("nodes", {}).get("part_directory_structure")
-            if isinstance(ds_node_state, dict):
-                for ds_pt in (ds_node_state.get("parts_directory_structure") or []):
-                    if isinstance(ds_pt, dict) and int(ds_pt.get("part_number") or 0) == part_number:
-                        ds_pt["verification_status"] = p0_verification_obj["dir_tree_status"]
-                        ds_pt["match_pct"] = p0_verification_obj["dir_tree_match_pct"]
-                        break
-        except Exception:
-            pass
-
-        # Broadcast live frame captures & sidebar index/chip updates for this part
-        if project_id and persist_res.get("saved_frames"):
-            cur_active_pid = state.get_current_project_id()
-            if cur_active_pid == project_id:
-                for sf in persist_res["saved_frames"]:
-                    try:
-                        await state.ws_manager.broadcast({
-                            "type": "new_frame",
-                            "data": sf,
-                            "frame": sf,
-                        })
-                    except Exception:
-                        pass
-
-        if project_id and (correlated_entries or saved_frame_cnt > 0 or verification_error):
-            try:
-                idx_summary = {
-                    "total": len(correlated_entries),
-                    "matched": sum(1 for e in correlated_entries if e.get("verification_status") == "matched"),
-                    "mismatch": sum(1 for e in correlated_entries if e.get("verification_status") == "mismatch"),
-                    "pending": sum(1 for e in correlated_entries if e.get("verification_status", "pending") == "pending"),
-                    "has_index": len(correlated_entries) > 0,
-                }
-                updated_proj_row = db.get_project(project_id)
-                await state.ws_manager.broadcast({
-                    "type": "codescan_index_updated",
-                    "project_id": project_id,
+        # Build batch of part items (supports batch `_map.md` payload, standalone `map_markdown`, or single-part payload)
+        batch_items: List[Dict[str, Any]] = []
+        if isinstance(payload.get("parts_codescan_indexes"), list) and payload["parts_codescan_indexes"]:
+            batch_items = [dict(it) for it in payload["parts_codescan_indexes"] if isinstance(it, dict)]
+        elif payload.get("map_markdown"):
+            parsed_map = parse_bundle_map_markdown(payload["map_markdown"], map_file_name=map_file_name)
+            map_file_name = map_file_name or str(parsed_map.get("map_file_name") or "")
+            map_start_line = map_start_line or int(parsed_map.get("map_start_line") or 0)
+            map_end_line = map_end_line or int(parsed_map.get("map_end_line") or 0)
+            stop_gate_triggered = bool(stop_gate_triggered or parsed_map.get("has_map_end"))
+            tot_p = max(1, int(parsed_map.get("total_parts") or len(parsed_map.get("parts") or []) or 1))
+            for mp_pt in (parsed_map.get("parts") or []):
+                batch_items.append({
+                    "part_number": int(mp_pt.get("part_number") or 1),
+                    "total_parts": tot_p,
+                    "file_name": str(mp_pt.get("file_name") or ""),
                     "bundle_id": bundle_id,
-                    "part_number": part_number,
-                    "codescan_index": correlated_entries,
-                    "codescan_index_summary": idx_summary,
-                    "p0_verification": p0_verification_obj,
-                    "directory_structure": (updated_proj_row or {}).get("directory_structure") or dir_struct,
-                    "frame_count": int((updated_proj_row or {}).get("frame_count") or saved_frame_cnt),
-                    "saved_frames": persist_res.get("saved_frames") or [],
+                    "project_id": str(mp_pt.get("project_id") or ""),
+                    "part_header": mp_pt,
+                    "directory_structure": dict(mp_pt.get("directory_structure") or {}),
+                    "codescan_index": list(mp_pt.get("codescan_index") or []),
+                    "map_file_name": map_file_name,
+                    "map_frames_captured": map_frames_captured,
+                    "map_end_line": map_end_line,
+                    "stop_gate_triggered": stop_gate_triggered,
                 })
-                if updated_proj_row:
-                    await state.ws_manager.broadcast({
-                        "type": "project_updated",
-                        "project": updated_proj_row,
-                        "projects": db.get_projects(),
-                    })
-            except Exception:
-                pass
+            reset_parts = True
+        else:
+            batch_items = [payload]
 
-        if not stop_gate_reason:
-            if stop_gate_triggered and index_end_line > 0:
-                stop_gate_reason = f"Stopped at <!-- CODESCAN_INDEX_END --> (Line {index_end_line}) — {saved_frame_cnt} preamble frame(s) captured"
-            elif stop_gate_triggered:
-                stop_gate_reason = f"Stopped at <!-- CODESCAN_INDEX_END --> — {saved_frame_cnt} preamble frame(s) captured"
-            else:
-                stop_gate_reason = f"Captured {saved_frame_cnt} preamble frame(s)"
-
-        part_row = {
-            "part_number": part_number,
-            "total_parts": total_parts,
-            "part_label": f"{part_number} of {total_parts}",
-            "file_name": file_name,
-            "project_id": project_id,
-            "bundle_id": bundle_id,
-            "preamble_frames_saved": saved_frame_cnt,
-            "preamble_lines_saved": saved_line_cnt,
-            "preamble_sections_captured": sections_captured,
-            "max_preamble_line": int(persist_res.get("max_preamble_line") or 0),
-            "codescan_index_start_line": index_start_line,
-            "codescan_index_end_line": index_end_line,
-            "stop_gate_triggered": stop_gate_triggered,
-            "stop_gate_reason": stop_gate_reason,
-            "header_files_in_part": int(correlation.get("header_files_in_part") or files_in_part_val),
-            "dir_structure_files_count": int(correlation.get("dir_structure_files_count") or 0),
-            "codescan_index_count": len(correlated_entries),
-            "codescan_index_complete": codescan_index_complete,
-            "correlation_status": str(correlation.get("status") or "pending"),
-            "overall_p0_status": p0_verification_obj["overall_status"],
-            "header_status": p0_verification_obj["header_status"],
-            "header_match_pct": p0_verification_obj["header_match_pct"],
-            "dir_tree_status": p0_verification_obj["dir_tree_status"],
-            "dir_tree_match_pct": p0_verification_obj["dir_tree_match_pct"],
-            "codescan_index_status": p0_verification_obj["codescan_index_status"],
-            "codescan_index_match_pct": p0_verification_obj["codescan_index_match_pct"],
-            "p0_file_counts": p0_verification_obj["p0_file_counts"],
-            "p0_verification": p0_verification_obj,
-            "correlation_summary": str(correlation.get("summary") or ""),
-            "discrepancies": list(correlation.get("discrepancies") or []),
-            "entries": correlated_entries,
-        }
+        total_parts = max(
+            1,
+            int(payload.get("total_parts") or 0),
+            max((int(it.get("total_parts") or it.get("part_number") or 0) for it in batch_items), default=1),
+            len(batch_items),
+        )
 
         existing_parts: List[Dict[str, Any]] = [] if reset_parts else [
-            dict(p) for p in (idx_node.get("parts_index_summary") or [])
-            if isinstance(p, dict) and int(p.get("part_number") or 0) != part_number
+            dict(p) for p in (idx_node.get("parts_index_summary") or []) if isinstance(p, dict)
         ]
-        existing_parts.append(part_row)
-        existing_parts.sort(key=lambda r: int(r.get("part_number") or 0))
+        by_part_row: Dict[int, Dict[str, Any]] = {
+            int(p.get("part_number") or 0): p for p in existing_parts if int(p.get("part_number") or 0) > 0
+        }
 
-        total_frames_saved = sum(int(p.get("preamble_frames_saved") or 0) for p in existing_parts)
-        total_indexed_files = sum(int(p.get("codescan_index_count") or 0) for p in existing_parts)
-        indexed_parts_cnt = sum(1 for p in existing_parts if int(p.get("codescan_index_count") or 0) > 0)
+        processed_rows: List[Dict[str, Any]] = []
+        last_correlated_entries: List[Dict[str, Any]] = []
+        last_correlation: Dict[str, Any] = {}
+        last_p0_verification: Dict[str, Any] = {}
+
+        ds_node_state = state.dag_state.get("nodes", {}).get("part_directory_structure")
+
+        for item in batch_items:
+            part_number = int(item.get("part_number") or 1)
+            item_total_parts = max(total_parts, int(item.get("total_parts") or 1))
+            file_name = str(item.get("file_name") or "")
+            item_bundle_id = str(item.get("bundle_id") or bundle_id or "")
+            project_id = str(item.get("project_id") or (state.get_current_project_id() if len(batch_items) == 1 else "") or "")
+            part_header = dict(item.get("part_header") or {})
+            dir_struct = dict(item.get("directory_structure") or {})
+            raw_index: List[Dict[str, Any]] = list(item.get("codescan_index") or [])
+            item_map_name = str(item.get("map_file_name") or map_file_name or "")
+            item_map_frames = int(item.get("map_frames_captured") or map_frames_captured or 0)
+            item_map_start = int(item.get("map_start_line") or item.get("codescan_index_start_line") or map_start_line or 0)
+            item_map_end = int(item.get("map_end_line") or item.get("codescan_index_end_line") or map_end_line or 0)
+            item_stop_trig = bool(item.get("stop_gate_triggered", stop_gate_triggered) or item_map_end > 0)
+            item_stop_reason = str(item.get("stop_gate_reason") or stop_gate_reason or "")
+            verification_error = item.get("verification_error")
+
+            correlation = correlate_bundle_map_part_metadata(
+                part_header,
+                dir_struct,
+                raw_index,
+                map_file_name=item_map_name,
+                map_frames_captured=item_map_frames,
+                map_end_line=item_map_end,
+                stop_gate_triggered=item_stop_trig,
+                verification_error=str(verification_error) if verification_error else None,
+            )
+            correlated_entries = list(correlation.get("correlated_entries") or raw_index)
+            p0_verification_obj = dict(correlation.get("p0_verification") or {})
+            p0_verification_obj.setdefault("source", "bundle_map")
+            p0_verification_obj.setdefault("map_file_name", item_map_name)
+            p0_verification_obj["map_frames_captured"] = item_map_frames
+            p0_verification_obj["preamble_frames_saved"] = item_map_frames
+            p0_verification_obj["preamble_lines_saved"] = 0
+            p0_verification_obj["preamble_sections_captured"] = ["bundle_map"]
+            p0_verification_obj["stop_gate_triggered"] = item_stop_trig
+            p0_verification_obj["map_end_line"] = item_map_end
+            p0_verification_obj["codescan_index_end_line"] = item_map_end
+
+            # Persist correlated CODESCAN_INDEX, DirTree status, and 4-tier P0 verification to SQLite
+            # WITHOUT writing any `_map.md` frames or lines into the part's `frames` / `document_lines` tables!
+            if project_id:
+                try:
+                    if correlated_entries:
+                        db.update_project_codescan_index(project_id, correlated_entries, merge=False)
+                    if dir_struct:
+                        ds_final = {
+                            **dir_struct,
+                            "source": "bundle_map",
+                            "map_file_name": item_map_name,
+                            "verification_status": p0_verification_obj.get("dir_tree_status", "undetermined"),
+                            "match_pct": float(p0_verification_obj.get("dir_tree_match_pct") or 0.0),
+                        }
+                        db.update_project_directory_structure(project_id, ds_final, p0_verification=p0_verification_obj)
+                    else:
+                        db.update_project_p0_verification(project_id, p0_verification_obj)
+                except Exception:
+                    pass
+
+            # Update Node 0c's stored verification_status for this part so 0c reflects post-correlation green/orange/red
+            if isinstance(ds_node_state, dict):
+                try:
+                    for ds_pt in (ds_node_state.get("parts_directory_structure") or []):
+                        if isinstance(ds_pt, dict) and int(ds_pt.get("part_number") or 0) == part_number:
+                            ds_pt["verification_status"] = p0_verification_obj.get("dir_tree_status", "undetermined")
+                            ds_pt["match_pct"] = float(p0_verification_obj.get("dir_tree_match_pct") or 0.0)
+                            break
+                except Exception:
+                    pass
+
+            # Keep multipart_bundle_state synced for this part
+            idx_summary = {
+                "total": len(correlated_entries),
+                "matched": sum(1 for e in correlated_entries if e.get("verification_status") == "matched"),
+                "mismatch": sum(1 for e in correlated_entries if e.get("verification_status") == "mismatch"),
+                "pending": sum(1 for e in correlated_entries if e.get("verification_status", "pending") == "pending"),
+                "has_index": len(correlated_entries) > 0,
+            }
+            try:
+                for pp in (state.multipart_bundle_state.get("predetermined_parts") or []):
+                    if int(pp.get("part_number") or 0) == part_number:
+                        pp["codescan_index"] = correlated_entries
+                        pp["codescan_index_summary"] = idx_summary
+                        pp["codescan_index_complete"] = bool(len(correlated_entries) > 0)
+                        pp["codescan_index_checked"] = True
+                        pp["p0_verification"] = p0_verification_obj
+                        pp["correlation_status"] = str(correlation.get("status") or "pending")
+                        pp["correlation_summary"] = str(correlation.get("summary") or "")
+                        pp["map_file_name"] = item_map_name
+                        pp["map_frames_captured"] = item_map_frames
+                        pp["source"] = "bundle_map"
+                        break
+            except Exception:
+                pass
+
+            if project_id and (correlated_entries or verification_error):
+                try:
+                    updated_proj_row = db.get_project(project_id)
+                    await state.ws_manager.broadcast({
+                        "type": "codescan_index_updated",
+                        "project_id": project_id,
+                        "bundle_id": item_bundle_id,
+                        "part_number": part_number,
+                        "source": "bundle_map",
+                        "map_file_name": item_map_name,
+                        "codescan_index": correlated_entries,
+                        "codescan_index_summary": idx_summary,
+                        "p0_verification": p0_verification_obj,
+                        "directory_structure": (updated_proj_row or {}).get("directory_structure") or dir_struct,
+                        "frame_count": int((updated_proj_row or {}).get("frame_count") or 0),
+                        "map_frames_captured": item_map_frames,
+                        "saved_frames": [],
+                    })
+                except Exception:
+                    pass
+
+            if not item_stop_reason:
+                if item_stop_trig and item_map_end > 0:
+                    item_stop_reason = f"Stopped at <!-- CODESCAN_MAP_END --> (Line {item_map_end}) in {item_map_name or '_map.md'}"
+                elif item_stop_trig:
+                    item_stop_reason = f"Stopped at <!-- CODESCAN_MAP_END --> in {item_map_name or '_map.md'}"
+                else:
+                    item_stop_reason = f"Hydrated from {item_map_name or '_map.md'}"
+
+            files_in_part_val = int(part_header.get("files_in_part") or item.get("files_in_part") or 0)
+            part_row = {
+                "part_number": part_number,
+                "total_parts": item_total_parts,
+                "part_label": f"{part_number} of {item_total_parts}",
+                "file_name": file_name,
+                "project_id": project_id,
+                "bundle_id": item_bundle_id,
+                "source": "bundle_map",
+                "map_file_name": item_map_name,
+                "map_frames_captured": item_map_frames,
+                "preamble_frames_saved": item_map_frames,
+                "preamble_lines_saved": 0,
+                "preamble_sections_captured": ["bundle_map"],
+                "max_preamble_line": item_map_end,
+                "codescan_index_start_line": item_map_start,
+                "codescan_index_end_line": item_map_end,
+                "map_end_line": item_map_end,
+                "stop_gate_triggered": item_stop_trig,
+                "stop_gate_reason": item_stop_reason,
+                "header_files_in_part": int(correlation.get("header_files_in_part") or files_in_part_val),
+                "dir_structure_files_count": int(correlation.get("dir_structure_files_count") or 0),
+                "codescan_index_count": len(correlated_entries),
+                "codescan_index_complete": bool(len(correlated_entries) > 0 and (files_in_part_val <= 0 or len(correlated_entries) >= files_in_part_val)),
+                "correlation_status": str(correlation.get("status") or "pending"),
+                "overall_p0_status": str(p0_verification_obj.get("overall_status") or "undetermined"),
+                "header_status": str(p0_verification_obj.get("header_status") or "undetermined"),
+                "header_match_pct": float(p0_verification_obj.get("header_match_pct") or 0.0),
+                "dir_tree_status": str(p0_verification_obj.get("dir_tree_status") or "undetermined"),
+                "dir_tree_match_pct": float(p0_verification_obj.get("dir_tree_match_pct") or 0.0),
+                "codescan_index_status": str(p0_verification_obj.get("codescan_index_status") or "undetermined"),
+                "codescan_index_match_pct": float(p0_verification_obj.get("codescan_index_match_pct") or 0.0),
+                "p0_file_counts": dict(p0_verification_obj.get("p0_file_counts") or {}),
+                "p0_verification": p0_verification_obj,
+                "correlation_summary": str(correlation.get("summary") or ""),
+                "discrepancies": list(correlation.get("discrepancies") or []),
+                "entries": correlated_entries,
+            }
+            by_part_row[part_number] = part_row
+            processed_rows.append(part_row)
+            last_correlated_entries = correlated_entries
+            last_correlation = correlation
+            last_p0_verification = p0_verification_obj
+
+        sorted_parts = [by_part_row[k] for k in sorted(by_part_row.keys())]
+        total_indexed_files = sum(int(p.get("codescan_index_count") or 0) for p in sorted_parts)
+        indexed_parts_cnt = sum(1 for p in sorted_parts if int(p.get("codescan_index_count") or 0) > 0)
+        matched_parts_cnt = sum(1 for p in sorted_parts if p.get("overall_p0_status") == "matched")
         dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
 
-        next_note = (
-            f" -> advancing to Part {next_part_number}/{total_parts}"
-            if (has_next_part and next_part_number)
-            else " -> all bundle parts indexed"
+        eff_stop_reason = stop_gate_reason or (
+            f"Stopped at <!-- CODESCAN_MAP_END --> (Line {map_end_line}) in {map_file_name or '_map.md'}"
+            if (stop_gate_triggered and map_end_line > 0)
+            else f"Hydrated all {len(sorted_parts)} part(s) from {map_file_name or '_map.md'}"
         )
+        map_tag = f" ({map_file_name})" if map_file_name else " (_map.md)"
         insight = (
-            f"Part {part_number}/{total_parts}: {len(correlated_entries)} indexed file(s), "
-            f"{saved_frame_cnt} preamble frame(s) saved, stop gate={'ON' if stop_gate_triggered else 'OFF'} "
-            f"[{correlation.get('summary') or 'correlated'}]{next_note}"
+            f"Map Index{map_tag}: hydrated {indexed_parts_cnt}/{total_parts} part(s), "
+            f"{total_indexed_files:,} indexed file(s), {matched_parts_cnt}/{len(sorted_parts)} 100% matched"
+            f"{f', {map_frames_captured} map frame(s)' if map_frames_captured else ''}"
+            f", stop gate={'ON' if stop_gate_triggered else 'OFF'} -> ready for Phase I"
         )
 
         idx_node.update({
             "status": "completed",
             "is_active": False,
-            "current_part": part_number,
+            "source": "bundle_map",
+            "map_file_name": map_file_name,
+            "map_frames_captured": map_frames_captured,
+            "current_part": sorted_parts[-1]["part_number"] if sorted_parts else 0,
             "total_parts": total_parts,
             "indexed_parts_count": indexed_parts_cnt,
-            "total_preamble_frames_saved": total_frames_saved,
+            "total_preamble_frames_saved": map_frames_captured,
             "total_indexed_files": total_indexed_files,
             "stop_gate_active": stop_gate_triggered,
-            "last_stop_gate_reason": stop_gate_reason,
-            "last_index_end_line": index_end_line,
-            "has_next_part": has_next_part,
-            "next_part_number": next_part_number,
-            "parts_index_summary": existing_parts,
+            "last_stop_gate_reason": eff_stop_reason,
+            "last_index_end_line": map_end_line,
+            "has_next_part": False,
+            "next_part_number": None,
+            "parts_index_summary": sorted_parts,
             "telemetry_insight": insight,
             "error": None,
             "duration_ms": dur_ms,
             "finished_at": datetime.now().strftime("%H:%M:%S"),
             "evaluator": {
                 "type": "part_codescan_index",
-                "passed": bool(len(correlated_entries) > 0 or saved_frame_cnt > 0),
-                "expected": "Parse CODESCAN_INDEX, correlate Header & DirTree, save preamble frames & stop at CODESCAN_INDEX_END",
+                "passed": bool(total_indexed_files > 0),
+                "expected": f"Hydrate & correlate nested code_scan_index for all {total_parts} part(s) from _map.md",
                 "actual": insight,
             },
         })
 
         try:
+            active_proj = db.get_active_project()
+            if active_proj:
+                await state.ws_manager.broadcast({
+                    "type": "project_updated",
+                    "project": active_proj,
+                    "projects": db.get_projects(),
+                })
             await state.ws_manager.broadcast({
                 "type": "dag_updated",
                 "dag": state.dag_state,
@@ -348,29 +351,37 @@ class PartCodescanIndexNode(BaseDagNode):
         except Exception:
             pass
 
+        last_row = processed_rows[-1] if processed_rows else {}
         return NodeExecutionResult(
             node_id=self.id,
             status="success",
             message=insight,
             data={
-                "part_number": part_number,
+                "source": "bundle_map",
+                "map_file_name": map_file_name,
+                "map_frames_captured": map_frames_captured,
+                "part_number": last_row.get("part_number", 1),
                 "total_parts": total_parts,
-                "project_id": project_id,
-                "codescan_index": correlated_entries,
-                "codescan_index_count": len(correlated_entries),
-                "codescan_index_complete": codescan_index_complete,
-                "codescan_index_start_line": index_start_line,
-                "codescan_index_end_line": index_end_line,
-                "correlation": correlation,
-                "p0_verification": p0_verification_obj,
-                "saved_frames": persist_res.get("saved_frames", []),
-                "saved_frame_count": saved_frame_cnt,
-                "saved_line_count": saved_line_cnt,
-                "preamble_sections_captured": sections_captured,
+                "indexed_parts_count": indexed_parts_cnt,
+                "total_indexed_files": total_indexed_files,
+                "parts_index_summary": sorted_parts,
+                "project_id": last_row.get("project_id", ""),
+                "codescan_index": last_correlated_entries,
+                "codescan_index_count": len(last_correlated_entries),
+                "codescan_index_complete": bool(last_row.get("codescan_index_complete")),
+                "codescan_index_start_line": map_start_line,
+                "codescan_index_end_line": map_end_line,
+                "map_end_line": map_end_line,
+                "correlation": last_correlation,
+                "p0_verification": last_p0_verification,
+                "saved_frames": [],
+                "saved_frame_count": 0,
+                "saved_line_count": 0,
+                "preamble_sections_captured": ["bundle_map"],
                 "stop_gate_triggered": stop_gate_triggered,
-                "stop_gate_reason": stop_gate_reason,
-                "has_next_part": has_next_part,
-                "next_part_number": next_part_number,
-                "part_summary": part_row,
+                "stop_gate_reason": eff_stop_reason,
+                "has_next_part": False,
+                "next_part_number": None,
+                "part_summary": last_row,
             },
         )

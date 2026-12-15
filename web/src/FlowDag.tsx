@@ -74,11 +74,11 @@ interface RibbonStepConfig {
 }
 
 const RIBBON_STEPS: RibbonStepConfig[] = [
-  // Phase 0 — Bundle Detect & Per-Part Preamble Capture (0 -> 0b -> 0c -> 0d ↺ Next Part)
-  { id: 'markdown_file_change', stepNum: 0, stepBadge: '0', label: '0. Bundle Queue', compactLabel: 'Bundle', phase: 0 },
-  { id: 'part_metadata_scan', stepNum: 0.3, stepBadge: '0b', label: '0b. Header Capture', compactLabel: 'Header', phase: 0 },
-  { id: 'part_directory_structure', stepNum: 0.6, stepBadge: '0c', label: '0c. Dir Structure', compactLabel: 'DirTree', phase: 0 },
-  { id: 'part_codescan_index', stepNum: 0.9, stepBadge: '0d', label: '0d. Index & Stop', compactLabel: 'Index', phase: 0 },
+  // Phase 0 — Bundle & Map Detect (0 -> 0b _map.md Capture -> 0c Map Dir Tree -> 0d Map Index)
+  { id: 'markdown_file_change', stepNum: 0, stepBadge: '0', label: '0. Bundle & Map', compactLabel: 'Bundle', phase: 0 },
+  { id: 'part_metadata_scan', stepNum: 0.3, stepBadge: '0b', label: '0b. Map Capture', compactLabel: 'Map', phase: 0 },
+  { id: 'part_directory_structure', stepNum: 0.6, stepBadge: '0c', label: '0c. Map Dir Tree', compactLabel: 'DirTree', phase: 0 },
+  { id: 'part_codescan_index', stepNum: 0.9, stepBadge: '0d', label: '0d. Map Index', compactLabel: 'Index', phase: 0 },
   // Phase I — Initialize
   { id: 'init_end', stepNum: 1, label: '1. EOF Total Lines', compactLabel: 'EOF', phase: 1 },
   { id: 'reset_home', stepNum: 2, label: '2. Home Line 1', compactLabel: 'Home', phase: 1 },
@@ -754,16 +754,16 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         <div className="dag-ribbon-phase-header compact">
           <span className="dag-phase-dot" style={{ background: phaseAccent, color: phaseAccent }} />
           <span className="dag-phase-title">{phaseTitle}</span>
-          {phaseNum === 0 && (Number(partCodescanIdxNodeState.total_preamble_frames_saved || 0) > 0 || partCodescanIdxNodeState.stop_gate_active) && (
+          {phaseNum === 0 && (Number(partCodescanIdxNodeState.map_frames_captured || partCodescanIdxNodeState.total_preamble_frames_saved || 0) > 0 || partCodescanIdxNodeState.stop_gate_active || partMetadataNodeState.map_file_name) && (
             <span
               className="dag-phase-telemetry-chip cyan"
               data-testid="dag-phase0-preamble-chip"
               title={
                 partCodescanIdxNodeState.last_stop_gate_reason ||
-                `Saved ${partCodescanIdxNodeState.total_preamble_frames_saved || 0} P0 preamble frame(s) across ${partCodescanIdxNodeState.indexed_parts_count || 0}/${partCodescanIdxNodeState.total_parts || 1} part(s) (stopped at CODESCAN_INDEX_END)`
+                `Hydrated ${partCodescanIdxNodeState.indexed_parts_count || 0}/${partCodescanIdxNodeState.total_parts || 1} part(s) from ${partMetadataNodeState.map_file_name || partCodescanIdxNodeState.map_file_name || '_map.md'} (${partCodescanIdxNodeState.map_frames_captured || partCodescanIdxNodeState.total_preamble_frames_saved || 0} map frame(s), stopped at CODESCAN_MAP_END)`
               }
             >
-              {Number(partCodescanIdxNodeState.total_preamble_frames_saved || 0)}F
+              {Number(partCodescanIdxNodeState.map_frames_captured || partCodescanIdxNodeState.total_preamble_frames_saved || 0)}F
               {partCodescanIdxNodeState.stop_gate_active ? ' · END✔' : ''}
             </span>
           )}
@@ -1281,7 +1281,15 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 ? pt.p0_verification.preamble_sections_captured
                 : [];
               const formatSec = (s: string) =>
-                s === 'header' ? 'Header' : s === 'directory_structure' ? 'DirTree' : s === 'codescan_index' ? 'Index' : s;
+                s === 'bundle_map'
+                  ? '_map.md'
+                  : s === 'header'
+                  ? 'Header'
+                  : s === 'directory_structure'
+                  ? 'DirTree'
+                  : s === 'codescan_index'
+                  ? 'Index'
+                  : s;
               const statusText = (st: string, pct?: number) =>
                 st === 'matched'
                   ? '100%'

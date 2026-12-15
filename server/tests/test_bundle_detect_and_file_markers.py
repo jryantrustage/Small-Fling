@@ -116,7 +116,7 @@ def test_dag_registry_and_edges_include_new_nodes():
     assert ("markdown_file_change", "part_metadata_scan") in edge_pairs
     assert ("part_metadata_scan", "part_directory_structure") in edge_pairs
     assert ("part_directory_structure", "part_codescan_index") in edge_pairs
-    assert ("part_codescan_index", "part_metadata_scan") in edge_pairs
+    assert ("part_codescan_index", "part_metadata_scan") not in edge_pairs
     assert ("part_codescan_index", "init_end") in edge_pairs
     assert ("part_metadata_scan", "init_end") in edge_pairs
     assert ("frame_ocr", "file_marker_detect") in edge_pairs
@@ -135,122 +135,138 @@ def test_dag_registry_and_edges_include_new_nodes():
 
 
 def test_part_metadata_scan_skips_single_part_and_retries_multipart():
+    import json
+    from services.bundle_map_parser import parse_bundle_map_markdown
     node = PartMetadataScanNode()
 
-    # 1. Single-part bundle: should NOT trigger full multi-part scan
-    bb_single = DagBlackboard(
-        active_serial="mock_dev",
-        payload={
-            "total_parts": 1,
-            "current_part": 1,
-            "predetermined_parts": [{"part_number": 1, "file_name": "Solo.md", "header_verified": True}],
-        },
-    )
-    res_single = asyncio.run(node.run(bb_single))
-    assert res_single.status == "success"
-    assert res_single.data["triggered"] is False
-    assert res_single.data["skipped"] is True
+    # 1. Single-part bundle with no _map.md: should skip map capture cleanly
+    orig_mp = dict(state.multipart_bundle_state)
+    state.multipart_bundle_state["map_file"] = None
+    state.multipart_bundle_state["map_files"] = []
+    state.multipart_bundle_state["map_file_name"] = ""
+    try:
+        bb_single = DagBlackboard(
+            active_serial="mock_dev",
+            payload={
+                "total_parts": 1,
+                "current_part": 1,
+                "predetermined_parts": [{"part_number": 1, "file_name": "Solo.md", "header_verified": True}],
+            },
+        )
+        res_single = asyncio.run(node.run(bb_single))
+        assert res_single.status == "success"
+        assert res_single.data["triggered"] is False
+        assert res_single.data["skipped"] is True
 
-    # 2. Multi-part bundle (2 parts): Part 2 fails once then succeeds on retry (simulated large file load)
-    attempt_counter = {"p1": 0, "p2": 0}
-
-    async def fake_inspect_with_retry(**kwargs):
-        pno = int(kwargs.get("expected_part_number") or 1)
-        if pno == 1:
-            attempt_counter["p1"] += 1
-            return {
-                "success": True,
-                "has_part_header": True,
-                "metadata_complete": True,
-                "attempts": 1,
-                "part_header": {
-                    "has_part_header": True,
-                    "metadata_complete": True,
-                    "part_number": 1,
-                    "total_parts": 2,
-                    "file_name": "InsuranceApp_impact_part1.md",
-                    "files_in_part": 22,
-                    "total_project_files": 37,
-                    "part_size_kb": 612.5,
-                    "part_size_label": "612.5 KB",
-                    "declared_lines": 12400,
-                    "declared_chars": 520100,
-                    "generated_by_found": True,
-                    "generated_by_label": "Analyzer (Platform Scan)",
-                    "pipe_attributes": {
-                        "Part": "1 of 2",
-                        "Files in this part": "22",
-                        "Part Size": "612.5 KB",
-                        "Lines": "12,400",
-                        "Characters": "520,100",
-                    },
+        # 2. Multi-part bundle (2 parts): captures consolidated `_map.md` once (with retries on slow load)
+        map_schema = {
+            "schemaVersion": "1.0",
+            "projectName": "InsuranceApp",
+            "generatedBy": "Analyzer (Platform Scan)",
+            "generatedAt": "2026-12-15T00:00:00Z",
+            "totalParts": 2,
+            "totalProjectFiles": 37,
+            "totalSize": "1450.7 KB",
+            "totalSizeBytes": int((612.5 + 838.2) * 1024),
+            "totalLines": 12400 + 17788,
+            "totalChars": 520100 + 858327,
+            "parts": [
+                {
+                    "fileName": "InsuranceApp_impact_part1.md",
+                    "part": "1 of 2",
+                    "partIndex": 1,
+                    "totalParts": 2,
+                    "filesInPart": 22,
+                    "totalProjectFiles": 37,
+                    "partSize": "612.5 KB",
+                    "partSizeBytes": int(612.5 * 1024),
+                    "partTotalLines": 12400,
+                    "partTotalChars": 520100,
+                    "directoryStructure": [
+                        {
+                            "path": "src",
+                            "files": [
+                                {"name": f"a{i}.ts", "startLine": i * 10 + 3, "endLine": i * 10 + 10, "code_scan_index": {"#": i + 1, "path": f"src/a{i}.ts", "lines": 5, "bytes": 100}}
+                                for i in range(22)
+                            ],
+                        }
+                    ],
                 },
-                "retry_history": [{"attempt": 1, "complete": True}],
+                {
+                    "fileName": "InsuranceApp_impact_part2.md",
+                    "part": "2 of 2",
+                    "partIndex": 2,
+                    "totalParts": 2,
+                    "filesInPart": 15,
+                    "totalProjectFiles": 37,
+                    "partSize": "838.2 KB",
+                    "partSizeBytes": int(838.2 * 1024),
+                    "partTotalLines": 17788,
+                    "partTotalChars": 858327,
+                    "directoryStructure": [
+                        {
+                            "path": "src",
+                            "files": [
+                                {"name": f"b{i}.ts", "startLine": i * 10 + 3, "endLine": i * 10 + 10, "code_scan_index": {"#": i + 1, "path": f"src/b{i}.ts", "lines": 5, "bytes": 100}}
+                                for i in range(15)
+                            ],
+                        }
+                    ],
+                },
+            ],
+        }
+        parsed_map = parse_bundle_map_markdown(
+            f"# InsuranceApp (Bundle Map)\n\n<!-- CODESCAN_MAP_START -->\n```json\n{json.dumps(map_schema)}\n```\n<!-- CODESCAN_MAP_END -->\n",
+            map_file_name="InsuranceApp_impact_map.md",
+        )
+
+        async def fake_open_map(**kwargs):
+            return {"status": "success", "success": True, "opened_file_name": "InsuranceApp_impact_map.md", "actions": []}
+
+        async def fake_inspect_map(**kwargs):
+            return {
+                **parsed_map,
+                "attempts": 3,  # Took 2 retries on slow Teams render
+                "map_frames_captured": 4,
+                "stop_gate_triggered": True,
+                "stop_gate_reason": "codescan_map_end_reached",
                 "actions": [],
             }
-        attempt_counter["p2"] += 1
-        return {
-            "success": True,
-            "has_part_header": True,
-            "metadata_complete": True,
-            "attempts": 3,  # Took 2 retries on large file!
-            "part_header": {
-                "has_part_header": True,
-                "metadata_complete": True,
-                "part_number": 2,
+
+        bb_multi = DagBlackboard(
+            active_serial="REAL-DEV-1",
+            payload={
                 "total_parts": 2,
-                "file_name": "InsuranceApp_impact_part2.md",
-                "files_in_part": 15,
-                "total_project_files": 37,
-                "part_size_kb": 838.2,
-                "part_size_label": "838.2 KB",
-                "declared_lines": 17788,
-                "declared_chars": 858327,
-                "generated_by_found": True,
-                "generated_by_label": "Analyzer (Platform Scan)",
-                "pipe_attributes": {
-                    "Part": "2 of 2",
-                    "Files in this part": "15",
-                    "Part Size": "838.2 KB",
-                    "Lines": "17,788",
-                    "Characters": "858,327",
-                },
+                "current_part": 1,
+                "bundle_name": "InsuranceApp",
+                "map_file_name": "InsuranceApp_impact_map.md",
+                "reopen_target_part": False,
+                "predetermined_parts": [
+                    {"part_number": 1, "file_name": "InsuranceApp_impact_part1.md", "header_verified": False},
+                    {"part_number": 2, "file_name": "InsuranceApp_impact_part2.md", "header_verified": False},
+                ],
             },
-            "retry_history": [
-                {"attempt": 1, "complete": False},
-                {"attempt": 2, "complete": False},
-                {"attempt": 3, "complete": True},
-            ],
-            "actions": [],
-        }
+        )
 
-    bb_multi = DagBlackboard(
-        active_serial="mock_dev",
-        payload={
-            "total_parts": 2,
-            "current_part": 1,
-            "bundle_name": "InsuranceApp",
-            "predetermined_parts": [
-                {"part_number": 1, "file_name": "InsuranceApp_impact_part1.md", "header_verified": False},
-                {"part_number": 2, "file_name": "InsuranceApp_impact_part2.md", "header_verified": False},
-            ],
-        },
-    )
+        with patch("services.ui_automator_service.open_bundle_map_file_in_teams", side_effect=fake_open_map), \
+             patch("services.ui_automator_service.inspect_bundle_map_with_retry", side_effect=fake_inspect_map), \
+             patch.object(state, "activate_or_create_bundle_part_project", new=AsyncMock(return_value={"project": {"id": "p_test"}})), \
+             patch("db.update_project_part_header_details", return_value=None):
+            res_multi = asyncio.run(node.run(bb_multi))
 
-    with patch("services.ui_automator_service.inspect_part_header_with_retry", side_effect=fake_inspect_with_retry), \
-         patch.object(state, "activate_or_create_bundle_part_project", new=AsyncMock(return_value={"project": {"id": "p_test"}})), \
-         patch("db.update_project_part_header_details", return_value=None):
-        res_multi = asyncio.run(node.run(bb_multi))
-
-    assert res_multi.status == "success"
-    assert res_multi.data["triggered"] is True
-    assert res_multi.data["verified_parts_count"] == 2
-    assert res_multi.data["total_retries"] == 2
-    totals = res_multi.data["bundle_totals"]
-    assert totals["total_project_files"] == 37
-    assert totals["sum_files_across_parts"] == 37
-    assert totals["total_bundle_lines"] == 12400 + 17788
-    assert totals["total_bundle_chars"] == 520100 + 858327
+        assert res_multi.status == "success"
+        assert res_multi.data["triggered"] is True
+        assert res_multi.data["verified_parts_count"] == 2
+        assert res_multi.data["total_retries"] == 2
+        assert res_multi.data["map_frames_captured"] == 4
+        totals = res_multi.data["bundle_totals"]
+        assert totals["total_project_files"] == 37
+        assert totals["sum_files_across_parts"] == 37
+        assert totals["total_bundle_lines"] == 12400 + 17788
+        assert totals["total_bundle_chars"] == 520100 + 858327
+    finally:
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
 
 
 def test_file_marker_detect_cross_frame_and_live_persistence():

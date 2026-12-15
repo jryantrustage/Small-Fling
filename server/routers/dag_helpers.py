@@ -1235,8 +1235,8 @@ async def execute_dag_group_markdown_file_change(
     state.dag_state.setdefault("groups", {})
     mfc_group = state.dag_state["groups"].setdefault("markdown_file_change", {
         "id": "markdown_file_change",
-        "title": "Bundle Detect & Preamble Capture",
-        "description": "Discovers bundle & parts queue (0), captures initial preamble frames & Analyzer header (0b), extracts ## Directory Structure files & line ranges (0c), and indexes CODESCAN_INDEX with Stop Gate at CODESCAN_INDEX_END before advancing parts (0d)",
+        "title": "Bundle & Map Detect",
+        "description": "Discovers folder queue & _map.md (0), captures consolidated _map.md once up to CODESCAN_MAP_END (0b), hydrates all parts' directoryStructure (0c), and hydrates & validates all parts' code_scan_index (0d)",
         "nodes": ["markdown_file_change", "part_metadata_scan", "part_directory_structure", "part_codescan_index"],
         "status": "idle",
         "progress": None,
@@ -1244,12 +1244,13 @@ async def execute_dag_group_markdown_file_change(
     mfc_node = state.dag_state.setdefault("nodes", {}).setdefault("markdown_file_change", {
         "id": "markdown_file_change",
         "group": "markdown_file_change",
-        "title": "0. Bundle Detect (Part Content Details & Queue)",
+        "title": "0. Bundle & Map Detect (Folder Queue)",
         "status": "idle",
         "mode": mode,
         "current_part": 1,
         "total_parts": 1,
         "part_progress_label": "MD 1 / 1",
+        "map_file_name": "",
         "active_file_name": None,
         "next_file_name": None,
         "detected_files": [],
@@ -1279,7 +1280,7 @@ async def execute_dag_group_markdown_file_change(
     stage_msg = (
         "Switching to next markdown part in bundle queue, maximizing Fullscreen & enabling Dark Mode..."
         if mode == "switch_next"
-        else "Bundle Detect: Opening each part file in Teams / OneDrive folder to read part content details..."
+        else "Bundle & Map Detect: Scanning Teams / OneDrive folder for _map.md and split _part#.md queue..."
     )
     mfc_group["progress"] = {"percent": 25, "stage": stage_msg, "status": "running"}
     state.latest_telemetry["status_message"] = stage_msg
@@ -1435,19 +1436,31 @@ async def execute_dag_group_markdown_file_change(
             }
 
         # Default: mode == 'scan_folder'
-        # Step 0: Detect bundle name, active part, current open header, and full 1..N folder queue.
-        # Multi-part per-file Analyzer header OCR (with retries for large files) runs in triggered Node 0b (`part_metadata_scan`).
+        # Step 0: Detect bundle name, consolidated `_map.md` file(s), and full 1..N `_part#.md` folder queue.
+        # Single-pass `_map.md` capture & hydration of ALL parts runs in Node 0b -> 0c -> 0d.
+        should_inspect_parts = bool(payload.get("inspect_part_contents", True))
+        will_run_node_0b = bool(should_inspect_parts and state.is_edge_connected("markdown_file_change", "part_metadata_scan"))
         scan_res = await predetermine_bundle_from_folder_screenshot(
             serial=active_serial,
             display_id=disp_id,
             target_part_number=payload.get("target_part_number"),
-            reopen_editor=reopen_editor,
+            # Keep folder list open if Node 0b will immediately open `_map.md` (avoids wasted open-part1 -> exit round-trip)
+            reopen_editor=(False if will_run_node_0b else reopen_editor),
             force_rescan=force_rescan,
             inspect_part_contents=False,
         )
 
         mp_state = state.sync_multipart_state_from_alignment()
         predetermined = list(mp_state.get("predetermined_parts") or scan_res.get("predetermined_parts") or [])
+        discovered_map_files = list(scan_res.get("map_files") or mp_state.get("map_files") or [])
+        discovered_map_file = scan_res.get("map_file") or mp_state.get("map_file") or (discovered_map_files[0] if discovered_map_files else None)
+        discovered_map_file_name = str(
+            payload.get("map_file_name")
+            or scan_res.get("map_file_name")
+            or (discovered_map_file or {}).get("file_name")
+            or mp_state.get("map_file_name")
+            or ""
+        )
         cur_part = int(mp_state.get("current_part") or scan_res.get("current_part") or 1)
         tot_parts = max(
             int(mp_state.get("total_parts") or 0),
@@ -1458,7 +1471,11 @@ async def execute_dag_group_markdown_file_change(
 
         # Mark Node 0 (`markdown_file_change`) completed BEFORE triggering Node 0b (`part_metadata_scan`)
         node0_dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
-        node0_passed = bool(scan_res.get("status") in ("success", "cached", "single_file") or len(predetermined) > 0)
+        node0_passed = bool(
+            scan_res.get("status") in ("success", "cached", "single_file")
+            or len(predetermined) > 0
+            or bool(discovered_map_file_name)
+        )
         mfc_node.update({
             "status": "completed" if node0_passed else "error",
             "is_active": False,
@@ -1466,9 +1483,12 @@ async def execute_dag_group_markdown_file_change(
             "current_part": cur_part,
             "total_parts": tot_parts,
             "part_progress_label": f"MD {cur_part} / {tot_parts}",
+            "map_file_name": discovered_map_file_name,
+            "map_file": discovered_map_file,
+            "map_files": discovered_map_files,
             "active_file_name": scan_res.get("opened_file_name") or (predetermined[0].get("file_name") if predetermined else None),
             "next_file_name": mp_state.get("next_file_name"),
-            "detected_files": [str(p.get("file_name") or "") for p in predetermined if p.get("file_name")],
+            "detected_files": [str(p.get("file_name") or "") for p in predetermined if p.get("file_name") and not p.get("is_map_file")],
             "predetermined_parts": predetermined,
             "duration_ms": node0_dur_ms,
             "error": None if node0_passed else (scan_res.get("message") or "Bundle detection did not find markdown files"),
@@ -1480,44 +1500,50 @@ async def execute_dag_group_markdown_file_change(
             "telemetry": state.latest_telemetry,
         })
 
-        # Steps 0b -> 0c -> 0d (Per-Part Preamble Capture Pipeline):
-        # Opens each part (1..N), captures initial preamble screen frames into SQLite, reads & correlates
-        # Analyzer Header (0b) -> ## Directory Structure [Lstart-Lend] (0c) -> CODESCAN_INDEX + Stop Gate at CODESCAN_INDEX_END (0d).
+        # Steps 0b -> 0c -> 0d (Single-Pass `_map.md` Capture & Hydration Pipeline):
+        # Opens ONLY `[project name]_map.md`, parses all parts' headers, nested directoryStructure (0c),
+        # and nested code_scan_index (0d) in one pass, then opens Part 1 ready for Phase I.
         part_metadata_res: Optional[Dict[str, Any]] = None
-        should_inspect_parts = bool(payload.get("inspect_part_contents", True))
-        if tot_parts >= 1 and should_inspect_parts and state.is_edge_connected("markdown_file_change", "part_metadata_scan"):
+        if tot_parts >= 1 and will_run_node_0b:
             await emit_dag_telemetry_event(
                 category="SYSTEM",
                 message=(
-                    f"📂 Phase 0 • Bundle queue ready ({tot_parts} part(s)) — running 0b Header Capture "
-                    f"-> 0c Dir Structure -> 0d CODESCAN_INDEX & Stop Gate..."
+                    f"📂 Phase 0 • Bundle queue ready ({tot_parts} part(s)"
+                    f"{f', map: {discovered_map_file_name}' if discovered_map_file_name else ''}"
+                    f") — running single-pass 0b Map Capture -> 0c Map Dir Tree -> 0d Map Index..."
                 ),
                 dag="markdown_file_change",
                 node_id="part_metadata_scan",
                 serial=active_serial,
             )
             try:
-                part_metadata_res = await _call_run_single_dag_node("part_metadata_scan", {
+                node_0b_payload: Dict[str, Any] = {
                     "serial": active_serial,
                     "display_id": disp_id,
                     "total_parts": tot_parts,
                     "current_part": cur_part,
                     "predetermined_parts": predetermined,
+                    "map_file": discovered_map_file,
+                    "map_files": discovered_map_files,
+                    "map_file_name": discovered_map_file_name,
                     "bundle_name": mp_state.get("base_prefix") or scan_res.get("base_prefix"),
                     "bundle_id": mp_state.get("bundle_id"),
                     "reopen_target_part": reopen_editor,
                     "only_when_multipart": False,
                     "force_run": True,
-                    "persist_preamble_frames": True,
                     "force_rescan_verified": bool(payload.get("force_rescan_verified", False)),
-                    "max_retries_per_part": int(payload.get("max_retries_per_part") or 6),
+                    "max_retries_per_map": int(payload.get("max_retries_per_map") or payload.get("max_retries_per_part") or 3),
                     "allow_concurrent": True,
-                })
+                }
+                for passthrough_k in ("map_schema", "map_markdown", "map_markdowns", "map_file_path", "map_file_paths"):
+                    if payload.get(passthrough_k) is not None:
+                        node_0b_payload[passthrough_k] = payload[passthrough_k]
+                part_metadata_res = await _call_run_single_dag_node("part_metadata_scan", node_0b_payload)
             except Exception as pms_err:
                 print(f"[execute_dag_group_markdown_file_change] Node 0b part_metadata_scan note: {pms_err}")
                 part_metadata_res = {"status": "error", "error": str(pms_err), "triggered": True}
         else:
-            skip_msg = "Preamble Capture skipped (connector disabled or inspect_part_contents=False)."
+            skip_msg = "Bundle Map Capture skipped (connector disabled or inspect_part_contents=False)."
             for skip_nid in ("part_metadata_scan", "part_directory_structure", "part_codescan_index"):
                 sk_node = state.dag_state.get("nodes", {}).get(skip_nid)
                 if isinstance(sk_node, dict):
@@ -1596,8 +1622,8 @@ async def execute_dag_group_markdown_file_change(
             "evaluator": {
                 "type": "markdown_file_change_scan_folder",
                 "passed": passed,
-                "expected": "Open each bundle part file, read header content details & populate MD 1 / N queue",
-                "actual": f"{len(detected_files)} markdown parts inspected ({part_label}){metrics_summary}",
+                "expected": "Catalog split bundle parts & hydrate all part metadata in one pass from _map.md",
+                "actual": f"{len(detected_files)} markdown part(s) hydrated ({part_label}){metrics_summary}",
             },
         })
         pms_summary = list(
@@ -1610,14 +1636,14 @@ async def execute_dag_group_markdown_file_change(
         mfc_group["status"] = "completed" if passed else "warning"
         mfc_group["progress"] = {
             "percent": 100,
-            "stage": f"Bundle Detect inspected {len(detected_files)} markdown part(s) ({part_label}){metrics_summary} ✔",
+            "stage": f"Bundle & Map Detect hydrated {len(detected_files)} markdown part(s) ({part_label}){metrics_summary} ✔",
             "status": "completed",
         }
         state.dag_state["current_active_node"] = None
         state.latest_telemetry["status_message"] = (
-            f"📂 Bundle Detect Complete: {len(detected_files)} parts inspected ({part_label}){metrics_summary}"
+            f"📂 Bundle & Map Detect Complete: {len(detected_files)} part(s) hydrated ({part_label}){metrics_summary}"
             if detected_files
-            else f"📂 Bundle Detect Complete{metrics_summary}"
+            else f"📂 Bundle & Map Detect Complete{metrics_summary}"
         )
 
         updated_projects = db.get_projects()
@@ -3718,41 +3744,72 @@ async def transition_to_next_multipart_project(
     next_stack_folder = str(trans_res.get("tech_stack_folder") or "").strip()
     next_stack_part = int(trans_res.get("stack_part_number") or 0)
     next_cat_folder = str(state.multipart_bundle_state.get("category_folder") or active_proj.get("category_folder") or "").strip()
-    new_proj = await create_project(
-        ProjectCreateRequest(
-            name=opened_file,
-            description=f"File: {opened_file} (Multi-Part Bundle Part {next_part_num}{f' of {tot_parts}' if tot_parts else ''}{f' [{next_stack_folder}]' if next_stack_folder else ''})",
-            target_total_lines=0,
-            device_model=active_proj.get("device_model"),
-            device_name=active_proj.get("device_name"),
-            device_serial=active_proj.get("device_serial") or ser,
-            target_dpi=active_proj.get("target_dpi"),
-            display_width=active_proj.get("display_width"),
-            display_height=active_proj.get("display_height"),
-            display_id=active_proj.get("display_id") or disp_id,
-            lines_per_page=active_proj.get("lines_per_page"),
-            step_size=active_proj.get("step_size"),
-            scroll_padding_lines=active_proj.get("scroll_padding_lines"),
-            arrow_count_init=active_proj.get("arrow_count_init"),
-            arrow_count_step=active_proj.get("arrow_count_step"),
-            settle_delay_ms=active_proj.get("settle_delay_ms"),
-            lock_device=bool(active_proj.get("lock_device", True)),
-            bundle_id=eff_bundle_id,
-            bundle_name=eff_bundle_name,
-            part_number=int(next_part_num or 0) if next_part_num else None,
-            total_parts=int(tot_parts or 0) if tot_parts else None,
-            part_file_name=opened_file,
-            tech_stack_folder=next_stack_folder or None,
-            stack_part_number=next_stack_part or None,
-            category_folder=next_cat_folder or None,
-        )
+
+    # Reuse & activate the existing `_map.md`-hydrated SQLite project for Part N (preserving its
+    # `codescan_index`, `directory_structure`, `part_header`, `p0_verification`, and `target_total_lines`!)
+    # instead of calling `create_project(..., target_total_lines=0)` which would clobber/duplicate it.
+    next_pred_entry = next(
+        (
+            p for p in (state.multipart_bundle_state.get("predetermined_parts") or [])
+            if int(p.get("part_number") or 0) == int(next_part_num or 0)
+        ),
+        {},
     )
+    act_next_res = await state.activate_or_create_bundle_part_project(
+        part_number=int(next_part_num or 1),
+        file_name=opened_file,
+        bundle_id=eff_bundle_id,
+        bundle_name=eff_bundle_name,
+        total_parts=int(tot_parts or 0) if tot_parts else None,
+        broadcast=True,
+        tech_stack_folder=next_stack_folder or str(next_pred_entry.get("tech_stack_folder") or "") or None,
+        stack_part_number=next_stack_part or int(next_pred_entry.get("stack_part_number") or 0) or None,
+        stack_total_parts=int(next_pred_entry.get("stack_total_parts") or 0) or None,
+        category_folder=next_cat_folder or None,
+    )
+    new_proj = (act_next_res or {}).get("project") or db.get_active_project() or {}
+    new_pid = str(new_proj.get("id") or "")
+
+    # Carry over device calibration settings from the previous part without clobbering `_map.md` metadata
+    if new_pid:
+        cal_updates = {
+            k: active_proj.get(k)
+            for k in (
+                "device_model", "device_name", "target_dpi", "display_width", "display_height",
+                "lines_per_page", "step_size", "scroll_padding_lines", "arrow_count_init",
+                "arrow_count_step", "settle_delay_ms", "lock_device",
+            )
+            if active_proj.get(k) is not None and not new_proj.get(k)
+        }
+        if not new_proj.get("device_serial") and (active_proj.get("device_serial") or ser):
+            cal_updates["device_serial"] = active_proj.get("device_serial") or ser
+        if not new_proj.get("display_id") and (active_proj.get("display_id") or disp_id):
+            cal_updates["display_id"] = active_proj.get("display_id") or disp_id
+        if cal_updates:
+            try:
+                db.update_project(new_pid, **cal_updates)
+                new_proj = db.get_project(new_pid) or new_proj
+            except Exception:
+                pass
+        exp_next_lines = int(
+            (new_proj.get("part_header") or {}).get("expected_markdown_lines")
+            or next_pred_entry.get("expected_markdown_lines")
+            or new_proj.get("target_total_lines")
+            or next_pred_entry.get("declared_lines")
+            or 0
+        )
+        if exp_next_lines > 0:
+            state.latest_telemetry["target_total_lines"] = exp_next_lines
+            state.headless_telemetry_session["target_total_lines"] = exp_next_lines
+        if next_pred_entry:
+            state.update_part_metadata_driver_in_trace(next_pred_entry, persist=True)
+        state.refresh_codescan_hierarchy_telemetry(project_id=new_pid)
 
     state.sync_multipart_state_from_alignment()
     state.multipart_bundle_state["current_part"] = next_part_num
     state.multipart_bundle_state["transition_status"] = "ready"
     state.multipart_bundle_state["bundle_completed"] = False
-    state.multipart_bundle_state["last_transition_message"] = f"Opened & maximized {opened_file} (Edit + Dark Mode) and created project '{new_proj.get('name')}' ✔"
+    state.multipart_bundle_state["last_transition_message"] = f"Opened & maximized {opened_file} (Edit + Dark Mode) and activated project '{new_proj.get('name')}' ✔"
 
     await state.ws_manager.broadcast({
         "type": "multipart_transition_completed", "project": new_proj, "transition": trans_res, "multipart_state": state.multipart_bundle_state

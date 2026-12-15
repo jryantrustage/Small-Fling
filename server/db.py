@@ -1003,6 +1003,11 @@ def update_project_part_header_details(
     part_size_bytes = int(header_details.get("part_size_bytes") or proj.get("declared_part_size_bytes") or 0)
     declared_lines = int(header_details.get("declared_lines") or proj.get("declared_part_lines") or 0)
     declared_chars = int(header_details.get("declared_chars") or proj.get("declared_part_chars") or 0)
+    expected_md_lines = int(
+        header_details.get("expected_markdown_lines")
+        or (proj.get("part_header") or {}).get("expected_markdown_lines")
+        or 0
+    )
 
     existing_hdr = dict(proj.get("part_header") or {})
     merged_hdr = {
@@ -1014,14 +1019,16 @@ def update_project_part_header_details(
         "part_size_bytes": part_size_bytes,
         "declared_lines": declared_lines,
         "declared_chars": declared_chars,
+        "expected_markdown_lines": expected_md_lines,
         "updated_at": datetime.now().isoformat(),
     }
 
     cur_target = int(proj.get("target_total_lines") or 0)
     new_target = cur_target
-    if update_target_lines and declared_lines > 0:
-        if cur_target <= 0 or abs(cur_target - declared_lines) <= 15 or header_details.get("force_target_lines"):
-            new_target = declared_lines
+    eff_target_candidate = expected_md_lines if expected_md_lines > 0 else declared_lines
+    if update_target_lines and eff_target_candidate > 0:
+        if cur_target <= 0 or abs(cur_target - eff_target_candidate) <= 15 or header_details.get("force_target_lines"):
+            new_target = eff_target_candidate
 
     now = datetime.now().isoformat()
     with get_connection() as conn:

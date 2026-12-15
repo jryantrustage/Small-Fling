@@ -372,6 +372,10 @@ def test_part_identity_gate_rejects_wrong_tech_stack_and_p0_scans_both_stacks(tm
             "base_prefix": "DIXUI_impact",
             "category_folder": "FICUS_Platform",
             "tech_stack_folders": ["typescript-frontend", "shared-config"],
+            "map_file_name": "",
+            "map_file": None,
+            "map_files": [],
+            "bundle_map_schema": None,
             "current_part": 1,
             "total_parts": 2,
             "predetermined_parts": [
@@ -392,93 +396,119 @@ def test_part_identity_gate_rejects_wrong_tech_stack_and_p0_scans_both_stacks(tm
             ],
         })
 
-        open_calls = []
+        open_map_calls = []
 
-        async def _fake_open(**kwargs):
-            open_calls.append(kwargs)
+        async def _fake_open_map(**kwargs):
+            open_map_calls.append(kwargs)
             return {
                 "status": "success",
                 "success": True,
-                "wrong_part_opened": False,
-                "actual_part_number": kwargs.get("stack_part_number") or kwargs.get("target_part_number"),
-                "opened_file_name": kwargs.get("target_file_name"),
+                "opened_file_name": kwargs.get("target_map_file_name"),
+                "tech_stack_folder": kwargs.get("tech_stack_folder") or "",
                 "actions": [],
             }
 
-        async def _fake_hdr(**kwargs):
-            exp_stack = kwargs.get("expected_tech_stack") or ""
-            exp_fn = kwargs.get("expected_file_name") or ""
-            # Notice: expected_part_number MUST be folder-local stack_part_number (1 for BOTH stacks!)
-            assert kwargs.get("expected_part_number") == 1
-            if exp_stack == "shared-config":
-                return {
-                    "success": True,
-                    "metadata_complete": True,
-                    "wrong_part_mismatch": False,
-                    "actual_part_number": 1,
-                    "attempts": 1,
-                    "part_header": {
-                        "has_part_header": True,
-                        "metadata_complete": True,
-                        "file_name": exp_fn,
-                        "bundle_name": "DIXUI_impact",
-                        "tech_stack_folder": "shared-config",
-                        "part_number": 1,
-                        "total_parts": 1,
-                        "files_in_part": 2,
-                        "total_project_files": 9,
-                        "part_size_kb": 3.4,
-                        "part_size_bytes": 3480,
-                        "declared_lines": 85,
-                        "declared_chars": 3400,
-                    },
-                    "codescan_index": [
-                        {"file_number": 1, "short_name": "package.json", "path": "DIXUI/package.json", "start_line": 30, "end_line": 70, "lines": 37, "size": 1400},
+        async def _fake_inspect_map(**kwargs):
+            import json
+            from services.bundle_map_parser import parse_bundle_map_markdown
+            stack_f = str(kwargs.get("tech_stack_folder") or "")
+            m_fn = str(kwargs.get("map_file_name") or "")
+            if stack_f == "shared-config":
+                schema = {
+                    "schemaVersion": "1.0",
+                    "projectName": "DIXUI_impact",
+                    "folderSlug": "shared-config",
+                    "generatedBy": "Analyzer (Platform Scan)",
+                    "generatedAt": "2026-12-15T00:00:00Z",
+                    "totalParts": 1,
+                    "totalProjectFiles": 2,
+                    "totalSize": "3.4 KB",
+                    "totalSizeBytes": 3480,
+                    "totalLines": 37,
+                    "totalChars": 3400,
+                    "parts": [
+                        {
+                            "fileName": "DIXUI_impact_shared-config_part1.md",
+                            "part": "1 of 1",
+                            "partIndex": 1,
+                            "totalParts": 1,
+                            "folderSlug": "shared-config",
+                            "filesInPart": 1,
+                            "totalProjectFiles": 2,
+                            "partSize": "3.4 KB",
+                            "partSizeBytes": 3480,
+                            "partTotalLines": 37,
+                            "partTotalChars": 3400,
+                            "directoryStructure": [
+                                {
+                                    "path": "DIXUI",
+                                    "files": [
+                                        {"name": "package.json", "startLine": 3, "endLine": 43, "code_scan_index": {"#": 1, "path": "DIXUI/package.json", "lines": 37, "bytes": 1400}}
+                                    ],
+                                }
+                            ],
+                        }
                     ],
-                    "codescan_index_complete": True,
                 }
-            return {
-                "success": True,
-                "metadata_complete": True,
-                "wrong_part_mismatch": False,
-                "actual_part_number": 1,
-                "attempts": 1,
-                "part_header": {
-                    "has_part_header": True,
-                    "metadata_complete": True,
-                    "file_name": exp_fn,
-                    "bundle_name": "DIXUI_impact",
-                    "tech_stack_folder": "typescript-frontend",
-                    "part_number": 1,
-                    "total_parts": 1,
-                    "files_in_part": 7,
-                    "total_project_files": 9,
-                    "part_size_kb": 8.1,
-                    "part_size_bytes": 8297,
-                    "declared_lines": 223,
-                    "declared_chars": 8297,
-                },
-                "codescan_index": [
-                    {"file_number": 1, "short_name": "fonts.d.ts", "path": "DIXUI/.storybook/fonts.d.ts", "start_line": 41, "end_line": 50, "lines": 6, "size": 190},
-                ],
-                "codescan_index_complete": True,
-            }
+            else:
+                schema = {
+                    "schemaVersion": "1.0",
+                    "projectName": "DIXUI_impact",
+                    "folderSlug": "typescript-frontend",
+                    "generatedBy": "Analyzer (Platform Scan)",
+                    "generatedAt": "2026-12-15T00:00:00Z",
+                    "totalParts": 1,
+                    "totalProjectFiles": 7,
+                    "totalSize": "8.1 KB",
+                    "totalSizeBytes": 8297,
+                    "totalLines": 6,
+                    "totalChars": 8297,
+                    "parts": [
+                        {
+                            "fileName": "DIXUI_impact_typescript-frontend_part1.md",
+                            "part": "1 of 1",
+                            "partIndex": 1,
+                            "totalParts": 1,
+                            "folderSlug": "typescript-frontend",
+                            "filesInPart": 1,
+                            "totalProjectFiles": 7,
+                            "partSize": "8.1 KB",
+                            "partSizeBytes": 8297,
+                            "partTotalLines": 6,
+                            "partTotalChars": 8297,
+                            "directoryStructure": [
+                                {
+                                    "path": "DIXUI/.storybook",
+                                    "files": [
+                                        {"name": "fonts.d.ts", "startLine": 3, "endLine": 12, "code_scan_index": {"#": 1, "path": "DIXUI/.storybook/fonts.d.ts", "lines": 6, "bytes": 190}}
+                                    ],
+                                }
+                            ],
+                        }
+                    ],
+                }
+            parsed = parse_bundle_map_markdown(
+                f"# DIXUI (Bundle Map)\n\n<!-- CODESCAN_MAP_START -->\n```json\n{json.dumps(schema)}\n```\n<!-- CODESCAN_MAP_END -->\n",
+                map_file_name=m_fn,
+                tech_stack_folder=stack_f,
+            )
+            return {**parsed, "attempts": 1, "map_frames_captured": 1, "stop_gate_triggered": True, "actions": []}
 
         pms = PartMetadataScanNode()
         bb = DagBlackboard(
             active_serial="REAL-SERIAL-99",
             display_id=2,
             payload={"force_rescan_verified": True, "reopen_target_part": False},
-            config={"scan_codescan_index": True, "reopen_target_part": False},
+            config={"reopen_target_part": False},
         )
-        with patch("services.ui_automator_service.open_specific_bundle_part_in_teams", side_effect=_fake_open), \
-             patch("services.ui_automator_service.inspect_part_header_with_retry", side_effect=_fake_hdr), \
+        with patch("services.ui_automator_service.open_bundle_map_file_in_teams", side_effect=_fake_open_map), \
+             patch("services.ui_automator_service.inspect_bundle_map_with_retry", side_effect=_fake_inspect_map), \
              patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
             res = asyncio.run(pms.execute_core(bb))
 
         assert res.status == "success"
         assert res.data["verified_parts_count"] == 2
-        assert {c["tech_stack_folder"] for c in open_calls} == {"typescript-frontend", "shared-config"}
+        assert {c["tech_stack_folder"] for c in open_map_calls} == {"typescript-frontend", "shared-config"}
 
         bundle_rows = db.get_bundle_projects("bundle_dixui_impact")
         assert len(bundle_rows) == 2
