@@ -230,6 +230,8 @@ def init_db():
             ("declared_part_chars", "INTEGER DEFAULT 0"),
             ("part_header_json", "TEXT DEFAULT '{}'"),
             ("codescan_index_json", "TEXT DEFAULT '[]'"),
+            ("directory_structure_json", "TEXT DEFAULT '{}'"),
+            ("p0_verification_json", "TEXT DEFAULT '{}'"),
             ("tech_stack_folder", "TEXT DEFAULT ''"),
             ("stack_part_number", "INTEGER DEFAULT 0"),
             ("stack_total_parts", "INTEGER DEFAULT 0"),
@@ -523,6 +525,18 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
             codescan_idx_list = []
     except Exception:
         codescan_idx_list = []
+    try:
+        dir_struct_obj = json.loads(d.get("directory_structure_json") or "{}")
+        if not isinstance(dir_struct_obj, dict):
+            dir_struct_obj = {}
+    except Exception:
+        dir_struct_obj = {}
+    try:
+        p0_ver_obj = json.loads(d.get("p0_verification_json") or "{}")
+        if not isinstance(p0_ver_obj, dict):
+            p0_ver_obj = {}
+    except Exception:
+        p0_ver_obj = {}
 
     idx_matched = sum(1 for item in codescan_idx_list if isinstance(item, dict) and item.get("verification_status") == "matched")
     idx_mismatch = sum(1 for item in codescan_idx_list if isinstance(item, dict) and item.get("verification_status") == "mismatch")
@@ -540,6 +554,8 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
     d["declared_part_chars"] = decl_chars
     d["declared_chars"] = decl_chars
     d["part_header"] = part_hdr_obj
+    d["directory_structure"] = dir_struct_obj
+    d["p0_verification"] = p0_ver_obj
     d["codescan_index"] = codescan_idx_list
     d["codescan_index_summary"] = {
         "total": len(codescan_idx_list),
@@ -1185,6 +1201,92 @@ def update_project_codescan_index(
             c.execute(
                 "UPDATE projects SET codescan_index_json = ?, updated_at = ? WHERE id = ?;",
                 (payload_json, now, project_id),
+            )
+        conn.commit()
+    return get_project(project_id)
+
+
+def update_project_directory_structure(
+    project_id: str,
+    directory_structure: Dict[str, Any],
+    p0_verification: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Persists the parsed `## Directory Structure` tree & `[Lstart-Lend]` file ranges
+    for a markdown part project into SQLite (`projects.directory_structure_json`)
+    and optionally merges P0 verification metadata (`projects.p0_verification_json`).
+    """
+    if not project_id or not isinstance(directory_structure, dict):
+        return None
+    proj = get_project(project_id)
+    if not proj:
+        return None
+
+    now = datetime.now().isoformat()
+    ds_payload = json.dumps(directory_structure)
+    merged_p0 = dict(proj.get("p0_verification") or {})
+    if isinstance(p0_verification, dict):
+        merged_p0.update(p0_verification)
+    merged_p0["updated_at"] = now
+    p0_payload = json.dumps(merged_p0)
+
+    with get_connection() as conn:
+        c = conn.cursor()
+        try:
+            c.execute(
+                """
+                UPDATE projects
+                SET directory_structure_json = ?,
+                    p0_verification_json = ?,
+                    updated_at = ?
+                WHERE id = ?;
+                """,
+                (ds_payload, p0_payload, now, project_id),
+            )
+        except sqlite3.OperationalError:
+            init_db()
+            c.execute(
+                """
+                UPDATE projects
+                SET directory_structure_json = ?,
+                    p0_verification_json = ?,
+                    updated_at = ?
+                WHERE id = ?;
+                """,
+                (ds_payload, p0_payload, now, project_id),
+            )
+        conn.commit()
+    return get_project(project_id)
+
+
+def update_project_p0_verification(
+    project_id: str,
+    p0_verification: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """
+    Persists 4-tier P0 verification chip states (grey/green/orange/red) and saved
+    preamble frame section coverage onto `projects.p0_verification_json`.
+    """
+    if not project_id or not isinstance(p0_verification, dict):
+        return None
+    proj = get_project(project_id)
+    if not proj:
+        return None
+
+    now = datetime.now().isoformat()
+    merged = {**(proj.get("p0_verification") or {}), **p0_verification, "updated_at": now}
+    with get_connection() as conn:
+        c = conn.cursor()
+        try:
+            c.execute(
+                "UPDATE projects SET p0_verification_json = ?, updated_at = ? WHERE id = ?;",
+                (json.dumps(merged), now, project_id),
+            )
+        except sqlite3.OperationalError:
+            init_db()
+            c.execute(
+                "UPDATE projects SET p0_verification_json = ?, updated_at = ? WHERE id = ?;",
+                (json.dumps(merged), now, project_id),
             )
         conn.commit()
     return get_project(project_id)

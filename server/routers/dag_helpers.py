@@ -1489,6 +1489,13 @@ async def execute_dag_group_markdown_file_change(
                 "actual": f"{len(detected_files)} markdown parts inspected ({part_label}){metrics_summary}",
             },
         })
+        pms_summary = list(
+            (state.dag_state.get("nodes", {}).get("part_metadata_scan") or {}).get("p0_parts_summary")
+            or (state.dag_state.get("nodes", {}).get("part_metadata_scan") or {}).get("parts_metadata")
+            or predetermined
+            or []
+        )
+        mfc_group["p0_parts_summary"] = pms_summary
         mfc_group["status"] = "completed" if passed else "warning"
         mfc_group["progress"] = {
             "percent": 100,

@@ -7,8 +7,8 @@
   "bundle_started_at_iso": "2026-12-14T20:48:00.738",
   "bundle_ended_at_ms": null,
   "bundle_ended_at_iso": null,
-  "updated_at_ms": 1797310849455,
-  "updated_at_iso": "2026-12-14T21:00:49.455",
+  "updated_at_ms": 1797314598845,
+  "updated_at_iso": "2026-12-14T22:03:18.845",
   "parts": {
     "3": {
       "part_number": 3,
@@ -20,12 +20,12 @@
       "part_ended_at_ms": null,
       "part_ended_at_iso": null,
       "total_active_ms": 0,
-      "total_delay_ms": 2,
+      "total_delay_ms": 4,
       "loop_count": 0,
       "successful_loops": 0,
       "failed_loops": 0,
       "slow_loops": 0,
-      "issue_count": 2,
+      "issue_count": 4,
       "last_line": 0,
       "target_lines": 0,
       "sessions": [],
@@ -65,12 +65,48 @@
           "status": "error",
           "error_reason": null,
           "details": {}
+        },
+        {
+          "process_name": "PART_SWITCH_DEVICE",
+          "part_number": 3,
+          "file_name": "InsuranceApp_impact_part3.md",
+          "project_id": "proj_part3",
+          "started_at_ms": 1797313879702,
+          "started_at_iso": "2026-12-14T21:51:19.702",
+          "ended_at_ms": 1797313879702,
+          "ended_at_iso": "2026-12-14T21:51:19.702",
+          "duration_ms": 1,
+          "duration_formatted": "1ms",
+          "expected_ms": 12000,
+          "delay_ms": 0,
+          "exceeded_expected": false,
+          "status": "error",
+          "error_reason": null,
+          "details": {}
+        },
+        {
+          "process_name": "PART_SWITCH_DEVICE",
+          "part_number": 3,
+          "file_name": "InsuranceApp_impact_part3.md",
+          "project_id": "proj_part3",
+          "started_at_ms": 1797314439369,
+          "started_at_iso": "2026-12-14T22:00:39.369",
+          "ended_at_ms": 1797314439369,
+          "ended_at_iso": "2026-12-14T22:00:39.369",
+          "duration_ms": 1,
+          "duration_formatted": "1ms",
+          "expected_ms": 12000,
+          "delay_ms": 0,
+          "exceeded_expected": false,
+          "status": "error",
+          "error_reason": null,
+          "details": {}
         }
       ]
     },
     "1": {
       "part_number": 1,
-      "file_name": "InsuranceApp_impact_part1.md",
+      "file_name": "InsuranceApp_part1.md",
       "project_id": "",
       "status": "pending",
       "part_started_at_ms": null,
@@ -107,6 +143,69 @@
           "details": {
             "attempts": 1,
             "codescan_index_count": 0
+          }
+        },
+        {
+          "process_name": "P0_PART_METADATA_SCAN",
+          "part_number": 1,
+          "file_name": "InsuranceApp_impact_part1.md",
+          "project_id": "",
+          "started_at_ms": 1797313869912,
+          "started_at_iso": "2026-12-14T21:51:09.912",
+          "ended_at_ms": 1797313869912,
+          "ended_at_iso": "2026-12-14T21:51:09.912",
+          "duration_ms": 1,
+          "duration_formatted": "1ms",
+          "expected_ms": 20000,
+          "delay_ms": 0,
+          "exceeded_expected": false,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "attempts": 1,
+            "codescan_index_count": 0
+          }
+        },
+        {
+          "process_name": "P0_PART_METADATA_SCAN",
+          "part_number": 1,
+          "file_name": "InsuranceApp_impact_part1.md",
+          "project_id": "",
+          "started_at_ms": 1797314435439,
+          "started_at_iso": "2026-12-14T22:00:35.439",
+          "ended_at_ms": 1797314435439,
+          "ended_at_iso": "2026-12-14T22:00:35.439",
+          "duration_ms": 1,
+          "duration_formatted": "1ms",
+          "expected_ms": 20000,
+          "delay_ms": 0,
+          "exceeded_expected": false,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "attempts": 1,
+            "codescan_index_count": 0
+          }
+        },
+        {
+          "process_name": "P0_PART_METADATA_SCAN",
+          "part_number": 1,
+          "file_name": "InsuranceApp_part1.md",
+          "project_id": "",
+          "started_at_ms": 1797314598831,
+          "started_at_iso": "2026-12-14T22:03:18.831",
+          "ended_at_ms": 1797314598845,
+          "ended_at_iso": "2026-12-14T22:03:18.845",
+          "duration_ms": 14,
+          "duration_formatted": "14ms",
+          "expected_ms": 20000,
+          "delay_ms": 0,
+          "exceeded_expected": false,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "attempts": 1,
+            "codescan_index_count": 2
           }
         }
       ]
@@ -151,6 +250,48 @@
             "attempts": 3,
             "codescan_index_count": 0
           }
+        },
+        {
+          "process_name": "P0_PART_METADATA_SCAN",
+          "part_number": 2,
+          "file_name": "InsuranceApp_impact_part2.md",
+          "project_id": "",
+          "started_at_ms": 1797313870121,
+          "started_at_iso": "2026-12-14T21:51:10.121",
+          "ended_at_ms": 1797313870121,
+          "ended_at_iso": "2026-12-14T21:51:10.121",
+          "duration_ms": 1,
+          "duration_formatted": "1ms",
+          "expected_ms": 20000,
+          "delay_ms": 0,
+          "exceeded_expected": false,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "attempts": 3,
+            "codescan_index_count": 0
+          }
+        },
+        {
+          "process_name": "P0_PART_METADATA_SCAN",
+          "part_number": 2,
+          "file_name": "InsuranceApp_impact_part2.md",
+          "project_id": "",
+          "started_at_ms": 1797314435499,
+          "started_at_iso": "2026-12-14T22:00:35.499",
+          "ended_at_ms": 1797314435499,
+          "ended_at_iso": "2026-12-14T22:00:35.499",
+          "duration_ms": 1,
+          "duration_formatted": "1ms",
+          "expected_ms": 20000,
+          "delay_ms": 0,
+          "exceeded_expected": false,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "attempts": 3,
+            "codescan_index_count": 0
+          }
         }
       ]
     }
@@ -179,6 +320,44 @@
     {
       "timestamp_ms": 1797310849455,
       "timestamp_iso": "2026-12-14T21:00:49.455",
+      "bundle_id": "bundle_insuranceapp",
+      "part_number": 3,
+      "file_name": "InsuranceApp_impact_part3.md",
+      "project_id": "proj_part3",
+      "loop_index": null,
+      "process_name": "PART_SWITCH_DEVICE",
+      "node_id": null,
+      "category": "process_error",
+      "severity": "error",
+      "actual_ms": 1,
+      "expected_ms": 12000,
+      "delay_ms": 1,
+      "delay_formatted": "1ms",
+      "issue_summary": "PART_SWITCH_DEVICE failed (1ms): error",
+      "optimization_hint": "Check ADB/Teams focus or folder navigation delay during interactive part switch."
+    },
+    {
+      "timestamp_ms": 1797313879702,
+      "timestamp_iso": "2026-12-14T21:51:19.702",
+      "bundle_id": "bundle_insuranceapp",
+      "part_number": 3,
+      "file_name": "InsuranceApp_impact_part3.md",
+      "project_id": "proj_part3",
+      "loop_index": null,
+      "process_name": "PART_SWITCH_DEVICE",
+      "node_id": null,
+      "category": "process_error",
+      "severity": "error",
+      "actual_ms": 1,
+      "expected_ms": 12000,
+      "delay_ms": 1,
+      "delay_formatted": "1ms",
+      "issue_summary": "PART_SWITCH_DEVICE failed (1ms): error",
+      "optimization_hint": "Check ADB/Teams focus or folder navigation delay during interactive part switch."
+    },
+    {
+      "timestamp_ms": 1797314439369,
+      "timestamp_iso": "2026-12-14T22:00:39.369",
       "bundle_id": "bundle_insuranceapp",
       "part_number": 3,
       "file_name": "InsuranceApp_impact_part3.md",

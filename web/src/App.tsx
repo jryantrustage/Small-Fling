@@ -12,7 +12,8 @@ import { FlowDag } from './FlowDag';
 import { useConfirm, Modal } from './ConfirmModal';
 import type {
   ProjectData, ProjectBundleGroup, LineData, FrameData, RecaptureItem, TokenStats, FrameBoundingBoxes, AlignmentData, DeviceInfoData,
-  DeviceProfile, DeviceHardwareSpecs, DesktopVerificationInfo, MultipartBundleState, CodescanIndexEntry, CodescanIndexSummary
+  DeviceProfile, DeviceHardwareSpecs, DesktopVerificationInfo, MultipartBundleState, CodescanIndexEntry, CodescanIndexSummary,
+  DirectoryStructureData, P0PartVerificationData
 } from './types';
 import { PartCodescanFilesList } from './components/sidebar/PartCodescanFilesList';
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
@@ -25,7 +26,7 @@ import { useAgoTimer } from './hooks/useAgoTimer';
 import { AiPerformancePromptModal } from './components/dag/AiPerformancePromptModal';
 import { CapturedFramesReportModal } from './components/frames/CapturedFramesReportModal';
 import { OcrDiagnosticsReportModal } from './components/ocr/OcrDiagnosticsReportModal';
-import { NODES_METADATA, type PerformanceDiagnosis, type CrossSurfaceInspectorTarget, type CrossSurfaceAnalyzerTarget, type CrossSurfaceLineSync, type OcrAndCorrectionScores } from './types/dag';
+import { NODES_METADATA, type DagStatusData, type PerformanceDiagnosis, type CrossSurfaceInspectorTarget, type CrossSurfaceAnalyzerTarget, type CrossSurfaceLineSync, type OcrAndCorrectionScores } from './types/dag';
 import { discernNodePerformance } from './utils/dagDiagnostics';
 import { Dag4OcrFullInspectorModal } from './components/dag/Dag4OcrFullInspectorModal';
 import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
@@ -894,18 +895,155 @@ function AppContent() {
   }, []);
 
   const [expandedPartKeys, setExpandedPartKeys] = useState<Set<string>>(new Set());
+  const manuallyCollapsedPartKeysRef = useRef<Set<string>>(new Set());
+  const multipartStateRef = useRef(multipartState);
+  useEffect(() => { multipartStateRef.current = multipartState; }, [multipartState]);
+  const [dagP0PartsByNum, setDagP0PartsByNum] = useState<Record<number, any>>({});
+  const lastP0ActiveRunRef = useRef<boolean>(false);
+
   const togglePartExpanded = useCallback((partKey: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
     setExpandedPartKeys(prev => {
       const next = new Set(prev);
       if (next.has(partKey)) {
         next.delete(partKey);
+        manuallyCollapsedPartKeysRef.current.add(partKey);
       } else {
         next.add(partKey);
+        manuallyCollapsedPartKeysRef.current.delete(partKey);
       }
       return next;
     });
   }, []);
+
+  const autoExpandPartChevrons = useCallback((target: { bundleId?: string | null; partNumber?: number | null; projectId?: string | null }) => {
+    const pno = Number(target.partNumber || 0);
+    const resolvedBundleId = String(
+      target.bundleId ||
+      activeProjectRef.current?.bundle_id ||
+      multipartStateRef.current?.bundle_id ||
+      ''
+    ).trim();
+    const resolvedProjectId = String(target.projectId || '').trim();
+    const candidateKeys: string[] = [];
+    if (resolvedBundleId && pno > 0) {
+      candidateKeys.push(`bundle_${resolvedBundleId}_part_${pno}`);
+    }
+    if (resolvedProjectId) {
+      candidateKeys.push(`single_${resolvedProjectId}`);
+    }
+    if (candidateKeys.length === 0) return;
+
+    if (resolvedBundleId) {
+      setExpandedBundleIds(prev => {
+        if (prev.has(resolvedBundleId)) return prev;
+        const next = new Set(prev);
+        next.add(resolvedBundleId);
+        return next;
+      });
+    }
+    setExpandedPartKeys(prev => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const k of candidateKeys) {
+        if (!manuallyCollapsedPartKeysRef.current.has(k) && !next.has(k)) {
+          next.add(k);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const syncAutoExpandFromDag = useCallback((dagObj: any) => {
+    if (!dagObj || typeof dagObj !== 'object') return;
+    const mfcStatus = dagObj?.groups?.markdown_file_change?.status;
+    const isP0Active = mfcStatus === 'active' || mfcStatus === 'running';
+    if (isP0Active && !lastP0ActiveRunRef.current) {
+      manuallyCollapsedPartKeysRef.current.clear();
+    }
+    lastP0ActiveRunRef.current = isP0Active;
+
+    const pmsNode = dagObj?.nodes?.part_metadata_scan || {};
+    const dsNode = dagObj?.nodes?.part_directory_structure || {};
+    const idxNode = dagObj?.nodes?.part_codescan_index || {};
+    const mfcGroup = dagObj?.groups?.markdown_file_change || {};
+
+    const pmsRows: any[] = Array.isArray(mfcGroup.p0_parts_summary) && mfcGroup.p0_parts_summary.length > 0
+      ? mfcGroup.p0_parts_summary
+      : Array.isArray(pmsNode.p0_parts_summary) && pmsNode.p0_parts_summary.length > 0
+      ? pmsNode.p0_parts_summary
+      : Array.isArray(pmsNode.parts_metadata)
+      ? pmsNode.parts_metadata
+      : [];
+    const dsRows: any[] = Array.isArray(dsNode.parts_directory_structure) ? dsNode.parts_directory_structure : [];
+    const idxRows: any[] = Array.isArray(idxNode.parts_index_summary) ? idxNode.parts_index_summary : [];
+
+    if (pmsRows.length > 0 || dsRows.length > 0 || idxRows.length > 0) {
+      setDagP0PartsByNum(prev => {
+        const merged: Record<number, any> = { ...prev };
+        for (const row of pmsRows) {
+          const pno = Number(row?.part_number || 0);
+          if (pno > 0) {
+            merged[pno] = { ...(merged[pno] || {}), ...row };
+          }
+        }
+        for (const dsRow of dsRows) {
+          const pno = Number(dsRow?.part_number || 0);
+          if (pno > 0) {
+            merged[pno] = {
+              ...(merged[pno] || {}),
+              directory_structure: {
+                ...(merged[pno]?.directory_structure || {}),
+                has_directory_structure: Boolean(dsRow.has_directory_structure || dsRow.dir_file_count > 0),
+                file_count: Number(dsRow.dir_file_count || dsRow.file_ranges?.length || 0),
+                ranged_file_count: Number(dsRow.ranged_file_count || 0),
+                raw_tree: dsRow.raw_tree || merged[pno]?.directory_structure?.raw_tree || '',
+                file_ranges: Array.isArray(dsRow.file_ranges) && dsRow.file_ranges.length > 0
+                  ? dsRow.file_ranges
+                  : merged[pno]?.directory_structure?.file_ranges || [],
+                verification_status: dsRow.verification_status || merged[pno]?.directory_structure?.verification_status,
+                match_pct: dsRow.match_pct ?? merged[pno]?.directory_structure?.match_pct,
+              },
+            };
+          }
+        }
+        for (const idxRow of idxRows) {
+          const pno = Number(idxRow?.part_number || 0);
+          if (pno > 0) {
+            merged[pno] = {
+              ...(merged[pno] || {}),
+              p0_verification: idxRow.p0_verification || merged[pno]?.p0_verification,
+              codescan_index: Array.isArray(idxRow.entries) && idxRow.entries.length > 0
+                ? idxRow.entries
+                : merged[pno]?.codescan_index,
+              preamble_frames_saved: Number(idxRow.preamble_frames_saved ?? merged[pno]?.preamble_frames_saved ?? 0),
+            };
+          }
+        }
+        return merged;
+      });
+    }
+
+    // Auto-flip chevrons (> -> v) for every part that completed Directory Structure OCR intake (Node 0c)
+    for (const dsRow of dsRows) {
+      const pno = Number(dsRow?.part_number || 0);
+      const hasFiles = Number(dsRow?.dir_file_count || 0) > 0 || (Array.isArray(dsRow?.file_ranges) && dsRow.file_ranges.length > 0);
+      if (pno > 0 && hasFiles) {
+        autoExpandPartChevrons({
+          bundleId: dsRow.bundle_id,
+          partNumber: pno,
+          projectId: dsRow.project_id,
+        });
+      }
+    }
+  }, [autoExpandPartChevrons]);
+
+  const handleDagStatusChange = useCallback((status: DagStatusData) => {
+    if (status?.dag) {
+      syncAutoExpandFromDag(status.dag);
+    }
+  }, [syncAutoExpandFromDag]);
 
   const [expandedStripPartNum, setExpandedStripPartNum] = useState<number | null>(null);
   const [verifyingCodescanProjectId, setVerifyingCodescanProjectId] = useState<string | null>(null);
@@ -3205,6 +3343,9 @@ function AppContent() {
               data: { key_event: k }
             }]);
           } else if (msg.type === 'dag_updated') {
+            if (msg.dag) {
+              syncAutoExpandFromDag(msg.dag);
+            }
             if (msg.dag && typeof msg.dag.headless_mode === 'boolean') {
               setHeadlessMode(msg.dag.headless_mode);
             }
@@ -3288,38 +3429,177 @@ function AppContent() {
               setStreamKey(Date.now());
               fetchData();
             }
+          } else if (msg.type === 'part_directory_structure_updated') {
+            const targetPid = msg.project_id;
+            const targetPno = Number(msg.part_number || 0);
+            const targetBundleId = msg.bundle_id;
+            const nextDs: DirectoryStructureData | undefined = msg.directory_structure;
+            const seededIdx: CodescanIndexEntry[] | undefined = Array.isArray(msg.codescan_index) ? msg.codescan_index : undefined;
+            const seededSum: CodescanIndexSummary | undefined = msg.codescan_index_summary;
+
+            if (Array.isArray(msg.projects)) {
+              msg.projects.forEach((p: any) => {
+                if (p?.id) deletedProjectIdsRef.current.delete(p.id);
+              });
+              setProjects(msg.projects.filter((item: any) => item && !deletedProjectIdsRef.current.has(item.id)));
+            } else if (targetPid && nextDs) {
+              setProjects(prev =>
+                prev.map(p => {
+                  if (p.id !== targetPid) return p;
+                  const hasPopulatedIdx = Array.isArray(p.codescan_index) && p.codescan_index.some(e => e.index_populated !== false);
+                  return {
+                    ...p,
+                    directory_structure: nextDs,
+                    codescan_index: !hasPopulatedIdx && seededIdx && seededIdx.length > 0 ? seededIdx : p.codescan_index,
+                    codescan_index_summary: !hasPopulatedIdx && seededSum ? seededSum : p.codescan_index_summary,
+                  };
+                })
+              );
+            }
+            if (targetPid && nextDs) {
+              setActiveProject(prev => {
+                if (!prev || prev.id !== targetPid) return prev;
+                const hasPopulatedIdx = Array.isArray(prev.codescan_index) && prev.codescan_index.some(e => e.index_populated !== false);
+                return {
+                  ...prev,
+                  directory_structure: nextDs,
+                  codescan_index: !hasPopulatedIdx && seededIdx && seededIdx.length > 0 ? seededIdx : prev.codescan_index,
+                  codescan_index_summary: !hasPopulatedIdx && seededSum ? seededSum : prev.codescan_index_summary,
+                };
+              });
+            }
+            if (targetPno > 0 && nextDs) {
+              setDagP0PartsByNum(prev => ({
+                ...prev,
+                [targetPno]: {
+                  ...(prev[targetPno] || {}),
+                  directory_structure: nextDs,
+                  codescan_index:
+                    prev[targetPno]?.codescan_index?.some((e: any) => e.index_populated !== false)
+                      ? prev[targetPno].codescan_index
+                      : seededIdx || prev[targetPno]?.codescan_index,
+                },
+              }));
+              setMultipartState(prev => {
+                if (!Array.isArray(prev.predetermined_parts) || prev.predetermined_parts.length === 0) return prev;
+                return {
+                  ...prev,
+                  predetermined_parts: prev.predetermined_parts.map(pt => {
+                    if (Number(pt.part_number || 0) !== targetPno) return pt;
+                    const hasPopulatedIdx = Array.isArray(pt.codescan_index) && pt.codescan_index.some(e => e.index_populated !== false);
+                    return {
+                      ...pt,
+                      directory_structure: nextDs,
+                      directory_structure_file_count: Number(nextDs.file_count ?? nextDs.file_ranges?.length ?? 0),
+                      codescan_index: !hasPopulatedIdx && seededIdx && seededIdx.length > 0 ? seededIdx : pt.codescan_index,
+                      codescan_index_summary: !hasPopulatedIdx && seededSum ? seededSum : pt.codescan_index_summary,
+                    };
+                  }),
+                };
+              });
+            }
+            // Immediately flip part chevron > -> v upon Directory Structure OCR intake completion!
+            if (
+              msg.auto_expand_chevron !== false &&
+              ((Array.isArray(msg.file_ranges) && msg.file_ranges.length > 0) ||
+                Number(nextDs?.file_count || 0) > 0 ||
+                (seededIdx && seededIdx.length > 0))
+            ) {
+              autoExpandPartChevrons({
+                bundleId: targetBundleId,
+                partNumber: targetPno,
+                projectId: targetPid,
+              });
+            }
           } else if (msg.type === 'codescan_index_updated') {
             const targetPid = msg.project_id;
+            const targetPno = Number(msg.part_number || 0);
             const nextIdx: CodescanIndexEntry[] | undefined = Array.isArray(msg.codescan_index) ? msg.codescan_index : undefined;
             const nextSum: CodescanIndexSummary | undefined = msg.codescan_index_summary;
+            const nextP0Ver: P0PartVerificationData | undefined = msg.p0_verification;
+            const nextDs: DirectoryStructureData | undefined = msg.directory_structure;
+            const nextFrameCount: number | undefined = typeof msg.frame_count === 'number' ? msg.frame_count : undefined;
             if (msg.multipart_state) {
               setMultipartState(msg.multipart_state);
+            } else if (targetPno > 0 && (nextIdx || nextP0Ver || nextDs)) {
+              setMultipartState(prev => {
+                if (!Array.isArray(prev.predetermined_parts) || prev.predetermined_parts.length === 0) return prev;
+                return {
+                  ...prev,
+                  predetermined_parts: prev.predetermined_parts.map(pt =>
+                    Number(pt.part_number || 0) === targetPno
+                      ? {
+                          ...pt,
+                          ...(nextIdx ? { codescan_index: nextIdx, codescan_index_summary: nextSum } : {}),
+                          ...(nextDs ? { directory_structure: nextDs } : {}),
+                          ...(nextP0Ver ? { p0_verification: nextP0Ver } : {}),
+                          ...(nextFrameCount !== undefined ? { frame_count: nextFrameCount } : {}),
+                        }
+                      : pt
+                  ),
+                };
+              });
             }
-            if (targetPid && nextIdx) {
+            if (targetPno > 0 && (nextIdx || nextP0Ver || nextDs)) {
+              setDagP0PartsByNum(prev => ({
+                ...prev,
+                [targetPno]: {
+                  ...(prev[targetPno] || {}),
+                  ...(nextIdx ? { codescan_index: nextIdx } : {}),
+                  ...(nextDs ? { directory_structure: nextDs } : {}),
+                  ...(nextP0Ver ? { p0_verification: nextP0Ver } : {}),
+                  ...(nextFrameCount !== undefined ? { preamble_frames_saved: nextFrameCount } : {}),
+                },
+              }));
+            }
+            if (targetPid && (nextIdx || nextP0Ver || nextDs)) {
               setProjects(prev =>
                 prev.map(p =>
                   p.id === targetPid
-                    ? { ...p, codescan_index: nextIdx, codescan_index_summary: nextSum }
+                    ? {
+                        ...p,
+                        ...(nextIdx ? { codescan_index: nextIdx, codescan_index_summary: nextSum } : {}),
+                        ...(nextDs ? { directory_structure: nextDs } : {}),
+                        ...(nextP0Ver ? { p0_verification: nextP0Ver } : {}),
+                        ...(nextFrameCount !== undefined ? { frame_count: nextFrameCount } : {}),
+                      }
                     : p
                 )
               );
               setActiveProject(prev =>
                 prev && prev.id === targetPid
-                  ? { ...prev, codescan_index: nextIdx, codescan_index_summary: nextSum }
+                  ? {
+                      ...prev,
+                      ...(nextIdx ? { codescan_index: nextIdx, codescan_index_summary: nextSum } : {}),
+                      ...(nextDs ? { directory_structure: nextDs } : {}),
+                      ...(nextP0Ver ? { p0_verification: nextP0Ver } : {}),
+                      ...(nextFrameCount !== undefined ? { frame_count: nextFrameCount } : {}),
+                    }
                   : prev
               );
-              setTelemetry(prev => {
-                const curActiveId = activeProjectRef.current?.id;
-                if (curActiveId && curActiveId !== targetPid) {
-                  return prev;
-                }
-                return {
-                  ...prev,
-                  codescan_index: nextIdx,
-                  codescan_index_summary: nextSum,
-                  codescan_index_project_id: targetPid,
-                };
-              });
+              if (nextIdx) {
+                setTelemetry(prev => {
+                  const curActiveId = activeProjectRef.current?.id;
+                  if (curActiveId && curActiveId !== targetPid) {
+                    return prev;
+                  }
+                  return {
+                    ...prev,
+                    codescan_index: nextIdx,
+                    codescan_index_summary: nextSum,
+                    codescan_index_project_id: targetPid,
+                  };
+                });
+              }
+              if (Array.isArray(msg.saved_frames) && msg.saved_frames.length > 0 && activeProjectRef.current?.id === targetPid) {
+                setFrames(prev => {
+                  const byId = new Map(prev.map(f => [f.frame_id, f]));
+                  for (const sf of msg.saved_frames) {
+                    if (sf?.frame_id) byId.set(sf.frame_id, sf);
+                  }
+                  return Array.from(byId.values()).sort((a, b) => (a.page_index || 0) - (b.page_index || 0));
+                });
+              }
             }
           } else if (msg.type === 'config_updated') {
             if (typeof msg.auto_enter_pin === 'boolean') setAutoEnterPin(msg.auto_enter_pin);
@@ -4134,6 +4414,7 @@ function AppContent() {
         currentPage={telemetry.current_page || frames.length || 1}
         isOrchestrating={Boolean(telemetry.phase?.startsWith('DAG_') || projectInitProgress?.status === 'running' || isCaptureLoopRunning)}
         onRefresh={fetchData}
+        onDagStatusChange={handleDagStatusChange}
         selectedDag={selectedDag}
         onSelectDag={setSelectedDag}
         selectedNodeId={selectedNodeId}
@@ -4488,9 +4769,35 @@ function AppContent() {
                       entries={activeStripEntries}
                       summary={activeStripProject?.codescan_index_summary || activeStripExpandedPart.codescan_index_summary}
                       partNumber={activeStripExpandedPart.part_number}
+                      totalParts={multipartState.total_parts || uniqueStripParts.length}
                       projectId={activeStripProject?.id}
                       isVerifying={Boolean(activeStripProject?.id && verifyingCodescanProjectId === activeStripProject.id)}
                       onVerifyNow={handleVerifyPartCodescanIndex}
+                      partHeader={activeStripProject?.part_header || dagP0PartsByNum[activeStripExpandedPart.part_number]}
+                      directoryStructure={
+                        activeStripProject?.directory_structure ||
+                        activeStripExpandedPart.directory_structure ||
+                        dagP0PartsByNum[activeStripExpandedPart.part_number]?.directory_structure
+                      }
+                      p0Verification={
+                        activeStripProject?.p0_verification ||
+                        activeStripExpandedPart.p0_verification ||
+                        dagP0PartsByNum[activeStripExpandedPart.part_number]?.p0_verification
+                      }
+                      frameCount={
+                        activeStripProject?.frame_count ??
+                        activeStripExpandedPart.frame_count ??
+                        dagP0PartsByNum[activeStripExpandedPart.part_number]?.preamble_frames_saved
+                      }
+                      partStats={{
+                        files_in_part: activeStripProject?.files_in_part ?? activeStripExpandedPart.files_in_part,
+                        total_project_files: activeStripProject?.total_project_files ?? activeStripExpandedPart.total_project_files,
+                        part_size_kb: activeStripProject?.part_size_kb ?? activeStripExpandedPart.part_size_kb,
+                        declared_lines: activeStripProject?.declared_lines ?? activeStripExpandedPart.declared_lines,
+                        declared_chars: activeStripProject?.declared_chars ?? activeStripExpandedPart.declared_chars,
+                        file_name: activeStripProject?.part_file_name ?? activeStripExpandedPart.file_name,
+                        header_verified: activeStripExpandedPart.header_verified,
+                      }}
                     />
                   )}
                 </div>
@@ -4862,6 +5169,13 @@ function AppContent() {
                               const telemetryMatchesPart =
                                 isPartSelected &&
                                 (!(telemetry as any)?.codescan_index_project_id || (telemetry as any).codescan_index_project_id === part.id);
+                              const dagP0Row =
+                                dagP0PartsByNum[partNum] &&
+                                (group.is_active ||
+                                  dagP0PartsByNum[partNum].project_id === part.id ||
+                                  dagP0PartsByNum[partNum].bundle_id === group.bundle_id)
+                                  ? dagP0PartsByNum[partNum]
+                                  : undefined;
                               const livePartIndex: CodescanIndexEntry[] = (
                                 (telemetryMatchesPart && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
                                   ? (telemetry as any).codescan_index
@@ -4871,6 +5185,9 @@ function AppContent() {
                                   : null) ||
                                 (Array.isArray(predPt?.codescan_index) && predPt.codescan_index.length > 0
                                   ? predPt.codescan_index
+                                  : null) ||
+                                (Array.isArray(dagP0Row?.codescan_index) && dagP0Row.codescan_index.length > 0
+                                  ? dagP0Row.codescan_index
                                   : null) ||
                                 []
                               );
@@ -5030,9 +5347,35 @@ function AppContent() {
                                         entries={livePartIndex}
                                         summary={livePartIndexSummary}
                                         partNumber={partNum}
+                                        totalParts={expectedTotal}
                                         projectId={part.id}
                                         isVerifying={verifyingCodescanProjectId === part.id}
                                         onVerifyNow={handleVerifyPartCodescanIndex}
+                                        partHeader={part.part_header || dagP0Row}
+                                        directoryStructure={
+                                          part.directory_structure ||
+                                          predPt?.directory_structure ||
+                                          dagP0Row?.directory_structure
+                                        }
+                                        p0Verification={
+                                          part.p0_verification ||
+                                          predPt?.p0_verification ||
+                                          dagP0Row?.p0_verification
+                                        }
+                                        frameCount={
+                                          part.frame_count ??
+                                          predPt?.frame_count ??
+                                          dagP0Row?.preamble_frames_saved
+                                        }
+                                        partStats={{
+                                          files_in_part: part.files_in_part ?? predPt?.files_in_part,
+                                          total_project_files: part.total_project_files ?? predPt?.total_project_files,
+                                          part_size_kb: part.part_size_kb ?? predPt?.part_size_kb,
+                                          declared_lines: part.declared_lines ?? predPt?.declared_lines,
+                                          declared_chars: part.declared_chars ?? predPt?.declared_chars,
+                                          file_name: partFileLabel,
+                                          header_verified: Boolean(part.part_header || predPt?.header_verified),
+                                        }}
                                       />
                                     )}
                                   </div>
@@ -5041,10 +5384,25 @@ function AppContent() {
 
                               const queuedFileName = predPt?.file_name || `${group.bundle_name}_part${partNum}.md`;
                               const isQueuedPartActive = (group.is_active && partNum === curActivePartNum) || predPt?.status === 'scanning';
-                              const queuedStatus = isQueuedPartActive ? 'scanning' : (predPt?.status || 'pending');
+                              const queuedRawStatus = predPt?.status || 'pending';
+                              const queuedStatus = isQueuedPartActive
+                                ? 'scanning'
+                                : (queuedRawStatus === 'completed' && !predPt?.header_verified && !(predPt?.files_in_part && predPt.files_in_part > 0))
+                                ? 'pending'
+                                : queuedRawStatus;
                               const queuedExpandKey = `bundle_${group.bundle_id}_part_${partNum}`;
                               const isQueuedExpanded = expandedPartKeys.has(queuedExpandKey);
-                              const queuedIndexEntries: CodescanIndexEntry[] = Array.isArray(predPt?.codescan_index) ? predPt.codescan_index : [];
+                              const queuedDagP0Row =
+                                dagP0PartsByNum[partNum] &&
+                                (group.is_active || dagP0PartsByNum[partNum].bundle_id === group.bundle_id)
+                                  ? dagP0PartsByNum[partNum]
+                                  : undefined;
+                              const queuedIndexEntries: CodescanIndexEntry[] =
+                                (Array.isArray(predPt?.codescan_index) && predPt.codescan_index.length > 0
+                                  ? predPt.codescan_index
+                                  : Array.isArray(queuedDagP0Row?.codescan_index)
+                                  ? queuedDagP0Row.codescan_index
+                                  : []);
                               return (
                                 <div
                                   key={`queued_part_${partNum}`}
@@ -5160,6 +5518,29 @@ function AppContent() {
                                     entries={queuedIndexEntries}
                                     summary={predPt?.codescan_index_summary}
                                     partNumber={partNum}
+                                    totalParts={expectedTotal}
+                                    partHeader={queuedDagP0Row}
+                                    directoryStructure={
+                                      predPt?.directory_structure ||
+                                      queuedDagP0Row?.directory_structure
+                                    }
+                                    p0Verification={
+                                      predPt?.p0_verification ||
+                                      queuedDagP0Row?.p0_verification
+                                    }
+                                    frameCount={
+                                      predPt?.frame_count ??
+                                      queuedDagP0Row?.preamble_frames_saved
+                                    }
+                                    partStats={{
+                                      files_in_part: predPt?.files_in_part,
+                                      total_project_files: predPt?.total_project_files,
+                                      part_size_kb: predPt?.part_size_kb,
+                                      declared_lines: predPt?.declared_lines,
+                                      declared_chars: predPt?.declared_chars,
+                                      file_name: queuedFileName,
+                                      header_verified: predPt?.header_verified,
+                                    }}
                                   />
                                 )}
                               </div>
@@ -5286,9 +5667,29 @@ function AppContent() {
                         entries={singleCodescanIndex}
                         summary={singleCodescanSummary}
                         partNumber={p.part_number || 1}
+                        totalParts={p.total_parts || 1}
                         projectId={p.id}
                         isVerifying={verifyingCodescanProjectId === p.id}
                         onVerifyNow={handleVerifyPartCodescanIndex}
+                        partHeader={p.part_header || (isSingleActive ? dagP0PartsByNum[p.part_number || 1] : undefined)}
+                        directoryStructure={
+                          p.directory_structure ||
+                          (isSingleActive ? dagP0PartsByNum[p.part_number || 1]?.directory_structure : undefined)
+                        }
+                        p0Verification={
+                          p.p0_verification ||
+                          (isSingleActive ? dagP0PartsByNum[p.part_number || 1]?.p0_verification : undefined)
+                        }
+                        frameCount={p.frame_count ?? (isSingleActive ? dagP0PartsByNum[p.part_number || 1]?.preamble_frames_saved : undefined)}
+                        partStats={{
+                          files_in_part: p.files_in_part ?? p.declared_files_in_part,
+                          total_project_files: p.total_project_files,
+                          part_size_kb: p.part_size_kb ?? p.declared_part_size_kb,
+                          declared_lines: p.declared_lines ?? p.declared_part_lines,
+                          declared_chars: p.declared_chars ?? p.declared_part_chars,
+                          file_name: p.part_file_name || p.name,
+                          header_verified: Boolean(p.part_header),
+                        }}
                       />
                     )}
                   </div>

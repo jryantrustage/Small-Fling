@@ -822,4 +822,429 @@ test.describe('Left Sidebar CODESCAN_INDEX Expandable Part Chips & Live VFS Veri
     await expect(idxInspector).toContainText('9→9');
     await expect(idxInspector).toContainText('MATCHED');
   });
+
+  test('auto-flips chevron (> to v) on DirTree OCR intake, merges index into same file node, and displays 4-color P0 chips (grey/green/orange/red)', async ({ page }) => {
+    const bundleId = 'bundle_insuranceapp';
+    const part1Initial = {
+      id: 'proj_ins_p1',
+      name: 'InsuranceApp_part1.md',
+      description: 'Part 1 of 4',
+      target_total_lines: 300,
+      status: 'active',
+      is_active: 1,
+      created_at: '2026-12-14T21:30:00Z',
+      updated_at: '2026-12-14T21:30:00Z',
+      frame_count: 0,
+      line_count: 0,
+      verified_lines: 0,
+      total_lines: 0,
+      bundle_id: bundleId,
+      bundle_name: 'InsuranceApp',
+      part_number: 1,
+      total_parts: 4,
+      part_file_name: 'InsuranceApp_part1.md',
+      is_bundle_part: true,
+      files_in_part: 2,
+      total_project_files: 8,
+      part_size_kb: 18.4,
+      declared_lines: 300,
+      declared_chars: 18800,
+      codescan_index: [],
+      codescan_index_summary: { total: 0, matched: 0, mismatch: 0, pending: 0, has_index: false },
+    };
+
+    const p0CompletedDagStatus = {
+      status: 'success',
+      dag: {
+        groups: {
+          markdown_file_change: {
+            id: 'markdown_file_change',
+            title: 'Bundle Detect & Preamble Capture',
+            nodes: ['markdown_file_change', 'part_metadata_scan', 'part_directory_structure', 'part_codescan_index'],
+            status: 'completed',
+            p0_parts_summary: [
+              // Part 1: 100% Matched -> GREEN
+              {
+                part_number: 1,
+                total_parts: 4,
+                file_name: 'InsuranceApp_part1.md',
+                files_in_part: 2,
+                total_project_files: 8,
+                part_size_kb: 18.4,
+                declared_lines: 300,
+                declared_chars: 18800,
+                preamble_frames_saved: 3,
+                preamble_sections_captured: ['header', 'directory_structure', 'codescan_index'],
+                overall_p0_status: 'matched',
+                header_status: 'matched',
+                header_match_pct: 100,
+                dir_tree_status: 'matched',
+                dir_tree_match_pct: 100,
+                codescan_index_status: 'matched',
+                codescan_index_match_pct: 100,
+                directory_structure: {
+                  has_directory_structure: true,
+                  file_count: 2,
+                  ranged_file_count: 2,
+                  raw_tree: '.\n└── InsuranceApp/\n    ├── src/App.ts [L92-L120]\n    └── src/api.ts [L125-L180]',
+                  file_ranges: [
+                    { path: 'InsuranceApp/src/App.ts', normalized_path: 'InsuranceApp/src/App.ts', short_name: 'App.ts', start_line: 92, end_line: 120, has_line_range: true },
+                    { path: 'InsuranceApp/src/api.ts', normalized_path: 'InsuranceApp/src/api.ts', short_name: 'api.ts', start_line: 125, end_line: 180, has_line_range: true },
+                  ],
+                  verification_status: 'matched',
+                  match_pct: 100,
+                },
+                codescan_index: [
+                  {
+                    file_number: 295,
+                    path: 'C:\\Projects\\InsuranceApp\\src\\App.ts',
+                    normalized_path: 'InsuranceApp/src/App.ts',
+                    short_name: 'App.ts',
+                    start_line: 92,
+                    end_line: 120,
+                    lines: 29,
+                    size: 1240,
+                    verification_status: 'pending',
+                    p0_verification_status: 'matched',
+                    p0_match_pct: 100,
+                    index_populated: true,
+                  },
+                ],
+              },
+              // Part 2: <100% Partial Match -> ORANGE
+              {
+                part_number: 2,
+                total_parts: 4,
+                file_name: 'InsuranceApp_part2.md',
+                files_in_part: 2,
+                total_project_files: 8,
+                part_size_kb: 14.2,
+                declared_lines: 240,
+                declared_chars: 14500,
+                preamble_frames_saved: 2,
+                preamble_sections_captured: ['header', 'directory_structure', 'codescan_index'],
+                overall_p0_status: 'partial',
+                header_status: 'partial',
+                header_match_pct: 75,
+                dir_tree_status: 'partial',
+                dir_tree_match_pct: 50,
+                codescan_index_status: 'partial',
+                codescan_index_match_pct: 60,
+                directory_structure: {
+                  has_directory_structure: true,
+                  file_count: 1,
+                  ranged_file_count: 1,
+                  file_ranges: [{ path: 'InsuranceApp/src/auth.ts', short_name: 'auth.ts', start_line: 50, end_line: 110, has_line_range: true }],
+                  verification_status: 'partial',
+                  match_pct: 50,
+                },
+                codescan_index: [
+                  {
+                    file_number: 297,
+                    path: 'C:\\Projects\\InsuranceApp\\src\\auth.ts',
+                    normalized_path: 'InsuranceApp/src/auth.ts',
+                    short_name: 'auth.ts',
+                    start_line: 55,
+                    end_line: 110,
+                    lines: 56,
+                    size: 2100,
+                    verification_status: 'pending',
+                    p0_verification_status: 'partial',
+                    p0_match_pct: 60,
+                    p0_mismatch_reasons: ['DirTree [L50-L110] != Index [L55-L110]'],
+                    index_populated: true,
+                  },
+                ],
+              },
+              // Part 3: Undetermined -> GREY
+              {
+                part_number: 3,
+                total_parts: 4,
+                file_name: 'InsuranceApp_part3.md',
+                files_in_part: 0,
+                part_size_kb: 0,
+                declared_lines: 0,
+                declared_chars: 0,
+                preamble_frames_saved: 0,
+                overall_p0_status: 'undetermined',
+                header_status: 'undetermined',
+                dir_tree_status: 'undetermined',
+                codescan_index_status: 'undetermined',
+                codescan_index: [
+                  {
+                    file_number: 298,
+                    path: 'C:\\Projects\\InsuranceApp\\src\\pending.ts',
+                    normalized_path: 'InsuranceApp/src/pending.ts',
+                    short_name: 'pending.ts',
+                    start_line: 40,
+                    end_line: 88,
+                    lines: 49,
+                    size: 1620,
+                    verification_status: 'pending',
+                    p0_verification_status: 'undetermined',
+                    index_populated: true,
+                  },
+                ],
+              },
+              // Part 4: Error during verification -> RED
+              {
+                part_number: 4,
+                total_parts: 4,
+                file_name: 'InsuranceApp_part4.md',
+                files_in_part: 2,
+                part_size_kb: 11.0,
+                declared_lines: 180,
+                declared_chars: 11200,
+                preamble_frames_saved: 1,
+                overall_p0_status: 'error',
+                header_status: 'error',
+                dir_tree_status: 'error',
+                codescan_index_status: 'error',
+                codescan_index: [
+                  {
+                    file_number: 299,
+                    path: 'C:\\Projects\\InsuranceApp\\src\\broken.ts',
+                    normalized_path: 'InsuranceApp/src/broken.ts',
+                    short_name: 'broken.ts',
+                    start_line: 30,
+                    end_line: 70,
+                    lines: 41,
+                    size: 980,
+                    verification_status: 'pending',
+                    p0_verification_status: 'error',
+                    p0_mismatch_reasons: ['Verification error: OCR timeout'],
+                    index_populated: true,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        nodes: {
+          markdown_file_change: { id: 'markdown_file_change', status: 'completed', total_parts: 4, current_part: 1 },
+          part_metadata_scan: { id: 'part_metadata_scan', status: 'completed', total_parts: 4, verified_parts_count: 3 },
+          part_directory_structure: { id: 'part_directory_structure', status: 'completed', total_parts: 4, parts_processed_count: 4 },
+          part_codescan_index: { id: 'part_codescan_index', status: 'completed', total_parts: 4, indexed_parts_count: 4, total_preamble_frames_saved: 6, stop_gate_active: true },
+        },
+        edges: [],
+      },
+    };
+
+    let activeWs: any = null;
+    await page.routeWebSocket('**/ws', ws => {
+      activeWs = ws;
+      ws.onMessage(() => {});
+    });
+
+    let serveCompletedDag = false;
+    await page.route('**/api/**', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', frames: [], lines: [], total_lines: 0 }) });
+    });
+    await page.route('**/api/projects', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([part1Initial]) });
+    });
+    await page.route('**/api/projects/active', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(part1Initial) });
+    });
+    await page.route('**/api/dag/multipart/status', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'ok',
+          multipart_state: {
+            is_multipart: true,
+            bundle_id: bundleId,
+            base_prefix: 'InsuranceApp',
+            current_part: 1,
+            total_parts: 4,
+            predetermined_parts: [
+              { part_number: 1, total_parts: 4, file_name: 'InsuranceApp_part1.md', files_in_part: 2, part_size_kb: 18.4, declared_lines: 300, declared_chars: 18800, header_verified: true },
+              { part_number: 2, total_parts: 4, file_name: 'InsuranceApp_part2.md', files_in_part: 2, part_size_kb: 14.2, declared_lines: 240, declared_chars: 14500, header_verified: true },
+              { part_number: 3, total_parts: 4, file_name: 'InsuranceApp_part3.md', files_in_part: 0, header_verified: false },
+              { part_number: 4, total_parts: 4, file_name: 'InsuranceApp_part4.md', files_in_part: 2, header_verified: false },
+            ],
+          },
+        }),
+      });
+    });
+    await page.route('**/api/dag/status', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(serveCompletedDag ? p0CompletedDagStatus : { running: false, dag: { nodes: {}, groups: {} } }),
+      });
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    const collapsedRail = page.getByTestId('projects-collapsed-rail');
+    if (await collapsedRail.isVisible().catch(() => false)) {
+      await collapsedRail.click();
+    }
+
+    // Open bundle drawer and confirm Part 1 chevron starts pointing RIGHT (collapsed)
+    const toggleBtn = page.getByTestId('bundle-toggle-parts-btn');
+    await expect(toggleBtn).toBeVisible({ timeout: 10000 });
+    if (!(((await toggleBtn.textContent()) || '').includes('Hide Queue'))) {
+      await toggleBtn.click();
+    }
+    const part1Card = page.getByTestId('bundle-part-card').first();
+    const part1Chevron = part1Card.getByTestId('part-files-chevron');
+    await expect(part1Chevron).toHaveAttribute('data-expanded', 'false');
+
+    // Step A: Emit Node 0c Directory Structure completion via WebSocket -> chevron MUST auto-flip > to v!
+    await expect.poll(() => Boolean(activeWs)).toBe(true);
+    activeWs.send(JSON.stringify({
+      type: 'part_directory_structure_updated',
+      project_id: 'proj_ins_p1',
+      bundle_id: bundleId,
+      part_number: 1,
+      total_parts: 4,
+      file_name: 'InsuranceApp_part1.md',
+      auto_expand_chevron: true,
+      directory_structure: {
+        has_directory_structure: true,
+        file_count: 2,
+        ranged_file_count: 2,
+        raw_tree: '.\n└── InsuranceApp/\n    ├── src/App.ts [L92-L120]\n    └── src/api.ts [L125-L180]',
+        file_ranges: [
+          { path: 'InsuranceApp/src/App.ts', normalized_path: 'InsuranceApp/src/App.ts', short_name: 'App.ts', start_line: 92, end_line: 120, has_line_range: true },
+          { path: 'InsuranceApp/src/api.ts', normalized_path: 'InsuranceApp/src/api.ts', short_name: 'api.ts', start_line: 125, end_line: 180, has_line_range: true },
+        ],
+        verification_status: 'undetermined',
+      },
+      file_ranges: [
+        { path: 'InsuranceApp/src/App.ts', normalized_path: 'InsuranceApp/src/App.ts', short_name: 'App.ts', start_line: 92, end_line: 120, has_line_range: true },
+        { path: 'InsuranceApp/src/api.ts', normalized_path: 'InsuranceApp/src/api.ts', short_name: 'api.ts', start_line: 125, end_line: 180, has_line_range: true },
+      ],
+      codescan_index: [
+        {
+          file_number: 1,
+          path: 'InsuranceApp/src/App.ts',
+          normalized_path: 'InsuranceApp/src/App.ts',
+          short_name: 'App.ts',
+          start_line: 92,
+          end_line: 120,
+          lines: 29,
+          size: 0,
+          verification_status: 'pending',
+          p0_verification_status: 'undetermined',
+          index_populated: false,
+          source: 'directory_structure',
+        },
+        {
+          file_number: 2,
+          path: 'InsuranceApp/src/api.ts',
+          normalized_path: 'InsuranceApp/src/api.ts',
+          short_name: 'api.ts',
+          start_line: 125,
+          end_line: 180,
+          lines: 56,
+          size: 0,
+          verification_status: 'pending',
+          p0_verification_status: 'undetermined',
+          index_populated: false,
+          source: 'directory_structure',
+        },
+      ],
+    }));
+
+    // Chevron flipped automatically from right to down!
+    await expect(part1Chevron).toHaveAttribute('data-expanded', 'true', { timeout: 5000 });
+    const p1List = part1Card.getByTestId('part-codescan-files-list-1');
+    await expect(p1List).toBeVisible();
+    await expect(p1List.getByTestId('part-dirtree-chip-1')).toBeVisible();
+    await expect(p1List.getByTestId('codescan-file-chip')).toHaveCount(2);
+    const seededChip0 = p1List.getByTestId('codescan-file-chip').nth(0);
+    await expect(seededChip0).toHaveAttribute('data-index-populated', 'false');
+    await expect(seededChip0.getByTestId('codescan-attr-startline')).toHaveText('S:92');
+    await expect(seededChip0.getByTestId('codescan-attr-endline')).toHaveText('E:120');
+
+    // Step B: Emit Node 0d CODESCAN_INDEX update -> attributes merge into the SAME 2 file nodes (no duplicates)!
+    activeWs.send(JSON.stringify({
+      type: 'codescan_index_updated',
+      project_id: 'proj_ins_p1',
+      bundle_id: bundleId,
+      part_number: 1,
+      codescan_index: [
+        {
+          file_number: 295,
+          path: 'C:\\Projects\\InsuranceApp\\src\\App.ts',
+          normalized_path: 'InsuranceApp/src/App.ts',
+          short_name: 'App.ts',
+          start_line: 92,
+          end_line: 120,
+          lines: 29,
+          size: 1240,
+          verification_status: 'pending',
+          p0_verification_status: 'matched',
+          p0_match_pct: 100,
+          index_populated: true,
+        },
+        {
+          file_number: 296,
+          path: 'C:\\Projects\\InsuranceApp\\src\\api.ts',
+          normalized_path: 'InsuranceApp/src/api.ts',
+          short_name: 'api.ts',
+          start_line: 125,
+          end_line: 180,
+          lines: 56,
+          size: 2400,
+          verification_status: 'pending',
+          p0_verification_status: 'matched',
+          p0_match_pct: 100,
+          index_populated: true,
+        },
+      ],
+      p0_verification: {
+        overall_status: 'matched',
+        header_status: 'matched',
+        header_match_pct: 100,
+        dir_tree_status: 'matched',
+        dir_tree_match_pct: 100,
+        codescan_index_status: 'matched',
+        codescan_index_match_pct: 100,
+        preamble_frames_saved: 3,
+        preamble_sections_captured: ['header', 'directory_structure', 'codescan_index'],
+      },
+      frame_count: 3,
+    }));
+
+    await expect(p1List.getByTestId('codescan-file-chip')).toHaveCount(2);
+    const mergedChip0 = p1List.getByTestId('codescan-file-chip').nth(0);
+    await expect(mergedChip0).toHaveAttribute('data-index-populated', 'true', { timeout: 5000 });
+    await expect(mergedChip0.getByTestId('codescan-attr-number')).toHaveText('#295');
+    await expect(mergedChip0.getByTestId('codescan-attr-lines')).toHaveText('29 ln');
+    await expect(mergedChip0.getByTestId('codescan-attr-size')).toContainText('1.2 KB');
+    await expect(mergedChip0).toHaveCSS('border-color', 'rgb(34, 197, 94)'); // Green
+
+    // Step C: P0 DAG group completes -> P0 Completion Panel displays all 4 parts with Grey / Green / Orange / Red border chips!
+    serveCompletedDag = true;
+    const p0Panel = page.getByTestId('p0-completion-chips-panel');
+    await expect(p0Panel).toBeVisible({ timeout: 10000 });
+
+    // Part 1 (100% matched -> GREEN #22c55e)
+    await expect(p0Panel.getByTestId('p0-header-chip-1')).toHaveCSS('border-color', 'rgb(34, 197, 94)');
+    await expect(p0Panel.getByTestId('p0-dirtree-chip-1')).toHaveCSS('border-color', 'rgb(34, 197, 94)');
+    await expect(p0Panel.getByTestId('p0-index-section-chip-1')).toHaveCSS('border-color', 'rgb(34, 197, 94)');
+    await expect(p0Panel.getByTestId('p0-index-file-chip-1-295')).toHaveCSS('border-color', 'rgb(34, 197, 94)');
+
+    // Part 2 (<100% match -> ORANGE #f97316)
+    await expect(p0Panel.getByTestId('p0-header-chip-2')).toHaveCSS('border-color', 'rgb(249, 115, 22)');
+    await expect(p0Panel.getByTestId('p0-dirtree-chip-2')).toHaveCSS('border-color', 'rgb(249, 115, 22)');
+    await expect(p0Panel.getByTestId('p0-index-section-chip-2')).toHaveCSS('border-color', 'rgb(249, 115, 22)');
+    await expect(p0Panel.getByTestId('p0-index-file-chip-2-297')).toHaveCSS('border-color', 'rgb(249, 115, 22)');
+
+    // Part 3 (undetermined -> GREY #8b949e)
+    await expect(p0Panel.getByTestId('p0-header-chip-3')).toHaveCSS('border-color', 'rgb(139, 148, 158)');
+    await expect(p0Panel.getByTestId('p0-dirtree-chip-3')).toHaveCSS('border-color', 'rgb(139, 148, 158)');
+    await expect(p0Panel.getByTestId('p0-index-section-chip-3')).toHaveCSS('border-color', 'rgb(139, 148, 158)');
+    await expect(p0Panel.getByTestId('p0-index-file-chip-3-298')).toHaveCSS('border-color', 'rgb(139, 148, 158)');
+
+    // Part 4 (error during verification -> RED #f85149)
+    await expect(p0Panel.getByTestId('p0-header-chip-4')).toHaveCSS('border-color', 'rgb(248, 81, 73)');
+    await expect(p0Panel.getByTestId('p0-dirtree-chip-4')).toHaveCSS('border-color', 'rgb(248, 81, 73)');
+    await expect(p0Panel.getByTestId('p0-index-section-chip-4')).toHaveCSS('border-color', 'rgb(248, 81, 73)');
+    await expect(p0Panel.getByTestId('p0-index-file-chip-4-299')).toHaveCSS('border-color', 'rgb(248, 81, 73)');
+  });
 });

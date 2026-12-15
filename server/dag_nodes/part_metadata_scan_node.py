@@ -17,6 +17,7 @@ succeeds (up to a configurable ceiling `max_retries_per_part`).
 """
 
 import asyncio
+import inspect
 import re
 import time
 from datetime import datetime
@@ -268,15 +269,94 @@ class PartMetadataScanNode(BaseDagNode):
                     and int(pt_item.get("declared_chars") or 0) > 0
                     and float(pt_item.get("part_size_kb") or 0.0) > 0
                     and (pt_item.get("codescan_index_checked") or bool(pt_item.get("codescan_index")))
+                    and (
+                        int(pt_item.get("directory_structure_file_count") or 0) > 0
+                        or bool((pt_item.get("directory_structure") or {}).get("file_ranges"))
+                    )
+                    and (
+                        is_mock
+                        or not persist_preamble
+                        or int(pt_item.get("preamble_frames_saved") or pt_item.get("frame_count") or 0) > 0
+                    )
                 )
 
                 if already_complete and not force_rescan_verified:
                     verified_cnt += 1
                     pt_item.setdefault("attempts", 1)
                     pt_item["metadata_status"] = "verified"
-                    parts_metadata_report.append(self._build_part_report_row(pt_item, total_parts))
+                    cached_row = self._build_part_report_row(pt_item, total_parts)
+                    parts_metadata_report.append(cached_row)
+                    # Ensure cached parts remain visible in Node 0c & 0d summaries for P0 completion chips
+                    cached_ds = dict(pt_item.get("directory_structure") or {})
+                    if cached_ds or pt_item.get("directory_structure_file_ranges"):
+                        ds_list = [
+                            dict(x) for x in (ds_node_state.get("parts_directory_structure") or [])
+                            if int(x.get("part_number") or 0) != pno
+                        ]
+                        ds_ranges = list(cached_ds.get("file_ranges") or pt_item.get("directory_structure_file_ranges") or [])
+                        ds_list.append({
+                            "part_number": pno,
+                            "total_parts": total_parts,
+                            "part_label": f"{pno} of {total_parts}",
+                            "file_name": p_fn,
+                            "project_id": str(pt_item.get("project_id") or ""),
+                            "bundle_id": bundle_id,
+                            "header_files_in_part": int(pt_item.get("files_in_part") or 0),
+                            "dir_file_count": len(ds_ranges) or int(pt_item.get("directory_structure_file_count") or 0),
+                            "ranged_file_count": sum(1 for r in ds_ranges if r.get("has_line_range")),
+                            "count_matched": bool(cached_ds.get("count_matched", True)),
+                            "has_directory_structure": bool(ds_ranges or cached_ds.get("has_directory_structure")),
+                            "raw_tree": str(cached_ds.get("raw_tree") or ""),
+                            "file_ranges": ds_ranges,
+                            "verification_status": str(
+                                (pt_item.get("p0_verification") or {}).get("dir_tree_status")
+                                or cached_ds.get("verification_status")
+                                or "matched"
+                            ),
+                            "match_pct": float(
+                                (pt_item.get("p0_verification") or {}).get("dir_tree_match_pct")
+                                or cached_ds.get("match_pct")
+                                or 100.0
+                            ),
+                            "status": "matched",
+                        })
+                        ds_list.sort(key=lambda r: int(r.get("part_number") or 0))
+                        ds_node_state["parts_directory_structure"] = ds_list
+                        ds_node_state["parts_processed_count"] = len(ds_list)
+                        ds_node_state["total_directory_files"] = sum(int(x.get("dir_file_count") or 0) for x in ds_list)
+                        ds_node_state["status"] = "completed"
+                    cached_entries = list(pt_item.get("codescan_index") or [])
+                    if cached_entries:
+                        idx_list = [
+                            dict(x) for x in (idx_node_state.get("parts_index_summary") or [])
+                            if int(x.get("part_number") or 0) != pno
+                        ]
+                        cached_p0 = dict(pt_item.get("p0_verification") or {})
+                        idx_list.append({
+                            "part_number": pno,
+                            "total_parts": total_parts,
+                            "part_label": f"{pno} of {total_parts}",
+                            "file_name": p_fn,
+                            "project_id": str(pt_item.get("project_id") or ""),
+                            "bundle_id": bundle_id,
+                            "preamble_frames_saved": int(pt_item.get("preamble_frames_saved") or pt_item.get("frame_count") or 0),
+                            "preamble_sections_captured": list(cached_p0.get("preamble_sections_captured") or []),
+                            "codescan_index_count": len(cached_entries),
+                            "codescan_index_complete": bool(pt_item.get("codescan_index_complete", True)),
+                            "overall_p0_status": str(cached_p0.get("overall_status") or "matched"),
+                            "header_status": str(cached_p0.get("header_status") or "matched"),
+                            "dir_tree_status": str(cached_p0.get("dir_tree_status") or "matched"),
+                            "codescan_index_status": str(cached_p0.get("codescan_index_status") or "matched"),
+                            "p0_verification": cached_p0,
+                            "entries": cached_entries,
+                        })
+                        idx_list.sort(key=lambda r: int(r.get("part_number") or 0))
+                        idx_node_state["parts_index_summary"] = idx_list
+                        idx_node_state["indexed_parts_count"] = len(idx_list)
+                        idx_node_state["total_indexed_files"] = sum(int(x.get("codescan_index_count") or 0) for x in idx_list)
+                        idx_node_state["status"] = "completed"
                     actions_log.append(
-                        f"Part {pno}/{total_parts} ('{p_fn}') header already verified — reused cached pipe attributes"
+                        f"Part {pno}/{total_parts} ('{p_fn}') header/dirtree/index already verified — reused cached P0 state"
                     )
                     continue
 
@@ -367,6 +447,225 @@ class PartMetadataScanNode(BaseDagNode):
 
                 part_meta_st_ms = int(time.time() * 1000)
                 part_meta_t0 = time.perf_counter()
+
+                # Per-part staged state so the file remains OPEN continuously across:
+                #   0b Header Capture -> 0c Directory Structure (auto-flips chevron > to v) -> 0d CODESCAN_INDEX & Frame Save
+                next_pt_num = int(inspection_order[idx_pos]["part_number"]) if idx_pos < len(inspection_order) else None
+                has_next_pt = next_pt_num is not None
+                part_pid = ""
+                header_saved_live = False
+                dir_struct_ran_live = False
+                codescan_idx_ran_live = False
+                live_part_header: Dict[str, Any] = {}
+                live_dir_struct_out: Dict[str, Any] = {}
+                live_res_0d_data: Dict[str, Any] = {}
+
+                async def _ensure_part_project_created(_fn: str, _hdr_ready: bool = False) -> str:
+                    nonlocal part_pid
+                    if part_pid:
+                        if _hdr_ready:
+                            try:
+                                db.update_project_part_header_details(part_pid, pt_item, update_target_lines=True)
+                            except Exception:
+                                pass
+                        return part_pid
+                    try:
+                        stack_tot_cur = int(live_part_header.get("total_parts") or pt_item.get("stack_total_parts") or 0) if pt_tech_stack else total_parts
+                        part_proj_res = await state.activate_or_create_bundle_part_project(
+                            part_number=pno,
+                            file_name=_fn or p_fn,
+                            bundle_id=bundle_id,
+                            bundle_name=bundle_name,
+                            total_parts=total_parts,
+                            broadcast=(pno == target_part),
+                            tech_stack_folder=pt_tech_stack or None,
+                            stack_part_number=file_pno if pt_tech_stack else None,
+                            stack_total_parts=(stack_tot_cur or None) if pt_tech_stack else None,
+                            category_folder=str(pt_item.get("category_folder") or mp_state.get("category_folder") or "") or None,
+                        )
+                        part_pid = str((part_proj_res or {}).get("project_id") or ((part_proj_res or {}).get("project") or {}).get("id") or "")
+                        pt_item["project_id"] = part_pid
+                        if part_pid and _hdr_ready:
+                            db.update_project_part_header_details(part_pid, pt_item, update_target_lines=True)
+                    except Exception as db_err:
+                        actions_log.append(f"Part {pno} DB persist note: {db_err}")
+                    return part_pid
+
+                async def _on_header_complete(hdr_payload: Dict[str, Any]) -> None:
+                    nonlocal header_saved_live, live_part_header
+                    lh = dict((hdr_payload or {}).get("part_header") or {})
+                    if not lh:
+                        return
+                    live_part_header = lh
+                    st_tot = int(lh.get("total_parts") or pt_item.get("stack_total_parts") or 0) if pt_tech_stack else total_parts
+                    pt_item.update({
+                        "file_name": lh.get("file_name") or p_fn,
+                        "file_part_tag": lh.get("file_part_tag") or f"part{file_pno}",
+                        "part_title_tag": lh.get("part_title_tag") or f"(Part {file_pno} of {st_tot or total_parts})",
+                        "total_parts": total_parts,
+                        "tech_stack_folder": pt_tech_stack or str(lh.get("tech_stack_folder") or ""),
+                        "tech_stack_label": str(lh.get("tech_stack_label") or pt_item.get("tech_stack_label") or ""),
+                        "stack_part_number": file_pno,
+                        "stack_total_parts": st_tot or total_parts,
+                        "category_folder": str(pt_item.get("category_folder") or mp_state.get("category_folder") or ""),
+                        "files_in_part": int(lh.get("files_in_part") or pt_item.get("files_in_part") or 0),
+                        "total_project_files": int(lh.get("total_project_files") or pt_item.get("total_project_files") or 0),
+                        "part_size_kb": round(float(lh.get("part_size_kb") or pt_item.get("part_size_kb") or 0.0), 2),
+                        "part_size_bytes": int(lh.get("part_size_bytes") or pt_item.get("part_size_bytes") or 0),
+                        "part_size_label": lh.get("part_size_label") or pt_item.get("part_size_label") or "",
+                        "declared_lines": int(lh.get("declared_lines") or pt_item.get("declared_lines") or 0),
+                        "declared_chars": int(lh.get("declared_chars") or pt_item.get("declared_chars") or 0),
+                        "generated_by_found": bool(lh.get("generated_by_found")),
+                        "generated_by_label": lh.get("generated_by_label") or "",
+                        "generated_at": lh.get("generated_at") or pt_item.get("generated_at") or "",
+                        "pipe_attributes": dict(lh.get("pipe_attributes") or (hdr_payload or {}).get("pipe_attributes") or {}),
+                        "header_verified": True,
+                        "metadata_complete": bool((hdr_payload or {}).get("metadata_complete", True)),
+                    })
+                    await _ensure_part_project_created(pt_item["file_name"], _hdr_ready=True)
+                    header_saved_live = True
+                    pms_node.update({
+                        "current_scanning_part": pno,
+                        "telemetry_insight": (
+                            f"Part {pno}/{total_parts} ('{pt_item['file_name']}'): Header verified "
+                            f"({pt_item['files_in_part']}f · {pt_item['declared_lines']:,} ln) — keeping file open for DirTree & Index..."
+                        ),
+                    })
+                    try:
+                        await state.ws_manager.broadcast({
+                            "type": "dag_updated",
+                            "dag": state.dag_state,
+                            "node_id": self.id,
+                        })
+                    except Exception:
+                        pass
+
+                async def _on_dir_structure_complete(ds_payload: Dict[str, Any]) -> None:
+                    nonlocal dir_struct_ran_live, live_dir_struct_out
+                    if dir_struct_ran_live or not state.is_edge_connected("part_metadata_scan", "part_directory_structure"):
+                        return
+                    pid_now = await _ensure_part_project_created(pt_item.get("file_name") or p_fn, _hdr_ready=header_saved_live)
+                    pms_node["is_active"] = False
+                    ds_node_state.update({
+                        "status": "active",
+                        "is_active": True,
+                        "current_part": pno,
+                        "telemetry_insight": f"Part {pno}/{total_parts}: parsing ## Directory Structure files & [Lstart-Lend] ranges (file open)...",
+                    })
+                    state.dag_state["current_active_node"] = "part_directory_structure"
+                    if isinstance(mfc_grp, dict):
+                        mfc_grp["progress"] = {
+                            "percent": min(96, int(20 + (idx_pos - 0.65) * (75 / max(1, len(inspection_order))))),
+                            "stage": f"[0c Dir Structure] Part {pno}/{total_parts}: mapping files & line ranges...",
+                            "current": idx_pos,
+                            "total": len(inspection_order),
+                            "status": "running",
+                        }
+                    try:
+                        await state.ws_manager.broadcast({
+                            "type": "dag_updated",
+                            "dag": state.dag_state,
+                            "node_id": "part_directory_structure",
+                        })
+                    except Exception:
+                        pass
+                    bb_0c_live = DagBlackboard(
+                        active_serial=serial,
+                        display_id=disp_id,
+                        project_id=pid_now,
+                        payload={
+                            "part_number": pno,
+                            "total_parts": total_parts,
+                            "file_name": pt_item.get("file_name") or p_fn,
+                            "bundle_id": bundle_id,
+                            "project_id": pid_now,
+                            "part_header": live_part_header,
+                            "files_in_part": int(pt_item.get("files_in_part") or 0),
+                            "directory_structure": dict((ds_payload or {}).get("directory_structure") or {}),
+                            "preamble_lines": dict((ds_payload or {}).get("preamble_lines") or {}),
+                            "reset_parts_list": (idx_pos == 1),
+                        },
+                    )
+                    try:
+                        res_0c_live = await dir_struct_node_runner.run(bb_0c_live)
+                        dir_struct_ran_live = True
+                        if res_0c_live and isinstance(res_0c_live.data, dict):
+                            live_dir_struct_out = dict(res_0c_live.data.get("directory_structure") or {})
+                            pt_item["directory_structure"] = live_dir_struct_out
+                            pt_item["directory_structure_file_count"] = int(res_0c_live.data.get("dir_file_count") or 0)
+                            pt_item["directory_structure_file_ranges"] = list(res_0c_live.data.get("file_ranges") or [])
+                    except Exception as ds_err:
+                        actions_log.append(f"Part {pno} live Node 0c note: {ds_err}")
+
+                async def _on_codescan_index_complete(idx_payload: Dict[str, Any]) -> None:
+                    nonlocal codescan_idx_ran_live, live_res_0d_data, total_preamble_frames_saved
+                    if codescan_idx_ran_live:
+                        return
+                    if not dir_struct_ran_live and state.is_edge_connected("part_metadata_scan", "part_directory_structure"):
+                        await _on_dir_structure_complete({
+                            "directory_structure": (idx_payload or {}).get("directory_structure") or {},
+                            "preamble_lines": (idx_payload or {}).get("preamble_lines") or {},
+                        })
+                    if not state.is_edge_connected("part_directory_structure", "part_codescan_index"):
+                        return
+                    pid_now = await _ensure_part_project_created(pt_item.get("file_name") or p_fn, _hdr_ready=header_saved_live)
+                    idx_node_state.update({
+                        "status": "active",
+                        "is_active": True,
+                        "current_part": pno,
+                        "telemetry_insight": f"Part {pno}/{total_parts}: extracting CODESCAN_INDEX, saving preamble frames & enforcing Stop Gate...",
+                    })
+                    state.dag_state["current_active_node"] = "part_codescan_index"
+                    if isinstance(mfc_grp, dict):
+                        mfc_grp["progress"] = {
+                            "percent": min(98, int(20 + (idx_pos - 0.25) * (75 / max(1, len(inspection_order))))),
+                            "stage": f"[0d Index & Stop] Part {pno}/{total_parts}: saving preamble frames & indexing files...",
+                            "current": idx_pos,
+                            "total": len(inspection_order),
+                            "status": "running",
+                        }
+                    try:
+                        await state.ws_manager.broadcast({
+                            "type": "dag_updated",
+                            "dag": state.dag_state,
+                            "node_id": "part_codescan_index",
+                        })
+                    except Exception:
+                        pass
+                    bb_0d_live = DagBlackboard(
+                        active_serial=serial,
+                        display_id=disp_id,
+                        project_id=pid_now,
+                        payload={
+                            "part_number": pno,
+                            "total_parts": total_parts,
+                            "file_name": pt_item.get("file_name") or p_fn,
+                            "bundle_id": bundle_id,
+                            "project_id": pid_now,
+                            "part_header": live_part_header,
+                            "directory_structure": live_dir_struct_out or dict((idx_payload or {}).get("directory_structure") or {}),
+                            "codescan_index": list((idx_payload or {}).get("codescan_index") or []),
+                            "codescan_index_complete": bool((idx_payload or {}).get("codescan_index_complete")),
+                            "codescan_index_start_line": int((idx_payload or {}).get("codescan_index_start_line") or 0),
+                            "codescan_index_end_line": int((idx_payload or {}).get("codescan_index_end_line") or 0),
+                            "preamble_frames": list((idx_payload or {}).get("preamble_frames") or []),
+                            "stop_gate_triggered": bool((idx_payload or {}).get("stop_gate_triggered")),
+                            "stop_gate_reason": str((idx_payload or {}).get("stop_gate_reason") or ""),
+                            "persist_preamble_frames": persist_preamble,
+                            "has_next_part": has_next_pt,
+                            "next_part_number": next_pt_num,
+                            "reset_parts_list": (idx_pos == 1),
+                        },
+                    )
+                    try:
+                        res_0d_live = await codescan_idx_node_runner.run(bb_0d_live)
+                        codescan_idx_ran_live = True
+                        if res_0d_live and isinstance(res_0d_live.data, dict):
+                            live_res_0d_data = dict(res_0d_live.data)
+                            total_preamble_frames_saved += int(live_res_0d_data.get("saved_frame_count") or 0)
+                    except Exception as idx_err:
+                        actions_log.append(f"Part {pno} live Node 0d note: {idx_err}")
+
                 if open_failed_wrong_part:
                     hdr_res = {
                         "has_part_header": False,
@@ -381,19 +680,36 @@ class PartMetadataScanNode(BaseDagNode):
                         "retry_history": [],
                     }
                 else:
-                    hdr_res = await inspect_part_header_with_retry(
-                        serial=serial,
-                        display_id=disp_id,
-                        expected_part_number=file_pno,
-                        expected_file_name=p_fn,
-                        ensure_edit_mode=(is_final_part and reopen_target),
-                        max_retries=max_retries,
-                        base_wait_s=base_wait_s,
-                        actions=actions_log,
-                        on_attempt_cb=_on_attempt,
-                        scan_codescan_index=bool(cfg.get("scan_codescan_index", True)),
-                        expected_tech_stack=pt_tech_stack,
-                    )
+                    # Keep the file OPEN in single-pane edit mode through Header (0b), DirTree (0c), and Index (0d).
+                    # Pass staged callbacks only if the target callable supports them (preserves test monkeypatches).
+                    _inspect_kwargs: Dict[str, Any] = {
+                        "serial": serial,
+                        "display_id": disp_id,
+                        "expected_part_number": file_pno,
+                        "expected_file_name": p_fn,
+                        "ensure_edit_mode": True,
+                        "max_retries": max_retries,
+                        "base_wait_s": base_wait_s,
+                        "actions": actions_log,
+                        "on_attempt_cb": _on_attempt,
+                        "scan_codescan_index": bool(cfg.get("scan_codescan_index", True)),
+                        "expected_tech_stack": pt_tech_stack,
+                    }
+                    try:
+                        _target_fn = getattr(inspect_part_header_with_retry, "side_effect", None)
+                        if not callable(_target_fn):
+                            _target_fn = inspect_part_header_with_retry
+                        _sig = inspect.signature(_target_fn)
+                        _has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in _sig.parameters.values())
+                        if _has_varkw or "on_header_complete_cb" in _sig.parameters:
+                            _inspect_kwargs["on_header_complete_cb"] = _on_header_complete
+                        if _has_varkw or "on_directory_structure_complete_cb" in _sig.parameters:
+                            _inspect_kwargs["on_directory_structure_complete_cb"] = _on_dir_structure_complete
+                        if _has_varkw or "on_codescan_index_complete_cb" in _sig.parameters:
+                            _inspect_kwargs["on_codescan_index_complete_cb"] = _on_codescan_index_complete
+                    except Exception:
+                        pass
+                    hdr_res = await inspect_part_header_with_retry(**_inspect_kwargs)
                 try:
                     from services.bundle_timing_telemetry import record_bundle_process
                     record_bundle_process(
@@ -500,29 +816,11 @@ class PartMetadataScanNode(BaseDagNode):
                     failed_cnt += 1
 
                 # Persist each part's extracted metadata into its SQLite project row
-                part_pid = ""
-                try:
-                    part_proj_res = await state.activate_or_create_bundle_part_project(
-                        part_number=pno,
-                        file_name=pt_item["file_name"],
-                        bundle_id=bundle_id,
-                        bundle_name=bundle_name,
-                        total_parts=total_parts,
-                        broadcast=(pno == target_part),
-                        tech_stack_folder=pt_tech_stack or None,
-                        stack_part_number=file_pno if pt_tech_stack else None,
-                        stack_total_parts=(stack_tot_val or None) if pt_tech_stack else None,
-                        category_folder=str(pt_item.get("category_folder") or mp_state.get("category_folder") or "") or None,
-                    )
-                    part_pid = str((part_proj_res or {}).get("project_id") or ((part_proj_res or {}).get("project") or {}).get("id") or "")
-                    if part_pid and is_verified:
-                        db.update_project_part_header_details(part_pid, pt_item, update_target_lines=True)
-                except Exception as db_err:
-                    actions_log.append(f"Part {pno} DB persist note: {db_err}")
+                part_pid = await _ensure_part_project_created(pt_item["file_name"], _hdr_ready=is_verified)
 
-                # Stage 0c (`part_directory_structure`): Extract `## Directory Structure` files & [Lstart-Lend] ranges
-                dir_struct_out: Dict[str, Any] = dict(hdr_res.get("directory_structure") or {})
-                if is_verified and state.is_edge_connected("part_metadata_scan", "part_directory_structure"):
+                # Stage 0c (`part_directory_structure`): fallback if live callback didn't fire (e.g., mocked tests or error parts)
+                dir_struct_out: Dict[str, Any] = dict(live_dir_struct_out or hdr_res.get("directory_structure") or {})
+                if not dir_struct_ran_live and state.is_edge_connected("part_metadata_scan", "part_directory_structure"):
                     pms_node["is_active"] = False
                     ds_node_state.update({
                         "status": "active",
@@ -547,6 +845,11 @@ class PartMetadataScanNode(BaseDagNode):
                         })
                     except Exception:
                         pass
+                    ver_err_0c = (
+                        f"Part {pno} verification failed ({pt_item.get('metadata_status')})"
+                        if not is_verified
+                        else None
+                    )
                     bb_0c = DagBlackboard(
                         active_serial=serial,
                         display_id=disp_id,
@@ -555,27 +858,29 @@ class PartMetadataScanNode(BaseDagNode):
                             "part_number": pno,
                             "total_parts": total_parts,
                             "file_name": pt_item["file_name"],
+                            "bundle_id": bundle_id,
                             "project_id": part_pid,
                             "part_header": p_hdr,
                             "files_in_part": int(pt_item.get("files_in_part") or 0),
                             "directory_structure": dir_struct_out,
                             "preamble_lines": dict(hdr_res.get("preamble_lines") or {}),
                             "reset_parts_list": (idx_pos == 1),
+                            "verification_error": ver_err_0c,
                         },
                     )
                     try:
                         res_0c = await dir_struct_node_runner.run(bb_0c)
                         if res_0c and isinstance(res_0c.data, dict):
                             dir_struct_out = dict(res_0c.data.get("directory_structure") or dir_struct_out)
+                            pt_item["directory_structure"] = dir_struct_out
                             pt_item["directory_structure_file_count"] = int(res_0c.data.get("dir_file_count") or 0)
                             pt_item["directory_structure_file_ranges"] = list(res_0c.data.get("file_ranges") or [])
                     except Exception as ds_err:
                         actions_log.append(f"Part {pno} Node 0c note: {ds_err}")
 
-                # Stage 0d (`part_codescan_index`): Correlate CODESCAN_INDEX, persist preamble frames up to CODESCAN_INDEX_END (Stop Gate), advance to next part
-                next_pt_num = int(inspection_order[idx_pos]["part_number"]) if idx_pos < len(inspection_order) else None
-                has_next_pt = next_pt_num is not None
-                if is_verified and state.is_edge_connected("part_directory_structure", "part_codescan_index"):
+                # Stage 0d (`part_codescan_index`): apply live result or run fallback (including error state recording!)
+                res_0d_data: Dict[str, Any] = dict(live_res_0d_data)
+                if not codescan_idx_ran_live and state.is_edge_connected("part_directory_structure", "part_codescan_index"):
                     idx_node_state.update({
                         "status": "active",
                         "is_active": True,
@@ -599,6 +904,11 @@ class PartMetadataScanNode(BaseDagNode):
                         })
                     except Exception:
                         pass
+                    ver_err_0d = (
+                        f"Part {pno} verification failed ({pt_item.get('metadata_status')})"
+                        if not is_verified
+                        else None
+                    )
                     bb_0d = DagBlackboard(
                         active_serial=serial,
                         display_id=disp_id,
@@ -607,6 +917,7 @@ class PartMetadataScanNode(BaseDagNode):
                             "part_number": pno,
                             "total_parts": total_parts,
                             "file_name": pt_item["file_name"],
+                            "bundle_id": bundle_id,
                             "project_id": part_pid,
                             "part_header": p_hdr,
                             "directory_structure": dir_struct_out,
@@ -614,33 +925,71 @@ class PartMetadataScanNode(BaseDagNode):
                             "codescan_index_complete": bool(pt_item.get("codescan_index_complete")),
                             "codescan_index_start_line": int(hdr_res.get("codescan_index_start_line") or 0),
                             "codescan_index_end_line": int(hdr_res.get("codescan_index_end_line") or 0),
-                            "preamble_frames": list(hdr_res.get("preamble_frames") or []),
+                            "preamble_frames": list(hdr_res.get("preamble_frames") or []) if is_verified else [],
                             "stop_gate_triggered": bool(hdr_res.get("stop_gate_triggered")),
                             "stop_gate_reason": str(hdr_res.get("stop_gate_reason") or ""),
-                            "persist_preamble_frames": persist_preamble,
+                            "persist_preamble_frames": bool(persist_preamble and is_verified),
                             "has_next_part": has_next_pt,
                             "next_part_number": next_pt_num,
                             "reset_parts_list": (idx_pos == 1),
+                            "verification_error": ver_err_0d,
                         },
                     )
                     try:
                         res_0d = await codescan_idx_node_runner.run(bb_0d)
                         if res_0d and isinstance(res_0d.data, dict):
-                            corr_entries = list(res_0d.data.get("codescan_index") or pt_item.get("codescan_index") or [])
-                            saved_f_cnt = int(res_0d.data.get("saved_frame_count") or 0)
-                            total_preamble_frames_saved += saved_f_cnt
-                            pt_item["codescan_index"] = corr_entries
-                            pt_item["codescan_index_count"] = len(corr_entries)
-                            pt_item["preamble_frames_saved"] = saved_f_cnt
-                            pt_item["preamble_lines_saved"] = int(res_0d.data.get("saved_line_count") or 0)
-                            pt_item["codescan_index_end_line"] = int(res_0d.data.get("codescan_index_end_line") or 0)
-                            pt_item["stop_gate_triggered"] = bool(res_0d.data.get("stop_gate_triggered"))
-                            pt_item["stop_gate_reason"] = str(res_0d.data.get("stop_gate_reason") or "")
-                            corr_dict = dict(res_0d.data.get("correlation") or {})
-                            pt_item["correlation_status"] = str(corr_dict.get("status") or "")
-                            pt_item["correlation_summary"] = str(corr_dict.get("summary") or "")
+                            res_0d_data = dict(res_0d.data)
+                            total_preamble_frames_saved += int(res_0d_data.get("saved_frame_count") or 0)
                     except Exception as idx_err:
                         actions_log.append(f"Part {pno} Node 0d note: {idx_err}")
+
+                if res_0d_data:
+                    corr_entries = list(res_0d_data.get("codescan_index") or pt_item.get("codescan_index") or [])
+                    saved_f_cnt = int(res_0d_data.get("saved_frame_count") or 0)
+                    p0_ver_obj = dict(res_0d_data.get("p0_verification") or {})
+                    corr_dict = dict(res_0d_data.get("correlation") or {})
+                    pt_item["codescan_index"] = corr_entries
+                    pt_item["codescan_index_count"] = len(corr_entries)
+                    pt_item["preamble_frames_saved"] = saved_f_cnt
+                    pt_item["frame_count"] = max(int(pt_item.get("frame_count") or 0), saved_f_cnt)
+                    pt_item["preamble_lines_saved"] = int(res_0d_data.get("saved_line_count") or 0)
+                    pt_item["preamble_sections_captured"] = list(
+                        res_0d_data.get("preamble_sections_captured")
+                        or p0_ver_obj.get("preamble_sections_captured")
+                        or []
+                    )
+                    pt_item["codescan_index_start_line"] = int(
+                        res_0d_data.get("codescan_index_start_line")
+                        or hdr_res.get("codescan_index_start_line")
+                        or 0
+                    )
+                    pt_item["codescan_index_end_line"] = int(res_0d_data.get("codescan_index_end_line") or 0)
+                    pt_item["stop_gate_triggered"] = bool(res_0d_data.get("stop_gate_triggered"))
+                    pt_item["stop_gate_reason"] = str(res_0d_data.get("stop_gate_reason") or "")
+                    pt_item["correlation_status"] = str(corr_dict.get("status") or "")
+                    pt_item["correlation_summary"] = str(corr_dict.get("summary") or "")
+                    if p0_ver_obj:
+                        pt_item["p0_verification"] = p0_ver_obj
+                        if isinstance(dir_struct_out, dict) and dir_struct_out:
+                            dir_struct_out["verification_status"] = str(p0_ver_obj.get("dir_tree_status") or dir_struct_out.get("verification_status") or "undetermined")
+                            dir_struct_out["match_pct"] = float(p0_ver_obj.get("dir_tree_match_pct") or dir_struct_out.get("match_pct") or 0.0)
+                            pt_item["directory_structure"] = dir_struct_out
+                elif not is_verified and part_pid:
+                    err_p0 = {
+                        "overall_status": "error",
+                        "header_status": "error",
+                        "header_match_pct": 0.0,
+                        "dir_tree_status": "error",
+                        "dir_tree_match_pct": 0.0,
+                        "codescan_index_status": "error",
+                        "codescan_index_match_pct": 0.0,
+                        "error": f"Part {pno} verification failed ({pt_item.get('metadata_status')})",
+                    }
+                    pt_item["p0_verification"] = err_p0
+                    try:
+                        db.update_project_p0_verification(part_pid, err_p0)
+                    except Exception:
+                        pass
 
                 parts_metadata_report.append(self._build_part_report_row(pt_item, total_parts))
                 pms_node.update({
@@ -777,6 +1126,7 @@ class PartMetadataScanNode(BaseDagNode):
                 "total_retries": total_retries,
                 "total_preamble_frames_saved": total_preamble_frames_saved,
                 "parts_metadata": sorted_report,
+                "p0_parts_summary": sorted_report,
                 "bundle_totals": bundle_totals,
                 "telemetry_insight": summary_msg,
                 "error": None if verified_cnt > 0 else "Failed to extract Analyzer header metadata from bundle parts",
@@ -790,17 +1140,21 @@ class PartMetadataScanNode(BaseDagNode):
                 },
             })
 
-            # Also keep markdown_file_change node's bundle totals synchronized
+            # Also keep markdown_file_change node & P0 DAG group synchronized with all parts' Header/DirTree/Index 4-color chips
             mfc_node = state.dag_state.get("nodes", {}).get("markdown_file_change")
             if isinstance(mfc_node, dict):
                 mfc_node.update({
                     "predetermined_parts": final_parts,
                     "bundle_totals": bundle_totals,
+                    "p0_parts_summary": sorted_report,
                     "total_project_files": resolved_proj_files,
                     "total_bundle_size_kb": sum_size_kb,
                     "total_bundle_lines": sum_lines,
                     "total_bundle_chars": sum_chars,
                 })
+            mfc_group_end = state.dag_state.get("groups", {}).get("markdown_file_change")
+            if isinstance(mfc_group_end, dict):
+                mfc_group_end["p0_parts_summary"] = sorted_report
 
             try:
                 await state.ws_manager.broadcast({
@@ -831,6 +1185,7 @@ class PartMetadataScanNode(BaseDagNode):
                     "total_retries": total_retries,
                     "total_preamble_frames_saved": total_preamble_frames_saved,
                     "parts_metadata": sorted_report,
+                    "p0_parts_summary": sorted_report,
                     "bundle_totals": bundle_totals,
                     "actions": actions_log,
                 },
@@ -842,10 +1197,19 @@ class PartMetadataScanNode(BaseDagNode):
     def _build_part_report_row(pt: Dict[str, Any], total_parts: int) -> Dict[str, Any]:
         pno = int(pt.get("part_number") or 1)
         size_kb = round(float(pt.get("part_size_kb") or 0.0), 2)
+        p0_ver = dict(pt.get("p0_verification") or {})
+        ds_obj = dict(pt.get("directory_structure") or {})
+        ds_ranges = list(pt.get("directory_structure_file_ranges") or ds_obj.get("file_ranges") or [])
+        default_hdr_st = (
+            "error"
+            if str(pt.get("metadata_status") or "") in ("failed", "wrong_part_mismatch")
+            else ("matched" if pt.get("metadata_complete") else ("partial" if pt.get("header_verified") else "undetermined"))
+        )
         return {
             "part_number": pno,
             "total_parts": total_parts,
             "part_label": f"{pno} of {total_parts}",
+            "project_id": str(pt.get("project_id") or ""),
             "file_name": str(pt.get("file_name") or ""),
             "tech_stack_folder": str(pt.get("tech_stack_folder") or ""),
             "stack_part_number": int(pt.get("stack_part_number") or pno),
@@ -859,17 +1223,29 @@ class PartMetadataScanNode(BaseDagNode):
             "generated_by_label": str(pt.get("generated_by_label") or ""),
             "generated_at": str(pt.get("generated_at") or ""),
             "pipe_attributes": dict(pt.get("pipe_attributes") or {}),
-            "directory_structure_file_count": int(pt.get("directory_structure_file_count") or 0),
+            "directory_structure": ds_obj,
+            "directory_structure_file_count": int(pt.get("directory_structure_file_count") or len(ds_ranges) or 0),
+            "directory_structure_file_ranges": ds_ranges,
             "codescan_index": list(pt.get("codescan_index") or []),
             "codescan_index_count": len(pt.get("codescan_index") or []),
             "codescan_index_complete": bool(pt.get("codescan_index_complete")),
+            "codescan_index_start_line": int(pt.get("codescan_index_start_line") or 0),
             "codescan_index_end_line": int(pt.get("codescan_index_end_line") or 0),
-            "preamble_frames_saved": int(pt.get("preamble_frames_saved") or 0),
+            "preamble_frames_saved": int(pt.get("preamble_frames_saved") or pt.get("frame_count") or 0),
             "preamble_lines_saved": int(pt.get("preamble_lines_saved") or 0),
+            "preamble_sections_captured": list(pt.get("preamble_sections_captured") or p0_ver.get("preamble_sections_captured") or []),
             "stop_gate_triggered": bool(pt.get("stop_gate_triggered")),
             "stop_gate_reason": str(pt.get("stop_gate_reason") or ""),
             "correlation_status": str(pt.get("correlation_status") or ""),
             "correlation_summary": str(pt.get("correlation_summary") or ""),
+            "p0_verification": p0_ver,
+            "overall_p0_status": str(p0_ver.get("overall_status") or default_hdr_st),
+            "header_status": str(p0_ver.get("header_status") or default_hdr_st),
+            "header_match_pct": float(p0_ver.get("header_match_pct") or (100.0 if default_hdr_st == "matched" else 0.0)),
+            "dir_tree_status": str(p0_ver.get("dir_tree_status") or ds_obj.get("verification_status") or "undetermined"),
+            "dir_tree_match_pct": float(p0_ver.get("dir_tree_match_pct") or ds_obj.get("match_pct") or 0.0),
+            "codescan_index_status": str(p0_ver.get("codescan_index_status") or "undetermined"),
+            "codescan_index_match_pct": float(p0_ver.get("codescan_index_match_pct") or 0.0),
             "attempts": int(pt.get("attempts") or 1),
             "header_verified": bool(pt.get("header_verified")),
             "metadata_complete": bool(pt.get("metadata_complete")),

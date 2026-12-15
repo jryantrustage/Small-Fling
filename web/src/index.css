@@ -4183,19 +4183,22 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   transition: border-color 0.16s ease, background 0.16s ease;
 }
 
-/* Pending / Not yet scanned -> Grey */
-.codescan-file-chip.status-pending {
-  border-color: rgba(139, 148, 158, 0.38);
+/* Pending / Undetermined -> Grey border chip */
+.codescan-file-chip.status-pending,
+.codescan-file-chip.status-undetermined {
+  border-color: #8b949e;
   background: rgba(110, 118, 129, 0.08);
   color: #8b949e;
 }
 
 .codescan-file-chip.status-pending .codescan-file-short-name,
-.codescan-file-chip.status-pending .codescan-file-status-icon {
+.codescan-file-chip.status-pending .codescan-file-status-icon,
+.codescan-file-chip.status-undetermined .codescan-file-short-name,
+.codescan-file-chip.status-undetermined .codescan-file-status-icon {
   color: #8b949e;
 }
 
-/* Matched -> Crisp Green chip border */
+/* Matched (100%) -> Crisp Green border chip */
 .codescan-file-chip.status-matched {
   border-color: #22c55e;
   box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.24);
@@ -4211,20 +4214,328 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   color: #22c55e;
 }
 
-/* Mismatch -> Highlighted in Red */
-.codescan-file-chip.status-mismatch {
+/* Partial (<100% match) -> Crisp Orange border chip */
+.codescan-file-chip.status-partial {
+  border-color: #f97316;
+  box-shadow: 0 0 0 1px rgba(249, 115, 22, 0.28);
+  background: rgba(249, 115, 22, 0.12);
+  color: #ffedd5;
+}
+
+.codescan-file-chip.status-partial .codescan-file-short-name {
+  color: #fdba74;
+}
+
+.codescan-file-chip.status-partial .codescan-file-status-icon {
+  color: #f97316;
+}
+
+.codescan-file-chip.status-partial .codescan-file-num-badge {
+  background: rgba(249, 115, 22, 0.24);
+  color: #fdba74;
+}
+
+.codescan-file-chip.status-partial .codescan-attr-pill {
+  border-color: rgba(249, 115, 22, 0.42);
+  color: #fed7aa;
+}
+
+/* Mismatch / Error during verification -> Highlighted Red border chip */
+.codescan-file-chip.status-mismatch,
+.codescan-file-chip.status-error {
   border-color: #f85149;
   box-shadow: 0 0 0 1px rgba(248, 81, 73, 0.32);
   background: rgba(248, 81, 73, 0.17);
   color: #ffdcd7;
 }
 
-.codescan-file-chip.status-mismatch .codescan-file-short-name {
+.codescan-file-chip.status-mismatch .codescan-file-short-name,
+.codescan-file-chip.status-error .codescan-file-short-name {
   color: #ff7b72;
 }
 
-.codescan-file-chip.status-mismatch .codescan-file-status-icon {
+.codescan-file-chip.status-mismatch .codescan-file-status-icon,
+.codescan-file-chip.status-error .codescan-file-status-icon {
   color: #f85149;
+}
+
+.codescan-file-chip.status-error .codescan-file-num-badge {
+  background: rgba(248, 81, 73, 0.28);
+  color: #ffa198;
+}
+
+.codescan-file-chip.status-partial .codescan-file-mismatch-note {
+  color: #fdba74;
+}
+
+.codescan-attr-pill.attr-dirtree-seed {
+  color: #c9d1d9;
+  border-color: rgba(139, 148, 158, 0.45);
+  background: rgba(110, 118, 129, 0.2);
+}
+
+.codescan-attr-pill.attr-pct {
+  color: #fdba74;
+  border-color: rgba(249, 115, 22, 0.48);
+  background: rgba(249, 115, 22, 0.18);
+  font-weight: 800;
+}
+
+.cs-sum-partial {
+  color: #fb923c;
+  font-weight: 700;
+}
+
+/* ─── Phase 0 Section Color-Border Chips (Header Details, Directory Tree, CODESCAN_INDEX) ─── */
+.p0-section-chip {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  border: 1.5px solid #8b949e;
+  background: rgba(110, 118, 129, 0.08);
+  color: #c9d1d9;
+  font-size: 9.5px;
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.p0-section-chip.status-pending,
+.p0-section-chip.status-undetermined {
+  border-color: #8b949e;
+  background: rgba(110, 118, 129, 0.08);
+  color: #c9d1d9;
+}
+
+.p0-section-chip.status-matched {
+  border-color: #22c55e;
+  box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.2);
+  background: rgba(34, 197, 94, 0.08);
+  color: #e6edf3;
+}
+
+.p0-section-chip.status-partial {
+  border-color: #f97316;
+  box-shadow: 0 0 0 1px rgba(249, 115, 22, 0.24);
+  background: rgba(249, 115, 22, 0.11);
+  color: #ffedd5;
+}
+
+.p0-section-chip.status-error,
+.p0-section-chip.status-mismatch {
+  border-color: #f85149;
+  box-shadow: 0 0 0 1px rgba(248, 81, 73, 0.28);
+  background: rgba(248, 81, 73, 0.14);
+  color: #ffdcd7;
+}
+
+.p0-section-chip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-weight: 700;
+  font-size: 9px;
+  letter-spacing: 0.2px;
+}
+
+.p0-section-chip-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.p0-section-status-pill {
+  font-size: 8px;
+  font-weight: 800;
+  font-family: var(--font-mono, monospace);
+  padding: 0 5px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.p0-section-chip.status-pending .p0-section-status-pill,
+.p0-section-chip.status-undetermined .p0-section-status-pill {
+  color: #8b949e;
+  background: rgba(139, 148, 158, 0.14);
+}
+
+.p0-section-chip.status-matched .p0-section-status-pill {
+  color: #4ade80;
+  background: rgba(34, 197, 94, 0.16);
+}
+
+.p0-section-chip.status-partial .p0-section-status-pill {
+  color: #fb923c;
+  background: rgba(249, 115, 22, 0.18);
+}
+
+.p0-section-chip.status-error .p0-section-status-pill,
+.p0-section-chip.status-mismatch .p0-section-status-pill {
+  color: #ff7b72;
+  background: rgba(248, 81, 73, 0.2);
+}
+
+.p0-section-attrs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.p0-dirtree-preview {
+  margin: 0;
+  padding: 4px 6px;
+  max-height: 110px;
+  overflow: auto;
+  border-radius: 4px;
+  background: rgba(13, 17, 23, 0.72);
+  border: 1px solid rgba(139, 148, 158, 0.2);
+  font-family: var(--font-mono, monospace);
+  font-size: 8.5px;
+  line-height: 1.35;
+  color: #c9d1d9;
+  white-space: pre;
+}
+
+.p0-dirtree-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid rgba(139, 148, 158, 0.35);
+  background: rgba(13, 17, 23, 0.65);
+  color: inherit;
+  font-size: 8px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.p0-dirtree-toggle-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+/* ─── P0 Completion Color-Border Chips Panel (under Phase 0 DAG Ribbon) ─── */
+.p0-completion-chips-panel {
+  margin: 6px 10px 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(168, 85, 247, 0.38);
+  background: rgba(13, 17, 23, 0.92);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.p0-completion-chips-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.p0-completion-legend {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.p0-legend-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1.5px solid #8b949e;
+  font-family: var(--font-mono, monospace);
+  font-size: 8.5px;
+}
+
+.p0-legend-pill.legend-grey { border-color: #8b949e; color: #8b949e; }
+.p0-legend-pill.legend-green { border-color: #22c55e; color: #4ade80; }
+.p0-legend-pill.legend-orange { border-color: #f97316; color: #fb923c; }
+.p0-legend-pill.legend-red { border-color: #f85149; color: #ff7b72; }
+
+.p0-parts-chips-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 8px;
+  max-height: 290px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.p0-part-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1.5px solid #8b949e;
+  background: rgba(22, 27, 34, 0.85);
+}
+
+.p0-part-summary-card.status-undetermined,
+.p0-part-summary-card.status-pending { border-color: #8b949e; }
+.p0-part-summary-card.status-matched { border-color: #22c55e; }
+.p0-part-summary-card.status-partial { border-color: #f97316; }
+.p0-part-summary-card.status-error,
+.p0-part-summary-card.status-mismatch { border-color: #f85149; }
+
+.p0-index-chips-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-height: 140px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.frame-section-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex-wrap: wrap;
+}
+
+.frame-section-badge {
+  font-size: 8px;
+  font-weight: 800;
+  font-family: var(--font-mono, monospace);
+  padding: 0 4px;
+  border-radius: 3px;
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  background: rgba(168, 85, 247, 0.16);
+  color: #e9d5ff;
+  text-transform: uppercase;
+}
+
+.frame-section-badge.sec-header {
+  border-color: rgba(192, 132, 252, 0.55);
+  background: rgba(192, 132, 252, 0.18);
+  color: #e9d5ff;
+}
+
+.frame-section-badge.sec-directory_structure {
+  border-color: rgba(168, 85, 247, 0.55);
+  background: rgba(168, 85, 247, 0.18);
+  color: #d8b4fe;
+}
+
+.frame-section-badge.sec-codescan_index {
+  border-color: rgba(34, 211, 238, 0.55);
+  background: rgba(34, 211, 238, 0.16);
+  color: #67e8f9;
 }
 
 .codescan-file-chip-header {

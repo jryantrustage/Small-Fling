@@ -2,9 +2,11 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Play, Check, AlertTriangle, RotateCw, Sliders, Zap, Lock, Unlock,
   ChevronRight, ChevronDown, ChevronUp, Sparkles, X, Activity, GitCompare, Network,
-  ShieldAlert, ShieldCheck, Wrench, Smartphone, Monitor, Clock, CheckCircle2, XCircle, Circle
+  ShieldAlert, ShieldCheck, Wrench, Smartphone, Monitor, Clock, CheckCircle2, XCircle, Circle,
+  FileText, FolderTree
 } from 'lucide-react';
-import type { ProjectData } from './types';
+import type { ProjectData, CodescanIndexEntry } from './types';
+import { normalizeChipStatus, resolveEntryChipStatus } from './components/sidebar/PartCodescanFilesList';
 import type {
   DagStatusData, NodeMeta, DagEdge, DagGroup, OcrAndCorrectionScores, TroubleshootingStepState
 } from './types/dag';
@@ -25,6 +27,7 @@ export interface FlowDagProps {
   currentPage?: number;
   isOrchestrating?: boolean;
   onRefresh?: () => void;
+  onDagStatusChange?: (status: DagStatusData) => void;
   selectedDag?: 'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer';
   onSelectDag?: (dag: any) => void;
   selectedNodeId?: string | null;
@@ -106,6 +109,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   activeDeviceSerial,
   targetTotalLines = 0,
   onRefresh,
+  onDagStatusChange,
   selectedNodeId,
   onSelectNodeId,
   isMinimized = false,
@@ -143,9 +147,15 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const [settleDelayMs, setSettleDelayMs] = useState<number>(activeProject?.settle_delay_ms || 50);
   const [headlessMode, setHeadlessMode] = useState<boolean>(false);
   const [isSavingParams, setIsSavingParams] = useState<boolean>(false);
+  const [p0ChipsPanelOpen, setP0ChipsPanelOpen] = useState<boolean>(true);
+  const [expandedP0TreeParts, setExpandedP0TreeParts] = useState<Set<number>>(new Set());
 
   const popoverRef = useRef<HTMLDivElement>(null);
   const hoverCloseTimerRef = useRef<number | null>(null);
+  const onDagStatusChangeRef = useRef(onDagStatusChange);
+  useEffect(() => {
+    onDagStatusChangeRef.current = onDagStatusChange;
+  }, [onDagStatusChange]);
 
   useEffect(() => {
     if (activeProject) {
@@ -170,6 +180,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         dagFailSkipRef.current = 0;
         const d: DagStatusData = await res.json();
         setDagStatus(d);
+        onDagStatusChangeRef.current?.(d);
         const hm = Boolean(d?.dag?.headless_mode ?? d?.headless_mode);
         setHeadlessMode(hm);
       } else if (res.status >= 500) {
@@ -597,6 +608,101 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const partMetadataNodeState = dagStatus?.dag?.nodes?.part_metadata_scan || {};
   const partDirStructNodeState = dagStatus?.dag?.nodes?.part_directory_structure || {};
   const partCodescanIdxNodeState = dagStatus?.dag?.nodes?.part_codescan_index || {};
+  const mfcGroupState = dagStatus?.dag?.groups?.markdown_file_change || {};
+
+  // Build unified per-part P0 completion chip summary across Nodes 0b, 0c, and 0d
+  const p0CompletedParts = React.useMemo(() => {
+    const byPart = new Map<number, any>();
+    const seedRows: any[] =
+      Array.isArray(mfcGroupState.p0_parts_summary) && mfcGroupState.p0_parts_summary.length > 0
+        ? mfcGroupState.p0_parts_summary
+        : Array.isArray(partMetadataNodeState.p0_parts_summary) && partMetadataNodeState.p0_parts_summary.length > 0
+        ? partMetadataNodeState.p0_parts_summary
+        : Array.isArray(partMetadataNodeState.parts_metadata)
+        ? partMetadataNodeState.parts_metadata
+        : [];
+    for (const r of seedRows) {
+      const pno = Number(r?.part_number || 0);
+      if (pno > 0) byPart.set(pno, { ...r });
+    }
+    const dsRows: any[] = Array.isArray(partDirStructNodeState.parts_directory_structure)
+      ? partDirStructNodeState.parts_directory_structure
+      : [];
+    for (const ds of dsRows) {
+      const pno = Number(ds?.part_number || 0);
+      if (pno <= 0) continue;
+      const cur = byPart.get(pno) || { part_number: pno, total_parts: ds.total_parts || partDirStructNodeState.total_parts || 1 };
+      const existingDs = cur.directory_structure || {};
+      const ranges =
+        (Array.isArray(ds.file_ranges) && ds.file_ranges.length > 0 ? ds.file_ranges : null) ||
+        (Array.isArray(cur.directory_structure_file_ranges) && cur.directory_structure_file_ranges.length > 0
+          ? cur.directory_structure_file_ranges
+          : null) ||
+        (Array.isArray(existingDs.file_ranges) ? existingDs.file_ranges : []);
+      byPart.set(pno, {
+        ...cur,
+        file_name: cur.file_name || ds.file_name || `Part ${pno}`,
+        directory_structure: {
+          ...existingDs,
+          has_directory_structure: Boolean(ds.has_directory_structure || ds.dir_file_count > 0 || ranges.length > 0),
+          file_count: Number(ds.dir_file_count ?? ranges.length ?? existingDs.file_count ?? 0),
+          ranged_file_count: Number(ds.ranged_file_count ?? existingDs.ranged_file_count ?? 0),
+          raw_tree: ds.raw_tree || existingDs.raw_tree || '',
+          file_ranges: ranges,
+          verification_status: ds.verification_status || existingDs.verification_status || (ds.count_matched ? 'matched' : ds.status),
+          match_pct: ds.match_pct ?? existingDs.match_pct,
+        },
+        dir_tree_status: cur.dir_tree_status || ds.verification_status || (ds.count_matched ? 'matched' : ds.status),
+        dir_tree_match_pct: cur.dir_tree_match_pct ?? ds.match_pct,
+      });
+    }
+    const idxRows: any[] = Array.isArray(partCodescanIdxNodeState.parts_index_summary)
+      ? partCodescanIdxNodeState.parts_index_summary
+      : [];
+    for (const ix of idxRows) {
+      const pno = Number(ix?.part_number || 0);
+      if (pno <= 0) continue;
+      const cur = byPart.get(pno) || { part_number: pno, total_parts: ix.total_parts || partCodescanIdxNodeState.total_parts || 1 };
+      const p0v = ix.p0_verification || cur.p0_verification || {};
+      const entries: CodescanIndexEntry[] =
+        (Array.isArray(ix.entries) && ix.entries.length > 0 ? ix.entries : null) ||
+        (Array.isArray(cur.codescan_index) && cur.codescan_index.length > 0 ? cur.codescan_index : null) ||
+        [];
+      byPart.set(pno, {
+        ...cur,
+        file_name: cur.file_name || ix.file_name || `Part ${pno}`,
+        codescan_index: entries,
+        codescan_index_count: Number(ix.codescan_index_count ?? entries.length ?? cur.codescan_index_count ?? 0),
+        codescan_index_end_line: Number(ix.codescan_index_end_line ?? cur.codescan_index_end_line ?? 0),
+        preamble_frames_saved: Number(ix.preamble_frames_saved ?? cur.preamble_frames_saved ?? p0v.preamble_frames_saved ?? 0),
+        preamble_sections_captured:
+          (Array.isArray(ix.preamble_sections_captured) && ix.preamble_sections_captured.length > 0
+            ? ix.preamble_sections_captured
+            : null) ||
+          (Array.isArray(p0v.preamble_sections_captured) && p0v.preamble_sections_captured.length > 0
+            ? p0v.preamble_sections_captured
+            : cur.preamble_sections_captured || []),
+        p0_verification: p0v,
+        overall_p0_status: ix.overall_p0_status || p0v.overall_status || cur.overall_p0_status || ix.correlation_status,
+        header_status: ix.header_status || p0v.header_status || cur.header_status,
+        header_match_pct: ix.header_match_pct ?? p0v.header_match_pct ?? cur.header_match_pct,
+        dir_tree_status: ix.dir_tree_status || p0v.dir_tree_status || cur.dir_tree_status,
+        dir_tree_match_pct: ix.dir_tree_match_pct ?? p0v.dir_tree_match_pct ?? cur.dir_tree_match_pct,
+        codescan_index_status: ix.codescan_index_status || p0v.codescan_index_status || cur.codescan_index_status || ix.correlation_status,
+        codescan_index_match_pct: ix.codescan_index_match_pct ?? p0v.codescan_index_match_pct ?? cur.codescan_index_match_pct,
+        stop_gate_triggered: Boolean(ix.stop_gate_triggered ?? cur.stop_gate_triggered),
+      });
+    }
+    return Array.from(byPart.values()).sort((a, b) => Number(a.part_number || 0) - Number(b.part_number || 0));
+  }, [mfcGroupState, partMetadataNodeState, partDirStructNodeState, partCodescanIdxNodeState]);
+
+  const isPhase0Completed =
+    !isPhase0Active &&
+    p0CompletedParts.length > 0 &&
+    (mfcGroupState.status === 'completed' ||
+      mfcGroupState.status === 'warning' ||
+      partMetadataNodeState.status === 'completed' ||
+      partCodescanIdxNodeState.status === 'completed');
   const troubleshootNodeState = dagStatus?.dag?.nodes?.troubleshoot_recovery || dagStatus?.troubleshooting || {};
   const teamsPinGuard = troubleshootNodeState.teams_pin_guard || dagStatus?.teams_pin_guard || null;
   const troubleshootSteps: TroubleshootingStepState[] = Array.isArray(troubleshootNodeState.steps)
@@ -654,6 +760,18 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               {Number(partCodescanIdxNodeState.total_preamble_frames_saved || 0)}F
               {partCodescanIdxNodeState.stop_gate_active ? ' · END✔' : ''}
             </span>
+          )}
+          {phaseNum === 0 && isPhase0Completed && (
+            <button
+              type="button"
+              className="dag-phase-mini-link-btn"
+              data-testid="toggle-p0-chips-panel-btn"
+              onClick={() => setP0ChipsPanelOpen(prev => !prev)}
+              title={p0ChipsPanelOpen ? 'Hide Phase 0 Verification Color-Border Chips' : 'Show Phase 0 Verification Color-Border Chips'}
+            >
+              {p0ChipsPanelOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
+              <span>P0 Chips ({p0CompletedParts.length})</span>
+            </button>
           )}
           {phaseNum === 2 && frontierBottomLine > 0 && (
             <span
@@ -1072,6 +1190,258 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               <ChevronUp size={12} />
             </button>
           )}
+        </div>
+      )}
+
+      {/* Phase 0 Completion Summary: All Parts Header Details, Directory Tree & CODESCAN_INDEX as 4-Color Border Chips */}
+      {!isMinimized && isPhase0Completed && p0ChipsPanelOpen && (
+        <div className="p0-completion-chips-panel" data-testid="p0-completion-chips-panel">
+          <div className="p0-completion-chips-header">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#e9d5ff', letterSpacing: '0.25px' }}>
+                P0 COMPLETE — HEADER · DIRECTORY TREE · CODESCAN_INDEX VERIFICATION CHIPS ({p0CompletedParts.length} Part{p0CompletedParts.length === 1 ? '' : 's'})
+              </span>
+              <div className="p0-completion-legend" data-testid="p0-chips-color-legend">
+                <span className="p0-legend-pill legend-grey">Grey: Undetermined</span>
+                <span className="p0-legend-pill legend-green">Green: 100% Match</span>
+                <span className="p0-legend-pill legend-orange">Orange: &lt;100% Match</span>
+                <span className="p0-legend-pill legend-red">Red: Error</span>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="p0-dirtree-toggle-btn"
+              onClick={() => setP0ChipsPanelOpen(false)}
+              title="Collapse P0 verification chips panel"
+            >
+              <ChevronUp size={10} />
+              <span>Hide</span>
+            </button>
+          </div>
+
+          <div className="p0-parts-chips-grid">
+            {p0CompletedParts.map((pt: any) => {
+              const pno = Number(pt.part_number || 1);
+              const totalPts = Number(pt.total_parts || p0CompletedParts.length || 1);
+              const headerStatus = normalizeChipStatus(
+                pt.header_status ||
+                  pt.p0_verification?.header_status ||
+                  (pt.status === 'failed' || pt.status === 'wrong_part_mismatch'
+                    ? 'error'
+                    : pt.metadata_complete || (pt.header_verified && Number(pt.files_in_part || 0) > 0 && Number(pt.declared_lines || 0) > 0)
+                    ? 'matched'
+                    : pt.header_verified
+                    ? 'partial'
+                    : 'undetermined')
+              );
+              const dsObj = pt.directory_structure || {};
+              const dsRanges: any[] = Array.isArray(dsObj.file_ranges)
+                ? dsObj.file_ranges
+                : Array.isArray(pt.directory_structure_file_ranges)
+                ? pt.directory_structure_file_ranges
+                : [];
+              const dirCount = Number(dsObj.file_count ?? pt.directory_structure_file_count ?? dsRanges.length ?? 0);
+              const dirRanged = Number(
+                dsObj.ranged_file_count ?? dsRanges.filter((r: any) => r?.has_line_range || Number(r?.start_line || 0) > 0).length
+              );
+              const dirStatus = normalizeChipStatus(
+                pt.dir_tree_status || pt.p0_verification?.dir_tree_status || dsObj.verification_status || 'undetermined'
+              );
+              const idxEntries: CodescanIndexEntry[] = Array.isArray(pt.codescan_index) ? pt.codescan_index : [];
+              const idxStatus = normalizeChipStatus(
+                pt.codescan_index_status || pt.p0_verification?.codescan_index_status || pt.correlation_status || 'undetermined'
+              );
+              const overallStatus = normalizeChipStatus(
+                pt.overall_p0_status ||
+                  pt.p0_verification?.overall_status ||
+                  (headerStatus === 'error' || dirStatus === 'error' || idxStatus === 'error'
+                    ? 'error'
+                    : headerStatus === 'matched' && dirStatus === 'matched' && idxStatus === 'matched'
+                    ? 'matched'
+                    : headerStatus === 'partial' || dirStatus === 'partial' || idxStatus === 'partial'
+                    ? 'partial'
+                    : 'undetermined')
+              );
+              const isTreeOpen = expandedP0TreeParts.has(pno);
+              const treeText =
+                (typeof dsObj.raw_tree === 'string' && dsObj.raw_tree.trim()) ||
+                dsRanges
+                  .map((r: any) => `${r.path || r.short_name}${Number(r.start_line || 0) > 0 ? ` [L${r.start_line}-L${r.end_line}]` : ''}`)
+                  .join('\n');
+              const savedFrames = Number(pt.preamble_frames_saved || pt.p0_verification?.preamble_frames_saved || 0);
+              const savedSections: string[] = Array.isArray(pt.preamble_sections_captured)
+                ? pt.preamble_sections_captured
+                : Array.isArray(pt.p0_verification?.preamble_sections_captured)
+                ? pt.p0_verification.preamble_sections_captured
+                : [];
+              const formatSec = (s: string) =>
+                s === 'header' ? 'Header' : s === 'directory_structure' ? 'DirTree' : s === 'codescan_index' ? 'Index' : s;
+              const statusText = (st: string, pct?: number) =>
+                st === 'matched'
+                  ? '100%'
+                  : st === 'partial'
+                  ? typeof pct === 'number' && pct > 0 && pct < 100
+                    ? `${pct.toFixed(0)}%`
+                    : '<100%'
+                  : st === 'error' || st === 'mismatch'
+                  ? 'ERROR'
+                  : 'UNDET';
+
+              return (
+                <div
+                  key={`p0_part_summary_${pno}`}
+                  className={`p0-part-summary-card status-${overallStatus}`}
+                  data-testid={`p0-part-chip-card-${pno}`}
+                  data-verification-status={overallStatus}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        fontFamily: 'var(--font-mono)',
+                        color: '#f0f6fc',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                      title={pt.file_name}
+                    >
+                      Part {pno}/{totalPts} · {pt.file_name || `part${pno}.md`}
+                    </span>
+                    <span style={{ fontSize: '8.5px', fontFamily: 'var(--font-mono)', color: '#67e8f9', flexShrink: 0 }}>
+                      {savedFrames}F{savedSections.length > 0 ? ` (${savedSections.map(formatSec).join('·')})` : ''}
+                    </span>
+                  </div>
+
+                  {/* 1. Header Details Color-Border Chip */}
+                  <div
+                    className={`p0-section-chip status-${headerStatus}`}
+                    data-testid={`p0-header-chip-${pno}`}
+                    data-verification-status={headerStatus}
+                  >
+                    <div className="p0-section-chip-head">
+                      <span className="p0-section-chip-title">
+                        <FileText size={10} />
+                        <span>Header Details</span>
+                      </span>
+                      <span className="p0-section-status-pill">{statusText(headerStatus, pt.header_match_pct)}</span>
+                    </div>
+                    <div className="p0-section-attrs">
+                      <span className="codescan-attr-pill">Files: {Number(pt.files_in_part || 0)}</span>
+                      {Number(pt.total_project_files || 0) > 0 && (
+                        <span className="codescan-attr-pill">Proj: {Number(pt.total_project_files)}</span>
+                      )}
+                      <span className="codescan-attr-pill">
+                        {pt.part_size_label || `${Number(pt.part_size_kb || 0).toFixed(1)} KB`}
+                      </span>
+                      <span className="codescan-attr-pill">{Number(pt.declared_lines || 0).toLocaleString()} ln</span>
+                      <span className="codescan-attr-pill">{Number(pt.declared_chars || 0).toLocaleString()} ch</span>
+                    </div>
+                  </div>
+
+                  {/* 2. Directory Tree Color-Border Chip */}
+                  <div
+                    className={`p0-section-chip status-${dirStatus}`}
+                    data-testid={`p0-dirtree-chip-${pno}`}
+                    data-verification-status={dirStatus}
+                  >
+                    <div className="p0-section-chip-head">
+                      <span className="p0-section-chip-title">
+                        <FolderTree size={10} />
+                        <span>
+                          Directory Tree ({dirCount}f{dirRanged > 0 ? ` · ${dirRanged} [L-L]` : ''})
+                        </span>
+                      </span>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                        {treeText && (
+                          <button
+                            type="button"
+                            className="p0-dirtree-toggle-btn"
+                            data-testid={`p0-dirtree-toggle-${pno}`}
+                            onClick={() =>
+                              setExpandedP0TreeParts(prev => {
+                                const next = new Set(prev);
+                                if (next.has(pno)) next.delete(pno);
+                                else next.add(pno);
+                                return next;
+                              })
+                            }
+                          >
+                            {isTreeOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
+                            <span>Tree</span>
+                          </button>
+                        )}
+                        <span className="p0-section-status-pill">{statusText(dirStatus, pt.dir_tree_match_pct)}</span>
+                      </div>
+                    </div>
+                    {isTreeOpen && treeText && (
+                      <pre className="p0-dirtree-preview" data-testid={`p0-dirtree-body-${pno}`}>
+                        {treeText}
+                      </pre>
+                    )}
+                  </div>
+
+                  {/* 3. <!-- CODESCAN_INDEX_START --> | # | Path | Start Line | End Line | Lines | Bytes | Chips */}
+                  <div
+                    className={`p0-section-chip status-${idxStatus}`}
+                    data-testid={`p0-index-section-chip-${pno}`}
+                    data-verification-status={idxStatus}
+                  >
+                    <div className="p0-section-chip-head">
+                      <span className="p0-section-chip-title" style={{ fontFamily: 'var(--font-mono)' }}>
+                        <span>&lt;!-- CODESCAN_INDEX_START --&gt; ({idxEntries.length || Number(pt.codescan_index_count || 0)})</span>
+                      </span>
+                      <span className="p0-section-status-pill">{statusText(idxStatus, pt.codescan_index_match_pct)}</span>
+                    </div>
+                    <div style={{ fontSize: '8px', fontFamily: 'var(--font-mono)', opacity: 0.78 }}>
+                      | # | Path | Start Line | End Line | Lines | Bytes |
+                    </div>
+                    {idxEntries.length > 0 && (
+                      <div className="p0-index-chips-list">
+                        {idxEntries.map((entry: CodescanIndexEntry, eIdx: number) => {
+                          const eStatus = resolveEntryChipStatus(entry);
+                          const eReason =
+                            (entry.mismatch_reasons && entry.mismatch_reasons[0]) ||
+                            (entry.p0_mismatch_reasons && entry.p0_mismatch_reasons[0]) ||
+                            '';
+                          return (
+                            <div
+                              key={`p0_idx_${pno}_${entry.file_number}_${entry.normalized_path || eIdx}`}
+                              className={`codescan-file-chip status-${eStatus}`}
+                              data-testid={`p0-index-file-chip-${pno}-${entry.file_number}`}
+                              data-verification-status={eStatus}
+                              data-full-path={entry.path}
+                              title={`${entry.path} | #${entry.file_number} | L${entry.start_line}-L${entry.end_line} | ${entry.lines} ln | ${entry.size} B`}
+                            >
+                              <div className="codescan-file-chip-header">
+                                <span className="codescan-file-num-badge">#{entry.file_number}</span>
+                                <span className="codescan-file-short-name" title={entry.path}>
+                                  {entry.short_name || entry.normalized_path || entry.path}
+                                </span>
+                              </div>
+                              <div className="codescan-file-attrs-row">
+                                <span className="codescan-attr-pill">S:{entry.start_line}</span>
+                                <span className="codescan-attr-pill">E:{entry.end_line}</span>
+                                <span className="codescan-attr-pill">{Number(entry.lines || 0).toLocaleString()} ln</span>
+                                <span className="codescan-attr-pill">{Number(entry.size || 0).toLocaleString()} B</span>
+                                {eStatus === 'partial' && typeof entry.p0_match_pct === 'number' && entry.p0_match_pct > 0 && entry.p0_match_pct < 100 && (
+                                  <span className="codescan-attr-pill attr-pct">{entry.p0_match_pct.toFixed(0)}%</span>
+                                )}
+                              </div>
+                              {(eStatus === 'error' || eStatus === 'mismatch' || eStatus === 'partial') && eReason && (
+                                <div className="codescan-file-mismatch-note">{eReason}</div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       )}
 

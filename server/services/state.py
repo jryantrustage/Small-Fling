@@ -4656,6 +4656,18 @@ def sync_multipart_state_from_alignment(
                 if bp_row.get("codescan_index"):
                     pt["codescan_index"] = list(bp_row["codescan_index"])
                     pt["codescan_index_summary"] = dict(bp_row.get("codescan_index_summary") or {})
+                if bp_row.get("directory_structure"):
+                    pt["directory_structure"] = dict(bp_row["directory_structure"])
+                    pt["directory_structure_file_count"] = int(
+                        bp_row["directory_structure"].get("file_count")
+                        or len(bp_row["directory_structure"].get("file_ranges") or [])
+                    )
+                if bp_row.get("p0_verification"):
+                    pt["p0_verification"] = dict(bp_row["p0_verification"])
+                if bp_row.get("frame_count") is not None:
+                    pt["frame_count"] = int(bp_row.get("frame_count") or 0)
+                if bp_row.get("id"):
+                    pt["project_id"] = str(bp_row["id"])
             sum_files += int(pt.get("files_in_part") or 0)
             max_proj_files = max(max_proj_files, int(pt.get("total_project_files") or 0))
             sum_size_kb += float(pt.get("part_size_kb") or 0.0)
@@ -4665,12 +4677,7 @@ def sync_multipart_state_from_alignment(
                 hdr_verified_cnt += 1
             if pno == cur_p:
                 pt["status"] = "scanning"
-            elif pno in completed_part_nums or (
-                pno < cur_p
-                and pno not in paused_part_nums
-                and int(bp_row.get("target_total_lines") or 0) <= 0
-                and not pt.get("header_verified")
-            ):
+            elif pno in completed_part_nums:
                 pt["status"] = "completed"
             elif pno in paused_part_nums:
                 pt["status"] = "paused"

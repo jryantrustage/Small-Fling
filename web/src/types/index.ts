@@ -5,6 +5,58 @@ export interface CodescanAttributeCheck {
   matched: boolean;
 }
 
+export type P0VerificationStatus = 'undetermined' | 'matched' | 'partial' | 'error';
+
+export interface DirectoryStructureFileRange {
+  path: string;
+  normalized_path?: string;
+  short_name: string;
+  start_line: number;
+  end_line: number;
+  has_line_range?: boolean;
+  md_line?: number;
+}
+
+export interface DirectoryStructureData {
+  has_directory_structure?: boolean;
+  directory_structure_complete?: boolean;
+  start_md_line?: number;
+  end_md_line?: number;
+  raw_tree?: string;
+  file_ranges?: DirectoryStructureFileRange[];
+  file_count?: number;
+  ranged_file_count?: number;
+  header_files_in_part?: number;
+  count_matched?: boolean;
+  verification_status?: P0VerificationStatus;
+  match_pct?: number;
+}
+
+export interface P0PartVerificationData {
+  overall_status?: P0VerificationStatus;
+  header_status?: P0VerificationStatus;
+  header_match_pct?: number;
+  dir_tree_status?: P0VerificationStatus;
+  dir_tree_match_pct?: number;
+  dir_tree_completed?: boolean;
+  codescan_index_status?: P0VerificationStatus;
+  codescan_index_match_pct?: number;
+  p0_file_counts?: {
+    total?: number;
+    matched?: number;
+    partial?: number;
+    error?: number;
+    undetermined?: number;
+  };
+  preamble_frames_saved?: number;
+  preamble_lines_saved?: number;
+  preamble_sections_captured?: string[];
+  stop_gate_triggered?: boolean;
+  codescan_index_end_line?: number;
+  discrepancies?: string[];
+  error?: string | null;
+}
+
 export interface CodescanIndexEntry {
   file_number: number;
   path: string;
@@ -16,7 +68,15 @@ export interface CodescanIndexEntry {
   size: number;
   type?: string;
   chars?: number;
-  verification_status: 'pending' | 'matched' | 'mismatch';
+  verification_status: 'pending' | 'undetermined' | 'matched' | 'partial' | 'mismatch' | 'error';
+  p0_verification_status?: P0VerificationStatus;
+  p0_match_pct?: number;
+  p0_mismatch_reasons?: string[];
+  index_populated?: boolean;
+  dir_structure_matched?: boolean;
+  dir_start_line?: number;
+  dir_end_line?: number;
+  dir_range_aligned?: boolean;
   scanned?: boolean;
   markers_paired?: boolean;
   start_marker_detected?: boolean;
@@ -95,6 +155,8 @@ export interface ProjectData {
   declared_part_chars?: number;
   declared_chars?: number;
   part_header?: Record<string, any> | null;
+  directory_structure?: DirectoryStructureData | null;
+  p0_verification?: P0PartVerificationData | null;
   codescan_index?: CodescanIndexEntry[];
   codescan_index_summary?: CodescanIndexSummary;
 }
@@ -269,6 +331,10 @@ export interface PredeterminedBundlePart {
   target_total_lines?: number;
   part_title_tag?: string;
   header_verified?: boolean;
+  frame_count?: number;
+  directory_structure?: DirectoryStructureData | null;
+  directory_structure_file_count?: number;
+  p0_verification?: P0PartVerificationData | null;
   codescan_index?: CodescanIndexEntry[];
   codescan_index_summary?: CodescanIndexSummary;
 }
@@ -287,6 +353,7 @@ export interface BundleTotalsSummary {
 export interface MultipartBundleState {
   auto_chain_enabled: boolean;
   is_multipart: boolean;
+  bundle_id?: string;
   base_prefix: string;
   folder_name?: string;
   category_folder?: string;

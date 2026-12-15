@@ -1390,6 +1390,10 @@ def reconcile_codescan_index_with_vfs(
             "dir_start_line": int(entry.get("dir_start_line") or 0),
             "dir_end_line": int(entry.get("dir_end_line") or 0),
             "dir_range_aligned": bool(entry.get("dir_range_aligned", False)),
+            "index_populated": bool(entry.get("index_populated", str(entry.get("source") or "") != "directory_structure")),
+            "p0_verification_status": str(entry.get("p0_verification_status") or "undetermined"),
+            "p0_match_pct": float(entry.get("p0_match_pct") or 0.0),
+            "p0_mismatch_reasons": list(entry.get("p0_mismatch_reasons") or []),
         })
 
     # Include any extra VFS files not present in index_entries (edge case)
@@ -1700,11 +1704,23 @@ def extract_capture_image_metadata_markers(
             if 10.0 <= (parsed_vrows[i + 1]["cy"] - parsed_vrows[i]["cy"]) <= 45.0
         ]
         med_pitch_y = float(np.median(cy_diffs)) if cy_diffs else max(18.0, med_bh * 1.25)
+        first_gutter_idx = next(
+            (idx_r for idx_r, vr in enumerate(parsed_vrows) if vr["gutter_ln"] is not None),
+            -1,
+        )
         seq_ln = max(1, fallback_top_line or 1)
+        bottom_chrome_y = (h * 0.935) if h >= 400 else float(h + 1)
 
-        for vr in parsed_vrows:
+        for vr_idx, vr in enumerate(parsed_vrows):
+            if vr["cy"] >= bottom_chrome_y:
+                continue
             g_ln = vr["gutter_ln"]
             v_txt = vr["text"]
+            # Skip Teams title-bar / formatting-toolbar chrome rows ('B I S H1 ...') that appear
+            # ABOVE the first explicit editor gutter line so fallback_top_line never hallucinates
+            # bogus high line numbers on an unscrolled viewport!
+            if has_gutter_col and first_gutter_idx >= 0 and vr_idx < first_gutter_idx and g_ln is None:
+                continue
             if g_ln is not None:
                 seq_ln = g_ln + 1
                 logical_rows.append({
@@ -1751,7 +1767,12 @@ def extract_capture_image_metadata_markers(
             })
             seq_ln += 1
 
-        numbered = [r["line_number"] for r in logical_rows if r.get("line_number", 0) > 0]
+        explicit_numbered = [
+            r["line_number"]
+            for r in logical_rows
+            if r.get("had_explicit_gutter") and r.get("line_number", 0) > 0
+        ]
+        numbered = explicit_numbered or [r["line_number"] for r in logical_rows if r.get("line_number", 0) > 0]
         if numbered:
             top_line = min(numbered)
             bottom_line = max(numbered)
@@ -2520,10 +2541,115 @@ def parse_directory_structure_tree(
     }
 
 
+def seed_codescan_entries_from_dir_structure(
+    dir_structure: Optional[Dict[str, Any]],
+    existing_entries: Optional[List[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Seeds or updates per-file sidebar nodes directly from Node 0c (`## Directory Structure`)
+    so the UI can flip the part's chevron (`>` -> `v`) immediately upon directory tree OCR
+    intake, displaying every file with its `[Lstart-Lend]` Start Line & End Line before
+    Node 0d populates `# | Path | Start Line | End Line | Lines | Bytes` in the SAME file nodes.
+    """
+    ds = dict(dir_structure or {})
+    file_ranges = [dict(f) for f in (ds.get("file_ranges") or []) if isinstance(f, dict)]
+    existing_list = [dict(e) for e in (existing_entries or []) if isinstance(e, dict)]
+
+    by_norm_path: Dict[str, Dict[str, Any]] = {}
+    by_range: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    for ex in existing_list:
+        np = str(ex.get("normalized_path") or normalize_vfs_path(str(ex.get("path") or ""))).strip().lower()
+        if np and np not in by_norm_path:
+            by_norm_path[np] = ex
+        sl = int(ex.get("start_line") or 0)
+        el = int(ex.get("end_line") or 0)
+        if sl > 0 and el >= sl and (sl, el) not in by_range:
+            by_range[(sl, el)] = ex
+
+    seeded: List[Dict[str, Any]] = []
+    used_ex_ids: set = set()
+    for pos, df in enumerate(file_ranges, start=1):
+        raw_p = str(df.get("path") or "")
+        norm_p = str(df.get("normalized_path") or normalize_vfs_path(raw_p))
+        norm_low = norm_p.strip().lower()
+        short_nm = str(df.get("short_name") or Path(norm_p or raw_p.replace("\\", "/") or "unnamed").name)
+        d_sl = int(df.get("start_line") or 0)
+        d_el = int(df.get("end_line") or 0)
+
+        ex_match = (by_norm_path.get(norm_low) if norm_low else None) or (
+            by_range.get((d_sl, d_el)) if (d_sl > 0 and d_el >= d_sl) else None
+        )
+        if ex_match is not None:
+            used_ex_ids.add(id(ex_match))
+            merged = dict(ex_match)
+            merged.setdefault("file_number", int(df.get("file_index") or pos))
+            merged["path"] = merged.get("path") or raw_p
+            merged["normalized_path"] = merged.get("normalized_path") or norm_p
+            merged["short_name"] = merged.get("short_name") or short_nm
+            if not int(merged.get("start_line") or 0) and d_sl > 0:
+                merged["start_line"] = d_sl
+            if not int(merged.get("end_line") or 0) and d_el > 0:
+                merged["end_line"] = d_el
+            merged["dir_structure_matched"] = True
+            merged["dir_start_line"] = d_sl
+            merged["dir_end_line"] = d_el
+            merged["dir_range_aligned"] = bool(
+                d_sl > 0 and d_el >= d_sl
+                and int(merged.get("start_line") or 0) == d_sl
+                and int(merged.get("end_line") or 0) == d_el
+            )
+            seeded.append(merged)
+        else:
+            ext = Path(short_nm).suffix.lower() if "." in short_nm else ""
+            seeded.append({
+                "file_number": int(df.get("file_index") or pos),
+                "path": raw_p,
+                "normalized_path": norm_p,
+                "short_name": short_nm,
+                "start_line": d_sl,
+                "end_line": d_el,
+                "lines": 0,
+                "size": 0,
+                "type": ext,
+                "chars": 0,
+                "verification_status": "pending",
+                "p0_verification_status": "undetermined",
+                "p0_match_pct": 0.0,
+                "p0_mismatch_reasons": [],
+                "index_populated": False,
+                "scanned": False,
+                "markers_paired": False,
+                "start_marker_detected": False,
+                "attribute_checks": {},
+                "mismatch_reasons": [],
+                "source": "directory_structure",
+                "dir_structure_matched": True,
+                "dir_start_line": d_sl,
+                "dir_end_line": d_el,
+                "dir_range_aligned": False,
+            })
+
+    # Keep any existing indexed entries not yet matched in dir_ranges
+    for ex in existing_list:
+        if id(ex) not in used_ex_ids:
+            seeded.append(dict(ex))
+
+    # Order deterministically by start_line so DirTree rows align with CODESCAN_INDEX row order
+    seeded.sort(
+        key=lambda e: (
+            int(e.get("start_line") or 0) if int(e.get("start_line") or 0) > 0 else 999999,
+            int(e.get("file_number") or 0) if int(e.get("file_number") or 0) > 0 else 999999,
+            str(e.get("normalized_path") or e.get("path") or "").lower(),
+        )
+    )
+    return seeded
+
+
 def correlate_part_preamble_metadata(
     part_header: Optional[Dict[str, Any]],
     dir_structure: Optional[Dict[str, Any]],
     codescan_index: Optional[List[Dict[str, Any]]],
+    verification_error: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Correlates the three Phase 0 preamble stages for a single markdown part:
@@ -2533,8 +2659,13 @@ def correlate_part_preamble_metadata(
         table (`# | Path | Start Line | End Line | Lines | Bytes`)
 
     Enriches each `codescan_index` entry with its `## Directory Structure` correlation fields
-    (`dir_structure_matched`, `dir_start_line`, `dir_end_line`, `dir_range_aligned`) and reports
-    count/range alignment diagnostics across all three stages.
+    (`dir_structure_matched`, `dir_start_line`, `dir_end_line`, `dir_range_aligned`, `index_populated`)
+    AND deterministic 4-tier color-chip verification statuses across Header, Directory Tree,
+    CODESCAN_INDEX section, and every individual file:
+      - `undetermined` (grey):   not yet determined / missing cross-check counterpart
+      - `matched`      (green):  100% matched across all verified attributes & sections
+      - `partial`      (orange): >0% and <100% match (partial attributes or offset/count mismatch)
+      - `error`        (red):    verification error, invalid bounds, wrong part, or missing required entry
     """
     hdr = dict(part_header or {})
     ds = dict(dir_structure or {})
@@ -2544,6 +2675,7 @@ def correlate_part_preamble_metadata(
     header_files = int(hdr.get("files_in_part") or 0)
     dir_count = len(dir_files)
     idx_count = len(idx_list)
+    has_err = bool(verification_error)
 
     # Index directory-structure files by normalized path, (start, end), and unique short_name
     dir_by_path: Dict[str, Dict[str, Any]] = {}
@@ -2574,6 +2706,9 @@ def correlate_part_preamble_metadata(
         short_nm = str(cp.get("short_name") or Path(norm_p or raw_p.replace("\\", "/") or "unnamed").name).strip().lower()
         sl = int(cp.get("start_line") or 0)
         el = int(cp.get("end_line") or 0)
+        ln_cnt = int(cp.get("lines") or 0)
+        sz_bytes = int(cp.get("size") or 0)
+        fnum = int(cp.get("file_number") or 0)
 
         matched_df: Optional[Dict[str, Any]] = None
         if norm_p and norm_p in dir_by_path:
@@ -2588,6 +2723,8 @@ def correlate_part_preamble_metadata(
             if sl > 0:
                 matched_df = min(cands, key=lambda d: abs(int(d.get("start_line") or 0) - sl))
 
+        p0_reasons: List[str] = []
+        exact_range_match = False
         if matched_df is not None:
             used_dir_ids.add(id(matched_df))
             d_sl = int(matched_df.get("start_line") or 0)
@@ -2599,6 +2736,7 @@ def correlate_part_preamble_metadata(
             if el <= 0 and d_el > 0:
                 cp["end_line"] = d_el
                 el = d_el
+            exact_range_match = bool(d_sl > 0 and d_el >= d_sl and sl == d_sl and el == d_el)
             range_aligned = bool(
                 d_sl > 0 and d_el >= d_sl and sl > 0 and el >= sl
                 and abs(sl - d_sl) <= 2 and abs(el - d_el) <= 2
@@ -2607,6 +2745,9 @@ def correlate_part_preamble_metadata(
                 range_matched_count += 1
             else:
                 range_mismatch_count += 1
+                p0_reasons.append(f"DirTree [L{d_sl}-L{d_el}] differs from Index L{sl}-L{el}")
+            if not exact_range_match and range_aligned:
+                p0_reasons.append(f"Minor line range offset vs DirTree [L{d_sl}-L{d_el}]")
             cp["dir_structure_matched"] = True
             cp["dir_start_line"] = d_sl
             cp["dir_end_line"] = d_el
@@ -2618,12 +2759,65 @@ def correlate_part_preamble_metadata(
             cp["dir_range_aligned"] = False
             if dir_files:
                 unmatched_index_files.append(raw_p or short_nm)
+                p0_reasons.append("Not matched in ## Directory Structure")
 
+        cp["index_populated"] = True
+
+        # Compute deterministic 4-tier per-file P0 verification status & match percentage:
+        #   grey   ('undetermined') : no cross-check data yet
+        #   green  ('matched')      : 100% matched across DirTree & all 6 CODESCAN_INDEX columns
+        #   orange ('partial')      : >0% and <100% match
+        #   red    ('error')        : verification error or invalid line bounds
+        col_checks = [
+            fnum > 0,
+            bool(raw_p or norm_p),
+            sl > 0,
+            el >= sl and el > 0,
+            ln_cnt > 0,
+            sz_bytes > 0,
+        ]
+        if ln_cnt <= 0:
+            p0_reasons.append("Missing Lines count in CODESCAN_INDEX")
+        if sz_bytes <= 0:
+            p0_reasons.append("Missing Bytes size in CODESCAN_INDEX")
+
+        if has_err or sl <= 0 or el < sl:
+            file_p0_status = "error"
+            file_p0_pct = 0.0
+            if sl <= 0 or el < sl:
+                p0_reasons.append(f"Invalid line bounds L{sl}-L{el}")
+        elif dir_count == 0:
+            # No DirTree available to cross-verify -> undetermined (grey) unless columns are partially missing
+            if all(col_checks):
+                file_p0_status = "undetermined"
+                file_p0_pct = 0.0
+            else:
+                file_p0_status = "partial"
+                file_p0_pct = round((sum(1 for ok in col_checks if ok) / len(col_checks)) * 100.0, 1)
+        else:
+            # Full cross-check against DirTree + all 6 index columns
+            all_checks = col_checks + [
+                bool(cp["dir_structure_matched"]),
+                bool(exact_range_match or (cp["dir_start_line"] <= 0 and sl > 0)),
+            ]
+            passed_checks = sum(1 for ok in all_checks if ok)
+            file_p0_pct = round((passed_checks / len(all_checks)) * 100.0, 1)
+            if passed_checks == len(all_checks):
+                file_p0_status = "matched"
+            elif passed_checks > 0:
+                file_p0_status = "partial"
+            else:
+                file_p0_status = "error"
+
+        cp["p0_verification_status"] = file_p0_status
+        cp["p0_match_pct"] = file_p0_pct
+        cp["p0_mismatch_reasons"] = p0_reasons
         correlated_entries.append(cp)
 
     unmatched_dir_files = [
         {
             "path": df.get("path"),
+            "normalized_path": df.get("normalized_path") or normalize_vfs_path(str(df.get("path") or "")),
             "short_name": df.get("short_name"),
             "start_line": int(df.get("start_line") or 0),
             "end_line": int(df.get("end_line") or 0),
@@ -2632,7 +2826,41 @@ def correlate_part_preamble_metadata(
         if id(df) not in used_dir_ids
     ]
 
+    # When CODESCAN_INDEX missed a file that WAS present in ## Directory Structure, keep it visible
+    # in correlated_entries marked as 'error' (missing from index) so no file node vanishes!
+    if unmatched_dir_files and idx_count > 0:
+        for u_pos, udf in enumerate(unmatched_dir_files, start=1):
+            u_raw = str(udf.get("path") or "")
+            u_norm = str(udf.get("normalized_path") or normalize_vfs_path(u_raw))
+            u_short = str(udf.get("short_name") or Path(u_norm or u_raw or "unnamed").name)
+            u_sl = int(udf.get("start_line") or 0)
+            u_el = int(udf.get("end_line") or 0)
+            correlated_entries.append({
+                "file_number": 0,
+                "path": u_raw,
+                "normalized_path": u_norm,
+                "short_name": u_short,
+                "start_line": u_sl,
+                "end_line": u_el,
+                "lines": 0,
+                "size": 0,
+                "type": Path(u_short).suffix.lower() if "." in u_short else "",
+                "chars": 0,
+                "verification_status": "pending",
+                "p0_verification_status": "error",
+                "p0_match_pct": 0.0,
+                "p0_mismatch_reasons": ["Present in ## Directory Structure but missing from CODESCAN_INDEX"],
+                "index_populated": False,
+                "dir_structure_matched": True,
+                "dir_start_line": u_sl,
+                "dir_end_line": u_el,
+                "dir_range_aligned": False,
+                "source": "directory_structure_only",
+            })
+
     discrepancies: List[str] = []
+    if verification_error:
+        discrepancies.append(str(verification_error))
     if header_files > 0 and dir_count > 0 and dir_count != header_files:
         discrepancies.append(f"Directory Structure lists {dir_count} files vs Header {header_files}")
     if header_files > 0 and idx_count > 0 and idx_count != header_files:
@@ -2641,13 +2869,17 @@ def correlate_part_preamble_metadata(
         discrepancies.append(f"CODESCAN_INDEX ({idx_count}) vs Directory Structure ({dir_count})")
     if range_mismatch_count > 0:
         discrepancies.append(f"{range_mismatch_count} file(s) had [Lstart-Lend] offset vs CODESCAN_INDEX")
+    if unmatched_dir_files:
+        discrepancies.append(f"{len(unmatched_dir_files)} DirTree file(s) missing from CODESCAN_INDEX")
 
     counts_match = bool(
         idx_count > 0
         and (header_files <= 0 or idx_count == header_files)
         and (dir_count <= 0 or dir_count == idx_count)
     )
-    if idx_count == 0 and dir_count == 0:
+    if has_err:
+        status = "error"
+    elif idx_count == 0 and dir_count == 0:
         status = "pending"
     elif counts_match and range_mismatch_count == 0 and not unmatched_dir_files:
         status = "matched"
@@ -2656,12 +2888,128 @@ def correlate_part_preamble_metadata(
     else:
         status = "mismatch"
 
+    # Compute 4-tier verification statuses & match percentages for each P0 section chip:
+    # 1. Header chip
+    hdr_has_any = bool(
+        hdr.get("has_part_header")
+        or header_files > 0
+        or int(hdr.get("declared_lines") or 0) > 0
+        or float(hdr.get("part_size_kb") or 0.0) > 0
+        or int(hdr.get("declared_chars") or 0) > 0
+    )
+    if has_err:
+        header_status, header_match_pct = "error", 0.0
+    elif not hdr_has_any:
+        header_status, header_match_pct = "undetermined", 0.0
+    else:
+        hdr_checks = [
+            header_files > 0,
+            float(hdr.get("part_size_kb") or 0.0) > 0,
+            int(hdr.get("declared_lines") or 0) > 0,
+            int(hdr.get("declared_chars") or 0) > 0,
+        ]
+        if dir_count > 0:
+            hdr_checks.append(header_files == dir_count)
+        if idx_count > 0:
+            hdr_checks.append(header_files == idx_count)
+        hdr_passed = sum(1 for ok in hdr_checks if ok)
+        header_match_pct = round((hdr_passed / len(hdr_checks)) * 100.0, 1)
+        if hdr_passed == len(hdr_checks):
+            header_status = "matched"
+        elif hdr_passed > 0:
+            header_status = "partial"
+        else:
+            header_status = "error"
+
+    # 2. Directory Tree chip
+    if has_err:
+        dir_tree_status, dir_tree_match_pct = "error", 0.0
+    elif not ds.get("has_directory_structure") and dir_count == 0:
+        if hdr_has_any and header_files > 0 and idx_count > 0:
+            dir_tree_status, dir_tree_match_pct = "error", 0.0
+        else:
+            dir_tree_status, dir_tree_match_pct = "undetermined", 0.0
+    else:
+        dt_checks = [
+            bool(ds.get("directory_structure_complete", True)),
+            dir_count > 0,
+        ]
+        if header_files > 0:
+            dt_checks.append(dir_count == header_files)
+        if idx_count > 0:
+            dt_checks.append(dir_count == idx_count)
+            dt_checks.append(range_mismatch_count == 0 and len(unmatched_dir_files) == 0)
+            dt_passed = sum(1 for ok in dt_checks if ok)
+            dir_tree_match_pct = round((dt_passed / len(dt_checks)) * 100.0, 1)
+            dir_tree_status = "matched" if dt_passed == len(dt_checks) else ("partial" if dt_passed > 0 else "error")
+        else:
+            # DirTree parsed, waiting on CODESCAN_INDEX cross-check
+            if header_files > 0 and dir_count != header_files:
+                dir_tree_status = "partial"
+                dir_tree_match_pct = round((min(dir_count, header_files) / max(dir_count, header_files, 1)) * 100.0, 1)
+            else:
+                dir_tree_status = "undetermined"
+                dir_tree_match_pct = 0.0
+
+    # 3. CODESCAN_INDEX table chip
+    if has_err:
+        idx_status, idx_match_pct = "error", 0.0
+    elif idx_count == 0:
+        if hdr_has_any and (header_files > 0 or dir_count > 0):
+            idx_status, idx_match_pct = "error", 0.0
+        else:
+            idx_status, idx_match_pct = "undetermined", 0.0
+    else:
+        file_matched_cnt = sum(1 for e in correlated_entries if e.get("p0_verification_status") == "matched")
+        file_partial_cnt = sum(1 for e in correlated_entries if e.get("p0_verification_status") == "partial")
+        file_error_cnt = sum(1 for e in correlated_entries if e.get("p0_verification_status") == "error")
+        file_undet_cnt = sum(1 for e in correlated_entries if e.get("p0_verification_status") == "undetermined")
+        total_corr = max(1, len(correlated_entries))
+        if dir_count == 0 and file_error_cnt == 0 and file_partial_cnt == 0 and (header_files <= 0 or idx_count == header_files):
+            idx_status, idx_match_pct = "undetermined", 0.0
+        elif counts_match and file_matched_cnt == len(correlated_entries) and file_error_cnt == 0:
+            idx_status, idx_match_pct = "matched", 100.0
+        elif file_error_cnt == len(correlated_entries):
+            idx_status, idx_match_pct = "error", 0.0
+        else:
+            # Blend count alignment + per-file match %
+            avg_file_pct = sum(float(e.get("p0_match_pct") or 0.0) for e in correlated_entries) / total_corr
+            count_factor = 1.0 if counts_match else (min(idx_count, max(header_files, dir_count, 1)) / max(idx_count, header_files, dir_count, 1))
+            idx_match_pct = round(min(99.9, avg_file_pct * count_factor), 1)
+            idx_status = "partial"
+
+    section_statuses = [header_status, dir_tree_status, idx_status]
+    if "error" in section_statuses:
+        overall_p0_status = "error"
+    elif all(s == "matched" for s in section_statuses):
+        overall_p0_status = "matched"
+    elif any(s in ("matched", "partial") for s in section_statuses):
+        overall_p0_status = "partial"
+    else:
+        overall_p0_status = "undetermined"
+
+    p0_counts = {
+        "total": len(correlated_entries),
+        "matched": sum(1 for e in correlated_entries if e.get("p0_verification_status") == "matched"),
+        "partial": sum(1 for e in correlated_entries if e.get("p0_verification_status") == "partial"),
+        "error": sum(1 for e in correlated_entries if e.get("p0_verification_status") == "error"),
+        "undetermined": sum(1 for e in correlated_entries if e.get("p0_verification_status") == "undetermined"),
+    }
+
     summary = (
         f"Header={header_files or '?'}f · DirTree={dir_count}f · Index={idx_count}f"
         + (f" ({range_matched_count}/{idx_count} ranges aligned)" if (dir_count > 0 and idx_count > 0) else "")
     )
     return {
         "status": status,
+        "overall_p0_status": overall_p0_status,
+        "header_status": header_status,
+        "header_match_pct": header_match_pct,
+        "dir_tree_status": dir_tree_status,
+        "dir_tree_match_pct": dir_tree_match_pct,
+        "codescan_index_status": idx_status,
+        "codescan_index_match_pct": idx_match_pct,
+        "p0_file_counts": p0_counts,
         "header_files_in_part": header_files,
         "dir_structure_files_count": dir_count,
         "codescan_index_files_count": idx_count,
@@ -2673,6 +3021,7 @@ def correlate_part_preamble_metadata(
         "unmatched_dir_files": unmatched_dir_files,
         "unmatched_index_files": unmatched_index_files,
         "discrepancies": discrepancies,
+        "error": verification_error,
         "summary": summary,
     }
 
