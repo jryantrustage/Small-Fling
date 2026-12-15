@@ -47,7 +47,7 @@ class PartMetadataScanNode(BaseDagNode):
         "only_when_multipart": True,
         "max_retries_per_map": 3,
         "base_wait_s": 1.5,
-        "max_map_pages": 80,
+        "max_map_pages": 500,
         "reopen_target_part": True,
         "force_rescan_verified": False,
     }
@@ -81,7 +81,7 @@ class PartMetadataScanNode(BaseDagNode):
             int(payload.get("max_retries_per_map", payload.get("max_retries_per_part", cfg.get("max_retries_per_map", 3))) or 3),
         )
         base_wait_s = float(payload.get("base_wait_s", cfg.get("base_wait_s", 1.5)) or 1.5)
-        max_map_pages = max(1, int(payload.get("max_map_pages", cfg.get("max_map_pages", 80)) or 80))
+        max_map_pages = max(1, int(payload.get("max_map_pages", cfg.get("max_map_pages", 500)) or 500))
         reopen_target = bool(payload.get("reopen_target_part", cfg.get("reopen_target_part", True)))
 
         mp_state = dict(getattr(state, "multipart_bundle_state", {}) or {})

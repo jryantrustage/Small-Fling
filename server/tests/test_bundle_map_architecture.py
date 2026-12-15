@@ -514,3 +514,189 @@ def test_single_pass_p0_map_hydration_isolates_part_frames_and_drives_headerless
         state.captured_frames.clear()
         state.captured_frames.update(orig_frames)
         state.dag_state["nodes"] = orig_dag_nodes
+
+
+def test_matrix_main_live_map_ocr_capture_and_sqlite_multipart_phase3_stitch(tmp_path, monkeypatch):
+    """
+    Validates the live Teams screen-capture + OCR pipeline against the exact Analyzer
+    `Matrix_main_map.md`, `Matrix_main_part1.md`, `Matrix_main_part2.md` format:
+      1. `scan_bundle_map_pages` saves `p0_map_<slug>_pg<N>.png` and passes the PNG file path
+         to `extract_capture_image_metadata_markers` (activating `worker_scan_image` dark-mode OCR).
+      2. `inspect_bundle_map_with_retry` recognizes `"strict_json"` parse mode and stops cleanly
+         at `<!-- CODESCAN_MAP_END -->`.
+      3. Multi-part Phase III `_load_markdown_lines` stitches Part 1 + Part 2 directly from
+         OCR-captured SQLite `document_lines` (zero local disk files needed!) and parses every
+         file across both headerless parts for AST IDE compilation.
+    """
+    import cv2
+    from services import ui_automator_service as uia
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "matrix_main_e2e.db")
+    monkeypatch.setattr(state, "FRAMES_DIR", tmp_path / "frames")
+    db.init_db()
+
+    # Exact Analyzer headerless Part 1 & Part 2 contents (start at line 1 `### 1. ...`)
+    part1_lines, _ = _build_headerless_part1_lines()
+    h_code = [
+        "export const Header = () => <header>Matrix</header>;",
+        "export const title = 'Matrix_main';",
+        "export default Header;",
+    ]
+    h_str = "\n".join(h_code)
+    part2_lines = [
+        r"### 1. `C:\Projects\Demo\src\ui\Header.tsx`",
+        "",
+        (
+            f'<!-- CODESCAN_FILE_START path="C:\\Projects\\Demo\\src\\ui\\Header.tsx" type=".tsx" '
+            f'size="{len(h_str.encode("utf-8"))}" lines="{len(h_code)}" chars="{len(h_str)}" '
+            f'startLine="3" endLine="9" -->'
+        ),
+        "```typescript",
+        h_code[0],
+        h_code[1],
+        h_code[2],
+        "```",
+        "<!-- CODESCAN_FILE_END -->",
+        "",
+        "---",
+    ]
+    map_md = _build_sample_map_markdown("Matrix_main")
+    map_lines = map_md.splitlines()
+
+    # Split map_lines into 2 simulated screen-capture OCR pages
+    mid = len(map_lines) // 2
+    page1_rows = [{"line_number": i + 1, "text": map_lines[i], "confidence": 0.99} for i in range(0, mid)]
+    page2_rows = [{"line_number": i + 1, "text": map_lines[i], "confidence": 0.99} for i in range(mid, len(map_lines))]
+
+    # Create 2 distinct valid PNG byte payloads so `editor_viewport_changed` detects page progression
+    img_pg1 = np.zeros((320, 640, 3), dtype=np.uint8)
+    img_pg1[40:280, 60:580] = 30
+    img_pg2 = np.zeros((320, 640, 3), dtype=np.uint8)
+    img_pg2[40:280, 60:580] = 95
+    _, buf1 = cv2.imencode(".png", img_pg1)
+    _, buf2 = cv2.imencode(".png", img_pg2)
+    snaps = [buf1.tobytes(), buf2.tobytes()]
+    snap_idx = {"i": 0}
+    passed_inputs = []
+
+    async def _fake_capture(serial, bypass_lock=True):
+        idx = min(snap_idx["i"], len(snaps) - 1)
+        snap_idx["i"] += 1
+        return snaps[idx]
+
+    async def _fake_auth(serial, disp_id, snap, actions):
+        return snap
+
+    def _fake_extract(image_input, fallback_top_line=0, fallback_file_name="", frame_id="", page_index=0):
+        passed_inputs.append(image_input)
+        rows = page1_rows if page_index == 1 else page2_rows
+        return {
+            "logical_rows": rows,
+            "top_line": rows[0]["line_number"],
+            "bottom_line": rows[-1]["line_number"],
+            "detected_title_bar_file_name": "Matrix_main_map.md",
+            "has_codescan_map_start": any("CODESCAN_MAP_START" in r["text"] for r in rows),
+            "has_codescan_map_end": any("CODESCAN_MAP_END" in r["text"] for r in rows),
+            "codescan_map_start_line": 7 if page_index == 1 else 0,
+            "codescan_map_end_line": len(map_lines) if page_index > 1 else 0,
+        }
+
+    with patch.object(uia, "get_active_adb_serial", AsyncMock(return_value="REAL-PIXEL-8")), \
+         patch.object(uia, "detect_external_display_id", AsyncMock(return_value=2)), \
+         patch.object(uia, "dismiss_keyboard", AsyncMock(return_value=None)), \
+         patch.object(uia, "get_display_dimensions", AsyncMock(return_value=(1280, 1024))), \
+         patch.object(uia, "direct_hid_to_display", AsyncMock(return_value=None)), \
+         patch.object(uia, "run_adb_shell", AsyncMock(return_value="")), \
+         patch.object(uia, "dispatch_accelerated_viewport_step", AsyncMock(return_value={"status": "ok"})), \
+         patch.object(uia, "capture_external_screenshot", side_effect=_fake_capture), \
+         patch.object(uia, "_ensure_teams_authenticated_if_needed", side_effect=_fake_auth), \
+         patch("dag_nodes.markdown_tag_parser_node.extract_capture_image_metadata_markers", side_effect=_fake_extract):
+        scan_res = asyncio.run(
+            uia.inspect_bundle_map_with_retry(
+                serial="REAL-PIXEL-8",
+                display_id=2,
+                map_file_name="Matrix_main_map.md",
+                ensure_editor_ready=False,
+                max_retries=2,
+            )
+        )
+
+    assert scan_res["success"] is True
+    assert scan_res["parse_mode"] == "strict_json"
+    assert scan_res["stop_gate_triggered"] is True
+    assert scan_res["map_frames_captured"] == 2
+    assert len(scan_res["parts"]) == 2
+    # Must pass saved PNG path string (NOT raw ndarray) so `worker_scan_image` dark-mode OCR engages
+    assert len(passed_inputs) == 2
+    assert all(isinstance(p, str) and p.endswith(".png") and Path(p).exists() for p in passed_inputs)
+
+    # Verify "Projects" is supported in KNOWN_CATEGORY_ROOT_FOLDERS
+    assert "Projects" in uia.KNOWN_CATEGORY_ROOT_FOLDERS
+
+    # Hydrate both parts in SQLite via Phase 0, then populate OCR document_lines for Part 1 & Part 2
+    orig_mp = dict(state.multipart_bundle_state)
+    orig_doc = dict(state.document_lines)
+    orig_dag_nodes = {k: dict(v) for k, v in (state.dag_state.get("nodes") or {}).items()}
+    try:
+        node_0b = PartMetadataScanNode()
+        bb_0b = DagBlackboard(
+            active_serial="mock_dev",
+            payload={
+                "bundle_name": "Matrix_main",
+                "bundle_id": "bundle_matrix_main_sqlite",
+                "map_file_name": "Matrix_main_map.md",
+                "map_schema": scan_res["schema"],
+                "reopen_target_part": False,
+            },
+        )
+        with patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            res_0b = asyncio.run(node_0b.run(bb_0b))
+        assert res_0b.status == "success"
+
+        projs = {int(p["part_number"]): p for p in db.get_bundle_projects("bundle_matrix_main_sqlite")}
+        assert set(projs.keys()) == {1, 2}
+        # Save OCR-captured lines directly into SQLite for BOTH parts (no local disk export files!)
+        db.save_document_lines(
+            projs[1]["id"],
+            {i + 1: {"text": ln, "status": "verified"} for i, ln in enumerate(part1_lines)},
+        )
+        db.save_document_lines(
+            projs[2]["id"],
+            {i + 1: {"text": ln, "status": "verified"} for i, ln in enumerate(part2_lines)},
+        )
+
+        # Phase III `_load_markdown_lines` stitches BOTH SQLite parts without touching disk!
+        state.multipart_bundle_state["exported_parts"] = []
+        parser_node = MarkdownTagParserNode()
+        stitched_lines, sources, segments = parser_node._load_markdown_lines(
+            DagBlackboard(project_id=projs[1]["id"]),
+            projs[1]["id"],
+        )
+        assert len(segments) == 2
+        assert [s["part_number"] for s in segments] == [1, 2]
+        assert all("map.md" not in src.lower() for src in sources)
+
+        cs_stitched = verify_codescan_file_markers_and_metrics(
+            stitched_lines,
+            project_id=projs[1]["id"],
+            self_heal=False,
+            recover_wrapped_from_png=False,
+            is_part_complete=True,
+            part_segments=segments,
+        )
+        parsed_paths = [f["path"] for f in cs_stitched["vfs_files"]]
+        assert parsed_paths == [
+            r"C:\Projects\Demo\src\alpha.ts",
+            r"C:\Projects\Demo\src\beta.json",
+            r"C:\Projects\Demo\src\ui\Header.tsx",
+        ]
+        assert all(f["all_metrics_match"] is True for f in cs_stitched["vfs_files"])
+    finally:
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
+        state.document_lines._suppress_tracking = True
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.document_lines._suppress_tracking = False
+        state.dag_state["nodes"] = orig_dag_nodes
+

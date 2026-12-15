@@ -18,7 +18,7 @@ import config
 from services.adb_service import (
     run_adb_shell, get_active_adb_serial, detect_external_display_id,
     capture_external_screenshot, ensure_adb_keyboard_closed, auto_fix_viewport,
-    dismiss_keyboard, direct_hid_to_display
+    dismiss_keyboard, direct_hid_to_display, dispatch_accelerated_viewport_step
 )
 from ocr_engine import get_rapid_ocr
 
@@ -3243,7 +3243,27 @@ async def open_bundle_map_file_in_teams(
 
     prep_res = await prepare_markdown_editor_window(serial=ser, display_id=disp_id) if ensure_editor_ready else {}
     act_log.extend(prep_res.get("actions", []))
-    opened_name = str(prep_res.get("file_name") or target_fn).strip()
+    prep_fn = str(prep_res.get("file_name") or "").strip()
+    if prep_fn and not is_markdown_map_filename(prep_fn):
+        mp_prep = parse_multipart_markdown_filename(prep_fn)
+        if mp_prep.get("is_multipart"):
+            warn_msg = (
+                f"[Bundle Map] Wrong file opened after tapping '{target_fn}': "
+                f"Teams opened split part '{prep_fn}' instead of consolidated _map.md"
+            )
+            act_log.append(warn_msg)
+            return {
+                "status": "wrong_file_opened",
+                "success": False,
+                "already_open": False,
+                "opened_file_name": prep_fn,
+                "target_map_file_name": target_fn,
+                "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
+                "prepare_result": prep_res,
+                "message": warn_msg,
+                "actions": act_log,
+            }
+    opened_name = prep_fn or target_fn
 
     return {
         "status": "success",
@@ -3261,7 +3281,7 @@ async def scan_bundle_map_pages(
     display_id: Optional[int] = None,
     map_file_name: str = "",
     tech_stack_folder: str = "",
-    max_pages: int = 80,
+    max_pages: int = 500,
     actions: Optional[List[str]] = None,
     on_page_captured_cb: Optional[Any] = None,
 ) -> Dict[str, Any]:
@@ -3390,7 +3410,7 @@ async def scan_bundle_map_pages(
                 map_line_conf[ln] = conf
         return top_ln, bot_ln
 
-    eff_max_pages = max(1, int(max_pages or 80))
+    eff_max_pages = max(1, int(max_pages or 500))
     for pg in range(1, eff_max_pages + 1):
         if pg > 1:
             desired_step = max(10, min(18, visible_span - 5))
@@ -3495,13 +3515,67 @@ async def scan_bundle_map_pages(
 
         ext_pg = await asyncio.to_thread(
             extract_capture_image_metadata_markers,
-            cur_img,
+            frame_path_str or cur_img,
             0 if pg > 1 else 1,
             resolved_title_name,
             frame_id,
             pages_scanned,
         )
         top_ln, bot_ln = _ingest_rows(ext_pg)
+        # If Page 1 opened mid-file (e.g. Teams remembered prior scroll or retry started at bottom),
+        # actively rewind back to Line 1 so we capture `CODESCAN_MAP_START` cleanly from the top.
+        if pg == 1 and top_ln > 2 and not saw_map_start:
+            rewind_img = cur_img
+            for _rw in range(1, 7):
+                try:
+                    await _focus_editor_body()
+                    await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.0)
+                    await dispatch_accelerated_viewport_step(
+                        delta_lines=-max(40, top_ln),
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        method="swipe",
+                    )
+                    await asyncio.sleep(0.45)
+                    rw_snap = await capture_external_screenshot(ser, bypass_lock=True)
+                    rw_snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, rw_snap, act_log)
+                    rw_img = cv2.imdecode(np.frombuffer(rw_snap, np.uint8), cv2.IMREAD_COLOR) if rw_snap else None
+                    if rw_snap is None or rw_img is None:
+                        break
+                    rw_moved, _ = editor_viewport_changed(rewind_img, rw_img)
+                    if not rw_moved:
+                        break
+                    rewind_img = rw_img
+                    if frames_dir is not None:
+                        try:
+                            fp = frames_dir / f"{frame_id}.png"
+                            fp.write_bytes(rw_snap)
+                            frame_path_str = str(fp)
+                        except Exception:
+                            pass
+                    ext_rw = await asyncio.to_thread(
+                        extract_capture_image_metadata_markers,
+                        frame_path_str or rw_img,
+                        1,
+                        resolved_title_name,
+                        frame_id,
+                        pages_scanned,
+                    )
+                    map_lines_by_num.clear()
+                    map_line_conf.clear()
+                    saw_map_start = False
+                    saw_map_end = False
+                    map_start_line = 0
+                    map_end_line = 0
+                    top_ln, bot_ln = _ingest_rows(ext_rw)
+                    ext_pg = ext_rw
+                    cur_img = rw_img
+                    snap = rw_snap
+                    if top_ln <= 2 or saw_map_start:
+                        act_log.append(f"[Bundle Map] Rewound '{resolved_title_name or map_file_name}' to Ln {top_ln} before scanning")
+                        break
+                except Exception:
+                    break
         if bot_ln > top_ln > 0:
             visible_span = max(16, min(28, bot_ln - top_ln + 1))
         if bot_ln > prev_bottom:
@@ -3563,7 +3637,7 @@ async def inspect_bundle_map_with_retry(
     ensure_editor_ready: bool = True,
     max_retries: int = 3,
     base_wait_s: float = 1.5,
-    max_pages: int = 80,
+    max_pages: int = 500,
     actions: Optional[List[str]] = None,
     on_attempt_cb: Optional[Any] = None,
     on_page_captured_cb: Optional[Any] = None,
@@ -3603,7 +3677,11 @@ async def inspect_bundle_map_with_retry(
         )
         parts = list(res.get("parts") or [])
         declared_parts = int(res.get("total_parts") or 0)
-        score = len(parts) * 10 + (20 if res.get("stop_gate_triggered") else 0) + (15 if res.get("parse_mode") == "json_strict" else 0)
+        score = (
+            len(parts) * 10
+            + (20 if res.get("stop_gate_triggered") else 0)
+            + (15 if res.get("parse_mode") in ("strict_json", "json_strict") else 0)
+        )
         if score > best_score:
             best_score = score
             best_res = res
@@ -4855,7 +4933,7 @@ async def undo_markdown_edits(
 
 
 ONEDRIVE_MARKDOWNS_ROOT_PATH: List[str] = ["OneDrive", "Markdowns"]
-KNOWN_CATEGORY_ROOT_FOLDERS: List[str] = ["FICUS_Platform", "internal_Open_source"]
+KNOWN_CATEGORY_ROOT_FOLDERS: List[str] = ["FICUS_Platform", "internal_Open_source", "Projects"]
 DEFAULT_TEAMS_ONEDRIVE_PATH: List[str] = ["OneDrive", "Markdowns", "ficus-platform"]
 
 

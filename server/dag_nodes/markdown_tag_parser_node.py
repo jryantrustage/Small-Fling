@@ -3344,6 +3344,7 @@ def verify_codescan_file_markers_and_metrics(
     preloaded_frame_ranges: Optional[List[Tuple[int, int, str]]] = None,
     preemptive_codescan_index: Optional[List[Dict[str, Any]]] = None,
     is_part_complete: bool = False,
+    part_segments: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Tracks all <!-- CODESCAN_INDEX_START/END --> and <!-- CODESCAN_FILE_START/END --> markers across md_lines,
@@ -3361,6 +3362,20 @@ def verify_codescan_file_markers_and_metrics(
     proj_rec_for_idx: Optional[Dict[str, Any]] = None
     if preemptive_codescan_index is not None:
         saved_idx_entries = list(preemptive_codescan_index)
+    elif part_segments and len(part_segments) > 1:
+        # Stitched multi-part bundle: load hydrated `_map.md` codescan_index from every part project
+        seen_seg_pids = set()
+        for seg in part_segments:
+            seg_pid = str((seg or {}).get("project_id") or "")
+            if not seg_pid or seg_pid in seen_seg_pids:
+                continue
+            seen_seg_pids.add(seg_pid)
+            try:
+                seg_rec = db.get_project(seg_pid)
+                if seg_rec and isinstance(seg_rec.get("codescan_index"), list):
+                    saved_idx_entries.extend(list(seg_rec["codescan_index"]))
+            except Exception:
+                pass
     elif project_id:
         try:
             proj_rec_for_idx = db.get_project(project_id)
@@ -3675,13 +3690,25 @@ def verify_codescan_file_markers_and_metrics(
             if tag_end_ln is None:
                 tag_end_ln = total_md_lines
 
+            # Resolve part-local line offset when verifying a stitched multi-part bundle
+            part_line_offset = 0
+            if part_segments:
+                for seg in part_segments:
+                    b_s = int((seg or {}).get("bundle_start_line") or 0)
+                    b_e = int((seg or {}).get("bundle_end_line") or 0)
+                    if b_s > 0 and b_s <= tag_start_ln <= (b_e or total_md_lines):
+                        part_line_offset = max(0, b_s - 1)
+                        break
+            local_tag_start_ln = max(1, tag_start_ln - part_line_offset)
+            local_tag_end_ln = max(1, tag_end_ln - part_line_offset)
+
             # Cross-reference preemptive CODESCAN_INDEX entry for this file block
             matched_idx_entry = (
                 idx_by_norm_path.get(str(parsed_attrs.get("normalized_path") or "").strip().lower())
-                or (idx_by_num.get(pending_header_index) if pending_header_index else None)
-                or idx_by_start_ln.get(tag_start_ln)
-                or idx_by_start_ln.get(tag_start_ln - 1)
-                or idx_by_start_ln.get(tag_start_ln + 1)
+                or (idx_by_num.get(pending_header_index) if (pending_header_index and not (part_segments and len(part_segments) > 1)) else None)
+                or idx_by_start_ln.get(local_tag_start_ln)
+                or idx_by_start_ln.get(local_tag_start_ln - 1)
+                or idx_by_start_ln.get(local_tag_start_ln + 1)
             )
             expected_start_line = int(
                 parsed_attrs.get("expected_start_line")
@@ -3693,9 +3720,9 @@ def verify_codescan_file_markers_and_metrics(
                 or (matched_idx_entry.get("end_line") if matched_idx_entry else 0)
                 or 0
             )
-            start_line_matches = bool(expected_start_line <= 0 or tag_start_ln == expected_start_line)
+            start_line_matches = bool(expected_start_line <= 0 or local_tag_start_ln == expected_start_line)
             end_line_matches = bool(
-                expected_end_line <= 0 or (has_explicit_end_marker and tag_end_ln == expected_end_line)
+                expected_end_line <= 0 or (has_explicit_end_marker and local_tag_end_ln == expected_end_line)
             )
 
             start_marker_entry = {
@@ -4670,6 +4697,44 @@ class MarkdownTagParserNode(BaseDagNode):
                 if stitched_lines:
                     return stitched_lines, sources, part_segments
 
+            # 2d. Multi-part SQLite OCR document_lines stitch across all sibling bundle parts
+            # (guarantees Phase III AST IDE compiles the complete multi-part OCR capture straight
+            # from SQLite without needing local disk exports)
+            if len(siblings_by_part) > 1:
+                stitched_lines = []
+                sources = []
+                part_segments = []
+                sorted_pnos = sorted(siblings_by_part.keys())
+                total_p = max(len(sorted_pnos), max(sorted_pnos))
+                for pn in sorted_pnos:
+                    sib = siblings_by_part[pn]
+                    sib_pid = str(sib.get("id") or "")
+                    sib_fn = str(sib.get("source_file_name") or sib.get("name") or f"part{pn}.md")
+                    if not sib_pid or is_markdown_map_filename(sib_fn):
+                        continue
+                    sib_lines_map = db.get_document_lines(sib_pid)
+                    if not sib_lines_map:
+                        continue
+                    max_k = max(int(k) for k in sib_lines_map.keys())
+                    part_lines = [str((sib_lines_map.get(ln) or {}).get("text", "")) for ln in range(1, max_k + 1)]
+                    b_start = len(stitched_lines) + 1
+                    stitched_lines.extend(part_lines)
+                    b_end = len(stitched_lines)
+                    sources.append(f"db.document_lines[{sib_pid}] ({sib_fn}, 1..{max_k})")
+                    part_segments.append({
+                        "part_number": pn,
+                        "total_parts": total_p,
+                        "part_name": sib_fn,
+                        "project_id": sib_pid,
+                        "bundle_id": bundle_id,
+                        "export_path": "",
+                        "bundle_start_line": b_start,
+                        "bundle_end_line": b_end,
+                        "line_count": len(part_lines),
+                    })
+                if stitched_lines:
+                    return stitched_lines, sources, part_segments
+
         # Active in-memory state.document_lines
         if state.document_lines:
             max_k = max(int(k) for k in state.document_lines.keys())
@@ -4765,6 +4830,9 @@ class MarkdownTagParserNode(BaseDagNode):
             use_tag_heal,
             len(explicit_part_segments) <= 1,
             preloaded_frame_ranges,
+            None,
+            False,
+            explicit_part_segments,
         )
 
         vfs_files = verify_res["vfs_files"]
