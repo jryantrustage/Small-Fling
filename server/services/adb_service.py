@@ -1074,7 +1074,8 @@ async def direct_hid_to_display(
     target_disp_id = 0 if mode == "phone" else (ext_id or 0)
 
     if mode == "desktop" and target_disp_id > 0:
-        fx, fy = (int(focus_coords[0]), int(focus_coords[1])) if (focus_coords and len(focus_coords) >= 2) else (240, 40)
+        # Avoid y=40 (Android Desktop top DragResizeInputListener border [28..42]); use safe interior header area
+        fx, fy = (int(focus_coords[0]), int(focus_coords[1])) if (focus_coords and len(focus_coords) >= 2) else (360, 140)
         await run_adb_shell(
             f"settings put secure show_ime_with_hard_keyboard 0; "
             f"input -d {target_disp_id} mouse tap {fx} {fy} >/dev/null 2>&1",
@@ -3730,11 +3731,12 @@ async def is_editor_full_screen(
 
             is_size_smaller = (w_span < disp_w - 60) or (h_span < disp_h - 200)
             if is_left_clipped:
+                max_btn_resolved = await asyncio.to_thread(_resolve_maximize_btn, bounds, image_bytes)
                 return {
                     "is_fullscreen": False,
                     "mode": mode,
                     "bounds": bounds,
-                    "maximize_button": _resolve_maximize_btn(bounds, image_bytes),
+                    "maximize_button": max_btn_resolved,
                     "gutter_clipped": True,
                     "window_reposition_required": True,
                     "task_id": tid,
@@ -3748,11 +3750,12 @@ async def is_editor_full_screen(
                 }
 
             if mode == "freeform" and (not is_horiz_max or not is_vert_max):
+                max_btn_resolved = await asyncio.to_thread(_resolve_maximize_btn, bounds, image_bytes)
                 return {
                     "is_fullscreen": False,
                     "mode": mode,
                     "bounds": bounds,
-                    "maximize_button": _resolve_maximize_btn(bounds, image_bytes),
+                    "maximize_button": max_btn_resolved,
                     "gutter_clipped": False,
                     "window_reposition_required": True,
                     "task_id": tid,
@@ -3762,6 +3765,7 @@ async def is_editor_full_screen(
                 }
 
             if not is_horiz_max or not is_vert_max:
+                max_btn_resolved = await asyncio.to_thread(_resolve_maximize_btn, bounds, image_bytes)
                 reason_str = (
                     f"Activity task #{tid} bounds ({w_span}x{h_span}) are smaller than display viewport ({disp_w}x{disp_h})"
                     if is_size_smaller
@@ -3771,7 +3775,7 @@ async def is_editor_full_screen(
                     "is_fullscreen": False,
                     "mode": mode,
                     "bounds": bounds,
-                    "maximize_button": _resolve_maximize_btn(bounds, image_bytes),
+                    "maximize_button": max_btn_resolved,
                     "gutter_clipped": False,
                     "window_reposition_required": True,
                     "task_id": tid,
@@ -3780,12 +3784,13 @@ async def is_editor_full_screen(
                     "reason": reason_str,
                 }
 
-            # Even if dumpsys task #tid appears maximized, check CV off-loop if image_bytes is provided in case a child dialog/floating/shifted window is open on top
+            # Even if dumpsys task #tid appears maximized, run ultra-fast (~2ms) CV caption-bar ('□') & floating
+            # margin check off-loop (NEVER full-frame RapidOCR, which stalls 15-60s and times out event handlers!).
             if image_bytes and len(image_bytes) > 2000:
                 try:
                     def _chk_floating_sync(raw_b, dw, dh):
                         im = cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR)
-                        return _detect_floating_teams_window_cv(im, dw, dh) if im is not None else None
+                        return _detect_floating_teams_window_cv(im, dw, dh, fast_cv_only=True) if im is not None else None
 
                     cv_floating = await asyncio.to_thread(_chk_floating_sync, image_bytes, disp_w, disp_h)
                     if cv_floating:
@@ -3816,13 +3821,13 @@ async def is_editor_full_screen(
                 "reason": f"Activity task #{tid} occupies full display bounds"
             }
 
-    # Computer Vision fallback / sanity check if image_bytes provided (off-loop)
+    # Computer Vision fallback / sanity check if image_bytes provided (off-loop, fast CV only)
     if image_bytes and len(image_bytes) > 2000:
         try:
             def _chk_floating_fb_sync(raw_b, dw, dh):
                 im = cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR)
                 if im is not None and im.shape[1] >= 600:
-                    return _detect_floating_teams_window_cv(im, dw, dh)
+                    return _detect_floating_teams_window_cv(im, dw, dh, fast_cv_only=True)
                 return None
 
             cv_floating = await asyncio.to_thread(_chk_floating_fb_sync, image_bytes, disp_w, disp_h)
@@ -3871,6 +3876,8 @@ async def maximize_floating_markdown_window(
     if "mock" in str(ser).lower() or "test" in str(ser).lower():
         return {"maximized": True, "was_floating": False, "was_repositioned": False, "actions": ["Verified full-screen window (mock)"]}
 
+    from services.dag_trace_logger import trace_dag_event
+    t_max_start = time.perf_counter()
     did = display_id if (display_id is not None and display_id > 0) else await detect_external_display_id(ser)
     snap = image_bytes or await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
     fs_status = await is_editor_full_screen(ser, did, image_bytes=snap)
@@ -3892,7 +3899,7 @@ async def maximize_floating_markdown_window(
 
     tid = fs_status.get("task_id")
     if tid:
-        await run_adb_shell(f"am task focus {tid} >/dev/null 2>&1", ser)
+        await run_adb_shell(f"cmd activity task to-front {tid} >/dev/null 2>&1", ser, timeout=2.0)
         await asyncio.sleep(0.15)
 
     bnds = fs_status.get("bounds") or [0, 38, int(disp_w * 0.85), int(disp_h * 0.92)]
@@ -3903,29 +3910,102 @@ async def maximize_floating_markdown_window(
     default_max_btn = [max(40, min(disp_w - 40, vis_br - off_x)), max(15, min(disp_h - 20, vis_bt + off_y))]
     max_btn = fs_status.get("maximize_button") or default_max_btn
     mx, my = max(24, min(disp_w - 24, int(max_btn[0]))), max(14, min(disp_h - 20, int(max_btn[1])))
-    disp_pfx = f"-d {did} " if (did and did > 0) else ""
+    valid_did = sanitize_input_display_id(did)
+    disp_pfx = f"-d {valid_did} " if (valid_did and valid_did > 0) else ""
+
+    trace_dag_event(
+        "WINDOW_MAXIMIZE_START",
+        node_id="window_maximize",
+        level="INFO",
+        message=f"Maximizing unmaximized/shifted Markdown window (task={tid}, display={did}, □=({mx},{my}))",
+        serial=ser,
+        display_id=did,
+        task_id=tid,
+        before_bounds=bnds,
+        maximize_button=[mx, my],
+        gutter_clipped_before=gutter_clipped_before,
+        reason=fs_status.get("reason", ""),
+    )
 
     # Attempt 1: Touch tap the verified Maximize ('□') control on the foreground window caption bar
-    await run_adb_shell(f"input {disp_pfx}tap {mx} {my}", ser, timeout=2.5)
+    cmd1 = f"input {disp_pfx}tap {mx} {my}"
+    r1 = await run_adb_shell(cmd1, ser, timeout=2.5)
     actions.append(f"Tapped foreground window Maximize (□) control at ({mx}, {my}) on display #{did}")
     await asyncio.sleep(0.85)
 
     snap_after = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
     fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after)
     was_repositioned = False
+    trace_dag_event(
+        "WINDOW_MAXIMIZE_ATTEMPT",
+        node_id="window_maximize",
+        level="INFO" if fs_after.get("is_fullscreen") else "WARN",
+        message=f"Attempt 1 (touch_tap) -> is_fullscreen={fs_after.get('is_fullscreen')}",
+        attempt=1,
+        method="touch_tap",
+        cmd=cmd1,
+        adb_status=r1.get("status"),
+        adb_stderr=(r1.get("stderr") or "")[:160],
+        after_bounds=fs_after.get("bounds"),
+        is_fullscreen=fs_after.get("is_fullscreen"),
+        gutter_clipped=fs_after.get("gutter_clipped"),
+    )
 
     # Attempt 2: Fallback mouse tap on re-verified Maximize ('□') control if still unmaximized
     if not fs_after.get("is_fullscreen", True):
         if fs_after.get("maximize_button"):
             mx = max(24, min(disp_w - 24, int(fs_after["maximize_button"][0])))
             my = max(14, min(disp_h - 20, int(fs_after["maximize_button"][1])))
-        await run_adb_shell(f"input {disp_pfx}mouse tap {mx} {my}", ser, timeout=2.5)
+        cmd2 = f"input {disp_pfx}mouse tap {mx} {my}"
+        r2 = await run_adb_shell(cmd2, ser, timeout=2.5)
         actions.append(f"Dispatched fallback mouse tap on Maximize (□) control at ({mx}, {my})")
         await asyncio.sleep(0.85)
         snap_after = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
         fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after)
+        trace_dag_event(
+            "WINDOW_MAXIMIZE_ATTEMPT",
+            node_id="window_maximize",
+            level="INFO" if fs_after.get("is_fullscreen") else "WARN",
+            message=f"Attempt 2 (mouse_tap) -> is_fullscreen={fs_after.get('is_fullscreen')}",
+            attempt=2,
+            method="mouse_tap",
+            cmd=cmd2,
+            adb_status=r2.get("status"),
+            adb_stderr=(r2.get("stderr") or "")[:160],
+            after_bounds=fs_after.get("bounds"),
+            is_fullscreen=fs_after.get("is_fullscreen"),
+            gutter_clipped=fs_after.get("gutter_clipped"),
+        )
 
-    # Attempt 3: Reposition fallback — drag the window caption bar toward top-center to snap/recenter,
+    # Attempt 3: Double-tap caption bar interior (standard Android Desktop maximize toggle)
+    if not fs_after.get("is_fullscreen", True):
+        cur_b_dt = fs_after.get("bounds") or bnds
+        vis_bl_dt = max(0, int(cur_b_dt[0]))
+        cur_br_dt = max(vis_bl_dt + 220, min(disp_w, int(cur_b_dt[2])))
+        cur_bt_dt = max(0, min(disp_h - 80, int(cur_b_dt[1])))
+        cap_cx = max(120, min(cur_br_dt - 260, (vis_bl_dt + cur_br_dt) // 2))
+        cap_cy = max(24, min(disp_h - 40, cur_bt_dt + off_y))
+        cmd_dt = f"input {disp_pfx}tap {cap_cx} {cap_cy}; sleep 0.08; input {disp_pfx}tap {cap_cx} {cap_cy}"
+        r_dt = await run_adb_shell(cmd_dt, ser, timeout=3.0)
+        actions.append(f"Double-tapped window caption bar interior at ({cap_cx}, {cap_cy})")
+        await asyncio.sleep(0.85)
+        snap_after = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+        fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after)
+        trace_dag_event(
+            "WINDOW_MAXIMIZE_ATTEMPT",
+            node_id="window_maximize",
+            level="INFO" if fs_after.get("is_fullscreen") else "WARN",
+            message=f"Attempt 3 (caption_double_tap) -> is_fullscreen={fs_after.get('is_fullscreen')}",
+            attempt=3,
+            method="caption_double_tap",
+            cmd=cmd_dt,
+            adb_status=r_dt.get("status"),
+            after_bounds=fs_after.get("bounds"),
+            is_fullscreen=fs_after.get("is_fullscreen"),
+            gutter_clipped=fs_after.get("gutter_clipped"),
+        )
+
+    # Attempt 4: Reposition fallback — drag the window caption bar toward top-center to snap/recenter,
     # then click Maximize ('□') again if still not maximized (handles off-screen shifted freeform windows).
     if not fs_after.get("is_fullscreen", True):
         cur_b = fs_after.get("bounds") or bnds
@@ -3936,11 +4016,8 @@ async def maximize_floating_markdown_window(
         drag_from_y = max(20, min(disp_h - 40, cur_bt + off_y))
         drag_to_x = disp_w // 2
         drag_to_y = max(24, int(disp_h * 0.04))
-        await run_adb_shell(
-            f"input {disp_pfx}swipe {drag_from_x} {drag_from_y} {drag_to_x} {drag_to_y} 350",
-            ser,
-            timeout=3.0,
-        )
+        cmd3 = f"input {disp_pfx}swipe {drag_from_x} {drag_from_y} {drag_to_x} {drag_to_y} 350"
+        await run_adb_shell(cmd3, ser, timeout=3.0)
         was_repositioned = True
         actions.append(
             f"Dragged window caption bar from ({drag_from_x}, {drag_from_y}) to ({drag_to_x}, {drag_to_y}) to reposition/snap"
@@ -3957,10 +4034,45 @@ async def maximize_floating_markdown_window(
             snap_after = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
             fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after)
             mx, my = mx2, my2
+        trace_dag_event(
+            "WINDOW_MAXIMIZE_ATTEMPT",
+            node_id="window_maximize",
+            level="INFO" if fs_after.get("is_fullscreen") else "ERROR",
+            message=f"Attempt 4 (caption_drag_reposition) -> is_fullscreen={fs_after.get('is_fullscreen')}",
+            attempt=4,
+            method="caption_drag_reposition",
+            cmd=cmd3,
+            after_bounds=fs_after.get("bounds"),
+            is_fullscreen=fs_after.get("is_fullscreen"),
+            gutter_clipped=fs_after.get("gutter_clipped"),
+        )
 
     await dismiss_keyboard(ser, did)
+    maximized_ok = bool(fs_after.get("is_fullscreen", False))
+    dur_max_ms = round((time.perf_counter() - t_max_start) * 1000, 1)
+    trace_dag_event(
+        "WINDOW_MAXIMIZE_RESULT",
+        node_id="window_maximize",
+        level="INFO" if maximized_ok else "ERROR",
+        message=f"Window maximize {'SUCCEEDED' if maximized_ok else 'FAILED'} in {dur_max_ms}ms",
+        maximized=maximized_ok,
+        was_floating=True,
+        was_repositioned=was_repositioned,
+        gutter_clipped_before=gutter_clipped_before,
+        gutter_clipped_after=bool(fs_after.get("gutter_clipped", False)),
+        before_bounds=bnds,
+        after_bounds=fs_after.get("bounds"),
+        clicked_coords=[mx, my],
+        duration_ms=dur_max_ms,
+        actions=actions,
+    )
+    try:
+        from services import state
+        state.latest_telemetry["editor_fullscreen"] = maximized_ok
+    except Exception:
+        pass
     return {
-        "maximized": bool(fs_after.get("is_fullscreen", False)),
+        "maximized": maximized_ok,
         "was_floating": True,
         "was_repositioned": was_repositioned,
         "gutter_clipped_before": gutter_clipped_before,
@@ -4019,11 +4131,38 @@ async def auto_fix_viewport(serial: Optional[str] = None, display_id: Optional[i
 
     # Check fullscreen status post-fix and maximize/reposition freeform floating window if needed
     fs_status = await is_editor_full_screen(ser, display_id, image_bytes=snap_fs)
+    was_maximized_now = False
     if not fs_status.get("is_fullscreen", True):
         max_res = await maximize_floating_markdown_window(ser, display_id, image_bytes=snap_fs)
+        was_maximized_now = bool(max_res.get("maximized", False))
+        post_snap = max_res.get("snapshot_bytes")
         fs_status = max_res.get("fullscreen_status") or await is_editor_full_screen(
-            ser, display_id, image_bytes=max_res.get("snapshot_bytes")
+            ser, display_id, image_bytes=post_snap
         )
+        # If maximizing revealed a Light Mode editor (with real text, not blank-white auth), switch to Dark Mode
+        if post_snap and len(post_snap) > 2000 and "mock" not in str(ser).lower():
+            try:
+                im_af = cv2.imdecode(np.frombuffer(post_snap, np.uint8), cv2.IMREAD_COLOR)
+                if im_af is not None:
+                    h_af, w_af = im_af.shape[:2]
+                    g_af = cv2.cvtColor(
+                        im_af[int(h_af * 0.16):int(h_af * 0.84), int(w_af * 0.08):int(w_af * 0.92)],
+                        cv2.COLOR_BGR2GRAY,
+                    )
+                    lum_af = float(np.mean(g_af)) if g_af.size > 0 else 0.0
+                    std_af = float(np.std(g_af)) if g_af.size > 0 else 0.0
+                    auth_af = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, im_af)
+                    if not auth_af.get("detected") and lum_af >= 55.0 and std_af > 16.0:
+                        from services.ui_automator_service import select_dark_mode
+                        await select_dark_mode(serial=ser, display_id=display_id)
+            except Exception:
+                pass
+        # Schedule immediate live alignment refresh so UI clears the red 'FAIL: Maximize Window (□)' overlay
+        if was_maximized_now and "mock" not in str(ser).lower():
+            try:
+                asyncio.create_task(check_and_update_alignment(ser))
+            except Exception:
+                pass
 
     try:
         from services import state

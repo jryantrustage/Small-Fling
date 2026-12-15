@@ -637,6 +637,7 @@ class TroubleshootingRecoveryNode(BaseDagNode):
                                     ],
                                     handler=lambda: maximize_floating_markdown_window(serial, disp_id, image_bytes=fresh_desk),
                                     blackboard=blackboard,
+                                    timeout_s=25.0,
                                 )
                                 max_res = ev_out.get("result") if isinstance(ev_out.get("result"), dict) else {}
                                 clicked = max_res.get("clicked_coords") or fs_res.get("maximize_button")
@@ -655,6 +656,22 @@ class TroubleshootingRecoveryNode(BaseDagNode):
                                 if post_max_snap and len(post_max_snap) > 2000:
                                     fresh_desk = post_max_snap
                                     mid_health = await evaluate_tracking_health(fresh_desk, dpi_factor=dpi_factor)
+                                try:
+                                    from services.dag_trace_logger import trace_dag_event
+                                    trace_dag_event(
+                                        "NODE_T_STEP4_MAXIMIZE",
+                                        node_id=self.node_id,
+                                        level="INFO" if max_res.get("maximized") else "ERROR",
+                                        message=f"Node T Step 4 maximize -> maximized={max_res.get('maximized')}, post_lum={mid_health.get('mean_luminance')}, post_gutter={mid_health.get('gutter_count')}",
+                                        maximized=bool(max_res.get("maximized")),
+                                        clicked_coords=clicked,
+                                        was_repositioned=bool(max_res.get("was_repositioned")),
+                                        post_top=mid_health.get("top_line"),
+                                        post_bottom=mid_health.get("bottom_line"),
+                                        post_lum=mid_health.get("mean_luminance"),
+                                    )
+                                except Exception:
+                                    pass
                         except Exception:
                             pass
                     if not mid_health.get("line_tracking_active") and not mid_health.get("content_tracking_active"):

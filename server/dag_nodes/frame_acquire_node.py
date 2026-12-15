@@ -87,13 +87,16 @@ class FrameAcquireNode(BaseDagNode):
         blackboard.active_dpi = active_dpi
         t_det, b_det = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
 
-        # 4b. Pre-Save Window Framing & Gutter-Visibility Guard:
-        # When 0 gutter numbers are visible on a non-mock device, immediately inspect whether the
-        # Markdown window is unmaximized, floating, or shifted off-screen (clipping the line gutter).
-        # Maximize/reposition via the verified '□' control BEFORE saving a broken frame or letting
-        # Node 4 reject it and burn loop retries.
+        # 4b. UNCONDITIONAL Pre-Save Window Framing & Gutter-Visibility Guard:
+        # Run fast (~1ms) CV caption-bar ('□') & floating/left-clipped margin check on EVERY live
+        # frame (even if stray digits in clipped body text yielded t_det > 0!), BEFORE saving any
+        # frame or letting stale char_track_mode mislabel a clipped Page 1 as a wrapped continuation.
+        from services.dag_trace_logger import trace_dag_event
         is_mock_dev = bool(not serial or "mock" in str(serial).lower())
-        if not is_mock_dev and (t_det <= 0 or b_det < t_det):
+        _body_lum = 0.0
+        _body_std = 0.0
+        _im_fs = None
+        if not is_mock_dev:
             try:
                 import cv2 as _cv2_fs
                 import numpy as _np_fs
@@ -106,20 +109,21 @@ class FrameAcquireNode(BaseDagNode):
                 from services.dag_event_queue import queue_dag_event
 
                 _im_fs = _cv2_fs.imdecode(_np_fs.frombuffer(snap, _np_fs.uint8), _cv2_fs.IMREAD_COLOR)
+                if _im_fs is not None:
+                    _g_fs = _cv2_fs.cvtColor(_im_fs, _cv2_fs.COLOR_BGR2GRAY)
+                    _body_crop_fs = _g_fs[int(h_px * 0.16):int(h_px * 0.84), int(w_px * 0.08):int(w_px * 0.92)]
+                    _body_lum = float(_np_fs.mean(_body_crop_fs)) if _body_crop_fs.size > 0 else 0.0
+                    _body_std = float(_np_fs.std(_body_crop_fs)) if _body_crop_fs.size > 0 else 0.0
+
                 _cv_flt = (
                     await asyncio.to_thread(_detect_floating_teams_window_cv, _im_fs, w_px, h_px, True)
                     if _im_fs is not None
                     else None
                 )
-                _body_lum = 0.0
-                if _im_fs is not None:
-                    _g_fs = _cv2_fs.cvtColor(_im_fs, _cv2_fs.COLOR_BGR2GRAY)
-                    _body_lum = float(_np_fs.mean(_g_fs[int(h_px * 0.16):int(h_px * 0.84), int(w_px * 0.08):int(w_px * 0.92)]))
-
                 _fs_chk = None
                 if _cv_flt is not None:
                     _fs_chk = {"is_fullscreen": False, **_cv_flt}
-                elif _body_lum > 85.0:
+                elif (t_det <= 0 or b_det < t_det) and _body_lum > 85.0:
                     _fs_chk = await is_editor_full_screen(serial, disp_id, image_bytes=snap)
 
                 if _fs_chk is not None and not _fs_chk.get("is_fullscreen", True):
@@ -127,6 +131,20 @@ class FrameAcquireNode(BaseDagNode):
                     _ev_msg = (
                         f"Line gutter hidden by unmaximized/shifted Markdown window "
                         f"({_fs_chk.get('reason', 'freeform')}) — auto-maximizing via □ control"
+                    )
+                    trace_dag_event(
+                        "FRAME_ACQUIRE_WINDOW_UNMAXIMIZED",
+                        node_id=self.node_id,
+                        level="WARN",
+                        message=_ev_msg,
+                        serial=serial,
+                        display_id=disp_id,
+                        t_det=t_det,
+                        b_det=b_det,
+                        body_lum=round(_body_lum, 1),
+                        bounds=_fs_chk.get("bounds"),
+                        maximize_button=_max_btn,
+                        gutter_clipped=bool(_fs_chk.get("gutter_clipped", False)),
                     )
                     state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
                         "evaluator": "Window Framing & Gutter Guard Evaluator",
@@ -152,6 +170,7 @@ class FrameAcquireNode(BaseDagNode):
                         ],
                         handler=lambda: maximize_floating_markdown_window(serial=serial, display_id=disp_id, image_bytes=snap),
                         blackboard=blackboard,
+                        timeout_s=25.0,
                     )
                     _max_res = _max_ev.get("result") if isinstance(_max_ev.get("result"), dict) else {}
                     for _act_m in _max_res.get("actions", []):
@@ -162,18 +181,18 @@ class FrameAcquireNode(BaseDagNode):
                     )
                     if _fresh_snap and len(_fresh_snap) >= 2000 and _fresh_snap.startswith(b"\x89PNG\r\n\x1a\n"):
                         snap = _fresh_snap
-                        # If maximizing revealed a Light-Mode Markdown editor (not blank-white auth), switch to Dark Mode
                         _im_post = _cv2_fs.imdecode(_np_fs.frombuffer(snap, _np_fs.uint8), _cv2_fs.IMREAD_COLOR)
                         if _im_post is not None:
+                            _im_fs = _im_post
                             _hp, _wp = _im_post.shape[:2]
                             _gp = _cv2_fs.cvtColor(
                                 _im_post[int(_hp * 0.16):int(_hp * 0.84), int(_wp * 0.08):int(_wp * 0.92)],
                                 _cv2_fs.COLOR_BGR2GRAY,
                             )
-                            _lum_p = float(_np_fs.mean(_gp)) if _gp.size > 0 else 0.0
-                            _std_p = float(_np_fs.std(_gp)) if _gp.size > 0 else 0.0
+                            _body_lum = float(_np_fs.mean(_gp)) if _gp.size > 0 else 0.0
+                            _body_std = float(_np_fs.std(_gp)) if _gp.size > 0 else 0.0
                             _auth_p = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, _im_post)
-                            if not _auth_p.get("detected") and _lum_p >= 55.0 and _std_p > 16.0:
+                            if not _auth_p.get("detected") and _body_lum >= 55.0 and _body_std > 16.0:
                                 try:
                                     from services.ui_automator_service import select_dark_mode
                                     _dm_r = await select_dark_mode(serial=serial, display_id=disp_id)
@@ -182,6 +201,16 @@ class FrameAcquireNode(BaseDagNode):
                                     _dark_snap = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
                                     if _dark_snap and len(_dark_snap) >= 2000 and _dark_snap.startswith(b"\x89PNG\r\n\x1a\n"):
                                         snap = _dark_snap
+                                        _im_d = _cv2_fs.imdecode(_np_fs.frombuffer(snap, _np_fs.uint8), _cv2_fs.IMREAD_COLOR)
+                                        if _im_d is not None:
+                                            _im_fs = _im_d
+                                            _hd, _wd = _im_d.shape[:2]
+                                            _gd = _cv2_fs.cvtColor(
+                                                _im_d[int(_hd * 0.16):int(_hd * 0.84), int(_wd * 0.08):int(_wd * 0.92)],
+                                                _cv2_fs.COLOR_BGR2GRAY,
+                                            )
+                                            _body_lum = float(_np_fs.mean(_gd)) if _gd.size > 0 else 0.0
+                                            _body_std = float(_np_fs.std(_gd)) if _gd.size > 0 else 0.0
                                 except Exception:
                                     pass
 
@@ -205,6 +234,84 @@ class FrameAcquireNode(BaseDagNode):
                                 else f"Maximized via □ at {_max_res.get('clicked_coords')}"
                             ),
                         )
+
+                    # HARD GUARD: Verify the window actually maximized! NEVER save a still-clipped / unmaximized frame!
+                    _post_fs_ok = bool(_max_res.get("maximized", False))
+                    if not _post_fs_ok and _im_fs is not None:
+                        _still_flt = await asyncio.to_thread(_detect_floating_teams_window_cv, _im_fs, w_px, h_px, True)
+                        _post_fs_ok = (_still_flt is None)
+                    if not _post_fs_ok:
+                        abort_msg = (
+                            f"Window maximize failed (gutter still clipped; bounds={(_max_res.get('fullscreen_status') or {}).get('bounds') or _fs_chk.get('bounds')}, "
+                            f"□={_max_res.get('clicked_coords') or _max_btn}) — aborted capture before saving clipped frame"
+                        )
+                        trace_dag_event(
+                            "FRAME_ACQUIRE_ABORTED",
+                            node_id=self.node_id,
+                            level="ERROR",
+                            message=abort_msg,
+                            reason="window_maximize_failed",
+                            t_det=t_det,
+                            b_det=b_det,
+                            body_lum=round(_body_lum, 1),
+                            max_res=_max_res,
+                        )
+                        state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
+                            "status": "error",
+                            "is_active": False,
+                            "evaluator": "Window Framing & Gutter Guard Evaluator",
+                            "telemetry_insight": abort_msg,
+                            "error": abort_msg,
+                        })
+                        return NodeExecutionResult(
+                            status="error",
+                            node_id=self.node_id,
+                            message=abort_msg,
+                            error=abort_msg,
+                            data={
+                                "window_unmaximized": True,
+                                "gutter_clipped": True,
+                                "aborted_before_save": True,
+                                "maximize_button": _max_btn,
+                            },
+                        )
+
+                # If window IS fullscreen yet still in washed-out Light Mode with 0 gutter digits, switch to Dark Mode before saving
+                if (t_det <= 0 or b_det < t_det) and _im_fs is not None and _body_lum >= 55.0 and _body_std > 16.0:
+                    _auth_lm = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, _im_fs)
+                    if not _auth_lm.get("detected"):
+                        try:
+                            from services.ui_automator_service import select_dark_mode
+                            _dm_r2 = await select_dark_mode(serial=serial, display_id=disp_id)
+                            for _da2 in _dm_r2.get("actions", ["Switched Light Mode editor to Dark Mode"]):
+                                blackboard.actions_run.append(f"[WindowMaximizeGuard] {_da2}")
+                            _dark_snap2 = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
+                            if _dark_snap2 and len(_dark_snap2) >= 2000 and _dark_snap2.startswith(b"\x89PNG\r\n\x1a\n"):
+                                snap = _dark_snap2
+                                _im_d2 = _cv2_fs.imdecode(_np_fs.frombuffer(snap, _np_fs.uint8), _cv2_fs.IMREAD_COLOR)
+                                if _im_d2 is not None:
+                                    _im_fs = _im_d2
+                                    _hd2, _wd2 = _im_d2.shape[:2]
+                                    _gd2 = _cv2_fs.cvtColor(
+                                        _im_d2[int(_hd2 * 0.16):int(_hd2 * 0.84), int(_wd2 * 0.08):int(_wd2 * 0.92)],
+                                        _cv2_fs.COLOR_BGR2GRAY,
+                                    )
+                                    _body_lum = float(_np_fs.mean(_gd2)) if _gd2.size > 0 else 0.0
+                                    _body_std = float(_np_fs.std(_gd2)) if _gd2.size > 0 else 0.0
+                                with open(temp_calib, "wb") as f:
+                                    f.write(snap)
+                                t_det, b_det = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
+                                trace_dag_event(
+                                    "FRAME_ACQUIRE_DARK_MODE_RESTORED",
+                                    node_id=self.node_id,
+                                    level="INFO",
+                                    message=f"Switched Light Mode -> Dark Mode before save -> gutter Ln {t_det}..{b_det}",
+                                    t_det=t_det,
+                                    b_det=b_det,
+                                    body_lum=round(_body_lum, 1),
+                                )
+                        except Exception:
+                            pass
             except Exception as _wguard_err:
                 print(f"[FrameAcquireNode] Window framing guard note: {_wguard_err}")
 
@@ -235,17 +342,26 @@ class FrameAcquireNode(BaseDagNode):
             or state.latest_telemetry.get("current_top_line")
         )
 
-        char_track_mode = bool(
-            blackboard.character_tracking_mode
-            or state.orchestration_state.get("character_tracking_mode")
-            or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_mode")
-        )
-        tracked_ln = int(
-            blackboard.character_tracking_line
-            or state.orchestration_state.get("character_tracking_line")
-            or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_line")
-            or (expected_top - 1 if (expected_top and expected_top > 1) else 1)
-        )
+        if is_first_frame:
+            char_track_mode = False
+            tracked_ln = 0
+            state.orchestration_state["character_tracking_mode"] = False
+            state.orchestration_state["character_tracking_line"] = 0
+            if "frame_ocr" in state.dag_state.get("nodes", {}):
+                state.dag_state["nodes"]["frame_ocr"]["character_tracking_mode"] = False
+                state.dag_state["nodes"]["frame_ocr"]["character_tracking_line"] = 0
+        else:
+            char_track_mode = bool(
+                blackboard.character_tracking_mode
+                or state.orchestration_state.get("character_tracking_mode")
+                or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_mode")
+            )
+            tracked_ln = int(
+                blackboard.character_tracking_line
+                or state.orchestration_state.get("character_tracking_line")
+                or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_line")
+                or (expected_top - 1 if (expected_top and expected_top > 1) else 1)
+            )
         frontier_bot = max(0, int((expected_top or 1) - 1))
 
         # Monotonic Frontier Guard: only exit character tracking when real gutter numbers reappear
@@ -270,6 +386,12 @@ class FrameAcquireNode(BaseDagNode):
                         tracked_ln = max(tracked_ln, frontier_bot or 1)
                         state.orchestration_state["character_tracking_mode"] = True
                         state.orchestration_state["character_tracking_line"] = tracked_ln
+                    elif int(_chk_wr.get("gutter_count", 0) or 0) >= 3:
+                        # Genuine gutter numbers are visibly present (not a stray digit on a wrapped page) -> exit char_track_mode
+                        char_track_mode = False
+                        state.orchestration_state["character_tracking_mode"] = False
+                        if "frame_ocr" in state.dag_state.get("nodes", {}):
+                            state.dag_state["nodes"]["frame_ocr"]["character_tracking_mode"] = False
                 except Exception:
                     pass
             else:
@@ -383,6 +505,42 @@ class FrameAcquireNode(BaseDagNode):
         if is_auto_resume:
             state.orchestration_state["auto_resume_pending"] = False
 
+        # Sanity-check stale char_track_mode before allowing t_det <= 0 to be stamped as a wrapped continuation:
+        # A washed-out Light-Mode frame (lum >= 110) with 0 gutter lines is NOT a valid wrapped continuation
+        # (prevents mislabeling a clipped/Light-Mode Page 1 screen as Ln 609-609 wrap0020!).
+        if not is_mock_dev and char_track_mode and t_det <= 0 and not nav_is_wrap_cont and _body_lum >= 110.0:
+            char_track_mode = False
+            state.orchestration_state["character_tracking_mode"] = False
+            if "frame_ocr" in state.dag_state.get("nodes", {}):
+                state.dag_state["nodes"]["frame_ocr"]["character_tracking_mode"] = False
+            abort_ct_msg = (
+                f"0 gutter numbers on bright/Light-Mode frame (lum={_body_lum:.1f}) while character_tracking_mode "
+                f"was set to Ln {tracked_ln} — cleared stale tracking and aborted save to prevent false Ln {tracked_ln}-{tracked_ln} capture"
+            )
+            trace_dag_event(
+                "FRAME_ACQUIRE_ABORTED",
+                node_id=self.node_id,
+                level="ERROR",
+                message=abort_ct_msg,
+                reason="stale_char_track_on_bright_0gutter",
+                tracked_ln=tracked_ln,
+                body_lum=round(_body_lum, 1),
+            )
+            state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
+                "status": "error",
+                "is_active": False,
+                "evaluator": "Gutter & Character Tracking Sanity Guard",
+                "telemetry_insight": abort_ct_msg,
+                "error": abort_ct_msg,
+            })
+            return NodeExecutionResult(
+                status="error",
+                node_id=self.node_id,
+                message=abort_ct_msg,
+                error=abort_ct_msg,
+                data={"aborted_before_save": True, "stale_char_track_cleared": True, "body_lum": round(_body_lum, 1)},
+            )
+
         if is_first_frame:
             top_ln = 1
             bot_ln = b_det if (b_det > 1 and (b_det - 1) <= 75) else (1 + lpp - 1)
@@ -406,6 +564,9 @@ class FrameAcquireNode(BaseDagNode):
 
         content_hash = hashlib.sha256(snap).hexdigest()
         viewport_hash = ""
+        _im_vh = None
+        _cur_body_gray = None
+        _cur_body_std = 0.0
         try:
             import cv2 as _cv2
             import numpy as _np
@@ -414,8 +575,154 @@ class FrameAcquireNode(BaseDagNode):
             if _im_vh is not None:
                 viewport_hash = _vh_fn(_im_vh)
                 blackboard.latest_frame_bgr = _im_vh
+                _vh_h, _vh_w = _im_vh.shape[:2]
+                _cur_body_gray = _cv2.cvtColor(
+                    _im_vh[int(_vh_h * 0.18):int(_vh_h * 0.88), int(_vh_w * 0.06):int(_vh_w * 0.94)],
+                    _cv2.COLOR_BGR2GRAY,
+                )
+                _cur_body_std = float(_np.std(_cur_body_gray)) if _cur_body_gray.size > 0 else 0.0
         except Exception:
             viewport_hash = ""
+
+        # 5b. Pre-Save Duplicate / Unchanged-Viewport Capture Guard:
+        # Mirrors the duplicate guards in frame_ocr_node, arrow_down_node, and verification_trigger_node,
+        # preventing Node 3 from repeatedly saving identical screenshots (e.g., 20 repeated captures of Page 1
+        # when the window is unmaximized or scrolling is stalled).
+        allow_dup = bool(
+            is_mock_dev
+            or cfg.get("allow_duplicate_capture", False)
+            or (blackboard.payload and blackboard.payload.get("force_recapture"))
+        )
+        if not allow_dup and len(existing_frames) >= 1 and _cur_body_std > 4.0:
+            dup_fid = None
+            dup_reason = ""
+            dup_mad: Optional[float] = None
+            # Check recent frames (last 6 frames + Page 1) from DB and in-memory captured_frames
+            candidates_to_check: List[Dict[str, Any]] = []
+            seen_fids = set()
+            ordered_prev = list(existing_frames)
+            check_slice = ordered_prev[-6:]
+            if ordered_prev and ordered_prev[0] not in check_slice:
+                check_slice = [ordered_prev[0]] + check_slice
+            for pf in reversed(check_slice):
+                pfid = str(pf.get("frame_id") or "")
+                if not pfid or pfid in seen_fids:
+                    continue
+                seen_fids.add(pfid)
+                mem_pf = state.captured_frames.get(pfid) or {}
+                merged_pf = {**pf, **{k: v for k, v in mem_pf.items() if v}}
+                candidates_to_check.append(merged_pf)
+
+            for idx_cand, cand in enumerate(candidates_to_check):
+                cfid = str(cand.get("frame_id") or "")
+                c_vhash = str(cand.get("viewport_hash") or "")
+                c_chash = str(cand.get("content_hash") or "")
+
+                if content_hash and c_chash and content_hash == c_chash:
+                    dup_fid = cfid
+                    dup_reason = f"exact content_hash match ({content_hash[:10]})"
+                    dup_mad = 0.0
+                    break
+                if viewport_hash and c_vhash and viewport_hash == c_vhash:
+                    dup_fid = cfid
+                    dup_reason = f"exact viewport_hash match ({viewport_hash[:10]})"
+                    dup_mad = 0.0
+                    break
+
+                # For the 2 most recent frames (or Page 1 when DB legacy rows lack viewport_hash),
+                # compare body crop directly on disk so restarts NEVER lose duplicate detection!
+                if (idx_cand < 2 or not c_vhash) and _cur_body_gray is not None:
+                    c_fn = str(cand.get("filename") or f"{cfid}.png")
+                    c_path = state.FRAMES_DIR / c_fn
+                    if c_path.exists() and c_path.stat().st_size >= 2000:
+                        try:
+                            import cv2 as _cv2_d
+                            import numpy as _np_d
+                            from ocr_engine import compute_editor_viewport_hash as _vh_fn_d
+                            _prev_im = _cv2_d.imread(str(c_path), _cv2_d.IMREAD_COLOR)
+                            if _prev_im is not None:
+                                _prev_vh = _vh_fn_d(_prev_im)
+                                if cfid in state.captured_frames and not state.captured_frames[cfid].get("viewport_hash"):
+                                    state.captured_frames[cfid]["viewport_hash"] = _prev_vh
+                                if viewport_hash and _prev_vh and viewport_hash == _prev_vh:
+                                    dup_fid = cfid
+                                    dup_reason = f"disk-verified viewport_hash match ({viewport_hash[:10]})"
+                                    dup_mad = 0.0
+                                    break
+                                if idx_cand == 0 and _prev_im.shape[:2] == _im_vh.shape[:2]:
+                                    _ph, _pw = _prev_im.shape[:2]
+                                    _prev_body = _cv2_d.cvtColor(
+                                        _prev_im[int(_ph * 0.18):int(_ph * 0.88), int(_pw * 0.06):int(_pw * 0.94)],
+                                        _cv2_d.COLOR_BGR2GRAY,
+                                    )
+                                    if _prev_body.shape == _cur_body_gray.shape:
+                                        _mad = float(_np_d.mean(_np_d.abs(_cur_body_gray.astype(_np_d.float32) - _prev_body.astype(_np_d.float32))))
+                                        if _mad < 2.2:
+                                            dup_fid = cfid
+                                            dup_reason = f"near-identical editor body (MAD={_mad:.2f} < 2.2)"
+                                            dup_mad = _mad
+                                            break
+                        except Exception:
+                            pass
+
+            if dup_fid:
+                dup_cnt = int(state.orchestration_state.get("consecutive_duplicate_captures", 0) or 0) + 1
+                state.orchestration_state["consecutive_duplicate_captures"] = dup_cnt
+                dup_msg = (
+                    f"Duplicate/unchanged capture blocked in FrameAcquireNode "
+                    f"(matches {dup_fid}: {dup_reason}; consecutive={dup_cnt}, t_det={t_det}, b_det={b_det}) — "
+                    f"refusing to save redundant frame"
+                )
+                trace_dag_event(
+                    "CAPTURE_DUPLICATE_BLOCKED",
+                    node_id=self.node_id,
+                    level="WARN",
+                    message=dup_msg,
+                    duplicate_of=dup_fid,
+                    reason=dup_reason,
+                    viewport_hash=viewport_hash,
+                    body_mad=round(dup_mad, 3) if dup_mad is not None else None,
+                    consecutive_duplicate_captures=dup_cnt,
+                    t_det=t_det,
+                    b_det=b_det,
+                    existing_frames_count=len(existing_frames),
+                )
+                state.record_diagnostics_trace_event(
+                    event_type="CAPTURE_DUPLICATE_BLOCKED",
+                    node_id=self.node_id,
+                    top_line=t_det or top_ln,
+                    bottom_line=b_det or bot_ln,
+                    reason=dup_msg,
+                    recovery_action="Blocked duplicate frame save & escalated to viewport/window recovery",
+                )
+                state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
+                    "status": "error",
+                    "is_active": False,
+                    "evaluator": "Duplicate Viewport Prevention Guard",
+                    "telemetry_insight": dup_msg,
+                    "error": dup_msg,
+                })
+                await state.ws_manager.broadcast({
+                    "type": "dag_updated",
+                    "dag": state.dag_state,
+                    "node_id": self.node_id,
+                    "telemetry": state.latest_telemetry,
+                })
+                return NodeExecutionResult(
+                    status="error",
+                    node_id=self.node_id,
+                    message=dup_msg,
+                    error=dup_msg,
+                    data={
+                        "duplicate_blocked": True,
+                        "duplicate_of": dup_fid,
+                        "viewport_hash": viewport_hash,
+                        "body_mad": round(dup_mad, 3) if dup_mad is not None else None,
+                        "consecutive_duplicate_captures": dup_cnt,
+                        "aborted_before_save": True,
+                    },
+                )
+        state.orchestration_state["consecutive_duplicate_captures"] = 0
 
         # Accurate arrow_count resolution for this frame
         if page_idx <= 1 or (top_ln <= 1 and not char_track_mode):
@@ -489,10 +796,29 @@ class FrameAcquireNode(BaseDagNode):
                     extracted_line_count=0,
                     model_used="Display Capture (Node 3)",
                     created_at=now_dt.isoformat(),
-                    arrow_count=arr_count
+                    arrow_count=arr_count,
+                    viewport_hash=viewport_hash,
+                    content_hash=content_hash,
                 )
             except Exception as e:
                 print(f"[FrameAcquireNode] db.save_frame note: {e}")
+
+        trace_dag_event(
+            "FRAME_ACQUIRE_SAVED",
+            node_id=self.node_id,
+            level="INFO",
+            message=f"Saved distinct frame {fid} (Pg {page_idx}, Ln {top_ln}..{bot_ln}, vhash={viewport_hash[:10]})",
+            frame_id=fid,
+            page_index=page_idx,
+            top_line=top_ln,
+            bottom_line=bot_ln,
+            t_det=t_det,
+            b_det=b_det,
+            viewport_hash=viewport_hash,
+            char_track_mode=char_track_mode,
+            is_wrap_cont=is_wrap_cont,
+            bytes_size=len(snap),
+        )
 
         # 7. Update in-memory captured_frames
         frame_info = {

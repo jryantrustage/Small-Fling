@@ -534,7 +534,9 @@ class FrameOcrNode(BaseDagNode):
                     extracted_line_count=len(lines_detected) if lines_detected else lpp,
                     model_used=cfg.get("engine", "RapidOCR"),
                     created_at=frame_info.get("created_at"),
-                    arrow_count=arrow_count
+                    arrow_count=arrow_count,
+                    viewport_hash=str(viewport_hash or frame_info.get("viewport_hash") or ""),
+                    content_hash=str(frame_info.get("content_hash") or ""),
                 )
             except Exception as e:
                 print(f"[FrameOcrNode] db.save_frame note: {e}")

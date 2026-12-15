@@ -333,7 +333,7 @@ async def test_maximize_floating_window_clicks_square_control_and_drag_fallback(
 
     async def fake_fs_reposition(serial=None, display_id=None, image_bytes=None):
         fs_calls2["n"] += 1
-        if fs_calls2["n"] <= 3:
+        if fs_calls2["n"] <= 4:
             return {
                 "is_fullscreen": False,
                 "mode": "freeform_cv",
@@ -712,6 +712,238 @@ async def test_local_ai_ocr_inline_heals_clipped_window_before_aborting(tmp_path
         assert "WINDOW_GUTTER_CLIPPED_MAXIMIZE" in queued_events
         assert frame_file.read_bytes() == max_bytes
         assert bb.current_image_bytes == max_bytes
+
+
+@pytest.mark.asyncio
+async def test_is_editor_full_screen_never_runs_full_frame_rapidocr_on_maximized_frame():
+    """
+    Regression test for live timeout/deadlock: when dumpsys confirms Task #920 occupies full
+    display bounds [0, 39, 1280, 947], is_editor_full_screen(..., image_bytes=snap) MUST run
+    only fast_cv_only=True (~2ms) and NEVER call full-frame RapidOCR.
+    """
+    import cv2
+
+    mock_stdout = """
+Display #9 (activities from top to bottom):
+  * Task{a57363b #920 type=standard A=10328:com.microsoft.teams U=0 rootTaskId=813 visible=true visibleRequested=true mode=freeform translucent=false sz=1}
+    mBounds=Rect(0, 39 - 1280, 947)
+    topResumedActivity=ActivityRecord{172700874 u0 com.microsoft.teams/com.microsoft.skype.teams.files.open.views.FilePreviewActivity t920}
+    * Hist  #0: ActivityRecord{172700874 u0 com.microsoft.teams/com.microsoft.skype.teams.files.open.views.FilePreviewActivity t920}
+"""
+    img_max = _make_synthetic_desktop_frame(maximized=True, dark_mode=False)
+    _, max_png = cv2.imencode(".png", img_max)
+    max_bytes = max_png.tobytes()
+
+    def boom_ocr():
+        raise AssertionError("get_rapid_ocr MUST NOT be invoked by is_editor_full_screen on a maximized frame!")
+
+    with patch("services.adb_service.get_active_adb_serial", return_value="192.168.86.85:40425"), \
+         patch("services.adb_service.detect_external_display_id", return_value=9), \
+         patch("services.adb_service.get_display_dimensions", return_value=(1280, 1024)), \
+         patch("services.adb_service.run_adb_shell", return_value={"status": "ok", "stdout": mock_stdout}), \
+         patch("ocr_engine.get_rapid_ocr", side_effect=boom_ocr):
+
+        status = await is_editor_full_screen("192.168.86.85:40425", 9, image_bytes=max_bytes)
+        assert status["is_fullscreen"] is True
+        assert status["bounds"] == [0, 39, 1280, 947]
+
+
+@pytest.mark.asyncio
+async def test_frame_acquire_maximizes_unconditionally_and_blocks_duplicate_captures(tmp_path):
+    """
+    Verifies FrameAcquireNode:
+      1. Runs the window maximize guard UNCONDITIONALLY (even if stray digits on clipped text gave t_det=10, b_det=22).
+      2. Saves Frame #1 cleanly with viewport_hash & content_hash after maximizing and switching to Dark Mode.
+      3. Blocks repeated captures of the exact same unchanged viewport (Guard C), writing 0 extra files/rows
+         and logging CAPTURE_DUPLICATE_BLOCKED to dag_trace.log.
+    """
+    import cv2
+    import dag_nodes.frame_acquire_node as fa_mod
+    from dag_nodes.base import DagBlackboard
+    from services import state
+    from services.dag_trace_logger import read_recent_dag_trace
+
+    img_clipped = _make_synthetic_desktop_frame(maximized=False, dark_mode=False, right_edge=1096)
+    img_max_dark = _make_synthetic_desktop_frame(maximized=True, dark_mode=True)
+    _, clipped_png = cv2.imencode(".png", img_clipped)
+    _, max_png = cv2.imencode(".png", img_max_dark)
+    clipped_bytes = clipped_png.tobytes()
+    max_bytes = max_png.tobytes()
+
+    sim = {"maximized": False, "saved_rows": []}
+
+    async def fake_cap(serial=None, max_cache_age_s=0.0, bypass_lock=False):
+        return max_bytes if sim["maximized"] else clipped_bytes
+
+    async def fake_max(serial=None, display_id=None, image_bytes=None):
+        sim["maximized"] = True
+        return {
+            "maximized": True,
+            "was_floating": True,
+            "clicked_coords": [974, 72],
+            "snapshot_bytes": max_bytes,
+            "actions": ["Tapped □ at (974, 72)"],
+        }
+
+    async def fake_gutter(path, dpi_factor=1.0):
+        # Even when stray digits on clipped Light Mode yield (10, 22), Guard A MUST still fire!
+        return (1, 22) if sim["maximized"] else (10, 22)
+
+    def fake_save_frame(**kwargs):
+        sim["saved_rows"].append(dict(kwargs))
+        return kwargs
+
+    orig_frames_dir = state.FRAMES_DIR
+    orig_captured = dict(state.captured_frames)
+    orig_doc = dict(state.document_lines)
+    orig_orch = dict(state.orchestration_state)
+    try:
+        state.FRAMES_DIR = tmp_path
+        state.captured_frames.clear()
+        state.document_lines.clear()
+        state.orchestration_state["consecutive_duplicate_captures"] = 0
+        state.orchestration_state["character_tracking_mode"] = True
+        state.orchestration_state["character_tracking_line"] = 609
+
+        with patch.object(fa_mod, "get_active_adb_serial", return_value="pixel8_unit_sim"), \
+             patch.object(fa_mod, "detect_external_display_id", return_value=9), \
+             patch.object(fa_mod, "capture_external_screenshot", side_effect=fake_cap), \
+             patch.object(fa_mod, "fetch_current_display_dpi_factor", return_value=(1.0, 220)), \
+             patch.object(fa_mod, "resolve_and_dismiss_mini_modals", return_value={"detected": False, "actions_taken": []}), \
+             patch.object(state, "detect_gutter_bounds_in_process", side_effect=fake_gutter), \
+             patch("services.adb_service.maximize_floating_markdown_window", side_effect=fake_max), \
+             patch("db.get_frames", side_effect=lambda pid=None: list(sim["saved_rows"])), \
+             patch("db.save_frame", side_effect=fake_save_frame):
+
+            node = fa_mod.FrameAcquireNode()
+            # Call 1: clipped window with stray digits (10, 22) -> maximizes, clears stale char_track_mode, saves 1 frame
+            bb1 = DagBlackboard(project_id="proj_test_dedup", active_serial="pixel8_unit_sim", display_id=9, config={"settle_delay_ms": 0, "recover_gutter_range": False})
+            res1 = await node.execute_core(bb1)
+            assert res1.status == "success"
+            assert sim["maximized"] is True
+            assert res1.data["top_line"] == 1
+            assert res1.data["bottom_line"] == 22
+            assert res1.data["character_tracking_mode"] is False
+            assert len(sim["saved_rows"]) == 1
+            assert bool(sim["saved_rows"][0]["viewport_hash"])
+
+            # Call 2 & Call 3: exact same unchanged viewport -> MUST be blocked before saving!
+            bb2 = DagBlackboard(project_id="proj_test_dedup", active_serial="pixel8_unit_sim", display_id=9, config={"settle_delay_ms": 0, "recover_gutter_range": False})
+            res2 = await node.execute_core(bb2)
+            assert res2.status == "error"
+            assert res2.data["duplicate_blocked"] is True
+            assert res2.data["aborted_before_save"] is True
+            assert len(sim["saved_rows"]) == 1
+
+            bb3 = DagBlackboard(project_id="proj_test_dedup", active_serial="pixel8_unit_sim", display_id=9, config={"settle_delay_ms": 0, "recover_gutter_range": False})
+            res3 = await node.execute_core(bb3)
+            assert res3.status == "error"
+            assert res3.data["duplicate_blocked"] is True
+            assert res3.data["consecutive_duplicate_captures"] == 2
+            assert len(sim["saved_rows"]) == 1
+
+        recent = read_recent_dag_trace(limit=10, event_filter="CAPTURE_DUPLICATE_BLOCKED")
+        assert len(recent) >= 1
+    finally:
+        state.FRAMES_DIR = orig_frames_dir
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_captured)
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+
+
+@pytest.mark.asyncio
+async def test_frame_acquire_aborts_before_saving_when_maximize_fails(tmp_path):
+    """
+    Verifies FrameAcquireNode NEVER saves a clipped/unmaximized frame when maximize fails.
+    """
+    import cv2
+    import dag_nodes.frame_acquire_node as fa_mod
+    from dag_nodes.base import DagBlackboard
+    from services import state
+
+    img_clipped = _make_synthetic_desktop_frame(maximized=False, dark_mode=False, right_edge=1096)
+    _, clipped_png = cv2.imencode(".png", img_clipped)
+    clipped_bytes = clipped_png.tobytes()
+
+    saved_rows = []
+
+    async def fake_max_fail(serial=None, display_id=None, image_bytes=None):
+        return {
+            "maximized": False,
+            "was_floating": True,
+            "clicked_coords": [974, 72],
+            "snapshot_bytes": clipped_bytes,
+            "fullscreen_status": {"is_fullscreen": False, "bounds": [-184, 39, 1096, 947]},
+            "actions": ["Attempted maximize (failed)"],
+        }
+
+    orig_frames_dir = state.FRAMES_DIR
+    try:
+        state.FRAMES_DIR = tmp_path
+        with patch.object(fa_mod, "get_active_adb_serial", return_value="pixel8_unit_sim"), \
+             patch.object(fa_mod, "detect_external_display_id", return_value=9), \
+             patch.object(fa_mod, "capture_external_screenshot", return_value=clipped_bytes), \
+             patch.object(fa_mod, "fetch_current_display_dpi_factor", return_value=(1.0, 220)), \
+             patch.object(fa_mod, "resolve_and_dismiss_mini_modals", return_value={"detected": False, "actions_taken": []}), \
+             patch.object(state, "detect_gutter_bounds_in_process", return_value=(0, 0)), \
+             patch("services.adb_service.maximize_floating_markdown_window", side_effect=fake_max_fail), \
+             patch("services.ui_automator_service.select_dark_mode", return_value={"success": False, "actions": []}), \
+             patch("db.get_frames", return_value=[]), \
+             patch("db.save_frame", side_effect=lambda **kw: saved_rows.append(kw)):
+
+            node = fa_mod.FrameAcquireNode()
+            bb = DagBlackboard(project_id="proj_test_maxfail", active_serial="pixel8_unit_sim", display_id=9, config={"settle_delay_ms": 0})
+            res = await node.execute_core(bb)
+            assert res.status == "error"
+            assert res.data["window_unmaximized"] is True
+            assert res.data["aborted_before_save"] is True
+            assert len(saved_rows) == 0
+    finally:
+        state.FRAMES_DIR = orig_frames_dir
+
+
+@pytest.mark.asyncio
+async def test_local_ai_ocr_purges_orphan_acquired_frame_on_minicpm_error(tmp_path):
+    """
+    Verifies that when Headless=OFF (MiniCPM-V) fails with 0 lines on a freshly 'acquired'
+    frame, LocalAiOcrNode purges the orphaned frame from DB, disk, and state.captured_frames.
+    """
+    import cv2
+    from dag_nodes.local_ai_ocr_node import LocalAiOcrNode
+    from dag_nodes.base import DagBlackboard
+    from services import state
+
+    img_dark = _make_synthetic_desktop_frame(maximized=True, dark_mode=True)
+    _, dark_png = cv2.imencode(".png", img_dark)
+    fid = "frame_00609_00609_wrap0099_20261215_120000_000"
+    frame_file = tmp_path / f"{fid}.png"
+    frame_file.write_bytes(dark_png.tobytes())
+
+    deleted_ids = []
+    orig_captured = dict(state.captured_frames)
+    try:
+        state.captured_frames[fid] = {"frame_id": fid, "status": "acquired"}
+        node = LocalAiOcrNode()
+        bb = DagBlackboard(
+            active_serial="pixel8_live_serial",
+            display_id=9,
+            current_image_path=frame_file,
+            config={"headless_mode": False, "save_to_document": False, "expected_top": 1},
+        )
+        with patch("services.ocr_service.scan_image_with_minicpm", return_value={"status": "error", "error": "Ollama HTTP 400", "lines": [], "extracted_text": "", "lines_count": 0}), \
+             patch("db.delete_frame", side_effect=lambda f: deleted_ids.append(f)):
+            res = await node.execute_core(bb)
+            assert res.status == "error"
+            assert fid in deleted_ids
+            assert fid not in state.captured_frames
+            assert not frame_file.exists()
+    finally:
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_captured)
+
 
 
 

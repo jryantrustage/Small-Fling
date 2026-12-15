@@ -246,10 +246,14 @@ def init_db():
         if "scroll_padding_lines" not in prof_cols:
             c.execute("ALTER TABLE device_profiles ADD COLUMN scroll_padding_lines INTEGER DEFAULT 4;")
 
-        # Ensure arrow_count column exists on frames table
+        # Ensure arrow_count, viewport_hash, and content_hash columns exist on frames table
         frame_cols = {row["name"] for row in c.execute("PRAGMA table_info(frames);").fetchall()}
         if "arrow_count" not in frame_cols:
             c.execute("ALTER TABLE frames ADD COLUMN arrow_count INTEGER DEFAULT 0;")
+        if "viewport_hash" not in frame_cols:
+            c.execute("ALTER TABLE frames ADD COLUMN viewport_hash TEXT DEFAULT '';")
+        if "content_hash" not in frame_cols:
+            c.execute("ALTER TABLE frames ADD COLUMN content_hash TEXT DEFAULT '';")
 
         # Seed default editable templates in device_profiles if none exist
         if c.execute("SELECT COUNT(*) FROM device_profiles;").fetchone()[0] == 0:
@@ -1442,7 +1446,8 @@ def get_frames(project_id: Optional[str], include_boxes: bool = False) -> List[D
         sql = """
         SELECT frame_id, project_id, filename, top_line, bottom_line, page_index,
                file_size, status, extracted_line_count, custom_offset_y,
-               token_usage_json, model_used, created_at, arrow_count
+               token_usage_json, model_used, created_at, arrow_count,
+               viewport_hash, content_hash
         FROM frames
         WHERE project_id = ?
         ORDER BY page_index ASC, created_at ASC, top_line ASC;
@@ -1473,7 +1478,8 @@ def get_frame_by_id(frame_id: str, include_boxes: bool = True) -> Optional[Dict[
         sql = """
         SELECT frame_id, project_id, filename, top_line, bottom_line, page_index,
                file_size, status, extracted_line_count, custom_offset_y,
-               token_usage_json, model_used, created_at, arrow_count
+               token_usage_json, model_used, created_at, arrow_count,
+               viewport_hash, content_hash
         FROM frames
         WHERE frame_id = ?
         LIMIT 1;
@@ -1493,19 +1499,22 @@ def get_frame_by_id(frame_id: str, include_boxes: bool = True) -> Optional[Dict[
             d["bounding_boxes"] = {}
     return d
 
-def save_frame(project_id: str, frame_id: str, filename: str, top_line: int, bottom_line: int, page_index: int, file_size: int = 0, status: str = "processed", extracted_line_count: int = 0, custom_offset_y: float = 0.0, token_usage: Dict[str, Any] = None, bounding_boxes: Dict[str, Any] = None, model_used: str = "", created_at: str = None, arrow_count: int = 0) -> Dict[str, Any]:
+def save_frame(project_id: str, frame_id: str, filename: str, top_line: int, bottom_line: int, page_index: int, file_size: int = 0, status: str = "processed", extracted_line_count: int = 0, custom_offset_y: float = 0.0, token_usage: Dict[str, Any] = None, bounding_boxes: Dict[str, Any] = None, model_used: str = "", created_at: str = None, arrow_count: int = 0, viewport_hash: str = "", content_hash: str = "") -> Dict[str, Any]:
     now = created_at or datetime.now().isoformat()
+    vhash = str(viewport_hash or "")
+    chash = str(content_hash or "")
     with get_connection() as conn:
         c = conn.cursor()
         c.execute("""
             INSERT OR REPLACE INTO frames (
                 frame_id, project_id, filename, top_line, bottom_line, page_index,
                 file_size, status, extracted_line_count, custom_offset_y,
-                token_usage_json, bounding_boxes_json, model_used, created_at, arrow_count
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """, (frame_id, project_id, filename, top_line, bottom_line, page_index, file_size, status, extracted_line_count, custom_offset_y, json.dumps(token_usage or {}), json.dumps(bounding_boxes or {}), model_used, now, arrow_count or 0))
+                token_usage_json, bounding_boxes_json, model_used, created_at, arrow_count,
+                viewport_hash, content_hash
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """, (frame_id, project_id, filename, top_line, bottom_line, page_index, file_size, status, extracted_line_count, custom_offset_y, json.dumps(token_usage or {}), json.dumps(bounding_boxes or {}), model_used, now, arrow_count or 0, vhash, chash))
         c.execute("UPDATE projects SET updated_at = ? WHERE id = ?;", (now, project_id)); conn.commit()
-    return {"frame_id": frame_id, "project_id": project_id, "filename": filename, "top_line": top_line, "bottom_line": bottom_line, "page_index": page_index, "file_size": file_size, "status": status, "extracted_line_count": extracted_line_count, "custom_offset_y": custom_offset_y, "token_usage": token_usage or {}, "bounding_boxes": bounding_boxes or {}, "model_used": model_used, "created_at": now, "arrow_count": arrow_count or 0}
+    return {"frame_id": frame_id, "project_id": project_id, "filename": filename, "top_line": top_line, "bottom_line": bottom_line, "page_index": page_index, "file_size": file_size, "status": status, "extracted_line_count": extracted_line_count, "custom_offset_y": custom_offset_y, "token_usage": token_usage or {}, "bounding_boxes": bounding_boxes or {}, "model_used": model_used, "created_at": now, "arrow_count": arrow_count or 0, "viewport_hash": vhash, "content_hash": chash}
 
 def update_frame_position(frame_id: str, custom_offset_y: float) -> bool:
     return _execute("UPDATE frames SET custom_offset_y = ? WHERE frame_id = ?;", (custom_offset_y, frame_id)) > 0

@@ -190,6 +190,7 @@ class LocalAiOcrNode(BaseDagNode):
                     ],
                     handler=lambda: maximize_floating_markdown_window(serial=ser, display_id=did, image_bytes=raw_b),
                     blackboard=blackboard,
+                    timeout_s=25.0,
                 )
                 max_res = ev_res.get("result") if isinstance(ev_res.get("result"), dict) else {}
                 for _act in max_res.get("actions", []):
@@ -534,6 +535,37 @@ class LocalAiOcrNode(BaseDagNode):
 
         if scan_res.get("status") == "error" and not lines_detected:
             scan_err = str(scan_res.get("error") or "Local AI OCR invocation failed")
+            # If this was a freshly 'acquired' unverified frame, purge the orphan record so failed
+            # retries never accumulate dozens of duplicate 'acquired' frames in SQLite/UI.
+            fid_err = temp_calib.stem
+            prev_rec = state.captured_frames.get(fid_err)
+            if fid_err.startswith("frame_") and (not prev_rec or prev_rec.get("status") == "acquired"):
+                state.captured_frames.pop(fid_err, None)
+                try:
+                    db.delete_frame(fid_err)
+                except Exception:
+                    pass
+                try:
+                    temp_calib.unlink(missing_ok=True)
+                except Exception:
+                    pass
+                state.sync_resume_frontier_state(exclude_frame_id=fid_err)
+                try:
+                    from services.dag_trace_logger import trace_dag_event
+                    trace_dag_event(
+                        "NODE4_ORPHAN_PURGED",
+                        node_id=self.node_id,
+                        level="WARN",
+                        message=f"Purged orphaned acquired frame {fid_err} after OCR error: {scan_err}",
+                        frame_id=fid_err,
+                        error=scan_err,
+                    )
+                except Exception:
+                    pass
+                try:
+                    await state.ws_manager.broadcast({"type": "frame_deleted", "frame_id": fid_err})
+                except Exception:
+                    pass
             state.dag_state.setdefault("nodes", {}).setdefault("local_ai_ocr", {}).update({
                 "status": "error",
                 "lines_count": 0,

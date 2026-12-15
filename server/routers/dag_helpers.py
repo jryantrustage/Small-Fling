@@ -1025,36 +1025,70 @@ async def align_viewport_for_auto_resume(
         cur_top, cur_bot = 0, 0
         temp_calib = state.FRAMES_DIR / "dag_node3_capture_temp.png"
         dpi_factor = 1.0
+        resume_body_lum = 0.0
         if snap and len(snap) >= 2000:
             with open(temp_calib, "wb") as f:
                 f.write(snap)
             dpi_factor, _ = await fetch_current_display_dpi_factor(active_serial, disp_id)
+            # UNCONDITIONAL Pre-resume window framing & Light-Mode guard: check fullscreen BEFORE
+            # trusting gutter bounds or scrolling (stray digits in a clipped body can yield cur_top > 0!).
+            fs_pre = await is_editor_full_screen(active_serial, disp_id, image_bytes=snap)
+            if not fs_pre.get("is_fullscreen", True):
+                max_pre = await maximize_floating_markdown_window(active_serial, disp_id, image_bytes=snap)
+                snap_m = max_pre.get("snapshot_bytes") or await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
+                if snap_m and len(snap_m) >= 2000:
+                    snap = snap_m
+                    with open(temp_calib, "wb") as f:
+                        f.write(snap)
+                    state.record_diagnostics_trace_event(
+                        event_type="WINDOW_REPOSITION_MAXIMIZED",
+                        node_id="frame_acquire",
+                        target_top_line=expected_top,
+                        reason=f"Auto-resume detected unmaximized/shifted window ({fs_pre.get('reason')})",
+                        recovery_action=f"Maximized window via □ at {max_pre.get('clicked_coords')} before aligning to Ln {expected_top}",
+                    )
+            # If the maximized editor is in Light Mode (with text, not blank-white auth), switch to Dark Mode
+            try:
+                import cv2 as _cv2_ar
+                import numpy as _np_ar
+                from services.adb_service import detect_teams_auth_or_fingerprint_screen_cv
+                _im_ar = _cv2_ar.imdecode(_np_ar.frombuffer(snap, _np_ar.uint8), _cv2_ar.IMREAD_COLOR)
+                if _im_ar is not None:
+                    _ha, _wa = _im_ar.shape[:2]
+                    _ga = _cv2_ar.cvtColor(
+                        _im_ar[int(_ha * 0.16):int(_ha * 0.84), int(_wa * 0.08):int(_wa * 0.92)],
+                        _cv2_ar.COLOR_BGR2GRAY,
+                    )
+                    resume_body_lum = float(_np_ar.mean(_ga)) if _ga.size > 0 else 0.0
+                    _std_ar = float(_np_ar.std(_ga)) if _ga.size > 0 else 0.0
+                    _auth_ar = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, _im_ar)
+                    if not _auth_ar.get("detected") and resume_body_lum >= 55.0 and _std_ar > 16.0:
+                        await select_dark_mode(serial=active_serial, display_id=disp_id)
+                        _dark_ar = await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
+                        if _dark_ar and len(_dark_ar) >= 2000:
+                            snap = _dark_ar
+                            with open(temp_calib, "wb") as f:
+                                f.write(snap)
+                            _im_ar2 = _cv2_ar.imdecode(_np_ar.frombuffer(snap, _np_ar.uint8), _cv2_ar.IMREAD_COLOR)
+                            if _im_ar2 is not None:
+                                _ha2, _wa2 = _im_ar2.shape[:2]
+                                _ga2 = _cv2_ar.cvtColor(
+                                    _im_ar2[int(_ha2 * 0.16):int(_ha2 * 0.84), int(_wa2 * 0.08):int(_wa2 * 0.92)],
+                                    _cv2_ar.COLOR_BGR2GRAY,
+                                )
+                                resume_body_lum = float(_np_ar.mean(_ga2)) if _ga2.size > 0 else 0.0
+            except Exception:
+                pass
             cur_top, cur_bot = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
-            # Pre-resume window framing guard: if 0 gutter lines are visible because the window is
-            # unmaximized/shifted off-screen, maximize it BEFORE trying to scroll to expected_top!
-            if cur_top <= 0:
-                fs_pre = await is_editor_full_screen(active_serial, disp_id, image_bytes=snap)
-                if not fs_pre.get("is_fullscreen", True):
-                    max_pre = await maximize_floating_markdown_window(active_serial, disp_id, image_bytes=snap)
-                    snap_m = max_pre.get("snapshot_bytes") or await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
-                    if snap_m and len(snap_m) >= 2000:
-                        snap = snap_m
-                        with open(temp_calib, "wb") as f:
-                            f.write(snap)
-                        cur_top, cur_bot = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
-                        state.record_diagnostics_trace_event(
-                            event_type="WINDOW_REPOSITION_MAXIMIZED",
-                            node_id="frame_acquire",
-                            top_line=cur_top,
-                            bottom_line=cur_bot,
-                            target_top_line=expected_top,
-                            reason=f"Auto-resume detected unmaximized/shifted window ({fs_pre.get('reason')})",
-                            recovery_action=f"Maximized window via □ at {max_pre.get('clicked_coords')} before aligning to Ln {expected_top}",
-                        )
 
         resume_char_mode = bool(state.orchestration_state.get("character_tracking_mode", False))
         resume_char_line = int(state.orchestration_state.get("character_tracking_line") or last_bot or 1)
-        if cur_top == expected_top or (resume_char_mode and cur_top == 0):
+        # Never treat a bright/Light-Mode 0-gutter screen as a valid wrapped continuation!
+        valid_char_resume = bool(resume_char_mode and cur_top == 0 and resume_body_lum < 110.0)
+        if resume_char_mode and cur_top == 0 and resume_body_lum >= 110.0:
+            state.orchestration_state["character_tracking_mode"] = False
+            resume_char_mode = False
+        if cur_top == expected_top or valid_char_resume:
             msg = (
                 f"🔄 Auto-Resume Verified: Wrapped Character Tracking active on Line {resume_char_line:,} (0 gutter lines) ✔"
                 if (resume_char_mode and cur_top == 0)
@@ -1755,9 +1789,14 @@ async def execute_dag_group_initialize(
                 _ensure_teams_authenticated_if_needed,
                 prepare_markdown_editor_window,
             )
+            init_snap = None
             if active_serial and "mock" not in str(active_serial).lower():
                 await _ensure_teams_authenticated_if_needed(active_serial, disp_id)
-            fs_check = await is_editor_full_screen(active_serial, disp_id)
+                try:
+                    init_snap = await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
+                except Exception:
+                    init_snap = None
+            fs_check = await is_editor_full_screen(active_serial, disp_id, image_bytes=init_snap)
             if not fs_check.get("is_fullscreen", True):
                 init_group["progress"] = {"percent": 12, "stage": "Maximizing Markdown Editor & enforcing Edit + Dark Mode...", "status": "running"}
                 await state.ws_manager.broadcast({
@@ -1934,9 +1973,19 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
     disp_id = await detect_external_display_id(active_serial)
     if loop_idx == 1 or state.orchestration_state.get("auto_resume_pending"):
         is_open, _, _ = await assert_markdown_open(active_serial)
-        if not is_open:
+        pre_fs_ok = True
+        pre_snap_p2 = None
+        if active_serial and "mock" not in str(active_serial).lower():
+            try:
+                from services.adb_service import is_editor_full_screen
+                pre_snap_p2 = await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
+                pre_fs = await is_editor_full_screen(active_serial, disp_id, image_bytes=pre_snap_p2)
+                pre_fs_ok = bool(pre_fs.get("is_fullscreen", True))
+            except Exception:
+                pre_fs_ok = True
+        if not is_open or not pre_fs_ok:
             heal_fn = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
-            await heal_fn(active_serial, disp_id, "frame_acquire")
+            await heal_fn(active_serial, disp_id, "frame_acquire", snap_bytes=pre_snap_p2)
         resume_info = state.sync_resume_frontier_state()
         if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
             opts["auto_resume"] = True
@@ -2416,9 +2465,19 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
 
             disp_id = await detect_external_display_id(active_serial)
             is_open, _, _ = await assert_markdown_open(active_serial)
-            if not is_open:
+            loop_start_fs_ok = True
+            loop_start_snap = None
+            if active_serial and "mock" not in str(active_serial).lower():
+                try:
+                    from services.adb_service import is_editor_full_screen
+                    loop_start_snap = await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
+                    loop_start_fs = await is_editor_full_screen(active_serial, disp_id, image_bytes=loop_start_snap)
+                    loop_start_fs_ok = bool(loop_start_fs.get("is_fullscreen", True))
+                except Exception:
+                    loop_start_fs_ok = True
+            if not is_open or not loop_start_fs_ok:
                 heal_fn = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
-                await heal_fn(active_serial, disp_id, "frame_acquire")
+                await heal_fn(active_serial, disp_id, "frame_acquire", snap_bytes=loop_start_snap)
 
             align_res: Dict[str, Any] = {}
             if has_existing_progress:
@@ -2595,8 +2654,33 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                         break
 
                     consecutive_recovery_attempts += 1
-                    if consecutive_recovery_attempts > max_recovery_attempts:
-                        stop_msg = f"Loop stopped after {max_recovery_attempts} consecutive auto-recovery attempts on {failed_node}: {err_reason}"
+                    res_inner = res.get("result") if isinstance(res.get("result"), dict) else {}
+                    is_dup_block = bool(
+                        res_inner.get("duplicate_blocked")
+                        or "duplicate/unchanged capture blocked" in str(err_reason or "").lower()
+                    )
+                    is_max_fail = bool(
+                        res_inner.get("window_unmaximized")
+                        or "window maximize failed" in str(err_reason or "").lower()
+                    )
+                    dup_limit = 3 if (is_dup_block or is_max_fail) else max_recovery_attempts
+                    try:
+                        from services.dag_trace_logger import trace_dag_event
+                        trace_dag_event(
+                            "LOOP_RECOVERY_TRIGGERED",
+                            node_id=failed_node,
+                            level="WARN",
+                            message=f"Loop recovery #{consecutive_recovery_attempts}/{dup_limit} on {failed_node}: {err_reason}",
+                            failed_node=failed_node,
+                            is_dup_block=is_dup_block,
+                            is_max_fail=is_max_fail,
+                            attempt=consecutive_recovery_attempts,
+                            max_attempts=dup_limit,
+                        )
+                    except Exception:
+                        pass
+                    if consecutive_recovery_attempts > dup_limit:
+                        stop_msg = f"Loop stopped after {dup_limit} consecutive auto-recovery attempts on {failed_node}: {err_reason}"
                         state.latest_telemetry["status_message"] = stop_msg
                         state.orchestration_state["manual_attention_required"] = True
                         state.orchestration_state["halt_reason"] = stop_msg
@@ -2638,7 +2722,7 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                                     "non-editor", "0 gutter", "luminance", "tracking", "pin",
                                     "auth", "lockout", "blank", "not open", "navigation blocked",
                                     "unmaximized", "floating", "gutter", "clipped", "reposition",
-                                    "stalled",
+                                    "stalled", "duplicate", "unchanged capture", "maximize failed",
                                 )
                             )
                         )

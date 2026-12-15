@@ -294,8 +294,31 @@ class BaseDagNode(ABC):
 
         # 1. Pre-execution Phase
         t_pre = time.perf_counter()
-        if not (blackboard.payload and blackboard.payload.get("skip_env_heal")):
+        skip_heal = bool(blackboard.payload and blackboard.payload.get("skip_env_heal"))
+        if not skip_heal:
             await self._run_actions_for_phase("pre", blackboard, actions_run)
+        elif blackboard.latest_frame_bytes or blackboard.current_image_bytes:
+            # Even in fast-loop skip_env_heal mode, still run the ~1ms CV-only window-maximize guard
+            # on the cached frame so an unmaximized/shifted window never slips through P2 cycles.
+            win_act = observation_action_registry.get_action("window_not_maximized_gutter_clipped")
+            if win_act is not None and "window_not_maximized_gutter_clipped" in self.get_attached_actions():
+                try:
+                    ctx_fast = ActionContext(
+                        serial=blackboard.active_serial,
+                        display_id=blackboard.display_id,
+                        image_bytes=blackboard.latest_frame_bytes or blackboard.current_image_bytes,
+                        node_id=self.id,
+                        blackboard=blackboard,
+                        project_id=blackboard.project_id,
+                    )
+                    verd_w = await win_act.observe(ctx_fast)
+                    if verd_w.detected:
+                        res_w = await win_act.remediate(ctx_fast)
+                        msg_w = f"[{win_act.label}] {res_w.message}"
+                        actions_run.append(msg_w)
+                        blackboard.actions_run.append(msg_w)
+                except Exception:
+                    pass
         timings["pre_actions_ms"] = round((time.perf_counter() - t_pre) * 1000, 2)
 
         # 2. Core Execution Phase

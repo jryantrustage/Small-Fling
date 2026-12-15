@@ -140,6 +140,7 @@ class MaximizeEditorWindowAction(ObservationActionPlugin):
             ],
             handler=_run_max,
             blackboard=ctx.blackboard,
+            timeout_s=25.0,
         )
         max_res = ev_res.get("result") if isinstance(ev_res.get("result"), dict) else {}
         if not max_res:

@@ -762,3 +762,15 @@ async def api_activate_multipart_part(payload: Optional[Dict[str, Any]] = None):
         resume_scan_if_running=bool(payload.get("resume_scan_if_running", True)),
         align_viewport_if_idle=bool(payload.get("align_viewport_if_idle", False)),
     )
+
+
+@router.get("/api/diagnostics/dag-trace")
+async def api_get_dag_trace(limit: int = 120, event: Optional[str] = None, node_id: Optional[str] = None):
+    from services.dag_trace_logger import read_recent_dag_trace, DAG_TRACE_LOG_PATH
+    entries = read_recent_dag_trace(limit=limit, event_filter=event, node_filter=node_id)
+    return {
+        "status": "ok",
+        "log_path": str(DAG_TRACE_LOG_PATH),
+        "count": len(entries),
+        "entries": entries,
+    }
