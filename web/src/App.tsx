@@ -2928,6 +2928,11 @@ function AppContent() {
           const msg = JSON.parse(e.data);
           const newF = msg.data?.frame_id ? msg.data : (msg.frame?.frame_id ? msg.frame : null);
           if (msg.type === 'new_frame' && newF) {
+            const curActivePid = activeProjectRef.current?.id;
+            const frameMatchesActive = !newF.project_id || !curActivePid || newF.project_id === curActivePid;
+            if (!frameMatchesActive) {
+              return;
+            }
             setFrames(p => [...p.filter(f => f.frame_id !== newF.frame_id), newF]);
             setSelectedFrameId(curr => (curr ? curr : newF.frame_id));
             if (msg.alignment) {

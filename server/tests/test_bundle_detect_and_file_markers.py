@@ -105,17 +105,27 @@ def test_parse_files_in_part_without_colon_and_patth_ocr_variant():
 def test_dag_registry_and_edges_include_new_nodes():
     assert dag_node_registry.get_node("part_metadata_scan") is not None
     assert dag_node_registry.get_node("node_0b") is not None
+    assert dag_node_registry.get_node("part_directory_structure") is not None
+    assert dag_node_registry.get_node("node_0c") is not None
+    assert dag_node_registry.get_node("part_codescan_index") is not None
+    assert dag_node_registry.get_node("node_0d") is not None
     assert dag_node_registry.get_node("file_marker_detect") is not None
     assert dag_node_registry.get_node("node_5b") is not None
 
     edge_pairs = {(e["from"], e["to"]) for e in state.DEFAULT_DAG_EDGES}
     assert ("markdown_file_change", "part_metadata_scan") in edge_pairs
+    assert ("part_metadata_scan", "part_directory_structure") in edge_pairs
+    assert ("part_directory_structure", "part_codescan_index") in edge_pairs
+    assert ("part_codescan_index", "part_metadata_scan") in edge_pairs
+    assert ("part_codescan_index", "init_end") in edge_pairs
     assert ("part_metadata_scan", "init_end") in edge_pairs
     assert ("frame_ocr", "file_marker_detect") in edge_pairs
     assert ("file_marker_detect", "arrow_down") in edge_pairs
     assert state.dag_state["groups"]["markdown_file_change"]["nodes"] == [
         "markdown_file_change",
         "part_metadata_scan",
+        "part_directory_structure",
+        "part_codescan_index",
     ]
     assert state.dag_state["groups"]["position_navigation"]["nodes"] == [
         "frame_ocr",

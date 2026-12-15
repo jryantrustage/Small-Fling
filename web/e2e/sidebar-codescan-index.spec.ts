@@ -655,4 +655,165 @@ test.describe('Left Sidebar CODESCAN_INDEX Expandable Part Chips & Live VFS Veri
     await expect(drawer.getByTestId('part-tech-stack-badge-1')).toHaveText('typescript-frontend');
     await expect(drawer.getByTestId('part-tech-stack-badge-2')).toHaveText('shared-config');
   });
+
+  test('Phase 0 DAG ribbon displays 0 Bundle -> 0b Header -> 0c DirTree -> 0d Index with Stop Gate inspectors', async ({ page }) => {
+    const p0Project = {
+      id: 'proj_dixui_p0_1',
+      name: 'DIXUI_impact_part1.md',
+      bundle_id: 'bundle_dixui_impact',
+      bundle_name: 'DIXUI_impact',
+      part_number: 1,
+      total_parts: 9,
+      part_file_name: 'DIXUI_impact_part1.md',
+      status: 'active',
+      is_active: true,
+      target_total_lines: 320,
+      line_count: 40,
+      max_line: 40,
+      frame_count: 2,
+      declared_files_in_part: 9,
+      total_project_files: 543,
+      declared_part_size_kb: 12.4,
+      declared_part_lines: 320,
+      declared_part_chars: 12700,
+      codescan_index: MOCK_CODESCAN_INDEX,
+      codescan_index_summary: MOCK_SUMMARY,
+      created_at: new Date().toISOString(),
+    };
+
+    const mockDagStatus = {
+      status: 'success',
+      dag: {
+        groups: {
+          markdown_file_change: {
+            id: 'markdown_file_change',
+            title: 'Bundle Detect & Preamble Capture',
+            nodes: ['markdown_file_change', 'part_metadata_scan', 'part_directory_structure', 'part_codescan_index'],
+            status: 'completed',
+          },
+        },
+        nodes: {
+          markdown_file_change: { id: 'markdown_file_change', status: 'completed', total_parts: 9, current_part: 1 },
+          part_metadata_scan: {
+            id: 'part_metadata_scan',
+            status: 'completed',
+            total_parts: 9,
+            verified_parts_count: 1,
+            total_preamble_frames_saved: 2,
+            parts_metadata: [
+              {
+                part_number: 1,
+                total_parts: 9,
+                part_label: '1 of 9',
+                files_in_part: 9,
+                part_size_label: '12.4 KB',
+                declared_lines: 320,
+                declared_chars: 12700,
+                preamble_frames_saved: 2,
+                header_verified: true,
+                attempts: 1,
+              },
+            ],
+          },
+          part_directory_structure: {
+            id: 'part_directory_structure',
+            status: 'completed',
+            total_parts: 9,
+            parts_processed_count: 1,
+            total_directory_files: 9,
+            latest_file_ranges: [
+              { path: '.storybook/fonts.d.ts', short_name: 'fonts.d.ts', start_line: 41, end_line: 50, has_line_range: true },
+              { path: 'src/App.tsx', short_name: 'App.tsx', start_line: 361, end_line: 410, has_line_range: true },
+            ],
+            parts_directory_structure: [
+              {
+                part_number: 1,
+                part_label: '1 of 9',
+                dir_file_count: 9,
+                header_files_in_part: 9,
+                ranged_file_count: 9,
+                count_matched: true,
+                status: 'matched',
+              },
+            ],
+          },
+          part_codescan_index: {
+            id: 'part_codescan_index',
+            status: 'completed',
+            total_parts: 9,
+            indexed_parts_count: 1,
+            total_preamble_frames_saved: 2,
+            total_indexed_files: 9,
+            stop_gate_active: true,
+            last_index_end_line: 40,
+            last_stop_gate_reason: 'Stopped at <!-- CODESCAN_INDEX_END --> (Line 40) — 2 preamble frame(s) captured',
+            parts_index_summary: [
+              {
+                part_number: 1,
+                part_label: '1 of 9',
+                preamble_frames_saved: 2,
+                dir_structure_files_count: 9,
+                codescan_index_count: 9,
+                codescan_index_end_line: 40,
+                stop_gate_triggered: true,
+                correlation_status: 'matched',
+              },
+            ],
+          },
+        },
+        edges: [
+          { id: 'markdown_file_change->part_metadata_scan', from: 'markdown_file_change', to: 'part_metadata_scan', enabled: true },
+          { id: 'part_metadata_scan->part_directory_structure', from: 'part_metadata_scan', to: 'part_directory_structure', enabled: true },
+          { id: 'part_directory_structure->part_codescan_index', from: 'part_directory_structure', to: 'part_codescan_index', enabled: true },
+          { id: 'part_codescan_index->part_metadata_scan', from: 'part_codescan_index', to: 'part_metadata_scan', enabled: true, is_loopback: true },
+          { id: 'part_codescan_index->init_end', from: 'part_codescan_index', to: 'init_end', enabled: true },
+          { id: 'markdown_file_change->init_end', from: 'markdown_file_change', to: 'init_end', enabled: true },
+        ],
+      },
+    };
+
+    await page.route('**/api/**', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok' }) });
+    });
+    await page.route('**/api/projects', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([p0Project]) });
+    });
+    await page.route('**/api/projects/active', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(p0Project) });
+    });
+    await page.route('**/api/dag/status', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mockDagStatus) });
+    });
+    await page.route('**/api/frames', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+    const p0Group = page.getByTestId('dag-phase-0');
+    await expect(p0Group).toBeVisible({ timeout: 10000 });
+    await expect(p0Group.getByTestId('dag-ribbon-node-markdown_file_change')).toBeVisible();
+    await expect(p0Group.getByTestId('dag-ribbon-node-part_metadata_scan')).toBeVisible();
+    await expect(p0Group.getByTestId('dag-ribbon-node-part_directory_structure')).toBeVisible();
+    await expect(p0Group.getByTestId('dag-ribbon-node-part_codescan_index')).toBeVisible();
+    await expect(p0Group.getByTestId('dag-phase0-preamble-chip')).toContainText('2F');
+    await expect(p0Group.getByTestId('dag-phase0-preamble-chip')).toContainText('END✔');
+
+    // Click Node 0c (DirTree) and inspect extracted files + [Lstart-Lend] ranges
+    await p0Group.getByTestId('dag-ribbon-node-part_directory_structure').click();
+    const dirInspector = page.getByTestId('part-directory-structure-inspector');
+    await expect(dirInspector).toBeVisible();
+    await expect(dirInspector).toContainText('.storybook/fonts.d.ts');
+    await expect(dirInspector).toContainText('[L41-L50]');
+    await expect(dirInspector).toContainText('MATCH');
+
+    // Click Node 0d (Index & Stop) and inspect CODESCAN_INDEX_END Stop Gate banner
+    await p0Group.getByTestId('dag-ribbon-node-part_codescan_index').click();
+    const idxInspector = page.getByTestId('part-codescan-index-inspector');
+    await expect(idxInspector).toBeVisible();
+    await expect(page.getByTestId('p0-stop-gate-banner')).toContainText('CODESCAN_INDEX_END');
+    await expect(idxInspector).toContainText('2F');
+    await expect(idxInspector).toContainText('9→9');
+    await expect(idxInspector).toContainText('MATCHED');
+  });
 });

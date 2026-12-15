@@ -1557,6 +1557,7 @@ async def inspect_opened_part_header_details(
 
     snap_hdr = await capture_external_screenshot(ser, bypass_lock=True)
     snap_hdr = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_hdr, act_log)
+    active_snap: Optional[bytes] = snap_hdr
     extracted: Dict[str, Any] = {}
     if snap_hdr:
         try:
@@ -1609,6 +1610,7 @@ async def inspect_opened_part_header_details(
             if hdr2.get("has_part_header") or int(hdr2.get("declared_lines") or 0) >= int(part_hdr.get("declared_lines") or 0):
                 extracted = extracted2
                 part_hdr = hdr2
+                active_snap = snap_hdr2
 
     act_log.append(
         f"[Bundle Detect] Read Part {expected_part_number} ('{part_hdr.get('file_name') or expected_file_name}'): "
@@ -1624,18 +1626,200 @@ async def inspect_opened_part_header_details(
         "pipe_attributes": dict(part_hdr.get("pipe_attributes") or {}),
         "detected_title_bar_file_name": extracted.get("detected_title_bar_file_name") or "",
         "detected_title_bar_part": int(extracted.get("detected_title_bar_part") or 0),
+        "detected_tech_stack_folder": str(extracted.get("detected_tech_stack_folder") or ""),
         "header_part_number": int(extracted.get("header_part_number") or 0),
         "actual_part_number": int(extracted.get("actual_part_number") or 0),
         "title_bar_file_name": extracted.get("detected_title_bar_file_name") or extracted.get("title_bar_file_name") or expected_file_name,
         "codescan_starts": extracted.get("codescan_starts", []),
         "codescan_index_entries": extracted.get("codescan_index_entries", []),
+        "codescan_index_start_line": int(extracted.get("codescan_index_start_line") or 0),
+        "codescan_index_end_line": int(extracted.get("codescan_index_end_line") or 0),
         "has_codescan_index_start": bool(extracted.get("has_codescan_index_start")),
         "has_codescan_index_end": bool(extracted.get("has_codescan_index_end")),
         "has_file_contents_header": bool(extracted.get("has_file_contents_header")),
         "in_directory_structure_only": bool(extracted.get("in_directory_structure_only")),
+        "directory_structure": dict(extracted.get("directory_structure") or {}),
+        "logical_rows": list(extracted.get("logical_rows") or []),
+        "screenshot_bytes": active_snap,
+        "scan_mode": extracted.get("scan_mode") or "rapid_ocr_visual_rows",
         "top_line": int(extracted.get("top_line") or 0),
         "bottom_line": int(extracted.get("bottom_line") or 0),
         "prepared_editor": prepared_editor,
+    }
+
+
+def persist_p0_preamble_frames_for_project(
+    project_id: str,
+    part_number: int,
+    preamble_frames: List[Dict[str, Any]],
+    index_end_line: int = 0,
+    replace_existing_p0: bool = True,
+) -> Dict[str, Any]:
+    """
+    Persists Phase 0 initial preamble screen captures (Header -> `## Directory Structure`
+    -> `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->`) as real
+    project frames in SQLite (`frames` + `document_lines` + PNGs in `FRAMES_DIR`).
+
+    Enforces the P0 Stop Gate: never persists any frame starting past `index_end_line`
+    (once `<!-- CODESCAN_INDEX_END -->` is reached) and caps persisted preamble lines
+    at `index_end_line` so Phase 0 cleanly stops at `CODESCAN_INDEX_END`.
+    """
+    import db
+    from services import state
+
+    if not project_id or not preamble_frames:
+        return {
+            "saved_frames": [],
+            "saved_frame_count": 0,
+            "saved_line_count": 0,
+            "max_preamble_line": 0,
+            "stopped_at_index_end_line": int(index_end_line or 0),
+        }
+
+    p0_prefix = f"p0_{project_id}_"
+    existing_frames = db.get_frames(project_id)
+    if replace_existing_p0:
+        for ef in existing_frames:
+            efid = str(ef.get("frame_id") or "")
+            if efid.startswith(p0_prefix):
+                try:
+                    db.delete_frame(efid)
+                except Exception:
+                    pass
+        existing_frames = db.get_frames(project_id)
+
+    # Preserve any existing Phase II frames / lines while updating P0 preamble lines
+    existing_lines = db.get_document_lines(project_id)
+    merged_lines: Dict[int, Dict[str, Any]] = dict(existing_lines)
+
+    saved_frames: List[Dict[str, Any]] = []
+    saved_p0_line_nums: set = set()
+    max_preamble_line = 0
+    stop_line = int(index_end_line or 0)
+    stopped_on_prev = False
+
+    frames_dir = getattr(state, "FRAMES_DIR", None)
+    if frames_dir is not None:
+        try:
+            frames_dir.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
+
+    for seq_idx, pf in enumerate(preamble_frames, start=1):
+        if not isinstance(pf, dict):
+            continue
+        if stopped_on_prev:
+            break
+
+        pf_top = int(pf.get("top_line") or 0)
+        pf_bot = int(pf.get("bottom_line") or 0)
+        pf_rows = [r for r in (pf.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
+        if pf_top <= 0 and pf_rows:
+            pf_top = min(int(r["line_number"]) for r in pf_rows)
+        if pf_bot <= 0 and pf_rows:
+            pf_bot = max(int(r["line_number"]) for r in pf_rows)
+        if pf_top <= 0:
+            pf_top = 1 if seq_idx == 1 else (max_preamble_line + 1)
+        if pf_bot < pf_top:
+            pf_bot = pf_top
+
+        # Hard Stop Gate: do NOT persist any frame that starts after CODESCAN_INDEX_END!
+        if stop_line > 0 and pf_top > stop_line:
+            break
+
+        stage = str(pf.get("stage") or ("header" if seq_idx == 1 else "preamble")).strip().lower()
+        frame_id = f"{p0_prefix}p{max(1, int(part_number or 1))}_pg{seq_idx}"
+        filename = f"{frame_id}.png"
+        snap_bytes = pf.get("screenshot_bytes")
+        file_size = 0
+        if isinstance(snap_bytes, (bytes, bytearray)) and len(snap_bytes) > 0:
+            file_size = len(snap_bytes)
+            if frames_dir is not None:
+                try:
+                    (frames_dir / filename).write_bytes(bytes(snap_bytes))
+                except Exception:
+                    pass
+        elif pf.get("file_path"):
+            try:
+                src_p = Path(str(pf["file_path"]))
+                if src_p.exists() and src_p.is_file():
+                    raw_b = src_p.read_bytes()
+                    file_size = len(raw_b)
+                    if frames_dir is not None:
+                        (frames_dir / filename).write_bytes(raw_b)
+            except Exception:
+                pass
+
+        # Collect OCR lines for this frame strictly capped at stop_line when CODESCAN_INDEX_END is known
+        frame_kept_lines = 0
+        for row in pf_rows:
+            ln_num = int(row.get("line_number") or 0)
+            if ln_num <= 0:
+                continue
+            if stop_line > 0 and ln_num > stop_line:
+                continue
+            txt = str(row.get("text") or "")
+            conf = float(row.get("confidence", 1.0) or 1.0)
+            # Don't clobber an already-verified Phase II line with a P0 line if non-P0 frame owns it
+            ex_ln = existing_lines.get(ln_num)
+            if ex_ln and ex_ln.get("frame_id") and not str(ex_ln.get("frame_id")).startswith(p0_prefix):
+                frame_kept_lines += 1
+                max_preamble_line = max(max_preamble_line, ln_num)
+                continue
+            merged_lines[ln_num] = {
+                "line_number": ln_num,
+                "text": txt,
+                "confidence": conf,
+                "frame_id": frame_id,
+                "verified": True,
+            }
+            saved_p0_line_nums.add(ln_num)
+            frame_kept_lines += 1
+            max_preamble_line = max(max_preamble_line, ln_num)
+
+        effective_bot = min(pf_bot, stop_line) if (stop_line > 0 and pf_bot > stop_line and pf.get("has_codescan_index_end")) else pf_bot
+        max_preamble_line = max(max_preamble_line, effective_bot)
+
+        saved_row = db.save_frame(
+            project_id=project_id,
+            frame_id=frame_id,
+            filename=filename,
+            top_line=pf_top,
+            bottom_line=effective_bot,
+            page_index=seq_idx,
+            file_size=file_size,
+            status="processed",
+            extracted_line_count=frame_kept_lines or max(1, effective_bot - pf_top + 1),
+            model_used=f"p0_preamble_{stage}",
+        )
+        saved_frames.append(saved_row)
+
+        if pf.get("has_codescan_index_end") or (stop_line > 0 and pf_bot >= stop_line):
+            stopped_on_prev = True
+
+    if merged_lines and saved_p0_line_nums:
+        db.save_document_lines(project_id, merged_lines)
+
+    # Keep live in-memory state synced when persisting for the currently active project
+    try:
+        if state.get_current_project_id() == project_id:
+            if replace_existing_p0:
+                for k_fid in [k for k in list(state.captured_frames.keys()) if str(k).startswith(p0_prefix)]:
+                    state.captured_frames.pop(k_fid, None)
+            for sf in saved_frames:
+                state.captured_frames[sf["frame_id"]] = sf
+            for ln_num in saved_p0_line_nums:
+                if ln_num in merged_lines:
+                    state.document_lines[ln_num] = dict(merged_lines[ln_num])
+    except Exception:
+        pass
+
+    return {
+        "saved_frames": saved_frames,
+        "saved_frame_count": len(saved_frames),
+        "saved_line_count": len(saved_p0_line_nums),
+        "max_preamble_line": max_preamble_line,
+        "stopped_at_index_end_line": stop_line,
     }
 
 
@@ -1650,20 +1834,27 @@ async def scan_part_codescan_index_pages(
     max_pages: Optional[int] = None,
     actions: Optional[List[str]] = None,
     expected_tech_stack: str = "",
+    on_frame_captured_cb: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
-    Preemptively scrolls past the `## Directory Structure (Part ...)` section (ignored)
-    to capture every row in `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->`
-    (`| # | Path | Start Line | End Line | Lines | Bytes |`) during Phase 0 (`part_metadata_scan`),
-    strictly verifying that the on-screen file belongs to `expected_part_number` (and
-    `expected_tech_stack` when inside a tech-stack-separated bundle), then returns the editor
-    cleanly to Line 1 (`Ctrl+Home`).
+    Captures Phase 0 preamble viewports sequentially from Line 1 through:
+      1. Top Analyzer Header (Stage 0b)
+      2. `## Directory Structure` tree & `[Lstart-Lend]` file line ranges (Stage 0c)
+      3. `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->` table (Stage 0d)
+
+    Enforces a strict Stop Gate: immediately halts scrolling and frame capture upon reaching
+    `<!-- CODESCAN_INDEX_END -->` (never capturing any frame past `CODESCAN_INDEX_END`),
+    correlates all three stages (`Header <-> Directory Structure <-> CODESCAN_INDEX`),
+    and returns the captured `preamble_frames` ready to be persisted into the part's SQLite
+    project before returning cleanly to Line 1 (`Ctrl+Home`).
     """
     from alignment_engine import normalize_folder_match_key, split_bundle_and_tech_stack
     from dag_nodes.markdown_tag_parser_node import (
+        correlate_part_preamble_metadata,
         estimate_max_markdown_lines_for_part,
         extract_capture_image_metadata_markers,
         merge_codescan_index_entries,
+        parse_directory_structure_tree,
     )
     from services import state
 
@@ -1673,14 +1864,15 @@ async def scan_part_codescan_index_pages(
     exp_stack_key = normalize_folder_match_key(
         expected_tech_stack or split_bundle_and_tech_stack(expected_file_name).get("tech_stack_folder") or ""
     )
+    part_hdr_obj = dict(init_res.get("part_header") or {})
     raw_decl_lines = int(
         declared_lines
-        or (init_res.get("part_header") or {}).get("declared_lines")
+        or part_hdr_obj.get("declared_lines")
         or 0
     )
     eff_files_in_part = int(
         expected_files_in_part
-        or (init_res.get("part_header") or {}).get("files_in_part")
+        or part_hdr_obj.get("files_in_part")
         or 0
     )
     part_max_lines = estimate_max_markdown_lines_for_part(raw_decl_lines, eff_files_in_part)
@@ -1690,12 +1882,12 @@ async def scan_part_codescan_index_pages(
         init_res.get("actual_part_number")
         or init_res.get("detected_title_bar_part")
         or init_res.get("header_part_number")
-        or (init_res.get("part_header") or {}).get("part_number")
+        or part_hdr_obj.get("part_number")
         or 0
     )
     init_actual_stack_key = normalize_folder_match_key(
         init_res.get("detected_tech_stack_folder")
-        or (init_res.get("part_header") or {}).get("tech_stack_folder")
+        or part_hdr_obj.get("tech_stack_folder")
         or split_bundle_and_tech_stack(init_res.get("detected_title_bar_file_name") or "").get("tech_stack_folder")
         or ""
     )
@@ -1714,6 +1906,14 @@ async def scan_part_codescan_index_pages(
             "has_codescan_index": False,
             "wrong_part_detected": True,
             "actual_part_number": init_actual_part,
+            "preamble_frames": [],
+            "preamble_lines": {},
+            "directory_structure": {},
+            "correlation": {},
+            "codescan_index_start_line": 0,
+            "codescan_index_end_line": 0,
+            "stop_gate_triggered": False,
+            "stop_gate_reason": "Aborted due to part/stack identity mismatch",
         }
 
     def _filter_entries_for_part(raw_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1734,27 +1934,104 @@ async def scan_part_codescan_index_pages(
     saw_start = bool(init_res.get("has_codescan_index_start"))
     saw_end = bool(init_res.get("has_codescan_index_end"))
     saw_contents = bool(init_res.get("has_file_contents_header") or init_res.get("codescan_starts"))
+    index_start_line = int(init_res.get("codescan_index_start_line") or 0)
+    index_end_line = int(init_res.get("codescan_index_end_line") or 0)
 
-    if saw_end or (saw_contents and (saw_start or entries)):
+    preamble_frames: List[Dict[str, Any]] = []
+    preamble_lines_by_num: Dict[int, Dict[str, Any]] = {}
+
+    def _record_preamble_viewport(
+        pg_idx: int,
+        ext_dict: Dict[str, Any],
+        snap_bytes: Optional[bytes],
+        stage_label: str,
+    ) -> Dict[str, Any]:
+        rows_in = [
+            dict(r) for r in (ext_dict.get("logical_rows") or [])
+            if isinstance(r, dict) and int(r.get("line_number") or 0) > 0
+        ]
+        for r in rows_in:
+            ln_n = int(r["line_number"])
+            if ln_n not in preamble_lines_by_num or len(str(r.get("text") or "")) > len(str(preamble_lines_by_num[ln_n].get("text") or "")):
+                preamble_lines_by_num[ln_n] = r
+        frame_rec = {
+            "page_index": pg_idx,
+            "stage": stage_label,
+            "top_line": int(ext_dict.get("top_line") or (min((int(r["line_number"]) for r in rows_in), default=1))),
+            "bottom_line": int(ext_dict.get("bottom_line") or (max((int(r["line_number"]) for r in rows_in), default=1))),
+            "screenshot_bytes": snap_bytes,
+            "logical_rows": rows_in,
+            "has_codescan_index_start": bool(ext_dict.get("has_codescan_index_start")),
+            "has_codescan_index_end": bool(ext_dict.get("has_codescan_index_end")),
+            "codescan_index_end_line": int(ext_dict.get("codescan_index_end_line") or 0),
+        }
+        preamble_frames.append(frame_rec)
+        return frame_rec
+
+    def _finalize_preamble_bundle(pages_cnt: int) -> Dict[str, Any]:
+        # Build ordered markdown lines from merged preamble viewports (capped at CODESCAN_INDEX_END if detected)
+        eff_end_ln = index_end_line
+        if preamble_lines_by_num:
+            sorted_lns = sorted(preamble_lines_by_num.keys())
+            min_ln = sorted_lns[0]
+            max_ln = min(sorted_lns[-1], eff_end_ln) if eff_end_ln > 0 else sorted_lns[-1]
+            # Fill gaps with empty strings so line-number offsets remain exact
+            md_lines_merged = [
+                str((preamble_lines_by_num.get(ln) or {}).get("text") or "")
+                for ln in range(min_ln, max_ln + 1)
+            ]
+            full_dir_struct = parse_directory_structure_tree(md_lines_merged, start_line_offset=min_ln)
+        else:
+            full_dir_struct = dict(init_res.get("directory_structure") or parse_directory_structure_tree([]))
+
+        corr = correlate_part_preamble_metadata(part_hdr_obj, full_dir_struct, entries)
+        final_entries = list(corr.get("correlated_entries") or entries)
+        stop_triggered = bool(saw_end or saw_contents)
+        if saw_end:
+            stop_reason = (
+                f"Reached <!-- CODESCAN_INDEX_END --> at Line {eff_end_ln} — stopped P0 frame capture ({len(preamble_frames)} frame(s))"
+                if eff_end_ln > 0
+                else f"Reached <!-- CODESCAN_INDEX_END --> — stopped P0 frame capture ({len(preamble_frames)} frame(s))"
+            )
+        elif saw_contents:
+            stop_reason = f"Reached File Contents boundary — stopped P0 frame capture ({len(preamble_frames)} frame(s))"
+        else:
+            stop_reason = f"Completed preamble scan across {len(preamble_frames)} frame(s)"
         return {
-            "codescan_index": entries,
-            "codescan_index_complete": bool(saw_end and entries),
-            "pages_scanned": 1,
-            "has_codescan_index": bool(saw_start or saw_end or entries),
+            "codescan_index": final_entries,
+            "codescan_index_complete": bool(saw_end and final_entries),
+            "pages_scanned": pages_cnt,
+            "has_codescan_index": bool(saw_start or saw_end or final_entries),
             "wrong_part_detected": False,
             "actual_part_number": init_actual_part or exp_pno,
+            "preamble_frames": preamble_frames,
+            "preamble_lines": preamble_lines_by_num,
+            "directory_structure": full_dir_struct,
+            "correlation": corr,
+            "codescan_index_start_line": index_start_line,
+            "codescan_index_end_line": eff_end_ln,
+            "stop_gate_triggered": stop_triggered,
+            "stop_gate_reason": stop_reason,
         }
+
+    # Record Viewport #1 (initial header capture from Node 0b) whenever it has image bytes or OCR lines
+    if init_res.get("screenshot_bytes") or init_res.get("logical_rows"):
+        init_stage = "codescan_index" if saw_end else ("header" if int(init_res.get("top_line") or 1) <= 5 else "directory_structure")
+        vf1 = _record_preamble_viewport(1, init_res, init_res.get("screenshot_bytes"), init_stage)
+        if on_frame_captured_cb is not None:
+            try:
+                maybe_c = on_frame_captured_cb(vf1)
+                if asyncio.iscoroutine(maybe_c):
+                    await maybe_c
+            except Exception:
+                pass
+
+    if saw_end or (saw_contents and (saw_start or entries)):
+        return _finalize_preamble_bundle(pages_cnt=1)
 
     ser = await get_active_adb_serial(serial)
     if not ser or "mock" in str(ser).lower():
-        return {
-            "codescan_index": entries,
-            "codescan_index_complete": bool(saw_end and entries),
-            "pages_scanned": 1,
-            "has_codescan_index": bool(saw_start or saw_end or entries),
-            "wrong_part_detected": False,
-            "actual_part_number": init_actual_part or exp_pno,
-        }
+        return _finalize_preamble_bundle(pages_cnt=1)
 
     disp_id = display_id or await detect_external_display_id(ser)
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
@@ -1849,8 +2126,12 @@ async def scan_part_codescan_index_pages(
             entries = merge_codescan_index_entries(entries, pg_entries)
         if ext_pg.get("has_codescan_index_start"):
             saw_start = True
+            if index_start_line <= 0 and int(ext_pg.get("codescan_index_start_line") or 0) > 0:
+                index_start_line = int(ext_pg["codescan_index_start_line"])
         if ext_pg.get("has_codescan_index_end"):
             saw_end = True
+            if int(ext_pg.get("codescan_index_end_line") or 0) > 0:
+                index_end_line = int(ext_pg["codescan_index_end_line"])
         if ext_pg.get("has_file_contents_header") or ext_pg.get("codescan_starts"):
             saw_contents = True
 
@@ -1870,7 +2151,31 @@ async def scan_part_codescan_index_pages(
                 pass
             continue
 
+        # Record this scrolled viewport as a real P0 preamble capture frame (ONLY if it is still within
+        # the Header / Directory Structure / CODESCAN_INDEX preamble — never purely past CODESCAN_INDEX_END!)
+        is_purely_post_index = bool(
+            saw_contents
+            and not ext_pg.get("has_codescan_index_end")
+            and not ext_pg.get("has_codescan_index_start")
+            and not pg_entries
+            and (saw_start or bool(entries))
+        )
         advanced = bool((cur_bottom > prev_bottom) or (cur_top > prev_top))
+        if advanced and not is_purely_post_index:
+            pg_stage = (
+                "codescan_index"
+                if (saw_start or saw_end or pg_entries or ext_pg.get("has_codescan_index_start"))
+                else "directory_structure"
+            )
+            vf_pg = _record_preamble_viewport(len(preamble_frames) + 1, ext_pg, snap, pg_stage)
+            if on_frame_captured_cb is not None:
+                try:
+                    maybe_c = on_frame_captured_cb(vf_pg)
+                    if asyncio.iscoroutine(maybe_c):
+                        await maybe_c
+                except Exception:
+                    pass
+
         if not advanced:
             # Re-tap editor body and send a PageDown + Down arrows fallback in case focus slipped
             try:
@@ -1895,15 +2200,43 @@ async def scan_part_codescan_index_pages(
                             "has_codescan_index": False,
                             "wrong_part_detected": True,
                             "actual_part_number": fb_part,
+                            "preamble_frames": [],
+                            "preamble_lines": {},
+                            "directory_structure": {},
+                            "correlation": {},
+                            "codescan_index_start_line": 0,
+                            "codescan_index_end_line": 0,
+                            "stop_gate_triggered": False,
+                            "stop_gate_reason": f"Aborted on fallback viewport: Part {fb_part} on screen",
                         }
                     fb_entries = _filter_entries_for_part(list(ext_fb.get("codescan_index_entries") or []))
                     if fb_entries:
                         entries = merge_codescan_index_entries(entries, fb_entries)
+                    if ext_fb.get("has_codescan_index_start") and index_start_line <= 0:
+                        index_start_line = int(ext_fb.get("codescan_index_start_line") or 0)
+                    if ext_fb.get("has_codescan_index_end") and int(ext_fb.get("codescan_index_end_line") or 0) > 0:
+                        index_end_line = int(ext_fb["codescan_index_end_line"])
                     saw_start = saw_start or bool(ext_fb.get("has_codescan_index_start"))
                     saw_end = saw_end or bool(ext_fb.get("has_codescan_index_end"))
                     saw_contents = saw_contents or bool(ext_fb.get("has_file_contents_header") or ext_fb.get("codescan_starts"))
                     cur_top = max(cur_top, int(ext_fb.get("top_line") or 0))
                     cur_bottom = max(cur_bottom, int(ext_fb.get("bottom_line") or 0))
+                    fb_purely_post = bool(
+                        (ext_fb.get("has_file_contents_header") or ext_fb.get("codescan_starts"))
+                        and not ext_fb.get("has_codescan_index_end")
+                        and not ext_fb.get("has_codescan_index_start")
+                        and not fb_entries
+                    )
+                    if (cur_bottom > prev_bottom or cur_top > prev_top) and not fb_purely_post:
+                        fb_stage = "codescan_index" if (saw_start or saw_end or fb_entries) else "directory_structure"
+                        vf_fb = _record_preamble_viewport(len(preamble_frames) + 1, ext_fb, snap_fb, fb_stage)
+                        if on_frame_captured_cb is not None:
+                            try:
+                                maybe_c = on_frame_captured_cb(vf_fb)
+                                if asyncio.iscoroutine(maybe_c):
+                                    await maybe_c
+                            except Exception:
+                                pass
             except Exception:
                 pass
             if cur_bottom <= prev_bottom and cur_top <= prev_top:
@@ -1917,6 +2250,7 @@ async def scan_part_codescan_index_pages(
         if cur_top > prev_top:
             prev_top = cur_top
 
+        # STRICT P0 STOP GATE: Halt scrolling & frame capture IMMEDIATELY upon reaching CODESCAN_INDEX_END!
         if saw_end or saw_contents:
             break
         if expected_files_in_part > 0 and len(entries) >= expected_files_in_part and not pg_entries:
@@ -1932,19 +2266,15 @@ async def scan_part_codescan_index_pages(
         except Exception:
             pass
 
-    if entries:
+    final_bundle = _finalize_preamble_bundle(pages_cnt=pages_scanned)
+    if final_bundle.get("codescan_index") or preamble_frames:
         act_log.append(
-            f"[CODESCAN Index] Part {exp_pno}: preemptively extracted {len(entries)} indexed file(s) "
-            f"across {pages_scanned} viewport(s) (end_marker={'yes' if saw_end else 'no'})"
+            f"[CODESCAN Index] Part {exp_pno}: captured {len(preamble_frames)} preamble frame(s), "
+            f"dir_tree={int((final_bundle.get('directory_structure') or {}).get('file_count') or 0)}f, "
+            f"index={len(final_bundle.get('codescan_index') or [])}f "
+            f"(stop_gate={final_bundle.get('stop_gate_reason')})"
         )
-    return {
-        "codescan_index": entries,
-        "codescan_index_complete": bool(saw_end and entries),
-        "pages_scanned": pages_scanned,
-        "has_codescan_index": bool(saw_start or saw_end or entries),
-        "wrong_part_detected": False,
-        "actual_part_number": init_actual_part or exp_pno,
-    }
+    return final_bundle
 
 
 async def inspect_part_header_with_retry(
@@ -2087,9 +2417,34 @@ async def inspect_part_header_with_retry(
                 f"[Part Metadata] Captured complete verified header for Part {expected_part_number} "
                 f"on attempt {attempt}/{eff_max}"
             )
+            default_preamble_frames = (
+                [
+                    {
+                        "page_index": 1,
+                        "stage": "header",
+                        "top_line": int(res.get("top_line") or 1),
+                        "bottom_line": int(res.get("bottom_line") or 1),
+                        "screenshot_bytes": res.get("screenshot_bytes"),
+                        "logical_rows": list(res.get("logical_rows") or []),
+                        "has_codescan_index_start": bool(res.get("has_codescan_index_start")),
+                        "has_codescan_index_end": bool(res.get("has_codescan_index_end")),
+                        "codescan_index_end_line": int(res.get("codescan_index_end_line") or 0),
+                    }
+                ]
+                if (res.get("screenshot_bytes") or res.get("logical_rows"))
+                else []
+            )
             idx_scan_res: Dict[str, Any] = {
                 "codescan_index": list(res.get("codescan_index_entries") or []),
                 "codescan_index_complete": bool(res.get("has_codescan_index_end") and res.get("codescan_index_entries")),
+                "preamble_frames": default_preamble_frames,
+                "directory_structure": dict(res.get("directory_structure") or {}),
+                "correlation": {},
+                "codescan_index_start_line": int(res.get("codescan_index_start_line") or 0),
+                "codescan_index_end_line": int(res.get("codescan_index_end_line") or 0),
+                "stop_gate_triggered": bool(res.get("has_codescan_index_end")),
+                "stop_gate_reason": "Reached <!-- CODESCAN_INDEX_END --> on header frame" if res.get("has_codescan_index_end") else "",
+                "pages_scanned": len(default_preamble_frames) or 1,
             }
             if scan_codescan_index:
                 try:
@@ -2111,6 +2466,10 @@ async def inspect_part_header_with_retry(
                     **res,
                     "codescan_index": [],
                     "codescan_index_complete": False,
+                    "preamble_frames": [],
+                    "directory_structure": {},
+                    "correlation": {},
+                    "stop_gate_triggered": False,
                     "success": False,
                     "metadata_complete": False,
                     "wrong_part_mismatch": True,
@@ -2123,6 +2482,15 @@ async def inspect_part_header_with_retry(
                 **res,
                 "codescan_index": idx_scan_res.get("codescan_index", []),
                 "codescan_index_complete": bool(idx_scan_res.get("codescan_index_complete")),
+                "preamble_frames": list(idx_scan_res.get("preamble_frames") or default_preamble_frames),
+                "preamble_lines": dict(idx_scan_res.get("preamble_lines") or {}),
+                "directory_structure": dict(idx_scan_res.get("directory_structure") or res.get("directory_structure") or {}),
+                "correlation": dict(idx_scan_res.get("correlation") or {}),
+                "codescan_index_start_line": int(idx_scan_res.get("codescan_index_start_line") or res.get("codescan_index_start_line") or 0),
+                "codescan_index_end_line": int(idx_scan_res.get("codescan_index_end_line") or res.get("codescan_index_end_line") or 0),
+                "stop_gate_triggered": bool(idx_scan_res.get("stop_gate_triggered")),
+                "stop_gate_reason": str(idx_scan_res.get("stop_gate_reason") or ""),
+                "pages_scanned": int(idx_scan_res.get("pages_scanned") or len(default_preamble_frames) or 1),
                 "success": True,
                 "metadata_complete": True,
                 "wrong_part_mismatch": False,
@@ -2167,6 +2535,29 @@ async def inspect_part_header_with_retry(
     )
     idx_entries_fb = list((best_res or {}).get("codescan_index_entries") or []) if has_partial else []
     idx_complete_fb = bool((best_res or {}).get("has_codescan_index_end") and idx_entries_fb) if has_partial else False
+    fb_preamble_frames: List[Dict[str, Any]] = (
+        [
+            {
+                "page_index": 1,
+                "stage": "header",
+                "top_line": int((best_res or {}).get("top_line") or 1),
+                "bottom_line": int((best_res or {}).get("bottom_line") or 1),
+                "screenshot_bytes": (best_res or {}).get("screenshot_bytes"),
+                "logical_rows": list((best_res or {}).get("logical_rows") or []),
+                "has_codescan_index_start": bool((best_res or {}).get("has_codescan_index_start")),
+                "has_codescan_index_end": bool((best_res or {}).get("has_codescan_index_end")),
+                "codescan_index_end_line": int((best_res or {}).get("codescan_index_end_line") or 0),
+            }
+        ]
+        if (has_partial and ((best_res or {}).get("screenshot_bytes") or (best_res or {}).get("logical_rows")))
+        else []
+    )
+    fb_dir_struct = dict((best_res or {}).get("directory_structure") or {}) if has_partial else {}
+    fb_corr: Dict[str, Any] = {}
+    fb_idx_start = int((best_res or {}).get("codescan_index_start_line") or 0) if has_partial else 0
+    fb_idx_end = int((best_res or {}).get("codescan_index_end_line") or 0) if has_partial else 0
+    fb_stop_trig = bool((best_res or {}).get("has_codescan_index_end")) if has_partial else False
+    fb_stop_reason = ""
     if has_partial and scan_codescan_index and not idx_complete_fb:
         try:
             idx_res_fb = await scan_part_codescan_index_pages(
@@ -2184,16 +2575,31 @@ async def inspect_part_header_with_retry(
                 has_partial = False
                 idx_entries_fb = []
                 idx_complete_fb = False
+                fb_preamble_frames = []
                 last_wrong_part = int(idx_res_fb.get("actual_part_number") or last_wrong_part)
             else:
                 idx_entries_fb = list(idx_res_fb.get("codescan_index") or idx_entries_fb)
                 idx_complete_fb = bool(idx_res_fb.get("codescan_index_complete"))
+                fb_preamble_frames = list(idx_res_fb.get("preamble_frames") or fb_preamble_frames)
+                fb_dir_struct = dict(idx_res_fb.get("directory_structure") or fb_dir_struct)
+                fb_corr = dict(idx_res_fb.get("correlation") or fb_corr)
+                fb_idx_start = int(idx_res_fb.get("codescan_index_start_line") or fb_idx_start)
+                fb_idx_end = int(idx_res_fb.get("codescan_index_end_line") or fb_idx_end)
+                fb_stop_trig = bool(idx_res_fb.get("stop_gate_triggered"))
+                fb_stop_reason = str(idx_res_fb.get("stop_gate_reason") or "")
         except Exception as idx_err:
             act_log.append(f"[CODESCAN Index] Part {expected_part_number} fallback scan note: {idx_err}")
     return {
         **(best_res or {"has_part_header": False, "part_header": {}, "pipe_attributes": {}}),
         "codescan_index": idx_entries_fb,
         "codescan_index_complete": idx_complete_fb,
+        "preamble_frames": fb_preamble_frames,
+        "directory_structure": fb_dir_struct,
+        "correlation": fb_corr,
+        "codescan_index_start_line": fb_idx_start,
+        "codescan_index_end_line": fb_idx_end,
+        "stop_gate_triggered": fb_stop_trig,
+        "stop_gate_reason": fb_stop_reason,
         "success": has_partial,
         "metadata_complete": bool(has_partial and best_hdr.get("metadata_complete")),
         "wrong_part_mismatch": bool(not has_partial and last_wrong_part > 0 and last_wrong_part != int(expected_part_number)),

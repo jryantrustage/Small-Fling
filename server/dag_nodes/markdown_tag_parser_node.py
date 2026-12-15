@@ -84,8 +84,12 @@ _OCR_DIGIT_FIX_TABLE = str.maketrans({"o": "0", "O": "0", "l": "1", "I": "1", "|
 _RE_WIN_DRIVE = re.compile(r"^[a-zA-Z]:/+")
 _RE_NON_DIGITS = re.compile(r"[^\d]")
 _RE_DIR_STRUCTURE = re.compile(r"^#{1,3}\s*Directory\s+Structure\b", re.IGNORECASE)
-_RE_TREE_ENTRY_PREFIX = re.compile(r"^[│├└─\s]+")
-_RE_TREE_LINE_RANGE_SUFFIX = re.compile(r"\s*\[L\d+\s*[-–]\s*L\d+\]\s*$", re.IGNORECASE)
+_RE_TREE_ENTRY_PREFIX = re.compile(r"^[│├└─\s|+\\`]+(?:--+\s*)?")
+_RE_TREE_LINE_RANGE_SUFFIX = re.compile(
+    r"\s*[\[(]\s*[lLiI1]?\s*(\d[\doOlI|]*)\s*[-–—]\s*[lLiI1]?\s*(\d[\doOlI|]*)\s*[\])]\s*$",
+    re.IGNORECASE,
+)
+_RE_TREE_CONNECTOR_CHARS = re.compile(r"^([│├└─|+\\`\s\-]*?)(?=[A-Za-z0-9._~@])")
 _RE_INDEX_SEP_ROW = re.compile(r"^[\s|:\-—–=]+$")
 
 _RE_FILE_PART_SUFFIX = re.compile(
@@ -1848,15 +1852,31 @@ def extract_capture_image_metadata_markers(
         part_header["file_name"] = detected_title_bar_file_name or fallback_file_name
 
     row_texts = [str(r.get("text") or "") for r in logical_rows]
+    eff_start_offset = max(1, top_line or 1)
     idx_scan = parse_codescan_index_entries(
         row_texts,
-        start_line_offset=max(1, top_line or 1),
+        start_line_offset=eff_start_offset,
         allow_unbracketed_rows=True,
         max_part_lines=estimate_max_markdown_lines_for_part(
             int(part_header.get("declared_lines") or 0),
             int(part_header.get("files_in_part") or 0),
         ),
     )
+    dir_struct = parse_directory_structure_tree(
+        row_texts,
+        start_line_offset=eff_start_offset,
+        allow_continuation=bool(eff_start_offset > 6),
+    )
+    clean_logical_rows = [
+        {
+            "line_number": int(r.get("line_number") or 0),
+            "text": str(r.get("text") or ""),
+            "confidence": round(float(r.get("confidence", 1.0) or 1.0), 3),
+            "is_wrapped": bool(r.get("is_wrapped")),
+        }
+        for r in logical_rows
+        if int(r.get("line_number") or 0) > 0
+    ]
 
     return {
         "has_part_header": bool(part_header.get("has_part_header")),
@@ -1871,11 +1891,15 @@ def extract_capture_image_metadata_markers(
         "codescan_starts": codescan_starts,
         "codescan_ends": codescan_ends,
         "codescan_index_entries": idx_scan.get("entries", []),
+        "codescan_index_start_line": int(idx_scan.get("index_start_line") or 0),
+        "codescan_index_end_line": int(idx_scan.get("index_end_line") or 0),
         "has_codescan_index_start": bool(idx_scan.get("has_codescan_index_start")),
         "has_codescan_index_end": bool(idx_scan.get("has_codescan_index_end")),
         "has_file_contents_header": bool(idx_scan.get("has_file_contents_header")),
         "in_directory_structure_only": bool(idx_scan.get("in_directory_structure_only")),
+        "directory_structure": dir_struct,
         "leading_wrapped_continuation": leading_continuation,
+        "logical_rows": clean_logical_rows,
         "top_line": top_line,
         "bottom_line": bottom_line,
         "logical_rows_count": len(logical_rows),
@@ -2303,49 +2327,348 @@ def _resolve_authoritative_part_and_bundle_drivers(
     return hdr, bundle_summary
 
 
-def parse_directory_structure_tree(md_lines: List[str]) -> Dict[str, Any]:
+def _clean_tree_line_number(raw_val: Optional[str]) -> int:
+    if not raw_val:
+        return 0
+    fixed = str(raw_val).translate(_OCR_DIGIT_FIX_TABLE)
+    digits = _RE_NON_DIGITS.sub("", fixed)
+    return int(digits) if digits else 0
+
+
+def _compute_tree_indent_depth(raw_line: str) -> int:
     """
-    Extracts the ## Directory Structure tree block and parses its entries.
+    Computes visual indentation depth for an ASCII/Unicode directory tree line such as:
+      '├── .storybook/'               -> depth 1
+      '│   ├── fonts.d.ts [L41-L50]'  -> depth 2
+      '    └── appConfig.js [L279-L305]' -> depth 2
+    """
+    expanded = str(raw_line or "").replace("\t", "    ")
+    m = _RE_TREE_CONNECTOR_CHARS.match(expanded)
+    prefix = m.group(1) if m else ""
+    if not prefix:
+        return 0
+    # Standard tree uses 4 chars per level ('├── ', '│   ', '    ', '└── ')
+    # Quantize to 2-char buckets so slight OCR spacing jitter still preserves parent/child nesting
+    return max(1, (len(prefix) + 1) // 4)
+
+
+def parse_directory_structure_tree(
+    md_lines: List[str],
+    start_line_offset: int = 1,
+    allow_continuation: bool = False,
+) -> Dict[str, Any]:
+    """
+    Extracts the `## Directory Structure` tree block and parses both its flat entry list
+    (`entries`, stripping `[Lstart-Lend]` suffixes for backwards compatibility) AND structured
+    file line-range records (`file_ranges`) with reconstructed hierarchical relative paths
+    and `[Lstart-Lend]` bounds for Phase 0 Node 0c (`part_directory_structure`).
     """
     in_dir_section = False
     in_tree_fence = False
+    has_dir_section = False
+    dir_complete = False
     tree_lines: List[str] = []
     discovered_entries: List[str] = []
+    file_ranges: List[Dict[str, Any]] = []
+    dir_stack: List[Tuple[int, str]] = []
     start_ln = 0
     end_ln = 0
 
-    for idx, line in enumerate(md_lines, start=1):
+    # If caller is inspecting a mid-tree viewport slice without the top `## Directory Structure` heading,
+    # optionally detect continuation tree lines directly until closing ``` or CODESCAN_INDEX_START.
+    if allow_continuation:
+        has_heading = any(
+            str(ln or "").strip().startswith("#") and _RE_DIR_STRUCTURE.match(str(ln or "").strip())
+            for ln in md_lines
+        )
+        if not has_heading:
+            looks_like_tree = any(
+                _RE_TREE_LINE_RANGE_SUFFIX.search(str(ln or "").strip())
+                and (
+                    any(ch in str(ln or "") for ch in ("├", "└", "│", "─"))
+                    or re.match(r"^\s*[|+\\`\-]+", str(ln or ""))
+                )
+                for ln in md_lines
+            )
+            if looks_like_tree:
+                in_dir_section = True
+                in_tree_fence = True
+                has_dir_section = True
+                start_ln = start_line_offset
+
+    for offset, raw_line in enumerate(md_lines):
+        ln_num = start_line_offset + offset
+        line = str(raw_line or "")
         stripped = line.strip()
+
         if not in_dir_section:
             if stripped.startswith("#") and _RE_DIR_STRUCTURE.match(stripped):
                 in_dir_section = True
-                start_ln = idx
+                has_dir_section = True
+                start_ln = ln_num
             continue
 
         if not in_tree_fence:
             if stripped.startswith("```"):
                 in_tree_fence = True
-            elif stripped.startswith("## ") or CODESCAN_START_RESILIENT_RE.match(stripped):
+            elif (
+                stripped.startswith("## ")
+                or CODESCAN_INDEX_START_RE.match(stripped)
+                or CODESCAN_START_RESILIENT_RE.match(stripped)
+                or FILE_CONTENTS_SECTION_RE.match(stripped)
+            ):
+                dir_complete = True
                 break
-            continue
+            elif (
+                stripped
+                and (
+                    stripped == "."
+                    or any(ch in stripped for ch in ("├", "└", "│"))
+                    or bool(_RE_TREE_LINE_RANGE_SUFFIX.search(stripped))
+                )
+            ):
+                # OCR occasionally misses the opening ``` backticks — seamlessly enter tree parsing
+                in_tree_fence = True
+            else:
+                continue
+            if stripped.startswith("```"):
+                continue
 
         if stripped.startswith("```"):
-            end_ln = idx
+            end_ln = ln_num
+            dir_complete = True
+            break
+        if (
+            CODESCAN_INDEX_START_RE.match(stripped)
+            or CODESCAN_START_RESILIENT_RE.match(stripped)
+            or FILE_CONTENTS_SECTION_RE.match(stripped)
+            or stripped.startswith("## ")
+        ):
+            end_ln = ln_num - 1
+            dir_complete = True
             break
 
         tree_lines.append(line)
+        if not stripped:
+            continue
+
+        m_range = _RE_TREE_LINE_RANGE_SUFFIX.search(stripped)
+        range_start = _clean_tree_line_number(m_range.group(1)) if m_range else 0
+        range_end = _clean_tree_line_number(m_range.group(2)) if m_range else 0
+
         # Extract path/filename from tree lines like '├── DevCode/CommonUI/...' or '│   ├── launch.json [L88-L239]'
-        cleaned_entry = _RE_TREE_ENTRY_PREFIX.sub("", stripped).strip()
-        cleaned_entry = _RE_TREE_LINE_RANGE_SUFFIX.sub("", cleaned_entry).strip()
-        if cleaned_entry and cleaned_entry != ".":
-            discovered_entries.append(cleaned_entry)
+        raw_no_prefix = _RE_TREE_ENTRY_PREFIX.sub("", stripped).strip()
+        cleaned_entry = _RE_TREE_LINE_RANGE_SUFFIX.sub("", raw_no_prefix).strip()
+        # Strip any residual leading OCR box-drawing glyphs like 'L-- ' or 'I-- '
+        cleaned_entry = re.sub(r"^(?:[|IlL+\-─├└│]+\s+)", "", cleaned_entry).strip()
+        if not cleaned_entry or cleaned_entry == ".":
+            continue
+
+        discovered_entries.append(cleaned_entry)
+
+        depth = _compute_tree_indent_depth(line)
+        is_dir = cleaned_entry.endswith("/") and not m_range
+        if is_dir:
+            dir_seg = cleaned_entry.strip("/")
+            while dir_stack and dir_stack[-1][0] >= depth:
+                dir_stack.pop()
+            if dir_seg:
+                dir_stack.append((depth, dir_seg))
+        else:
+            # Pop directories at same or deeper indent so sibling files attach to their true parent directory
+            while dir_stack and dir_stack[-1][0] >= depth:
+                dir_stack.pop()
+            if "/" in cleaned_entry or "\\" in cleaned_entry:
+                full_path = cleaned_entry.replace("\\", "/").lstrip("/")
+            elif dir_stack:
+                full_path = "/".join([seg for _, seg in dir_stack] + [cleaned_entry])
+            else:
+                full_path = cleaned_entry
+            norm_path = normalize_vfs_path(full_path)
+            short_nm = Path(norm_path or full_path or "unnamed").name
+            has_valid_range = bool(range_start > 0 and range_end >= range_start)
+            # Only classify as a file entry if it has a [Lstart-Lend] tag OR looks like a file (contains '.' or known filename)
+            if has_valid_range or ("." in short_nm and not short_nm.endswith(".")):
+                file_ranges.append({
+                    "file_index": len(file_ranges) + 1,
+                    "path": full_path,
+                    "normalized_path": norm_path,
+                    "short_name": short_nm,
+                    "start_line": range_start if has_valid_range else 0,
+                    "end_line": range_end if has_valid_range else 0,
+                    "line_span": (range_end - range_start + 1) if has_valid_range else 0,
+                    "has_line_range": has_valid_range,
+                    "tree_md_line": ln_num,
+                    "raw_line": line,
+                })
 
     return {
         "raw_tree": "\n".join(tree_lines),
         "tree_line_count": len(tree_lines),
         "entries": discovered_entries,
+        "file_ranges": file_ranges,
+        "file_count": len(file_ranges),
+        "has_directory_structure": has_dir_section,
+        "directory_structure_complete": dir_complete,
         "start_md_line": start_ln,
         "end_md_line": end_ln,
+    }
+
+
+def correlate_part_preamble_metadata(
+    part_header: Optional[Dict[str, Any]],
+    dir_structure: Optional[Dict[str, Any]],
+    codescan_index: Optional[List[Dict[str, Any]]],
+) -> Dict[str, Any]:
+    """
+    Correlates the three Phase 0 preamble stages for a single markdown part:
+      - Stage 0b (`part_header`): Part number, `files_in_part`, `total_project_files`, size, lines, chars
+      - Stage 0c (`dir_structure`): `## Directory Structure` file list & `[Lstart-Lend]` line ranges
+      - Stage 0d (`codescan_index`): `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->`
+        table (`# | Path | Start Line | End Line | Lines | Bytes`)
+
+    Enriches each `codescan_index` entry with its `## Directory Structure` correlation fields
+    (`dir_structure_matched`, `dir_start_line`, `dir_end_line`, `dir_range_aligned`) and reports
+    count/range alignment diagnostics across all three stages.
+    """
+    hdr = dict(part_header or {})
+    ds = dict(dir_structure or {})
+    idx_list = [dict(e) for e in (codescan_index or []) if isinstance(e, dict)]
+    dir_files = [dict(f) for f in (ds.get("file_ranges") or []) if isinstance(f, dict)]
+
+    header_files = int(hdr.get("files_in_part") or 0)
+    dir_count = len(dir_files)
+    idx_count = len(idx_list)
+
+    # Index directory-structure files by normalized path, (start, end), and unique short_name
+    dir_by_path: Dict[str, Dict[str, Any]] = {}
+    dir_by_range: Dict[Tuple[int, int], Dict[str, Any]] = {}
+    dir_by_short: Dict[str, List[Dict[str, Any]]] = {}
+    for df in dir_files:
+        np = str(df.get("normalized_path") or normalize_vfs_path(str(df.get("path") or ""))).strip().lower()
+        if np and np not in dir_by_path:
+            dir_by_path[np] = df
+        sl = int(df.get("start_line") or 0)
+        el = int(df.get("end_line") or 0)
+        if sl > 0 and el >= sl and (sl, el) not in dir_by_range:
+            dir_by_range[(sl, el)] = df
+        sn = str(df.get("short_name") or "").strip().lower()
+        if sn:
+            dir_by_short.setdefault(sn, []).append(df)
+
+    used_dir_ids: set = set()
+    correlated_entries: List[Dict[str, Any]] = []
+    unmatched_index_files: List[str] = []
+    range_matched_count = 0
+    range_mismatch_count = 0
+
+    for entry in idx_list:
+        cp = dict(entry)
+        raw_p = str(cp.get("path") or "")
+        norm_p = str(cp.get("normalized_path") or normalize_vfs_path(raw_p)).strip().lower()
+        short_nm = str(cp.get("short_name") or Path(norm_p or raw_p.replace("\\", "/") or "unnamed").name).strip().lower()
+        sl = int(cp.get("start_line") or 0)
+        el = int(cp.get("end_line") or 0)
+
+        matched_df: Optional[Dict[str, Any]] = None
+        if norm_p and norm_p in dir_by_path:
+            matched_df = dir_by_path[norm_p]
+        elif sl > 0 and el >= sl and (sl, el) in dir_by_range:
+            matched_df = dir_by_range[(sl, el)]
+        elif short_nm and len(dir_by_short.get(short_nm) or []) == 1:
+            matched_df = dir_by_short[short_nm][0]
+        elif short_nm and dir_by_short.get(short_nm):
+            # Disambiguate duplicate short_names by nearest start_line
+            cands = dir_by_short[short_nm]
+            if sl > 0:
+                matched_df = min(cands, key=lambda d: abs(int(d.get("start_line") or 0) - sl))
+
+        if matched_df is not None:
+            used_dir_ids.add(id(matched_df))
+            d_sl = int(matched_df.get("start_line") or 0)
+            d_el = int(matched_df.get("end_line") or 0)
+            # Backfill missing line range if OCR dropped a digit in the index table
+            if sl <= 0 and d_sl > 0:
+                cp["start_line"] = d_sl
+                sl = d_sl
+            if el <= 0 and d_el > 0:
+                cp["end_line"] = d_el
+                el = d_el
+            range_aligned = bool(
+                d_sl > 0 and d_el >= d_sl and sl > 0 and el >= sl
+                and abs(sl - d_sl) <= 2 and abs(el - d_el) <= 2
+            )
+            if range_aligned or (d_sl <= 0 and sl > 0):
+                range_matched_count += 1
+            else:
+                range_mismatch_count += 1
+            cp["dir_structure_matched"] = True
+            cp["dir_start_line"] = d_sl
+            cp["dir_end_line"] = d_el
+            cp["dir_range_aligned"] = range_aligned
+        else:
+            cp["dir_structure_matched"] = False
+            cp["dir_start_line"] = 0
+            cp["dir_end_line"] = 0
+            cp["dir_range_aligned"] = False
+            if dir_files:
+                unmatched_index_files.append(raw_p or short_nm)
+
+        correlated_entries.append(cp)
+
+    unmatched_dir_files = [
+        {
+            "path": df.get("path"),
+            "short_name": df.get("short_name"),
+            "start_line": int(df.get("start_line") or 0),
+            "end_line": int(df.get("end_line") or 0),
+        }
+        for df in dir_files
+        if id(df) not in used_dir_ids
+    ]
+
+    discrepancies: List[str] = []
+    if header_files > 0 and dir_count > 0 and dir_count != header_files:
+        discrepancies.append(f"Directory Structure lists {dir_count} files vs Header {header_files}")
+    if header_files > 0 and idx_count > 0 and idx_count != header_files:
+        discrepancies.append(f"CODESCAN_INDEX lists {idx_count} files vs Header {header_files}")
+    if dir_count > 0 and idx_count > 0 and dir_count != idx_count:
+        discrepancies.append(f"CODESCAN_INDEX ({idx_count}) vs Directory Structure ({dir_count})")
+    if range_mismatch_count > 0:
+        discrepancies.append(f"{range_mismatch_count} file(s) had [Lstart-Lend] offset vs CODESCAN_INDEX")
+
+    counts_match = bool(
+        idx_count > 0
+        and (header_files <= 0 or idx_count == header_files)
+        and (dir_count <= 0 or dir_count == idx_count)
+    )
+    if idx_count == 0 and dir_count == 0:
+        status = "pending"
+    elif counts_match and range_mismatch_count == 0 and not unmatched_dir_files:
+        status = "matched"
+    elif idx_count > 0 and (header_files <= 0 or idx_count == header_files):
+        status = "partial"
+    else:
+        status = "mismatch"
+
+    summary = (
+        f"Header={header_files or '?'}f · DirTree={dir_count}f · Index={idx_count}f"
+        + (f" ({range_matched_count}/{idx_count} ranges aligned)" if (dir_count > 0 and idx_count > 0) else "")
+    )
+    return {
+        "status": status,
+        "header_files_in_part": header_files,
+        "dir_structure_files_count": dir_count,
+        "codescan_index_files_count": idx_count,
+        "counts_match": counts_match,
+        "range_matched_count": range_matched_count,
+        "range_mismatch_count": range_mismatch_count,
+        "correlated_entries": correlated_entries,
+        "dir_file_ranges": dir_files,
+        "unmatched_dir_files": unmatched_dir_files,
+        "unmatched_index_files": unmatched_index_files,
+        "discrepancies": discrepancies,
+        "summary": summary,
     }
 
 
