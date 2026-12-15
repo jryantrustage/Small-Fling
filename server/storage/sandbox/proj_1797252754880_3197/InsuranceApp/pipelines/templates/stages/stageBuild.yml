@@ -1,0 +1,175 @@
+parameters:
+  name: stageName
+  type: string
+  default: 'Build'
+  name: isSonarCloudScan
+  type: boolean
+  default: false
+  name: nodeVersion
+  type: string
+  default: '22.x'
+- name: useLinting
+  type: boolean
+  default: true
+  name: buildAndPublishContainer
+  type: boolean
+  default: true
+  name: azureRegistry
+  type: string
+  default: 'acrcmfgnpficus.azurecr.io'
+  name: variableTemplate
+  type: string
+  default: ". ../variables/dev.yaml"
+
+stages:
+    stage: ${ parameters.stageName }}
+    pool:
+      vmImage: ubuntu-latest
+    variables:
+      - template: ${{ parameters.variableTemplate }}
+    jobs:
+      - job: QualityAndTest
+        displayName: Quality and Test
+        steps:
+          task: npmAuthenticate@0
+          displayName: 'npm Authenticate .npmrc'
+          inputs:
+            workingFile: .npmrc
+          task: UseNode@1
+          displayName: 'Use Node ${{ parameters.nodeVersion }}'
+          inputs:
+            version: ${{ parameters.nodeVersion }}
+         task: Npm@1
+          displayName: 'npm install'
+          inputs:
+            command: custom
+            verbose: false
+            customCommand: 'install --ignore-scripts'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+          task: Npm@1
+          displayName: 'npm run lint'
+          inputs:
+            command: custom
+            verbose: false
+            customCommand: 'run lint'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+          condition: and(succeeded(), eq(${{ parameters.useLinting }}, 'true'))
+          task: Npm@1
+          displayName: 'npm add jest-junit'
+          inputs:
+            command: custom
+            verbose: false
+            customCommand: 'add jest-junit --include=dev'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+         - ${{ if eq(parameters.isSonarcloudscan, true) }}:
+           : task: SonarCloudPrepare@3
+            inputs:
+              SonarQube: 'SonarCloud-CxU'
+              organization: 'cunamutual'
+              scannerMode: 'cli'
+              configMode: 'manual'
+              cliProjectKey: 'cunamutual_$(Build.Repository.Name)'
+              cliProjectName: '$(Build.Repository.Name)'
+              extraProperties: |
+                sonar.verbose=false
+                sonar.log.level=INF0
+sonar.exclusions=database/**, docs/**, test/**, src/**/*.test.tsx, src/**/*.test.ts
+sonar.coverage.exclusions=src/App.ts, src/routes/**, src/events/**, src/models/**
+                sonar.javascript.lcov.reportPaths=./coverage/lcov.info
+                sonar.typescript.lcov.reportPaths=./coverage/lcov.info
+                sonar.qualitygate.wait=true
+                sonar.qualitygate.timeout=300
+          task: Npm@1
+          displayName: 'npm test'
+          inputs:
+            command: custom
+            verbose: false
+customCommand: 'run test -- --ci --coverage --reporters=default --reporters=jest-junit --coverageReporters=lcov --watchAll=false'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+          continueonError: true
+          task: PublishTestResults@2
+          displayName: 'Publish Test Results **/junit.xml'
+          inputs:
+            testResultsFiles: ***/junit.xml'
+            failTaskOnFailedTests: true
+          task: PublishCodeCoverageResults@2
+          displayName: 'Publish code coverage'
+          inputs:
+            codeCoverageTool: 'lcov'
+            summaryFileLocation: '$(System.DefaultworkingDirectory)/coverage/lcov.info'
+            reportDirectory: '$(System.DefaultworkingDirectory)/coverage/lcov.info'
+            pathToSources: '$(System.DefaultworkingDirectory)'
+        - ${ if eg(parameters.isSonarCloudscan, true) }}:
+            task: SonarCloudAnalyze@3
+            inputs:
+              jdkversion: 'JAVA_HOME_17_X64'
+            task: SonarCloudPublish@3
+            inputs:
+              pollingTimeoutSec: '300'
+        ${ if eq(parameters.isSonarcloudscan, false) }}:
+        - job: Build
+          displayName: Build
+          steps: #ToDo: Figure out how to not duplicate the node and NPM install tasks
+          - task: npmAuthenticate@0
+            displayName: 'npm Authenticate .npmrc'
+            inputs:
+              workingFile: .npmrc
+            task: UseNode@1
+            displayName: 'Use Node ${{ parameters.nodeVersion }'
+            inputs:
+              version: ${{ parameters.nodeVersion }}
+            task: Npm@1
+            displayName: 'npm install'
+            inputs:
+              command: custom
+              verbose: false
+              customCommand: 'install --ignore-scripts'
+              customRegistry: useFeed
+              customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+            task: Npm@1
+            displayName: 'npm build'
+            inputs:
+              command: custom
+              verbose: false
+              customCommand: 'run build'
+              customRegistry: useFeed
+              customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+          - ${ if eq(parameters.buildAndPublishContainer, true) }:
+             script: I
+wget https://github.com/open-policy-agent/conftest/releases/download/v0.22.0/conftest_0.22.0_Linux_x86_64.tar.gz
+                tar xzf conftest_0.22.0_Linux_x86_64.tar.gz
+                sudo mv conftest /usr/local/bin
+              workingDirectory: '$(Agent.TempDirectory)'
+              displayName: 'Download conftest'
+- script: 'git clone -c http.extraheader="AUTHORIZATION: Bearer$(FICuS.AccessToken)" https://cunamutual@dev.azure.com/cunamutual/FICuS/_git/Deployment'
+              workingDirectory: '$(Agent.TempDirectory)'
+              displayName: 'Copy policy'
+- script: 'conftest test *.yml --combine --policy$(Agent.TempDirectory)/Deployment/aks/policy'
+              workingDirectory: 'pipelines/kubernetes'
+              displayName: 'Validate Kubernetes manifests'
+              task: Docker@1
+              displayName: 'Docker build - Project ACR'
+              inputs:
+                azureSubscriptionEndpoint: '${ variables.AZURE_SUBSCRIPTION }'
+                azureContainerRegistry: ${ parameters.azureRegistry }}
+                command: 'Build an image'
+                imageName: 'insuranceapp:$(Build.BuildNumber)'
+                qualifyImageName: false
+             task: Docker@1
+              displayName: 'Tag image to Project ACR'
+              inputs:
+                azureSubscriptionEndpoint: '${ variables.AZURE_SUBSCRIPTION }}'
+                azureContainerRegistry: ${ parameters.azureRegistry }}
+                command: 'Tag image'
+                imageName: 'insuranceapp:$(Build.BuildNumber)'
+             task: Docker@1
+              displayName: 'Push to Project ACR'
+              inputs:
+                azureSubscriptionEndpoint: '${ variables.AZURE_SUBSCRIPTION }}'
+                azureContainerRegistry: ${ parameters.azureRegistry }}
+                command: 'Push an image'
+                imageName: 'insuranceapp:$(Build.BuildNumber)'

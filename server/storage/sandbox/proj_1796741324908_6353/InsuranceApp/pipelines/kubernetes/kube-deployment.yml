@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+    name: insurance-app
+    namespace: default
+spec:
+  replicas: $(InsuranceAppReplicas)
+  selector:
+    matchLabels:
+      app: insurance-app
+  template:
+    metadata:
+      labels:
+        app: insurance-app
+        role: api
+        azure.workload.identity/use: 'true'
+    spec:
+      serviceAccountName: $(AksServiceAccountName)
+      containers:
+          name: insurance-app
+          image: "$(ContainerRegistryUrl)/insuranceapp:$(BUILD_BUILDNUMBER)"
+          resources:
+            requests:
+              memory: $(InsuranceAppMemoryRequest)
+            limits:
+              memory: $(InsuranceAppMemoryLimit)
+          ports:
+             - containerPort: 5000
+          livenessProbe:
+            httpGet:
+              path: $(ApiServicesUrl)/v1/live
+              port: 5000
+            initialDelaySeconds: $(LivenessProbeInitialDelaySeconds)
+            periodSeconds: $(LivenessProbePeriodSeconds)
+          readinessProbe:
+            httpGet:
+              path: $(ApiServicesUrl)/v1/health
+              port: 5000
+            initialDelaySeconds: $(ReadinessProbeInitialDelaySeconds)
+            periodSeconds: $(ReadinessProbePeriodSeconds)
+            timeoutSeconds: $(ReadinessProbeTimeoutSeconds)
+          envFrom:
+             - configMapRef:
+                name: insurance-app-config
+          env:
+             name: APIM_SUBSCRIPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: insurance-app-secrets
+                  key: APIM_SUBSCRIPTION_KEY

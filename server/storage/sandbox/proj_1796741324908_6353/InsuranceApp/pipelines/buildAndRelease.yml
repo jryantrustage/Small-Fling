@@ -1,0 +1,51 @@
+trigger:
+    branches:
+        include:
+            - develop
+             release/*
+
+resources:
+    repositories:
+- repository: FicusEapp-uIAutomation # The name used to reference this repository in the checkout step
+          type: git
+          name: FicusEapp-UIAutomation
+
+parameters:
+      name: releaseToE01
+      displayName: Release Demo to IPA E01
+      type: boolean
+      default: false
+
+stages:
+      template: templates/stages/stageBuild.yml
+      template: templates/stages/stageRelease.yml
+      parameters:
+          environment: dev
+          azureEnvironment: 'Ficus eApp Dev'
+          releaseAgentPool: Release-FICUS-AZ-NP
+          variableTemplate: ../variables/dev.yaml
+          runSmokeValidation: false
+          uploadOpenAPIDoc: true
+      template: templates/stages/stageRelease.yml
+      parameters:
+          ${{ if eq(parameters.releaseToEo1, true) }}:
+              environment: e01
+              variableTemplate: ../variables/e01.yaml
+          ${{ else +}:
+              environment: demo
+              variableTemplate: ../variables/demo.yaml
+          azureEnvironment: 'Ficus eApp Demo'
+          releaseAgentPool: Release-FICUS-AZ-NP
+          testAgentPool: Build-vmptfsp06-Shared
+          runSmokeValidation: true
+          uploadOpenAPIDoc: true
+      template: templates/stages/stageRelease.yml
+      parameters:
+          environment: prod
+          azureEnvironment: 'Ficus eApp Prod'
+          releaseAgentPool: Release-FICUS-AZ-P
+          hostedAgentPool: ubuntu-latest
+          variableTemplate: ../variables/prod.yaml
+          promoteDockerImage: true
+          submitRFC: true
+stageCondition: or(startswith(variables['Build.SourceBranch'], 'refs/heads/release/'), startswith(variables['Build.SourceBranch','refs/heads/hotfix/'),eq(variables['Build.SourceBranch'],'refs/heads/main'))

@@ -368,7 +368,11 @@ async def create_project(req: ProjectCreateRequest):
         bundle_name=req.bundle_name or "",
         part_number=req.part_number or 0,
         total_parts=req.total_parts or 0,
-        part_file_name=req.part_file_name or ""
+        part_file_name=req.part_file_name or "",
+        tech_stack_folder=req.tech_stack_folder or "",
+        stack_part_number=req.stack_part_number or 0,
+        stack_total_parts=req.stack_total_parts or 0,
+        category_folder=req.category_folder or "",
     )
     new_proj_ref = req.bundle_name or req.bundle_id or req.part_file_name or req.name or ""
     if new_proj_ref:

@@ -1,0 +1,468 @@
+[
+    {
+"value": "[{\"relationship\":\"CHIlD\",\"firstName\":\"Susan\",\"lastName\":\"Smith\"},{\"relationship\":\"CHILD\",\"firstName\":\"Bob\",\"lastName\":\"Smith\",\"suffix\":\"II\",\"middleName\":\"Billy\"}j",
+        "fieldCode": "GROUP-ADD-BENEFICIARIES-HIDDEN-FIELD"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-BENEFICIARY-RELATIONSHIP"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-BENEFICIARY-FIRST-NAME"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-BENEFICIARY-MIDDLE-NAME"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-BENEFICIARY-LAST-NAME"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-BENEFICIARY-SUFFIX"
+    },
+    {
+        "value": "false",
+        "fieldCode": "FIELD-ADD-OTHER-BENEFICIARY"
+    },
+    {
+        "value": "save",
+        "fieldCode": "FIELD-SUBMIT-ADD-BENEFICIARIES"
+    },
+    {
+        "value": "false",
+        "fieldCode": "FIELD-HEALTH-RETIREMENT"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-CHECK"
+    },
+    {
+        "Value": "MEDICAL-OPTION-3,MEDICAL-OPTION-5",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTIONS"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-HIV-INFECTION"
+    },
+    {
+        "value": "Il",
+        "fieldCode": "FIELD-CURR-ADDR-STATE"
+    },
+    {
+        "value": "save",
+        "fieldCode": "FIELD-SUBMIT-HEALTH-QUESTIONS"
+    },
+    {
+        "value": "Bob",
+        "fieldCode": "FIELD-FIRST-NAME"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-MIDDLE-NAME"
+    },
+    {
+        "value": "Smith",
+        "fieldCode": "FIELD-LAST-NAME"
+    },
+    {
+        "value": "\"",
+        "fieldCode": "FIELD-SUFFIX"
+    },
+    {
+        "value":"6",
+        "fieldCode": "FIELD-HEIGHT-FEET"
+    },
+    {
+        "value":"2",
+        "fieldCode": "FIELD-HEIGHT-INCHES"
+    },
+    {
+        "value": "215",
+        "fieldCode": "FIELD-WEIGHT"
+    },
+    {
+        "value":"900279307",
+        "fieldCode": "FIELD-SSN"
+    },
+    {
+        "value": "123 Main",
+        "fieldCode": "FIELD-MAIL-ADDR-LINE1"
+    },
+    {
+        "value": "Apt 22",
+        "fieldCode": "FIELD-MAIL-ADDR-LINE2"
+    },
+    {
+        "value": "Lake Villa",
+        "fieldCode": "FIELD-MAIL-ADDR-CITY"
+    },
+    {
+        "value": "W\"",
+        "fieldCode": "FIELD-MAIL-ADDR-STATE"
+    },
+    {
+        "value":"57204",
+        "fieldCode": "FIELD-MAIL-ADDR-ZIP-CODE"
+    },
+    {
+        "value": "(847) 867-5309",
+        "fieldCode": "FIELD-HOME-PHONE"
+    },
+    {
+        "value": "bob@smith.com",
+        "fieldCode": "FIELD-EMAIL-ADDRESS"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-CITIZENSHIP"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-EXISTING-COVERAGE-CHECK"
+    },
+    {
+        "value": "",
+        "fieldCode": "GROUP-ADD-EXISING-COVERAGE-HIDDEN-FIELD"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-EXISTING-COVERAGE-NAME"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-EXISTING-COVERAGE-POLICY-NUMBER"
+    },
+    {
+        "value": "false",
+        "fieldCode": "FIELD-ADD-OTHER-EXISTING-COVERAGE"
+    },
+    {
+        "value": "save",
+        "fieldCode": "FIELD-SUBMIT-PERSONAL-INFO"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-PAYMENT-SOURCE"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-PAYMENT-ROUTING-NUMBER"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-PAYMENT-ACCOUNT-NUMBER"
+    },
+    {
+        "value": "",
+        "fieldCode" : "FIELD-PAYMENT-AMOUNT-FREQUENCY"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-PAYMENT-DATE"
+    },
+    {
+        "value": "save",
+        "fieldCode": "FIELD-SUBMIT-PAYMENT-METHOD"
+    },
+    {
+        "Value": "SEGMENT-LOAN-TERMS-SUMMARY",
+        "fieldCode": "FIELD-EDIT-COVERAGE-DETAILS"
+    },
+    {
+        "value": 10000,
+        "fieldCode": "FIELD-INSURANCE-COVERAGE"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-INSURANCE-PRODUCT-TYPE"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-INSURANCE-PREMIUM-AMOUNT-FREQUENCY"
+    },
+    {
+        "Value": "SEGMENT-BENEFICIARIES-INFO",
+        "fieldCode": "FIELD-EDIT-BENEFICIARIES-INFO"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-BENEFICIARY-FULL-NAME"
+    },
+    {
+        "Value": "SEGMENT-HEALTH-QUESTIONS",
+        "fieldCode": "FIELD-HEALTH-QUESTIONS"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-1"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-2"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-3"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-4"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-5"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-6"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-7"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-8"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-9"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-1O"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-11"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEALTH-MEDICAL-OPTION-12"
+    },
+    {
+        "Value": "SEGMENT-PERSONAL-INFO",
+        "fieldCode": "FIELD-EDIT-PERSONAL-INFO"
+    },
+    {
+        "value": "Bob Smith",
+        "fieldCode": "FIELD-FULL-NAME"
+    },
+    {
+        "value":"1960-01-01",
+        "fieldCode": "FIELD-DATE-OF-BIRTH"
+    },
+    {
+        "value": "M",
+        "fieldCode": "FIELD-GENDER"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-HEIGHT-WEIGHT"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-FULL-ADDRESS"
+    },
+    {
+        "Value": "SEGMENT-PERSONAL-INFO",
+        "fieldCode": "FIELD-EDIT-EXISTING-COVERAGE"
+    },
+    {
+"value": "[{\"companyName\":\"Liberty Mutual\",\"policyNumber\":\"123456\"}.{\"companyName\":\"Progressive\",\"policyNumber\":\"654321\"}]",
+        "fieldCode": "GROUP-ADD-EXISTING-COVERAGE-HIDDEN-FIELD"
+    },
+    {
+        "Value": "SEGMENT-PAYMENT-METHOD",
+        "fieldCode": "FIELD-EDIT-PAYMENT-INFO"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-PAYMENT-FINANCIAL-INSTITUTION"
+    },
+    {
+        "value": "save",
+        "fieldCode": "FIELD-SUBMIT-REVIEW-APPLICATION"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-APPLICANT-CERTIFICATION"
+    },
+    {
+        "value": "save",
+        "fieldCode": "FIELD-SUBMIT-APPLICANT-CERTIFICATION"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-DISCLOSURES-TBD"
+    },
+    {
+        "value": "save",
+        "fieldCode": "FIELD-SUBMIT-DISCLOSURES"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-JOINT-CHECK-SCENARIO"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-HAS-SHARE-LEVEL-ACCOUNT"
+    },
+    {
+        "value": "false",
+        "fieldCode": "FIELD-APPLICANT-IS-MINOR"
+    },
+    {
+        "value": "false",
+        "fieldCode": "FIELD-APPLICANT-REFERRED-FROM-LOANAPP"
+    },
+    {
+        "value": "New-Member",
+        "fieldCode": "FIELD-USER-TYPE"
+    },
+    {
+        "value": "New-Membership",
+        "fieldCode": "FIELD-APPLICATION-TYPE"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-BENEFICIARIES-IN-APP"
+    },
+    {
+        "Value": "SKIP_ALLOCATIONS",
+        "fieldCode": "FIELD-BENEFICIARY-ALLOCATION-SCENARIO"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-ACCOUNT-CHECKING-AVAILABLE"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-MY-GOAL-SAVINGS-ACCOUNT-AVAILABLE"
+    },
+    {
+        "value":"[]",
+        "fieldCode": "FIELD-TRAVERSAL-SEQUENCE-PRERESET"
+    },
+    {
+        "Value": "ELSEWHERE",
+        "fieldCode": "FIELD-XSELL-RECORD-DISCLOSURES"
+    },
+    {
+        "value": "Trustage",
+        "fieldCode":"FIELD-INSURANCE-SERVICE-PROVIDER"
+    },
+    {
+        "value": "2016 SITERM80",
+        "fieldCode": "FIELD-INSURANCE-PRODUCT-CODE"
+    },
+    {
+        "fieldCode": "FIELD-CONTRACT-NUMBER"
+    },
+    {
+        "value": false,
+        "fieldCode": "FIELD-TOBACCO-USE"
+    },
+    {
+        "fieldCode": "FIELD-BILLING-METHOD"
+    },
+    {
+        "value": "Monthly",
+        "fieldCode": "FIELD-BILLING-FREQUENCY"
+    },
+    {
+        "value": "ddeb156c-fc31-45ff-abaa-1305a7803770",
+        "fieldCode": "FIELD-EXT-INSURANCE-APP-ID"
+    },
+    {
+        "value": "InProgress",
+        "fieldCode": "FIELD-EXT-INSURANCE-APP-STATUS"
+    },
+    {
+        "value": "InProgress",
+        "fieldCode": "FIELD-EXT-INSURANCE-APP-SUB-STATUS"
+    },
+    {
+        "value":"Incomplete",
+        "fieldCode": "FIELD-EXT-INSURANCE-APP-UNDERWRITING-STATUS"
+    },
+    {
+        "value":"Incomplete",
+        "fieldCode": "FIELD-EXT-INSURANCE-APP-BILLING-STATUS"
+    },
+    {
+        "value":"Incomplete",
+        "fieldCode": "FIELD-EXT-INSURANCE-APP-INSURED-STATUS"
+    },
+    {
+        "Value": "CHILD",
+        "fieldCode": "FIELD-BENEFICIARY-RELATIONSHIP-O"
+    },
+    {
+        "value": "Susan",
+        "fieldCode": "FIELD-BENEFICIARY-FIRST-NAME-O"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-BENEFICIARY-MIDDLE-NAME-O"
+    },
+    {
+        "value":"Smith",
+        "fieldCode": "FIELD-BENEFICIARY-LAST-NAME-O"
+    },
+    {
+        "value": "",
+        "fieldCode": "FIELD-BENEFICIARY-SUFFIX-O"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-ADD-OTHER-BENEFICIARY-O"
+    },
+    {
+        "value": "CHILD",
+        "fieldCode": "FIELD-BENEFICIARY-RELATIONSHIP-1"
+    },
+    {
+        "value": "Bob",
+        "fieldCode": "FIELD-BENEFICIARY-FIRST-NAME-1"
+    },
+    {
+        "value": "Smith",
+        "fieldCode": "FIELD-BENEFICIARY-LAST-NAME-1"
+    },
+    {
+        "value":"I\"",
+        "fieldCode": "FIELD-BENEFICIARY-SUFFIX-1"
+    },
+    {
+        "value":"Billy",
+        "fieldCode": "FIELD-BENEFICIARY-MIDDLE-NAME-1"
+    },
+    {
+        "value": "",
+        "fieldCode": "GROUP-ADD-EXISING-COVERAGE-HIDDEN-FIELD-O"
+    },
+    {
+        "value": "Liberty Mutual",
+        "fieldCode": "FIELD-EXISTING-COVERAGE-NAME-O"
+    },
+    {
+        "value":"123456",
+        "fieldCode": "FIELD-EXISTING-COVERAGE-POLICY-NUMBER-O"
+    },
+    {
+        "value": "true",
+        "fieldCode": "FIELD-ADD-OTHER-EXISTING-COVERAGE-O"
+    },
+    {
+        "value": "Progressive",
+        "fieldCode": "FIELD-EXISTING-COVERAGE-NAME-1"
+    },
+    {
+        "value":"654321",
+        "fieldCode": "FIELD-EXISTING-COVERAGE-POLICY-NUMBER-1"
+    }
+]

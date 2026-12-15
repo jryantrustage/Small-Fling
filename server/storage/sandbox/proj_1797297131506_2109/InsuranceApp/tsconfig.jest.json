@@ -1,0 +1,9 @@
+
+    "extends": "./tsconfig.json",
+    "compileroptions": {
+        "isolatedModules": true,
+        "module": "ESNext",
+        "moduleResolution":"Bundler"
+    },
+    "include":["src"]
+

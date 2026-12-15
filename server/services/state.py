@@ -742,8 +742,10 @@ def save_diagnostics_trace() -> None:
 def _canonical_bundle_stem(raw: Any) -> str:
     """
     Normalizes any bundle_id, bundle_name, folder_name, or part file_name into a canonical
-    lowercase alphanumeric bundle stem (stripping leading 'bundle_' and trailing '_partN.md')
-    so cross-bundle comparisons never confuse e.g. 'DIXUI_impact_...' with 'matrix_main_...'.
+    lowercase alphanumeric bundle stem (stripping leading 'bundle_', trailing '_partN.md',
+    and any tech-stack folder suffix like '_typescript-frontend' / '_shared-config') so
+    all tech-stack subfolders inside a project unify under the SAME bundle stem while
+    distinct bundles (e.g. 'DIXUI_impact' vs 'InsuranceApp_impact') stay separate.
     """
     s = str(raw or "").strip()
     if not s:
@@ -751,11 +753,18 @@ def _canonical_bundle_stem(raw: Any) -> str:
     s = re.sub(r"\.(?:md|markdown|txt)$", "", s, flags=re.IGNORECASE).strip()
     s = re.sub(r"^bundle[_\-\s]+", "", s, flags=re.IGNORECASE).strip()
     s = re.sub(
-        r"[_\-\s]*(?:\(\s*)?(?:part|pt)[_\-\s#]*\d+(?:\s*(?:of|\.\.|/)\s*\d+)?(?:\s*\))?$",
+        r"[_\-\s]*(?:\(\s*)?(?:part|pt)[_\-\s#]*\d+(?:\s*(?:of|\.\.|\/)\s*\d+)?(?:\s*\))?$",
         "",
         s,
         flags=re.IGNORECASE,
     ).strip()
+    try:
+        from alignment_engine import split_bundle_and_tech_stack
+        sp = split_bundle_and_tech_stack(s)
+        if sp.get("parent_bundle_name"):
+            s = sp["parent_bundle_name"]
+    except Exception:
+        pass
     return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
 
 
@@ -4455,9 +4464,24 @@ def sync_multipart_state_from_alignment(
 
     eff_base_prefix = str(multipart_bundle_state.get("base_prefix") or eff_proj_bundle_name or "").strip()
     eff_tot_parts = int(multipart_bundle_state.get("total_parts") or eff_proj_total_parts or 0)
+    eff_cat_folder = str(
+        multipart_bundle_state.get("category_folder")
+        or (active_proj or {}).get("category_folder")
+        or "FICUS_Platform"
+    ).strip() or "FICUS_Platform"
+    eff_stack_folder = str(
+        (active_proj or {}).get("tech_stack_folder")
+        or multipart_bundle_state.get("active_tech_stack_folder")
+        or ""
+    ).strip()
     if eff_base_prefix:
         multipart_bundle_state["folder_name"] = eff_base_prefix
-        multipart_bundle_state["onedrive_folder_path"] = ["OneDrive", "Markdowns", "ficus-platform", eff_base_prefix]
+        multipart_bundle_state["category_folder"] = eff_cat_folder
+        nav_path = ["OneDrive", "Markdowns", eff_cat_folder, eff_base_prefix]
+        if eff_stack_folder:
+            nav_path.append(eff_stack_folder)
+            multipart_bundle_state["active_tech_stack_folder"] = eff_stack_folder
+        multipart_bundle_state["onedrive_folder_path"] = nav_path
 
     if not predetermined and eff_base_prefix and eff_tot_parts >= 2:
         predetermined = [
@@ -4498,13 +4522,17 @@ def sync_multipart_state_from_alignment(
         completed_part_nums = set()
         paused_part_nums = set()
         bundle_proj_by_part: Dict[int, Dict[str, Any]] = {}
+        bundle_proj_by_file: Dict[str, Dict[str, Any]] = {}
         if proj_bundle_id:
             try:
                 for bp in db.get_bundle_projects(str(proj_bundle_id)):
                     bp_num = int(bp.get("part_number") or 0)
+                    bp_fn = str(bp.get("part_file_name") or "").strip().lower()
                     bp_target = int(bp.get("target_total_lines") or 0)
                     bp_captured = max(int(bp.get("max_line") or 0), int(bp.get("line_count") or 0))
                     bp_status = str(bp.get("status") or "").lower()
+                    if bp_fn:
+                        bundle_proj_by_file[bp_fn] = bp
                     if bp_num > 0:
                         bundle_proj_by_part[bp_num] = bp
                         if bp_target > 0 and bp_captured >= bp_target - 4:
@@ -4528,9 +4556,10 @@ def sync_multipart_state_from_alignment(
         hdr_verified_cnt = 0
         for pt in predetermined:
             pno = int(pt.get("part_number") or 0)
+            pt_fn_low = str(pt.get("file_name") or "").strip().lower()
             tot_for_label = int(multipart_bundle_state.get("total_parts") or len(predetermined) or 1)
             pt["scope_label"] = f"MD {pno} / {tot_for_label}"
-            bp_row = bundle_proj_by_part.get(pno) or {}
+            bp_row = (bundle_proj_by_file.get(pt_fn_low) if pt_fn_low else None) or bundle_proj_by_part.get(pno) or {}
             if bp_row:
                 if not pt.get("files_in_part") and bp_row.get("declared_files_in_part"):
                     pt["files_in_part"] = int(bp_row["declared_files_in_part"])
@@ -4620,29 +4649,36 @@ async def activate_or_create_bundle_part_project(
     bundle_name: Optional[str] = None,
     total_parts: Optional[int] = None,
     broadcast: bool = True,
+    tech_stack_folder: Optional[str] = None,
+    stack_part_number: Optional[int] = None,
+    stack_total_parts: Optional[int] = None,
+    category_folder: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Activates (or creates and activates) the SQLite project row for a specific markdown part
-    (e.g. MD 2 / 9) inside a multi-part bundle, preserving any previously completed part's
-    frames and lines (e.g. MD 1 / 9 with 396 captures & 8,498 lines).
+    (e.g. MD 2 / 15) inside a multi-part bundle (including tech-stack subfolders like
+    'typescript-frontend' and 'shared-config'), preserving all sibling parts' frames and lines.
     """
-    from alignment_engine import parse_multipart_markdown_filename, normalize_bundle_identifier_ocr
+    from alignment_engine import parse_multipart_markdown_filename, normalize_bundle_identifier_ocr, split_bundle_and_tech_stack
 
     target_part = max(1, int(part_number or 1))
     active_proj = db.get_active_project() or {}
     all_projs = db.get_projects()
     raw_predetermined = list(multipart_bundle_state.get("predetermined_parts") or [])
 
-    mp_parsed = parse_multipart_markdown_filename(file_name) if file_name else {}
-    eff_bundle_name = normalize_bundle_identifier_ocr(
+    mp_parsed = parse_multipart_markdown_filename(file_name, tech_stack_folder=tech_stack_folder) if file_name else {}
+    raw_bname_cand = normalize_bundle_identifier_ocr(
         bundle_name
+        or mp_parsed.get("parent_bundle_name")
         or mp_parsed.get("base_prefix")
         or multipart_bundle_state.get("base_prefix")
         or active_proj.get("bundle_name")
         or active_proj.get("name")
         or "Bundle"
     )
-    eff_bundle_name = re.sub(r'[_\-\s]*part[_\-\s#]*\d+.*$', '', eff_bundle_name, flags=re.IGNORECASE).strip("_- ") or "Bundle"
+    raw_bname_cand = re.sub(r'[_\-\s]*part[_\-\s#]*\d+.*$', '', raw_bname_cand, flags=re.IGNORECASE).strip("_- ") or "Bundle"
+    split_b = split_bundle_and_tech_stack(raw_bname_cand, known_tech_stack=tech_stack_folder or mp_parsed.get("tech_stack_folder") or None)
+    eff_bundle_name = split_b.get("parent_bundle_name") or raw_bname_cand
     slug = re.sub(r"[^a-z0-9]+", "_", eff_bundle_name.lower()).strip("_") or "bundle"
     act_bid_str = str(active_proj.get("bundle_id") or "")
     act_matches_bundle = bool(
@@ -4652,6 +4688,9 @@ async def activate_or_create_bundle_part_project(
         )
     )
     eff_bundle_id = bundle_id or (act_bid_str if act_matches_bundle else "") or f"bundle_{slug}"
+    # If caller passed a tech-stack-scoped bundle_id (e.g. bundle_dixui_impact_typescript_frontend), unify to parent bundle_id
+    if eff_bundle_id and split_bundle_and_tech_stack(re.sub(r"^bundle_", "", eff_bundle_id, flags=re.IGNORECASE)).get("tech_stack_folder"):
+        eff_bundle_id = f"bundle_{slug}"
     mp_state_ref = (
         multipart_bundle_state.get("base_prefix")
         or multipart_bundle_state.get("folder_name")
@@ -4690,7 +4729,15 @@ async def activate_or_create_bundle_part_project(
         sibling_max_total,
         target_part,
     )
-    pred_match = next((p for p in predetermined if int(p.get("part_number") or 0) == target_part), None)
+    pred_match = None
+    if file_name:
+        fn_low_q = normalize_bundle_identifier_ocr(file_name).lower()
+        pred_match = next(
+            (p for p in predetermined if str(p.get("file_name") or "").strip().lower() == fn_low_q),
+            None,
+        )
+    if pred_match is None:
+        pred_match = next((p for p in predetermined if int(p.get("part_number") or 0) == target_part), None)
     eff_file_name = normalize_bundle_identifier_ocr(
         file_name
         or (pred_match or {}).get("file_name")
@@ -4698,6 +4745,31 @@ async def activate_or_create_bundle_part_project(
     )
     if not eff_file_name.lower().endswith(".md"):
         eff_file_name = f"{eff_file_name}.md"
+    eff_tech_stack = str(
+        tech_stack_folder
+        or (pred_match or {}).get("tech_stack_folder")
+        or mp_parsed.get("tech_stack_folder")
+        or split_bundle_and_tech_stack(eff_file_name).get("tech_stack_folder")
+        or ""
+    ).strip()
+    eff_stack_part = int(
+        stack_part_number
+        or (pred_match or {}).get("stack_part_number")
+        or mp_parsed.get("stack_part_number")
+        or (target_part if not eff_tech_stack else 1)
+    )
+    eff_stack_total = int(
+        stack_total_parts
+        or (pred_match or {}).get("stack_total_parts")
+        or (eff_total_parts if not eff_tech_stack else 0)
+    )
+    eff_category = str(
+        category_folder
+        or (pred_match or {}).get("category_folder")
+        or multipart_bundle_state.get("category_folder")
+        or active_proj.get("category_folder")
+        or ""
+    ).strip()
 
     # 1. If the currently active project is a DIFFERENT part that has reached its calibrated EOF target, mark it completed
     active_pid = active_proj.get("id")
@@ -4716,18 +4788,37 @@ async def activate_or_create_bundle_part_project(
         except Exception:
             pass
 
-    # 2. Look for an existing project in the same bundle with part_number == target_part
+    # 2. Look for an existing project in the same bundle:
+    #    Match exact part_file_name FIRST (so sibling tech-stack folders like typescript-frontend_part1.md
+    #    and shared-config_part1.md NEVER collide!), then fallback to part_number when tech_stack matches.
     target_proj = None
+    eff_fn_low = eff_file_name.strip().lower()
     for p in all_projs:
         p_bid = str(p.get("bundle_id") or "")
         p_bname = str(p.get("bundle_name") or "")
-        p_num = int(p.get("part_number") or 0)
-        if p_num == target_part and (
+        same_bundle = (
             p_bid == eff_bundle_id
-            or (p_bname and p_bname.lower() == eff_bundle_name.lower())
-        ):
+            or _identifiers_match_same_bundle(eff_bundle_name, p_bname or p_bid or p.get("name"))
+        )
+        if not same_bundle:
+            continue
+        p_fn = str(p.get("part_file_name") or "").strip().lower()
+        p_nm = str(p.get("name") or "").strip().lower()
+        if p_fn == eff_fn_low or (p_nm and (f"{p_nm}.md" == eff_fn_low or p_nm == eff_fn_low)):
             target_proj = p
             break
+    if target_proj is None:
+        for p in all_projs:
+            p_bid = str(p.get("bundle_id") or "")
+            p_bname = str(p.get("bundle_name") or "")
+            p_num = int(p.get("part_number") or 0)
+            p_ts = str(p.get("tech_stack_folder") or "").strip().lower()
+            if p_num == target_part and (
+                p_bid == eff_bundle_id
+                or _identifiers_match_same_bundle(eff_bundle_name, p_bname or p_bid)
+            ) and (not eff_tech_stack or not p_ts or p_ts == eff_tech_stack.lower()):
+                target_proj = p
+                break
 
     if target_proj and target_proj.get("id"):
         target_pid = target_proj["id"]
@@ -4740,6 +4831,10 @@ async def activate_or_create_bundle_part_project(
             part_number=target_part,
             total_parts=eff_total_parts,
             part_file_name=eff_file_name,
+            tech_stack_folder=eff_tech_stack,
+            stack_part_number=eff_stack_part,
+            stack_total_parts=eff_stack_total,
+            category_folder=eff_category,
         )
         db.append_project_filename(target_pid, eff_file_name)
     elif (
@@ -4759,14 +4854,19 @@ async def activate_or_create_bundle_part_project(
             part_number=target_part,
             total_parts=eff_total_parts,
             part_file_name=eff_file_name,
+            tech_stack_folder=eff_tech_stack,
+            stack_part_number=eff_stack_part,
+            stack_total_parts=eff_stack_total,
+            category_folder=eff_category,
         )
         db.append_project_filename(target_pid, eff_file_name)
     else:
-        # Create and activate a dedicated SQLite project row for target_part (preserving MD 1/9's data!)
+        # Create and activate a dedicated SQLite project row for target_part (preserving sibling parts' data!)
         clean_proj_name = re.sub(r"\.(md|markdown)$", "", eff_file_name, flags=re.IGNORECASE)
+        stack_tag = f" [{eff_tech_stack}]" if eff_tech_stack else ""
         created = db.create_project(
             name=clean_proj_name,
-            description=f"Multi-Part Bundle Part {target_part}/{eff_total_parts} ({eff_file_name})",
+            description=f"Multi-Part Bundle Part {target_part}/{eff_total_parts}{stack_tag} ({eff_file_name})",
             target_total_lines=0,
             device_model=active_proj.get("device_model", "pixel_8"),
             device_name=active_proj.get("device_name", ""),
@@ -4788,6 +4888,10 @@ async def activate_or_create_bundle_part_project(
             part_number=target_part,
             total_parts=eff_total_parts,
             part_file_name=eff_file_name,
+            tech_stack_folder=eff_tech_stack,
+            stack_part_number=eff_stack_part,
+            stack_total_parts=eff_stack_total,
+            category_folder=eff_category,
         )
         target_pid = created.get("id")
         if target_pid:
@@ -5343,18 +5447,49 @@ def refresh_codescan_hierarchy_telemetry(project_id: Optional[str] = None) -> Di
         proc_acc = cs_res.get("process_accuracy", {})
         cs_index = cs_res.get("codescan_index", [])
         cs_index_summary = cs_res.get("codescan_index_summary", {})
+        # Guard: if this project has stale/orphan lines exceeding the part's markdown line bound,
+        # filter out impossible rows so cross-part/cross-bundle lines never overwrite SQLite.
+        proj_for_guard = db.get_project(pid) if pid else None
+        decl_guard_lines = int(
+            (proj_for_guard or {}).get("declared_part_lines")
+            or (proj_for_guard or {}).get("target_total_lines")
+            or part_hdr.get("declared_lines")
+            or 0
+        )
+        decl_guard_files = int(
+            (proj_for_guard or {}).get("declared_files_in_part")
+            or part_hdr.get("files_in_part")
+            or 0
+        )
+        if decl_guard_lines > 0 and cs_index:
+            from dag_nodes.markdown_tag_parser_node import estimate_max_markdown_lines_for_part
+            max_md_guard = estimate_max_markdown_lines_for_part(decl_guard_lines, decl_guard_files)
+            cs_index = [
+                e for e in cs_index
+                if int(e.get("start_line") or 0) <= max_md_guard + 15
+                and int(e.get("end_line") or 0) <= max_md_guard + 25
+            ]
+            cs_index_summary = {
+                "total": len(cs_index),
+                "matched": sum(1 for e in cs_index if e.get("verification_status") == "matched"),
+                "mismatch": sum(1 for e in cs_index if e.get("verification_status") == "mismatch"),
+                "pending": sum(1 for e in cs_index if e.get("verification_status") not in ("matched", "mismatch")),
+                "has_index": len(cs_index) > 0,
+            }
         latest_telemetry["part_header_metadata"] = part_hdr
         latest_telemetry["codescan_hierarchy"] = hier
         latest_telemetry["ocr_steering_guide"] = guide
         latest_telemetry["process_accuracy"] = proc_acc
         latest_telemetry["codescan_index"] = cs_index
         latest_telemetry["codescan_index_summary"] = cs_index_summary
+        latest_telemetry["codescan_index_project_id"] = pid
         orchestration_state["part_header_metadata"] = part_hdr
         orchestration_state["codescan_hierarchy"] = hier
         orchestration_state["ocr_steering_guide"] = guide
         orchestration_state["process_accuracy"] = proc_acc
         orchestration_state["codescan_index"] = cs_index
         orchestration_state["codescan_index_summary"] = cs_index_summary
+        orchestration_state["codescan_index_project_id"] = pid
         if "document_assemble" in dag_state.get("nodes", {}):
             dag_state["nodes"]["document_assemble"]["hierarchical_progress"] = hier
             dag_state["nodes"]["document_assemble"]["part_header_metadata"] = part_hdr
@@ -5362,7 +5497,7 @@ def refresh_codescan_hierarchy_telemetry(project_id: Optional[str] = None) -> Di
             dag_state["nodes"]["document_assemble"]["process_accuracy"] = proc_acc
             dag_state["nodes"]["document_assemble"]["codescan_index"] = cs_index
             dag_state["nodes"]["document_assemble"]["codescan_index_summary"] = cs_index_summary
-        if pid and cs_index:
+        if pid and cs_index and (len(captured_frames) > 0 or any(e.get("source") == "codescan_index" for e in cs_index)):
             try:
                 db.update_project_codescan_index(pid, cs_index, merge=False)
             except Exception:
@@ -5422,6 +5557,8 @@ def load_persisted_state():
                 # Clear per-project codescan telemetry before applying active project's saved telemetry
                 for stale_k in (
                     "codescan_hierarchy",
+                    "codescan_index",
+                    "codescan_index_summary",
                     "active_codescan_file",
                     "part_header_metadata",
                     "ocr_steering_guide",
@@ -5429,6 +5566,9 @@ def load_persisted_state():
                 ):
                     latest_telemetry.pop(stale_k, None)
                     orchestration_state.pop(stale_k, None)
+                if "document_assemble" in dag_state.get("nodes", {}):
+                    dag_state["nodes"]["document_assemble"].pop("codescan_index", None)
+                    dag_state["nodes"]["document_assemble"].pop("codescan_index_summary", None)
                 if isinstance(latest_telemetry.get("capture_telemetry"), dict):
                     latest_telemetry["capture_telemetry"]["active_codescan_file"] = None
                     latest_telemetry["capture_telemetry"]["detected_part_header"] = None
@@ -5437,9 +5577,25 @@ def load_persisted_state():
                 if tel.get("telemetry") and isinstance(tel["telemetry"], dict):
                     safe_tel = {
                         k: v for k, v in tel["telemetry"].items()
-                        if k not in ("target_total_lines", "current_top_line", "current_bottom_line", "current_page")
+                        if k not in (
+                            "target_total_lines",
+                            "current_top_line",
+                            "current_bottom_line",
+                            "current_page",
+                            "codescan_index",
+                            "codescan_index_summary",
+                        )
                     }
                     latest_telemetry.update(safe_tel)
+                # Always hydrate codescan_index strictly from the active project's own SQLite row
+                proj_idx = p.get("codescan_index") if isinstance(p.get("codescan_index"), list) else []
+                proj_idx_sum = p.get("codescan_index_summary") if isinstance(p.get("codescan_index_summary"), dict) else {}
+                latest_telemetry["codescan_index"] = list(proj_idx)
+                latest_telemetry["codescan_index_summary"] = dict(proj_idx_sum)
+                latest_telemetry["codescan_index_project_id"] = pid
+                orchestration_state["codescan_index"] = list(proj_idx)
+                orchestration_state["codescan_index_summary"] = dict(proj_idx_sum)
+                orchestration_state["codescan_index_project_id"] = pid
                 if tel.get("token_stats") and isinstance(tel["token_stats"], dict):
                     clean_tok = {
                         k: v for k, v in tel["token_stats"].items()

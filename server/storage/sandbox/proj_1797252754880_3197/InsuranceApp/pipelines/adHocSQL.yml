@@ -1,0 +1,62 @@
+、*'yaml
+trigger: none
+pool:
+  vmImage: 'ubuntu-latest'
+
+resources:
+  repositories:
+     repository: self
+
+parameters:
+name: FileName
+  displayName: FileName
+  type: string
+
+variables:
+   - name: FolderName
+    value: 'database/adhoc'
+    name : DBArtifactName
+    value : AdhocSQLScript
+
+stages:
+    stage: Build
+    displayName: Rename Adhoc file
+    jobs:
+       job: RenameAdhocFile
+        steps:
+         - checkout: self
+         task: Bash@3
+          displayName: Rename $(FolderName)/${ parameters.FileName }} to Adhoc.sql
+          inputs:
+            targetType: 'inline'
+            script: |
+              # Use the 'mv' command to move/rename the file
+mv $(System.DefaultWorkingDirectory)/$(FolderName)/${ parameters.FileName }) $(Build.ArtifactStagingDirectory)/Adhoc.sql
+         - task: PublishBuildArtifacts@1
+          displayName: 'Publish Artifact: drop'
+          inputs:
+            PathtoPublish: '$(Build.ArtifactStagingDirectory)'
+            artifactName: $(DBArtifactName)
+    template: templates/stages/stageAdHoc.yml
+    parameters:
+      environment: dev
+      azureEnvironment: 'Ficus eApp Dev'
+      releaseAgentPool: Release-FICUS-AZ-NP
+      variableTemplate: ../variables/dev.yaml
+      artifactName: $(DBArtifactName)
+    template: templates/stages/stageAdHoc.yml
+    parameters:
+      environment: demo
+      azureEnvironment: 'Ficus eApp Demo'
+      releaseAgentPool: Release-FICUS-AZ-NP
+      variableTemplate: ../variables/demo.yaml
+      artifactName: $(DBArtifactName)
+    template: templates/stages/stageAdHoc.yml
+    parameters:
+      environment: prod
+      azureEnvironment: 'Ficus eApp Prod'
+      releaseAgentPool: Release-FICUS-AZ-P
+      variableTemplate: ../variables/prod.yaml
+      artifactName: $(DBArtifactName)
+      submitRFC: true
+stageCondition: or(startswith(variables['Build.SourceBranch'], 'refs/heads/release/'),startswith(variables['Build.SourceBranch'],'refs/heads/hotfix/'),eq(variables['Build.SourceBranch'],'refs/heads/main'))

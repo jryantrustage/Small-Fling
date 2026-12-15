@@ -934,6 +934,16 @@ function AppContent() {
             ? { ...prev, codescan_index: updatedIdx, codescan_index_summary: updatedSum }
             : prev
         );
+        setTelemetry(prev => {
+          const curActiveId = activeProjectRef.current?.id;
+          if (curActiveId && curActiveId !== projectId) return prev;
+          return {
+            ...prev,
+            codescan_index: updatedIdx,
+            codescan_index_summary: updatedSum,
+            codescan_index_project_id: projectId,
+          };
+        });
       }
     } catch {}
     setVerifyingCodescanProjectId(null);
@@ -3293,11 +3303,18 @@ function AppContent() {
                   ? { ...prev, codescan_index: nextIdx, codescan_index_summary: nextSum }
                   : prev
               );
-              setTelemetry(prev => ({
-                ...prev,
-                codescan_index: nextIdx,
-                codescan_index_summary: nextSum,
-              }));
+              setTelemetry(prev => {
+                const curActiveId = activeProjectRef.current?.id;
+                if (curActiveId && curActiveId !== targetPid) {
+                  return prev;
+                }
+                return {
+                  ...prev,
+                  codescan_index: nextIdx,
+                  codescan_index_summary: nextSum,
+                  codescan_index_project_id: targetPid,
+                };
+              });
             }
           } else if (msg.type === 'config_updated') {
             if (typeof msg.auto_enter_pin === 'boolean') setAutoEnterPin(msg.auto_enter_pin);
@@ -4364,7 +4381,7 @@ function AppContent() {
                   : undefined;
                 const activeStripEntries: CodescanIndexEntry[] = activeStripExpandedPart
                   ? (
-                      (activeStripProject?.id && activeStripProject.id === activeProject?.id && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
+                      (activeStripProject?.id && activeStripProject.id === activeProject?.id && (!(telemetry as any)?.codescan_index_project_id || (telemetry as any).codescan_index_project_id === activeStripProject.id) && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
                         ? (telemetry as any).codescan_index
                         : null) ||
                       (activeStripProject?.codescan_index && activeStripProject.codescan_index.length > 0
@@ -4797,8 +4814,11 @@ function AppContent() {
                                 : 0;
                               const partExpandKey = `bundle_${group.bundle_id}_part_${partNum}`;
                               const isPartFilesExpanded = expandedPartKeys.has(partExpandKey);
+                              const telemetryMatchesPart =
+                                isPartSelected &&
+                                (!(telemetry as any)?.codescan_index_project_id || (telemetry as any).codescan_index_project_id === part.id);
                               const livePartIndex: CodescanIndexEntry[] = (
-                                (isPartSelected && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
+                                (telemetryMatchesPart && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
                                   ? (telemetry as any).codescan_index
                                   : null) ||
                                 (Array.isArray(part.codescan_index) && part.codescan_index.length > 0
@@ -4810,7 +4830,7 @@ function AppContent() {
                                 []
                               );
                               const livePartIndexSummary =
-                                (isPartSelected ? (telemetry as any)?.codescan_index_summary : undefined) ||
+                                (telemetryMatchesPart ? (telemetry as any)?.codescan_index_summary : undefined) ||
                                 part.codescan_index_summary ||
                                 predPt?.codescan_index_summary;
 
@@ -5075,14 +5095,17 @@ function AppContent() {
                 const pVerifiedLines = p.verified_lines ?? p.line_count ?? 0;
                 const singleExpandKey = `single_${p.id}`;
                 const isSingleFilesExpanded = expandedPartKeys.has(singleExpandKey);
+                const telemetryMatchesSingle =
+                  isSingleActive &&
+                  (!(telemetry as any)?.codescan_index_project_id || (telemetry as any).codescan_index_project_id === p.id);
                 const singleCodescanIndex: CodescanIndexEntry[] = (
-                  (isSingleActive && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
+                  (telemetryMatchesSingle && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
                     ? (telemetry as any).codescan_index
                     : null) ||
                   (Array.isArray(p.codescan_index) ? p.codescan_index : [])
                 );
                 const singleCodescanSummary =
-                  (isSingleActive ? (telemetry as any)?.codescan_index_summary : undefined) ||
+                  (telemetryMatchesSingle ? (telemetry as any)?.codescan_index_summary : undefined) ||
                   p.codescan_index_summary;
                 return (
                   <div

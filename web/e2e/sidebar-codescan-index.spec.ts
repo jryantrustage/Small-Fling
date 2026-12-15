@@ -184,9 +184,16 @@ test.describe('Left Sidebar CODESCAN_INDEX Expandable Part Chips & Live VFS Veri
       },
     };
 
-    // Isolate WebSocket from any live running capture session on port 8000
+    // Isolate WebSocket & unmocked background polling routes from any live backend on port 8000
     await page.routeWebSocket('**/ws', ws => {
       ws.onMessage(() => {});
+    });
+    await page.route('**/api/**', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', frames: [], lines: [], total_lines: 0 }),
+      });
     });
 
     await page.route('**/api/projects', async route => {
@@ -275,10 +282,14 @@ test.describe('Left Sidebar CODESCAN_INDEX Expandable Part Chips & Live VFS Veri
     await stripChevron1.click();
     await expect(stripChevron1).toHaveAttribute('data-expanded', 'false');
 
-    // 2. Ensure the bundle parts drawer is expanded, then click the part chevron to the left of MD 1 / 2
+    // 2. Ensure the bundle parts drawer is expanded (avoid racing with auto-expand useEffect),
+    // then click the part chevron to the left of MD 1 / 2
     const drawer = page.getByTestId('bundle-parts-drawer');
-    if (!(await drawer.isVisible().catch(() => false))) {
-      await page.getByTestId('bundle-toggle-parts-btn').click();
+    const toggleBtn = page.getByTestId('bundle-toggle-parts-btn');
+    await expect(toggleBtn).toBeVisible({ timeout: 10000 });
+    const toggleLabel = ((await toggleBtn.textContent()) || '').trim();
+    if (!toggleLabel.includes('Hide Queue')) {
+      await toggleBtn.click();
     }
     await expect(drawer).toBeVisible({ timeout: 10000 });
     const partCard = page.getByTestId('bundle-part-card').first();
@@ -345,5 +356,149 @@ test.describe('Left Sidebar CODESCAN_INDEX Expandable Part Chips & Live VFS Veri
 
     // Capture full visual screenshot of the expanded sidebar with matched (green), mismatch (red), and pending (grey) chips
     await page.screenshot({ path: 'test-results/sidebar-codescan-index-verified.png', fullPage: false });
+  });
+
+  test('isolates part files by codescan_index_project_id so another part cannot leak into Part 1', async ({ page }) => {
+    const part1Project = {
+      id: 'proj_dixui_part1',
+      name: 'DIXUI_impact_typescript-frontend_part1',
+      description: 'Part 1 of 13',
+      status: 'idle',
+      is_active: true,
+      bundle_id: 'bundle_dixui',
+      bundle_name: 'DIXUI_impact_typescript-frontend',
+      part_number: 1,
+      total_parts: 13,
+      part_file_name: 'DIXUI_impact_typescript-frontend_part1.md',
+      frame_count: 0,
+      line_count: 0,
+      total_lines: 0,
+      verified_lines: 0,
+      target_total_lines: 223,
+      declared_part_lines: 223,
+      declared_files_in_part: 2,
+      declared_part_size_kb: 8.1,
+      declared_part_chars: 8297,
+      codescan_index: [
+        {
+          file_number: 1,
+          path: 'DIXUI\\.storybook\\fonts.d.ts',
+          normalized_path: 'DIXUI/.storybook/fonts.d.ts',
+          short_name: 'fonts.d.ts',
+          start_line: 41,
+          end_line: 50,
+          lines: 6,
+          size: 190,
+          type: '.ts',
+          chars: 0,
+          verification_status: 'pending',
+        },
+        {
+          file_number: 7,
+          path: 'DIXUI\\public\\no-cache\\web.config',
+          normalized_path: 'DIXUI/public/no-cache/web.config',
+          short_name: 'web.config',
+          start_line: 311,
+          end_line: 321,
+          lines: 7,
+          size: 280,
+          type: '.config',
+          chars: 0,
+          verification_status: 'pending',
+        },
+      ],
+      codescan_index_summary: { total: 2, matched: 0, mismatch: 0, pending: 2, has_index: true },
+    };
+
+    await page.routeWebSocket('**/ws', ws => {
+      ws.onMessage(() => {});
+    });
+    await page.route('**/api/**', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', frames: [], lines: [], total_lines: 0 }),
+      });
+    });
+    await page.route('**/api/projects', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([part1Project]) });
+    });
+    await page.route('**/api/projects/active', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(part1Project) });
+    });
+    await page.route('**/api/dag/multipart/status', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'ok',
+          multipart_state: {
+            is_multipart: true,
+            bundle_id: 'bundle_dixui',
+            base_prefix: 'DIXUI_impact_typescript-frontend',
+            current_part: 1,
+            total_parts: 13,
+            predetermined_parts: [
+              {
+                part_number: 1,
+                total_parts: 13,
+                file_name: 'DIXUI_impact_typescript-frontend_part1.md',
+                files_in_part: 2,
+                declared_lines: 223,
+                codescan_index: part1Project.codescan_index,
+                codescan_index_summary: part1Project.codescan_index_summary,
+              },
+            ],
+          },
+        }),
+      });
+    });
+    // Telemetry intentionally carries a DIFFERENT project's codescan_index (Part 3's ProductService.ts)!
+    await page.route('**/api/telemetry', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          phase: 'STANDBY',
+          codescan_index_project_id: 'proj_dixui_part3_different',
+          codescan_index: [
+            {
+              file_number: 19,
+              path: 'DIXUI\\src\\services\\ProductService.ts',
+              normalized_path: 'DIXUI/src/services/ProductService.ts',
+              short_name: 'ProductService.ts',
+              start_line: 1030,
+              end_line: 1065,
+              lines: 32,
+              size: 1151,
+              verification_status: 'pending',
+            },
+          ],
+          codescan_index_summary: { total: 1, matched: 0, mismatch: 0, pending: 1, has_index: true },
+        }),
+      });
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    const collapsedRail = page.getByTestId('projects-collapsed-rail');
+    if (await collapsedRail.isVisible().catch(() => false)) {
+      await collapsedRail.click();
+    }
+
+    const drawer = page.getByTestId('bundle-parts-drawer');
+    const toggleBtn = page.getByTestId('bundle-toggle-parts-btn');
+    await expect(toggleBtn).toBeVisible({ timeout: 10000 });
+    if (!(((await toggleBtn.textContent()) || '').includes('Hide Queue'))) {
+      await toggleBtn.click();
+    }
+    await expect(drawer).toBeVisible({ timeout: 10000 });
+
+    const partCard = page.getByTestId('bundle-part-card').first();
+    await partCard.getByTestId('part-files-chevron').click();
+    const fileList = partCard.getByTestId('part-codescan-files-list-1');
+    await expect(fileList).toBeVisible();
+    const names = await fileList.getByTestId('codescan-file-name').allTextContents();
+    expect(names).toEqual(['fonts.d.ts', 'web.config']);
+    expect(names).not.toContain('ProductService.ts');
   });
 });

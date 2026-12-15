@@ -1,0 +1,74 @@
+parameters:
+  name: environment
+  type: string
+  name: azureEnvironment
+  type: string
+name: releaseAgentPool
+  type: string
+  name: variableTemplate
+  type: string
+  name: artifactName
+  type: string
+  default: 'AdhocSQLScript'
+  name: submitRFC
+  type: boolean
+  default: false
+  name: stageCondition
+  type: string
+  default: always()
+
+stages:
+    stage: Deploy${ parameters.environment }}
+    displayName: 'Deploy AdHoc SQL Script to ${ parameters.environment }}'
+    dependsOn: Build
+    condition: and(succeeded(), ${{ parameters.stageCondition }})
+    variables:
+      - group: Cherwell
+      - template: ../variables/Release.yaml
+      - template: ${{ parameters.variableTemplate }}
+    jobs:
+        deployment: DeployAdHocTos{{ parameters.environment }}
+        displayName: Deploy AdhocFile to ${ parameters.environment }
+        environment: ${{ parameters.azureEnvironment }
+        pool:
+          name: ${{ parameters.releaseAgentPool }}
+        strategy:
+          runonce:
+            deploy:
+              steps:
+                 - checkout: self
+                  task: TruStageReleaseTask@1
+                  inputs:
+                    enableCCP: true
+                    CCPObject: 'Operating System-Non-Managed-Verify-cmutual.com-SA-RM-FICUS-M'
+                    CCPSafe: 'CCP_RM-FICUS_Safe_M'
+                    CCPAPPID:'CCP_RM-FICUS_App_M'
+                    CCPReason: 'Retrive password for release Management deployment'
+                    PasswordVariableName: 'RM_Password'
+                  task: SqlAzureDacpacDeployment@1
+                  displayName: 'Azure SQL SqlTask'
+                  inputs:
+                    azureSubscription: '${ variables.AZURE_SUBSCRIPTION }}'
+                    AuthenticationType: aadAuthenticationPassword
+                    ServerName: '${ variables.DbServerShortName }}'
+                    DatabaseName: '${{ variables.DbName }}'
+                    aadSqlUsername: '${{ variables[''SA-RM-Name''] }}'
+                    aadSqlPassword: '$(RM_Password)'
+                    deployType: SqlTask
+                    SqlFile: $(Pipeline.Workspace)/${ parameters.artifactName }}/Adhoc.sql
+                    SqlAdditionalArguments: '-Verbose'
+      - ${ if eq(parameters.submitRFC, true) }}:
+        - job: Cherwell
+          condition: always()
+          displayName: Create Cherwell RFC
+          pool: ${{ parameters.releaseAgentPool {}
+          dependsOn: DeployAdHocTos{{ parameters.environment }}
+          steps:
+              task: CreateCherwellChangeRecord@2
+              displayName: Create Change Record
+              inputs:
+                Password: '$(CherwellPassword)'
+                Description: 'Individual New Business - Ficus eApp'
+                changeTemplateID: '1339'
+                rememberToSetControloptionsOrAddCondition: 'yes'
+                condition: always()

@@ -1,0 +1,19 @@
+{
+    "correlationId": "19f8d557-e0b9-4eda-aa89-3198d48628c5",
+    "recordstate": "Declined",
+    "redirectResult": {
+        "code": 120,
+        "redirect": true
+    },
+    "appId":"386287C5-6C2C-4E2D-9211-7C876311715F",
+    "casAppId": "9375dad9-2f57-431a-bad9-2709b5890a02",
+    "appstatus": "closed",
+    "appSubstatus": "CoverageMaxedout",
+    "researchstatus": "SuspectedFraudBadActor",
+    "underwritingstatus": "Incomplete",
+    "billingstatus":"Incomplete",
+    "applicantCert": "",
+    "tenantId": "f46c1637-5161-4fba-a799-88c348a3dd25",
+    "Schema": "TTRUSTAGE",
+    "insuranceAppId": "386287C5-6C2C-4E2D-9211-7C876311715F"
+}

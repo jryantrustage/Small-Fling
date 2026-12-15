@@ -1,0 +1,805 @@
+{
+  "info": {
+    "_postman_id":"711422ef-6276-4259-bd73-585f1fc1cfe6",
+    "name": "Agent Assisted",
+"description": "] **Environments*  **env-domain** | **IA Subscription Key** I\n] --- | --- | --- I\n] Local Machine | [http://localhost:500o](http://localhost:5000) | N/A I\n] DEV -Via APIM I [https://dev1api.ficus.trustagedev.com](https://dev1api.ficus.trustagedev.com) |I\nl DEV - Direct to AKS | https://ficusdev1aks.cunamutual.com | I\nl DEMo - Via APIM[https://demo1api.ficus.trustagedemo.comj(https://demo1api.ficus.trustagedemo.com) | I\nl DEMo- Direct to Aks  https://ficusdemo1aks.cunamutual.com I \",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "_exporter_id":"6902689",
+"_collection_link": "https://go.postman.co/collection/6902689-711422ef-6276-4259-bd73-585f1fc1cfe6?source=collection_link"
+  },
+  "item":[
+    {
+      "name": "V1",
+      "item":[
+        {
+          "name": "Agent",
+          "item":[
+            {
+              "name": "o - FIcUS SSo Access Token",
+              "event":[
+                {
+                  "listen": "test",
+                  "script": {
+                    "exec":[
+                      "pm.test(\"Body is correctl", function () {lr",
+"pm.collectionVariables.set(\"ficus-access-tokenl",pm.response.json().payload.accessToken);Ir",
+                      ``}];``
+                    ],
+                    "type": "text/javascript",
+                    "packages": {}.
+                    "requests": {}
+                  }
+                }
+              ],
+              "request": {
+                "auth":{
+                  "type": "noauth"
+                },
+                "method":"PosT",
+                "header":[
+                  {
+                    "key": "X-CONTRACT-ID",
+                    "Value": "TRUSTAGE",
+                    "type": "text"
+                  }
+                ],
+                "body":{
+                  "mode": "raw",
+"raw": "{ir\n \"sub\": \"{{agent-id}}\",\rin \"role\": \"Agent\",\r\n\"partnerContractNumber\": {"{{agent-org-contract-number}}\"\r\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+                  "raw":"{{FIcuS-Token-Mgmt}}/v1/internal/oauth2/token",
+                  "host":[
+                    "{{FICUS-Token-Mgmt}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "internal",
+                    "oauth2",
+                    "token"
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "1 - AA Start Insurance Application",
+              "event":[
+                {
+                  "listen": "test",
+                  "script": {
+                    "exec":[
+                      "pm.test(\"Body is correct\", function () {\r",
+"pm.collectionVariables.set(\"redirectId\",pm.response.json().rid);\r",
+"pm.collectionVariables.set(\"insuranceAppId\",pm.response.json().fid);\r",
+                      ``}];``
+                    ],
+                    "type": "text/javascript",
+                    "packages": {},
+                    "requests": {}
+                  }
+                }
+              ],
+              "request": {
+                "auth":{
+                  "type": "bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                       "type": "string"
+                    }
+                  ]
+                },
+                "method": "POST",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+"description": "Subscription Key required if requesting through APIM Gateway",
+                     "type": "text"
+                  }
+                ],
+                "body":{
+                  "mode": "raw",
+"raw": "{\r\n\"productCode\": \"2024 MSIWLALB\",\r\n\"coverageAmount\": 1oooo,\r\n \"createDocuments\": true,\r\n \"applicant\": {\r\n\"state\": \"IL\",\r\n\"postalCode\": \"60046\",\r\n\"date0fBirth\": \"1960-01-15\",\r\n\"gender\":"Male\"\r\n{,\r\n\"captchaRequired\": false,\r\n\"partner\": {\r\n\"partnerCode\": \"SELECTQUoTE\",\r\n\"contractNumber\": \"01508271\",\r\n\"organizationNumber\": \"000000051321\"\r\n}\r\n}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+"raw": "{{env-domain}}{{IA-servicePath}}/v1/agent/start-insurance-application",
+                  "host":[
+                     "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "agent",
+                    "start-insurance-application"
+                  ],
+                  "query":[
+                    {
+                      "key": "agent",
+                      "value": "{{agent-id}}",
+"description": "Optional 'agent' override if no access token used in non-prod environments",
+                      "disabled": true
+                    },
+                    {
+                      "key": "org",
+                      "value": "{{agent-org-contract-number}}",
+"description": "optional partner organization override if no access token used in non-prod environments",
+                      "disabled": true
+                    }
+                  ]
+                },
+"description": "This request is used to start (create) a new insurance product application in \"agent-assisted\" mode. It mimics an authenticated agent starting a newinsurance product application for a customer and thus requires that first a FIcus sso accesstoken be acquired for the agent and included in the \"Authorization\" header of all requests.Inln_Note that in Non-Production environments, you can not include the \"Authorization\" header and instead include optional URL query parameters of 'agent' and 'org'to specify the Agent 5-digit ID/Number and the Partner Organization 8-character contractnumber._Inln#### Required Body fields:Inin- productCodeln In- coverage - numeric valueInIn- applicant.state - Two letter abbreviationln  In- applicant.dateofBirth - YYYY-MM-DD\nIn- applicant.gender - l[l"Male\", \"Female\"\lj\n In- partner.contractNumber - also usedas 'Primary Contract Number' for quotesIn  Inin#### Other Body fields:Inln- createDocuments -true/false, should be trueln In- appExperience - should be \"AA\" for agentsn In-captchaRequired - true/false, set to false"
+              },
+               'response": []
+            },
+            {
+              "name": "2 - AA Resume Insurance Application",
+              "request": {
+                "auth":{
+                  "type":"bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+"description": "Subscription Key required if requesting through APIM Gateway",
+                      ype": "text"
+                  }
+                ],
+                 "url":{
+"raw": "{{env-domain}}{{IA-servicePath}}/v1/agent/started-insurance-applications/:redirectId",
+                  "host":[
+                    "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "agent",
+                    "started-insurance-applications",
+                    ":redirectId"
+                  ],
+                   "query":[
+                    {
+                      "key": "agent",
+                      "value": "{{agent-id}}",
+"description": "optional 'agent' override if no access token used in non-prod environments",
+                      "disabled": true
+                    },
+                    {
+                      "key":"org",
+                      "value": "{{agent-org-contract-number}}",
+"description": "Optional partner organization override if no access token used in non-prod environments",
+                       "disabled": true
+                    }
+                  ],
+                  "variable":[
+                    {
+                      "key": "redirectId",
+                      "value": "{{redirectId}}"
+                    }
+                  ]
+                },
+"description": "This request is used to \"resume\" a newly started (created) insurance product application in \"agent-assisted\" mode. The \"resume\" method is usuallycalled from the FIcus EApp after the user's browser has been redirected to the web-applicationwith a \"redirectId\" used to access the newly created insurance product application. Itreturns the first segment of the product application form, for the web application to displayto the user to begin data collection for the application.Inln_Note that a 'redirectId' can onlybe used a limited number of times (usually 2) before it becomes disabled and the insuranceproduct application is no longer accessible._InlnThe request mimics an authenticated agentbegining a product application for a customer and thus requires that first a FIcus sso accesstoken be acquired for the agent and included in the \"Authorization\" header of all requests.Inln_Note that in Non-Production environments, you can not include the \"Authorization\" header and instead include optional URL query parameters of 'agent' and 'org'to specify the Agent 5-digit ID/Number and the Partner Organization 8-character contractnumber._"
+              },
+               "response": []
+            },
+            {
+              "name": "3 - AA Read Insurance Application",
+              "request": {
+                "auth":{
+                  "type": "bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+                    "description": "Subscription Key required if requesting through APIM
+                    "type": "text"
+                  }
+                ],
+                "url":{
+"raw": "{{env-domain}}{{IA-servicePath}}/v1/agent/insurance-applications/:insuranceAppId",
+                  "host":[
+                     "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "agent",
+                    "insurance-applications",
+                      : insuranceAppId"
+                  ],
+                  "query":[
+                    {
+                      "key": "agent",
+                      "value": "{{agent-id}}",
+"description": "Optional 'agent' override if no access token used in non-prod environments",
+                      "disabled": true
+                    },
+                    {
+                      "key": "org",
+                      "value": "{{agent-org-contract-number}}",
+"description": "optional partner organization override if no access token used in non-prod environments",
+                      "disabled": true
+                    }
+                  ],
+                  "variable":[
+                    {
+                      "key": "insuranceAppId",
+                      "value": "{{insuranceAppId}}"
+                    }
+                  ]
+                },
+"description": "This request is used to read the current state of an \"In Progress\" insurance product application in \"agent-assisted\" mode. It returns the nextsegment of the product application form to be filled out by the agent (user).InlnThe requestmimics an authenticated agent begining a product application for a customer and thus requiresthat first a FIcus sso access token be acquired for the agent and included in the \"Authorization\" header of all requests.Inln_Note that in Non-Production environments, you cannot include the \"Authorization\" header and instead include optional URL query parameters of'agent' and 'org' to specify the Agent 5-digit ID/Number and the Partner Organization 8-character contract number._"
+              },
+               "response": []
+            },
+            {
+              "name": "4 - AA Update Insurance Application",
+              "request": {
+                "auth":{
+                  "type": "bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "PUt",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+"description": "Subscription Key required if requesting through APIM Gateway",
+                     "type": "text"
+                  }
+                ],
+                "body": {
+                  "mode": "raw",
+"raw": "{\r\n\"action\": \"SeekToEnd\",\r\n\"dataValues\": [\r\n{\r\n\"fieldCode\":\"FIELD-FIRST-NAME\",\r\n\"value\":\"Brock\"\r\n},\r\n{\r\n\"fieldCode\":\"FIELD-MIDDLE-NAME\",\r\n\"value\":\"\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-LAST-NAME\",\r\n\"value\":\"oly\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-SUFFIX\",\r\n\"value\":\"\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-HOME-PHONE\",\r\n\"value\":\"(555) 867-5309\"\r\n},\r\n{\r\n"fieldCode\":\"FIELD-BEST-TIME-TO-CALL\",\r\n\"value\":\"PM\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-EMAIL-ADDREss\",\r\n\"value\":\"brock.oly@nomail.com\"\r\n,\r\n{\r\n\"fieldCode\": \"FIELD-MAIL-ADDR-LINE1\",\r\n\"value\": \"1637 Oak St.\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-MAIL-ADDR-LINE2\",\r\n\"value\":\"\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-MAIL-ADDR-CITY\",\r\n\"value\":\"Lake Villa\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-MAIL-ADDR-STATE\",\r\n\"value\":\"IL\"\r\n,\r\n{\r\n\"fieldCode\":"FIELD-MAIL-ADDR-ZIP-CODE\", \r\n\"value\": \"60046\"\r\n,\r\n{\r\n\"fieldCode\":"FIELD-GENDER\",\r\n\"value\":\"Male\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-DATE-OF-BIRTH-FORMATTED\",\r\n\"value\":\"01/15/1960\"\r\n},\r\n{\r\n\"fieldCode\": \"FIELD-SSN\",\r\n\"value\": \"152-63-5742\"\r\n},\r\n{\r\n\"fieldCode\":\"FIELD-APPLICANT-NOT-INSURED\",\r\n\"value\":\"\"\r\n},\r\n{\r\n\"fieldCode\":\"FIELD-SECONDARY-ADDRESSEE\",\r\n\"value\":\"false\"\r\n,\r\n{\r\n\"fieldCode\": \"FIELD-SECONDARY-ADDRESSEE-FIRST-NAME\",\r\n\"value\": \"\"\r\n},\r\n{\r\n\"fieldCode\": \"FIELD-SECONDARY-ADDRESSEE-MIDDLE-NAME\",\r\n\"value\":\"\"\r\n},\r\n{\r\n"fieldCode\":\"FIELD-SECONDARY-ADDRESSEE-LAST-NAME\",\r\n\"value\":\"\"\r\n},\r\n{\r\n\"fieldCode\": \"FIELD-SECONDARY-ADDRESSEE-MAIL-ADDR-LINE1\", \r\n\"value\":\"\"\r\n},\r\n{\r\n\"fieldCode\":\"FIELD-SECONDARY-ADDRESSEE-MAIL-ADDR-LINE2\",\r\n\"value\":\"\"\r\n,\r\n{\r\n\"fieldCode\": \"FIELD-SECONDARY-ADDRESSEE-MAIL-ADDR-CITY\",\r\n\"value\": \"\"\r\n},\r\n{\r\n\"fieldCode\":\"FIELD-SECONDARY-ADDRESSEE-MAIL-ADDR-STATE\",\r\n\"value\":\"\"\r\n,\r\n{\r\n\"fieldCode\": \"FIELD-SECONDARY-ADDRESSEE-MAIL-ADDR-ZIP-CODE\",\r\n\"value\": \"\"\r\n,\r\n{\r\n\"fieldCode\":\"FIELD-SECONDARY-ADDRESSEE-PHONE\",\r\n\"value\":\"\"\r\n{,\r\n\r\n\"fieldCode\": \"FIELD-SUBMIT-PERSONAL-INFO\",\r\n\"value\": \"save\"\r\n}\r\nJ,\r\n \"currentSection\": 1,IrIn \"currentSegment\": 1,\r\n \"mode\": \"savel"lrin}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url":{
+"raw": "{{env-domain}}{{IA-servicePath}}/v1/agent/insurance-application-data/:insuranceAppId",
+                  "host":[
+                    "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "agent",
+                    "insurance-application-data",
+                     : insuranceAppId"
+                  ],
+                  "query":[
+                    {
+                      "key": "agent",
+                      "value": "{{agent-id}}",
+"description": "optional 'agent' override if no access token used in non-prod environments",
+                      "disabled": true
+                    },
+                    {
+                      "key": "org",
+                      "value": "{{agent-org-contract-number}}",
+"description": "Optional partner organization override if no access token used in non-prod environments",
+                      "disabled": true
+                    }
+                  ],
+                  "variable":[
+                    {
+                      "key": "insuranceAppId",
+                      "value": "{{insuranceAppId}}"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "5 - AA Read Insurance Application - Quote",
+              "request": {
+                "auth":{
+                  "type": "bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+"description": "Subscription Key required if requesting through APIM Gateway",
+                     "type": "text"
+                  }
+                ],
+                "url": {
+"raw": "{{env-domain}}{{IA-servicePath}}/v1/agent/insurance-application-quote/:insuranceAppId",
+                  "host":[
+                    "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "agent",
+                    "insurance-application-quote",
+                    ": insuranceAppId"
+                  ],
+                   "query":[
+                    {
+                      "key":"agent",
+                      "value": "{{agent-id}}",
+                      "description": "optional 'agent' override if no access token used in non-
+                      "disabled": true
+                    },
+                    {
+                      "key": "org",
+                      "value": "{{agent-org-contract-number}}",
+"description": "Optional partner organization override if no access token used in non-prod environments",
+                      "disabled": true
+                    }
+                  ],
+                  "variable":[
+                    {
+                      "key":"insuranceAppId",
+                      "value":"{{insuranceAppId}}"
+                    }
+                  ]
+                }
+              },
+               "response": []
+            },
+            {
+              "name": "6 - AA Submit Insurance Application",
+              "request": {
+                "auth":{
+                  "type": "bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "posT",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+"description": "Subscription Key required if requesting through APIM Gateway",
+                    "type": "text"
+                  }
+                ],
+                "body":{
+                  "mode": "raw",
+                  "raw":"{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+"raw": "{{env-domain}}{{IA-servicePath}}/v1/agent/insurance-application-submissions/:insuranceAppId",
+                  "host":[
+                    "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "agent",
+                    "insurance-application-submissions",
+                    " : insuranceAppId"
+                  ],
+                   "query":[
+                    {
+                      "key": "agent",
+                      "value": "{{agent-id}}",
+"description": "Optional 'agent' override if no access token used in non-prod environments",
+                       "disabled": true
+                    },
+                    {
+                      "key":"org",
+                      "value":"{{agent-org-contract-number}}",
+"description": "optional partner organization override if no access token used in non-prod environments",
+                      "disabled": true
+                    }
+                  ],
+                   "variable":[
+                    {
+                      "key": "insuranceAppId",
+                      "value": "{{insuranceAppId}}"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "7 - AA Read Insurance Application - Docs",
+              "request": {
+                "auth":{
+                  "type": "bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+"description": "Subscription Key required if requesting through APIM Gateway",
+                    "type": "text"
+                  }
+                ],
+                "url":{
+"raw": "{{env-domain}}{IA-servicePath}}/v1/agent/applications/:insuranceAppId/documents/:documentId/content",
+                  "host":[
+                     "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "agent",
+                    "applications",
+                    ": insuranceAppId",
+                    "documents",
+                    ": documentId",
+                    "content"
+                  ],
+                  "query":[
+                    {
+                      "key": "agent",
+                      "value": "{{agent-id}}",
+"description": "Optional 'agent' override if no access token used in non-prod environments",
+                      "disabled": true
+                    },
+                    {
+                      "key":"org",
+                      "value": "{{agent-org-contract-number}}",
+"description": "optional partner organization override if no access token used in non-prod environments",
+                      "disabled": true
+                    }
+                  ],
+                  "variable":[
+                    {
+                      "key": "insuranceAppId",
+                      "value": "{{insuranceAppId}}"
+                    },
+                    {
+                      "key":"documentId",
+                      "value": "{{documentId}}"
+                    }
+                  ]
+                }
+              },
+               "response":[]
+            },
+            {
+              "name": "8 - AA Read Insurance Application - Summary",
+              "request": {
+                "auth":{
+                  "type": "bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method": "GET",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+"description": "Subscription Key required if requesting through APIM Gateway",
+                     "type": "text"
+                  }
+                ],
+                "url": {
+"raw": "{{env-domain}}{{IA-servicePath}}/v1/agent/insurance-application-summaries/:insuranceAppId",
+                  "host":[
+                    "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi".
+                    "agent",
+                    "insurance-application-summaries",
+                    " : insuranceAppId"
+                  ],
+                   "query":[
+                    {
+                      "key": "agent",
+                      "value":"{{agent-id}}",
+                      "description": "optional 'agent' override if no access token used in non-
+                      "disabled": true
+                    },
+                    {
+                      "key":"org",
+                      "value": "{{agent-org-contract-number}}",
+"description": "optional partner organization override if no access token used in non-prod environments",
+                      "disabled": true
+                    }
+                  ],
+                  "variable":[
+                    {
+                      "key": "insuranceAppId",
+                      "value": "{{insuranceAppId}}"
+                    }
+                  ]
+                }
+              },
+              "response": []
+            },
+            {
+              "name": "g - AA Cancel Insurance Application",
+              "request": {
+                "auth":{
+                  "type": "bearer",
+                  "bearer":[
+                    {
+                      "key": "token",
+                      "value": "{{ficus-access-token}}",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "method":"PosT",
+                "header":[
+                  {
+                    "key": "X-API-KEY",
+                    "value": "{{IA-subscription-key}}",
+"description": "Subscription Key required if requesting through APIM Gateway",
+                     "type": "text"
+                  }
+                ],
+                "body":{
+                  "mode": "raw",
+                  "raw":"{}",
+                  "options": {
+                    "raw": {
+                      "language": "json"
+                    }
+                  }
+                },
+                "url": {
+"raw": "{{env-domain}}{{IA-servicePath}}/v1/agent/insurance-application-cancel/:insuranceAppId",
+                  "host":[
+                    "{{env-domain}}{{IA-servicePath}}"
+                  ],
+                  "path":[
+                    "vi",
+                    "agent",
+                    "insurance-application-cancel",
+                    ": insuranceAppId"
+                  ],
+                   "query":[
+                    {
+                      "key":"agent",
+                      "value": "{{agent-id}}",
+"description": "Optional 'agent' override if no access token used in non-prod environments",
+                       "disabled": true
+                    },
+                    {
+                      "key": "org",
+                      "value":"{{agent-org-contract-number}}",
+"description": "optional partner organization override if no access token used in non-prod environments",
+                      "disabled": true
+                    }
+                  ],
+                   "variable":[
+                    {
+                      "key":"insuranceAppId",
+                      "value": "{{insuranceAppId}}"
+                    }
+                  ]
+                }
+              },
+              "response":[]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "FICuS SSo Access Token",
+      "event":[
+        {
+          "listen": "test",
+          "script": {
+            "exec":[
+              "pm.test(l"Body is correctl", function () {\r",
+"pm.collectionVariables.set(l"ficus-access-tokenl",pm.response.json().payload.accessToken);Ir",
+              ``}};``
+            ],
+            "type": "text/javascript",
+            "packages": {},
+            "requests": {}
+          }
+        }
+      ],
+      "request": {
+        "method": "POST",
+        "header":[
+          {
+            "key" : "X-CONTRACT-ID",
+            "value": "TRUSTAGE",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+"raw": "{\r\n \"sub\": {"{{agent-id}}\",Irin \"rolel": \"Agent\",\rin\"partnerContractNumber\":{"{{agent-org-contract-number}}\"\r\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        },
+        "url":{
+          "raw":"{{FICuS-Token-Mgmt}}/v1/internal/oauth2/token",
+          "host":[
+            "{{FICUS-Token-Mgmt}}"
+          ],
+           "path":[
+            "vi".
+            "internal",
+            "oauth2",
+             "token"
+          ]
+        }
+      },
+      "response": []
+    },
+    {
+      "name": "FICus Token Management Public Key",
+      "request": {
+        "auth":{
+          "type": "noauth"
+        },
+        "method": "GET",
+        "header":[].
+        "url":{
+          "raw": "{{FIcuS-Token-Mgmt}}/v1/publicKey",
+          "host":[
+            "{{FICUS-Token-Mgmt}}"
+          ],
+          "path":[
+            ``>;``,
+            "publicKey"
+          ]
+        }
+      },
+       response": []
+    },
+    {
+      "name": "FICUS Token Management SSo Public Key",
+      "request": {
+        "auth":{
+          "type": "noauth"
+        },
+        "method": "GET",
+        "header": [].
+        "url":{
+          "raw": "{{FICuS-Token-Mgmt}}/v1/oauth2/publicKey",
+          "host":[
+            "{{FICUS-Token-Mgmt}}"
+          ],
+          "path":[
+            "vi".
+            "oauth2",
+            "publicKey"
+          ]
+        }
+      },
+        response": []
+    }
+  ],
+  "event":[
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "packages": {},
+        "requests": {},
+        "exec":[
+          ````
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "packages": {},
+        "requests": {},
+        "exec":[
+          ````
+        ]
+      }
+    }
+  ],
+  "variable":[
+    {
+      "key": "IA-servicePath",
+      "value": "",
+      "description": "Insurance App base URL service path"
+    },
+    {
+      "key": "IA-subscription-key",
+      "value": "",
+      "description": "Subscription Key for Product with Insurance App API on APIM gateway"
+    },
+    {
+      "key": "ficus-access-token",
+      "value": "",
+      "description": "FIcus Sso Access Token, set using 'PosT FIcus Sso Access Token' request"
+    },
+    {
+      "key": "env-domain",
+      "value": "",
+      "description": "Environment Domain (See Overview for options)"
+    },
+    {
+      "key": "FICUS-Token-Mgmt",
+      "value": "",
+"description": "FIcus Token Management micro-service Domain and service path (may differfrom env-domain in use)"
+    },
+    {
+      "key":"redirectId",
+      "value": ""
+    },
+    {
+      "key": "insuranceAppId",
+      "value": ""
+    },
+    {
+      "key": "agent-id",
+      "value": "",
+      "description": "Agent's 5-digit ID/Number"
+    },
+    {
+      "key": "agent-org-contract-number",
+      "value": "",
+"description": "Contract Number for partner organization Agent represents(01508271=SelectQuote)"
+    }
+  ]
+}

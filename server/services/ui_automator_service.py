@@ -583,15 +583,30 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
     Analyzes a Teams / OneDrive folder files list screenshot and extracts:
     - folder_name: Name of the folder in the top header
     - files: Visual top-to-bottom list of markdown files in the folder with part numbers and tap coordinates
+    - subfolders: Visual top-to-bottom list of subfolders (e.g. tech-stack folders like
+      'typescript-frontend', 'shared-config', or category roots 'FICUS_Platform', 'internal_Open_source')
+    - tech_stack_folder / parent_bundle_name / is_tech_stack_subfolder: Detected when inside an
+      Analyzer tech-stack subfolder under a parent project bundle folder (e.g. DIXUI_Impact/typescript-frontend)
     - part_files: Sorted by part_number (1..N) even when the folder lists files out of sequence (e.g. part2..part9, part1)
     - predetermined_parts: Complete predetermined manifest of bundle parts sorted by part_number
     """
-    from alignment_engine import parse_multipart_markdown_filename, normalize_bundle_identifier_ocr
+    from alignment_engine import (
+        parse_multipart_markdown_filename,
+        normalize_bundle_identifier_ocr,
+        normalize_folder_match_key,
+        split_bundle_and_tech_stack,
+        is_likely_tech_stack_folder_name,
+    )
     if img is None or img.size == 0:
         return {
             "is_folder_view": False,
+            "is_subfolder_container": False,
+            "is_tech_stack_subfolder": False,
             "folder_name": "",
+            "parent_bundle_name": "",
+            "tech_stack_folder": "",
             "files": [],
+            "subfolders": [],
             "part_files": [],
             "predetermined_parts": [],
             "available_parts": [],
@@ -652,6 +667,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
     folder_name = ""
     raw_rows: List[List[Dict[str, Any]]] = []
     subtitle_sizes: List[Tuple[float, float]] = []
+    subtitle_rows_meta: List[Dict[str, Any]] = []
     has_modified_by = False
 
     if res:
@@ -665,14 +681,30 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
             clean = str(txt).strip()
             if not clean:
                 continue
-            if "modified" in clean.lower() or "kb," in clean.lower() or "kb " in clean.lower() or bool(re.search(r"\b\d+(?:\.\d+)?\s*kb\b", clean, re.IGNORECASE)):
+            low_clean = clean.lower()
+            is_size_tok = bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:kb|mb|b)\b", clean, re.IGNORECASE))
+            is_items_tok = bool(re.search(r"\b\d+\s+items?\b", clean, re.IGNORECASE))
+            if "modified" in low_clean or "kb," in low_clean or "mb," in low_clean or is_size_tok or is_items_tok:
                 has_modified_by = True
-                m_kb = re.search(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*kb\b", clean, re.IGNORECASE)
-                if m_kb:
+                cy_sub = (by1 + by2) / 2.0
+                kb_val = 0.0
+                m_sz = re.search(r"(\d+(?:,\d{3})*(?:\.\d+)?)\s*(kb|mb)\b", clean, re.IGNORECASE)
+                if m_sz:
                     try:
-                        subtitle_sizes.append(((by1 + by2) / 2.0, round(float(m_kb.group(1).replace(",", "")), 2)))
+                        num_sz = float(m_sz.group(1).replace(",", ""))
+                        unit_sz = m_sz.group(2).lower()
+                        kb_val = round(num_sz * 1024.0, 2) if unit_sz == "mb" else round(num_sz, 2)
+                        subtitle_sizes.append((cy_sub, kb_val))
                     except Exception:
                         pass
+                m_it = re.search(r"(\d+)\s+items?\b", clean, re.IGNORECASE)
+                subtitle_rows_meta.append({
+                    "cy": cy_sub,
+                    "has_size": kb_val > 0 or is_size_tok,
+                    "kb": kb_val,
+                    "items_count": int(m_it.group(1)) if m_it else 0,
+                    "text": clean,
+                })
                 continue
             tokens.append({
                 "x1": bx1, "y1": by1, "x2": bx2, "y2": by2,
@@ -683,7 +715,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
         tokens.sort(key=lambda t: (t["cy"], t["x1"]))
         for tok in tokens:
             if tok["y1"] < int(190 * scale_y) and tok["x1"] < int(900 * scale_x):
-                if not tok["text"].lower().endswith(".md") and len(tok["text"]) >= 4 and "teams" not in tok["text"].lower():
+                if not tok["text"].lower().endswith(".md") and len(tok["text"]) >= 3 and "teams" not in tok["text"].lower():
                     folder_name = normalize_bundle_identifier_ocr(tok["text"])
                 continue
             if tok["y1"] >= int(190 * scale_y):
@@ -698,6 +730,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                     raw_rows.append([tok])
 
     files: List[Dict[str, Any]] = []
+    subfolders: List[Dict[str, Any]] = []
     for r_group in raw_rows:
         r_group.sort(key=lambda t: t["x1"])
         merged_txt = "".join(
@@ -720,11 +753,16 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
             if 0.0 < (sub_cy - cy) <= max(36.0, 48.0 * scale_y):
                 matched_kb = sub_kb
                 break
+        matched_sub_meta = None
+        for sm in subtitle_rows_meta:
+            if 0.0 < (sm["cy"] - cy) <= max(36.0, 48.0 * scale_y):
+                matched_sub_meta = sm
+                break
         if (
             ".md" in merged_txt.lower()
             or ".markdown" in merged_txt.lower()
             or re.search(r'part[_\-\s]*\d+', merged_txt, re.IGNORECASE)
-            or (folder_name and folder_name[:8].lower() in merged_txt.lower() and matched_kb > 0)
+            or (folder_name and len(folder_name) >= 6 and folder_name[:8].lower() in merged_txt.lower() and matched_kb > 0)
         ):
             avg_score = sum(t["score"] for t in r_group) / len(r_group)
             mp = parse_multipart_markdown_filename(merged_txt)
@@ -733,6 +771,8 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                 "raw_text": merged_txt,
                 "is_multipart": bool(mp.get("is_multipart")),
                 "base_prefix": mp.get("base_prefix") or "",
+                "parent_bundle_name": mp.get("parent_bundle_name") or "",
+                "tech_stack_folder": mp.get("tech_stack_folder") or "",
                 "part_number": mp.get("part_number"),
                 "part_size_kb": matched_kb,
                 "part_size_bytes": int(round(matched_kb * 1024.0)) if matched_kb > 0 else 0,
@@ -740,6 +780,32 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                 "tap_coords": [cx, cy],
                 "score": round(float(avg_score), 3)
             })
+        else:
+            # Check if this row is a subfolder (e.g. 'typescript-frontend', 'shared-config', 'FICUS_Platform', 'internal_Open_source')
+            plain_name = " ".join(t["text"] for t in r_group).strip()
+            has_ext = bool(re.search(r"\.[a-z0-9]{1,6}$", plain_name, re.IGNORECASE))
+            sub_is_folder_like = bool(
+                matched_sub_meta is not None
+                and not matched_sub_meta.get("has_size")
+            )
+            if (
+                plain_name
+                and len(plain_name) >= 2
+                and not has_ext
+                and matched_kb <= 0
+                and (sub_is_folder_like or (has_modified_by and not re.search(r"\s{2,}", plain_name)) or is_likely_tech_stack_folder_name(plain_name))
+                and plain_name.lower() not in ("onedrive", "files", "teams", "search", "name", "modified", "sort")
+            ):
+                avg_score = sum(t["score"] for t in r_group) / len(r_group)
+                subfolders.append({
+                    "name": plain_name,
+                    "match_key": normalize_folder_match_key(plain_name),
+                    "is_tech_stack": is_likely_tech_stack_folder_name(plain_name),
+                    "items_count": int((matched_sub_meta or {}).get("items_count") or 0),
+                    "bbox": [bx1, by1, bw, bh],
+                    "tap_coords": [cx, cy],
+                    "score": round(float(avg_score), 3),
+                })
 
     files.sort(key=lambda f: f["bbox"][1])
     for r_idx, f_item in enumerate(files, start=1):
@@ -835,17 +901,48 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
             f_copy = dict(f_item)
             f_copy["part_number"] = idx
             part_files.append(f_copy)
+    subfolders.sort(key=lambda sf: sf["bbox"][1])
     part_numbers = sorted({int(f["part_number"]) for f in part_files})
     total_parts = max(part_numbers) if part_numbers else len(files)
-    is_folder_view = bool(len(files) >= 1 and (has_modified_by or len(files) >= 2 or folder_name))
+    is_subfolder_container = bool(len(subfolders) >= 1 and len(files) == 0)
+    is_folder_view = bool(
+        (len(files) >= 1 and (has_modified_by or len(files) >= 2 or folder_name))
+        or (len(subfolders) >= 1 and (has_modified_by or folder_name))
+    )
+
+    # Detect whether this folder is an Analyzer tech-stack subfolder (e.g. 'typescript-frontend' or 'shared-config')
+    # inside a parent bundle folder (e.g. 'DIXUI_Impact')
+    detected_tech_stack = ""
+    parent_bundle_name = ""
+    if canonical_prefix:
+        sp_can = split_bundle_and_tech_stack(
+            canonical_prefix,
+            known_tech_stack=folder_name if (folder_name and normalize_folder_match_key(folder_name) != normalize_folder_match_key(canonical_prefix)) else None,
+        )
+        detected_tech_stack = sp_can.get("tech_stack_folder") or ""
+        parent_bundle_name = sp_can.get("parent_bundle_name") or canonical_prefix
+    elif folder_name and is_likely_tech_stack_folder_name(folder_name):
+        detected_tech_stack = folder_name
+    is_tech_stack_subfolder = bool(
+        detected_tech_stack
+        and (
+            not folder_name
+            or normalize_folder_match_key(folder_name) == normalize_folder_match_key(detected_tech_stack)
+            or is_likely_tech_stack_folder_name(folder_name)
+        )
+    )
 
     predetermined_parts = [
         {
             "part_number": int(pf["part_number"]),
+            "stack_part_number": int(pf["part_number"]),
+            "stack_total_parts": total_parts,
             "total_parts": total_parts,
             "scope_label": f"MD {int(pf['part_number'])} / {total_parts}",
             "file_name": pf["file_name"],
-            "base_prefix": pf.get("base_prefix") or canonical_prefix or folder_name,
+            "base_prefix": parent_bundle_name or pf.get("parent_bundle_name") or pf.get("base_prefix") or canonical_prefix or folder_name,
+            "file_prefix": pf.get("base_prefix") or canonical_prefix or folder_name,
+            "tech_stack_folder": detected_tech_stack or pf.get("tech_stack_folder") or "",
             "part_size_kb": float(pf.get("part_size_kb") or 0.0),
             "part_size_bytes": int(pf.get("part_size_bytes") or 0),
             "tap_coords": pf["tap_coords"],
@@ -858,9 +955,14 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
 
     return {
         "is_folder_view": is_folder_view,
+        "is_subfolder_container": is_subfolder_container,
+        "is_tech_stack_subfolder": is_tech_stack_subfolder,
         "folder_name": folder_name or canonical_prefix,
         "base_prefix": canonical_prefix or folder_name,
+        "parent_bundle_name": parent_bundle_name or canonical_prefix or folder_name,
+        "tech_stack_folder": detected_tech_stack,
         "files": files,
+        "subfolders": subfolders,
         "part_files": part_files,
         "predetermined_parts": predetermined_parts,
         "available_parts": part_numbers,
@@ -1032,6 +1134,348 @@ async def exit_markdown_to_folder_list(
     }
 
 
+async def navigate_up_one_teams_folder(
+    serial: Optional[str] = None,
+    display_id: Optional[int] = None,
+    actions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    When Microsoft Teams OneDrive is currently showing a folder view (e.g. a tech-stack
+    subfolder like 'typescript-frontend' inside 'DIXUI_Impact', or 'FICUS_Platform' inside
+    'Markdowns'), taps the top-left Back Arrow ('<-') once to move UP one folder level
+    and returns the resulting `scan_folder_markdown_files_cv` snapshot.
+    """
+    from alignment_engine import normalize_folder_match_key
+
+    act_log = actions if actions is not None else []
+    ser = await get_active_adb_serial(serial)
+    if not ser or "mock" in str(ser).lower():
+        return {"success": False, "folder_scan": {}, "actions": act_log}
+
+    disp_id = display_id or await detect_external_display_id(ser)
+    disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
+
+    snap_before = await capture_external_screenshot(ser, bypass_lock=True)
+    snap_before = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_before, act_log)
+    prev_folder_key = ""
+    back_x, back_y = 48, 148
+    if snap_before:
+        img_b = cv2.imdecode(np.frombuffer(snap_before, np.uint8), cv2.IMREAD_COLOR)
+        if img_b is not None:
+            hb, wb = img_b.shape[:2]
+            back_x, back_y = int(round(wb * 0.038)), int(round(hb * 0.145))
+            prev_scan = scan_folder_markdown_files_cv(img_b)
+            prev_folder_key = normalize_folder_match_key(prev_scan.get("folder_name") or "")
+
+    await run_adb_shell(f"input {disp_pfx}tap {back_x} {back_y}", ser, timeout=2.5)
+    act_log.append(f"Tapped folder Back Arrow ('<-') at ({back_x}, {back_y}) to navigate UP one folder")
+    await asyncio.sleep(1.35)
+
+    snap_after = await capture_external_screenshot(ser, bypass_lock=True)
+    snap_after = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_after, act_log)
+    folder_scan: Dict[str, Any] = {}
+    if snap_after:
+        img_a = cv2.imdecode(np.frombuffer(snap_after, np.uint8), cv2.IMREAD_COLOR)
+        if img_a is not None:
+            folder_scan = scan_folder_markdown_files_cv(img_a)
+
+    new_folder_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
+    if prev_folder_key and new_folder_key == prev_folder_key:
+        await run_adb_shell(f"input {disp_pfx}mouse tap {back_x} {back_y}", ser, timeout=2.5)
+        act_log.append(f"Retried mouse tap on folder Back Arrow ('<-') at ({back_x}, {back_y})")
+        await asyncio.sleep(1.35)
+        snap_retry = await capture_external_screenshot(ser, bypass_lock=True)
+        snap_retry = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_retry, act_log)
+        if snap_retry:
+            img_r = cv2.imdecode(np.frombuffer(snap_retry, np.uint8), cv2.IMREAD_COLOR)
+            if img_r is not None:
+                folder_scan = scan_folder_markdown_files_cv(img_r)
+                new_folder_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
+
+    changed = bool((new_folder_key and new_folder_key != prev_folder_key) or folder_scan.get("is_subfolder_container"))
+    return {
+        "success": bool(changed or folder_scan.get("is_folder_view")),
+        "moved_up": changed,
+        "previous_folder": prev_folder_key,
+        "current_folder": folder_scan.get("folder_name") or "",
+        "folder_scan": folder_scan,
+        "actions": act_log,
+    }
+
+
+async def _scan_all_markdown_files_in_current_folder(
+    serial: str,
+    disp_id: Optional[int],
+    initial_scan: Dict[str, Any],
+    actions: Optional[List[str]] = None,
+    max_scrolls: int = 4,
+) -> Dict[str, Any]:
+    """
+    When a OneDrive folder contains more markdown files than fit in a single screen (e.g.
+    13 parts in `DIXUI_Impact/typescript-frontend`), scrolls down and back up to catalog
+    every part file (`1..N`) without missing off-screen parts.
+    """
+    act_log = actions if actions is not None else []
+    merged_scan = dict(initial_scan or {})
+    if not serial or "mock" in str(serial).lower() or not merged_scan.get("is_folder_view"):
+        return merged_scan
+
+    disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
+    by_part: Dict[int, Dict[str, Any]] = {}
+    for pt in list(merged_scan.get("predetermined_parts") or []):
+        pno = int(pt.get("part_number") or 0)
+        if pno > 0:
+            by_part[pno] = dict(pt)
+
+    # Check if we need to scroll (e.g. >= 6 visible files or non-contiguous parts like 6..9, 1..4)
+    vis_count = len(by_part)
+    max_p = max(by_part.keys(), default=0)
+    needs_scroll = bool(vis_count >= 6 or (max_p > vis_count))
+    if not needs_scroll:
+        return merged_scan
+
+    prev_sig = tuple(sorted(by_part.keys()))
+    stalls = 0
+    scrolled_down_steps = 0
+    for step in range(max_scrolls):
+        await run_adb_shell(f"input {disp_pfx}swipe 600 780 600 300 280 >/dev/null 2>&1", serial, timeout=2.5)
+        scrolled_down_steps += 1
+        await asyncio.sleep(0.75)
+        snap = await capture_external_screenshot(serial, bypass_lock=True)
+        snap = await _ensure_teams_authenticated_if_needed(serial, disp_id, snap, act_log)
+        if not snap:
+            break
+        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            break
+        sc = scan_folder_markdown_files_cv(img)
+        if not sc.get("predetermined_parts"):
+            break
+        for pt in sc["predetermined_parts"]:
+            pno = int(pt.get("part_number") or 0)
+            if pno > 0 and (pno not in by_part or float(pt.get("part_size_kb") or 0) > float(by_part[pno].get("part_size_kb") or 0)):
+                by_part[pno] = dict(pt)
+        cur_sig = tuple(sorted(by_part.keys()))
+        if cur_sig == prev_sig:
+            stalls += 1
+            if stalls >= 2:
+                break
+        else:
+            stalls = 0
+            prev_sig = cur_sig
+
+    # Scroll back up to capture any rows above the starting scroll position
+    for _ in range(scrolled_down_steps + 2):
+        await run_adb_shell(f"input {disp_pfx}swipe 600 300 600 820 260 >/dev/null 2>&1", serial, timeout=2.5)
+        await asyncio.sleep(0.65)
+        snap = await capture_external_screenshot(serial, bypass_lock=True)
+        if not snap:
+            break
+        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            break
+        sc = scan_folder_markdown_files_cv(img)
+        if not sc.get("predetermined_parts"):
+            break
+        added_up = False
+        for pt in sc["predetermined_parts"]:
+            pno = int(pt.get("part_number") or 0)
+            if pno > 0 and pno not in by_part:
+                by_part[pno] = dict(pt)
+                added_up = True
+        if not added_up and _ >= scrolled_down_steps:
+            break
+
+    if by_part:
+        all_nums = sorted(by_part.keys())
+        tot_p = max(all_nums)
+        merged_parts = []
+        for pno in all_nums:
+            item = dict(by_part[pno])
+            item["part_number"] = pno
+            item["stack_part_number"] = pno
+            item["stack_total_parts"] = tot_p
+            item["total_parts"] = tot_p
+            item["scope_label"] = f"MD {pno} / {tot_p}"
+            merged_parts.append(item)
+        merged_scan["predetermined_parts"] = merged_parts
+        merged_scan["available_parts"] = all_nums
+        merged_scan["total_parts"] = tot_p
+    return merged_scan
+
+
+async def _collect_multi_stack_bundle_parts(
+    serial: str,
+    disp_id: Optional[int],
+    initial_folder_scan: Dict[str, Any],
+    actions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Discovers and unifies markdown parts across ALL tech-stack subfolders (e.g.
+    'typescript-frontend' and 'shared-config') inside a parent project bundle folder
+    (e.g. 'DIXUI_Impact' under 'Markdowns/FICUS_Platform' or 'Markdowns/internal_Open_source').
+
+    Supports starting either:
+      - Inside a tech-stack subfolder (e.g. 'typescript-frontend'), stepping UP one level to
+        discover sibling tech-stack folders ('shared-config', etc.), OR
+      - Directly inside the parent bundle folder ('DIXUI_Impact') showing tech-stack subfolders.
+
+    Returns a unified manifest where every part has:
+      - `part_number` (bundle-wide 1..N across all tech stacks)
+      - `tech_stack_folder` (e.g. 'typescript-frontend', 'shared-config')
+      - `stack_part_number` / `stack_total_parts` (folder-local 1..M)
+      - `base_prefix` (unified parent bundle name, e.g. 'DIXUI_impact')
+    """
+    from alignment_engine import normalize_folder_match_key, is_likely_tech_stack_folder_name
+
+    act_log = actions if actions is not None else []
+    scan0 = dict(initial_folder_scan or {})
+    if not serial or "mock" in str(serial).lower():
+        return {"is_multi_stack": False, "folder_scan": scan0}
+
+    disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
+    stacks_parts: Dict[str, List[Dict[str, Any]]] = {}
+    stack_order: List[str] = []
+    parent_bundle_name = str(scan0.get("parent_bundle_name") or "").strip()
+
+    # Case A: Starting inside a tech-stack subfolder (e.g. 'typescript-frontend')
+    if scan0.get("is_tech_stack_subfolder") and scan0.get("predetermined_parts"):
+        cur_stack = str(scan0.get("tech_stack_folder") or scan0.get("folder_name") or "").strip()
+        full_cur = await _scan_all_markdown_files_in_current_folder(serial, disp_id, scan0, actions=act_log)
+        if cur_stack:
+            stacks_parts[normalize_folder_match_key(cur_stack)] = list(full_cur.get("predetermined_parts") or [])
+            stack_order.append(cur_stack)
+        if not parent_bundle_name:
+            parent_bundle_name = str(full_cur.get("parent_bundle_name") or "").strip()
+
+        # Step UP one folder to parent bundle folder (e.g. 'DIXUI_Impact') to discover sibling tech-stack folders
+        up_res = await navigate_up_one_teams_folder(serial=serial, display_id=disp_id, actions=act_log)
+        parent_scan = up_res.get("folder_scan") or {}
+        if up_res.get("moved_up") and parent_scan.get("subfolders"):
+            cand_parent_nm = str(parent_scan.get("folder_name") or "").strip()
+            if cand_parent_nm and not is_likely_tech_stack_folder_name(cand_parent_nm):
+                parent_bundle_name = parent_bundle_name or cand_parent_nm
+            sibling_folders = [
+                sf for sf in parent_scan["subfolders"]
+                if sf.get("is_tech_stack") or normalize_folder_match_key(sf.get("name")) == normalize_folder_match_key(cur_stack)
+            ]
+            # Visit every sibling tech-stack folder not yet scanned (e.g. 'shared-config')
+            for sf in sibling_folders:
+                sf_name = str(sf.get("name") or "").strip()
+                sf_key = normalize_folder_match_key(sf_name)
+                if not sf_key or sf_key in stacks_parts:
+                    continue
+                tx, ty = int(sf["tap_coords"][0]), int(sf["tap_coords"][1])
+                await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", serial, timeout=2.5)
+                act_log.append(f"[Bundle Detect] Entered sibling tech-stack folder '{sf_name}' at ({tx}, {ty})")
+                await asyncio.sleep(1.4)
+                snap_sf = await capture_external_screenshot(serial, bypass_lock=True)
+                snap_sf = await _ensure_teams_authenticated_if_needed(serial, disp_id, snap_sf, act_log)
+                if snap_sf:
+                    img_sf = cv2.imdecode(np.frombuffer(snap_sf, np.uint8), cv2.IMREAD_COLOR)
+                    if img_sf is not None:
+                        sf_scan = scan_folder_markdown_files_cv(img_sf)
+                        if sf_scan.get("predetermined_parts"):
+                            sf_full = await _scan_all_markdown_files_in_current_folder(serial, disp_id, sf_scan, actions=act_log)
+                            for pt in sf_full.get("predetermined_parts", []):
+                                pt["tech_stack_folder"] = pt.get("tech_stack_folder") or sf_name
+                            stacks_parts[sf_key] = list(sf_full.get("predetermined_parts") or [])
+                            stack_order.append(sf_name)
+                            if not parent_bundle_name and sf_full.get("parent_bundle_name"):
+                                parent_bundle_name = str(sf_full["parent_bundle_name"])
+                # Return to parent bundle folder before moving to next sibling
+                await navigate_up_one_teams_folder(serial=serial, display_id=disp_id, actions=act_log)
+        else:
+            # No sibling subfolders found or already at flat level -> return full scrolled scan of current folder
+            return {"is_multi_stack": False, "folder_scan": full_cur}
+
+    # Case B: Starting directly inside the parent bundle folder (e.g. 'DIXUI_Impact') showing tech-stack subfolders
+    elif scan0.get("is_subfolder_container") and scan0.get("subfolders"):
+        cand_parent_nm = str(scan0.get("folder_name") or "").strip()
+        if cand_parent_nm:
+            parent_bundle_name = parent_bundle_name or cand_parent_nm
+        tech_sfs = [sf for sf in scan0["subfolders"] if sf.get("is_tech_stack")] or list(scan0["subfolders"])
+        for sf in tech_sfs:
+            sf_name = str(sf.get("name") or "").strip()
+            sf_key = normalize_folder_match_key(sf_name)
+            if not sf_key or sf_key in stacks_parts:
+                continue
+            tx, ty = int(sf["tap_coords"][0]), int(sf["tap_coords"][1])
+            await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", serial, timeout=2.5)
+            act_log.append(f"[Bundle Detect] Entered tech-stack subfolder '{sf_name}' at ({tx}, {ty})")
+            await asyncio.sleep(1.4)
+            snap_sf = await capture_external_screenshot(serial, bypass_lock=True)
+            snap_sf = await _ensure_teams_authenticated_if_needed(serial, disp_id, snap_sf, act_log)
+            if snap_sf:
+                img_sf = cv2.imdecode(np.frombuffer(snap_sf, np.uint8), cv2.IMREAD_COLOR)
+                if img_sf is not None:
+                    sf_scan = scan_folder_markdown_files_cv(img_sf)
+                    if sf_scan.get("predetermined_parts"):
+                        sf_full = await _scan_all_markdown_files_in_current_folder(serial, disp_id, sf_scan, actions=act_log)
+                        for pt in sf_full.get("predetermined_parts", []):
+                            pt["tech_stack_folder"] = pt.get("tech_stack_folder") or sf_name
+                        stacks_parts[sf_key] = list(sf_full.get("predetermined_parts") or [])
+                        stack_order.append(sf_name)
+                        if sf_full.get("parent_bundle_name"):
+                            parent_bundle_name = str(sf_full["parent_bundle_name"])
+            await navigate_up_one_teams_folder(serial=serial, display_id=disp_id, actions=act_log)
+    else:
+        # Standard flat bundle folder: still scroll-scan to catch >8 parts if needed
+        full_flat = await _scan_all_markdown_files_in_current_folder(serial, disp_id, scan0, actions=act_log)
+        return {"is_multi_stack": False, "folder_scan": full_flat}
+
+    if not stack_order:
+        return {"is_multi_stack": False, "folder_scan": scan0}
+
+    # Combine all tech-stack parts into ONE unified bundle manifest with sequential bundle-wide part_number (1..N)
+    # while preserving each part's exact `tech_stack_folder`, `stack_part_number`, `stack_total_parts`, and `file_name`!
+    unified_parts: List[Dict[str, Any]] = []
+    bundle_seq = 0
+    for stack_nm in stack_order:
+        s_key = normalize_folder_match_key(stack_nm)
+        s_list = sorted(stacks_parts.get(s_key, []), key=lambda p: int(p.get("stack_part_number") or p.get("part_number") or 0))
+        stack_tot = max([int(p.get("stack_part_number") or p.get("part_number") or 0) for p in s_list] or [len(s_list)])
+        for pt in s_list:
+            bundle_seq += 1
+            local_pno = int(pt.get("stack_part_number") or pt.get("part_number") or 1)
+            item = dict(pt)
+            item["part_number"] = bundle_seq
+            item["stack_part_number"] = local_pno
+            item["stack_total_parts"] = stack_tot
+            item["tech_stack_folder"] = str(item.get("tech_stack_folder") or stack_nm)
+            if parent_bundle_name:
+                item["base_prefix"] = parent_bundle_name
+            unified_parts.append(item)
+
+    tot_unified = len(unified_parts)
+    for item in unified_parts:
+        item["total_parts"] = tot_unified
+        item["scope_label"] = f"MD {item['part_number']} / {tot_unified}"
+
+    act_log.append(
+        f"[Bundle Detect] Unified {tot_unified} markdown part(s) across {len(stack_order)} tech-stack folder(s) "
+        f"({', '.join(stack_order)}) into project '{parent_bundle_name or scan0.get('folder_name')}'"
+    )
+    unified_scan = {
+        **scan0,
+        "is_folder_view": True,
+        "is_multi_stack": len(stack_order) >= 1,
+        "folder_name": parent_bundle_name or scan0.get("folder_name") or "",
+        "base_prefix": parent_bundle_name or scan0.get("parent_bundle_name") or scan0.get("base_prefix") or "",
+        "parent_bundle_name": parent_bundle_name or scan0.get("parent_bundle_name") or "",
+        "tech_stack_folders": stack_order,
+        "predetermined_parts": unified_parts,
+        "available_parts": list(range(1, tot_unified + 1)),
+        "total_parts": tot_unified,
+    }
+    return {
+        "is_multi_stack": True,
+        "tech_stack_folders": stack_order,
+        "parent_bundle_name": parent_bundle_name,
+        "folder_scan": unified_scan,
+    }
+
+
 async def inspect_opened_part_header_details(
     serial: Optional[str] = None,
     display_id: Optional[int] = None,
@@ -1133,12 +1577,17 @@ async def inspect_opened_part_header_details(
         "metadata_complete": bool(part_hdr.get("metadata_complete")),
         "part_header": part_hdr,
         "pipe_attributes": dict(part_hdr.get("pipe_attributes") or {}),
-        "title_bar_file_name": extracted.get("title_bar_file_name") or expected_file_name,
+        "detected_title_bar_file_name": extracted.get("detected_title_bar_file_name") or "",
+        "detected_title_bar_part": int(extracted.get("detected_title_bar_part") or 0),
+        "header_part_number": int(extracted.get("header_part_number") or 0),
+        "actual_part_number": int(extracted.get("actual_part_number") or 0),
+        "title_bar_file_name": extracted.get("detected_title_bar_file_name") or extracted.get("title_bar_file_name") or expected_file_name,
         "codescan_starts": extracted.get("codescan_starts", []),
         "codescan_index_entries": extracted.get("codescan_index_entries", []),
         "has_codescan_index_start": bool(extracted.get("has_codescan_index_start")),
         "has_codescan_index_end": bool(extracted.get("has_codescan_index_end")),
         "has_file_contents_header": bool(extracted.get("has_file_contents_header")),
+        "in_directory_structure_only": bool(extracted.get("in_directory_structure_only")),
         "top_line": int(extracted.get("top_line") or 0),
         "bottom_line": int(extracted.get("bottom_line") or 0),
         "prepared_editor": prepared_editor,
@@ -1152,15 +1601,22 @@ async def scan_part_codescan_index_pages(
     expected_file_name: str = "",
     initial_extract: Optional[Dict[str, Any]] = None,
     expected_files_in_part: int = 0,
-    max_pages: int = 14,
+    declared_lines: int = 0,
+    max_pages: Optional[int] = None,
     actions: Optional[List[str]] = None,
+    expected_tech_stack: str = "",
 ) -> Dict[str, Any]:
     """
-    Preemptively scrolls through the top `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->`
-    section during Phase 0 (`part_metadata_scan`) to capture every file's `#`, full `Path`, `Start Line`,
-    `End Line`, `Lines`, and `Bytes`/`Size` before Phase II begins, then returns the editor to Line 1 (`Ctrl+Home`).
+    Preemptively scrolls past the `## Directory Structure (Part ...)` section (ignored)
+    to capture every row in `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->`
+    (`| # | Path | Start Line | End Line | Lines | Bytes |`) during Phase 0 (`part_metadata_scan`),
+    strictly verifying that the on-screen file belongs to `expected_part_number` (and
+    `expected_tech_stack` when inside a tech-stack-separated bundle), then returns the editor
+    cleanly to Line 1 (`Ctrl+Home`).
     """
+    from alignment_engine import normalize_folder_match_key, split_bundle_and_tech_stack
     from dag_nodes.markdown_tag_parser_node import (
+        estimate_max_markdown_lines_for_part,
         extract_capture_image_metadata_markers,
         merge_codescan_index_entries,
     )
@@ -1168,17 +1624,80 @@ async def scan_part_codescan_index_pages(
 
     act_log = actions if actions is not None else []
     init_res = dict(initial_extract or {})
-    entries: List[Dict[str, Any]] = list(init_res.get("codescan_index_entries") or [])
+    exp_pno = max(1, int(expected_part_number or 1))
+    exp_stack_key = normalize_folder_match_key(
+        expected_tech_stack or split_bundle_and_tech_stack(expected_file_name).get("tech_stack_folder") or ""
+    )
+    raw_decl_lines = int(
+        declared_lines
+        or (init_res.get("part_header") or {}).get("declared_lines")
+        or 0
+    )
+    eff_files_in_part = int(
+        expected_files_in_part
+        or (init_res.get("part_header") or {}).get("files_in_part")
+        or 0
+    )
+    part_max_lines = estimate_max_markdown_lines_for_part(raw_decl_lines, eff_files_in_part)
+
+    # Strict Part Identity Gate BEFORE scanning: refuse to index if a different part or tech stack is on screen!
+    init_actual_part = int(
+        init_res.get("actual_part_number")
+        or init_res.get("detected_title_bar_part")
+        or init_res.get("header_part_number")
+        or (init_res.get("part_header") or {}).get("part_number")
+        or 0
+    )
+    init_actual_stack_key = normalize_folder_match_key(
+        init_res.get("detected_tech_stack_folder")
+        or (init_res.get("part_header") or {}).get("tech_stack_folder")
+        or split_bundle_and_tech_stack(init_res.get("detected_title_bar_file_name") or "").get("tech_stack_folder")
+        or ""
+    )
+    if (init_actual_part > 0 and init_actual_part != exp_pno) or (
+        exp_stack_key and init_actual_stack_key and init_actual_stack_key != exp_stack_key
+    ):
+        act_log.append(
+            f"[CODESCAN Index] ABORTED Part {exp_pno} ({exp_stack_key or 'flat'}) index scan: on-screen file is "
+            f"Part {init_actual_part} ({init_actual_stack_key or 'flat'}, "
+            f"'{init_res.get('detected_title_bar_file_name') or init_res.get('title_bar_file_name') or '?'}')"
+        )
+        return {
+            "codescan_index": [],
+            "codescan_index_complete": False,
+            "pages_scanned": 0,
+            "has_codescan_index": False,
+            "wrong_part_detected": True,
+            "actual_part_number": init_actual_part,
+        }
+
+    def _filter_entries_for_part(raw_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        for item in (raw_list or []):
+            if not isinstance(item, dict):
+                continue
+            sl = int(item.get("start_line") or 0)
+            el = int(item.get("end_line") or 0)
+            if sl <= 0 or el < sl:
+                continue
+            if part_max_lines > 0 and (sl > part_max_lines + 15 or el > part_max_lines + 25):
+                continue
+            out.append(item)
+        return out
+
+    entries: List[Dict[str, Any]] = _filter_entries_for_part(list(init_res.get("codescan_index_entries") or []))
     saw_start = bool(init_res.get("has_codescan_index_start"))
     saw_end = bool(init_res.get("has_codescan_index_end"))
     saw_contents = bool(init_res.get("has_file_contents_header") or init_res.get("codescan_starts"))
 
-    if saw_end or saw_contents:
+    if saw_end or (saw_contents and (saw_start or entries)):
         return {
             "codescan_index": entries,
             "codescan_index_complete": bool(saw_end and entries),
             "pages_scanned": 1,
             "has_codescan_index": bool(saw_start or saw_end or entries),
+            "wrong_part_detected": False,
+            "actual_part_number": init_actual_part or exp_pno,
         }
 
     ser = await get_active_adb_serial(serial)
@@ -1188,14 +1707,18 @@ async def scan_part_codescan_index_pages(
             "codescan_index_complete": bool(saw_end and entries),
             "pages_scanned": 1,
             "has_codescan_index": bool(saw_start or saw_end or entries),
+            "wrong_part_detected": False,
+            "actual_part_number": init_actual_part or exp_pno,
         }
 
     disp_id = display_id or await detect_external_display_id(ser)
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
     prev_bottom = int(init_res.get("bottom_line") or 0)
+    prev_top = int(init_res.get("top_line") or 0)
     stalls = 0
     pages_scanned = 1
     scrolled_away = False
+    overshoot_reversals = 0
 
     if not init_res.get("prepared_editor"):
         try:
@@ -1207,11 +1730,31 @@ async def scan_part_codescan_index_pages(
         except Exception:
             pass
 
-    for pg in range(1, max(1, int(max_pages or 14)) + 1):
+    # Focus the editor body once cleanly so Down-arrow stepping scrolls immediately on the 1st press
+    try:
+        from services.adb_service import get_display_resolution
+        dw, dh = await get_display_resolution(ser, disp_id)
+        fx, fy = int(round((dw or 1280) * 0.52)), int(round((dh or 1024) * 0.48))
+        await run_adb_shell(f"input {disp_pfx}tap {fx} {fy}", ser, timeout=2.0)
+        await asyncio.sleep(0.18)
+        await dismiss_keyboard(ser, disp_id)
+    except Exception:
+        pass
+
+    # Scale max_pages generously for large parts whose Directory Structure + wrapped CODESCAN_INDEX span many viewports
+    eff_max_pages = int(max_pages) if max_pages is not None else max(18, min(65, int(expected_files_in_part or 0) * 2 + 14))
+
+    for pg in range(1, eff_max_pages + 1):
+        # Use controlled Down-arrow stepping (never 60-line PageDown jumps that skip entire small CODESCAN_INDEX blocks!)
+        # Step faster (14 rows) while skipping past `## Directory Structure`, then tighter (9 rows) once inside CODESCAN_INDEX
+        # so 2-3 line wrapped index rows ALWAYS overlap cleanly across consecutive viewports.
+        in_index_now = bool(saw_start or entries)
+        step_arrows = 9 if in_index_now else 14
         try:
-            await run_adb_shell(f"input {disp_pfx}keyevent 93", ser, timeout=2.5)
+            down_seq = " ".join(["20"] * step_arrows)
+            await run_adb_shell(f"input {disp_pfx}keyevent {down_seq}", ser, timeout=3.5)
             scrolled_away = True
-            await asyncio.sleep(0.42)
+            await asyncio.sleep(0.38)
         except Exception:
             break
 
@@ -1219,13 +1762,13 @@ async def scan_part_codescan_index_pages(
         snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, act_log)
         if not snap:
             stalls += 1
-            if stalls >= 2:
+            if stalls >= 3:
                 break
             continue
 
         pages_scanned += 1
         try:
-            idx_img_path = state.FRAMES_DIR / f"bundle_detect_part{max(1, int(expected_part_number or 1))}_index_p{pg}.png"
+            idx_img_path = state.FRAMES_DIR / f"bundle_detect_part{exp_pno}_index_p{pg}.png"
             idx_img_path.parent.mkdir(parents=True, exist_ok=True)
             idx_img_path.write_bytes(snap)
         except Exception:
@@ -1235,11 +1778,28 @@ async def scan_part_codescan_index_pages(
             extract_capture_image_metadata_markers,
             idx_img_path if idx_img_path is not None else snap,
             max(1, prev_bottom),
-            expected_file_name,
-            f"bundle_detect_part{max(1, int(expected_part_number or 1))}_idx_{pg}",
+            "",  # Pass empty fallback so we read the REAL on-screen title bar
+            f"bundle_detect_part{exp_pno}_idx_{pg}",
             pg,
         )
-        pg_entries = list(ext_pg.get("codescan_index_entries") or [])
+
+        # Continuous Part Identity Gate on scrolled pages
+        pg_actual_part = int(ext_pg.get("detected_title_bar_part") or ext_pg.get("header_part_number") or 0)
+        if pg_actual_part > 0 and pg_actual_part != exp_pno:
+            act_log.append(
+                f"[CODESCAN Index] ABORTED Part {exp_pno} on viewport {pg}: title bar shows Part {pg_actual_part} "
+                f"('{ext_pg.get('detected_title_bar_file_name') or '?'}')"
+            )
+            return {
+                "codescan_index": [],
+                "codescan_index_complete": False,
+                "pages_scanned": pages_scanned,
+                "has_codescan_index": False,
+                "wrong_part_detected": True,
+                "actual_part_number": pg_actual_part,
+            }
+
+        pg_entries = _filter_entries_for_part(list(ext_pg.get("codescan_index_entries") or []))
         if pg_entries:
             entries = merge_codescan_index_entries(entries, pg_entries)
         if ext_pg.get("has_codescan_index_start"):
@@ -1249,12 +1809,27 @@ async def scan_part_codescan_index_pages(
         if ext_pg.get("has_file_contents_header") or ext_pg.get("codescan_starts"):
             saw_contents = True
 
+        cur_top = int(ext_pg.get("top_line") or 0)
         cur_bottom = int(ext_pg.get("bottom_line") or 0)
-        if cur_bottom > 0 and cur_bottom <= prev_bottom:
-            # Fallback to Down arrows if PageDown didn't scroll the webview editor
+
+        # If we accidentally overshot straight into File Contents without ever seeing CODESCAN_INDEX_START,
+        # step UP once to catch short CODESCAN_INDEX blocks right above File Contents!
+        if saw_contents and not saw_start and not entries and overshoot_reversals < 2:
+            overshoot_reversals += 1
+            saw_contents = False
             try:
-                down_seq = " ".join(["20"] * 18)
-                await run_adb_shell(f"input {disp_pfx}keyevent {down_seq}", ser, timeout=3.0)
+                up_seq = " ".join(["19"] * 14)
+                await run_adb_shell(f"input {disp_pfx}keyevent {up_seq}", ser, timeout=3.0)
+                await asyncio.sleep(0.35)
+            except Exception:
+                pass
+            continue
+
+        advanced = bool((cur_bottom > prev_bottom) or (cur_top > prev_top))
+        if not advanced:
+            # Re-tap editor body and send a PageDown + Down arrows fallback in case focus slipped
+            try:
+                await run_adb_shell(f"input {disp_pfx}keyevent 93", ser, timeout=2.5)
                 await asyncio.sleep(0.35)
                 snap_fb = await capture_external_screenshot(ser, bypass_lock=True)
                 if snap_fb:
@@ -1262,19 +1837,31 @@ async def scan_part_codescan_index_pages(
                         extract_capture_image_metadata_markers,
                         snap_fb,
                         max(1, prev_bottom),
-                        expected_file_name,
-                        f"bundle_detect_part{max(1, int(expected_part_number or 1))}_idx_{pg}_fb",
+                        "",
+                        f"bundle_detect_part{exp_pno}_idx_{pg}_fb",
                         pg,
                     )
-                    if ext_fb.get("codescan_index_entries"):
-                        entries = merge_codescan_index_entries(entries, ext_fb["codescan_index_entries"])
+                    fb_part = int(ext_fb.get("detected_title_bar_part") or ext_fb.get("header_part_number") or 0)
+                    if fb_part > 0 and fb_part != exp_pno:
+                        return {
+                            "codescan_index": [],
+                            "codescan_index_complete": False,
+                            "pages_scanned": pages_scanned,
+                            "has_codescan_index": False,
+                            "wrong_part_detected": True,
+                            "actual_part_number": fb_part,
+                        }
+                    fb_entries = _filter_entries_for_part(list(ext_fb.get("codescan_index_entries") or []))
+                    if fb_entries:
+                        entries = merge_codescan_index_entries(entries, fb_entries)
                     saw_start = saw_start or bool(ext_fb.get("has_codescan_index_start"))
                     saw_end = saw_end or bool(ext_fb.get("has_codescan_index_end"))
                     saw_contents = saw_contents or bool(ext_fb.get("has_file_contents_header") or ext_fb.get("codescan_starts"))
+                    cur_top = max(cur_top, int(ext_fb.get("top_line") or 0))
                     cur_bottom = max(cur_bottom, int(ext_fb.get("bottom_line") or 0))
             except Exception:
                 pass
-            if cur_bottom <= prev_bottom:
+            if cur_bottom <= prev_bottom and cur_top <= prev_top:
                 stalls += 1
             else:
                 stalls = 0
@@ -1282,12 +1869,14 @@ async def scan_part_codescan_index_pages(
             stalls = 0
         if cur_bottom > prev_bottom:
             prev_bottom = cur_bottom
+        if cur_top > prev_top:
+            prev_top = cur_top
 
         if saw_end or saw_contents:
             break
         if expected_files_in_part > 0 and len(entries) >= expected_files_in_part and not pg_entries:
             break
-        if stalls >= 2:
+        if stalls >= 3:
             break
 
     # Return cleanly to Line 1 so subsequent P1/P2 steps start at top-of-file
@@ -1300,7 +1889,7 @@ async def scan_part_codescan_index_pages(
 
     if entries:
         act_log.append(
-            f"[CODESCAN Index] Part {expected_part_number}: preemptively extracted {len(entries)} indexed file(s) "
+            f"[CODESCAN Index] Part {exp_pno}: preemptively extracted {len(entries)} indexed file(s) "
             f"across {pages_scanned} viewport(s) (end_marker={'yes' if saw_end else 'no'})"
         )
     return {
@@ -1308,6 +1897,8 @@ async def scan_part_codescan_index_pages(
         "codescan_index_complete": bool(saw_end and entries),
         "pages_scanned": pages_scanned,
         "has_codescan_index": bool(saw_start or saw_end or entries),
+        "wrong_part_detected": False,
+        "actual_part_number": init_actual_part or exp_pno,
     }
 
 
@@ -1322,24 +1913,29 @@ async def inspect_part_header_with_retry(
     actions: Optional[List[str]] = None,
     on_attempt_cb: Optional[Any] = None,
     scan_codescan_index: bool = True,
+    expected_tech_stack: str = "",
 ) -> Dict[str, Any]:
     """
     Examines the top-of-file Analyzer header (`**Generated by Analyzer ...**`) and extracts
     all pipe-separated (`|`) attribute names & values (`Part:`, `Files in this part`,
-    `Part Size:`, `Lines:`, `Characters:`).
-
-    Handles large markdown files that take extra time to render or momentarily fail OCR by
-    waiting with stepped backoff, ensuring Ctrl+Home + Fullscreen/Dark Mode, and retrying
-    until metadata extraction succeeds (or bounded `max_retries` is reached).
+    `Part Size:`, `Lines:`, `Characters:`), strictly verifying the actual on-screen part
+    number AND tech-stack folder (title bar AND header) match before scanning
+    `<!-- CODESCAN_INDEX_START -->` ... `<!-- CODESCAN_INDEX_END -->`.
     """
+    from alignment_engine import normalize_folder_match_key, split_bundle_and_tech_stack
+
     act_log = actions if actions is not None else []
     ser = await get_active_adb_serial(serial)
     disp_id = display_id or await detect_external_display_id(ser)
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
+    exp_stack_key = normalize_folder_match_key(
+        expected_tech_stack or split_bundle_and_tech_stack(expected_file_name).get("tech_stack_folder") or ""
+    )
 
     eff_max = max(1, int(max_retries or 6))
     best_res: Dict[str, Any] = {}
     best_score = -1
+    last_wrong_part = 0
     retry_history: List[Dict[str, Any]] = []
 
     def _header_completeness_score(hdr: Dict[str, Any]) -> int:
@@ -1378,15 +1974,40 @@ async def inspect_part_header_with_retry(
             actions=act_log,
         )
         hdr = dict(res.get("part_header") or {})
-        read_part = int(hdr.get("part_number") or 0)
+        tb_part = int(res.get("detected_title_bar_part") or 0)
+        hdr_part = int(res.get("header_part_number") or hdr.get("part_number") or 0)
+        read_part = hdr_part or tb_part
+        read_stack_key = normalize_folder_match_key(
+            res.get("detected_tech_stack_folder")
+            or hdr.get("tech_stack_folder")
+            or split_bundle_and_tech_stack(res.get("detected_title_bar_file_name") or "").get("tech_stack_folder")
+            or ""
+        )
+        wrong_stack_showing = bool(exp_stack_key and read_stack_key and read_stack_key != exp_stack_key)
+        # Strictly reject if EITHER the on-screen title bar/header shows a different part OR a different tech stack!
         wrong_part_still_showing = bool(
-            expected_part_number > 0
-            and read_part > 0
-            and read_part != int(expected_part_number)
+            wrong_stack_showing
+            or (
+                expected_part_number > 0
+                and (
+                    (tb_part > 0 and tb_part != int(expected_part_number))
+                    or (hdr_part > 0 and hdr_part != int(expected_part_number))
+                )
+            )
+        )
+        if wrong_part_still_showing:
+            last_wrong_part = tb_part if (tb_part > 0 and tb_part != int(expected_part_number)) else hdr_part
+        part_identity_confirmed = bool(
+            expected_part_number <= 0
+            or (
+                not wrong_part_still_showing
+                and (tb_part == int(expected_part_number) or hdr_part == int(expected_part_number))
+            )
         )
         score = 0 if wrong_part_still_showing else _header_completeness_score(hdr)
         is_complete = bool(
             not wrong_part_still_showing
+            and part_identity_confirmed
             and (
                 hdr.get("metadata_complete")
                 or (
@@ -1401,6 +2022,9 @@ async def inspect_part_header_with_retry(
             "attempt": attempt,
             "score": score,
             "read_part_number": read_part,
+            "title_bar_part": tb_part,
+            "header_part": hdr_part,
+            "part_identity_confirmed": part_identity_confirmed,
             "wrong_part_still_showing": wrong_part_still_showing,
             "files_in_part": int(hdr.get("files_in_part") or 0),
             "part_size_kb": float(hdr.get("part_size_kb") or 0.0),
@@ -1409,13 +2033,13 @@ async def inspect_part_header_with_retry(
             "complete": is_complete,
         })
 
-        if score > best_score and not wrong_part_still_showing:
+        if score > best_score and not wrong_part_still_showing and part_identity_confirmed:
             best_score = score
             best_res = res
 
         if is_complete:
             act_log.append(
-                f"[Part Metadata] Captured complete header for Part {expected_part_number} "
+                f"[Part Metadata] Captured complete verified header for Part {expected_part_number} "
                 f"on attempt {attempt}/{eff_max}"
             )
             idx_scan_res: Dict[str, Any] = {
@@ -1431,16 +2055,33 @@ async def inspect_part_header_with_retry(
                         expected_file_name=expected_file_name,
                         initial_extract=res,
                         expected_files_in_part=int(hdr.get("files_in_part") or 0),
+                        declared_lines=int(hdr.get("declared_lines") or 0),
                         actions=act_log,
+                        expected_tech_stack=expected_tech_stack,
                     )
                 except Exception as idx_err:
                     act_log.append(f"[CODESCAN Index] Part {expected_part_number} scan note: {idx_err}")
+            if idx_scan_res.get("wrong_part_detected"):
+                return {
+                    **res,
+                    "codescan_index": [],
+                    "codescan_index_complete": False,
+                    "success": False,
+                    "metadata_complete": False,
+                    "wrong_part_mismatch": True,
+                    "actual_part_number": int(idx_scan_res.get("actual_part_number") or 0),
+                    "attempts": attempt,
+                    "retry_history": retry_history,
+                    "actions": act_log,
+                }
             return {
                 **res,
                 "codescan_index": idx_scan_res.get("codescan_index", []),
                 "codescan_index_complete": bool(idx_scan_res.get("codescan_index_complete")),
                 "success": True,
                 "metadata_complete": True,
+                "wrong_part_mismatch": False,
+                "actual_part_number": int(expected_part_number),
                 "attempts": attempt,
                 "retry_history": retry_history,
                 "actions": act_log,
@@ -1467,9 +2108,20 @@ async def inspect_part_header_with_retry(
                     pass
 
     best_hdr = dict((best_res or {}).get("part_header") or {})
-    has_partial = bool(best_hdr.get("has_part_header") or int(best_hdr.get("declared_lines") or 0) > 0)
-    idx_entries_fb = list((best_res or {}).get("codescan_index_entries") or [])
-    idx_complete_fb = bool((best_res or {}).get("has_codescan_index_end") and idx_entries_fb)
+    best_actual_part = int(
+        (best_res or {}).get("actual_part_number")
+        or (best_res or {}).get("detected_title_bar_part")
+        or (best_res or {}).get("header_part_number")
+        or best_hdr.get("part_number")
+        or 0
+    )
+    has_partial = bool(
+        best_res
+        and (best_actual_part == int(expected_part_number) or expected_part_number <= 0)
+        and (best_hdr.get("has_part_header") or int(best_hdr.get("declared_lines") or 0) > 0)
+    )
+    idx_entries_fb = list((best_res or {}).get("codescan_index_entries") or []) if has_partial else []
+    idx_complete_fb = bool((best_res or {}).get("has_codescan_index_end") and idx_entries_fb) if has_partial else False
     if has_partial and scan_codescan_index and not idx_complete_fb:
         try:
             idx_res_fb = await scan_part_codescan_index_pages(
@@ -1479,10 +2131,18 @@ async def inspect_part_header_with_retry(
                 expected_file_name=expected_file_name,
                 initial_extract=best_res,
                 expected_files_in_part=int(best_hdr.get("files_in_part") or 0),
+                declared_lines=int(best_hdr.get("declared_lines") or 0),
                 actions=act_log,
+                expected_tech_stack=expected_tech_stack,
             )
-            idx_entries_fb = list(idx_res_fb.get("codescan_index") or idx_entries_fb)
-            idx_complete_fb = bool(idx_res_fb.get("codescan_index_complete"))
+            if idx_res_fb.get("wrong_part_detected"):
+                has_partial = False
+                idx_entries_fb = []
+                idx_complete_fb = False
+                last_wrong_part = int(idx_res_fb.get("actual_part_number") or last_wrong_part)
+            else:
+                idx_entries_fb = list(idx_res_fb.get("codescan_index") or idx_entries_fb)
+                idx_complete_fb = bool(idx_res_fb.get("codescan_index_complete"))
         except Exception as idx_err:
             act_log.append(f"[CODESCAN Index] Part {expected_part_number} fallback scan note: {idx_err}")
     return {
@@ -1490,7 +2150,9 @@ async def inspect_part_header_with_retry(
         "codescan_index": idx_entries_fb,
         "codescan_index_complete": idx_complete_fb,
         "success": has_partial,
-        "metadata_complete": bool(best_hdr.get("metadata_complete")),
+        "metadata_complete": bool(has_partial and best_hdr.get("metadata_complete")),
+        "wrong_part_mismatch": bool(not has_partial and last_wrong_part > 0 and last_wrong_part != int(expected_part_number)),
+        "actual_part_number": best_actual_part if has_partial else last_wrong_part,
         "attempts": eff_max,
         "retry_history": retry_history,
         "actions": act_log,
@@ -1504,32 +2166,45 @@ async def open_specific_bundle_part_in_teams(
     target_file_name: Optional[str] = None,
     base_prefix: Optional[str] = None,
     ensure_editor_ready: bool = True,
+    tech_stack_folder: Optional[str] = None,
+    stack_part_number: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    Opens a specific markdown part file (e.g. Part 3 of 8) in Microsoft Teams / OneDrive.
-    - If the target part file is ALREADY open on the external display, skips leaving the editor
-      and simply ensures Fullscreen + Dark Mode + Edit Mode.
-    - Otherwise exits to the folder list, taps the target part (using live folder scan,
-      predetermined manifest coords, folder scroll, or full OneDrive navigation fallback),
-      handles Teams PIN 2992 if prompted, and prepares the editor.
+    Opens a specific markdown part file (e.g. Part 3 of 8, or `typescript-frontend/part1.md` /
+    `shared-config/part1.md`) in Microsoft Teams / OneDrive.
+    - If the exact target file (matching BOTH part number AND tech-stack subfolder) is ALREADY
+      open on the external display, skips leaving the editor and ensures Fullscreen + Dark Mode + Edit Mode.
+    - Otherwise exits to the folder list (and switches tech-stack subfolder via parent bundle
+      folder if needed), taps the target part live, handles Teams PIN 2992 if prompted, and
+      prepares the editor.
     """
-    from alignment_engine import detect_teams_markdown_alignment, parse_multipart_markdown_filename
+    from alignment_engine import (
+        detect_teams_markdown_alignment,
+        normalize_folder_match_key,
+        parse_multipart_markdown_filename,
+        split_bundle_and_tech_stack,
+    )
     from services import state
 
     ser = await get_active_adb_serial(serial)
+    target_pno = max(1, int(target_part_number or 1))
+    mp_tgt = parse_multipart_markdown_filename(target_file_name, tech_stack_folder=tech_stack_folder) if target_file_name else {}
+    eff_stack = str(tech_stack_folder or mp_tgt.get("tech_stack_folder") or "").strip()
+    eff_stack_part = max(1, int(stack_part_number or mp_tgt.get("stack_part_number") or target_pno))
     if not ser or "mock" in str(ser).lower():
         return {
             "status": "mock",
             "success": True,
             "already_open": True,
-            "part_number": int(target_part_number or 1),
-            "opened_file_name": target_file_name or f"{base_prefix or 'Bundle'}_part{int(target_part_number or 1)}.md",
+            "part_number": target_pno,
+            "stack_part_number": eff_stack_part,
+            "tech_stack_folder": eff_stack,
+            "opened_file_name": target_file_name or f"{base_prefix or 'Bundle'}_part{eff_stack_part}.md",
             "actions": ["Mock device — skipped physical Teams file switch"],
         }
 
     disp_id = display_id or await detect_external_display_id(ser)
     actions: List[str] = []
-    target_pno = max(1, int(target_part_number or 1))
 
     # 1. Check whether the requested part file is ALREADY open in Teams editor
     snap_now = await capture_external_screenshot(ser, bypass_lock=True)
@@ -1545,16 +2220,22 @@ async def open_specific_bundle_part_in_teams(
                 cur_file = str(align_now.get("file_name") or "")
                 mp_now = parse_multipart_markdown_filename(cur_file)
                 cur_part = int(mp_now.get("part_number") or 0)
+                cur_stack = str(mp_now.get("tech_stack_folder") or split_bundle_and_tech_stack(cur_file).get("tech_stack_folder") or "")
+                same_stack = (
+                    not eff_stack
+                    or (cur_stack and normalize_folder_match_key(cur_stack) == normalize_folder_match_key(eff_stack))
+                )
                 same_by_name = bool(
                     target_file_name
                     and cur_file
                     and target_file_name.strip().lower() == cur_file.strip().lower()
                 )
                 same_by_part = bool(
-                    cur_part == target_pno
+                    cur_part == eff_stack_part
+                    and same_stack
                     and (
                         not base_prefix
-                        or state._identifiers_match_same_bundle(base_prefix, mp_now.get("base_prefix") or cur_file)
+                        or state._identifiers_match_same_bundle(base_prefix, mp_now.get("parent_bundle_name") or mp_now.get("base_prefix") or cur_file)
                     )
                 )
                 if same_by_name or same_by_part:
@@ -1566,11 +2247,13 @@ async def open_specific_bundle_part_in_teams(
                         "success": True,
                         "already_open": True,
                         "part_number": target_pno,
-                        "opened_file_name": cur_file or target_file_name or f"{base_prefix or 'Bundle'}_part{target_pno}.md",
+                        "stack_part_number": eff_stack_part,
+                        "tech_stack_folder": eff_stack or cur_stack,
+                        "opened_file_name": cur_file or target_file_name or f"{base_prefix or 'Bundle'}_part{eff_stack_part}.md",
                         "actions": actions + [f"Part {target_pno} ('{cur_file or target_file_name}') is already open in Teams"],
                     }
 
-    # 2. Switch via folder list using select_and_open_next_markdown_part with explicit target_part_number
+    # 2. Switch via folder list (with cross-tech-stack folder navigation if needed)
     sw_res = await select_and_open_next_markdown_part(
         serial=ser,
         display_id=disp_id,
@@ -1578,6 +2261,9 @@ async def open_specific_bundle_part_in_teams(
         current_part_number=cur_part or None,
         target_part_number=target_pno,
         base_prefix=base_prefix,
+        tech_stack_folder=eff_stack or None,
+        stack_part_number=eff_stack_part if eff_stack else None,
+        target_file_name=target_file_name,
     )
     sw_res["already_open"] = False
     if actions:
@@ -1773,6 +2459,25 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
         except Exception:
             pass
 
+    # If we are in a tech-stack subfolder (e.g. DIXUI_Impact/typescript-frontend) OR directly inside
+    # a parent bundle folder containing tech-stack subfolders (e.g. DIXUI_Impact -> typescript-frontend, shared-config),
+    # catalog EVERY tech-stack subfolder into ONE unified project manifest!
+    multi_stack_folders: List[str] = []
+    if folder_scan.get("is_folder_view"):
+        try:
+            ms_res = await _collect_multi_stack_bundle_parts(
+                serial=ser,
+                disp_id=disp_id,
+                initial_folder_scan=folder_scan,
+                actions=actions,
+            )
+            if isinstance(ms_res, dict) and ms_res.get("folder_scan"):
+                folder_scan = ms_res["folder_scan"]
+                if ms_res.get("tech_stack_folders"):
+                    multi_stack_folders = list(ms_res["tech_stack_folders"])
+        except Exception as ms_err:
+            actions.append(f"[Bundle Detect] Multi-stack subfolder discovery note: {ms_err}")
+
     raw_pred_parts = list(folder_scan.get("predetermined_parts", []))
     dedup_pred_map: Dict[int, Dict[str, Any]] = {}
     for pt_raw in raw_pred_parts:
@@ -1808,8 +2513,9 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
                 detected_open_part = open_hdr_pno
 
     open_bundle_name = (
-        str(open_part_hdr.get("bundle_name") or "").strip()
-        or str(parse_multipart_markdown_filename(detected_open_file).get("base_prefix") or "").strip()
+        str(folder_scan.get("parent_bundle_name") or "").strip()
+        or str(open_part_hdr.get("parent_bundle_name") or open_part_hdr.get("bundle_name") or "").strip()
+        or str(parse_multipart_markdown_filename(detected_open_file).get("parent_bundle_name") or parse_multipart_markdown_filename(detected_open_file).get("base_prefix") or "").strip()
     )
     if open_hdr_tot > 0 or open_part_hdr.get("has_part_header") or detected_open_file:
         synth_tot = max(
@@ -1863,13 +2569,22 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
 
         # Inject the already-read open_part_hdr attributes into its corresponding part entry immediately!
         if open_part_hdr.get("has_part_header"):
-            target_merge_pno = open_hdr_pno if open_hdr_pno in dedup_pred_map else (1 if 1 in dedup_pred_map else None)
+            target_merge_pno = None
+            if detected_open_file:
+                dof_low = detected_open_file.strip().lower()
+                for k_p, v_p in dedup_pred_map.items():
+                    if str(v_p.get("file_name") or "").strip().lower() == dof_low:
+                        target_merge_pno = k_p
+                        break
+            if target_merge_pno is None:
+                target_merge_pno = open_hdr_pno if open_hdr_pno in dedup_pred_map else (1 if 1 in dedup_pred_map else None)
             if target_merge_pno is not None:
                 dedup_pred_map[target_merge_pno].update({
                     "file_name": open_part_hdr.get("file_name") or detected_open_file or dedup_pred_map[target_merge_pno].get("file_name"),
-                    "file_part_tag": open_part_hdr.get("file_part_tag") or f"part{target_merge_pno}",
+                    "file_part_tag": open_part_hdr.get("file_part_tag") or f"part{dedup_pred_map[target_merge_pno].get('stack_part_number') or target_merge_pno}",
                     "part_title_tag": open_part_hdr.get("part_title_tag") or f"(Part {target_merge_pno} of {synth_tot})",
                     "total_parts": synth_tot,
+                    "tech_stack_folder": dedup_pred_map[target_merge_pno].get("tech_stack_folder") or open_part_hdr.get("tech_stack_folder") or "",
                     "files_in_part": int(open_part_hdr.get("files_in_part") or 0),
                     "total_project_files": int(open_part_hdr.get("total_project_files") or 0),
                     "part_size_kb": round(float(open_part_hdr.get("part_size_kb") or 0.0), 2),
@@ -2213,6 +2928,8 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             "bundle_id": bundle_id,
             "base_prefix": eff_prefix,
             "folder_name": folder_scan.get("folder_name") or eff_prefix,
+            "tech_stack_folders": multi_stack_folders or list(folder_scan.get("tech_stack_folders") or []),
+            "active_tech_stack_folder": str(target_entry.get("tech_stack_folder") or ""),
             "current_part": part_to_open,
             "total_parts": eff_tot,
             "available_parts": available_parts,
@@ -2235,6 +2952,9 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
                 bundle_name=eff_prefix,
                 total_parts=eff_tot,
                 broadcast=True,
+                tech_stack_folder=str(target_entry.get("tech_stack_folder") or "") or None,
+                stack_part_number=int(target_entry.get("stack_part_number") or 0) or None,
+                stack_total_parts=int(target_entry.get("stack_total_parts") or 0) or None,
             )
             act_pid = (act_res or {}).get("project_id") or ((act_res or {}).get("project") or {}).get("id") or state.get_current_project_id()
             if act_pid:
@@ -2248,16 +2968,29 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             print(f"[predetermine_bundle_from_folder_screenshot] DB bundle metadata sync warning: {db_sync_err}")
 
         if reopen_editor and not inspect_part_contents:
-            if target_entry.get("tap_coords"):
-                tx, ty = target_entry["tap_coords"]
-                await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", ser, timeout=2.5)
-                actions.append(
-                    f"Predetermined {len(predetermined_parts)} bundle parts ({available_parts}); tapped Part {target_entry['part_number']} ('{target_entry['file_name']}') at ({tx}, {ty})"
+            if multi_stack_folders or target_entry.get("tech_stack_folder"):
+                open_re_res = await open_specific_bundle_part_in_teams(
+                    serial=ser,
+                    display_id=disp_id,
+                    target_part_number=int(target_entry["part_number"]),
+                    target_file_name=target_fn,
+                    base_prefix=eff_prefix,
+                    ensure_editor_ready=True,
+                    tech_stack_folder=str(target_entry.get("tech_stack_folder") or "") or None,
+                    stack_part_number=int(target_entry.get("stack_part_number") or 0) or None,
                 )
-                await asyncio.sleep(1.85)
-                await _ensure_teams_authenticated_if_needed(ser, disp_id, None, actions)
-            prep_res = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
-            actions.extend(prep_res.get("actions", []))
+                actions.extend(open_re_res.get("actions", []))
+            else:
+                if target_entry.get("tap_coords"):
+                    tx, ty = target_entry["tap_coords"]
+                    await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", ser, timeout=2.5)
+                    actions.append(
+                        f"Predetermined {len(predetermined_parts)} bundle parts ({available_parts}); tapped Part {target_entry['part_number']} ('{target_entry['file_name']}') at ({tx}, {ty})"
+                    )
+                    await asyncio.sleep(1.85)
+                    await _ensure_teams_authenticated_if_needed(ser, disp_id, None, actions)
+                prep_res = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
+                actions.extend(prep_res.get("actions", []))
             detected_open_file = target_entry["file_name"]
             state.multipart_bundle_state["last_opened_file"] = detected_open_file
 
@@ -2413,30 +3146,59 @@ async def select_and_open_next_markdown_part(
         predetermined = [by_part[k] for k in sorted(by_part.keys())]
         state.multipart_bundle_state["predetermined_parts"] = predetermined
 
-    # Step 2: Locate the next part in sequence (e.g. part 1 finishes -> part 2 is opened)
+    # Step 2: Locate the target part LIVE on the folder screen (NEVER tap stale predetermined tap_coords
+    # when the folder list may have scrolled — tapping stale (x,y) opens the wrong part file!)
     candidates = [f for f in files if f.get("part_number") == next_part]
-    if not candidates and predetermined:
-        # Fallback to predetermined manifest from initialization (handles out-of-order list & OCR jitter)
-        pred_matches = [p for p in predetermined if int(p.get("part_number") or 0) == next_part and p.get("tap_coords")]
-        if pred_matches:
-            candidates = pred_matches
-            actions.append(f"Resolved Part {next_part} from predetermined folder manifest ('{pred_matches[0].get('file_name')}')")
 
     if not candidates and ser and "mock" not in str(ser).lower():
-        # Scroll folder list down slightly in case the next part is below the visible fold
-        await run_adb_shell(f"input {disp_pfx}swipe 600 760 600 320 260 >/dev/null 2>&1", ser, timeout=2.5)
-        await asyncio.sleep(0.85)
-        snap_scroll = await capture_external_screenshot(ser, bypass_lock=True)
-        snap_scroll = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_scroll, actions)
-        if snap_scroll:
+        # Actively scroll folder list DOWN (up to 4 swipes), then UP (up to 6 swipes) until target part is visible LIVE
+        scroll_plan = [
+            ("down", "600 780 600 300 280"),
+            ("down", "600 780 600 300 280"),
+            ("down", "600 780 600 300 280"),
+            ("down", "600 780 600 300 280"),
+            ("up", "600 300 600 820 260"),
+            ("up", "600 300 600 820 260"),
+            ("up", "600 300 600 820 260"),
+            ("up", "600 300 600 820 260"),
+            ("up", "600 300 600 820 260"),
+            ("up", "600 300 600 820 260"),
+        ]
+        prev_sig = tuple(sorted(int(f.get("part_number") or 0) for f in files))
+        same_dir_stalls = 0
+        last_dir = ""
+        for s_dir, coords in scroll_plan:
+            if s_dir != last_dir:
+                same_dir_stalls = 0
+                last_dir = s_dir
+            elif same_dir_stalls >= 2:
+                continue
+            await run_adb_shell(f"input {disp_pfx}swipe {coords} >/dev/null 2>&1", ser, timeout=2.5)
+            await asyncio.sleep(0.75)
+            snap_scroll = await capture_external_screenshot(ser, bypass_lock=True)
+            snap_scroll = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_scroll, actions)
+            if not snap_scroll:
+                continue
             img_scroll = cv2.imdecode(np.frombuffer(snap_scroll, np.uint8), cv2.IMREAD_COLOR)
-            if img_scroll is not None:
-                scroll_scan = scan_folder_markdown_files_cv(img_scroll)
-                if scroll_scan.get("files"):
-                    files.extend(scroll_scan["files"])
-                    available_parts = sorted(set(available_parts) | set(scroll_scan.get("available_parts", [])))
-                    total_parts = max(total_parts, scroll_scan.get("total_parts", 0))
-                    candidates = [f for f in scroll_scan["files"] if f.get("part_number") == next_part]
+            if img_scroll is None:
+                continue
+            scroll_scan = scan_folder_markdown_files_cv(img_scroll)
+            sc_files = list(scroll_scan.get("files") or [])
+            if sc_files:
+                cur_sig = tuple(sorted(int(f.get("part_number") or 0) for f in sc_files))
+                if cur_sig == prev_sig:
+                    same_dir_stalls += 1
+                else:
+                    same_dir_stalls = 0
+                    prev_sig = cur_sig
+                files.extend(sc_files)
+                available_parts = sorted(set(available_parts) | set(scroll_scan.get("available_parts", [])))
+                total_parts = max(total_parts, scroll_scan.get("total_parts", 0))
+                live_matches = [f for f in sc_files if f.get("part_number") == next_part]
+                if live_matches:
+                    candidates = live_matches
+                    actions.append(f"Located Part {next_part} live after scrolling folder {s_dir} ('{live_matches[0].get('file_name')}')")
+                    break
 
     if not files and not candidates:
         # Fallback: If Teams reset to root or exited OneDrive, navigate Teams -> OneDrive -> Markdowns -> ficus-platform -> <bundle_folder>
@@ -2535,7 +3297,27 @@ async def select_and_open_next_markdown_part(
     prep_res = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
     actions.extend(prep_res.get("actions", []))
 
-    opened_name = prep_res.get("file_name") or target_filename
+    opened_name = str(prep_res.get("file_name") or "").strip()
+    opened_mp = parse_multipart_markdown_filename(opened_name) if opened_name else {}
+    actual_opened_part = int(opened_mp.get("part_number") or 0)
+    if actual_opened_part > 0 and actual_opened_part != next_part:
+        warn_msg = (
+            f"Part mismatch after tap: requested Part {next_part} ('{target_filename}') "
+            f"but Teams opened Part {actual_opened_part} ('{opened_name}')"
+        )
+        actions.append(warn_msg)
+        return {
+            "status": "wrong_part_opened",
+            "success": False,
+            "wrong_part_opened": True,
+            "requested_part_number": next_part,
+            "actual_part_number": actual_opened_part,
+            "opened_file_name": opened_name,
+            "target_file_name": target_filename,
+            "actions": actions,
+            "message": warn_msg,
+        }
+    opened_name = opened_name or target_filename
     resolved_total_parts = (total_parts or max(available_parts)) if available_parts else next_part
 
     # Ensure next_part's content header details are verified & active in the metadata driver

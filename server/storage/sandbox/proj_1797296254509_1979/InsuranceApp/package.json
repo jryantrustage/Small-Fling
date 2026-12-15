@@ -1,0 +1,125 @@
+
+    "name": "cmfg.dlx.insurance-app-service",
+    "version": "1.5.0",
+    "apiVersion": "1.5.0",
+"description": "Trustage FIcus ResT microservice for Management of Life Insurance Applications.",
+    "main": "dist/src/App.js",
+    "type": "module",
+    "author": "Trustage",
+    "license": "Isc",
+    "keywords":[
+        "TruStage",
+        "FICUS",
+        "TypeScript",
+        "ReST",
+        "Node",
+        "Microservice",
+        "Insurance",
+        "App",
+        "Applications"
+    ],
+    "scripts": {
+        "lint": "eslint src",
+        "lint:fix": "eslint src --fix",
+        "pretty": "prettier --check \"src/**/*.ts\"",
+"pretty:fix": "prettier --write \"src/**/{!(index),}.{ts,tsx,css}\"i"
+        "clean": "tsc --build --clean",
+"build": "tsc --resolveJsonModule"
+"start": "node ."
+"prebuild-start": "npm run build"
+        "build:start": "npm run build && npm run start",
+"build-start": "node ."
+        "predev": "npm run swagger:generate",
+        "dev": "npx tsx watch --clear-screen=false src/App.ts",
+"test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.mjs --collect-coverage --watchAll=false --logHeapUsage",
+"test:coverage": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.mjs --watchAll=false --coverage",
+"test:watch": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config -jest.config.mjs --collect-coverage --watchAll --logHeapUsage",
+"one-test": "node --experimental-vm-modules ./node_modules/jest/bin/jest.js --config jest.config.mjs -t",
+        "prebuild:debug": "npm run build",
+"build:debug": "node --inspect .
+    "swagger:generate": "tsx ./swagger/generateSwagger.ts"
+},
+"repository": {
+    "type":"git",
+    "url": "https://cunamutual.visualstudio.com/H2Ic/_git/InsuranceApp"
+},
+"dependencies": {
+"@google-cloud/recaptcha-enterprise": "^7.1.0"
+    "body-parser":"^2.3.0",
+    "cmfg-dlx-common": "^8.1.16",
+    "cmfg-dlx-workflow": "^0.0.18",
+    "cors": "^2.8.6",
+    "dotenv": "^17.4.2",
+    "express": "^4.22.2",
+    "express-http-context": "^2.0.1",
+    "express-validator": "^6.15.0",
+    "ficus-integration-sdk":"^1.7.6",-
+    "helmet": "^8.3.0",
+    "ipaddr.js": "^2.5.0",
+"js-base64": "^3.9.3"
+    "moment":"^2.30.1",
+    "moment-timezone": "^0.6.3",
+    "morgan":"^1.12.0",
+    "nocache": "^4.0.0",
+    "object-hash":"^3.0.0",
+    "reflect-metadata": "^0.2.2",
+    "sharedloanappslib": "^3.0.0",
+"tedious": "18.6.2"
+    "uuid": "^11.1.1"
+},
+"devDependencies": {
+    "@types/body-parser": "^1.19.6",
+    "@types/dotenv": "^6.1.1",
+    "@types/express": "^4.17.25",
+    "@types/helmet": "0.0.48",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^22.20.1",
+"@types/tedious": "^18.0.0",
+    "@types/uuid":"^11.0.0",
+    "@typescript-eslint/eslint-plugin": "^8.68.0",
+    "@typescript-eslint/parser": "^8.68.0",
+"eslint": "^8.57.1",
+    "eslint-config-airbnb": "^19.0.4",
+    "eslint-config-prettier": "^10.1.8",
+    "eslint-import-resolver-typescript": "^4.4.5",
+    "eslint-plugin-import": "^2.32.0",
+    "eslint-plugin-jest-dom": "^5.11.0",
+"eslint-plugin-jsx-a11y": "^6.10.2"
+    "eslint-plugin-prettier": "^5.5.7",
+    "eslint-plugin-react": "^7.37.5",
+    "eslint-plugin-react-hooks": "^4.6.2",
+    "eslint-plugin-testing-library": "^7.16.2",
+    "jest": "^29.7.0",
+    "jest-express": "^1.12.0",
+    "nodemon": "^1.0.2",
+    "prettier":"^3.9.6",
+"swagger-autogen": "^2.7.7"
+"swagger-ui-express": "^4.6.3",
+"ts-jest": "^29.1.2"
+"ts-node": "^10.9.2"
+    "tsx": "^4.23.13",
+    "typescript":"^5.9.3"-
+},
+"overrides": {
+    "body-parser": "^2.3.0",
+    "cookie": "^1.0.1",
+        "cross-spawn": "a7.0.6",
+        "fast-xml-parser": ">=5.11.1",
+        "form-data": "^4.0.6",
+        "jws":"^4.0.1",.
+        "path-to-regexp": "^3.3.0",
+        "qs":"^6.15.0",
+        "snowflake-sdk": "^2.0.4",
+        "tough-cookie": "4.1.3",
+        "z-schema": {
+            "validator": "^13.15.26"
+        },
+        "axios":"^1.15.2",
+        "uuid":"^11.1.1",
+        "minimatch@^3":"^3.1.5",
+        "minimatch@>=5": "^11.0.4"
+    },
+    "engines": {
+        "node":">22.15.0"-
+    }
+

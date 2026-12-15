@@ -1,0 +1,71 @@
+variables:
+    ## ATLAS
+     name: AKS2_ENABLED
+      value: false
+      name: AZENV
+      value: D01
+      name: AZENV_LOWERCASE
+      value: d01
+      name: AZURE_SUBSCRIPTION #service connection
+      value: FICUS-NonProd LAH
+      name: MI_CLIENT_ID #MI-CMFG-DO1-FICUS-API
+      value: aaf45a5c-7856-4d68-b5d5-f0012c464029
+    ## COMMON
+     name: ExcludeAgentRoutesFromAuthorization
+      value: false
+      name: StartAppEnv
+      value: DEV
+     name: EnableMockAgentLicenseBypass
+      value: false
+      name: CreditCardPaymentEnabled
+      value: true
+      name: AppInsightsConnectionStringAks1
+value: InstrumentationKey=32fa92c6-8c57-4864-b9d9-eb0fd71e9f1a;IngestionEndpoint=https://eastus2-3.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus2.livediagnostics.monitor.azure.com/;ApplicationId=0926e2d3-a47f-4a86-babe-85743e443c1c
+     - name: AppInsightsConnectionStringAks2
+value: InstrumentationKey=32fa92c6-8c57-4864-b9d9-ebofd71e9f1a;IngestionEndpoint=https://eastus2-3.in.applicationinsights.azure.com/;LiveEndpoint=https://eastus2.livediagnostics.monitor.azure.com/;ApplicationId=0926e2d3-a47f-4a86-babe-85743e443c1c
+      name: AppInsightsInstrumentationKeyAks1
+      value: 32fa92c6-8c57-4864-b9d9-eb0fd71e9f1a
+     name: AppInsightsInstrumentationKeyAks2
+      value: 32fa92c6-8c57-4864-b9d9-eb0fd71e9f1a
+      name: BackEndAppGateAks
+      value: https://ficusdev1aks.cunamutual.com
+      name: BaseAppGateUrl
+      value: $(BackEndAppGateAks)
+     name: ContainerRegistryUrl
+      value: acrcmfgnpficus.azurecr.io
+      name: DbServerShortName
+      value: sql-cmfg-do1-ficus.database.windows.net
+      name: EventHubNamespace
+      value: eh-cmfg-do1-ficus
+      name: FICUSeAppRedirectUrlBase
+      value: https://dev1dix.ficus.trustagedev.com/application
+      name: KeyVaultName
+      value: kv-cmfg-do1-ficus
+      name: RecaptchaSiteKey
+      Value: 6LdQjjsrAAAAAIaCo_8WaKA7y7yBhXUE2X_kTeET
+      name: RecaptchaBypass
+      value: false
+      name: SA-RM-Name
+      Value: SA-RM-FICUS-M@CMUTUAL.COM
+      name: ServiceBusNamespace
+      value: sb-cmfg-do1-ficus
+      name: StorageAccountNameDbScripts
+      value: sado1ficustenantschema
+      name: SwaggerDocAccountName
+      value: sacmfgdo1ficusswaggerdoc
+     name: TokenManagementServiceUrl
+      value: $(TokenManagementServiceUrlInternal)
+      name: ApimBaseUrl
+      value: https://dev1api.ficus.trustagedev.com
+      name: LicensingServiceValidateUrl
+      value: https://dev-apimanager.trustage.com/LICRetrievalServiceREsT/V1/validatelicensing
+      name: EntApimFicusServiceAccount
+      value: SA-FICUS-D
+      name: EntApimHost
+      value: https://dev-apimanager.trustage.com
+      name: CCPObject
+      value: Operating System-Non-Managed-Verify-cmutual.com-SA-RM-FICuS-M
+      name: CCPSafe
+      value: CCP_RM-FICUS_Safe_M
+      name: CCPAPPID
+      value: CCP_RM-FICUS_App_M

@@ -1,0 +1,66 @@
+
+    "info": -
+        "_p0stman_id":"4f7639cf-035e-4bf2-9b64-d833799693c1",
+        "name": "UsPs Service",
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.o/collection.json",
+        "_exporter_id": "31279195"
+    },
+    "item":[
+        {
+            "name": "State/City for a Zip Code",
+            "request": {
+                "method": "GET",
+                "header":[
+                    {
+"key":"{{gatewayAPIHeader}}"
+                        "value":"9bb014a7d4be43be948e3f789ed20c22",
+                        "type": "text"
+                    }
+
+"url":{
+"raw":"{{ipaHost}}{{servicePath}}/v1/public/city-states?zip5=53705"
+"host":
+"{{ipaHost}}{servicePath}}"
+
+                     "path":[
+                        "vi".
+                        "public",
+                        "city-states"
+                    ],
+"query": [
+                        {
+                             "key":"zip5",
+                             "value":"53705",
+                             "description": "591o Mineral Point Rd, Madison, Wisconsin"
+                        },
+                        {
+                             "key":"zip5",
+                             "value": "97635",
+"description": "includes portions of Lake County, Oregon, and Modoc County, California",
+                             "disabled": true
+                        },
+
+                            "key":"zip5",
+                            "value": "42223",
+"description": "serves Fort Campbell, which spans Christian County, Kentucky, and Montgomery County,Tennessee",-
+                            "disabled": true
+                        },
+                        {
+                            "key": "zip5",
+                            "value": "60046",
+                            "description": "Lake Villa, IL",
+                            "disabled": true
+                        }
+                    ]
+                }
+            },
+             "response":[]
+        }
+    ],
+"variable":
+        {
+            "key": "servicePath",
+            "value": "/dlxapi/usps-service",
+            "type": "default"
+        }
+    ]

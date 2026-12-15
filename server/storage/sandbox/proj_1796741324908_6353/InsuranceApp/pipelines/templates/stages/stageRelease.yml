@@ -1,0 +1,334 @@
+parameters:
+    - name: stageCondition
+      type: string
+      default: always()
+      name: environment
+      type: string
+      name: azureEnvironment
+      type: string
+      name: releaseAgentPool
+      type: string
+      name: hostedAgentPool
+      type: string
+      default: --
+      name: variableTemplate
+      type: string
+      name: runSmokeValidation
+      type: boolean
+      default: false
+      name: testAgentPool
+      type: string
+      default: 'Build-vmptfsp06-Shared'
+      name: netVersion
+      type: string
+      default: '6.x'
+      name: submitRFC
+      type: boolean
+      default: false
+      name: uploadOpenAPIDoc
+      type: boolean
+      default: false
+      name: promoteDockerImage
+      type: boolean
+      default: false
+
+stages:
+      stage: Deploys{{ parameters.environment }}
+      displayName: Deploy $ parameters.environment }}
+      dependsOn: Build
+      condition: and(succeeded(), ${{ parameters.stageCondition }})
+      variables:
+            group: Cherwell
+           - template: ../variables/Release.yaml
+          - template: ${{ parameters.variableTemplate }}
+          - ${{ if eq(variables.AKS2_ENABLED, 'true') }:
+                 name: healthCheckDependency
+                  value: DeployInsuranceAppAks2$s{ parameters.environment }}
+          - ${{ else }}:
+                  name: healthCheckDependency
+                  value: DeployInsuranceAppAks1${{ parameters.environment }}
+      jobs:
+            deployment: DeployDatabases{{ parameters.environment }}
+            displayName: Deploy Database in the ${ parameters.environment } environment
+            environment: ${{ parameters.azureEnvironment }}
+            pool: ${{ parameters.releaseAgentPool }}
+            strategy:
+                runonce:
+                    deploy:
+                        steps:
+                              checkout: self
+                              displayName: 'Download Repository'
+                              task: TruStageReleaseTask@1
+                              inputs:
+                                  enableCCP: true
+                                  CCPObject: '${{ variables.CCPObject }}'
+                                  CCPSafe: '${{ variables.CCPSafe }}'
+                                  CCPAPPID: '${{ Variables.CCPAPPID }'
+CCPReason: 'Retrive password for release Management deployment'
+                                  PasswordVariableName: 'RM_Password'
+                              task: SqlAzureDacpacDeployment@1
+                              displayName: 'Run create script'
+                              inputs:
+                                  azureSubscription: '${{ variables.AZURE_SUBSCRIPTION }}'
+                                  AuthenticationType: aadAuthenticationPassword
+                                  ServerName: '${{ variables.DbServerShortName }}'
+                                  DatabaseName: '${{ variables.DbName }}'
+                                  aadSqlUsername: "${{ variables['SA-RM-Name'] }}"
+                                  aadSqlPassword: '$(RM_Password)'
+                                  deployType: SqlTask
+SqlFile: '$(System.DefaultworkingDirectory)/database/${{ variables.CreateScriptName }}'
+                              task: SqlAzureDacpacDeployment@1
+                              displayName: 'Run update script'
+                              inputs:
+                                  azureSubscription: '${ Variables.AZURE_SUBSCRIPTION }}'
+                                  AuthenticationType: aadAuthenticationPassword
+                                  ServerName: '${{ variables.DbServerShortName }}'
+                                  DatabaseName: '${{ variables.DbName }}'
+                                  aadSqlUsername: "${{ variables['SA-RM-Name'] }}"
+                                  aadSqlPassword: '$(RM_Password)'
+                                  deployType: SqlTask
+SqlFile: '$(System.DefaultworkingDirectory)/database/${{ variables.UpdateScriptName }}'
+                              task: AzurePowerShell@5
+                              displayName: 'Replace Tokens in Create Script and Run'
+                              inputs:
+                                  azureSubscription: '${{ Variables.AZURE_SUBSCRIPTION }'
+ScriptPath:$(System.DefaultWorkingDirectory)/pipelines/scripts/runTenantSchemaTableUpdates.ps1
+ScriptArguments:-"$(System.DefaultWorkingDirectory)/database/${ variables.TenantCreateScriptName }}" "${{variables.ConnectionstringAdmin }}; Authentication=Active Directory Password; UID=$s{{Variables[*'SA-RM-Name''] }}; PWD=$(RM_Password)"-
+                                  azurePowerShellVersion: LatestVersion
+                              task: AzureCLI@2
+                              displayName: 'Upload Tenant Create Script to Azure blob storage'
+                              inputs:
+                                  azureSubscription: '${{ variables.AZURE_SUBSCRIPTION }}'
+                                  scriptType: pscore
+                                  scriptLocation: inlineScript
+inlineScript: 'az storage blob upload-batch --account-name${{ variables.StorageAccountNameDbScripts }} -d "${{ variables.StorageContainerNameTenantDbScripts }" -s $(System.DefaultworkingDirectory)/scripts --destination-path ${ variables.DbName }} --pattern *.sql --overwrite true --auth-mode login'
+                                  workingDirectory: '$(System.DefaultWorkingDirectory)/database'
+                              task: AzurePowerShell@5
+                              displayName: 'Replace Tokens in Update Script and Run'
+                              inputs:
+                                  azureSubscription: '${{ variables.AZURE_SUBSCRIPTION }}'
+ScriptPath:$(System.DefaultworkingDirectory)/pipelines/scripts/runTenantSchemaTableUpdates.ps1
+ScriptArguments:-"$(System.DefaultWorkingDirectory)/database/${ variables.TenantUpdateScriptName }}" "${{variables.ConnectionstringAdmin }}; Authentication=Active Directory Password; UID=$s{{Variables[*'SA-RM-Name''] }}; PWD=$(RM_Password)"-
+                                  azurePowerShellVersion: LatestVersion
+          - ${{ if eq(parameters.uploadopenAPIDoc, true) }:
+                  deployment: UploadopenAPIFor${{ parameters.environment }}
+displayName: Upload Open API Definition For the ${ parameters.environment }} environment
+                  environment: ${ parameters.azureEnvironment }}
+                  pool: ${{ parameters.releaseAgentPool }}
+                  strategy:
+                      runonce:
+                          deploy:
+                              steps:
+                                   - checkout: self
+                                    displayName: 'Download Repository'
+- task: colinsalmcorner.colinsalmcorner-buildtasks.replace-tokens-task.ReplaceTokens@1
+                                    displayName: 'Replace tokens in the OpenAPI document'
+                                    inputs:
+                                         sourcePath: '$(System.DefaultWorkingDirectory)/api'
+                                         filePattern: **.yaml'
+                                         tokenRegex: '[$][(](\w+)[)]'
+                                    task: AzureCLI@2
+                                    displayName: 'Upload Swagger files to Azure blob storage'
+                                    inputs:
+                                         azureSubscription: '${ variables.AZURE_SUBSCRIPTION }}'
+                                         scriptType: pscore
+                                         scriptLocation: inlineScript
+inlineScript: 'az storage blob upload-batch --account-name ${{ variables.SwaggerDocAccountName }} -d "'$web" -s ./ --destination-path api --pattern*api.yaml --overwrite true --auth-mode login'
+workingDirectory:'$(System.DefaultworkingDirectory)/api'
+          - $ if eg(parameters.promoteDockerImage, true) }}:
+                  deployment: PromoteDockerImageIns{ parameters.environment }}
+displayName: Promote the Docker Image for the ${ parameters.environment }} environment
+                  environment: ${ parameters.azureEnvironment }}
+                  pool:
+                      vmImage: ${{ parameters.hostedAgentPool }}
+                  strategy:
+                      runonce:
+                          deploy:
+                              steps:
+                                    task: AzureCLI@2
+                                    displayName: 'Promote Docker image'
+                                    inputs:
+                                         azureSubscription: '${ variables.AZURE_SUBSCRIPTION }}'
+                                         scriptType: pscore
+                                         scriptLocation: inlineScript
+                                         inlineScript: |
+                                             $source = "acrcmfgnpficus"
+                                             $destination = "acrcmfgprficus"
+$name ="insuranceapp:$(Build.BuildNumber)".ToLower()
+
+                                             az acr login -n $source
+                                             az acr login -n $destination
+
+                                             docker pull "$source.azurecr.io/$name"
+docker tag "$source.azurecr.io/sname" "$destination.azurecr.io/$name"
+                                             docker push "$destination.azurecr.io/$name"
+          # TODO: Template this step
+            deployment: DeployInsuranceAppAks1${ parameters.environment }}
+displayName: Deploy Insurance App for the ${ parameters.environment }} environment on ${{ variables.AKS1_NAME }}
+            dependsOn: DeployDatabases{ parameters.environment }}
+            environment: ${ parameters.azureEnvironment }}
+            pool: ${{ parameters.releaseAgentPool }}
+            strategy:
+                runonce:
+                    deploy:
+                        steps:
+                              checkout: self
+                              displayName: 'Download Repository'
+                              task: AzurePowerShell@5
+                              displayName: 'Set Kubernetes variables'
+                              inputs:
+                                  azureSubscription: '${{ variables.AZURE_SUBSCRIPTION }}'
+ScriptPath:$(System.DefaultworkingDirectory)/pipelines/scripts/setKubeVariables.ps1
+ScriptArguments: -"${{ variables.AppInsightsInstrumentationKeyAks1 }}" "${ variables.AppInsightsConnectionStringAks1
+                                  azurePowerShellVersion: LatestVersion
+- task: colinsalmcorner.colinsalmcorner-buildtasks.replace-tokens-task.ReplaceTokens@1
+                              displayName: 'Replace tokens in Kubernetes YML Files'
+                              inputs:
+sourcePath:'$(System.DefaultworkingDirectory)/pipelines/kubernetes'
+                                  filePattern: **.yml'
+                                  tokenRegex: '[$][(](\w+)[)]'
+                              task: AzurePowerShell@5
+                              displayName: 'Show Kubernetes YAML configs'
+                              inputs:
+                                  azureSubscription: '${{ variables.AZURE_SUBSCRIPTION }}'
+ScriptPath:$(System.DefaultWorkingDirectory)/pipelines/scripts/showConfig.ps1
+ScriptArguments:'$(System.DefaultworkingDirectory)/pipelines/kubernetes "*.yml"-
+                                  azurePowerShellVersion: LatestVersion
+                              task: Kubernetes@1
+                              displayName: 'Apply Kubernetes Config'
+                              inputs:
+                                  connectionType: 'Azure Resource Manager'
+azureSubscriptionEndpoint: '${ variables.AZURE_SUBSCRIPTION
+                                  azureResourceGroup: '${{ variables.AKS1_RG_NAME }'
+                                  kubernetesCluster: '${{ variables.AKS1_NAME }'
+                                  useClusterAdmin: true
+                                  command: apply
+                                  useConfigurationFile: true
+configuration:'$(System.DefaultworkingDirectory)/pipelines/kubernetes'
+          # See above Todo
+          - ${ if eq(variables.AKS2_ENABLED, 'true') }}:
+                 - deployment: DeployInsuranceAppAks2${{ parameters.environment }
+displayName: Deploy Insurance App for the ${ parameters.environment }} environment on ${{ variables.AKS2_NAME }}
+                  dependsOn: DeployInsuranceAppAks1${ parameters.environment }}
+                  environment: ${ parameters.azureEnvironment }}
+                  pool: ${{ parameters.releaseAgentPool }}
+                  strategy:
+                      runonce:
+                          deploy:
+                              steps:
+                                    checkout: self
+                                    displayName: 'Download Repository'
+                                    task: AzurePowerShell@5
+                                    displayName: 'Set Kubernetes variables'
+                                    inputs:
+                                         azureSubscription: '${ variables.AZURE_SUBSCRIPTION }}'
+ScriptPath:$(System.DefaultworkingDirectory)/pipelines/scripts/setKubeVariables.ps1
+ScriptArguments: *"${{ variables.AppInsightsInstrumentationKeyAks2 }}" "${ variables.AppInsightsConnectionStringAks2++"+
+                                         azurePowerShellVersion: LatestVersion
+- task: colinsalmcorner.colinsalmcorner-buildtasks.replace-tokens-task.ReplaceTokens@1
+                                    displayName: 'Replace tokens in Kubernetes YML Files'
+                                    inputs:
+sourcePath:'$(System.DefaultworkingDirectory)/pipelines/kubernetes'
+                                         filePattern: '*.yml'
+                                         tokenRegex: '[$][(](\w+)[)]'
+                                    task: AzurePowerShell@5
+                                    displayName: 'Show Kubernetes YAML configs'
+                                    inputs:
+                                         azureSubscription: '${{ variables.AZURE_SUBSCRIPTION }'
+ScriptPath:$(System.DefaultworkingDirectory)/pipelines/scripts/showConfig.ps1
+ScriptArguments:'$(System.DefaultworkingDirectory)/pipelines/kubernetes "*.yml"
+                                         azurePowerShellVersion: LatestVersion
+                                    task: Kubernetes@1
+                                    displayName: 'Apply Kubernetes Config'
+                                    inputs:
+                                         connectionType: 'Azure Resource Manager'
+azureSubscriptionEndpoint: '${{ Variables.AZURE_SUBSCRIPTION }}'
+                                         azureResourceGroup: '${{ variables.AKS2_RG_NAME }'
+                                         kubernetesCluster: '${{ variables.AKS2_NAME }'
+                                         useClusterAdmin: true
+                                         command: apply
+                                         useConfigurationFile: true
+configuration:'$(System.DefaultworkingDirectory)/pipelines/kubernetes'
+          - ${{ if eq(parameters.submitRFC, true) }}:
+                - job: Cherwell
+                  condition: always()
+                  displayName: Create Cherwell RFC
+                  pool: ${{ parameters.releaseAgentPool }
+                  dependsOn: DeployDatabases${ parameters.environment }}
+                  steps:
+                       task: CreateCherwellChangeRecord@2
+                        displayName: Create Change Record
+                        inputs:
+                            Password: '$(CherwellPassword)'
+                            Description: 'Individual New Business - Ficus eApp'
+                            changeTemplateID: '1339'
+                             rememberToSetControloptionsOrAddCondition: 'yes'
+                        condition: always()
+            job: HealthChecks{ parameters.environment }}
+            displayName: Health check for ${ parameters.environment }}
+            pool: AtlasHostedAgents
+            dependsOn: ${{ variables.healthCheckDependency }
+            steps:
+                  task: Kubernetes@1
+                  displayName: 'Check Deployment to AKS1'
+                  inputs:
+                      connectionType: 'Azure Resource Manager'
+                      azureSubscriptionEndpoint: '${ Variables.AZURE_SUBSCRIPTION }}'
+                      azureResourceGroup: '${{ variables.AKS1_RG_NAME }}'
+                      kubernetesCluster: '${{ variables.AKS1_NAME }}'
+                      useclusterAdmin: true
+                      namespace: default
+                      command: rollout
+arguments: 'status deployment/${ variables.DeploymentName } --timeout=${{ variables.CheckDeploymentTimeout }}'
+                  ${{ if eq(variables.AKS2_ENABLED, 'true') }}:
+                        task: Kubernetes@1
+                        displayName: 'Check Deployment to AKs2'
+                        inputs:
+                            connectionType: 'Azure Resource Manager'
+                            azureSubscriptionEndpoint: '${ variables.AZURE_SUBSCRIPTION }}'
+                            azureResourceGroup: '${{ variables.AKS2_RG_NAME }}'
+                            kubernetesCluster: '${{ variables.AKS2_NAME }}'
+                            useClusterAdmin: true
+                            namespace: default
+                            command: rollout
+arguments: 'status deployment/${ variables.DeploymentName } --timeout=${{ variables.CheckDeploymentTimeout }}'
+                 - task: AzurePowerShell@5
+                  displayName: 'Send Teams Notification'
+                  inputs:
+                    azureSubscription: '${ variables.AZURE_SUBSCRIPTION }}'
+ScriptPath:$(System.DefaultworkingDirectory)/pipelines/scripts/sendTeamsNotification.ps1
+ScriptArguments: *"${{ variables.TeamsWebhookUrl }}" "FIcus Insurance App Deploying to ${{ parameters.environment}}" "$(Build.QueuedBy)" "https://www.dndbeyond.com/avatars/thumbnails/30762/236/1000/1000/638061114170787382.png" "A$(Build.Reason) run of Insurance App was triggered from the $(Build.SourceBranchName) branchand is now running for the $l parameters.environment} environment. The build and release areboth completed! Please use the button below to visit the pipeline run and check any logs.""https://dev.azure.com/cunamutual/Cxu/_build/results?buildId=$(Build.BuildId)"-
+                    azurePowerShellVersion: LatestVersion
+    - ${ if eqg(parameters.runSmokeValidation, true) }}:
+          - stage: SmokeTests{{ parameters.environment }}
+            displayName: Acceptance Tests for ${ parameters.environment }}
+            dependson: Deploys{{ parameters.environment }}
+            pool: ${{ parameters.testAgentPool {}
+            condition: succeeded()
+            variables:
+                - template: ../variables/Release.yaml
+                  template: ${{ parameters.variableTemplate }}
+            jobs:
+                 - job: AutomatedTest$s{{ parameters.environment }}
+                  displayName: Run Automated Tests in ${ parameters.environment }}
+                  steps:
+                       checkout: self
+                        displayName: 'Download Repository'
+                        checkout: FicusEapp-UIAutomation
+                        displayName: 'Download Tests'
+                        task: AutomatedTestExecution@2
+                        displayName: Run tests on vmdw10320256
+                        inputs:
+                            toolName: CITS
+                            batchFilePath: C:\CITS\CICD\InitScript.bat
+                            toolPath: C:\CITS
+                            taskName: FicusEapp
+                            projectName: FicusEapp
+                             releaseName: FicusEapp_Automation
+                            testSetName: SmokeScripts
+                            dropFilePath: '\Icmutual.com\fsroot\MPRITEMP\FicusEapp'
+                            machineName: vmdw10320256
+                            username: 'cmutuallqatst13'
+                            password: 'testlab#13'
+                            ExecutionTime: 1000
+                            setTaskFail: 'True'

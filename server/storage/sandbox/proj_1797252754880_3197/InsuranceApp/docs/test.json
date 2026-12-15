@@ -1,0 +1,77 @@
+{
+    "productCode": "2017 SITERM80 B2",
+    "contractNumber":"10447336",
+    "coverageAmount": 150000,
+    "tobaccouse": "o",
+    "channel": "Web",
+    "billingMethod":"ACH",
+    "billingFrequency": "Monthly",
+    "appSource": "DSF",
+    "externalTrackingId": "12345",
+    "applicant": {
+        "personId": "",
+        "firstName": "Lesley",
+        "middleName": "Lou",
+        "lastName": "LaFrance",
+        "suffix":"JR",
+        "address1":"4 Northeastern Blvd",
+        "state": "NH",
+        "city": "Salem",
+        "postalCode":"03301",
+        "gender": "Male",
+        "date0fBirth": "1960-01-15",
+        "age":"64",
+        "phoneNumber":"6085374666",
+        "emailAddress": "lesley.LaFrance@no.gmail.com"
+    },
+    "beneficiaries":[
+        {
+            "firstName": "Sally",
+            "middleName": "",
+            "lastName": "Smith",
+            "relationship": "Child",
+            "suffix":"I\"",
+            "type": "Person",
+            "allocationPercentage": 50,
+            "designation": "Primary"
+        },
+        {
+            "firstName": "Samatha",
+            "middleName": "",
+            "lastName": "Johnson",
+            "relationship": "Child"
+        }
+    ],
+    "partner": {
+        "partnerCode": "Liberty Mutual",
+        "contractNumber":"02011592",
+        "organizationNumber":"000000045535"
+    },
+    "creditUnion": {
+        "partnerCode": "Chartway FCu",
+        "contractNumber": "04502863",
+        "organizationNumber": "000000014610"
+    },
+    "crm": {
+        "quoteId": ""
+    },
+    "web": {
+        "userId": "",
+        "sessionId": "",
+        "abTestingParameter": "",
+        "deviceId":"83037623.1622038722"
+    },
+    "urls":{
+        "successRedirecturl": "www.trustagedemo.com/life-insurance/quote?pr=1",
+        "declineRedirectUrl": "www.trustagedemo.com/cancel-application",
+        "startoverUrl": "www.trustagedemo.com/life-insurance/quote?pr=o",
+        "sourceUrl": "www.trustagedemo.com/life-insurance/quote?pr=1",
+        "prescriptionDeclineRedirectUrl": "www.trustagedemo.com/cancel-application"
+    },
+    "phoneNumbers": {
+        "headerPhoneNumber" : "415-322-1828",
+        "contactPhoneNumber":"415-322-1828",
+        "confirmationPhoneNumber":"415-322-1828",
+        "declinePhoneNumber": "415-322-1828"
+    }
+}

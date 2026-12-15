@@ -238,6 +238,7 @@ class PartMetadataScanNode(BaseDagNode):
                 except Exception:
                     pass
 
+                open_failed_wrong_part = False
                 if not is_mock:
                     open_res = await open_specific_bundle_part_in_teams(
                         serial=serial,
@@ -248,6 +249,31 @@ class PartMetadataScanNode(BaseDagNode):
                         ensure_editor_ready=True,
                     )
                     actions_log.extend(open_res.get("actions", []))
+                    # If the wrong part opened (or file was off-screen on first pass), retry once cleanly
+                    if not open_res.get("success") or open_res.get("wrong_part_opened"):
+                        actions_log.append(
+                            f"[Part Metadata] Retrying Teams open for Part {pno}/{total_parts} ('{p_fn}') "
+                            f"(first attempt returned status={open_res.get('status')}, actual_part={open_res.get('actual_part_number')})"
+                        )
+                        open_res = await open_specific_bundle_part_in_teams(
+                            serial=serial,
+                            display_id=disp_id,
+                            target_part_number=pno,
+                            target_file_name=p_fn,
+                            base_prefix=bundle_name,
+                            ensure_editor_ready=True,
+                        )
+                        actions_log.extend(open_res.get("actions", []))
+                    if open_res.get("wrong_part_opened") or (
+                        open_res.get("actual_part_number")
+                        and int(open_res["actual_part_number"]) > 0
+                        and int(open_res["actual_part_number"]) != pno
+                    ):
+                        open_failed_wrong_part = True
+                        actions_log.append(
+                            f"[Part Metadata] SKIPPED Part {pno}/{total_parts}: Teams still showing Part "
+                            f"{open_res.get('actual_part_number')} ('{open_res.get('opened_file_name')}') — refusing cross-part pollution"
+                        )
 
                 async def _on_attempt(attempt_num: int, max_att: int, _pno: int = pno, _p_fn: str = p_fn) -> None:
                     pms_node.update({
@@ -270,18 +296,32 @@ class PartMetadataScanNode(BaseDagNode):
 
                 part_meta_st_ms = int(time.time() * 1000)
                 part_meta_t0 = time.perf_counter()
-                hdr_res = await inspect_part_header_with_retry(
-                    serial=serial,
-                    display_id=disp_id,
-                    expected_part_number=pno,
-                    expected_file_name=p_fn,
-                    ensure_edit_mode=(is_final_part and reopen_target),
-                    max_retries=max_retries,
-                    base_wait_s=base_wait_s,
-                    actions=actions_log,
-                    on_attempt_cb=_on_attempt,
-                    scan_codescan_index=bool(cfg.get("scan_codescan_index", True)),
-                )
+                if open_failed_wrong_part:
+                    hdr_res = {
+                        "has_part_header": False,
+                        "part_header": {},
+                        "pipe_attributes": {},
+                        "codescan_index": [],
+                        "codescan_index_complete": False,
+                        "success": False,
+                        "metadata_complete": False,
+                        "wrong_part_mismatch": True,
+                        "attempts": 1,
+                        "retry_history": [],
+                    }
+                else:
+                    hdr_res = await inspect_part_header_with_retry(
+                        serial=serial,
+                        display_id=disp_id,
+                        expected_part_number=pno,
+                        expected_file_name=p_fn,
+                        ensure_edit_mode=(is_final_part and reopen_target),
+                        max_retries=max_retries,
+                        base_wait_s=base_wait_s,
+                        actions=actions_log,
+                        on_attempt_cb=_on_attempt,
+                        scan_codescan_index=bool(cfg.get("scan_codescan_index", True)),
+                    )
                 try:
                     from services.bundle_timing_telemetry import record_bundle_process
                     record_bundle_process(
@@ -312,36 +352,67 @@ class PartMetadataScanNode(BaseDagNode):
                 if int(p_hdr.get("total_parts") or 0) > total_parts:
                     total_parts = int(p_hdr["total_parts"])
 
-                is_verified = bool(hdr_res.get("success") or p_hdr.get("has_part_header"))
-                is_complete = bool(hdr_res.get("metadata_complete") or p_hdr.get("metadata_complete"))
-                scanned_codescan_index = list(hdr_res.get("codescan_index") or pt_item.get("codescan_index") or [])
+                wrong_part_mismatch = bool(hdr_res.get("wrong_part_mismatch"))
+                actual_read_part = int(hdr_res.get("actual_part_number") or p_hdr.get("part_number") or 0)
+                if actual_read_part > 0 and actual_read_part != pno:
+                    wrong_part_mismatch = True
 
-                pt_item.update({
-                    "file_name": p_hdr.get("file_name") or p_fn,
-                    "file_part_tag": p_hdr.get("file_part_tag") or f"part{pno}",
-                    "part_title_tag": p_hdr.get("part_title_tag") or f"(Part {pno} of {total_parts})",
-                    "total_parts": total_parts,
-                    "files_in_part": int(p_hdr.get("files_in_part") or pt_item.get("files_in_part") or len(scanned_codescan_index) or 0),
-                    "total_project_files": int(p_hdr.get("total_project_files") or pt_item.get("total_project_files") or 0),
-                    "part_size_kb": round(float(p_hdr.get("part_size_kb") or pt_item.get("part_size_kb") or 0.0), 2),
-                    "part_size_bytes": int(p_hdr.get("part_size_bytes") or pt_item.get("part_size_bytes") or 0),
-                    "part_size_label": p_hdr.get("part_size_label") or pt_item.get("part_size_label") or "",
-                    "declared_lines": int(p_hdr.get("declared_lines") or pt_item.get("declared_lines") or 0),
-                    "declared_chars": int(p_hdr.get("declared_chars") or pt_item.get("declared_chars") or 0),
-                    "generated_by_found": bool(p_hdr.get("generated_by_found")),
-                    "generated_by_label": p_hdr.get("generated_by_label") or "",
-                    "generated_at": p_hdr.get("generated_at") or pt_item.get("generated_at") or "",
-                    "pipe_attributes": dict(p_hdr.get("pipe_attributes") or hdr_res.get("pipe_attributes") or {}),
-                    "codescan_index": scanned_codescan_index,
-                    "codescan_index_count": len(scanned_codescan_index),
-                    "codescan_index_complete": bool(hdr_res.get("codescan_index_complete")),
-                    "codescan_index_checked": True,
-                    "header_verified": is_verified,
-                    "metadata_complete": is_complete,
-                    "attempts": attempts_used,
-                    "retry_history": list(hdr_res.get("retry_history") or []),
-                    "metadata_status": "verified" if is_complete else ("partial" if is_verified else "failed"),
-                })
+                is_verified = bool(not wrong_part_mismatch and (hdr_res.get("success") or p_hdr.get("has_part_header")))
+                is_complete = bool(not wrong_part_mismatch and (hdr_res.get("metadata_complete") or p_hdr.get("metadata_complete")))
+                fresh_codescan_index = list(hdr_res.get("codescan_index") or []) if is_verified else []
+                decl_lines_val = int(p_hdr.get("declared_lines") or pt_item.get("declared_lines") or 0)
+                files_in_part_val = int(p_hdr.get("files_in_part") or pt_item.get("files_in_part") or 0)
+                if decl_lines_val > 0 and fresh_codescan_index:
+                    from dag_nodes.markdown_tag_parser_node import estimate_max_markdown_lines_for_part
+                    max_md_lines = estimate_max_markdown_lines_for_part(decl_lines_val, files_in_part_val)
+                    fresh_codescan_index = [
+                        e for e in fresh_codescan_index
+                        if int(e.get("start_line") or 0) <= max_md_lines + 15
+                        and int(e.get("end_line") or 0) <= max_md_lines + 25
+                    ]
+                scanned_codescan_index = (
+                    fresh_codescan_index
+                    if fresh_codescan_index
+                    else (list(pt_item.get("codescan_index") or []) if is_verified else [])
+                )
+
+                if is_verified:
+                    pt_item.update({
+                        "file_name": p_hdr.get("file_name") or p_fn,
+                        "file_part_tag": p_hdr.get("file_part_tag") or f"part{pno}",
+                        "part_title_tag": p_hdr.get("part_title_tag") or f"(Part {pno} of {total_parts})",
+                        "total_parts": total_parts,
+                        "files_in_part": int(p_hdr.get("files_in_part") or pt_item.get("files_in_part") or len(scanned_codescan_index) or 0),
+                        "total_project_files": int(p_hdr.get("total_project_files") or pt_item.get("total_project_files") or 0),
+                        "part_size_kb": round(float(p_hdr.get("part_size_kb") or pt_item.get("part_size_kb") or 0.0), 2),
+                        "part_size_bytes": int(p_hdr.get("part_size_bytes") or pt_item.get("part_size_bytes") or 0),
+                        "part_size_label": p_hdr.get("part_size_label") or pt_item.get("part_size_label") or "",
+                        "declared_lines": decl_lines_val,
+                        "declared_chars": int(p_hdr.get("declared_chars") or pt_item.get("declared_chars") or 0),
+                        "generated_by_found": bool(p_hdr.get("generated_by_found")),
+                        "generated_by_label": p_hdr.get("generated_by_label") or "",
+                        "generated_at": p_hdr.get("generated_at") or pt_item.get("generated_at") or "",
+                        "pipe_attributes": dict(p_hdr.get("pipe_attributes") or hdr_res.get("pipe_attributes") or {}),
+                        "codescan_index": scanned_codescan_index,
+                        "codescan_index_count": len(scanned_codescan_index),
+                        "codescan_index_complete": bool(hdr_res.get("codescan_index_complete")),
+                        "codescan_index_checked": True,
+                        "replace_codescan_index": bool(fresh_codescan_index),
+                        "header_verified": True,
+                        "metadata_complete": is_complete,
+                        "attempts": attempts_used,
+                        "retry_history": list(hdr_res.get("retry_history") or []),
+                        "metadata_status": "verified" if is_complete else "partial",
+                    })
+                else:
+                    pt_item.update({
+                        "header_verified": False,
+                        "metadata_complete": False,
+                        "codescan_index_checked": False,
+                        "attempts": attempts_used,
+                        "retry_history": list(hdr_res.get("retry_history") or []),
+                        "metadata_status": "wrong_part_mismatch" if wrong_part_mismatch else "failed",
+                    })
 
                 if is_verified:
                     verified_cnt += 1

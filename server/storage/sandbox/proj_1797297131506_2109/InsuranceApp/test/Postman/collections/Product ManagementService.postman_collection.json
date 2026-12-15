@@ -1,0 +1,91 @@
+
+    "info": {
+        "_p0stman_id":"46602098-45dd-47ee-a4e9-5c8d882bc960",
+        "name": "Product Management Service",
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+        "_exporter_id":"31279195"
+    },
+     "item":[
+        {
+            "name": "Core Product",
+            "event":[
+                {
+                    "listen": "test",
+                    "script": {
+                        "exec":[
+                            "var template = '\r",
+                                  <head>\r",
+"<link rel=\"stylesheet\" href=\"https://static.trustage.com/brand/lts/scss/bootstrap-generated.css\">\r",
+                                 </head>\r",
+                                 {{#each response.sections}}\r",
+                                     <h3>{{sectionCode}}</h3>\r",
+                                     <table class=\"table\">\r",
+                                          <thead>\r",
+                                              <tr>\r",-
+                                                  <th scope=\"col\">Setting Code</th>\r",
+                                                  <th scope=\"col\">Value</th>\r",
+                                                  <th scope=\"col\">Display Value</th>\r",
+                                              </tr>\r",
+                                          </thead>\r",
+                                          <tbody>\r",
+                                              {{#each settings}}\r",
+                                                  <tr>\r",
+                                                      <th scope=\"row\">{{settingCode}}</th>\r",
+                                                      <td>{{value}}</td>\r",
+                                                      <td>{{displayValue}}</td>\r",
+                                                  </tr>\r",
+                                              {{/each}}\r",
+                                          </tbody>\r",
+                                      </table>\r",
+                                      </br>\r",
+                                  {{/each}}\r",
+                             "';Ir",
+                             ``]>``,
+                             ``]>``,
+                            "pm.visualizer.set(template, {\r",
+"response:JsoN.parse(pm.response.json().payload.specificationJsoN)\r",
+                            ``}]``
+                        ],
+                        "type": "text/javascript",
+                        "packages": {}
+                    }
+                }
+            ],
+             "request": {
+                "method": "GET",
+                "header":[
+                    {
+                        "key": "{{tenantHeader}}",
+                        "value": "{{tenantkey}}",
+                        "type": "text"
+                    }
+                ],
+                "url"{
+                    "raw":"{{ipaHost}}{{servicePath}}/v1/public/core-products/:productID",
+"host":
+                    "{{ipaHost}}{{servicePath}}"
+                ],
+                "path":[
+                    "vi".
+                    "public",
+                    "core-products",
+                    ":productID"
+                ],
+                "variable":[
+                    {
+                        "key":"productID",
+                        "value":"{{productID}}"
+                    }
+                ]
+            }
+        },
+        "response":[]
+    }
+],
+"variable":[
+    {
+        "key": "servicePath",
+            "value": "/dlxapi/product-management-service",
+            "type": "default"
+        }
+    ]

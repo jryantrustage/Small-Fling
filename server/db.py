@@ -229,7 +229,11 @@ def init_db():
             ("declared_part_lines", "INTEGER DEFAULT 0"),
             ("declared_part_chars", "INTEGER DEFAULT 0"),
             ("part_header_json", "TEXT DEFAULT '{}'"),
-            ("codescan_index_json", "TEXT DEFAULT '[]'")
+            ("codescan_index_json", "TEXT DEFAULT '[]'"),
+            ("tech_stack_folder", "TEXT DEFAULT ''"),
+            ("stack_part_number", "INTEGER DEFAULT 0"),
+            ("stack_total_parts", "INTEGER DEFAULT 0"),
+            ("category_folder", "TEXT DEFAULT ''"),
         ]
         for col_name, col_def in columns_to_add:
             if col_name not in existing_cols:
@@ -368,9 +372,14 @@ def _infer_bundle_metadata(
     bundle_name: str = "",
     part_number: int = 0,
     total_parts: int = 0,
-    part_file_name: str = ""
+    part_file_name: str = "",
+    tech_stack_folder: str = "",
+    stack_part_number: int = 0,
+    stack_total_parts: int = 0,
+    category_folder: str = "",
 ) -> Dict[str, Any]:
     import re
+    from alignment_engine import split_bundle_and_tech_stack
     raw_name = (name or "").strip()
     raw_desc = (description or "").strip()
     b_id = (bundle_id or "").strip()
@@ -378,6 +387,10 @@ def _infer_bundle_metadata(
     p_num = int(part_number or 0)
     t_parts = int(total_parts or 0)
     p_fn = (part_file_name or "").strip()
+    ts_folder = (tech_stack_folder or "").strip()
+    sp_num = int(stack_part_number or 0)
+    st_parts = int(stack_total_parts or 0)
+    cat_folder = (category_folder or "").strip()
 
     # Check description for "Part X of Y" or "Part X/Y"
     if t_parts <= 0 and raw_desc:
@@ -405,27 +418,52 @@ def _infer_bundle_metadata(
     )
 
     matched_prefix = ""
+    file_part_num = 0
     for cand in candidates:
         clean_cand = re.sub(r"\s*\(Imported\)\s*$", "", cand.strip(), flags=re.IGNORECASE)
         m = part_pattern.match(clean_cand)
         if m:
             matched_prefix = (m.group("prefix") or "").strip(" _-.")
+            file_part_num = int(m.group("part"))
             if p_num <= 0:
-                p_num = int(m.group("part"))
+                p_num = file_part_num
             if t_parts <= 0 and m.group("total"):
                 t_parts = int(m.group("total"))
             if not p_fn:
                 ext = m.group("ext") or ".md"
                 safe_pfx = re.sub(r"\s+", "_", matched_prefix)
-                p_fn = f"{safe_pfx}_part{p_num}{ext}"
+                p_fn = f"{safe_pfx}_part{file_part_num}{ext}"
             break
+
+    # Detect tech-stack subfolder suffix (e.g. DIXUI_impact_typescript-frontend_part1.md -> parent='DIXUI_impact', stack='typescript-frontend')
+    # so ALL tech-stack folders inside a project bundle unify under ONE parent bundle_id & bundle_name!
+    split_src = p_fn or matched_prefix or raw_name or b_name
+    split_info = split_bundle_and_tech_stack(split_src, known_tech_stack=ts_folder or None)
+    detected_stack = split_info.get("tech_stack_folder") or ts_folder
+    parent_from_split = split_info.get("parent_bundle_name") or ""
+    if detected_stack:
+        ts_folder = detected_stack
+        if sp_num <= 0:
+            sp_num = file_part_num or p_num or 1
+        if p_num <= 0:
+            p_num = sp_num
+        if st_parts <= 0 and t_parts > 0:
+            st_parts = t_parts
+        if parent_from_split:
+            # Strip tech-stack suffix from bundle_name / bundle_id so sibling stacks share the same project bundle
+            if not b_name or split_bundle_and_tech_stack(b_name, known_tech_stack=ts_folder).get("tech_stack_folder"):
+                b_name = parent_from_split
+            if b_id:
+                bid_clean = re.sub(r"^bundle_", "", b_id, flags=re.IGNORECASE)
+                if split_bundle_and_tech_stack(bid_clean, known_tech_stack=ts_folder).get("tech_stack_folder"):
+                    b_id = ""
 
     if matched_prefix and not b_name:
         # Normalize triple-repeated typo characters in display name if any (e.g. "commmon" -> "common")
-        b_name = re.sub(r"([a-zA-Z])\1{2,}", r"\1\1", matched_prefix)
+        b_name = re.sub(r"([a-zA-Z])\1{2,}", r"\1\1", parent_from_split or matched_prefix)
 
-    if (matched_prefix or b_name) and not b_id:
-        base_for_slug = b_name or matched_prefix
+    if (matched_prefix or b_name or parent_from_split) and not b_id:
+        base_for_slug = b_name or parent_from_split or matched_prefix
         norm_slug = re.sub(r"([a-zA-Z])\1{2,}", r"\1\1", base_for_slug.lower())
         norm_slug = re.sub(r"[^a-z0-9]+", "_", norm_slug).strip("_")
         if norm_slug:
@@ -443,6 +481,10 @@ def _infer_bundle_metadata(
         "part_number": p_num,
         "total_parts": t_parts,
         "part_file_name": p_fn,
+        "tech_stack_folder": ts_folder,
+        "stack_part_number": sp_num if ts_folder else (p_num if p_num > 0 else 0),
+        "stack_total_parts": st_parts if ts_folder else (t_parts if t_parts > 0 else 0),
+        "category_folder": cat_folder,
         "is_bundle_part": bool(b_id and p_num > 0)
     }
 
@@ -514,7 +556,11 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
         bundle_name=d.get("bundle_name") or "",
         part_number=int(d.get("part_number") or 0),
         total_parts=int(d.get("total_parts") or 0),
-        part_file_name=d.get("part_file_name") or ""
+        part_file_name=d.get("part_file_name") or "",
+        tech_stack_folder=d.get("tech_stack_folder") or str(part_hdr_obj.get("tech_stack_folder") or ""),
+        stack_part_number=int(d.get("stack_part_number") or part_hdr_obj.get("stack_part_number") or 0),
+        stack_total_parts=int(d.get("stack_total_parts") or part_hdr_obj.get("stack_total_parts") or 0),
+        category_folder=d.get("category_folder") or str(part_hdr_obj.get("category_folder") or ""),
     )
     d.update(b_meta)
     return d
@@ -682,7 +728,11 @@ def create_project(
     bundle_name: str = "",
     part_number: int = 0,
     total_parts: int = 0,
-    part_file_name: str = ""
+    part_file_name: str = "",
+    tech_stack_folder: str = "",
+    stack_part_number: int = 0,
+    stack_total_parts: int = 0,
+    category_folder: str = "",
 ) -> Dict[str, Any]:
     now, pid = datetime.now().isoformat(), f"proj_{int(datetime.now().timestamp() * 1000)}_{abs(hash(name)) % 10000}"
     b_meta = _infer_bundle_metadata(
@@ -692,7 +742,11 @@ def create_project(
         bundle_name=bundle_name,
         part_number=part_number,
         total_parts=total_parts,
-        part_file_name=part_file_name
+        part_file_name=part_file_name,
+        tech_stack_folder=tech_stack_folder,
+        stack_part_number=stack_part_number,
+        stack_total_parts=stack_total_parts,
+        category_folder=category_folder,
     )
     with get_connection() as conn:
         c = conn.cursor()
@@ -702,8 +756,9 @@ def create_project(
                 id, name, description, target_total_lines, status, is_active, created_at, updated_at,
                 device_model, device_name, device_serial, target_dpi, display_width, display_height, display_id,
                 lines_per_page, step_size, scroll_padding_lines, arrow_count_init, arrow_count_step, settle_delay_ms, lock_device, hid_config_json,
-                bundle_id, bundle_name, part_number, total_parts, part_file_name
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
+                bundle_id, bundle_name, part_number, total_parts, part_file_name,
+                tech_stack_folder, stack_part_number, stack_total_parts, category_folder
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
             (
                 pid, name.strip(), description.strip(), target_total_lines, "active", 1, now, now,
                 (device_model or "pixel_8").strip().lower(),
@@ -725,7 +780,11 @@ def create_project(
                 b_meta["bundle_name"],
                 b_meta["part_number"],
                 b_meta["total_parts"],
-                b_meta["part_file_name"]
+                b_meta["part_file_name"],
+                b_meta["tech_stack_folder"],
+                b_meta["stack_part_number"],
+                b_meta["stack_total_parts"],
+                b_meta["category_folder"],
             )
         )
         c.execute("INSERT INTO project_telemetry VALUES (?, ?, ?, ?);", (pid, "{}", "{}", now))
@@ -846,6 +905,10 @@ def update_project_bundle_metadata(
     part_number: Optional[int] = None,
     total_parts: Optional[int] = None,
     part_file_name: Optional[str] = None,
+    tech_stack_folder: Optional[str] = None,
+    stack_part_number: Optional[int] = None,
+    stack_total_parts: Optional[int] = None,
+    category_folder: Optional[str] = None,
 ) -> bool:
     import re
     proj = get_project(project_id)
@@ -870,13 +933,18 @@ def update_project_bundle_metadata(
         part_number=eff_pnum,
         total_parts=eff_tparts,
         part_file_name=part_file_name if part_file_name is not None else (proj.get("part_file_name") or ""),
+        tech_stack_folder=tech_stack_folder if tech_stack_folder is not None else (proj.get("tech_stack_folder") or ""),
+        stack_part_number=stack_part_number if stack_part_number is not None else int(proj.get("stack_part_number") or 0),
+        stack_total_parts=stack_total_parts if stack_total_parts is not None else int(proj.get("stack_total_parts") or 0),
+        category_folder=category_folder if category_folder is not None else (proj.get("category_folder") or ""),
     )
     with get_connection() as conn:
         c = conn.cursor()
         c.execute(
             """
             UPDATE projects
-            SET description = ?, bundle_id = ?, bundle_name = ?, part_number = ?, total_parts = ?, part_file_name = ?, updated_at = ?
+            SET description = ?, bundle_id = ?, bundle_name = ?, part_number = ?, total_parts = ?, part_file_name = ?,
+                tech_stack_folder = ?, stack_part_number = ?, stack_total_parts = ?, category_folder = ?, updated_at = ?
             WHERE id = ?;
             """,
             (
@@ -886,6 +954,10 @@ def update_project_bundle_metadata(
                 b_meta["part_number"],
                 b_meta["total_parts"],
                 b_meta["part_file_name"],
+                b_meta["tech_stack_folder"],
+                b_meta["stack_part_number"],
+                b_meta["stack_total_parts"],
+                b_meta["category_folder"],
                 datetime.now().isoformat(),
                 project_id,
             ),
@@ -995,7 +1067,8 @@ def update_project_part_header_details(
 
     if isinstance(header_details.get("codescan_index"), list) and header_details["codescan_index"]:
         try:
-            update_project_codescan_index(project_id, header_details["codescan_index"], merge=True)
+            use_merge = not bool(header_details.get("replace_codescan_index", False))
+            update_project_codescan_index(project_id, header_details["codescan_index"], merge=use_merge)
         except Exception:
             pass
 

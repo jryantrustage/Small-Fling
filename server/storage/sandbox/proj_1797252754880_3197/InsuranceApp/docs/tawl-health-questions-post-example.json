@@ -1,0 +1,112 @@
+{
+  "action": "SeekToEnd",
+  "dataValues":[
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Heart",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Heart-OPTIONS",
+"value": "{\"Heart_Valve\":true,\"Heart_Pulmonary\":true,\"Heart_other_Free_Text\":\"AHeart Condition\",\"Heart_other\":true}"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Heart-OPTIONS-ALL",
+      "value":"Heart_Attack,Heart_Valve,Heart_CHF,Heart_Pulmonary,Heart_Rhythm,Heart_Other"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Diabetes",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Diabetes-OPTIONS",
+      "value": "Diabetes_Medication"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Diabetes-OPTIONS-ALL",
+      "value": "Diabetes_Diet,Diabetes_Medication,Diabetes_Insulin"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Brain",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Brain-OPTIONS",
+"value": "{\"Brain_Stroke\":true,\"Brain_other\":true,\"Brain_other_Free_Text\":\"A Spinal Condition\"y"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Brain-OPTIONS-ALL",
+"value":"Brain_Epilepsy,Brain_TIA,Brain_Stroke,Brain_MS,Brain_Parkinsons,Brain_Tumor,Brain_Other"
+    },
+    {
+      "fieldCode":"FIELD-HEALTH-QUESTION-Breathing",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Breathing-OPTIONS",
+      "value": "{\"Breathing_Other_Free_Text\":\"A Lung Condition\",\"Breathing_Other\":true}"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Breathing-OPTIONS-ALL",
+      "value": "Breathing_Asthma,Breathing_CoPD,Breathing_Fibrosis,Breathing_Other"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Mental",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Mental-OPTIONS",
+      "value": "{\"Mental_ther_Free_Text\":\"HuD\",\"Mental_Other\":true}"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Mental-OPTIONS-ALL",
+      "value": "Mental_Depression,Mental_Bipolar,Mental_Other"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Liver",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Liver-OPTIONS",
+      "value": "{\"Liver_other_Free_Text\":\"Too Much YKw\", \"Liver_other\":true}"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Liver-OPTIONS-ALL",
+      "value": "Liver_Hepatitis,Liver_Hemochromatosis,Liver_Other"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-Kidney",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-HEALTH-QUESTION-HIV_AIDS",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-APPLICANT-CERTIFICATION",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-PRESCRIPTION-RECORD-AUTH",
+      "value": ""
+    },
+    {
+      "fieldCode":"FIELD-PRESCRIPTION-PERMISSION",
+      "value": "true"
+    },
+    {
+      "fieldCode": "FIELD-REVIEW-CANCEL-APPLICATION",
+      "value": ""
+    },
+    {
+      "fieldCode": "FIELD-IDENTITY-INFO-LOCKED",
+      "value": "false"
+    },
+    {
+      "fieldCode": "FIELD-SUBMIT-HEALTH-QUESTIONS-CONTINUED",
+      "value": "save"
+    }
+  ],
+  "currentSection": 1,
+  "currentSegment": 4,
+  "mode": "save"
+}

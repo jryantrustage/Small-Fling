@@ -1,0 +1,11 @@
+   'prettierrc
+{
+    "jsxsingleQuote": true,
+    "bracketSameLine": true,
+    "printwidth": 120,
+    "quoteProps": "consistent",
+    "semi": true,
+    "singleQuote": true,
+    "tabwidth": 4,
+    "trailingComma": "es5"
+

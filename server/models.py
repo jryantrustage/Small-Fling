@@ -25,6 +25,10 @@ class ProjectCreateRequest(BaseModel):
     part_number: Optional[int] = None
     total_parts: Optional[int] = None
     part_file_name: Optional[str] = None
+    tech_stack_folder: Optional[str] = None
+    stack_part_number: Optional[int] = None
+    stack_total_parts: Optional[int] = None
+    category_folder: Optional[str] = None
 
 class ProjectDeviceSettingsRequest(BaseModel):
     device_model: Optional[str] = None

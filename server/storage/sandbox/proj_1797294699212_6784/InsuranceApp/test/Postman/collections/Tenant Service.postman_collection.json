@@ -1,0 +1,42 @@
+{
+    "info": {
+        "_postman_id":"0954d8bc-680e-489d-a994-2f9dcbbe2249",
+        "name": "Tenant Service",
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+        "_exporter_id":"31279195"
+    },
+"item":[
+    {
+        "name":"Tenant Info",-
+        "request": {
+            "method": "GET",
+            "header":[],
+            "url":{
+                "raw":"{{ipaHost}}{{servicePath}}/v1/public/tenants/:tenantID",
+                "host":[
+                    "{{ipaHost}}{{servicePath}}"
+                ],
+                "path":[
+                    ``>;``,
+                    "public",
+                    "tenants",
+                    ":tenantID"
+                ],
+                "variable":[
+                    {
+                        "key": "tenantID",
+                        "value": "{{tenantKey}}"
+                    }
+                     ]
+                }
+            },
+             "response":
+        }
+    ],
+     "variable":[
+        {
+            "key": "servicePath",
+            "value": "/dlxapi/tenant-service",
+             "type": "default"
+        }
+    ]

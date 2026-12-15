@@ -1,0 +1,134 @@
+{
+    "info": {
+        "_postman_id":"46fd4c3d-c5c7-405a-a26b-6f36cadc83fd",
+        "name": "Consumer Application Service",
+        "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+        "_exporter_id":"31279195"
+    },
+    "item":[
+        {
+            "name":"Vi",
+            "item":[
+                {
+                    "name": "Create App",
+                    "request": {
+                        "method": "PosT",
+                        "header":[
+                            {
+                                 "key": "ocp-Apim-Subscription-Key",
+                                 "value": "{{gatewaySubscriptionKey}}",
+                                 "type": "text"
+                            }
+                        ],
+                        "body":{
+                             "mode": "raw",
+"raw": "{\r\n \"productCode\": \"2016 SITERM80\",\r\n\"coverageAmount\": {"15ooo\",\r\n \"channel\": \"Web\",\r\n {"externalTrackingId\": \"\",\r\n\"billingMethod\": \"ACH\",\r\n\"billingFrequency\":\"Monthly\",\r\n\"applicant\": {\r\n\"state\": \"IA\",\r\n\"postalCode\": \"5ooo8\",\r\n\"gender\": \"Male\",\r\n \"date0fBirth\": \"1982-12-29\"\r\n{,\r\n\"partner\": {\r\n\"contractNumber\":\"04814564\"\r\n},\r\n\"creditUnion\": {\r\n\"contractNumber\": {"04502863\"\r\(n {\r\n}",
+                             "options": {
+                                 "raw": {
+                                     "language": "json"
+                                 }
+                            }
+                        },
+                        "url":{
+                             "raw":"{{baseUrllAH}}{{servicePath}}/v1/applications",
+                             "host":[
+                                 "{{baseUrllAH}}{{servicePath}}"
+                             ],
+                             "path":[
+                                 "v".
+                                 "applications"
+                             ]
+                        }
+                    },
+                     "response": []
+                }
+            ]
+        }
+    ],
+    "auth":{
+        "type": "oauth2",
+        "oauth2":[
+            {
+                "key": "tokenRequestParams",
+                "value":[
+                    {
+                        "key": "{{gatewaySubscriptionHeader}}",
+                        "value": "{{gatewaySubscriptionkey}}",
+                        "enabled": true,
+                        "send_as": "request_body"
+                    }
+                ],
+                "type": "any"
+            },
+            {
+                "key":"client_authentication",
+                "value": "body",
+                "type": "string"
+            },
+            {
+                "key": "scope",
+                "value": "openid profile address email",
+                "type": "string"
+            },
+            {
+                "key": "password",
+                "value": "{{vault:cmg_password}}",
+                "type": "string"
+            },
+            {
+                "key": "username",
+                "value": "{{vault:cmg_username}}",
+                "type": "string"
+            },
+            {
+                "key": "accessTokenUrl",
+                "value": "{{oauthBearerTokenUrl}}",
+                "type": "string"
+            },
+            {
+                "key": "grant_type",
+                "value": "password_credentials",
+                "type":"string"
+            },
+            {
+                "key": "tokenName",
+                "value": "FICUS Token",
+                "type": "string"
+            },
+            {
+                "key": "addTokenTo",
+                "value": "header",
+                "type": "string"
+            }
+        ]
+    },
+    "event":[
+        {
+            "listen": "prerequest",
+            "script": {
+                "type": "text/javascript",
+                "packages": {},
+                "exec":[
+                    ````
+                ]
+            }
+        },
+        {
+            "listen": "test",
+            "script":{
+                "type": "text/javascript",
+                "packages": {},
+                "exec":[
+                    ````
+                ]
+            }
+        }
+    ],
+    "variable":[
+        {
+            "key":"servicePath",
+            "value": "/consumerapplicationservice-demo",
+            "type": "default"
+        }
+    ]
+}

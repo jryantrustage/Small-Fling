@@ -17,6 +17,7 @@ from dag_nodes.file_marker_detect_node import FileMarkerDetectNode
 from dag_nodes.document_assemble_node import DocumentAssembleNode
 from dag_nodes.part_metadata_scan_node import PartMetadataScanNode
 from dag_nodes.markdown_tag_parser_node import (
+    estimate_max_markdown_lines_for_part,
     parse_codescan_index_entries,
     parse_codescan_start_attributes,
     parse_directory_structure_tree,
@@ -461,3 +462,325 @@ def test_p0_part_metadata_scan_preemptively_persists_codescan_index(tmp_path, mo
         state.multipart_bundle_state.clear()
         state.multipart_bundle_state.update(orig_mp)
         state.dag_state["nodes"] = orig_dag_nodes
+
+
+def test_parse_dixui_ocr_noisy_codescan_index_ignores_directory_structure_and_repairs_pipes():
+    """
+    Regression test using real OCR-degraded DIXUI markdown screenshots:
+    - `## Directory Structure (Part 1 of 13)` lines with `[L41-L50]` must be completely ignored.
+    - `estimate_max_markdown_lines_for_part(223, 7)` preserves Part 1's actual markdown span (up to L321)
+      while rejecting cross-part/cross-bundle leaks (e.g. L435, L564, L1030-L1065).
+    - OCR pipe corruptions (`I 19 I` -> #19 NOT #119, `1 18 1` -> #18, `11911 1327` -> 1191..1327,
+      `128631` -> 2863, `7501` -> 750) and left-clipped `#` numbers (`#9..#11` before `#12`) parse cleanly,
+      while truncated bottom-edge rows without bytes are rejected.
+    """
+    # 1. Directory Structure above CODESCAN_INDEX must yield 0 index entries
+    dir_only_lines = [
+        "# DIXUI - TypeScript (Frontend) (Part 1 of 13)",
+        "> Part: **1 of 13** | Files in this part: **7** (Total files: **543**)",
+        "> Part Size: **8.1 KB** | Lines: **223** | Characters: **8,297**",
+        "## Directory Structure (Part 1 of 13)",
+        "```",
+        ".",
+        "├── .storybook/",
+        "│   ├── fonts.d.ts [L41-L50]",
+        "│   ├── main.js [L56-L80]",
+        "│   ├── preview.jsx [L86-L209]",
+        "│   └── tsconfig.json [L215-L227]",
+        "├── public/img/",
+        "│   └── trustage-favicon.svg [L233-L273]",
+        "├── public/no-cache/",
+        "│   └── web.config [L311-L321]",
+        "└── public/no-cache/js/",
+        "    └── appConfig.js [L279-L305]",
+    ]
+    dir_res = parse_codescan_index_entries(dir_only_lines, allow_unbracketed_rows=True)
+    assert dir_res["entries"] == []
+    assert dir_res["in_directory_structure_only"] is True
+
+    # 2. Markdown upper-bound keeps all 7 real Part 1 files (L41..L321) and rejects Part 3 / InsuranceApp leaks
+    p1_bound = estimate_max_markdown_lines_for_part(declared_lines=223, files_in_part=7)
+    assert p1_bound >= 321
+    assert p1_bound < 435
+
+    part1_with_leaks = [
+        "<!-- CODESCAN_INDEX_START -->",
+        "| # | Path | Start Line | End Line | Lines | Bytes |",
+        "|---:|---|---:|---:|---:|---:|",
+        "| 1 | `DIXUI\\.storybook\\fonts.d.ts` | 41 | 50 | 6 | 190 |",
+        "| 6 | `DIXUI\\public\\no-cache\\js\\appConfig.js` | 279 | 305 | 23 | 710 |",
+        "| 7 | `DIXUI\\public\\no-cache\\web.config` | 311 | 321 | 7 | 280 |",
+        "| 19 | `DIXUI\\src\\services\\ProductService.ts` | 1030 | 1065 | 32 | 1151 |",
+        "<!-- CODESCAN_INDEX_END -->",
+    ]
+    p1_res = parse_codescan_index_entries(part1_with_leaks, max_part_lines=p1_bound)
+    assert [e["short_name"] for e in p1_res["entries"]] == ["fonts.d.ts", "appConfig.js", "web.config"]
+
+    # 3. Real OCR-noisy DIXUI Part 3 rows (corrupted pipes, glued pipe-1s, left-clipped #9..#11, truncated #20)
+    noisy_part3_viewport = [
+        "<!-- CODESCAN_INDEX_START -->",
+        "| # | Path | Start Line | End Line | Lines | Bytes |",
+        "|---:|---|---:|---:|---:|---:|",
+        "  'DIXUI\\public\\google2157d6be827930aa.html' | 125 | 129 | 1 | 53 |",
+        "  'DIXUI\\public\\manifest.json' | 135 | 164 | 26 | 517 |",
+        "  'DIXUI\\public\\robots.txt' | 170 | 177 | 4 | 72 |",
+        "I 12 I 'DIXUI\\public\\systemMaint.html' | 183 | 259 | 73 | 2498 |",
+        "1 13 1 'DIXUI\\src\\services\\InsuranceAppService.test.ts' I 265 I 5541 286 | 12798 |",
+        "1 14 1 'DIXUI\\src\\services\\ProductService.test.ts' | 560 | 608 | 451 1904 |",
+        "1 15 1 'DIXUI\\src\\services\\TenantService.test.ts' | 614 | 686 | 69 128631",
+        "1 18 1 'DIXUI\\src\\services\\LoanManagementService.ts' 1 1006 1 1024 1 15 1 609 1",
+        "I 19 I 'DIXUI\\src\\services\\ProductService.ts' | 1030 | 1065 | 32 1 1151 |",
+        "1 20 1 'DIXUI\\src\\services\\ResourceManagementService.ts' | 1071 | 1095 | 21 | 7501",
+        "1 23 'DIXUI\\src\\AgentApprovalModal.test.tsx' 1 11911 1327 1 133 1 4632 1",
+        "1 24 'DIXUI\\src\\TruncatedBottomRow.tsx' | 1333 | 1429 | 93",  # missing Bytes -> must be dropped
+    ]
+    p3_res = parse_codescan_index_entries(noisy_part3_viewport, allow_unbracketed_rows=True)
+    by_name = {e["short_name"]: e for e in p3_res["entries"]}
+    assert "TruncatedBottomRow.tsx" not in by_name
+    assert len(by_name) == 11
+    # Left-clipped #9..#11 backfilled from #12
+    assert by_name["google2157d6be827930aa.html"]["file_number"] == 9
+    assert by_name["manifest.json"]["file_number"] == 10
+    assert by_name["robots.txt"]["file_number"] == 11
+    assert by_name["systemMaint.html"]["file_number"] == 12
+    # Glued pipe-1 repairs on end_line, lines, start_line, bytes, and file_number
+    assert (by_name["InsuranceAppService.test.ts"]["start_line"], by_name["InsuranceAppService.test.ts"]["end_line"], by_name["InsuranceAppService.test.ts"]["lines"]) == (265, 554, 286)
+    assert (by_name["ProductService.test.ts"]["start_line"], by_name["ProductService.test.ts"]["end_line"], by_name["ProductService.test.ts"]["lines"], by_name["ProductService.test.ts"]["size"]) == (560, 608, 45, 1904)
+    assert (by_name["TenantService.test.ts"]["file_number"], by_name["TenantService.test.ts"]["size"]) == (15, 2863)
+    assert (by_name["LoanManagementService.ts"]["file_number"], by_name["LoanManagementService.ts"]["start_line"], by_name["LoanManagementService.ts"]["end_line"]) == (18, 1006, 1024)
+    assert (by_name["ProductService.ts"]["file_number"], by_name["ProductService.ts"]["start_line"], by_name["ProductService.ts"]["end_line"], by_name["ProductService.ts"]["size"]) == (19, 1030, 1065, 1151)
+    assert (by_name["ResourceManagementService.ts"]["file_number"], by_name["ResourceManagementService.ts"]["size"]) == (20, 750)
+    assert (by_name["AgentApprovalModal.test.tsx"]["file_number"], by_name["AgentApprovalModal.test.tsx"]["start_line"], by_name["AgentApprovalModal.test.tsx"]["end_line"], by_name["AgentApprovalModal.test.tsx"]["size"]) == (23, 1191, 1327, 4632)
+
+
+def test_part_identity_gate_refuses_cross_part_pollution_and_replaces_stale_index(tmp_path, monkeypatch):
+    """
+    Verifies:
+    1. `scan_part_codescan_index_pages` immediately aborts when on-screen title bar / header shows
+       Part 3 while scanning Part 1 (`wrong_part_detected=True`, `codescan_index=[]`).
+    2. `PartMetadataScanNode` refuses to overwrite Part 1 when Teams opens the wrong part
+       (`wrong_part_opened=True`), and when Part 1 IS verified later, `replace_codescan_index=True`
+       cleanly replaces stale cross-part entries in SQLite (`merge=False`).
+    """
+    from services import bundle_timing_telemetry as btt
+    from services.ui_automator_service import scan_part_codescan_index_pages
+
+    monkeypatch.setattr(btt, "TIMELINES_DIR", tmp_path / "bundle_scan_timelines")
+    monkeypatch.setattr(btt, "TIMING_LOG_FILE", tmp_path / "logs" / "bundle_timing.log")
+    monkeypatch.setattr(btt, "_TIMELINES_CACHE", {})
+    monkeypatch.setattr(btt, "_LAST_ACTIVE_BUNDLE_ID", "")
+
+    test_db_path = tmp_path / "test_identity_gate.db"
+    monkeypatch.setattr(db, "DB_PATH", test_db_path)
+    db.init_db()
+
+    # 1. Direct gate test on scan_part_codescan_index_pages
+    wrong_part_res = asyncio.run(
+        scan_part_codescan_index_pages(
+            serial="mock-device",
+            expected_part_number=1,
+            expected_file_name="DIXUI_impact_typescript-frontend_part1.md",
+            initial_extract={
+                "actual_part_number": 3,
+                "detected_title_bar_part": 3,
+                "detected_title_bar_file_name": "DIXUI_impact_typescript-frontend_part3.md",
+                "codescan_index_entries": [
+                    {"file_number": 19, "short_name": "ProductService.ts", "start_line": 1030, "end_line": 1065, "lines": 32, "size": 1151}
+                ],
+            },
+        )
+    )
+    assert wrong_part_res["wrong_part_detected"] is True
+    assert wrong_part_res["actual_part_number"] == 3
+    assert wrong_part_res["codescan_index"] == []
+
+    # 2. Seed polluted Part 1 project in SQLite with stale Part 3 entry (#119 ProductService.ts)
+    proj = db.create_project("DIXUI_impact_typescript-frontend_part1", "DIXUI part 1", target_total_lines=223)
+    pid = proj["id"]
+    db.update_project_bundle_metadata(
+        pid,
+        bundle_id="bundle_dixui",
+        bundle_name="DIXUI_impact_typescript-frontend",
+        part_number=1,
+        total_parts=13,
+        part_file_name="DIXUI_impact_typescript-frontend_part1.md",
+    )
+    stale_part3_entry = [
+        {
+            "file_number": 119,
+            "path": "DIXUI\\src\\services\\ProductService.ts",
+            "normalized_path": "DIXUI/src/services/ProductService.ts",
+            "short_name": "ProductService.ts",
+            "start_line": 1030,
+            "end_line": 1065,
+            "lines": 32,
+            "size": 1151,
+            "verification_status": "pending",
+        }
+    ]
+    db.update_project_codescan_index(pid, stale_part3_entry, merge=False)
+
+    orig_mp = dict(state.multipart_bundle_state)
+    orig_dag_nodes = dict(state.dag_state.get("nodes", {}))
+    try:
+        state.multipart_bundle_state.update({
+            "is_multipart": True,
+            "bundle_id": "bundle_dixui",
+            "base_prefix": "DIXUI_impact_typescript-frontend",
+            "current_part": 1,
+            "total_parts": 1,
+            "predetermined_parts": [
+                {"part_number": 1, "file_name": "DIXUI_impact_typescript-frontend_part1.md"},
+            ],
+        })
+
+        # Phase A: Teams stubbornly opens Part 3 instead of Part 1 -> PartMetadataScanNode must SKIP & NOT save Part 3 files
+        async def _wrong_open(**kwargs):
+            return {
+                "status": "wrong_part_opened",
+                "success": False,
+                "wrong_part_opened": True,
+                "actual_part_number": 3,
+                "opened_file_name": "DIXUI_impact_typescript-frontend_part3.md",
+                "actions": ["Wrong part opened"],
+            }
+
+        pms = PartMetadataScanNode()
+        bb_wrong = DagBlackboard(
+            active_serial="REAL-SERIAL-123",
+            display_id=2,
+            payload={"force_run": True, "force_rescan_verified": True, "reopen_target_part": False},
+            config={"scan_codescan_index": True, "reopen_target_part": False},
+        )
+        with patch("services.ui_automator_service.open_specific_bundle_part_in_teams", side_effect=_wrong_open), \
+             patch("services.ui_automator_service.inspect_part_header_with_retry", new=AsyncMock(side_effect=AssertionError("Must not scan wrong part!"))), \
+             patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            asyncio.run(pms.execute_core(bb_wrong))
+
+        p1_mp_after_wrong = state.multipart_bundle_state["predetermined_parts"][0]
+        assert p1_mp_after_wrong["metadata_status"] == "wrong_part_mismatch"
+        assert p1_mp_after_wrong["header_verified"] is False
+
+        # Phase B: Verified Part 1 scan succeeds -> replaces stale #119 ProductService.ts cleanly in SQLite!
+        real_p1_entries = [
+            {"file_number": 1, "path": "DIXUI\\.storybook\\fonts.d.ts", "normalized_path": "DIXUI/.storybook/fonts.d.ts", "short_name": "fonts.d.ts", "start_line": 41, "end_line": 50, "lines": 6, "size": 190},
+            {"file_number": 7, "path": "DIXUI\\public\\no-cache\\web.config", "normalized_path": "DIXUI/public/no-cache/web.config", "short_name": "web.config", "start_line": 311, "end_line": 321, "lines": 7, "size": 280},
+        ]
+
+        async def _good_open(**kwargs):
+            return {
+                "status": "success",
+                "success": True,
+                "wrong_part_opened": False,
+                "actual_part_number": 1,
+                "opened_file_name": "DIXUI_impact_typescript-frontend_part1.md",
+                "actions": [],
+            }
+
+        async def _good_hdr(**kwargs):
+            return {
+                "success": True,
+                "metadata_complete": True,
+                "wrong_part_mismatch": False,
+                "actual_part_number": 1,
+                "attempts": 1,
+                "part_header": {
+                    "has_part_header": True,
+                    "metadata_complete": True,
+                    "file_name": "DIXUI_impact_typescript-frontend_part1.md",
+                    "part_number": 1,
+                    "total_parts": 1,
+                    "files_in_part": 7,
+                    "total_project_files": 543,
+                    "part_size_kb": 8.1,
+                    "part_size_bytes": 8297,
+                    "declared_lines": 223,
+                    "declared_chars": 8297,
+                    "pipe_attributes": {"Part": "1 of 13", "Files in this part": "7"},
+                },
+                "codescan_index": real_p1_entries,
+                "codescan_index_complete": True,
+            }
+
+        bb_good = DagBlackboard(
+            active_serial="REAL-SERIAL-123",
+            display_id=2,
+            payload={"force_run": True, "force_rescan_verified": True, "reopen_target_part": False},
+            config={"scan_codescan_index": True, "reopen_target_part": False},
+        )
+        with patch("services.ui_automator_service.open_specific_bundle_part_in_teams", side_effect=_good_open), \
+             patch("services.ui_automator_service.inspect_part_header_with_retry", side_effect=_good_hdr), \
+             patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            asyncio.run(pms.execute_core(bb_good))
+
+        reloaded_p1 = db.get_project(pid)
+        short_names = [e["short_name"] for e in reloaded_p1["codescan_index"]]
+        assert short_names == ["fonts.d.ts", "web.config"]
+        assert "ProductService.ts" not in short_names
+    finally:
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
+        state.dag_state["nodes"] = orig_dag_nodes
+
+
+def test_load_persisted_state_isolates_codescan_index_across_project_switches(tmp_path, monkeypatch):
+    """
+    Switching active projects via `state.load_persisted_state()` must clear stale
+    `codescan_index` / `codescan_index_summary` and stamp `codescan_index_project_id`
+    so one part's files can never bleed into another part in telemetry or the sidebar.
+    """
+    test_db_path = tmp_path / "test_state_isolation.db"
+    monkeypatch.setattr(db, "DB_PATH", test_db_path)
+    db.init_db()
+
+    p1 = db.create_project("DIXUI_part1.md", "Part 1", target_total_lines=223)
+    p2 = db.create_project("DIXUI_part2.md", "Part 2", target_total_lines=500)
+    p3 = db.create_project("DIXUI_part3.md", "Part 3", target_total_lines=8987)
+
+    db.update_project_codescan_index(
+        p1["id"],
+        [{"file_number": 1, "short_name": "fonts.d.ts", "path": "DIXUI/.storybook/fonts.d.ts", "start_line": 41, "end_line": 50, "lines": 6, "size": 190}],
+        merge=False,
+    )
+    db.update_project_codescan_index(
+        p3["id"],
+        [{"file_number": 19, "short_name": "ProductService.ts", "path": "DIXUI/src/services/ProductService.ts", "start_line": 1030, "end_line": 1065, "lines": 32, "size": 1151}],
+        merge=False,
+    )
+
+    orig_tel = dict(state.latest_telemetry)
+    orig_orch = dict(state.orchestration_state)
+    orig_doc = dict(state.document_lines)
+    orig_frames = dict(state.captured_frames)
+    orig_mp = dict(state.multipart_bundle_state)
+    try:
+        db.activate_project(p3["id"])
+        state.load_persisted_state()
+        assert state.latest_telemetry["codescan_index_project_id"] == p3["id"]
+        assert [e["short_name"] for e in state.latest_telemetry["codescan_index"]] == ["ProductService.ts"]
+
+        # Switch to Part 2 (which has NO codescan_index yet) -> must clear Part 3's index completely!
+        db.activate_project(p2["id"])
+        state.load_persisted_state()
+        assert state.latest_telemetry["codescan_index_project_id"] == p2["id"]
+        assert state.latest_telemetry["codescan_index"] == []
+        assert state.orchestration_state["codescan_index"] == []
+
+        # Switch to Part 1 -> must show ONLY Part 1's index!
+        db.activate_project(p1["id"])
+        state.load_persisted_state()
+        assert state.latest_telemetry["codescan_index_project_id"] == p1["id"]
+        assert [e["short_name"] for e in state.latest_telemetry["codescan_index"]] == ["fonts.d.ts"]
+    finally:
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+        state.document_lines._suppress_tracking = True
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.document_lines._suppress_tracking = False
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)

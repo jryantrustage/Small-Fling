@@ -1,0 +1,16 @@
+
+    "compileroptions": {
+        "module":"nodenext",
+        "esModuleInterop": true,
+        "target": "es6",
+        "noImplicitAny": false,
+        "moduleResolution": "nodenext",
+        "resolveJsonModule": true,
+        "sourceMap": true,
+        "outDir": "./dist",
+        "rootDir":".",
+        "emitDecoratorMetadata": true,
+"experimentalDecorators": true,
+        "forceConsistentCasingInFileNames": true,
+        "skipLibCheck": true
+    }, }

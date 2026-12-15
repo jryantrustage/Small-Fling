@@ -46,10 +46,140 @@ def normalize_bundle_identifier_ocr(raw_name: str) -> str:
     return s
 
 
-def parse_multipart_markdown_filename(file_name: Optional[str], top_tokens: Optional[list] = None) -> Dict[str, Any]:
+ONEDRIVE_MARKDOWNS_ROOT_NAME = "Markdowns"
+KNOWN_MARKDOWN_CATEGORY_FOLDERS = ("FICUS_Platform", "internal_Open_source")
+
+_TECH_STACK_KEYWORDS = frozenset({
+    "frontend", "backend", "config", "shared", "typescript", "javascript",
+    "react", "angular", "vue", "svelte", "nextjs", "dotnet", "csharp",
+    "python", "java", "kotlin", "scala", "golang", "go", "rust", "php", "ruby",
+    "sql", "database", "db", "data", "infra", "infrastructure", "devops", "iac",
+    "docker", "k8s", "kubernetes", "terraform", "bicep", "helm", "ci", "cd",
+    "mobile", "android", "ios", "flutter", "api", "web", "ui", "styles", "css",
+    "scss", "html", "docs", "documentation", "test", "tests", "testing", "e2e",
+    "scripts", "build", "tools", "tooling", "other", "misc", "core", "common",
+    "lib", "libs", "library", "services", "service", "worker", "workers",
+    "functions", "lambda", "cloud", "azure", "aws", "gcp", "static", "assets",
+    "security", "auth", "ml", "ai", "graphql", "grpc", "messaging", "events",
+    "node", "express", "spring", "fastapi", "django", "flask", "blazor",
+})
+
+_RE_TIMESTAMP_LIKE = re.compile(r"\d{2}[-_]\d{2}[-_]\d{2}", re.IGNORECASE)
+_RE_TRAILING_KEBAB_STACK = re.compile(
+    r"^(?P<parent>.+?)_(?P<stack>[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+)$",
+    re.IGNORECASE,
+)
+
+
+def normalize_folder_match_key(raw_name: Optional[str]) -> str:
     """
-    Detects whether a markdown filename belongs to a multi-part bundle (e.g., `..._part1.md`, `..._part2.md`).
-    Extracts the base bundle prefix, current part index, next part index, and total parts (if visible in header).
+    Canonical case/separator-insensitive folder/bundle match key so:
+      - 'FICUS_Platform' == 'Ficus_Platform' == 'ficus-platform'
+      - 'internal_Open_source' == 'internal-open-source'
+      - 'DIXUI_Impact' == 'DIXUI_impact'
+      - 'typescript-frontend' == 'typescript_frontend'
+    """
+    s = (raw_name or "").strip()
+    if not s:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
+
+
+def is_likely_tech_stack_folder_name(folder_name: Optional[str]) -> bool:
+    """
+    Returns True if `folder_name` looks like an Analyzer tech-stack subfolder
+    (e.g. 'typescript-frontend', 'shared-config', 'csharp-backend', 'infra-devops').
+    Rejects date/timestamp slugs like '26-11-05-9-43pm' and category roots.
+    """
+    raw = (folder_name or "").strip()
+    if not raw or "." in raw or _RE_TIMESTAMP_LIKE.search(raw):
+        return False
+    norm_key = normalize_folder_match_key(raw)
+    if norm_key in {normalize_folder_match_key(c) for c in KNOWN_MARKDOWN_CATEGORY_FOLDERS} | {"markdowns", "onedrive"}:
+        return False
+    # Tech-stack folders emitted by Analyzer are kebab-case or snake-case containing domain keywords
+    tokens = [t for t in re.split(r"[-_\s]+", raw.lower()) if t]
+    if len(tokens) < 2:
+        return False
+    return any(tok in _TECH_STACK_KEYWORDS for tok in tokens)
+
+
+def split_bundle_and_tech_stack(
+    raw_name: Optional[str],
+    known_tech_stack: Optional[str] = None,
+) -> Dict[str, str]:
+    """
+    Separates a tech-stack-scoped Analyzer markdown filename/prefix into its unified
+    parent project bundle name and tech-stack subfolder name:
+      - 'DIXUI_impact_typescript-frontend_part1.md'
+          -> parent_bundle_name='DIXUI_impact', tech_stack_folder='typescript-frontend', full_prefix='DIXUI_impact_typescript-frontend'
+      - 'DIXUI_impact_shared-config_part1.md'
+          -> parent_bundle_name='DIXUI_impact', tech_stack_folder='shared-config', full_prefix='DIXUI_impact_shared-config'
+      - 'DIXUI_impact_shared-config.md'
+          -> parent_bundle_name='DIXUI_impact', tech_stack_folder='shared-config', full_prefix='DIXUI_impact_shared-config'
+      - 'DIXUI_impact_26-11-05-9-43pm_part5.md' (legacy flat timestamped bundle)
+          -> parent_bundle_name='DIXUI_impact_26-11-05-9-43pm', tech_stack_folder='', full_prefix='DIXUI_impact_26-11-05-9-43pm'
+      - 'InsuranceApp_impact_part7.md' (legacy flat bundle)
+          -> parent_bundle_name='InsuranceApp_impact', tech_stack_folder='', full_prefix='InsuranceApp_impact'
+    """
+    s = normalize_bundle_identifier_ocr(raw_name or "").strip()
+    if not s:
+        return {"parent_bundle_name": "", "tech_stack_folder": "", "full_prefix": ""}
+
+    stem = re.sub(r"\.(?:md|markdown|txt)$", "", s, flags=re.IGNORECASE).strip()
+    stem = re.sub(
+        r"[_\-\s]*(?:\(\s*)?(?:part|pt)[_\-\s#]*\d+(?:\s*(?:of|\.\.|\/)\s*\d+)?(?:\s*\))?$",
+        "",
+        stem,
+        flags=re.IGNORECASE,
+    ).strip("_- ")
+
+    # 1. Explicit known_tech_stack match (exact suffix match, case/sep-insensitive)
+    known = (known_tech_stack or "").strip()
+    if known:
+        known_key = normalize_folder_match_key(known)
+        if known_key:
+            # Match trailing `_<known>` or `-<known>` preserving original parent casing
+            escaped_parts = [re.escape(p) for p in re.split(r"[-_\s]+", known) if p]
+            if escaped_parts:
+                pat = re.compile(
+                    r"^(?P<parent>.+?)[_\-\s]+(?P<stack>" + r"[-_\s]+".join(escaped_parts) + r")$",
+                    re.IGNORECASE,
+                )
+                m_known = pat.match(stem)
+                if m_known and (m_known.group("parent") or "").strip("_- "):
+                    return {
+                        "parent_bundle_name": m_known.group("parent").strip("_- "),
+                        "tech_stack_folder": known,
+                        "full_prefix": stem,
+                    }
+
+    # 2. Automatic detection of trailing kebab-case tech-stack suffix (e.g. `_typescript-frontend`, `_shared-config`)
+    m_kebab = _RE_TRAILING_KEBAB_STACK.match(stem)
+    if m_kebab:
+        cand_parent = (m_kebab.group("parent") or "").strip("_- ")
+        cand_stack = (m_kebab.group("stack") or "").strip("_- ")
+        if cand_parent and is_likely_tech_stack_folder_name(cand_stack):
+            return {
+                "parent_bundle_name": cand_parent,
+                "tech_stack_folder": cand_stack.lower(),
+                "full_prefix": stem,
+            }
+
+    return {"parent_bundle_name": stem, "tech_stack_folder": known, "full_prefix": stem}
+
+
+def parse_multipart_markdown_filename(
+    file_name: Optional[str],
+    top_tokens: Optional[list] = None,
+    tech_stack_folder: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Detects whether a markdown filename belongs to a multi-part bundle (e.g., `..._part1.md`, `..._part2.md`)
+    or a tech-stack-scoped bundle file (e.g., `DIXUI_impact_typescript-frontend_part1.md`,
+    `DIXUI_impact_shared-config_part1.md`, or single-part `DIXUI_impact_shared-config.md`).
+    Extracts the file-level `base_prefix`, unified `parent_bundle_name`, `tech_stack_folder`,
+    folder-local `stack_part_number`, current part index, next part index, and total parts.
     """
     raw_name = (file_name or "").strip()
     if not raw_name:
@@ -57,7 +187,10 @@ def parse_multipart_markdown_filename(file_name: Optional[str], top_tokens: Opti
             "is_multipart": False,
             "file_name": "",
             "base_prefix": "",
+            "parent_bundle_name": "",
+            "tech_stack_folder": "",
             "part_number": None,
+            "stack_part_number": None,
             "next_part_number": None,
             "next_file_name": None,
             "total_parts": None
@@ -88,14 +221,21 @@ def parse_multipart_markdown_filename(file_name: Optional[str], top_tokens: Opti
                     pass
 
     if not m:
+        stem_no_ext = re.sub(r'\.(md|markdown)$', '', norm_name, flags=re.IGNORECASE)
+        split_info = split_bundle_and_tech_stack(stem_no_ext, known_tech_stack=tech_stack_folder)
+        detected_stack = split_info["tech_stack_folder"]
+        parent_b = split_info["parent_bundle_name"] or stem_no_ext
         return {
             "is_multipart": False,
             "file_name": norm_name,
-            "base_prefix": re.sub(r'\.(md|markdown)$', '', norm_name, flags=re.IGNORECASE),
-            "part_number": None,
+            "base_prefix": stem_no_ext,
+            "parent_bundle_name": parent_b,
+            "tech_stack_folder": detected_stack,
+            "part_number": 1 if detected_stack else None,
+            "stack_part_number": 1 if detected_stack else None,
             "next_part_number": None,
             "next_file_name": None,
-            "total_parts": total_parts
+            "total_parts": total_parts or (1 if detected_stack else None),
         }
 
     prefix = normalize_bundle_identifier_ocr(m.group("prefix").rstrip("_- ("))
@@ -110,11 +250,15 @@ def parse_multipart_markdown_filename(file_name: Optional[str], top_tokens: Opti
     if total_parts is not None and next_part_num > total_parts:
         next_file_name = None
 
+    split_info = split_bundle_and_tech_stack(prefix, known_tech_stack=tech_stack_folder)
     return {
         "is_multipart": True,
         "file_name": clean_file_name,
         "base_prefix": prefix,
+        "parent_bundle_name": split_info["parent_bundle_name"] or prefix,
+        "tech_stack_folder": split_info["tech_stack_folder"],
         "part_number": part_num,
+        "stack_part_number": part_num,
         "next_part_number": next_part_num if (total_parts is None or next_part_num <= total_parts) else None,
         "next_file_name": next_file_name,
         "total_parts": total_parts

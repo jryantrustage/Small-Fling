@@ -1,0 +1,141 @@
+{
+  "bundle_id": "bundle_dixui_typescript_frontend",
+  "bundle_name": "DIXUI - TypeScript (Frontend)",
+  "total_parts": 2,
+  "status": "running",
+  "bundle_started_at_ms": 1797296909258,
+  "bundle_started_at_iso": "2026-12-14T17:08:29.258",
+  "bundle_ended_at_ms": null,
+  "bundle_ended_at_iso": null,
+  "updated_at_ms": 1797299197990,
+  "updated_at_iso": "2026-12-14T17:46:37.990",
+  "parts": {
+    "1": {
+      "part_number": 1,
+      "file_name": "DIXUI - TypeScript (Frontend)_part1.md",
+      "project_id": "",
+      "status": "pending",
+      "part_started_at_ms": null,
+      "part_started_at_iso": null,
+      "part_ended_at_ms": null,
+      "part_ended_at_iso": null,
+      "total_active_ms": 0,
+      "total_delay_ms": 1395237,
+      "loop_count": 0,
+      "successful_loops": 0,
+      "failed_loops": 0,
+      "slow_loops": 0,
+      "issue_count": 1,
+      "last_line": 0,
+      "target_lines": 0,
+      "sessions": [],
+      "processes": [
+        {
+          "process_name": "P0_PART_METADATA_SCAN",
+          "part_number": 1,
+          "file_name": "DIXUI - TypeScript (Frontend)_part1.md",
+          "project_id": "",
+          "started_at_ms": 1797296909258,
+          "started_at_iso": "2026-12-14T17:08:29.258",
+          "ended_at_ms": 1797298324499,
+          "ended_at_iso": "2026-12-14T17:32:04.499",
+          "duration_ms": 1415237,
+          "duration_formatted": "23m 35.2s",
+          "expected_ms": 20000,
+          "delay_ms": 1395237,
+          "exceeded_expected": true,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "attempts": 6,
+            "codescan_index_count": 0
+          }
+        }
+      ]
+    },
+    "2": {
+      "part_number": 2,
+      "file_name": "DIXUI - TypeScript (Frontend)_part2.md",
+      "project_id": "",
+      "status": "pending",
+      "part_started_at_ms": null,
+      "part_started_at_iso": null,
+      "part_ended_at_ms": null,
+      "part_ended_at_iso": null,
+      "total_active_ms": 0,
+      "total_delay_ms": 805483,
+      "loop_count": 0,
+      "successful_loops": 0,
+      "failed_loops": 0,
+      "slow_loops": 0,
+      "issue_count": 1,
+      "last_line": 0,
+      "target_lines": 0,
+      "sessions": [],
+      "processes": [
+        {
+          "process_name": "P0_PART_METADATA_SCAN",
+          "part_number": 2,
+          "file_name": "DIXUI - TypeScript (Frontend)_part2.md",
+          "project_id": "",
+          "started_at_ms": 1797298392504,
+          "started_at_iso": "2026-12-14T17:33:12.504",
+          "ended_at_ms": 1797299197990,
+          "ended_at_iso": "2026-12-14T17:46:37.990",
+          "duration_ms": 805483,
+          "duration_formatted": "13m 25.5s",
+          "expected_ms": 20000,
+          "delay_ms": 785483,
+          "exceeded_expected": true,
+          "status": "error",
+          "error_reason": "Header scan incomplete after 6 attempt(s)",
+          "details": {
+            "attempts": 6,
+            "codescan_index_count": 0
+          }
+        }
+      ]
+    }
+  },
+  "dag_loops": [],
+  "delay_and_issue_events": [
+    {
+      "timestamp_ms": 1797298324499,
+      "timestamp_iso": "2026-12-14T17:32:04.499",
+      "bundle_id": "bundle_dixui_typescript_frontend",
+      "part_number": 1,
+      "file_name": "DIXUI - TypeScript (Frontend)_part1.md",
+      "project_id": "",
+      "loop_index": null,
+      "process_name": "P0_PART_METADATA_SCAN",
+      "node_id": null,
+      "category": "slow_process",
+      "severity": "warning",
+      "actual_ms": 1415237,
+      "expected_ms": 20000,
+      "delay_ms": 1395237,
+      "delay_formatted": "23m 15.2s",
+      "issue_summary": "P0_PART_METADATA_SCAN took 1415237ms (expected <= 20000ms, +1395237ms delay)",
+      "optimization_hint": "Check OneDrive part loading latency or CODESCAN_INDEX multi-page scrolling retries."
+    },
+    {
+      "timestamp_ms": 1797299197990,
+      "timestamp_iso": "2026-12-14T17:46:37.990",
+      "bundle_id": "bundle_dixui_typescript_frontend",
+      "part_number": 2,
+      "file_name": "DIXUI - TypeScript (Frontend)_part2.md",
+      "project_id": "",
+      "loop_index": null,
+      "process_name": "P0_PART_METADATA_SCAN",
+      "node_id": null,
+      "category": "process_error",
+      "severity": "error",
+      "actual_ms": 805483,
+      "expected_ms": 20000,
+      "delay_ms": 805483,
+      "delay_formatted": "13m 25.5s",
+      "issue_summary": "P0_PART_METADATA_SCAN failed (805483ms): Header scan incomplete after 6 attempt(s)",
+      "optimization_hint": "Check OneDrive part loading latency or CODESCAN_INDEX multi-page scrolling retries."
+    }
+  ]
+}
