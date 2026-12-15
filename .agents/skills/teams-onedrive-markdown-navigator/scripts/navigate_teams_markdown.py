@@ -134,10 +134,13 @@ async def run_navigate(
     open_editor: bool = True,
     pin: str = TEAMS_PASSCODE_PIN,
     serial: Optional[str] = None,
+    category_folder: Optional[str] = None,
+    tech_stack_folder: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Opens Microsoft Teams on the Desktop Display, handles Teams PIN 2992 if prompted,
-    navigates OneDrive -> Markdowns -> ficus-platform -> <bundle_folder> -> <target_file>.md,
+    navigates OneDrive -> Markdowns -> {FICUS_Platform | internal_Open_source}
+    -> <bundle_folder> [-> <tech_stack_folder>] -> <target_file>.md,
     and prepares the Markdown editor in Fullscreen + Dark Mode + Edit Mode.
     """
     pin_str = str(pin or "").strip()
@@ -176,8 +179,10 @@ async def run_navigate(
         bundle_folder_name=bundle_folder,
         target_file_name=target_file,
         target_part_number=part_number,
-        folder_path=folder_path or list(uia.DEFAULT_TEAMS_ONEDRIVE_PATH),
+        folder_path=folder_path,
         open_editor=open_editor,
+        tech_stack_folder=tech_stack_folder,
+        category_folder=category_folder,
     )
     return nav_res
 
@@ -268,11 +273,13 @@ def main() -> None:
     # 2. navigate
     p_nav = subparsers.add_parser(
         "navigate",
-        help="Navigate Teams -> OneDrive -> Markdowns -> ficus-platform -> bundle -> file",
+        help="Navigate Teams -> OneDrive -> Markdowns -> {FICUS_Platform|internal_Open_source} -> bundle [-> tech-stack] -> file",
     )
-    p_nav.add_argument("--bundle", required=True, help="Bundle folder name (e.g. DIXUI_impact_26-11-05-9-43pm)")
-    p_nav.add_argument("--file", required=True, help="Target markdown file name (e.g. DIXUI_impact_26-11-05-9-43pm_part5.md)")
-    p_nav.add_argument("--part", type=int, default=5, help="Target part number (default: 5)")
+    p_nav.add_argument("--category", default=None, help="Category root under Markdowns (FICUS_Platform or internal_Open_source)")
+    p_nav.add_argument("--bundle", required=True, help="Bundle folder name (e.g. DIXUI_Impact)")
+    p_nav.add_argument("--tech-stack", default=None, help="Optional tech-stack subfolder (e.g. typescript-frontend, shared-config)")
+    p_nav.add_argument("--file", required=True, help="Target markdown file name (e.g. DIXUI_impact_typescript-frontend_part1.md)")
+    p_nav.add_argument("--part", type=int, default=1, help="Target part number (default: 1)")
     p_nav.add_argument("--pin", default="2992", help="Teams PIN code (default: 2992)")
     p_nav.add_argument("--serial", default=None, help="Optional ADB serial")
     p_nav.add_argument("--output", required=True, help="Output JSON file path")
@@ -290,9 +297,11 @@ def main() -> None:
         "full-run",
         help="Run Phone Unlock (1213) + Teams PIN (2992) auth + OneDrive navigation + Fullscreen Dark Edit Mode",
     )
-    p_full.add_argument("--bundle", default="DIXUI_impact_26-11-05-9-43pm", help="Bundle folder name")
-    p_full.add_argument("--file", default="DIXUI_impact_26-11-05-9-43pm_part5.md", help="Target markdown file name")
-    p_full.add_argument("--part", type=int, default=5, help="Target part number")
+    p_full.add_argument("--category", default=None, help="Category root under Markdowns (FICUS_Platform or internal_Open_source)")
+    p_full.add_argument("--bundle", default="DIXUI_Impact", help="Bundle folder name")
+    p_full.add_argument("--tech-stack", default=None, help="Optional tech-stack subfolder (e.g. typescript-frontend, shared-config)")
+    p_full.add_argument("--file", default="DIXUI_impact_typescript-frontend_part1.md", help="Target markdown file name")
+    p_full.add_argument("--part", type=int, default=1, help="Target part number")
     p_full.add_argument("--phone-pin", default="1213", help="Phone OS unlock PIN (default: 1213)")
     p_full.add_argument("--pin", default="2992", help="Teams PIN code (default: 2992)")
     p_full.add_argument("--serial", default=None, help="Optional ADB serial")
@@ -314,6 +323,8 @@ def main() -> None:
                 part_number=args.part,
                 pin=args.pin,
                 serial=args.serial,
+                category_folder=args.category,
+                tech_stack_folder=args.tech_stack,
             )
         )
         write_output(res, args.output)
@@ -352,6 +363,8 @@ def main() -> None:
                 part_number=args.part,
                 pin=args.pin,
                 serial=args.serial,
+                category_folder=args.category,
+                tech_stack_folder=args.tech_stack,
             )
             prep_r = await run_prepare_editor(serial=args.serial)
             nav_ok = bool(nav_r.get("success")) or nav_r.get("status") in ("ok", "success")

@@ -5,7 +5,8 @@ description: >-
   Phone Unlock PIN 1213, opening Microsoft Teams on the Android Desktop Display,
   handling the Microsoft Teams Passcode 2992 prompt (including the Blank White
   Teams Fingerprint screen -> Escape -> Desktop PIN 2992), navigating through
-  OneDrive -> Markdowns -> ficus-platform -> <bundle_folder> -> <part_file>.md,
+  OneDrive -> Markdowns -> {FICUS_Platform | internal_Open_source} -> <bundle_folder>
+  [-> <tech_stack_folder>] -> <part_file>.md,
   and assuring the Markdown editor opens in Fullscreen, Dark Mode, and
   Single-Pane Edit Mode. Strictly separates Phone Unlock PIN 1213 from Teams
   Passcode 2992 to prevent device or app lockout.
@@ -37,10 +38,12 @@ This skill automates unlocking the phone, authenticating Microsoft Teams, and op
    - Directs HID to the Desktop Display (`Display #<ext_id>`) and opens/focuses the Microsoft Teams app (`com.microsoft.teams/com.microsoft.skype.teams.Launcher`).
    - When Microsoft Teams on the Desktop Display shows the **Blank White Teams Fingerprint Screen** (`"Teams"` header at top-left over a blank white window while the phone prompts `"Access Teams"` / `"Touch the fingerprint sensor"`), sends `Escape` (`keyevent 111`) to dismiss the biometric prompt and display `"Enter your PIN"`, then enters Teams Passcode **`2992`** into the verified Teams `"Enter your PIN"` field and clicks `OK` / `Enter`.
    - **Never** enters `1213` into the Teams PIN prompt, and **never** enters `2992` into the Markdown editor!
-3. **Teams OneDrive Folder Path Navigation**:
-   - Navigates step-by-step inside Microsoft Teams on the Desktop Display through the OneDrive folder hierarchy:
-     $$\text{Teams App} \rightarrow \texttt{"OneDrive"} \rightarrow \texttt{"Markdowns"} \rightarrow \texttt{"ficus-platform"} \rightarrow \texttt{"<bundle\_folder>"} \rightarrow \texttt{"<target\_file>.md"}$$
-   - Catalogs all markdown parts in the bundle folder (`MD 1 / N .. MD N / N`) into `multipart_bundle_state["predetermined_parts"]` for the Process Scope Queue.
+3. **Teams OneDrive Folder Path Navigation (Including Tech-Stack Subfolders)**:
+   - The OneDrive root for target markdowns is **`Markdowns`**, which contains the category folders **`FICUS_Platform`** (also matches `Ficus_Platform` / `ficus-platform`) and **`internal_Open_source`**.
+   - Analyzer bundles may place `.md` parts either directly under `<bundle_folder>` (legacy flat layout) or separated into **tech-stack subfolders** (e.g., `typescript-frontend`, `shared-config`) under `<bundle_folder>` (e.g., `DIXUI_Impact`). All tech-stack markdowns under `<bundle_folder>` belong to the same unified project!
+   - Navigates step-by-step inside Microsoft Teams on the Desktop Display through:
+     $$\text{Teams App} \rightarrow \texttt{"OneDrive"} \rightarrow \texttt{"Markdowns"} \rightarrow \texttt{"FICUS\_Platform | internal\_Open\_source"} \rightarrow \texttt{"<bundle\_folder>"} \rightarrow [\texttt{"<tech\_stack\_folder>"}] \rightarrow \texttt{"<target\_file>.md"}$$
+   - Catalogs all markdown parts across all tech-stack subfolders into ONE unified project queue (`MD 1 / N .. MD N / N`) in `multipart_bundle_state["predetermined_parts"]`.
    - Re-checks for the Teams PIN `2992` prompt at each transition step.
 4. **Fullscreen + Dark Mode + Edit Mode Assurance**:
    - Assures the Markdown editor opens on the Desktop Display.
@@ -56,9 +59,11 @@ Run the helper CLI script [navigate_teams_markdown.py](./scripts/navigate_teams_
 
 ```powershell
 python .agents/skills/teams-onedrive-markdown-navigator/scripts/navigate_teams_markdown.py full-run `
-  --bundle "DIXUI_impact_26-11-05-9-43pm" `
-  --file "DIXUI_impact_26-11-05-9-43pm_part5.md" `
-  --part 5 `
+  --category "FICUS_Platform" `
+  --bundle "DIXUI_Impact" `
+  --tech-stack "typescript-frontend" `
+  --file "DIXUI_impact_typescript-frontend_part1.md" `
+  --part 1 `
   --phone-pin 1213 `
   --pin 2992 `
   --output storage/navigation_result.json
@@ -69,7 +74,7 @@ Or call the live FastAPI endpoint directly:
 ```powershell
 Invoke-RestMethod -Method Post -Uri "http://localhost:8000/api/device/navigate-onedrive-markdown" `
   -ContentType "application/json" `
-  -Body '{"bundle_folder_name":"DIXUI_impact_26-11-05-9-43pm","target_file_name":"DIXUI_impact_26-11-05-9-43pm_part5.md","target_part_number":5,"open_editor":true}'
+  -Body '{"category_folder":"FICUS_Platform","bundle_folder_name":"DIXUI_Impact","tech_stack_folder":"typescript-frontend","target_file_name":"DIXUI_impact_typescript-frontend_part1.md","target_part_number":1,"open_editor":true}'
 ```
 
 ---

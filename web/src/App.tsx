@@ -3735,17 +3735,31 @@ function AppContent() {
     : (telemetry.target_total_lines || headlessTelemetry?.target_total_lines || 0);
   const globalPercent = globalTargetLines > 0 ? Math.min(100, Math.round((globalCurrentLine / globalTargetLines) * 100)) : 0;
 
-  const normalizeBundleStemUI = useCallback((raw?: string | null): string => {
+  const stripTechStackSuffixUI = useCallback((raw?: string | null): { parent: string; techStack: string } => {
     const s = String(raw || '')
       .trim()
       .replace(/\.(?:md|markdown|txt)$/i, '')
       .replace(/^bundle[_\-\s]+/i, '')
       .replace(/[_\-\s]*(?:\(\s*)?(?:part|pt)[_\-\s#]*\d+(?:\s*(?:of|\.\.|\/)\s*\d+)?(?:\s*\))?$/i, '')
+      .replace(/^[_\-\s]+|[_\-\s]+$/g, '');
+    if (!s) return { parent: '', techStack: '' };
+    const m = s.match(/^(.+?)_([a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+)$/i);
+    if (m && m[1] && m[2] && !/\d{2}[-_]\d{2}[-_]\d{2}/.test(m[2])) {
+      const kw = /\b(frontend|backend|config|shared|typescript|javascript|react|angular|vue|dotnet|csharp|python|java|sql|database|infra|devops|mobile|android|ios|api|web|ui|styles|docs|tests?|e2e|scripts|build|tools|core|common|services|cloud|azure|aws)\b/i;
+      if (kw.test(m[2])) {
+        return { parent: m[1].replace(/[_\-\s]+$/, ''), techStack: m[2].toLowerCase() };
+      }
+    }
+    return { parent: s, techStack: '' };
+  }, []);
+
+  const normalizeBundleStemUI = useCallback((raw?: string | null): string => {
+    const { parent } = stripTechStackSuffixUI(raw);
+    return parent
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '_')
       .replace(/^_+|_+$/g, '');
-    return s;
-  }, []);
+  }, [stripTechStackSuffixUI]);
 
   const bundleStemsMatchUI = useCallback((stemA: string, stemB: string): boolean => {
     if (!stemA || !stemB) return true;
@@ -3778,16 +3792,30 @@ function AppContent() {
 
     const resolveEffectiveBundleId = (p: ProjectData): string => {
       const explicitBid = (p.bundle_id || '').trim();
-      if (explicitBid) return explicitBid;
+      if (explicitBid) {
+        const cleanBidStem = stripTechStackSuffixUI(explicitBid);
+        if (cleanBidStem.techStack && cleanBidStem.parent) {
+          return `bundle_${cleanBidStem.parent.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')}`;
+        }
+        return explicitBid;
+      }
       const fnCandidate = (p.part_file_name || p.name || '').trim();
       const m = fnCandidate.match(/^(.+?)[_\-\s]*part[_\-\s]*(\d+)(?:[_\-\s]*(?:of|\.\.)[_\-\s]*(\d+))?(?:\.(?:md|markdown))?$/i);
       if (m && m[1]) {
-        return `bundle_${m[1].trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+        const sp = stripTechStackSuffixUI(m[1]);
+        const slugSrc = sp.parent || m[1];
+        return `bundle_${slugSrc.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')}`;
+      }
+      const spDirect = stripTechStackSuffixUI(fnCandidate);
+      if (spDirect.techStack && spDirect.parent) {
+        return `bundle_${spDirect.parent.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')}`;
       }
       const mpMatchesProj = doesMultipartMatchBundleUI(p.bundle_name || p.part_file_name || p.name, p.bundle_id);
       if ((p.total_parts && p.total_parts > 1) || (p.id === activeProject?.id && mpMatchesProj && (multipartState.is_multipart || (multipartState.predetermined_parts && multipartState.predetermined_parts.length > 0)))) {
         const rawPrefix = p.bundle_name || (mpMatchesProj ? (multipartState.base_prefix || multipartState.folder_name) : '') || p.name || 'bundle';
-        return `bundle_${String(rawPrefix).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`;
+        const spRaw = stripTechStackSuffixUI(rawPrefix);
+        const slugSrc = spRaw.parent || String(rawPrefix);
+        return `bundle_${slugSrc.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '')}`;
       }
       return '';
     };
@@ -3811,10 +3839,11 @@ function AppContent() {
         const sortedParts = [...rawParts].sort(
           (a, b) => (a.part_number || 0) - (b.part_number || 0) || a.name.localeCompare(b.name)
         );
-        const bName =
+        const rawBName =
           sortedParts.find(pt => pt.bundle_name)?.bundle_name ||
           p.name.replace(/[_\-\s]*part[_\-\s]*\d+(?:[_\-\s]*(?:of|\.\.)[_\-\s]*\d+)?(?:\.md)?$/i, '').trim() ||
           bid;
+        const bName = stripTechStackSuffixUI(rawBName).parent || rawBName;
         const totalFrames = sortedParts.reduce((acc, pt) => acc + (pt.frame_count ?? 0), 0);
         const totalLines = sortedParts.reduce((acc, pt) => acc + (pt.total_lines ?? pt.line_count ?? 0), 0);
         const verifiedLines = sortedParts.reduce((acc, pt) => acc + (pt.verified_lines ?? pt.line_count ?? 0), 0);
@@ -3838,7 +3867,7 @@ function AppContent() {
 
         groups.push({
           type: 'bundle',
-          bundle_id: p.bundle_id || bid,
+          bundle_id: bid,
           bundle_name: bName,
           parts: sortedParts,
           total_parts_count: sortedParts.length,
@@ -4502,20 +4531,31 @@ function AppContent() {
                     || (group.is_active ? (multipartState.current_part || liveAlignPartNum || 1) : 1);
 
                   // Build unified process scope queue (MD 1 / N .. MD N / N) combining scanned part projects + predetermined folder files
+                  // Collision-safe when legacy sibling tech-stack folders (e.g. typescript-frontend & shared-config) share part_number=1
                   const partByNumber = new Map<number, ProjectData>();
+                  let nextOverflowSlot = Math.max(
+                    ...group.parts.map(pt => pt.part_number || 0),
+                    expectedTotal,
+                    0
+                  );
                   group.parts.forEach((pt, idx) => {
-                    const pNum = pt.part_number || idx + 1;
-                    partByNumber.set(pNum, pt);
+                    let slot = pt.part_number || idx + 1;
+                    if (partByNumber.has(slot)) {
+                      nextOverflowSlot += 1;
+                      slot = nextOverflowSlot;
+                    }
+                    partByNumber.set(slot, pt);
                   });
                   const predByNumber = new Map<number, typeof predeterminedList[number]>();
                   predeterminedList.forEach(pt => {
                     if (pt.part_number) predByNumber.set(pt.part_number, pt);
                   });
+                  const effectiveDrawerTotal = Math.max(expectedTotal, nextOverflowSlot, partByNumber.size);
                   const allPartNums = Array.from(
                     new Set<number>([
                       ...Array.from(partByNumber.keys()),
                       ...Array.from(predByNumber.keys()),
-                      ...Array.from({ length: expectedTotal }, (_, i) => i + 1)
+                      ...Array.from({ length: effectiveDrawerTotal }, (_, i) => i + 1)
                     ])
                   ).sort((a, b) => a - b);
 
@@ -4873,6 +4913,25 @@ function AppContent() {
                                       <span className="part-index-badge" data-testid={`part-scope-badge-${partNum}`}>
                                         {scopeLabel}
                                       </span>
+                                      {Boolean(part.tech_stack_folder || predPt?.tech_stack_folder || stripTechStackSuffixUI(partFileLabel).techStack) && (
+                                        <span
+                                          data-testid={`part-tech-stack-badge-${partNum}`}
+                                          title={`Tech-stack folder: ${part.tech_stack_folder || predPt?.tech_stack_folder || stripTechStackSuffixUI(partFileLabel).techStack}`}
+                                          style={{
+                                            fontSize: '8.5px',
+                                            fontWeight: 700,
+                                            padding: '1px 5px',
+                                            borderRadius: '3px',
+                                            background: 'rgba(56, 189, 248, 0.14)',
+                                            border: '1px solid rgba(56, 189, 248, 0.35)',
+                                            color: '#7dd3fc',
+                                            whiteSpace: 'nowrap',
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          {part.tech_stack_folder || predPt?.tech_stack_folder || stripTechStackSuffixUI(partFileLabel).techStack}
+                                        </span>
+                                      )}
                                       <FileText size={11} color={isPartScanning ? '#00ff9d' : '#8b949e'} style={{ flexShrink: 0 }} />
                                       <span
                                         className="part-file-name"
@@ -5019,6 +5078,25 @@ function AppContent() {
                                       >
                                         {scopeLabel}
                                       </span>
+                                      {Boolean(predPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack) && (
+                                        <span
+                                          data-testid={`part-tech-stack-badge-${partNum}`}
+                                          title={`Tech-stack folder: ${predPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack}`}
+                                          style={{
+                                            fontSize: '8.5px',
+                                            fontWeight: 700,
+                                            padding: '1px 5px',
+                                            borderRadius: '3px',
+                                            background: 'rgba(56, 189, 248, 0.14)',
+                                            border: '1px solid rgba(56, 189, 248, 0.35)',
+                                            color: '#7dd3fc',
+                                            whiteSpace: 'nowrap',
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          {predPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack}
+                                        </span>
+                                      )}
                                     <FileText size={11} color={isQueuedPartActive ? '#00ff9d' : '#8b949e'} style={{ flexShrink: 0 }} />
                                     <span
                                       className="part-file-name"

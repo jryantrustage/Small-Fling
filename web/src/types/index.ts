@@ -78,6 +78,10 @@ export interface ProjectData {
   part_number?: number;
   total_parts?: number;
   part_file_name?: string;
+  tech_stack_folder?: string;
+  stack_part_number?: number;
+  stack_total_parts?: number;
+  category_folder?: string;
   is_bundle_part?: boolean;
   declared_files_in_part?: number;
   files_in_part?: number;
@@ -245,6 +249,10 @@ export interface MultipartExportRecord {
 export interface PredeterminedBundlePart {
   file_name: string;
   part_number: number;
+  stack_part_number?: number;
+  stack_total_parts?: number;
+  tech_stack_folder?: string;
+  category_folder?: string;
   total_parts?: number;
   scope_label?: string;
   base_prefix?: string;
@@ -281,6 +289,10 @@ export interface MultipartBundleState {
   is_multipart: boolean;
   base_prefix: string;
   folder_name?: string;
+  category_folder?: string;
+  tech_stack_folders?: string[];
+  active_tech_stack_folder?: string;
+  onedrive_folder_path?: string[];
   current_part?: number | null;
   total_parts?: number | null;
   active_file_name?: string | null;

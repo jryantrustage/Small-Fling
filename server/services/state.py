@@ -4465,19 +4465,20 @@ def sync_multipart_state_from_alignment(
     eff_base_prefix = str(multipart_bundle_state.get("base_prefix") or eff_proj_bundle_name or "").strip()
     eff_tot_parts = int(multipart_bundle_state.get("total_parts") or eff_proj_total_parts or 0)
     eff_cat_folder = str(
-        multipart_bundle_state.get("category_folder")
-        or (active_proj or {}).get("category_folder")
-        or "FICUS_Platform"
-    ).strip() or "FICUS_Platform"
+        (proj or {}).get("category_folder")
+        or multipart_bundle_state.get("category_folder")
+        or ""
+    ).strip()
     eff_stack_folder = str(
-        (active_proj or {}).get("tech_stack_folder")
+        (proj or {}).get("tech_stack_folder")
         or multipart_bundle_state.get("active_tech_stack_folder")
         or ""
     ).strip()
     if eff_base_prefix:
         multipart_bundle_state["folder_name"] = eff_base_prefix
-        multipart_bundle_state["category_folder"] = eff_cat_folder
-        nav_path = ["OneDrive", "Markdowns", eff_cat_folder, eff_base_prefix]
+        if eff_cat_folder:
+            multipart_bundle_state["category_folder"] = eff_cat_folder
+        nav_path = ["OneDrive", "Markdowns", eff_cat_folder or "FICUS_Platform", eff_base_prefix]
         if eff_stack_folder:
             nav_path.append(eff_stack_folder)
             multipart_bundle_state["active_tech_stack_folder"] = eff_stack_folder

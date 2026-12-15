@@ -158,10 +158,13 @@ class PartMetadataScanNode(BaseDagNode):
                 }
 
         ordered_parts = [by_part[k] for k in sorted(by_part.keys())]
-        # Inspect non-target parts first, and target/current part last so target part remains open
+        # Inspect non-target parts grouped by tech_stack_folder first (minimizing subfolder hops),
+        # and inspect target/current part last so target part remains open
         target_part = current_part if current_part in by_part else ordered_parts[0]["part_number"]
+        non_target_parts = [p for p in ordered_parts if int(p["part_number"]) != target_part]
+        non_target_parts.sort(key=lambda p: (str(p.get("tech_stack_folder") or ""), int(p["part_number"])))
         inspection_order = (
-            [p for p in ordered_parts if int(p["part_number"]) != target_part]
+            non_target_parts
             + [p for p in ordered_parts if int(p["part_number"]) == target_part]
         )
 
@@ -192,9 +195,24 @@ class PartMetadataScanNode(BaseDagNode):
         })
 
         try:
+            from alignment_engine import parse_multipart_markdown_filename, split_bundle_and_tech_stack
             for idx_pos, pt_item in enumerate(inspection_order, start=1):
                 pno = int(pt_item["part_number"])
                 p_fn = str(pt_item.get("file_name") or f"{bundle_name}_part{pno}.md")
+                mp_item_fn = parse_multipart_markdown_filename(p_fn, tech_stack_folder=pt_item.get("tech_stack_folder") or None)
+                pt_tech_stack = str(
+                    pt_item.get("tech_stack_folder")
+                    or mp_item_fn.get("tech_stack_folder")
+                    or split_bundle_and_tech_stack(p_fn).get("tech_stack_folder")
+                    or ""
+                ).strip()
+                # Folder-local part number matching the filename & header (e.g. `1` in `shared-config_part1.md`
+                # even when bundle-wide part_number is `14` of `15`)!
+                file_pno = int(
+                    pt_item.get("stack_part_number")
+                    or (mp_item_fn.get("stack_part_number") if pt_tech_stack else 0)
+                    or pno
+                )
                 is_final_part = idx_pos == len(inspection_order)
 
                 already_complete = bool(
@@ -247,6 +265,8 @@ class PartMetadataScanNode(BaseDagNode):
                         target_file_name=p_fn,
                         base_prefix=bundle_name,
                         ensure_editor_ready=True,
+                        tech_stack_folder=pt_tech_stack or None,
+                        stack_part_number=file_pno if pt_tech_stack else None,
                     )
                     actions_log.extend(open_res.get("actions", []))
                     # If the wrong part opened (or file was off-screen on first pass), retry once cleanly
@@ -262,16 +282,18 @@ class PartMetadataScanNode(BaseDagNode):
                             target_file_name=p_fn,
                             base_prefix=bundle_name,
                             ensure_editor_ready=True,
+                            tech_stack_folder=pt_tech_stack or None,
+                            stack_part_number=file_pno if pt_tech_stack else None,
                         )
                         actions_log.extend(open_res.get("actions", []))
                     if open_res.get("wrong_part_opened") or (
                         open_res.get("actual_part_number")
                         and int(open_res["actual_part_number"]) > 0
-                        and int(open_res["actual_part_number"]) != pno
+                        and int(open_res["actual_part_number"]) != file_pno
                     ):
                         open_failed_wrong_part = True
                         actions_log.append(
-                            f"[Part Metadata] SKIPPED Part {pno}/{total_parts}: Teams still showing Part "
+                            f"[Part Metadata] SKIPPED Part {pno}/{total_parts}: Teams still showing file part "
                             f"{open_res.get('actual_part_number')} ('{open_res.get('opened_file_name')}') — refusing cross-part pollution"
                         )
 
@@ -313,7 +335,7 @@ class PartMetadataScanNode(BaseDagNode):
                     hdr_res = await inspect_part_header_with_retry(
                         serial=serial,
                         display_id=disp_id,
-                        expected_part_number=pno,
+                        expected_part_number=file_pno,
                         expected_file_name=p_fn,
                         ensure_edit_mode=(is_final_part and reopen_target),
                         max_retries=max_retries,
@@ -321,6 +343,7 @@ class PartMetadataScanNode(BaseDagNode):
                         actions=actions_log,
                         on_attempt_cb=_on_attempt,
                         scan_codescan_index=bool(cfg.get("scan_codescan_index", True)),
+                        expected_tech_stack=pt_tech_stack,
                     )
                 try:
                     from services.bundle_timing_telemetry import record_bundle_process
@@ -349,12 +372,15 @@ class PartMetadataScanNode(BaseDagNode):
                     total_retries += attempts_used - 1
 
                 p_hdr = dict(hdr_res.get("part_header") or {})
-                if int(p_hdr.get("total_parts") or 0) > total_parts:
+                # Only raise bundle-wide total_parts from a header when NOT in a multi-stack bundle
+                # (in multi-stack bundles, each stack header reports its own stack_total_parts, e.g. 13 or 2!)
+                if not pt_tech_stack and int(p_hdr.get("total_parts") or 0) > total_parts:
                     total_parts = int(p_hdr["total_parts"])
+                stack_tot_val = int(p_hdr.get("total_parts") or pt_item.get("stack_total_parts") or 0) if pt_tech_stack else total_parts
 
                 wrong_part_mismatch = bool(hdr_res.get("wrong_part_mismatch"))
                 actual_read_part = int(hdr_res.get("actual_part_number") or p_hdr.get("part_number") or 0)
-                if actual_read_part > 0 and actual_read_part != pno:
+                if actual_read_part > 0 and actual_read_part != file_pno:
                     wrong_part_mismatch = True
 
                 is_verified = bool(not wrong_part_mismatch and (hdr_res.get("success") or p_hdr.get("has_part_header")))
@@ -379,9 +405,14 @@ class PartMetadataScanNode(BaseDagNode):
                 if is_verified:
                     pt_item.update({
                         "file_name": p_hdr.get("file_name") or p_fn,
-                        "file_part_tag": p_hdr.get("file_part_tag") or f"part{pno}",
-                        "part_title_tag": p_hdr.get("part_title_tag") or f"(Part {pno} of {total_parts})",
+                        "file_part_tag": p_hdr.get("file_part_tag") or f"part{file_pno}",
+                        "part_title_tag": p_hdr.get("part_title_tag") or f"(Part {file_pno} of {stack_tot_val or total_parts})",
                         "total_parts": total_parts,
+                        "tech_stack_folder": pt_tech_stack or str(p_hdr.get("tech_stack_folder") or ""),
+                        "tech_stack_label": str(p_hdr.get("tech_stack_label") or pt_item.get("tech_stack_label") or ""),
+                        "stack_part_number": file_pno,
+                        "stack_total_parts": stack_tot_val or total_parts,
+                        "category_folder": str(pt_item.get("category_folder") or mp_state.get("category_folder") or ""),
                         "files_in_part": int(p_hdr.get("files_in_part") or pt_item.get("files_in_part") or len(scanned_codescan_index) or 0),
                         "total_project_files": int(p_hdr.get("total_project_files") or pt_item.get("total_project_files") or 0),
                         "part_size_kb": round(float(p_hdr.get("part_size_kb") or pt_item.get("part_size_kb") or 0.0), 2),
@@ -428,6 +459,10 @@ class PartMetadataScanNode(BaseDagNode):
                         bundle_name=bundle_name,
                         total_parts=total_parts,
                         broadcast=False,
+                        tech_stack_folder=pt_tech_stack or None,
+                        stack_part_number=file_pno if pt_tech_stack else None,
+                        stack_total_parts=(stack_tot_val or None) if pt_tech_stack else None,
+                        category_folder=str(pt_item.get("category_folder") or mp_state.get("category_folder") or "") or None,
                     )
                     part_pid = (part_proj_res or {}).get("project_id") or ((part_proj_res or {}).get("project") or {}).get("id")
                     if part_pid and is_verified:
@@ -508,6 +543,10 @@ class PartMetadataScanNode(BaseDagNode):
                     bundle_name=bundle_name,
                     total_parts=total_parts,
                     broadcast=True,
+                    tech_stack_folder=str(target_entry.get("tech_stack_folder") or "") or None,
+                    stack_part_number=int(target_entry.get("stack_part_number") or 0) or None,
+                    stack_total_parts=int(target_entry.get("stack_total_parts") or 0) or None,
+                    category_folder=str(target_entry.get("category_folder") or mp_state.get("category_folder") or "") or None,
                 )
                 act_pid = (act_res or {}).get("project_id") or ((act_res or {}).get("project") or {}).get("id") or state.get_current_project_id()
                 if act_pid and target_entry.get("header_verified"):
@@ -616,6 +655,9 @@ class PartMetadataScanNode(BaseDagNode):
             "total_parts": total_parts,
             "part_label": f"{pno} of {total_parts}",
             "file_name": str(pt.get("file_name") or ""),
+            "tech_stack_folder": str(pt.get("tech_stack_folder") or ""),
+            "stack_part_number": int(pt.get("stack_part_number") or pno),
+            "stack_total_parts": int(pt.get("stack_total_parts") or total_parts),
             "files_in_part": int(pt.get("files_in_part") or 0),
             "total_project_files": int(pt.get("total_project_files") or 0),
             "part_size_kb": size_kb,

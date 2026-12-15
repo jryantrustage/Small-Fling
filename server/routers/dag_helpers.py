@@ -3506,10 +3506,13 @@ async def transition_to_next_multipart_project(
     state.orchestration_state["offline_overlay_detected"] = False
     state.clear_deleted_bundle_suppression(eff_bundle_name or eff_bundle_id or opened_file, part_number=int(next_part_num or 0) or None)
 
+    next_stack_folder = str(trans_res.get("tech_stack_folder") or "").strip()
+    next_stack_part = int(trans_res.get("stack_part_number") or 0)
+    next_cat_folder = str(state.multipart_bundle_state.get("category_folder") or active_proj.get("category_folder") or "").strip()
     new_proj = await create_project(
         ProjectCreateRequest(
             name=opened_file,
-            description=f"File: {opened_file} (Multi-Part Bundle Part {next_part_num}{f' of {tot_parts}' if tot_parts else ''})",
+            description=f"File: {opened_file} (Multi-Part Bundle Part {next_part_num}{f' of {tot_parts}' if tot_parts else ''}{f' [{next_stack_folder}]' if next_stack_folder else ''})",
             target_total_lines=0,
             device_model=active_proj.get("device_model"),
             device_name=active_proj.get("device_name"),
@@ -3530,6 +3533,9 @@ async def transition_to_next_multipart_project(
             part_number=int(next_part_num or 0) if next_part_num else None,
             total_parts=int(tot_parts or 0) if tot_parts else None,
             part_file_name=opened_file,
+            tech_stack_folder=next_stack_folder or None,
+            stack_part_number=next_stack_part or None,
+            category_folder=next_cat_folder or None,
         )
     )
 
@@ -3874,6 +3880,17 @@ async def switch_active_bundle_part_and_resume(
     if ref:
         state.clear_deleted_bundle_suppression(ref, part_number=target_part)
 
+    resolved_tech_stack = str((pred_match or {}).get("tech_stack_folder") or "").strip()
+    resolved_stack_part = int((pred_match or {}).get("stack_part_number") or 0)
+    resolved_stack_total = int((pred_match or {}).get("stack_total_parts") or 0)
+    resolved_cat = str(mp_snapshot.get("category_folder") or (db.get_active_project() or {}).get("category_folder") or "").strip()
+    if resolved_file_name and not resolved_tech_stack:
+        from alignment_engine import parse_multipart_markdown_filename
+        mp_rf = parse_multipart_markdown_filename(resolved_file_name)
+        resolved_tech_stack = str(mp_rf.get("tech_stack_folder") or "").strip()
+        if resolved_tech_stack and not resolved_stack_part:
+            resolved_stack_part = int(mp_rf.get("stack_part_number") or 0)
+
     act_res = await state.activate_or_create_bundle_part_project(
         part_number=target_part,
         file_name=resolved_file_name,
@@ -3881,6 +3898,10 @@ async def switch_active_bundle_part_and_resume(
         bundle_name=resolved_bundle_name or None,
         total_parts=resolved_total_parts,
         broadcast=True,
+        tech_stack_folder=resolved_tech_stack or None,
+        stack_part_number=resolved_stack_part or None,
+        stack_total_parts=resolved_stack_total or None,
+        category_folder=resolved_cat or None,
     )
     switched_proj = act_res.get("project") or db.get_active_project() or {}
     frames_list = list(act_res.get("frames") or [])
@@ -3942,6 +3963,8 @@ async def switch_active_bundle_part_and_resume(
                             target_file_name=resolved_file_name,
                             base_prefix=resolved_bundle_name or switched_proj.get("bundle_name"),
                             ensure_editor_ready=True,
+                            tech_stack_folder=resolved_tech_stack or switched_proj.get("tech_stack_folder") or None,
+                            stack_part_number=resolved_stack_part or int(switched_proj.get("stack_part_number") or 0) or None,
                         ),
                         timeout=45.0,
                     )

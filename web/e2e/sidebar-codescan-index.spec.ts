@@ -501,4 +501,158 @@ test.describe('Left Sidebar CODESCAN_INDEX Expandable Part Chips & Live VFS Veri
     expect(names).toEqual(['fonts.d.ts', 'web.config']);
     expect(names).not.toContain('ProductService.ts');
   });
+
+  test('groups typescript-frontend and shared-config tech-stack parts into ONE unified DIXUI_impact bundle with stack badges', async ({ page }) => {
+    const fePart1 = {
+      id: 'proj_dixui_fe_p1',
+      name: 'DIXUI_impact_typescript-frontend_part1',
+      description: 'Multi-Part Bundle Part 1/2 [typescript-frontend]',
+      status: 'active',
+      is_active: 1,
+      bundle_id: 'bundle_dixui_impact',
+      bundle_name: 'DIXUI_impact',
+      part_number: 1,
+      total_parts: 2,
+      part_file_name: 'DIXUI_impact_typescript-frontend_part1.md',
+      tech_stack_folder: 'typescript-frontend',
+      stack_part_number: 1,
+      stack_total_parts: 1,
+      category_folder: 'FICUS_Platform',
+      frame_count: 0,
+      line_count: 0,
+      total_lines: 0,
+      verified_lines: 0,
+      target_total_lines: 223,
+      declared_part_lines: 223,
+      declared_files_in_part: 1,
+      codescan_index: [
+        {
+          file_number: 1,
+          path: 'DIXUI\\.storybook\\fonts.d.ts',
+          normalized_path: 'DIXUI/.storybook/fonts.d.ts',
+          short_name: 'fonts.d.ts',
+          start_line: 41,
+          end_line: 50,
+          lines: 6,
+          size: 190,
+          verification_status: 'pending',
+        },
+      ],
+      codescan_index_summary: { total: 1, matched: 0, mismatch: 0, pending: 1, has_index: true },
+    };
+    const cfgPart1 = {
+      id: 'proj_dixui_cfg_p1',
+      name: 'DIXUI_impact_shared-config_part1',
+      description: 'Multi-Part Bundle Part 2/2 [shared-config]',
+      status: 'idle',
+      is_active: 0,
+      bundle_id: 'bundle_dixui_impact',
+      bundle_name: 'DIXUI_impact',
+      part_number: 2,
+      total_parts: 2,
+      part_file_name: 'DIXUI_impact_shared-config_part1.md',
+      tech_stack_folder: 'shared-config',
+      stack_part_number: 1,
+      stack_total_parts: 1,
+      category_folder: 'FICUS_Platform',
+      frame_count: 0,
+      line_count: 0,
+      total_lines: 0,
+      verified_lines: 0,
+      target_total_lines: 85,
+      declared_part_lines: 85,
+      declared_files_in_part: 1,
+      codescan_index: [
+        {
+          file_number: 1,
+          path: 'DIXUI\\package.json',
+          normalized_path: 'DIXUI/package.json',
+          short_name: 'package.json',
+          start_line: 30,
+          end_line: 70,
+          lines: 37,
+          size: 1400,
+          verification_status: 'pending',
+        },
+      ],
+      codescan_index_summary: { total: 1, matched: 0, mismatch: 0, pending: 1, has_index: true },
+    };
+
+    await page.routeWebSocket('**/ws', ws => {
+      ws.onMessage(() => {});
+    });
+    await page.route('**/api/**', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', frames: [], lines: [], total_lines: 0 }),
+      });
+    });
+    await page.route('**/api/projects', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([fePart1, cfgPart1]) });
+    });
+    await page.route('**/api/projects/active', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(fePart1) });
+    });
+    await page.route('**/api/dag/multipart/status', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'ok',
+          multipart_state: {
+            is_multipart: true,
+            bundle_id: 'bundle_dixui_impact',
+            base_prefix: 'DIXUI_impact',
+            category_folder: 'FICUS_Platform',
+            tech_stack_folders: ['typescript-frontend', 'shared-config'],
+            current_part: 1,
+            total_parts: 2,
+            predetermined_parts: [
+              {
+                part_number: 1,
+                stack_part_number: 1,
+                stack_total_parts: 1,
+                tech_stack_folder: 'typescript-frontend',
+                total_parts: 2,
+                file_name: 'DIXUI_impact_typescript-frontend_part1.md',
+                codescan_index: fePart1.codescan_index,
+                codescan_index_summary: fePart1.codescan_index_summary,
+              },
+              {
+                part_number: 2,
+                stack_part_number: 1,
+                stack_total_parts: 1,
+                tech_stack_folder: 'shared-config',
+                total_parts: 2,
+                file_name: 'DIXUI_impact_shared-config_part1.md',
+                codescan_index: cfgPart1.codescan_index,
+                codescan_index_summary: cfgPart1.codescan_index_summary,
+              },
+            ],
+          },
+        }),
+      });
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    const collapsedRail = page.getByTestId('projects-collapsed-rail');
+    if (await collapsedRail.isVisible().catch(() => false)) {
+      await collapsedRail.click();
+    }
+
+    // Both tech-stack folders must appear under ONE unified bundle card
+    await expect(page.getByTestId('project-bundle-card')).toHaveCount(1);
+    const drawer = page.getByTestId('bundle-parts-drawer');
+    const toggleBtn = page.getByTestId('bundle-toggle-parts-btn');
+    await expect(toggleBtn).toBeVisible({ timeout: 10000 });
+    if (!(((await toggleBtn.textContent()) || '').includes('Hide Queue'))) {
+      await toggleBtn.click();
+    }
+    await expect(drawer).toBeVisible({ timeout: 10000 });
+
+    await expect(drawer.getByTestId('bundle-part-card')).toHaveCount(2);
+    await expect(drawer.getByTestId('part-tech-stack-badge-1')).toHaveText('typescript-frontend');
+    await expect(drawer.getByTestId('part-tech-stack-badge-2')).toHaveText('shared-config');
+  });
 });

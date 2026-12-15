@@ -1067,7 +1067,9 @@ async def undo_markdown_edits_endpoint(req: Request):
 async def navigate_onedrive_markdown_endpoint(req: Request):
     """
     Navigates Teams on the desktop display through:
-      Teams -> OneDrive -> Markdowns -> ficus-platform -> <bundle_folder_name> -> <target_file_name>
+      Teams -> OneDrive -> Markdowns -> <category_folder (FICUS_Platform | internal_Open_source)>
+        -> <bundle_folder_name> [-> <tech_stack_folder (e.g. typescript-frontend | shared-config)>]
+        -> <target_file_name>
     and prepares the opened Markdown editor in Fullscreen + Dark Mode + Edit Mode.
     """
     from services import ui_automator_service as uia
@@ -1082,6 +1084,8 @@ async def navigate_onedrive_markdown_endpoint(req: Request):
         target_part_number=data.get("target_part_number") or data.get("part_number"),
         folder_path=data.get("folder_path"),
         open_editor=bool(data.get("open_editor", True)),
+        tech_stack_folder=data.get("tech_stack_folder"),
+        category_folder=data.get("category_folder"),
     )
     return res
 
