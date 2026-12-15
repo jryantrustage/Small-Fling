@@ -1385,6 +1385,11 @@ def reconcile_codescan_index_with_vfs(
             "mismatch_reasons": mismatch_reasons,
             "source_frame_ids": fids,
             "source": str(entry.get("source") or "codescan_index"),
+            "index_md_line": int(entry.get("index_md_line") or 0),
+            "dir_structure_matched": bool(entry.get("dir_structure_matched", False)),
+            "dir_start_line": int(entry.get("dir_start_line") or 0),
+            "dir_end_line": int(entry.get("dir_end_line") or 0),
+            "dir_range_aligned": bool(entry.get("dir_range_aligned", False)),
         })
 
     # Include any extra VFS files not present in index_entries (edge case)

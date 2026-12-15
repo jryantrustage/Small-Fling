@@ -801,17 +801,23 @@ test.describe('Left Sidebar CODESCAN_INDEX Expandable Part Chips & Live VFS Veri
 
     // Click Node 0c (DirTree) and inspect extracted files + [Lstart-Lend] ranges
     await p0Group.getByTestId('dag-ribbon-node-part_directory_structure').click();
-    const dirInspector = page.getByTestId('part-directory-structure-inspector');
+    const dirModal = page.getByTestId('dag-node-popover-part_directory_structure');
+    await expect(dirModal).toBeVisible();
+    const dirInspector = dirModal.getByTestId('part-directory-structure-inspector');
     await expect(dirInspector).toBeVisible();
     await expect(dirInspector).toContainText('.storybook/fonts.d.ts');
     await expect(dirInspector).toContainText('[L41-L50]');
     await expect(dirInspector).toContainText('MATCH');
+    await dirModal.getByRole('button', { name: 'Close node modal' }).click();
+    await expect(dirModal).toBeHidden();
 
     // Click Node 0d (Index & Stop) and inspect CODESCAN_INDEX_END Stop Gate banner
     await p0Group.getByTestId('dag-ribbon-node-part_codescan_index').click();
-    const idxInspector = page.getByTestId('part-codescan-index-inspector');
+    const idxModal = page.getByTestId('dag-node-popover-part_codescan_index');
+    await expect(idxModal).toBeVisible();
+    const idxInspector = idxModal.getByTestId('part-codescan-index-inspector');
     await expect(idxInspector).toBeVisible();
-    await expect(page.getByTestId('p0-stop-gate-banner')).toContainText('CODESCAN_INDEX_END');
+    await expect(idxModal.getByTestId('p0-stop-gate-banner')).toContainText('CODESCAN_INDEX_END');
     await expect(idxInspector).toContainText('2F');
     await expect(idxInspector).toContainText('9→9');
     await expect(idxInspector).toContainText('MATCHED');

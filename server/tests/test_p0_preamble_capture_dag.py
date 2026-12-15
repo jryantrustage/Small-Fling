@@ -383,46 +383,64 @@ def test_p0_pipeline_chains_0b_0c_0d_per_part_with_isolated_frames_and_part1_fir
         },
     )
 
-    with patch("services.ui_automator_service.inspect_part_header_with_retry", side_effect=fake_inspect_with_retry):
-        res = asyncio.run(node.run(bb))
+    orig_mp = dict(state.multipart_bundle_state)
+    orig_tel = dict(state.latest_telemetry)
+    orig_doc = dict(state.document_lines)
+    orig_frames = dict(state.captured_frames)
+    try:
+        with patch("services.ui_automator_service.inspect_part_header_with_retry", side_effect=fake_inspect_with_retry):
+            res = asyncio.run(node.run(bb))
 
-    assert res.status == "success"
-    # Part 1 MUST be scanned FIRST, then Part 2!
-    assert scan_order == [1, 2]
-    assert res.data["total_preamble_frames_saved"] == 3
+        assert res.status == "success"
+        # Part 1 MUST be scanned FIRST, then Part 2!
+        assert scan_order == [1, 2]
+        assert res.data["total_preamble_frames_saved"] == 3
 
-    # Verify SQLite projects for Part 1 & Part 2 have their own isolated preamble frames & correlated indexes
-    all_projs = {int(p.get("part_number") or 0): p for p in db.get_projects()}
-    assert 1 in all_projs and 2 in all_projs
+        # Verify SQLite projects for Part 1 & Part 2 have their own isolated preamble frames & correlated indexes
+        all_projs = {int(p.get("part_number") or 0): p for p in db.get_projects()}
+        assert 1 in all_projs and 2 in all_projs
 
-    p1_frames = db.get_frames(all_projs[1]["id"])
-    p2_frames = db.get_frames(all_projs[2]["id"])
-    assert len(p1_frames) == 2
-    assert len(p2_frames) == 1
-    assert p1_frames[-1]["bottom_line"] == 40
-    assert p2_frames[-1]["bottom_line"] == 21
+        p1_frames = db.get_frames(all_projs[1]["id"])
+        p2_frames = db.get_frames(all_projs[2]["id"])
+        assert len(p1_frames) == 2
+        assert len(p2_frames) == 1
+        assert p1_frames[-1]["bottom_line"] == 40
+        assert p2_frames[-1]["bottom_line"] == 21
 
-    p1_lines = db.get_document_lines(all_projs[1]["id"])
-    p2_lines = db.get_document_lines(all_projs[2]["id"])
-    assert max(p1_lines.keys()) == 40
-    assert max(p2_lines.keys()) == 21
+        p1_lines = db.get_document_lines(all_projs[1]["id"])
+        p2_lines = db.get_document_lines(all_projs[2]["id"])
+        assert max(p1_lines.keys()) == 40
+        assert max(p2_lines.keys()) == 21
 
-    assert len(all_projs[1]["codescan_index"]) == 9
-    assert len(all_projs[2]["codescan_index"]) == 2
-    assert all(e.get("dir_structure_matched") for e in all_projs[1]["codescan_index"])
-    assert all(e.get("dir_structure_matched") for e in all_projs[2]["codescan_index"])
+        assert len(all_projs[1]["codescan_index"]) == 9
+        assert len(all_projs[2]["codescan_index"]) == 2
+        assert all(e.get("dir_structure_matched") for e in all_projs[1]["codescan_index"])
+        assert all(e.get("dir_structure_matched") for e in all_projs[2]["codescan_index"])
 
-    # Verify DAG state for all three P0 stage nodes (0b, 0c, 0d)
-    n0b = state.dag_state["nodes"]["part_metadata_scan"]
-    n0c = state.dag_state["nodes"]["part_directory_structure"]
-    n0d = state.dag_state["nodes"]["part_codescan_index"]
-    assert n0b["status"] == "completed"
-    assert n0b["total_preamble_frames_saved"] == 3
-    assert n0c["status"] == "completed"
-    assert n0c["parts_processed_count"] == 2
-    assert n0c["total_directory_files"] == 11
-    assert n0d["status"] == "completed"
-    assert n0d["indexed_parts_count"] == 2
-    assert n0d["total_preamble_frames_saved"] == 3
-    assert n0d["total_indexed_files"] == 11
-    assert n0d["stop_gate_active"] is True
+        # Verify DAG state for all three P0 stage nodes (0b, 0c, 0d)
+        n0b = state.dag_state["nodes"]["part_metadata_scan"]
+        n0c = state.dag_state["nodes"]["part_directory_structure"]
+        n0d = state.dag_state["nodes"]["part_codescan_index"]
+        assert n0b["status"] == "completed"
+        assert n0b["total_preamble_frames_saved"] == 3
+        assert n0c["status"] == "completed"
+        assert n0c["parts_processed_count"] == 2
+        assert n0c["total_directory_files"] == 11
+        assert n0d["status"] == "completed"
+        assert n0d["indexed_parts_count"] == 2
+        assert n0d["total_preamble_frames_saved"] == 3
+        assert n0d["total_indexed_files"] == 11
+        assert n0d["stop_gate_active"] is True
+    finally:
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+        if hasattr(state.document_lines, "_suppress_tracking"):
+            state.document_lines._suppress_tracking = True
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        if hasattr(state.document_lines, "_suppress_tracking"):
+            state.document_lines._suppress_tracking = False
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)

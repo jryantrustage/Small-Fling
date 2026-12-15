@@ -362,52 +362,72 @@ def test_file_marker_detect_cross_frame_and_live_persistence():
 def test_switch_active_bundle_part_computes_resume_frontier():
     from routers import dag_helpers
 
-    state.multipart_bundle_state["base_prefix"] = "InsuranceApp"
-    state.multipart_bundle_state["total_parts"] = 8
-    state.multipart_bundle_state["predetermined_parts"] = [
-        {"part_number": 1, "file_name": "InsuranceApp_impact_part1.md", "declared_lines": 12000},
-        {"part_number": 3, "file_name": "InsuranceApp_impact_part3.md", "declared_lines": 14500},
-    ]
-    state.capture_loop_running = False
-    state.document_lines = {ln: f"line {ln}" for ln in range(1, 241)}
+    orig_doc_lines = dict(state.document_lines)
+    orig_mp = dict(state.multipart_bundle_state)
+    orig_loop = state.capture_loop_running
+    try:
+        state.multipart_bundle_state["base_prefix"] = "InsuranceApp"
+        state.multipart_bundle_state["total_parts"] = 8
+        state.multipart_bundle_state["predetermined_parts"] = [
+            {"part_number": 1, "file_name": "InsuranceApp_impact_part1.md", "declared_lines": 12000},
+            {"part_number": 3, "file_name": "InsuranceApp_impact_part3.md", "declared_lines": 14500},
+        ]
+        state.capture_loop_running = False
+        if hasattr(state.document_lines, "_suppress_tracking"):
+            state.document_lines._suppress_tracking = True
+        state.document_lines.clear()
+        for ln in range(1, 241):
+            state.document_lines[ln] = f"line {ln}"
+        if hasattr(state.document_lines, "_suppress_tracking"):
+            state.document_lines._suppress_tracking = False
 
-    fake_act_res = {
-        "status": "success",
-        "project": {
-            "id": "proj_part3",
-            "name": "InsuranceApp_impact_part3",
-            "bundle_name": "InsuranceApp",
-            "part_number": 3,
-            "total_parts": 8,
-            "part_file_name": "InsuranceApp_impact_part3.md",
-            "target_total_lines": 14500,
-            "max_line": 240,
-            "line_count": 240,
-        },
-        "projects": [],
-        "frames": [{"frame_id": "f10", "top_line": 218, "bottom_line": 240, "page_index": 10}],
-        "document": {"total_lines": 240, "lines": []},
-        "telemetry": {},
-        "multipart_state": state.multipart_bundle_state,
-        "file_name": "InsuranceApp_impact_part3.md",
-    }
+        fake_act_res = {
+            "status": "success",
+            "project": {
+                "id": "proj_part3",
+                "name": "InsuranceApp_impact_part3",
+                "bundle_name": "InsuranceApp",
+                "part_number": 3,
+                "total_parts": 8,
+                "part_file_name": "InsuranceApp_impact_part3.md",
+                "target_total_lines": 14500,
+                "max_line": 240,
+                "line_count": 240,
+            },
+            "projects": [],
+            "frames": [{"frame_id": "f10", "top_line": 218, "bottom_line": 240, "page_index": 10}],
+            "document": {"total_lines": 240, "lines": []},
+            "telemetry": {},
+            "multipart_state": state.multipart_bundle_state,
+            "file_name": "InsuranceApp_impact_part3.md",
+        }
 
-    with patch.object(state, "activate_or_create_bundle_part_project", new=AsyncMock(return_value=fake_act_res)), \
-         patch.object(dag_helpers, "get_active_adb_serial", new=AsyncMock(return_value="mock_device")):
-        res = asyncio.run(
-            dag_helpers.switch_active_bundle_part_and_resume(
-                part_number=3,
-                bundle_name="InsuranceApp",
-                total_parts=8,
-                switch_device_file=True,
-                resume_scan_if_running=True,
+        with patch.object(state, "activate_or_create_bundle_part_project", new=AsyncMock(return_value=fake_act_res)), \
+             patch.object(dag_helpers, "get_active_adb_serial", new=AsyncMock(return_value="mock_device")):
+            res = asyncio.run(
+                dag_helpers.switch_active_bundle_part_and_resume(
+                    part_number=3,
+                    bundle_name="InsuranceApp",
+                    total_parts=8,
+                    switch_device_file=True,
+                    resume_scan_if_running=True,
+                )
             )
-        )
 
-    assert res["status"] == "success"
-    assert res["resolved_file_name"] == "InsuranceApp_impact_part3.md"
-    assert res["last_bottom_line"] == 240
-    assert res["resume_from_line"] == 241
-    assert res["is_already_complete"] is False
-    assert res["was_running"] is False
-    assert res["resumed_scan"] is False
+        assert res["status"] == "success"
+        assert res["resolved_file_name"] == "InsuranceApp_impact_part3.md"
+        assert res["last_bottom_line"] == 240
+        assert res["resume_from_line"] == 241
+        assert res["is_already_complete"] is False
+        assert res["was_running"] is False
+        assert res["resumed_scan"] is False
+    finally:
+        if hasattr(state.document_lines, "_suppress_tracking"):
+            state.document_lines._suppress_tracking = True
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc_lines)
+        if hasattr(state.document_lines, "_suppress_tracking"):
+            state.document_lines._suppress_tracking = False
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
+        state.capture_loop_running = orig_loop
