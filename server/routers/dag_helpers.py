@@ -240,18 +240,41 @@ async def auto_heal_pipeline_environment(
     except Exception as ke:
         print(f"[auto_heal] Keyboard check note: {ke}")
 
+    is_mock = serial and "mock" in str(serial).lower()
     try:
         from services.adb_service import is_editor_full_screen, maximize_floating_markdown_window
+        from services.dag_event_queue import queue_dag_event
+        if not is_mock and (not snap_bytes or len(snap_bytes) < 2000):
+            try:
+                snap_bytes = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
+            except Exception:
+                snap_bytes = None
         fs_res = await is_editor_full_screen(serial, disp_id, image_bytes=snap_bytes)
         if not fs_res.get("is_fullscreen", True):
-            issues_observed.append(fs_res.get("reason") or "Markdown editor is in floating window mode")
-            max_res = await maximize_floating_markdown_window(serial, disp_id, image_bytes=snap_bytes)
+            fs_reason = fs_res.get("reason") or "Markdown editor is in floating/unmaximized window mode"
+            issues_observed.append(fs_reason)
+            node.update({
+                "evaluator": "Window Framing & Maximize Evaluator",
+                "healing_step": f"Maximizing/repositioning editor via □ at {fs_res.get('maximize_button')}",
+                "telemetry_insight": f"{fs_reason} • Auto-maximizing via □ control...",
+            })
+            await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": node_id})
+            ev_max = await queue_dag_event(
+                event_type="WINDOW_GUTTER_CLIPPED_MAXIMIZE",
+                category="VIEWPORT",
+                message=f"Auto-heal maximizing unmaximized/shifted Markdown window ({fs_reason})",
+                node_id=node_id,
+                serial=serial,
+                display_id=disp_id,
+                handler=lambda: maximize_floating_markdown_window(serial, disp_id, image_bytes=snap_bytes),
+            )
+            max_res = ev_max.get("result") if isinstance(ev_max.get("result"), dict) else {}
+            if not max_res:
+                max_res = await maximize_floating_markdown_window(serial, disp_id, image_bytes=snap_bytes)
             actions_taken.extend(max_res.get("actions", ["Maximized floating Markdown editor window"]))
-            snap_bytes = None
+            snap_bytes = max_res.get("snapshot_bytes") or None
     except Exception as fse:
         print(f"[auto_heal] Fullscreen check note: {fse}")
-
-    is_mock = serial and "mock" in str(serial).lower()
     if is_mock:
         em_box = state.latest_alignment_status.setdefault("boxes", {}).setdefault("edit_mode", {})
         em_box.update({
@@ -495,6 +518,33 @@ async def recover_gutter_bounds_with_healing(
 
     for attempt in range(1, max_attempts + 1):
         issues_observed.append(f"Attempt {attempt}: Gutter bounds unreadable or inverted (top={top_ln}, bottom={bot_ln})")
+
+        # First check if the line gutter is missing because the Markdown window is unmaximized or shifted off-screen!
+        if not (serial and "mock" in str(serial).lower()):
+            try:
+                from services.adb_service import is_editor_full_screen, maximize_floating_markdown_window
+                cur_snap_chk = temp_calib.read_bytes() if temp_calib.exists() and temp_calib.stat().st_size >= 2000 else await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
+                fs_chk = await is_editor_full_screen(serial, disp_id, image_bytes=cur_snap_chk)
+                if not fs_chk.get("is_fullscreen", True):
+                    node.update({
+                        "evaluator": "Window Framing & Maximize Evaluator",
+                        "healing_step": f"Maximizing/repositioning editor window via □ at {fs_chk.get('maximize_button')}",
+                        "telemetry_insight": f"Line gutter hidden by unmaximized/shifted window ({fs_chk.get('reason')}) • Clicking Maximize (□)...",
+                    })
+                    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": node_id})
+                    max_r = await maximize_floating_markdown_window(serial, disp_id, image_bytes=cur_snap_chk)
+                    actions_taken.extend(max_r.get("actions", ["Maximized floating Markdown window"]))
+                    snap_max = max_r.get("snapshot_bytes") or await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
+                    if snap_max and len(snap_max) >= 2000:
+                        with open(temp_calib, "wb") as f:
+                            f.write(snap_max)
+                        top_ln, bot_ln = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
+                        if top_ln > 0 and bot_ln >= top_ln:
+                            act = f"Attempt {attempt}: Restored gutter bounds (Ln {top_ln}→{bot_ln}) by maximizing unmaximized/shifted window via □"
+                            actions_taken.append(act)
+                            return top_ln, bot_ln, [], {"healing_attempts": attempt, "actions_taken": actions_taken, "window_maximized": True}
+            except Exception as fs_heal_e:
+                print(f"[recover_gutter_bounds] Window maximize check note: {fs_heal_e}")
 
         node.update({
             "evaluator": "Gutter Line Continuity Evaluator",
@@ -965,15 +1015,42 @@ async def align_viewport_for_auto_resume(
         disp_id = await detect_external_display_id(active_serial)
 
     try:
-        from services.adb_service import capture_external_screenshot, fetch_current_display_dpi_factor
+        from services.adb_service import (
+            capture_external_screenshot,
+            fetch_current_display_dpi_factor,
+            is_editor_full_screen,
+            maximize_floating_markdown_window,
+        )
         snap = await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
         cur_top, cur_bot = 0, 0
         temp_calib = state.FRAMES_DIR / "dag_node3_capture_temp.png"
+        dpi_factor = 1.0
         if snap and len(snap) >= 2000:
             with open(temp_calib, "wb") as f:
                 f.write(snap)
             dpi_factor, _ = await fetch_current_display_dpi_factor(active_serial, disp_id)
             cur_top, cur_bot = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
+            # Pre-resume window framing guard: if 0 gutter lines are visible because the window is
+            # unmaximized/shifted off-screen, maximize it BEFORE trying to scroll to expected_top!
+            if cur_top <= 0:
+                fs_pre = await is_editor_full_screen(active_serial, disp_id, image_bytes=snap)
+                if not fs_pre.get("is_fullscreen", True):
+                    max_pre = await maximize_floating_markdown_window(active_serial, disp_id, image_bytes=snap)
+                    snap_m = max_pre.get("snapshot_bytes") or await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
+                    if snap_m and len(snap_m) >= 2000:
+                        snap = snap_m
+                        with open(temp_calib, "wb") as f:
+                            f.write(snap)
+                        cur_top, cur_bot = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
+                        state.record_diagnostics_trace_event(
+                            event_type="WINDOW_REPOSITION_MAXIMIZED",
+                            node_id="frame_acquire",
+                            top_line=cur_top,
+                            bottom_line=cur_bot,
+                            target_top_line=expected_top,
+                            reason=f"Auto-resume detected unmaximized/shifted window ({fs_pre.get('reason')})",
+                            recovery_action=f"Maximized window via □ at {max_pre.get('clicked_coords')} before aligning to Ln {expected_top}",
+                        )
 
         resume_char_mode = bool(state.orchestration_state.get("character_tracking_mode", False))
         resume_char_line = int(state.orchestration_state.get("character_tracking_line") or last_bot or 1)
@@ -2560,6 +2637,8 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                                 for kw in (
                                     "non-editor", "0 gutter", "luminance", "tracking", "pin",
                                     "auth", "lockout", "blank", "not open", "navigation blocked",
+                                    "unmaximized", "floating", "gutter", "clipped", "reposition",
+                                    "stalled",
                                 )
                             )
                         )
@@ -2641,10 +2720,33 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
 
                         await dismiss_keyboard(active_serial, disp_id)
                         await resolve_and_dismiss_mini_modals(serial=active_serial, display_id=disp_id, caller_node="loop_auto_recovery")
-                        md_open, _, _ = await assert_markdown_open(active_serial)
-                        if not md_open:
+                        # Always check window fullscreen/clipping state during loop recovery — even if
+                        # FilePreviewActivity is open & focused, a left-shifted floating window hides the line gutter!
+                        live_rec_snap = None
+                        window_was_unmaximized = False
+                        try:
+                            from services.adb_service import is_editor_full_screen, maximize_floating_markdown_window
+                            live_rec_snap = await capture_external_screenshot(active_serial, max_cache_age_s=0.0, bypass_lock=True)
+                            fs_rec = await is_editor_full_screen(active_serial, disp_id, image_bytes=live_rec_snap)
+                            if not fs_rec.get("is_fullscreen", True):
+                                window_was_unmaximized = True
+                                max_rec = await maximize_floating_markdown_window(active_serial, disp_id, image_bytes=live_rec_snap)
+                                live_rec_snap = max_rec.get("snapshot_bytes") or await capture_external_screenshot(
+                                    active_serial, max_cache_age_s=0.0, bypass_lock=True
+                                )
+                                state.record_diagnostics_trace_event(
+                                    event_type="WINDOW_REPOSITION_MAXIMIZED",
+                                    node_id=failed_node,
+                                    reason=f"Loop recovery detected unmaximized/shifted window ({fs_rec.get('reason')})",
+                                    recovery_action=f"Maximized editor via □ at {max_rec.get('clicked_coords')}",
+                                )
+                        except Exception as _fs_rec_ex:
+                            print(f"[CaptureLoop] Window maximize recovery note: {_fs_rec_ex}")
+
+                        md_open, _, _ = await assert_markdown_open(active_serial, image_bytes=live_rec_snap)
+                        if not md_open or window_was_unmaximized:
                             heal_fn = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
-                            heal_out = await heal_fn(active_serial, disp_id, failed_node)
+                            heal_out = await heal_fn(active_serial, disp_id, failed_node, snap_bytes=live_rec_snap)
                             if isinstance(heal_out, dict) and heal_out.get("lockout_protected"):
                                 stop_msg = str(heal_out.get("message") or "Teams PIN lockout guard halted loop to avoid corporate lockout.")
                                 state.latest_telemetry["status_message"] = stop_msg
@@ -2844,11 +2946,22 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                                         print(f"[CaptureLoop] Post-capture analyzer note: {pca_err}")
                                 stop_reason_logged = True
                                 break
-                            state.record_diagnostics_trace_event(
-                                event_type="LOOP_AUTO_RECOVERED", node_id=failed_node, target_top_line=int(expected_top),
-                                reason=f"Re-verified viewport at Line {nav_rec.get('actual_top') or expected_top}; retrying capture cycle",
-                                recovery_action=f"Environment healed & viewport aligned to Line {expected_top}",
-                            )
+                            rec_actual_top = int(nav_rec.get("actual_top") or 0)
+                            rec_verified = bool(nav_rec.get("reached") or rec_actual_top > 0)
+                            if rec_verified:
+                                state.record_diagnostics_trace_event(
+                                    event_type="LOOP_AUTO_RECOVERED", node_id=failed_node, target_top_line=int(expected_top),
+                                    actual_top_line=rec_actual_top,
+                                    actual_bottom_line=int(nav_rec.get("actual_bottom") or 0),
+                                    reason=f"Re-verified viewport at Line {rec_actual_top or expected_top}; retrying capture cycle",
+                                    recovery_action=f"Environment healed & viewport aligned to Line {expected_top}",
+                                )
+                            else:
+                                state.record_diagnostics_trace_event(
+                                    event_type="LOOP_AUTO_RECOVERY_INCOMPLETE", node_id=failed_node, target_top_line=int(expected_top),
+                                    reason=f"Viewport alignment did not detect visible gutter lines after attempt #{consecutive_recovery_attempts} (target Ln {expected_top})",
+                                    recovery_action="Escalating to maximize/reposition & re-verify on next recovery cycle",
+                                )
                             await asyncio.sleep(0.25)
                             continue
                     except Exception as rec_ex:

@@ -24,6 +24,7 @@ import numpy as np
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services import state
 from services.adb_service import (
+    _detect_floating_teams_window_cv,
     auto_handle_pin_authentication,
     capture_display_screenshot,
     capture_external_screenshot,
@@ -47,6 +48,7 @@ from services.adb_service import (
     run_adb_shell,
     unlock_phone_screen_1213,
 )
+from services.dag_event_queue import queue_dag_event
 from services.ui_automator_service import enable_edit_mode, select_dark_mode
 from services.visual_state_service import assert_markdown_open, run_editor_recovery_node
 
@@ -54,7 +56,8 @@ from services.visual_state_service import assert_markdown_open, run_editor_recov
 def evaluate_tracking_health_sync(image_bytes: Optional[bytes], dpi_factor: float = 1.0) -> Dict[str, Any]:
     """
     Deterministically determines whether line-number tracking (visible gutter numbers) or
-    wrapped content tracking (dark-mode continuation rows) is currently in effect on the desktop frame.
+    wrapped content tracking (dark-mode continuation rows) is currently in effect on the desktop frame,
+    and explicitly detects unmaximized / off-screen-shifted Markdown windows whose line gutter is clipped.
     """
     if not image_bytes or len(image_bytes) < 1500:
         return {
@@ -69,6 +72,10 @@ def evaluate_tracking_health_sync(image_bytes: Optional[bytes], dpi_factor: floa
             "body_std": 0.0,
             "blank_white_desktop": False,
             "auth_suspected": False,
+            "window_unmaximized": False,
+            "gutter_clipped": False,
+            "maximize_button": None,
+            "floating_window_info": None,
             "auth_eval": {"detected": False, "auth_type": "none"},
             "reason": "No valid desktop screenshot available",
         }
@@ -87,6 +94,10 @@ def evaluate_tracking_health_sync(image_bytes: Optional[bytes], dpi_factor: floa
             "body_std": 0.0,
             "blank_white_desktop": False,
             "auth_suspected": False,
+            "window_unmaximized": False,
+            "gutter_clipped": False,
+            "maximize_button": None,
+            "floating_window_info": None,
             "auth_eval": {"detected": False, "auth_type": "none"},
             "reason": "Failed to decode desktop PNG image",
         }
@@ -109,18 +120,32 @@ def evaluate_tracking_health_sync(image_bytes: Optional[bytes], dpi_factor: floa
     content_tracking_active = False
     auth_eval: Dict[str, Any] = {"detected": False, "auth_type": "none"}
     blank_white_desktop = False
+    floating_info: Optional[Dict[str, Any]] = None
+    window_unmaximized = False
+    gutter_clipped = False
+    maximize_button = None
 
     if not line_tracking_active:
-        if mean_lum < 170.0:
+        floating_info = _detect_floating_teams_window_cv(img, disp_w=w, disp_h=h, fast_cv_only=True)
+        if floating_info:
+            window_unmaximized = True
+            gutter_clipped = bool(floating_info.get("gutter_clipped", False))
+            maximize_button = floating_info.get("maximize_button")
+
+        if mean_lum < 170.0 and not window_unmaximized:
             wrap_info = detect_line_wrap_state(img, dpi_factor=dpi_factor, gutter=[])
             content_row_count = int(wrap_info.get("content_row_count", 0) or 0)
             content_tracking_active = content_row_count >= 3
         else:
             auth_eval = detect_teams_auth_or_fingerprint_screen_cv(img)
-            blank_white_desktop = bool(
-                auth_eval.get("auth_subtype") == "fingerprint_blank_teams"
-                or (mean_lum >= 200.0 and body_std <= 20.0)
-            )
+            # Never misclassify an unmaximized/shifted Markdown editor containing text as a blank-white auth screen
+            if window_unmaximized and body_std > 16.0 and not auth_eval.get("detected"):
+                blank_white_desktop = False
+            else:
+                blank_white_desktop = bool(
+                    auth_eval.get("auth_subtype") == "fingerprint_blank_teams"
+                    or (mean_lum >= 200.0 and body_std <= 20.0)
+                )
 
     tracking_in_effect = bool(line_tracking_active or content_tracking_active)
     auth_suspected = bool(auth_eval.get("detected") or blank_white_desktop)
@@ -129,6 +154,11 @@ def evaluate_tracking_health_sync(image_bytes: Optional[bytes], dpi_factor: floa
         reason = f"Line number tracking active (Ln {top_line}–{bottom_line}, {gutter_count} gutter lines)"
     elif content_tracking_active:
         reason = f"Wrapped content tracking active ({content_row_count} dark-mode code rows, 0 gutter lines)"
+    elif window_unmaximized:
+        reason = (
+            f"Line gutter not showing — Markdown window is unmaximized/shifted "
+            f"({floating_info.get('reason') if floating_info else 'freeform mode'})"
+        )
     elif auth_eval.get("detected"):
         reason = str(auth_eval.get("details") or f"Auth screen detected on desktop ({auth_eval.get('auth_subtype')})")
     elif blank_white_desktop:
@@ -148,6 +178,10 @@ def evaluate_tracking_health_sync(image_bytes: Optional[bytes], dpi_factor: floa
         "body_std": round(body_std, 1),
         "blank_white_desktop": blank_white_desktop,
         "auth_suspected": auth_suspected,
+        "window_unmaximized": window_unmaximized,
+        "gutter_clipped": gutter_clipped,
+        "maximize_button": maximize_button,
+        "floating_window_info": floating_info,
         "auth_eval": auth_eval,
         "reason": reason,
     }
@@ -188,8 +222,8 @@ DEFAULT_TROUBLESHOOT_STEPS_TEMPLATE: List[Dict[str, Any]] = [
     {
         "id": "restore_editor_surface",
         "step": 4,
-        "label": "Restore Editor Window & Visual Modes",
-        "description": "Dismisses ANR/mini-modals/IME, focuses Teams Markdown editor, and enforces Fullscreen, Single-Pane Edit Mode, and Dark Mode.",
+        "label": "Restore Editor Window, Maximize (□) & Visual Modes",
+        "description": "Dismisses ANR/mini-modals/IME, maximizes/repositions unmaximized or left-clipped Markdown windows via □ control to restore line gutter, and enforces Single-Pane Edit Mode & Dark Mode.",
         "status": "pending",
         "detail": "",
         "duration_ms": 0,
@@ -221,6 +255,7 @@ class TroubleshootingRecoveryNode(BaseDagNode):
         "auto_submit_teams_pin": True,
         "max_pin_attempts_per_incident": 1,
         "halt_on_pin_failure_lockout_guard": True,
+        "maximize_and_reposition_window": True,
         "restore_editor_surface": True,
         "align_to_frontier_line": True,
     }
@@ -580,20 +615,61 @@ class TroubleshootingRecoveryNode(BaseDagNode):
 
                 mid_health = await evaluate_tracking_health(fresh_desk, dpi_factor=dpi_factor)
                 if not mid_health.get("blank_white_desktop") and not mid_health.get("auth_suspected"):
-                    try:
-                        fs_res = await is_editor_full_screen(serial, disp_id, image_bytes=fresh_desk)
-                        if not fs_res.get("is_fullscreen", True):
-                            await maximize_floating_markdown_window(serial, disp_id, image_bytes=fresh_desk)
-                            step4_notes.append("Maximized editor to fullscreen")
-                    except Exception:
-                        pass
+                    if cfg.get("maximize_and_reposition_window", True):
+                        try:
+                            fs_res = await is_editor_full_screen(serial, disp_id, image_bytes=fresh_desk)
+                            if not fs_res.get("is_fullscreen", True):
+                                max_ev_msg = (
+                                    f"Troubleshooting maximizing/repositioning editor window "
+                                    f"({fs_res.get('reason', 'freeform')}) via □ at {fs_res.get('maximize_button')}"
+                                )
+                                ev_out = await queue_dag_event(
+                                    event_type="WINDOW_GUTTER_CLIPPED_MAXIMIZE",
+                                    category="VIEWPORT",
+                                    message=max_ev_msg,
+                                    node_id=self.node_id,
+                                    serial=serial,
+                                    display_id=disp_id,
+                                    automated_steps=[
+                                        {"step": 1, "action": f"Detected unmaximized/shifted window ({fs_res.get('bounds')})"},
+                                        {"step": 2, "action": f"Clicking verified Maximize (□) control at {fs_res.get('maximize_button')}"},
+                                        {"step": 3, "action": "Re-capturing desktop frame to verify restored line gutter"},
+                                    ],
+                                    handler=lambda: maximize_floating_markdown_window(serial, disp_id, image_bytes=fresh_desk),
+                                    blackboard=blackboard,
+                                )
+                                max_res = ev_out.get("result") if isinstance(ev_out.get("result"), dict) else {}
+                                clicked = max_res.get("clicked_coords") or fs_res.get("maximize_button")
+                                step4_notes.append(
+                                    f"Maximized/repositioned editor window via □ at {clicked}"
+                                    + (" (caption-drag repositioned)" if max_res.get("was_repositioned") else "")
+                                )
+                                # Re-capture desktop and re-evaluate tracking health on the newly maximized frame
+                                post_max_snap = max_res.get("snapshot_bytes") or await capture_display_screenshot(
+                                    target_display="desktop",
+                                    serial=serial,
+                                    display_id=disp_id,
+                                    max_cache_age_s=0.0,
+                                    bypass_lock=True,
+                                )
+                                if post_max_snap and len(post_max_snap) > 2000:
+                                    fresh_desk = post_max_snap
+                                    mid_health = await evaluate_tracking_health(fresh_desk, dpi_factor=dpi_factor)
+                        except Exception:
+                            pass
                     if not mid_health.get("line_tracking_active") and not mid_health.get("content_tracking_active"):
                         try:
                             await enable_edit_mode(serial=serial, display_id=disp_id)
                             step4_notes.append("Enforced single-pane Edit Mode")
                         except Exception:
                             pass
-                    if mid_health.get("mean_luminance", 0.0) >= 55.0 and mid_health.get("mean_luminance", 0.0) < 200.0:
+                    # Switch Light Mode editor to Dark Mode (supports full Light Mode luminance >= 55 up to ~250
+                    # whenever blank_white_desktop and auth_suspected are both False!)
+                    if (
+                        mid_health.get("mean_luminance", 0.0) >= 55.0
+                        and not mid_health.get("blank_white_desktop")
+                        and not mid_health.get("auth_suspected")
+                    ):
                         try:
                             await select_dark_mode(serial=serial, display_id=disp_id)
                             step4_notes.append("Switched editor to Dark Mode")

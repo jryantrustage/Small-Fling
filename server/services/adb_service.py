@@ -3156,15 +3156,212 @@ async def dismiss_anr_dialogs(serial: Optional[str] = None, display_id: Optional
     except Exception as e:
         return {"anr_detected": False, "error": str(e), "actions": actions}
 
+def _detect_window_caption_controls_cv(
+    cv_img: Optional[np.ndarray],
+    disp_w: Optional[int] = None,
+    disp_h: Optional[int] = None,
+    y_band: Optional[Tuple[int, int]] = None,
+) -> Dict[str, Any]:
+    """
+    Inspects an Android Desktop Mode window caption bar for the 3 standard freeform controls:
+      [Minimize '—']   [Maximize '□' OR Restore '❐']   [Close '×']
+    Crucially distinguishes a single hollow square Maximize ('□') control (window NOT maximized)
+    from a two-piece overlapping double-square Restore ('❐') control (window ALREADY maximized),
+    preventing accidental un-maximization clicks while locking with sub-pixel accuracy onto '□'
+    in both Light Mode and Dark Mode across shifted, left-clipped, or centered floating windows.
+    """
+    if cv_img is None or getattr(cv_img, "size", 0) == 0 or cv_img.shape[1] < 400:
+        return {"detected": False, "has_maximize_icon": False, "has_restore_icon": False}
+
+    try:
+        h_img, w_img = cv_img.shape[:2]
+        dw = int(disp_w or w_img)
+        dh = int(disp_h or h_img)
+        sx_disp = dw / float(max(1, w_img))
+        sy_disp = dh / float(max(1, h_img))
+
+        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY) if cv_img.ndim == 3 else cv_img
+
+        bands: List[Tuple[int, int]] = []
+        if y_band is not None:
+            yb1 = max(0, min(h_img - 10, int(y_band[0])))
+            yb2 = max(yb1 + 10, min(h_img, int(y_band[1])))
+            bands.append((yb1, yb2))
+        else:
+            # Primary Android Desktop caption bar band right below the top status bar
+            bands.append((max(0, int(h_img * 0.032)), min(h_img, int(h_img * 0.125))))
+
+        best_max_match: Optional[Dict[str, Any]] = None
+        has_restore = False
+        restore_coords: Optional[List[int]] = None
+
+        for y1, y2 in bands:
+            roi = gray[y1:y2, :]
+            if roi.size == 0 or roi.shape[0] < 12:
+                continue
+
+            # Measure dark caption bar baseline luminance from the upper-right band
+            bg_val = float(np.median(roi))
+            if bg_val > 115.0:
+                # Light/white region, not an Android dark desktop caption bar
+                continue
+
+            thr = max(115.0, min(185.0, bg_val + 65.0))
+            mask = (roi > thr).astype(np.uint8) * 255
+            num_labels, _, stats, centroids = cv2.connectedComponentsWithStats(mask)
+
+            comps: List[Dict[str, Any]] = []
+            for idx in range(1, num_labels):
+                cx_box, cy_box, bw, bh, area = stats[idx]
+                if area < 6 or bw > 48 or bh > 48:
+                    continue
+                cx_abs = float(centroids[idx][0])
+                cy_abs = float(y1 + centroids[idx][1])
+                if cx_abs < w_img * 0.22:
+                    continue
+
+                sub = roi[cy_box : cy_box + bh, cx_box : cx_box + bw]
+                aspect = bw / float(max(1, bh))
+                is_min_bar = bool(bw >= 11 and bh <= 6 and aspect >= 2.6)
+                is_square_box = bool(11 <= bw <= 34 and 11 <= bh <= 34 and 0.68 <= aspect <= 1.45)
+
+                is_hollow = False
+                center_mean = 255.0
+                if is_square_box and sub.size > 0:
+                    iy1, iy2 = max(1, bh // 4), max(2, bh - bh // 4)
+                    ix1, ix2 = max(1, bw // 4), max(2, bw - bw // 4)
+                    center_patch = sub[iy1:iy2, ix1:ix2]
+                    center_mean = float(np.mean(center_patch)) if center_patch.size > 0 else 255.0
+                    top_e = float(np.max(sub[0:2, :]))
+                    bot_e = float(np.max(sub[-2:, :]))
+                    left_e = float(np.max(sub[:, 0:2]))
+                    right_e = float(np.max(sub[:, -2:]))
+                    edge_min = min(top_e, bot_e, left_e, right_e)
+                    is_hollow = bool(edge_min > bg_val + 50.0 and center_mean < bg_val + 35.0)
+
+                is_close_x = bool(
+                    10 <= bw <= 26
+                    and 10 <= bh <= 26
+                    and 0.72 <= aspect <= 1.38
+                    and not is_hollow
+                    and center_mean > bg_val + 30.0
+                )
+
+                comps.append({
+                    "x": int(cx_box),
+                    "y": int(y1 + cy_box),
+                    "w": int(bw),
+                    "h": int(bh),
+                    "cx": cx_abs,
+                    "cy": cy_abs,
+                    "area": int(area),
+                    "is_min": is_min_bar,
+                    "is_hollow": is_hollow,
+                    "is_close": is_close_x,
+                })
+
+            for m_comp in comps:
+                if not m_comp["is_hollow"]:
+                    continue
+
+                # Check if this hollow square has a Restore ('❐') bottom-left companion component nearby
+                has_restore_companion = any(
+                    (c is not m_comp)
+                    and (-20.0 <= (c["cx"] - m_comp["cx"]) <= -2.0)
+                    and (2.0 <= (c["cy"] - m_comp["cy"]) <= 20.0)
+                    and (8 <= c["w"] <= 24 and 8 <= c["h"] <= 24)
+                    for c in comps
+                )
+
+                # Look for a Close ('×') icon to the right at the same caption row
+                close_cands = [
+                    c for c in comps
+                    if c is not m_comp
+                    and c["is_close"]
+                    and abs(c["cy"] - m_comp["cy"]) <= 10.0
+                    and 34.0 <= (c["cx"] - m_comp["cx"]) <= 135.0
+                ]
+                if not close_cands:
+                    continue
+                close_c = min(close_cands, key=lambda c: c["cx"] - m_comp["cx"])
+                dx_right = close_c["cx"] - m_comp["cx"]
+
+                if has_restore_companion:
+                    has_restore = True
+                    restore_coords = [
+                        int(round(m_comp["cx"] * sx_disp)),
+                        int(round(m_comp["cy"] * sy_disp)),
+                    ]
+                    continue
+
+                # Verify single-square Maximize ('□') geometry and look for Minimize ('—') on the left
+                min_cands = [
+                    c for c in comps
+                    if c is not m_comp
+                    and c["is_min"]
+                    and (-6.0 <= (c["cy"] - m_comp["cy"]) <= 16.0)
+                    and 34.0 <= (m_comp["cx"] - c["cx"]) <= 135.0
+                    and abs((m_comp["cx"] - c["cx"]) - dx_right) <= 22.0
+                ]
+                has_min = len(min_cands) > 0
+                min_c = min(min_cands, key=lambda c: abs((m_comp["cx"] - c["cx"]) - dx_right)) if has_min else None
+
+                # A single Maximize '□' is larger (~18-22px) than the small inner square (~13px) of '❐'
+                if not has_min and (m_comp["w"] < 15 or m_comp["h"] < 15):
+                    continue
+
+                est_br_img = min(w_img, int(round(close_c["cx"] + max(28.0, 0.57 * dx_right))))
+                est_bt_img = max(0, int(round(m_comp["cy"] - 34.0)))
+                cand = {
+                    "detected": True,
+                    "has_maximize_icon": True,
+                    "has_restore_icon": has_restore,
+                    "maximize_button": [
+                        int(round(m_comp["cx"] * sx_disp)),
+                        int(round(m_comp["cy"] * sy_disp)),
+                    ],
+                    "maximize_button_img": [int(round(m_comp["cx"])), int(round(m_comp["cy"]))],
+                    "close_button_img": [int(round(close_c["cx"])), int(round(close_c["cy"]))],
+                    "minimize_button_img": [int(round(min_c["cx"])), int(round(min_c["cy"]))] if min_c else None,
+                    "has_minimize_companion": has_min,
+                    "spacing_px": round(dx_right, 1),
+                    "estimated_window_right_img": est_br_img,
+                    "estimated_window_top_img": est_bt_img,
+                    "estimated_window_right_disp": int(round(est_br_img * sx_disp)),
+                    "estimated_window_top_disp": int(round(est_bt_img * sy_disp)),
+                    "score": (2 if has_min else 1) * 100 + m_comp["area"],
+                }
+                if best_max_match is None or cand["score"] > best_max_match["score"]:
+                    best_max_match = cand
+
+        if best_max_match is not None:
+            best_max_match["has_restore_icon"] = has_restore
+            if restore_coords:
+                best_max_match["restore_button"] = restore_coords
+            return best_max_match
+
+        return {
+            "detected": bool(has_restore),
+            "has_maximize_icon": False,
+            "has_restore_icon": bool(has_restore),
+            "restore_button": restore_coords,
+        }
+    except Exception:
+        return {"detected": False, "has_maximize_icon": False, "has_restore_icon": False}
+
+
 def _detect_floating_teams_window_cv(
     cv_img: Optional[np.ndarray],
     disp_w: int = 1920,
     disp_h: int = 1080,
+    fast_cv_only: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """
-    Computer-vision detector for a floating freeform Teams window on the external desktop display
-    (handles white skeleton loader, dark 'Your file is almost here' loading state, and light/dark editor).
-    Returns dict with {'bounds': [bl, bt, br, bb], 'maximize_button': [mx, my], 'reason': str} if floating.
+    Computer-vision detector for a floating, unmaximized, or off-screen-shifted freeform Teams
+    window on the external desktop display (handles centered floating windows, left-shifted windows
+    whose line-number gutter is clipped off-screen, right-shifted windows, white skeleton loaders,
+    dark 'Your file is almost here' loading states, and both Light and Dark Mode editors).
+    Returns dict with {'bounds': [bl, bt, br, bb], 'maximize_button': [mx, my], 'gutter_clipped': bool, 'reason': str}.
     """
     if cv_img is None or getattr(cv_img, "size", 0) == 0 or cv_img.shape[1] < 600:
         return None
@@ -3172,68 +3369,152 @@ def _detect_floating_teams_window_cv(
         h_img, w_img = cv_img.shape[:2]
         scale_x = w_img / 1920.0
         scale_y = h_img / 1080.0
+        sx_disp = disp_w / float(w_img)
+        sy_disp = disp_h / float(h_img)
         gray_full = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
 
         def _refine_max_btn(bl: int, bt: int, br: int, bb: int) -> list:
-            mx = max(40, int(br - 117 * scale_x))
-            my = max(15, int(bt + 31 * scale_y))
-            x1 = max(0, min(w_img - 10, int(br - 155 * scale_x)))
-            x2 = max(x1 + 10, min(w_img, int(br - 80 * scale_x)))
-            y1 = max(0, min(h_img - 10, int(bt + 8 * scale_y)))
-            y2 = max(y1 + 10, min(h_img, int(bt + 56 * scale_y)))
+            # First try exact caption-bar hollow-square '□' detection in this window's titlebar band
+            cap_det = _detect_window_caption_controls_cv(
+                cv_img,
+                disp_w=disp_w,
+                disp_h=disp_h,
+                y_band=(max(0, bt + 4), min(h_img, bt + max(64, int(76 * scale_y)))),
+            )
+            if cap_det.get("has_maximize_icon") and cap_det.get("maximize_button"):
+                return list(cap_det["maximize_button"])
+
+            # Calibrated native-pixel offset fallback (Android Desktop caption '□' sits ~120px left of br, ~34px below bt)
+            off_x = 120 if w_img >= 1100 else max(52, int(round(120 * (w_img / 1280.0))))
+            off_y = 34 if h_img >= 800 else max(18, int(round(34 * (h_img / 1024.0))))
+            mx = max(40, int(br - off_x))
+            my = max(15, int(bt + off_y))
+            x1 = max(0, min(w_img - 10, int(mx - 32)))
+            x2 = max(x1 + 10, min(w_img, int(mx + 32)))
+            y1 = max(0, min(h_img - 10, int(bt + 10)))
+            y2 = max(y1 + 10, min(h_img, int(bt + max(56, off_y + 26))))
             roi = gray_full[y1:y2, x1:x2]
             if roi.size > 0:
                 ys, xs = np.where(roi > 130)
                 if len(xs) >= 6:
                     mx = int(np.mean(xs) + x1)
                     my = int(np.mean(ys) + y1)
-            # Map from image coordinates to display coordinates if dimensions differ
             if w_img != disp_w or h_img != disp_h:
-                mx = int(round(mx * (disp_w / float(w_img))))
-                my = int(round(my * (disp_h / float(h_img))))
+                mx = int(round(mx * sx_disp))
+                my = int(round(my * sy_disp))
             return [mx, my]
 
-        # 1. Check for bright white floating canvas surrounded by dark left/right desktop/folder margins (Screenshots 2 & 4)
-        y_mid1, y_mid2 = int(h_img * 0.32), int(h_img * 0.72)
-        left_strip = gray_full[y_mid1:y_mid2, :max(10, int(220 * scale_x))]
-        right_strip = gray_full[y_mid1:y_mid2, max(0, w_img - int(220 * scale_x)):]
-        center_strip = gray_full[y_mid1:y_mid2, int(w_img * 0.32):int(w_img * 0.68)]
+        # 0. Primary Caption-Bar '□' Maximize Control Check (works in BOTH Light & Dark Mode,
+        #    and catches left-shifted / gutter-clipped / right-shifted / unmaximized windows immediately!)
+        top_cap = _detect_window_caption_controls_cv(cv_img, disp_w=disp_w, disp_h=disp_h)
+        if top_cap.get("has_maximize_icon") and top_cap.get("maximize_button"):
+            br_img = int(top_cap.get("estimated_window_right_img") or w_img)
+            bt_img = int(top_cap.get("estimated_window_top_img") or int(38 * (h_img / 1024.0)))
+            y_mid1, y_mid2 = int(h_img * 0.26), int(h_img * 0.78)
+            left_edge_col = gray_full[y_mid1:y_mid2, :max(8, int(w_img * 0.04))]
+            right_margin = gray_full[y_mid1:y_mid2, min(w_img - 8, br_img + 8):] if br_img < w_img - 20 else np.array([])
+            left_mean_edge = float(np.mean(left_edge_col)) if left_edge_col.size > 0 else 0.0
+            right_is_exposed = bool(br_img < w_img - 35)
+            gutter_clipped_left = bool(right_is_exposed and (left_mean_edge > 120.0 or (right_margin.size > 0 and float(np.mean(right_margin)) < 65.0)))
+
+            # Estimate visible bottom edge bb_img (e.g., if wallpaper shows below the floating window)
+            bb_img = h_img
+            if left_mean_edge > 120.0 and br_img > 100:
+                row_m = np.mean(gray_full[int(h_img * 0.25):, :br_img], axis=1)
+                bright_rs = np.where(row_m > 135.0)[0]
+                if len(bright_rs) >= 20:
+                    bb_img = int(h_img * 0.25) + int(bright_rs[-1])
+            bl_img = 0
+            if not gutter_clipped_left and left_mean_edge < 55.0:
+                col_m = np.mean(gray_full[y_mid1:y_mid2, :br_img], axis=0)
+                bright_cs = np.where(col_m > 135.0)[0]
+                if len(bright_cs) >= 200:
+                    bl_img = int(bright_cs[0])
+
+            bounds_disp = [
+                int(round(bl_img * sx_disp)),
+                int(round(bt_img * sy_disp)),
+                int(round(br_img * sx_disp)),
+                int(round(bb_img * sy_disp)),
+            ]
+            reason_tag = (
+                f"Left-shifted/unmaximized Teams window clipping line gutter (right edge x={bounds_disp[2]}/{disp_w}, □ Maximize at {top_cap['maximize_button']})"
+                if gutter_clipped_left
+                else f"Unmaximized Teams window detected via caption □ Maximize control at {top_cap['maximize_button']} (bounds {bounds_disp})"
+            )
+            return {
+                "bounds": bounds_disp,
+                "maximize_button": list(top_cap["maximize_button"]),
+                "gutter_clipped": gutter_clipped_left,
+                "window_reposition_required": True,
+                "caption_controls": top_cap,
+                "reason": reason_tag,
+            }
+
+        # 1. Check for bright white floating/shifted canvas with exposed dark desktop/Teams margin(s)
+        y_mid1, y_mid2 = int(h_img * 0.28), int(h_img * 0.76)
+        margin_w = max(12, int(w_img * 0.10))
+        left_strip = gray_full[y_mid1:y_mid2, :margin_w]
+        right_strip = gray_full[y_mid1:y_mid2, max(0, w_img - margin_w):]
+        center_strip = gray_full[y_mid1:y_mid2, int(w_img * 0.28):int(w_img * 0.72)]
 
         lum_left = float(np.mean(left_strip)) if left_strip.size > 0 else 0.0
         lum_right = float(np.mean(right_strip)) if right_strip.size > 0 else 0.0
         lum_center = float(np.mean(center_strip)) if center_strip.size > 0 else 0.0
 
-        if lum_center > 140.0 and lum_left < 55.0 and lum_right < 55.0:
+        is_centered_floating = (lum_center > 140.0 and lum_left < 55.0 and lum_right < 55.0)
+        is_left_shifted_floating = (lum_center > 140.0 and lum_left > 140.0 and lum_right < 65.0)
+        is_right_shifted_floating = (lum_center > 140.0 and lum_right > 140.0 and lum_left < 65.0)
+
+        if is_centered_floating or is_left_shifted_floating or is_right_shifted_floating:
             col_means = np.mean(gray_full[y_mid1:y_mid2, :], axis=0)
             bright_cols = np.where(col_means > 135.0)[0]
             if len(bright_cols) >= int(300 * scale_x):
                 bl = int(bright_cols[0])
                 br = int(bright_cols[-1])
-                row_means = np.mean(gray_full[:int(h_img * 0.88), bl:br], axis=1)
-                bright_rows = np.where(row_means > 135.0)[0]
-                canvas_top = int(bright_rows[0]) if len(bright_rows) > 0 else int(268 * scale_y)
-                bb = int(bright_rows[-1]) if len(bright_rows) > 0 else int(888 * scale_y)
-                # Floating window caption bar + file header bar sits ~95px above the white canvas top
-                bt = max(int(60 * scale_y), canvas_top - int(95 * scale_y))
-                # Refine bt by looking for the top edge of the dark-gray caption bar above canvas_top
-                if canvas_top > int(60 * scale_y):
-                    cap_profile = np.mean(gray_full[max(0, canvas_top - int(130 * scale_y)):canvas_top, bl:br], axis=1)
-                    cap_rows = np.where((cap_profile >= 22.0) & (cap_profile <= 85.0))[0]
-                    if len(cap_rows) >= int(20 * scale_y):
-                        bt = max(0, canvas_top - int(130 * scale_y) + int(cap_rows[0]))
-                bounds_disp = [
-                    int(round(bl * (disp_w / float(w_img)))),
-                    int(round(bt * (disp_h / float(h_img)))),
-                    int(round(br * (disp_w / float(w_img)))),
-                    int(round(bb * (disp_h / float(h_img)))),
-                ]
-                return {
-                    "bounds": bounds_disp,
-                    "maximize_button": _refine_max_btn(bl, bt, br, bb),
-                    "reason": f"Floating white window canvas detected via CV ({bounds_disp[2] - bounds_disp[0]}x{bounds_disp[3] - bounds_disp[1]})",
-                }
+                if bl >= 35 or br <= w_img - 35:
+                    row_means = np.mean(gray_full[:int(h_img * 0.96), bl:br], axis=1)
+                    bright_rows = np.where(row_means > 135.0)[0]
+                    canvas_top = int(bright_rows[0]) if len(bright_rows) > 0 else int(220 * scale_y)
+                    bb = int(bright_rows[-1]) if len(bright_rows) > 0 else int(920 * scale_y)
+                    # Floating window caption bar (+ optional file header bar) sits above the white canvas top.
+                    # Compare row luminance inside [bl:br] against the exposed margin outside the window so we
+                    # lock cleanly onto the window's actual caption top (bt) without matching dark desktop wallpaper.
+                    bt = max(int(36 * (h_img / 1024.0)), canvas_top - int(96 * scale_y))
+                    if canvas_top > int(60 * scale_y):
+                        search_top = max(int(34 * (h_img / 1024.0)), canvas_top - int(185 * (h_img / 1024.0)))
+                        cap_profile = np.mean(gray_full[search_top:canvas_top, bl:br], axis=1)
+                        if bl >= 35:
+                            bg_strip = gray_full[search_top:canvas_top, :max(12, bl - 10)]
+                        else:
+                            bg_strip = gray_full[search_top:canvas_top, min(w_img - 12, br + 10):]
+                        bg_ref = float(np.median(bg_strip)) if bg_strip.size > 0 else 18.0
+                        min_cap_lum = max(24.0, bg_ref + 8.0)
+                        cap_rows = np.where((cap_profile >= min_cap_lum) & (cap_profile <= 85.0))[0]
+                        if len(cap_rows) >= int(16 * scale_y):
+                            bt = max(int(34 * (h_img / 1024.0)), search_top + int(cap_rows[0]))
+                    bounds_disp = [
+                        int(round(bl * sx_disp)),
+                        int(round(bt * sy_disp)),
+                        int(round(br * sx_disp)),
+                        int(round(bb * sy_disp)),
+                    ]
+                    gutter_clipped = bool(is_left_shifted_floating and bl <= 4 and br <= w_img - 35)
+                    return {
+                        "bounds": bounds_disp,
+                        "maximize_button": _refine_max_btn(bl, bt, br, bb),
+                        "gutter_clipped": gutter_clipped,
+                        "window_reposition_required": True,
+                        "reason": (
+                            f"Left-shifted floating window canvas detected via CV ({bounds_disp[2] - bounds_disp[0]}x{bounds_disp[3] - bounds_disp[1]}, right={bounds_disp[2]}/{disp_w}, gutter clipped)"
+                            if gutter_clipped
+                            else f"Floating white window canvas detected via CV ({bounds_disp[2] - bounds_disp[0]}x{bounds_disp[3] - bounds_disp[1]})"
+                        ),
+                    }
 
         # 2. Check for floating window inner 'Teams' titlebar or 'Your file is almost here' (Screenshot 3) via RapidOCR
+        if fast_cv_only:
+            return None
         from ocr_engine import get_rapid_ocr
         ocr = get_rapid_ocr()
         if ocr is not None:
@@ -3274,14 +3555,16 @@ def _detect_floating_teams_window_cv(
                         br = min(w_img - int(100 * scale_x), rightmost_icon_x + int(36 * scale_x))
                 bb = int(888 * scale_y)
                 bounds_disp = [
-                    int(round(bl * (disp_w / float(w_img)))),
-                    int(round(bt * (disp_h / float(h_img)))),
-                    int(round(br * (disp_w / float(w_img)))),
-                    int(round(bb * (disp_h / float(h_img)))),
+                    int(round(bl * sx_disp)),
+                    int(round(bt * sy_disp)),
+                    int(round(br * sx_disp)),
+                    int(round(bb * sy_disp)),
                 ]
                 return {
                     "bounds": bounds_disp,
                     "maximize_button": _refine_max_btn(bl, bt, br, bb),
+                    "gutter_clipped": False,
+                    "window_reposition_required": True,
                     "reason": f"Floating Teams window caption bar detected via CV at bounds {bounds_disp}",
                 }
     except Exception:
@@ -3296,7 +3579,8 @@ async def is_editor_full_screen(
 ) -> Dict[str, Any]:
     """
     Detects whether the Teams Markdown editor window (FilePreviewActivity) on the target
-    desktop display is in full-screen mode vs freeform / windowed / floating mode.
+    desktop display is properly maximized & positioned on-screen vs freeform, floating,
+    or shifted off-screen (e.g. left < 0 clipping the line number gutter).
     """
     ser = await get_active_adb_serial(serial)
     if not ser:
@@ -3307,6 +3591,8 @@ async def is_editor_full_screen(
             "task_id": None,
             "display_id": 0,
             "display_dimensions": [1920, 1080],
+            "gutter_clipped": False,
+            "window_reposition_required": False,
             "reason": "No active device connected via ADB"
         }
 
@@ -3345,24 +3631,46 @@ async def is_editor_full_screen(
 
     def _resolve_maximize_btn(bnds: list, img_b: Optional[bytes]) -> list:
         bl, bt, br, bb = bnds
-        mx = max(40, int(br - 117))
-        my = max(15, int(bt + 31))
+        vis_br = max(120, min(disp_w, int(br)))
+        vis_bt = max(0, min(disp_h - 60, int(bt)))
+        off_x = 120 if disp_w >= 1100 else max(52, int(round(120 * (disp_w / 1280.0))))
+        off_y = 34 if disp_h >= 800 else max(18, int(round(34 * (disp_h / 1024.0))))
+        mx = max(40, min(disp_w - 40, int(vis_br - off_x)))
+        my = max(15, min(disp_h - 20, int(vis_bt + off_y)))
         if img_b and len(img_b) > 2000:
             try:
                 cv_im = cv2.imdecode(np.frombuffer(img_b, np.uint8), cv2.IMREAD_COLOR)
                 if cv_im is not None:
                     hi, wi = cv_im.shape[:2]
-                    x1 = max(0, min(wi - 10, int(br - 155)))
-                    x2 = max(x1 + 10, min(wi, int(br - 80)))
-                    y1 = max(0, min(hi - 10, int(bt + 8)))
-                    y2 = max(y1 + 10, min(hi, int(bt + 56)))
+                    # 1. Prefer exact CV single-hollow-square '□' Maximize control locator
+                    cap_hit = _detect_window_caption_controls_cv(cv_im, disp_w=disp_w, disp_h=disp_h)
+                    if cap_hit.get("has_maximize_icon") and cap_hit.get("maximize_button"):
+                        return list(cap_hit["maximize_button"])
+                    if vis_bt > int(disp_h * 0.08):
+                        bt_img = int(round(vis_bt * (hi / float(max(1, disp_h)))))
+                        cap_band = _detect_window_caption_controls_cv(
+                            cv_im,
+                            disp_w=disp_w,
+                            disp_h=disp_h,
+                            y_band=(max(0, bt_img + 4), min(hi, bt_img + max(64, int(76 * (hi / 1080.0))))),
+                        )
+                        if cap_band.get("has_maximize_icon") and cap_band.get("maximize_button"):
+                            return list(cap_band["maximize_button"])
+
+                    # 2. Bright-pixel centroid refinement inside the scaled expected Maximize button ROI
+                    mx_i = int(round(mx * (wi / float(max(1, disp_w)))))
+                    bt_i = int(round(vis_bt * (hi / float(max(1, disp_h)))))
+                    x1 = max(0, min(wi - 10, mx_i - 30))
+                    x2 = max(x1 + 10, min(wi, mx_i + 30))
+                    y1 = max(0, min(hi - 10, bt_i + 8))
+                    y2 = max(y1 + 10, min(hi, bt_i + max(56, int(off_y + 24))))
                     roi = cv_im[y1:y2, x1:x2]
                     if roi.size > 0:
                         gray = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
                         ys, xs = np.where(gray > 130)
                         if len(xs) >= 8:
-                            mx = int(np.mean(xs) + x1)
-                            my = int(np.mean(ys) + y1)
+                            mx = int(round((np.mean(xs) + x1) * (disp_w / float(wi))))
+                            my = int(round((np.mean(ys) + y1) * (disp_h / float(hi))))
             except Exception:
                 pass
         return [mx, my]
@@ -3379,16 +3687,16 @@ async def is_editor_full_screen(
             next_task = re.search(r'\n\s*(?:\*\s+)?Task\{', target_str[task_pos + 1:])
             task_block = target_str[task_pos : task_pos + 1 + next_task.start()] if next_task else target_str[task_pos:]
 
-            # Check direct bounds in task block: bounds=[l,t][r,b] or mBounds=Rect(l, t - r, b)
-            m_b = re.search(r'bounds=\[(?P<bl>\d+),(?P<bt>\d+)\]\[(?P<br>\d+),(?P<bb>\d+)\]', task_block[:600])
+            # Check direct bounds in task block (supporting NEGATIVE coordinates for off-screen shifted windows!)
+            m_b = re.search(r'bounds=\[(?P<bl>-?\d+),(?P<bt>-?\d+)\]\[(?P<br>-?\d+),(?P<bb>-?\d+)\]', task_block[:600])
             if m_b:
                 bounds = [int(m_b.group("bl")), int(m_b.group("bt")), int(m_b.group("br")), int(m_b.group("bb"))]
             else:
-                m_mb = re.search(r'mBounds=Rect\((?P<rl>\d+),\s*(?P<rt>\d+)\s*-\s*(?P<rr>\d+),\s*(?P<rb>\d+)\)', task_block[:600])
+                m_mb = re.search(r'mBounds=Rect\((?P<rl>-?\d+),\s*(?P<rt>-?\d+)\s*-\s*(?P<rr>-?\d+),\s*(?P<rb>-?\d+)\)', task_block[:600])
                 if m_mb:
                     bounds = [int(m_mb.group("rl")), int(m_mb.group("rt")), int(m_mb.group("rr")), int(m_mb.group("rb"))]
                 else:
-                    m_cfg = re.search(r'(?:CurrentConfiguration|mOverrideConfig)=.*?winConfig=\{[^\}]*?mBounds=Rect\((?P<rl>\d+),\s*(?P<rt>\d+)\s*-\s*(?P<rr>\d+),\s*(?P<rb>\d+)\)', task_block)
+                    m_cfg = re.search(r'(?:CurrentConfiguration|mOverrideConfig)=.*?winConfig=\{[^\}]*?mBounds=Rect\((?P<rl>-?\d+),\s*(?P<rt>-?\d+)\s*-\s*(?P<rr>-?\d+),\s*(?P<rb>-?\d+)\)', task_block)
                     if m_cfg:
                         bounds = [int(m_cfg.group("rl")), int(m_cfg.group("rt")), int(m_cfg.group("rr")), int(m_cfg.group("rb"))]
                     elif mode == "fullscreen":
@@ -3397,17 +3705,47 @@ async def is_editor_full_screen(
             w_span = bounds[2] - bounds[0]
             h_span = bounds[3] - bounds[1]
 
-            # Check horizontal and vertical spans against display dimensions.
+            # Check BOTH total dimensions AND on-screen origin/clipping!
+            # A freeform window shifted off-screen left (e.g. [-185, 38, 1095, 950] on 1280x1024)
+            # has w_span == 1280 yet clips the ENTIRE line number gutter off the left edge!
+            is_left_clipped = bounds[0] < -6
+            is_left_inset = bounds[0] > 28
+            is_right_inset = bounds[2] < disp_w - 40
+            is_right_clipped = bounds[2] > disp_w + 28
+            is_top_shifted = bounds[1] < -12 or bounds[1] > int(disp_h * 0.14)
+            is_repositioned_or_clipped = bool(
+                is_left_clipped or is_left_inset or is_right_inset or is_right_clipped or is_top_shifted
+            )
+
             # In Android Desktop Mode, windows are mode='freeform' even when maximized.
-            is_horiz_max = (w_span >= disp_w - 60)
-            is_vert_max = (h_span >= disp_h - 200)
+            is_horiz_max = (w_span >= disp_w - 60) and not is_repositioned_or_clipped
+            is_vert_max = (h_span >= disp_h - 200) and not is_top_shifted
 
             # If soft keyboard (IME) is visible, window height may temporarily be compressed;
-            # do not treat an open keyboard on an otherwise maximized window as an unmaximized freeform window.
-            if not is_vert_max and is_horiz_max:
+            # do not treat an open keyboard on an otherwise horizontally-aligned maximized window as unmaximized.
+            if not is_vert_max and is_horiz_max and not is_top_shifted:
                 ime_up = await is_ime_visible(ser)
                 if ime_up:
                     is_vert_max = True
+
+            is_size_smaller = (w_span < disp_w - 60) or (h_span < disp_h - 200)
+            if is_left_clipped:
+                return {
+                    "is_fullscreen": False,
+                    "mode": mode,
+                    "bounds": bounds,
+                    "maximize_button": _resolve_maximize_btn(bounds, image_bytes),
+                    "gutter_clipped": True,
+                    "window_reposition_required": True,
+                    "task_id": tid,
+                    "display_id": did,
+                    "display_dimensions": [disp_w, disp_h],
+                    "reason": (
+                        f"Activity task #{tid} is shifted off-screen left "
+                        f"(left={bounds[0]}px, right={bounds[2]}/{disp_w}px) clipping line gutter "
+                        f"(freeform window mode {w_span}x{h_span})"
+                    ),
+                }
 
             if mode == "freeform" and (not is_horiz_max or not is_vert_max):
                 return {
@@ -3415,6 +3753,8 @@ async def is_editor_full_screen(
                     "mode": mode,
                     "bounds": bounds,
                     "maximize_button": _resolve_maximize_btn(bounds, image_bytes),
+                    "gutter_clipped": False,
+                    "window_reposition_required": True,
                     "task_id": tid,
                     "display_id": did,
                     "display_dimensions": [disp_w, disp_h],
@@ -3422,18 +3762,25 @@ async def is_editor_full_screen(
                 }
 
             if not is_horiz_max or not is_vert_max:
+                reason_str = (
+                    f"Activity task #{tid} bounds ({w_span}x{h_span}) are smaller than display viewport ({disp_w}x{disp_h})"
+                    if is_size_smaller
+                    else f"Activity task #{tid} is offset/floating at bounds {bounds} on {disp_w}x{disp_h} viewport ({w_span}x{h_span})"
+                )
                 return {
                     "is_fullscreen": False,
                     "mode": mode,
                     "bounds": bounds,
                     "maximize_button": _resolve_maximize_btn(bounds, image_bytes),
+                    "gutter_clipped": False,
+                    "window_reposition_required": True,
                     "task_id": tid,
                     "display_id": did,
                     "display_dimensions": [disp_w, disp_h],
-                    "reason": f"Activity task #{tid} bounds ({w_span}x{h_span}) are smaller than display viewport ({disp_w}x{disp_h})"
+                    "reason": reason_str,
                 }
 
-            # Even if dumpsys task #tid appears maximized, check CV off-loop if image_bytes is provided in case a child dialog/floating window is open on top
+            # Even if dumpsys task #tid appears maximized, check CV off-loop if image_bytes is provided in case a child dialog/floating/shifted window is open on top
             if image_bytes and len(image_bytes) > 2000:
                 try:
                     def _chk_floating_sync(raw_b, dw, dh):
@@ -3447,6 +3794,8 @@ async def is_editor_full_screen(
                             "mode": "freeform_cv",
                             "bounds": cv_floating["bounds"],
                             "maximize_button": cv_floating["maximize_button"],
+                            "gutter_clipped": bool(cv_floating.get("gutter_clipped", False)),
+                            "window_reposition_required": True,
                             "task_id": tid,
                             "display_id": did,
                             "display_dimensions": [disp_w, disp_h],
@@ -3459,6 +3808,8 @@ async def is_editor_full_screen(
                 "is_fullscreen": True,
                 "mode": mode,
                 "bounds": bounds,
+                "gutter_clipped": False,
+                "window_reposition_required": False,
                 "task_id": tid,
                 "display_id": did,
                 "display_dimensions": [disp_w, disp_h],
@@ -3481,6 +3832,8 @@ async def is_editor_full_screen(
                     "mode": mode if mode != "unknown" else "windowed_margins",
                     "bounds": cv_floating["bounds"],
                     "maximize_button": cv_floating["maximize_button"],
+                    "gutter_clipped": bool(cv_floating.get("gutter_clipped", False)),
+                    "window_reposition_required": True,
                     "task_id": tid,
                     "display_id": did,
                     "display_dimensions": [disp_w, disp_h],
@@ -3493,6 +3846,8 @@ async def is_editor_full_screen(
         "is_fullscreen": True,
         "mode": mode if mode != "unknown" else "fullscreen",
         "bounds": bounds,
+        "gutter_clipped": False,
+        "window_reposition_required": False,
         "task_id": tid,
         "display_id": did,
         "display_dimensions": [disp_w, disp_h],
@@ -3505,63 +3860,112 @@ async def maximize_floating_markdown_window(
     image_bytes: Optional[bytes] = None
 ) -> Dict[str, Any]:
     """
-    Detects if the Teams Markdown Editor (FilePreviewActivity) is running in a floating
-    freeform window (as occurs when opening a file from the Teams folder list) and clicks
-    the Maximize ('[]') control in the floating window's top-right title bar to expand it
-    to full screen.
+    Detects if the Teams Markdown Editor (FilePreviewActivity) is running in a floating,
+    unmaximized, or off-screen-shifted freeform window (which clips the line number gutter)
+    and clicks the verified Maximize ('□') control in the foreground window's caption bar
+    (with mouse-tap and caption-drag reposition fallbacks) to expand it cleanly to full screen.
     """
     ser = await get_active_adb_serial(serial)
     if not ser:
-        return {"maximized": False, "was_floating": False, "reason": "No active device connected"}
+        return {"maximized": False, "was_floating": False, "was_repositioned": False, "reason": "No active device connected"}
     if "mock" in str(ser).lower() or "test" in str(ser).lower():
-        return {"maximized": True, "was_floating": False, "actions": ["Verified full-screen window (mock)"]}
+        return {"maximized": True, "was_floating": False, "was_repositioned": False, "actions": ["Verified full-screen window (mock)"]}
 
     did = display_id if (display_id is not None and display_id > 0) else await detect_external_display_id(ser)
-    snap = image_bytes or await capture_external_screenshot(ser, bypass_lock=True)
+    snap = image_bytes or await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
     fs_status = await is_editor_full_screen(ser, did, image_bytes=snap)
-    actions = []
+    actions: List[str] = []
+    gutter_clipped_before = bool(fs_status.get("gutter_clipped", False))
 
     if fs_status.get("is_fullscreen", True):
         return {
             "maximized": True,
             "was_floating": False,
+            "was_repositioned": False,
+            "gutter_clipped_before": False,
             "fullscreen_status": fs_status,
             "actions": ["Markdown editor is already maximized to full screen"]
         }
+
+    disp_dims = fs_status.get("display_dimensions") or [1280, 1024]
+    disp_w, disp_h = int(disp_dims[0] or 1280), int(disp_dims[1] or 1024)
 
     tid = fs_status.get("task_id")
     if tid:
         await run_adb_shell(f"am task focus {tid} >/dev/null 2>&1", ser)
         await asyncio.sleep(0.15)
 
-    bnds = fs_status.get("bounds") or [536, 172, 1384, 888]
-    default_max_btn = [max(40, int(bnds[2] - 117)), max(15, int(bnds[1] + 31))] if bnds[2] < 1800 else [1267, 203]
+    bnds = fs_status.get("bounds") or [0, 38, int(disp_w * 0.85), int(disp_h * 0.92)]
+    vis_br = max(160, min(disp_w, int(bnds[2])))
+    vis_bt = max(0, min(disp_h - 60, int(bnds[1])))
+    off_x = 120 if disp_w >= 1100 else max(52, int(round(120 * (disp_w / 1280.0))))
+    off_y = 34 if disp_h >= 800 else max(18, int(round(34 * (disp_h / 1024.0))))
+    default_max_btn = [max(40, min(disp_w - 40, vis_br - off_x)), max(15, min(disp_h - 20, vis_bt + off_y))]
     max_btn = fs_status.get("maximize_button") or default_max_btn
-    mx, my = int(max_btn[0]), int(max_btn[1])
+    mx, my = max(24, min(disp_w - 24, int(max_btn[0]))), max(14, min(disp_h - 20, int(max_btn[1])))
     disp_pfx = f"-d {did} " if (did and did > 0) else ""
 
-    # Click the Maximize [] button on the floating window title bar
+    # Attempt 1: Touch tap the verified Maximize ('□') control on the foreground window caption bar
     await run_adb_shell(f"input {disp_pfx}tap {mx} {my}", ser, timeout=2.5)
-    actions.append(f"Tapped floating window Maximize [] control at ({mx}, {my}) on display #{did}")
-    await asyncio.sleep(0.95)
+    actions.append(f"Tapped foreground window Maximize (□) control at ({mx}, {my}) on display #{did}")
+    await asyncio.sleep(0.85)
 
-    snap_after = await capture_external_screenshot(ser, bypass_lock=True)
+    snap_after = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
     fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after)
+    was_repositioned = False
+
+    # Attempt 2: Fallback mouse tap on re-verified Maximize ('□') control if still unmaximized
     if not fs_after.get("is_fullscreen", True):
         if fs_after.get("maximize_button"):
-            mx, my = int(fs_after["maximize_button"][0]), int(fs_after["maximize_button"][1])
-        # Fallback: try mouse tap on the Maximize [] control
+            mx = max(24, min(disp_w - 24, int(fs_after["maximize_button"][0])))
+            my = max(14, min(disp_h - 20, int(fs_after["maximize_button"][1])))
         await run_adb_shell(f"input {disp_pfx}mouse tap {mx} {my}", ser, timeout=2.5)
-        actions.append(f"Dispatched fallback mouse tap on Maximize [] control at ({mx}, {my})")
+        actions.append(f"Dispatched fallback mouse tap on Maximize (□) control at ({mx}, {my})")
         await asyncio.sleep(0.85)
-        snap_after2 = await capture_external_screenshot(ser, bypass_lock=True)
-        fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after2)
+        snap_after = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+        fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after)
+
+    # Attempt 3: Reposition fallback — drag the window caption bar toward top-center to snap/recenter,
+    # then click Maximize ('□') again if still not maximized (handles off-screen shifted freeform windows).
+    if not fs_after.get("is_fullscreen", True):
+        cur_b = fs_after.get("bounds") or bnds
+        vis_bl = max(0, int(cur_b[0]))
+        cur_br = max(vis_bl + 220, min(disp_w, int(cur_b[2])))
+        cur_bt = max(0, min(disp_h - 80, int(cur_b[1])))
+        drag_from_x = max(80, min(cur_br - 220, (vis_bl + cur_br) // 2))
+        drag_from_y = max(20, min(disp_h - 40, cur_bt + off_y))
+        drag_to_x = disp_w // 2
+        drag_to_y = max(24, int(disp_h * 0.04))
+        await run_adb_shell(
+            f"input {disp_pfx}swipe {drag_from_x} {drag_from_y} {drag_to_x} {drag_to_y} 350",
+            ser,
+            timeout=3.0,
+        )
+        was_repositioned = True
+        actions.append(
+            f"Dragged window caption bar from ({drag_from_x}, {drag_from_y}) to ({drag_to_x}, {drag_to_y}) to reposition/snap"
+        )
+        await asyncio.sleep(0.75)
+        snap_after = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+        fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after)
+        if not fs_after.get("is_fullscreen", True) and fs_after.get("maximize_button"):
+            mx2 = max(24, min(disp_w - 24, int(fs_after["maximize_button"][0])))
+            my2 = max(14, min(disp_h - 20, int(fs_after["maximize_button"][1])))
+            await run_adb_shell(f"input {disp_pfx}tap {mx2} {my2}", ser, timeout=2.5)
+            actions.append(f"Tapped repositioned window Maximize (□) control at ({mx2}, {my2})")
+            await asyncio.sleep(0.85)
+            snap_after = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+            fs_after = await is_editor_full_screen(ser, did, image_bytes=snap_after)
+            mx, my = mx2, my2
 
     await dismiss_keyboard(ser, did)
     return {
         "maximized": bool(fs_after.get("is_fullscreen", False)),
         "was_floating": True,
+        "was_repositioned": was_repositioned,
+        "gutter_clipped_before": gutter_clipped_before,
         "clicked_coords": [mx, my],
+        "snapshot_bytes": snap_after,
         "fullscreen_status": fs_after,
         "actions": actions
     }
@@ -3570,8 +3974,8 @@ async def auto_fix_viewport(serial: Optional[str] = None, display_id: Optional[i
     """
     High-speed viewport auto-fix & keyboard dismiss for external desktop displays:
     1. Sends AUTO_REFRESH_DISPLAY broadcast to MatrixCapture Kiosk app.
-    2. Brings the editor task to front, and ONLY resizes if not already fullscreen
-       (resizing an already-maximized FilePreviewActivity resets Teams to light mode and split view!).
+    2. Brings the editor task to front, and maximizes/repositions if floating or gutter-clipped
+       (never resizes via `cmd activity task resize` which reloads Teams Chromium WebView).
     3. Dismisses any visible IME / soft keyboard cleanly on primary display (disp 0) without sending Escape to editor.
     4. Enforces hardware keyboard IME suppression.
     """
@@ -3605,11 +4009,21 @@ async def auto_fix_viewport(serial: Optional[str] = None, display_id: Optional[i
         await dismiss_keyboard(ser, display_id)
         is_open = await is_ime_visible(ser, force_check=True)
 
-    # Check fullscreen status post-fix and maximize freeform floating window if needed
-    fs_status = await is_editor_full_screen(ser, display_id)
+    # Capture fresh desktop frame so CV caption-bar ('□') & left-shifted gutter-clip detection runs alongside dumpsys
+    snap_fs = None
+    if "mock" not in str(ser).lower():
+        try:
+            snap_fs = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+        except Exception:
+            snap_fs = None
+
+    # Check fullscreen status post-fix and maximize/reposition freeform floating window if needed
+    fs_status = await is_editor_full_screen(ser, display_id, image_bytes=snap_fs)
     if not fs_status.get("is_fullscreen", True):
-        max_res = await maximize_floating_markdown_window(ser, display_id)
-        fs_status = max_res.get("fullscreen_status") or await is_editor_full_screen(ser, display_id)
+        max_res = await maximize_floating_markdown_window(ser, display_id, image_bytes=snap_fs)
+        fs_status = max_res.get("fullscreen_status") or await is_editor_full_screen(
+            ser, display_id, image_bytes=max_res.get("snapshot_bytes")
+        )
 
     try:
         from services import state

@@ -2820,7 +2820,7 @@ dag_state: Dict[str, Any] = {
                 {"id": "check_tracking_signal", "step": 1, "label": "Line & Content Tracking Check", "status": "pending", "detail": "", "duration_ms": 0},
                 {"id": "inspect_phone_and_desktop_auth", "step": 2, "label": "Phone & Desktop Corporate Portal Audit", "status": "pending", "detail": "", "duration_ms": 0},
                 {"id": "teams_pin_single_attempt_guarded", "step": 3, "label": "Guarded Teams PIN (2992) & Lockout Breaker", "status": "pending", "detail": "", "duration_ms": 0},
-                {"id": "restore_editor_surface", "step": 4, "label": "Restore Editor Window & Visual Modes", "status": "pending", "detail": "", "duration_ms": 0},
+                {"id": "restore_editor_surface", "step": 4, "label": "Restore Editor Window, Maximize (□) & Visual Modes", "status": "pending", "detail": "", "duration_ms": 0},
                 {"id": "reacquire_line_or_content_tracking", "step": 5, "label": "Re-Verify Tracking & Align Frontier", "status": "pending", "detail": "", "duration_ms": 0},
             ],
             "teams_pin_guard": {
@@ -2846,6 +2846,7 @@ dag_state: Dict[str, Any] = {
                 "auto_submit_teams_pin": True,
                 "max_pin_attempts_per_incident": 1,
                 "halt_on_pin_failure_lockout_guard": True,
+                "maximize_and_reposition_window": True,
                 "restore_editor_surface": True,
                 "align_to_frontier_line": True,
             }
@@ -5860,8 +5861,16 @@ def evaluate_dag_node_5_trigger_sync(eval_results: Optional[List[Dict[str, Any]]
             "details": (issue.get("details") or issue.get("issue_name")) if has_issue else "Clean / Satisfied"
         }
 
-        # Keyboard, fullscreen & view mode issues are auto-remediated in background; never halt or block capture
-        if q_id in ("keyboard_open", "view_mode", "markdown_fullscreen"):
+        # Keyboard, view mode, and non-clipping fullscreen issues are non-blocking warnings;
+        # HOWEVER, if an unmaximized/shifted window is actively clipping the line gutter, keep it
+        # blocking so Node 7 immediately invokes auto_heal_pipeline_environment to maximize via □!
+        is_gutter_clipped_fs = bool(
+            q_id == "markdown_fullscreen"
+            and isinstance(issue, dict)
+            and isinstance(issue.get("metadata"), dict)
+            and issue["metadata"].get("gutter_clipped")
+        )
+        if q_id in ("keyboard_open", "view_mode", "markdown_fullscreen") and not is_gutter_clipped_fs:
             qualifier_statuses[q_id]["severity"] = "warning"
 
         if prevent_enforced and is_enabled and has_issue and qualifier_statuses[q_id].get("severity") == "blocking":

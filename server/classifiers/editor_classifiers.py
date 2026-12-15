@@ -1041,7 +1041,7 @@ class EditorCursorFocusedClassifier(BaseClassifier):
 class MarkdownFullScreenClassifier(BaseClassifier):
     id = "markdown_fullscreen"
     issue_description = "Markdown editor is not in full screen mode"
-    fix_description = "Maximize markdown editor window and auto-fix viewport layout"
+    fix_description = "Maximize or reposition markdown editor window (□ control) to restore line gutter"
     severity = "warning"
 
     async def detect(self, context: ClassifierContext) -> ClassificationResult:
@@ -1063,14 +1063,17 @@ class MarkdownFullScreenClassifier(BaseClassifier):
 
         is_fs = fs_status.get("is_fullscreen", True)
         if not is_fs:
+            max_btn = fs_status.get("maximize_button")
+            t_coords = (int(max_btn[0]), int(max_btn[1])) if (max_btn and len(max_btn) >= 2) else None
+            gutter_clipped = bool(fs_status.get("gutter_clipped", False))
             return ClassificationResult(
                 classifier_id=self.id,
                 issue_detected=True,
-                issue_name=self.issue_description,
+                issue_name="Markdown window unmaximized/shifted (line gutter clipped)" if gutter_clipped else self.issue_description,
                 fix_name=self.fix_description,
-                severity=self.severity,
+                severity="blocking" if gutter_clipped else self.severity,
                 details=fs_status.get("reason", "Markdown editor is not in full screen mode"),
-                target_coordinates=None,
+                target_coordinates=t_coords,
                 metadata=fs_status
             )
 
@@ -1094,7 +1097,7 @@ class MarkdownFullScreenClassifier(BaseClassifier):
         fix_res = await auto_fix_viewport(serial, disp_id)
 
         actions = [
-            f"Resized and maximized top task to full display bounds on display #{disp_id}",
+            f"Maximized/repositioned markdown editor window via □ control on display #{disp_id}",
             "Brought markdown editor task to front",
             "Suppressed soft keyboard on desktop and primary displays"
         ]

@@ -87,6 +87,127 @@ class FrameAcquireNode(BaseDagNode):
         blackboard.active_dpi = active_dpi
         t_det, b_det = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
 
+        # 4b. Pre-Save Window Framing & Gutter-Visibility Guard:
+        # When 0 gutter numbers are visible on a non-mock device, immediately inspect whether the
+        # Markdown window is unmaximized, floating, or shifted off-screen (clipping the line gutter).
+        # Maximize/reposition via the verified '□' control BEFORE saving a broken frame or letting
+        # Node 4 reject it and burn loop retries.
+        is_mock_dev = bool(not serial or "mock" in str(serial).lower())
+        if not is_mock_dev and (t_det <= 0 or b_det < t_det):
+            try:
+                import cv2 as _cv2_fs
+                import numpy as _np_fs
+                from services.adb_service import (
+                    _detect_floating_teams_window_cv,
+                    is_editor_full_screen,
+                    maximize_floating_markdown_window,
+                    detect_teams_auth_or_fingerprint_screen_cv,
+                )
+                from services.dag_event_queue import queue_dag_event
+
+                _im_fs = _cv2_fs.imdecode(_np_fs.frombuffer(snap, _np_fs.uint8), _cv2_fs.IMREAD_COLOR)
+                _cv_flt = (
+                    await asyncio.to_thread(_detect_floating_teams_window_cv, _im_fs, w_px, h_px, True)
+                    if _im_fs is not None
+                    else None
+                )
+                _body_lum = 0.0
+                if _im_fs is not None:
+                    _g_fs = _cv2_fs.cvtColor(_im_fs, _cv2_fs.COLOR_BGR2GRAY)
+                    _body_lum = float(_np_fs.mean(_g_fs[int(h_px * 0.16):int(h_px * 0.84), int(w_px * 0.08):int(w_px * 0.92)]))
+
+                _fs_chk = None
+                if _cv_flt is not None:
+                    _fs_chk = {"is_fullscreen": False, **_cv_flt}
+                elif _body_lum > 85.0:
+                    _fs_chk = await is_editor_full_screen(serial, disp_id, image_bytes=snap)
+
+                if _fs_chk is not None and not _fs_chk.get("is_fullscreen", True):
+                    _max_btn = _fs_chk.get("maximize_button")
+                    _ev_msg = (
+                        f"Line gutter hidden by unmaximized/shifted Markdown window "
+                        f"({_fs_chk.get('reason', 'freeform')}) — auto-maximizing via □ control"
+                    )
+                    state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
+                        "evaluator": "Window Framing & Gutter Guard Evaluator",
+                        "healing_step": f"Maximizing window via □ control at {_max_btn}",
+                        "telemetry_insight": _ev_msg,
+                    })
+                    await state.ws_manager.broadcast({
+                        "type": "dag_updated",
+                        "dag": state.dag_state,
+                        "node_id": self.node_id,
+                    })
+                    _max_ev = await queue_dag_event(
+                        event_type="WINDOW_GUTTER_CLIPPED_MAXIMIZE",
+                        category="VIEWPORT",
+                        message=_ev_msg,
+                        node_id=self.node_id,
+                        serial=serial,
+                        display_id=disp_id,
+                        automated_steps=[
+                            {"step": 1, "action": f"Detected unmaximized/shifted window ({_fs_chk.get('bounds')})"},
+                            {"step": 2, "action": f"Clicking verified Maximize (□) control at {_max_btn}"},
+                            {"step": 3, "action": "Restoring Dark Mode (if Light Mode) & recapturing clean frame"},
+                        ],
+                        handler=lambda: maximize_floating_markdown_window(serial=serial, display_id=disp_id, image_bytes=snap),
+                        blackboard=blackboard,
+                    )
+                    _max_res = _max_ev.get("result") if isinstance(_max_ev.get("result"), dict) else {}
+                    for _act_m in _max_res.get("actions", []):
+                        blackboard.actions_run.append(f"[WindowMaximizeGuard] {_act_m}")
+
+                    _fresh_snap = _max_res.get("snapshot_bytes") or await capture_external_screenshot(
+                        serial, max_cache_age_s=0.0, bypass_lock=True
+                    )
+                    if _fresh_snap and len(_fresh_snap) >= 2000 and _fresh_snap.startswith(b"\x89PNG\r\n\x1a\n"):
+                        snap = _fresh_snap
+                        # If maximizing revealed a Light-Mode Markdown editor (not blank-white auth), switch to Dark Mode
+                        _im_post = _cv2_fs.imdecode(_np_fs.frombuffer(snap, _np_fs.uint8), _cv2_fs.IMREAD_COLOR)
+                        if _im_post is not None:
+                            _hp, _wp = _im_post.shape[:2]
+                            _gp = _cv2_fs.cvtColor(
+                                _im_post[int(_hp * 0.16):int(_hp * 0.84), int(_wp * 0.08):int(_wp * 0.92)],
+                                _cv2_fs.COLOR_BGR2GRAY,
+                            )
+                            _lum_p = float(_np_fs.mean(_gp)) if _gp.size > 0 else 0.0
+                            _std_p = float(_np_fs.std(_gp)) if _gp.size > 0 else 0.0
+                            _auth_p = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, _im_post)
+                            if not _auth_p.get("detected") and _lum_p >= 55.0 and _std_p > 16.0:
+                                try:
+                                    from services.ui_automator_service import select_dark_mode
+                                    _dm_r = await select_dark_mode(serial=serial, display_id=disp_id)
+                                    for _da in _dm_r.get("actions", ["Switched maximized editor to Dark Mode"]):
+                                        blackboard.actions_run.append(f"[WindowMaximizeGuard] {_da}")
+                                    _dark_snap = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
+                                    if _dark_snap and len(_dark_snap) >= 2000 and _dark_snap.startswith(b"\x89PNG\r\n\x1a\n"):
+                                        snap = _dark_snap
+                                except Exception:
+                                    pass
+
+                        if len(snap) >= 24:
+                            try:
+                                w_px, h_px = struct.unpack(">II", snap[16:24])
+                            except Exception:
+                                pass
+                        with open(temp_calib, "wb") as f:
+                            f.write(snap)
+                        t_det, b_det = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
+                        state.record_diagnostics_trace_event(
+                            event_type="WINDOW_REPOSITION_MAXIMIZED",
+                            node_id=self.node_id,
+                            top_line=t_det,
+                            bottom_line=b_det,
+                            reason=_ev_msg,
+                            recovery_action=(
+                                f"Maximized via □ at {_max_res.get('clicked_coords')} -> gutter restored Ln {t_det}..{b_det}"
+                                if t_det > 0
+                                else f"Maximized via □ at {_max_res.get('clicked_coords')}"
+                            ),
+                        )
+            except Exception as _wguard_err:
+                print(f"[FrameAcquireNode] Window framing guard note: {_wguard_err}")
+
         # 5. Determine line bounds and page index
         prof = DEVICE_PROFILES.get(current_device_model, DEVICE_PROFILES.get("pixel_8", {"lines_per_page": 24}))
         lpp = state.orchestration_state.get("viewport_lines") or prof.get("lines_per_page", 24)

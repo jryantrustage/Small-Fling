@@ -142,6 +142,104 @@ class LocalAiOcrNode(BaseDagNode):
                     pass
             raise RuntimeError(reason)
 
+        async def _try_heal_clipped_window_and_recapture(img_file: Path) -> bool:
+            """
+            Before rejecting a 0-gutter frame as invalid, check if the Markdown editor window is
+            unmaximized, floating, or shifted off-screen (clipping the line number gutter).
+            If so, maximize/reposition via the verified '□' control, restore Dark Mode if needed,
+            and recapture a clean frame into img_file so Node 4 can retry OCR inline.
+            """
+            ser = blackboard.active_serial
+            if not ser or "mock" in str(ser).lower():
+                return False
+            try:
+                raw_b = img_file.read_bytes() if img_file.exists() else (blackboard.current_image_bytes or b"")
+                if len(raw_b) < 2000:
+                    return False
+                import cv2 as _cv2_n4
+                import numpy as _np_n4
+                from services.adb_service import (
+                    detect_external_display_id,
+                    is_editor_full_screen,
+                    maximize_floating_markdown_window,
+                    capture_external_screenshot,
+                    detect_teams_auth_or_fingerprint_screen_cv,
+                )
+                from services.dag_event_queue import queue_dag_event
+
+                did = blackboard.display_id or await detect_external_display_id(ser)
+                fs = await is_editor_full_screen(ser, did, image_bytes=raw_b)
+                if fs.get("is_fullscreen", True):
+                    return False
+
+                ev_msg = (
+                    f"Node 4 rejected 0-gutter frame due to unmaximized/shifted window "
+                    f"({fs.get('reason', 'freeform')}) — maximizing via □ control & recapturing"
+                )
+                ev_res = await queue_dag_event(
+                    event_type="WINDOW_GUTTER_CLIPPED_MAXIMIZE",
+                    category="VIEWPORT",
+                    message=ev_msg,
+                    node_id=self.node_id,
+                    serial=ser,
+                    display_id=did,
+                    automated_steps=[
+                        {"step": 1, "action": f"Detected clipped/unmaximized window ({fs.get('bounds')})"},
+                        {"step": 2, "action": f"Clicking Maximize (□) control at {fs.get('maximize_button')}"},
+                        {"step": 3, "action": "Restoring Dark Mode (if Light Mode) & recapturing frame for OCR"},
+                    ],
+                    handler=lambda: maximize_floating_markdown_window(serial=ser, display_id=did, image_bytes=raw_b),
+                    blackboard=blackboard,
+                )
+                max_res = ev_res.get("result") if isinstance(ev_res.get("result"), dict) else {}
+                for _act in max_res.get("actions", []):
+                    blackboard.actions_run.append(f"[Node4WindowMaximize] {_act}")
+
+                fresh = max_res.get("snapshot_bytes") or await capture_external_screenshot(
+                    ser, max_cache_age_s=0.0, bypass_lock=True
+                )
+                if not fresh or len(fresh) < 2000:
+                    return False
+
+                # Switch maximized Light Mode editor to Dark Mode before re-OCRing (never on blank-white auth)
+                im_f = _cv2_n4.imdecode(_np_n4.frombuffer(fresh, _np_n4.uint8), _cv2_n4.IMREAD_COLOR)
+                if im_f is not None:
+                    hf, wf = im_f.shape[:2]
+                    gf = _cv2_n4.cvtColor(
+                        im_f[int(hf * 0.16):int(hf * 0.84), int(wf * 0.08):int(wf * 0.92)],
+                        _cv2_n4.COLOR_BGR2GRAY,
+                    )
+                    lum_f = float(_np_n4.mean(gf)) if gf.size > 0 else 0.0
+                    std_f = float(_np_n4.std(gf)) if gf.size > 0 else 0.0
+                    auth_f = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, im_f)
+                    if not auth_f.get("detected") and lum_f >= 55.0 and std_f > 16.0:
+                        try:
+                            from services.ui_automator_service import select_dark_mode
+                            await select_dark_mode(serial=ser, display_id=did)
+                            dark_f = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+                            if dark_f and len(dark_f) >= 2000:
+                                fresh = dark_f
+                        except Exception:
+                            pass
+
+                img_file.write_bytes(fresh)
+                try:
+                    (state.FRAMES_DIR / "dag_node3_capture_temp.png").write_bytes(fresh)
+                except Exception:
+                    pass
+                blackboard.current_image_bytes = fresh
+                blackboard.latest_frame_bytes = fresh
+                state.record_diagnostics_trace_event(
+                    event_type="WINDOW_REPOSITION_MAXIMIZED",
+                    node_id=self.node_id,
+                    reason=ev_msg,
+                    recovery_action=f"Maximized via □ at {max_res.get('clicked_coords')} & recaptured frame for inline OCR retry",
+                )
+                return True
+            except Exception as _he_ex:
+                print(f"[LocalAiOcrNode] Window maximize inline recovery note: {_he_ex}")
+                return False
+
         is_headless = bool(
             cfg.get("headless_mode")
             or (blackboard.payload and blackboard.payload.get("headless_mode"))
@@ -158,6 +256,9 @@ class LocalAiOcrNode(BaseDagNode):
 
             try:
                 quick_scan = await asyncio.to_thread(worker_scan_image, str(temp_calib))
+                if quick_scan.get("invalid_editor_frame"):
+                    if await _try_heal_clipped_window_and_recapture(temp_calib):
+                        quick_scan = await asyncio.to_thread(worker_scan_image, str(temp_calib))
                 if quick_scan.get("invalid_editor_frame"):
                     await _purge_invalid_frame_and_abort(
                         temp_calib.stem,
@@ -403,6 +504,20 @@ class LocalAiOcrNode(BaseDagNode):
                 "lines_count": 0,
                 "model_used": "MiniCPM-V (Error)"
             }
+
+        if scan_res.get("invalid_editor_frame"):
+            if await _try_heal_clipped_window_and_recapture(temp_calib):
+                try:
+                    scan_res = await ocr_svc.scan_image_with_minicpm(temp_calib, expected_top=exp_top, live_capture=True)
+                except Exception as retry_scan_e:
+                    scan_res = {
+                        "status": "error",
+                        "error": str(retry_scan_e),
+                        "lines": [],
+                        "extracted_text": "",
+                        "lines_count": 0,
+                        "model_used": "MiniCPM-V (Error)"
+                    }
 
         if scan_res.get("invalid_editor_frame"):
             await _purge_invalid_frame_and_abort(

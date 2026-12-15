@@ -18,6 +18,19 @@ _event_history: List[Dict[str, Any]] = []
 _active_events: Dict[str, Dict[str, Any]] = {}
 
 
+def _sanitize_for_json(val: Any) -> Any:
+    """Strips raw binary payloads (e.g. snapshot_bytes) before WebSocket JSON broadcast."""
+    if isinstance(val, (bytes, bytearray)):
+        return f"<bytes:{len(val)}>"
+    if isinstance(val, dict):
+        return {str(k): _sanitize_for_json(v) for k, v in val.items() if k != "snapshot_bytes"}
+    if isinstance(val, (list, tuple)):
+        return [_sanitize_for_json(v) for v in val]
+    if isinstance(val, (str, int, float, bool)) or val is None:
+        return val
+    return str(val)
+
+
 async def queue_dag_event(
     event_type: str,
     category: str = "FOCUS",
@@ -94,18 +107,21 @@ async def queue_dag_event(
                 "message": f"Executing automated steps: {message}"
             })
 
-            # Run handler with timeout
+            # Run handler with timeout (supports async def, lambda returning coroutine, or sync callable)
             if inspect.iscoroutinefunction(handler):
                 res = await asyncio.wait_for(handler(), timeout=timeout_s)
             else:
                 res = handler()
+                if inspect.isawaitable(res):
+                    res = await asyncio.wait_for(res, timeout=timeout_s)
 
+            safe_res = _sanitize_for_json(res)
             duration_ms = round((time.perf_counter() - t0) * 1000, 2)
             event_payload.update({
                 "status": "resolved",
                 "resolved": True,
                 "duration_ms": duration_ms,
-                "result": res
+                "result": safe_res
             })
             _active_events.pop(event_id, None)
 
@@ -114,7 +130,7 @@ async def queue_dag_event(
                 "type": "dag_event_resolved",
                 "event_id": event_id,
                 "event": event_payload,
-                "result": res
+                "result": safe_res
             })
 
             try:

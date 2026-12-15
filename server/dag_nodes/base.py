@@ -150,10 +150,11 @@ class BaseDagNode(ABC):
     def __init__(self):
         # Per-instance config copy prevents shared mutable class-dict contamination
         self.config: Dict[str, Any] = dict(self.default_config)
-        # Default attached observation actions: only safe keyboard dismissal to prevent disruptive blind taps
+        # Default attached observation actions: safe keyboard dismiss, mini-modal dismiss, and unmaximized/gutter-clipped window guard
         self.attached_actions: List[str] = [
             "keyboard_detected_close",
-            "mini_modal_popup_dismiss"
+            "mini_modal_popup_dismiss",
+            "window_not_maximized_gutter_clipped"
         ]
 
     @property
@@ -320,6 +321,18 @@ class BaseDagNode(ABC):
             timings["error_remedy_ms"] = round((time.perf_counter() - t_err) * 1000, 2)
 
             if remedy_results:
+                # If a discovered remedy (e.g. window maximize/reposition) captured a fresh desktop frame,
+                # ensure blackboard.current_image_path points to a valid up-to-date PNG before retrying execute_core.
+                refreshed_bytes = blackboard.latest_frame_bytes or blackboard.current_image_bytes
+                if refreshed_bytes and len(refreshed_bytes) >= 2000:
+                    blackboard.current_image_bytes = refreshed_bytes
+                    if blackboard.current_image_path is None or not blackboard.current_image_path.exists():
+                        try:
+                            temp_retry = state.FRAMES_DIR / "dag_node3_capture_temp.png"
+                            temp_retry.write_bytes(refreshed_bytes)
+                            blackboard.current_image_path = temp_retry
+                        except Exception:
+                            pass
                 try:
                     res = await self.execute_core(blackboard)
                     res.actions_run = actions_run

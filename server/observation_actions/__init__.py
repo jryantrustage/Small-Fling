@@ -16,6 +16,7 @@ from .action_view_to_edit import ViewToEditAction
 from .action_light_to_dark import LightToDarkAction
 from .action_close_keyboard import CloseKeyboardAction
 from .action_dismiss_mini_modal import DismissMiniModalPopupAction
+from .action_maximize_editor_window import MaximizeEditorWindowAction
 from .action_detect_top_line import DetectTopLineAction
 from .action_detect_bottom_line import DetectBottomLineAction
 from .action_recover_gutter_range import RecoverGutterRangeAction
@@ -39,6 +40,7 @@ class ObservationActionRegistry:
         self.register(OpenMarkdownFromOneDriveAction())
         self.register(CloseKeyboardAction())
         self.register(DismissMiniModalPopupAction())
+        self.register(MaximizeEditorWindowAction())
         self.register(FocusEditorAction())
         self.register(ViewToEditAction())
         self.register(LightToDarkAction())
@@ -63,6 +65,10 @@ class ObservationActionRegistry:
         "close_keyboard": "keyboard_detected_close",
         "dismiss_mini_modal": "mini_modal_popup_dismiss",
         "modal_overlay": "mini_modal_popup_dismiss",
+        "maximize_window": "window_not_maximized_gutter_clipped",
+        "window_maximize": "window_not_maximized_gutter_clipped",
+        "gutter_clipped_maximize": "window_not_maximized_gutter_clipped",
+        "markdown_fullscreen": "window_not_maximized_gutter_clipped",
     }
 
     def get_action(self, action_id: str) -> Optional[ObservationActionPlugin]:
@@ -100,6 +106,7 @@ __all__ = [
     "LightToDarkAction",
     "CloseKeyboardAction",
     "DismissMiniModalPopupAction",
+    "MaximizeEditorWindowAction",
     "FocusEditorAction",
     "DetectTopLineAction",
     "DetectBottomLineAction",

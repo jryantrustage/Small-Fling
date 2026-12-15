@@ -137,6 +137,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     auto_submit_teams_pin: true,
     max_pin_attempts_per_incident: 1,
     halt_on_pin_failure_lockout_guard: true,
+    maximize_and_reposition_window: true,
     restore_editor_surface: true,
     align_to_frontier_line: true,
   });
@@ -505,6 +506,11 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     try {
       if (healFirst) {
         await fetch(`${apiBase}/api/device/autofix-viewport`, { method: 'POST' }).catch(() => {});
+        await fetch(`${apiBase}/api/dag/auto-heal`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ serial: activeDeviceSerial, node_id: 'frame_acquire' }),
+        }).catch(() => {});
       }
       await fetch(`${apiBase}/api/dag/loop/resume`, {
         method: 'POST',
@@ -2314,6 +2320,11 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                                 key: 'halt_on_pin_failure_lockout_guard',
                                 label: 'Trip lockout circuit breaker immediately if PIN attempt fails',
                                 desc: 'Verifies both displays after 2992; if rejected, persisted, or MFA requested, halts loop with zero retries to prevent account lockout.',
+                              },
+                              {
+                                key: 'maximize_and_reposition_window',
+                                label: 'Maximize & reposition unmaximized/shifted Markdown window (□ control)',
+                                desc: 'Detects floating or off-screen-left windows that clip the line-number gutter, clicks the verified □ Maximize control (never ❐ Restore), and repositions via caption drag if needed.',
                               },
                               {
                                 key: 'restore_editor_surface',

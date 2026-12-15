@@ -106,6 +106,8 @@ class DagGraphExecutor:
         history: List[NodeExecutionResult] = []
         current_node_id: Optional[str] = CANONICAL_ALIASES.get(start_node_id, start_node_id)
         step_count = 0
+        recovery_detour_count = 0
+        max_recovery_detours = 4
 
         try:
             while current_node_id and step_count < max_steps:
@@ -136,12 +138,26 @@ class DagGraphExecutor:
                     "result": res.to_dict()
                 })
 
-                # Error handling branch
+                # Error handling branch (supports ON_ERROR and ON_TRACKING_LOST detour to Node T)
                 if res.status == "error":
+                    outgoing_all = self.get_outgoing_edges(node.id)
                     error_edges = [
-                        e for e in self.get_outgoing_edges(node.id)
+                        e for e in outgoing_all
                         if e.get("condition") == "ON_ERROR"
                     ]
+                    if not error_edges and recovery_detour_count < max_recovery_detours:
+                        tracking_edges = [
+                            e for e in outgoing_all
+                            if e.get("condition") == "ON_TRACKING_LOST"
+                        ]
+                        if tracking_edges:
+                            recovery_detour_count += 1
+                            bb.payload = {
+                                **(bb.payload or {}),
+                                "trigger_source": node.id,
+                                "trigger_reason": res.error or res.message or f"Error in {node.id}",
+                            }
+                            error_edges = tracking_edges
                     if error_edges:
                         current_node_id = CANONICAL_ALIASES.get(error_edges[0].get("to"), error_edges[0].get("to"))
                         continue
@@ -151,6 +167,19 @@ class DagGraphExecutor:
                 # Guard halt on aborted / prevented statuses
                 if res.status in ("aborted", "prevented"):
                     logger.info(f"Node {node.id} returned '{res.status}'; halting traversal.")
+                    break
+
+                # Troubleshooting Recovery (Node T) loopback routing on ON_RECOVERED
+                if node.id == "troubleshoot_recovery":
+                    if res.data.get("recovered"):
+                        recovered_edges = [
+                            e for e in self.get_outgoing_edges(node.id)
+                            if e.get("condition") in ("ON_RECOVERED", "ON_SUCCESS", None, "default")
+                        ]
+                        if recovered_edges:
+                            current_node_id = CANONICAL_ALIASES.get(recovered_edges[0].get("to"), recovered_edges[0].get("to"))
+                            continue
+                    logger.info("Troubleshooting recovery finished without loopback target; halting traversal.")
                     break
 
                 # Document Assemble EOF / Loopback handling

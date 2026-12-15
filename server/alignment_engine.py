@@ -376,21 +376,33 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
         and not has_editor_toolbar_tok
     )
     has_floating_window_overlay = False
+    floating_window_info: Optional[Dict[str, Any]] = None
     try:
-        gray_fw = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-        y_m1, y_m2 = int(h * 0.28), int(h * 0.78)
-        left_m = gray_fw[y_m1:y_m2, :max(10, int(w * 0.14))]
-        right_m = gray_fw[y_m1:y_m2, max(0, int(w * 0.86)):]
-        center_m = gray_fw[y_m1:y_m2, int(w * 0.22):int(w * 0.78)]
-        if left_m.size > 0 and right_m.size > 0 and center_m.size > 0:
-            if (
-                float(np.mean(left_m)) < 55.0
-                and float(np.mean(right_m)) < 55.0
-                and (float(np.mean(center_m)) > 125.0 or float(np.mean(center_m > 180)) > 0.25)
-            ):
-                has_floating_window_overlay = True
+        from services.adb_service import _detect_floating_teams_window_cv
+        floating_window_info = _detect_floating_teams_window_cv(img, disp_w=w, disp_h=h, fast_cv_only=True)
+        if floating_window_info:
+            has_floating_window_overlay = True
     except Exception:
-        pass
+        floating_window_info = None
+    if not has_floating_window_overlay:
+        try:
+            gray_fw = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
+            y_m1, y_m2 = int(h * 0.28), int(h * 0.78)
+            left_m = gray_fw[y_m1:y_m2, :max(10, int(w * 0.14))]
+            right_m = gray_fw[y_m1:y_m2, max(0, int(w * 0.86)):]
+            center_m = gray_fw[y_m1:y_m2, int(w * 0.22):int(w * 0.78)]
+            if left_m.size > 0 and right_m.size > 0 and center_m.size > 0:
+                lum_l = float(np.mean(left_m))
+                lum_r = float(np.mean(right_m))
+                lum_c = float(np.mean(center_m))
+                if (
+                    (lum_l < 55.0 and lum_r < 55.0 and (lum_c > 125.0 or float(np.mean(center_m > 180)) > 0.25))
+                    or (lum_l > 140.0 and lum_r < 65.0 and lum_c > 140.0)
+                    or (lum_r > 140.0 and lum_l < 65.0 and lum_c > 140.0)
+                ):
+                    has_floating_window_overlay = True
+        except Exception:
+            pass
 
     if (has_folder_subtitle or has_folder_hdr_above_md_row) and not has_floating_window_overlay:
         try:
@@ -793,9 +805,10 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
                             box = [max(0, bx1 - 3), max(0, by1 - 3), max(bw + 6, char_w), bh + 6]
                             gutter_lines.append((by1, val, box))
 
-    # Pass B: Fallback wider search ONLY if sidebar is open (gutter_bg_mean >= 48) and >= 4 strictly sequential
-    # line numbers exist at a consistent X column. Never accept isolated numbers inside wrapped code/SVG!
-    if not gutter_lines and gutter_bg_mean >= 48.0:
+    # Pass B: Fallback wider search ONLY if sidebar is open (gutter_bg_mean >= 48) and window is NOT clipped off-screen left
+    # and >= 4 strictly sequential line numbers exist at a consistent X column. Never accept isolated numbers inside wrapped code/SVG!
+    is_gutter_clipped_left = bool(floating_window_info and floating_window_info.get("gutter_clipped"))
+    if not gutter_lines and gutter_bg_mean >= 48.0 and not is_gutter_clipped_left:
         gutter_w = int(max(180, min(380, 240 * dpi_factor)))
         body_gutter = img[tb_y2:crop_bot_y, :gutter_w]
         wide_cands = []
@@ -1089,6 +1102,38 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
         }
     }
 
+    # Surface an explicit framing highlight on the foreground Maximize ('□') button whenever
+    # the Markdown window is unmaximized or shifted off-screen (clipping the line gutter).
+    window_maximized = not bool(floating_window_info)
+    maximize_button_coords = (
+        list(floating_window_info["maximize_button"])
+        if (floating_window_info and floating_window_info.get("maximize_button"))
+        else None
+    )
+    if floating_window_info and maximize_button_coords and len(maximize_button_coords) >= 2:
+        mx_b, my_b = int(maximize_button_coords[0]), int(maximize_button_coords[1])
+        btn_rad = max(18, int(round(22 * dpi_scale)))
+        max_btn_box = [
+            max(0, mx_b - btn_rad),
+            max(0, my_b - btn_rad),
+            btn_rad * 2,
+            btn_rad * 2,
+        ]
+        boxes["window_maximize"] = {
+            "name": "Maximize Window (□)",
+            "color": "red",
+            "hex": "#ef4444",
+            "passed": False,
+            "status": "FAILED",
+            "detected_value": f"□ at ({mx_b}, {my_b})",
+            "expected": "Maximized fullscreen Markdown editor window (❐ restore icon visible)",
+            "details": str(floating_window_info.get("reason") or "Markdown window is unmaximized/shifted — click Maximize (□)"),
+            "icon": "maximize",
+            "gutter_clipped": bool(floating_window_info.get("gutter_clipped", False)),
+            "box_px": to_clean_box(max_btn_box),
+            "box_norm": to_norm(max_btn_box),
+        }
+
     # Incorporate user-dismissed false-positive items
     try:
         from services.state import dismissed_alignment_items
@@ -1103,6 +1148,11 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
             b["details"] = (b.get("details") or "") + " [Ignored by user as false positive]"
 
     missing_reasons = []
+    if not window_maximized and "window_maximize" not in dismissed_set:
+        missing_reasons.append(
+            str(floating_window_info.get("reason") if floating_window_info else "")
+            or "Markdown window is unmaximized/shifted (line gutter clipped) — click Maximize (□)"
+        )
     if not teams_detected and "teams_logo" not in dismissed_set:
         missing_reasons.append("Teams logo not detected in header")
     if not file_detected and "file_name" not in dismissed_set:
@@ -1124,6 +1174,9 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
     return {
         "status": status_str,
         "is_aligned": is_aligned,
+        "window_maximized": window_maximized,
+        "gutter_clipped": bool(floating_window_info.get("gutter_clipped", False)) if floating_window_info else False,
+        "maximize_button_coords": maximize_button_coords,
         "reason": primary_reason,
         "missing": missing_reasons,
         "first_line_number": first_line_num,
