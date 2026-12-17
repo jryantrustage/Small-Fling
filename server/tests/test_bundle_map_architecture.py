@@ -1321,5 +1321,123 @@ def test_dag0_ctrl_end_eof_probe_offline_icon_and_zero_duplicate_stop_guard(tmp_
     assert res["audit"]["missing_lines_count"] == 0
 
 
+def test_p0_single_flight_lock_map_only_open_and_folder_guard(tmp_path, monkeypatch):
+    """
+    Regression test for P0 DAG Group 0 operational bugs:
+      1. Single-flight lock (`_P0_GROUP_LOCK`) immediately returns `already_running` for
+         overlapping requests so concurrent P0 flows can never fight over the same device.
+      2. `PartMetadataScanNode` defaults to `reopen_target_part=False` and NEVER opens split
+         `_part#.md` files during P0.
+      3. `open_bundle_map_file_in_teams` refuses to call `prepare_markdown_editor_window` if
+         Teams remains on the folder list (`status='tap_did_not_open'`).
+      4. `prepare_markdown_editor_window` aborts cleanly (`status='still_on_folder_view'`) if
+         invoked on a folder list, and uses `locate_toolbar_icons_cv` keys `pencil`/`theme_dropdown`.
+      5. `predetermine_bundle_from_folder_screenshot` keeps an already-open `*_map.md` open
+         without a wasted exit->reopen round-trip when `reopen_editor=False`.
+    """
+    import cv2
+    from routers import dag_helpers
+    from services import ui_automator_service as uia
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "p0_guards.db")
+    frames_dir = tmp_path / "frames"
+    frames_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(state, "FRAMES_DIR", frames_dir)
+    db.init_db()
+
+    # 1. Single-flight lock rejects concurrent P0 launch immediately
+    async def _check_single_flight():
+        async with dag_helpers._P0_GROUP_LOCK:
+            assert dag_helpers.is_p0_group_running() is True
+            dup = await dag_helpers.execute_dag_group_markdown_file_change(
+                serial="mock_dev",
+                mode="scan_folder",
+            )
+            assert dup["status"] == "already_running"
+            assert dup["running"] is True
+        assert dag_helpers.is_p0_group_running() is False
+
+    asyncio.run(_check_single_flight())
+
+    # 2. PartMetadataScanNode default config NEVER reopens `_part#.md` during P0
+    node_0b = PartMetadataScanNode()
+    assert node_0b.get_default_config()["reopen_target_part"] is False
+    assert node_0b.get_default_config()["max_retries_per_map"] == 2
+
+    # 3. `open_bundle_map_file_in_teams` refuses to tap editor toolbar if Teams stayed on folder view
+    im = np.zeros((320, 640, 3), dtype=np.uint8)
+    _, png_buf = cv2.imencode(".png", im)
+    png_bytes = png_buf.tobytes()
+
+    folder_only_scan = {
+        "is_folder_view": True,
+        "folder_name": "DIXUI_Impact",
+        "files": [{"file_name": "DIXUI_impact_map.md", "is_map_file": True, "tap_coords": (320, 220)}],
+        "map_files": [{"file_name": "DIXUI_impact_map.md", "is_map_file": True, "tap_coords": (320, 220)}],
+    }
+    prep_mock = AsyncMock(return_value={"success": True})
+    with patch.object(uia, "get_active_adb_serial", AsyncMock(return_value="REAL-DEV")), \
+         patch.object(uia, "detect_external_display_id", AsyncMock(return_value=10)), \
+         patch.object(uia, "capture_external_screenshot", AsyncMock(return_value=png_bytes)), \
+         patch.object(uia, "_ensure_teams_authenticated_if_needed", AsyncMock(return_value=png_bytes)), \
+         patch.object(uia, "scan_folder_markdown_files_cv", return_value=folder_only_scan), \
+         patch.object(uia, "run_adb_shell", AsyncMock(return_value={"stdout": ""})), \
+         patch.object(uia, "prepare_markdown_editor_window", prep_mock):
+        open_res = asyncio.run(
+            uia.open_bundle_map_file_in_teams(
+                serial="REAL-DEV",
+                display_id=10,
+                target_map_file_name="DIXUI_impact_map.md",
+                base_prefix="DIXUI_impact",
+                ensure_editor_ready=True,
+            )
+        )
+    assert open_res["success"] is False
+    assert open_res["status"] == "tap_did_not_open"
+    assert prep_mock.await_count == 0, "prepare_markdown_editor_window must NEVER run when still on folder view!"
+
+    # 4. `prepare_markdown_editor_window` aborts cleanly on folder list without tapping Edit/Dark Mode
+    edit_mock = AsyncMock(return_value={"success": True, "actions": []})
+    dark_mock = AsyncMock(return_value={"success": True, "actions": []})
+    with patch.object(uia, "get_active_adb_serial", AsyncMock(return_value="REAL-DEV")), \
+         patch.object(uia, "detect_external_display_id", AsyncMock(return_value=10)), \
+         patch.object(uia, "run_adb_shell", AsyncMock(return_value={"stdout": ""})), \
+         patch.object(uia, "capture_external_screenshot", AsyncMock(return_value=png_bytes)), \
+         patch.object(uia, "scan_folder_markdown_files_cv", return_value={"is_folder_view": True}), \
+         patch.object(uia, "enable_edit_mode", edit_mock), \
+         patch.object(uia, "select_dark_mode", dark_mock):
+        prep_folder_res = asyncio.run(uia.prepare_markdown_editor_window(serial="REAL-DEV", display_id=10))
+    assert prep_folder_res["success"] is False
+    assert prep_folder_res["status"] == "still_on_folder_view"
+    assert edit_mock.await_count == 0 and dark_mock.await_count == 0
+
+    # 5. `predetermine_bundle_from_folder_screenshot` keeps already-open `*_map.md` open when `reopen_editor=False`
+    exit_mock = AsyncMock(return_value={"folder_scan": {"is_folder_view": True}, "actions": []})
+    with patch.object(uia, "get_active_adb_serial", AsyncMock(return_value="REAL-DEV")), \
+         patch.object(uia, "detect_external_display_id", AsyncMock(return_value=10)), \
+         patch.object(uia, "capture_external_screenshot", AsyncMock(return_value=png_bytes)), \
+         patch.object(uia, "_ensure_teams_authenticated_if_needed", AsyncMock(return_value=png_bytes)), \
+         patch.object(uia, "scan_folder_markdown_files_cv", return_value={"is_folder_view": False}), \
+         patch("alignment_engine.detect_teams_markdown_alignment", return_value={
+             "file_name": "DIXUI_impact_map.md",
+             "is_map_file": True,
+             "is_aligned": True,
+         }), \
+         patch.object(uia, "exit_markdown_to_folder_list", exit_mock):
+        pred_res = asyncio.run(
+            uia.predetermine_bundle_from_folder_screenshot(
+                serial="REAL-DEV",
+                display_id=10,
+                reopen_editor=False,
+                force_rescan=True,
+                inspect_part_contents=False,
+            )
+        )
+    assert pred_res["status"] == "success"
+    assert pred_res["map_file_name"] == "DIXUI_impact_map.md"
+    assert exit_mock.await_count == 0, "Must NOT exit already-open _map.md during P0!"
+
+
+
 
 

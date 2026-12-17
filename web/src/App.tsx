@@ -592,6 +592,7 @@ function AppContent() {
   const [isPreparingScreen, setIsPreparingScreen] = useState<boolean>(false);
   const [isTransitioningNextPart, setIsTransitioningNextPart] = useState<boolean>(false);
   const [isScanningFolderBundle, setIsScanningFolderBundle] = useState<boolean>(false);
+  const [isDagP0Active, setIsDagP0Active] = useState<boolean>(false);
   const [startupProjectName, setStartupProjectName] = useState<string>('');
   const [startupNameTouched, setStartupNameTouched] = useState<boolean>(false);
 
@@ -687,7 +688,7 @@ function AppContent() {
     }
   };
 
-  const handlePredetermineFolderBundle = async (reopenEditor: boolean = true) => {
+  const handlePredetermineFolderBundle = async (reopenEditor: boolean = false) => {
     setIsScanningFolderBundle(true);
     try {
       const activeSer = deviceInfo?.active_serial || deviceInfo?.target_serial;
@@ -696,15 +697,29 @@ function AppContent() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           mode: 'scan_folder',
+          async_run: true,
           serial: activeSer,
           project_id: activeProject?.id,
           reopen_editor: reopenEditor,
+          reopen_target_part: false,
           force_rescan: true,
           inspect_part_contents: true
         })
       });
       if (res.ok) {
         const d = await res.json();
+        if (d.status === 'started' || d.status === 'already_running') {
+          addTelemetryEvent(
+            'SYSTEM',
+            d.status === 'already_running'
+              ? 'DAG Group 0 (Bundle & Map Detect) is already running — following live progress...'
+              : 'DAG Group 0 (Bundle & Map Detect) started: opening _map.md in Fullscreen + Edit + Dark Mode...',
+            d,
+            'markdown_file_change'
+          );
+          await fetchData();
+          return;
+        }
         if (d.multipart_state) setMultipartState(d.multipart_state);
         if (Array.isArray(d.projects)) {
           d.projects.forEach((p: any) => {
@@ -1084,6 +1099,14 @@ function AppContent() {
   const handleDagStatusChange = useCallback((status: DagStatusData) => {
     if (status?.dag) {
       syncAutoExpandFromDag(status.dag);
+      const mfcGrpSt = status.dag.groups?.markdown_file_change?.status;
+      const p0NodeActive = ['markdown_file_change', 'part_metadata_scan', 'part_directory_structure', 'part_codescan_index'].some(
+        id => {
+          const n = (status.dag?.nodes as any)?.[id];
+          return Boolean(n && (n.is_active || n.status === 'active' || n.status === 'running'));
+        }
+      );
+      setIsDagP0Active(Boolean(mfcGrpSt === 'active' || mfcGrpSt === 'running' || p0NodeActive));
     }
   }, [syncAutoExpandFromDag]);
 
@@ -4610,13 +4633,13 @@ function AppContent() {
             isImportingProject={isImportingProject}
             isExportingMarkdown={isExportingMarkdown}
             isExportingProject={isExportingProject}
-            isScanningFolderBundle={isScanningFolderBundle}
+            isScanningFolderBundle={isScanningFolderBundle || isDagP0Active}
             deletingProjectId={deletingProjectId}
             verifyingCodescanProjectId={verifyingCodescanProjectId}
             onCollapseSidebar={() => setShowProjectDropdown(false)}
             onOpenNewProject={() => setShowNewProjectModal(true)}
             onTriggerImport={() => projectImportInputRef.current?.click()}
-            onBundleDetect={() => handlePredetermineFolderBundle(true)}
+            onBundleDetect={() => handlePredetermineFolderBundle(false)}
             onToggleAutoChain={handleToggleAutoChainMultipart}
             onToggleBundleExpanded={toggleBundleExpanded}
             onTogglePartExpanded={togglePartExpanded}

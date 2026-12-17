@@ -380,7 +380,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           project_id: activeProjectId,
           serial: activeDeviceSerial,
           mode: phase === 0 ? 'scan_folder' : undefined,
-          reopen_editor: phase === 0 ? true : undefined,
+          async_run: phase === 0 ? true : undefined,
+          reopen_editor: phase === 0 ? false : undefined,
+          reopen_target_part: phase === 0 ? false : undefined,
           force_rescan: phase === 0 ? true : undefined,
           inspect_part_contents: phase === 0 ? true : undefined,
           force_reset: forceReset ? true : false,
@@ -834,7 +836,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             type="button"
             className="dag-phase-run-btn"
             onClick={() => handleRunPhase(phaseNum)}
-            disabled={runningPhase === phaseNum}
+            disabled={runningPhase === phaseNum || (phaseNum === 0 && isPhase0Active)}
             title={
               phaseNum === 2 && frontierBottomLine > 0
                 ? `Auto-Resume Capture & OCR Loop at Line ${autoResumeTopLine.toLocaleString()}`

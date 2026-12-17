@@ -1191,6 +1191,46 @@ async def align_viewport_for_auto_resume(
         return {"status": "warning", "expected_top": expected_top, "last_bottom_line": last_bot, "error": str(ex)}
 
 
+# Single-flight concurrency guard for Phase 0 (`markdown_file_change` group):
+# Prevents multiple overlapping P0 requests (e.g. proxy timeouts or rapid clicks) from
+# competing over the same Android device simultaneously!
+_P0_GROUP_LOCK = asyncio.Lock()
+_P0_RUNNING_TASK: Optional[asyncio.Task] = None
+
+
+def is_p0_group_running() -> bool:
+    return bool(
+        _P0_GROUP_LOCK.locked()
+        or (_P0_RUNNING_TASK is not None and not _P0_RUNNING_TASK.done())
+    )
+
+
+def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
+    """Starts Phase 0 (`execute_dag_group_markdown_file_change`) as a single-flight background task."""
+    global _P0_RUNNING_TASK
+    if is_p0_group_running():
+        return {
+            "status": "already_running",
+            "group": "markdown_file_change",
+            "running": True,
+            "message": "Phase 0 Bundle & Map Detect is already running — follow live progress in DAG status.",
+        }
+
+    async def _runner() -> None:
+        try:
+            await execute_dag_group_markdown_file_change(**kwargs)
+        except Exception as bg_err:
+            print(f"[launch_p0_group_background] Unhandled Phase 0 error: {bg_err}")
+
+    _P0_RUNNING_TASK = asyncio.create_task(_runner(), name="dag0_markdown_file_change")
+    return {
+        "status": "started",
+        "group": "markdown_file_change",
+        "running": True,
+        "message": "Phase 0 Bundle & Map Detect started in background (single-flight).",
+    }
+
+
 async def execute_dag_group_markdown_file_change(
     serial: Optional[str] = None,
     project_id: Optional[str] = None,
@@ -1228,6 +1268,47 @@ async def execute_dag_group_markdown_file_change(
         handoff_to_init = bool(payload["handoff_to_init"])
     if "handoff_to_phase3" in payload:
         handoff_to_phase3 = bool(payload["handoff_to_phase3"])
+
+    # Strict single-flight guard: NEVER allow two concurrent P0 flows to fight over the same device!
+    if _P0_GROUP_LOCK.locked():
+        return {
+            "status": "already_running",
+            "group": "markdown_file_change",
+            "mode": mode,
+            "running": True,
+            "message": "Phase 0 Bundle & Map Detect is already running — skipping duplicate concurrent launch.",
+        }
+
+    async with _P0_GROUP_LOCK:
+        return await _execute_dag_group_markdown_file_change_locked(
+            serial=serial,
+            project_id=project_id,
+            display_id=display_id,
+            mode=mode,
+            reopen_editor=reopen_editor,
+            force_rescan=force_rescan,
+            handoff_to_init=handoff_to_init,
+            handoff_to_phase3=handoff_to_phase3,
+            payload=payload,
+        )
+
+
+async def _execute_dag_group_markdown_file_change_locked(
+    serial: Optional[str] = None,
+    project_id: Optional[str] = None,
+    display_id: Optional[int] = None,
+    mode: str = "scan_folder",
+    reopen_editor: bool = True,
+    force_rescan: bool = True,
+    handoff_to_init: bool = False,
+    handoff_to_phase3: bool = True,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    from services.ui_automator_service import (
+        predetermine_bundle_from_folder_screenshot,
+        ensure_teams_maximized_and_dark_mode,
+    )
+    payload = dict(payload or {})
 
     active_serial = await get_active_adb_serial(serial or payload.get("serial"))
     disp_id = display_id if display_id is not None else await detect_external_display_id(active_serial)
@@ -1528,11 +1609,12 @@ async def execute_dag_group_markdown_file_change(
                     "map_file_name": discovered_map_file_name,
                     "bundle_name": mp_state.get("base_prefix") or scan_res.get("base_prefix"),
                     "bundle_id": mp_state.get("bundle_id"),
-                    "reopen_target_part": reopen_editor,
+                    # P0 opens ONLY `_map.md` (never closes `_map.md` to open `_part#.md` unless explicitly requested!)
+                    "reopen_target_part": bool(payload.get("reopen_target_part", False)),
                     "only_when_multipart": False,
                     "force_run": True,
                     "force_rescan_verified": bool(payload.get("force_rescan_verified", False)),
-                    "max_retries_per_map": int(payload.get("max_retries_per_map") or payload.get("max_retries_per_part") or 3),
+                    "max_retries_per_map": int(payload.get("max_retries_per_map") or payload.get("max_retries_per_part") or 2),
                     "allow_concurrent": True,
                 }
                 for passthrough_k in ("map_schema", "map_markdown", "map_markdowns", "map_file_path", "map_file_paths"):
@@ -1557,7 +1639,10 @@ async def execute_dag_group_markdown_file_change(
                         "error": None,
                     })
 
-        if reopen_editor and active_serial and "mock" not in str(active_serial).lower():
+        # Note: Node 0b (`part_metadata_scan`) ALREADY prepared Fullscreen + Edit + Dark Mode when
+        # opening `_map.md`; do NOT run a redundant trailing `ensure_teams_maximized_and_dark_mode`
+        # call here (which wasted ~20s and risked tapping toolbar icons on a folder list if 0b errored).
+        if not will_run_node_0b and reopen_editor and active_serial and "mock" not in str(active_serial).lower():
             try:
                 await ensure_teams_maximized_and_dark_mode(
                     active_serial,

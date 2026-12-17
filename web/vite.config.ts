@@ -486,8 +486,8 @@ export default defineConfig({
         target: BACKEND_HTTP_TARGET,
         changeOrigin: true,
         agent: backendKeepAliveAgent,
-        timeout: 180000,
-        proxyTimeout: 180000,
+        timeout: 600000,
+        proxyTimeout: 600000,
         bypass: (req, res) => {
           if (backendProbeInitialized && !backendPortReachable && res) {
             devMetrics.proxyErrors += 1

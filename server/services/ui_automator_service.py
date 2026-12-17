@@ -407,10 +407,10 @@ async def select_dark_mode(serial: Optional[str] = None, display_id: Optional[in
             x2_d = min(mw, ax + 50)
             menu_crop = menu_img[y1_d:y2_d, x1_d:x2_d]
 
-            # Fast OCR on the dropdown crop
+            # Fast OCR on the dropdown crop (offloaded from asyncio event loop)
             ocr = get_rapid_ocr()
             if ocr and menu_crop.size > 0:
-                ocr_results, _ = ocr(menu_crop)
+                ocr_results, _ = await asyncio.to_thread(ocr, menu_crop)
                 if ocr_results:
                     for box, txt, score in ocr_results:
                         t_clean = txt.lower()
@@ -487,76 +487,105 @@ async def prepare_markdown_editor_window(
     disp_id = display_id or await detect_external_display_id(ser)
     actions: List[str] = []
 
-    # 0. Wait up to 4.5s for FilePreviewActivity / Teams Markdown Editor to open and finish 'Your file is almost here' loading
+    # 0. Wait briefly (up to 3.5s) for FilePreviewActivity / Teams Markdown Editor to open
     if "mock" not in str(ser).lower():
         for _ in range(7):
             act_chk = await run_adb_shell("dumpsys activity activities | grep -E 'topResumedActivity|resumedActivity|FilePreviewActivity'", ser, timeout=1.5)
             if "filepreviewactivity" in (act_chk.get("stdout") or "").lower():
                 break
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.45)
 
-    # 1. Maximize floating markdown editor window if in freeform mode (works even during skeleton / 'almost here' spinner)
+    # 0b. Guard: NEVER blindly tap toolbar/Pencil/DarkMode icons if Teams is still on a folder list!
+    if "mock" not in str(ser).lower():
+        snap_pre = await capture_external_screenshot(ser, bypass_lock=True)
+        if snap_pre:
+            img_pre = cv2.imdecode(np.frombuffer(snap_pre, np.uint8), cv2.IMREAD_COLOR)
+            if img_pre is not None:
+                f_pre = await asyncio.to_thread(scan_folder_markdown_files_cv, img_pre)
+                if f_pre.get("is_folder_view"):
+                    actions.append("[Editor Prep] Aborted — Teams is still on the folder list (not in Markdown Editor)")
+                    return {
+                        "success": False,
+                        "status": "still_on_folder_view",
+                        "maximized": False,
+                        "edit_mode": False,
+                        "dark_mode": False,
+                        "file_name": "",
+                        "actions": actions,
+                        "message": "Teams is still showing the folder list; refusing to tap toolbar icons on folder view.",
+                    }
+
+    # 1. Maximize floating markdown editor window ONCE if in freeform mode
     max_res = await maximize_floating_markdown_window(serial=ser, display_id=disp_id)
     actions.extend(max_res.get("actions", []))
     if max_res.get("was_floating"):
-        await asyncio.sleep(0.9)
+        await asyncio.sleep(0.75)
 
-    # 1b. Wait for 'Your file is almost here' spinner or blank skeleton loader to finish rendering the toolbar
+    # 1b. Wait for 'Your file is almost here' spinner to finish rendering the toolbar (offloaded from event loop!)
+    already_dark_and_edit = False
     if "mock" not in str(ser).lower():
         ocr_inst = get_rapid_ocr()
-        for _wait_idx in range(8):
+        for _wait_idx in range(6):
             snap_chk = await capture_external_screenshot(ser, bypass_lock=True)
             if not snap_chk:
                 break
             img_chk = cv2.imdecode(np.frombuffer(snap_chk, np.uint8), cv2.IMREAD_COLOR)
             if img_chk is None:
                 break
-            # If still floating, maximize right away
-            if not max_res.get("maximized", True):
-                max_retry = await maximize_floating_markdown_window(serial=ser, display_id=disp_id, image_bytes=snap_chk)
-                actions.extend(max_retry.get("actions", []))
-                if max_retry.get("maximized"):
-                    max_res = max_retry
-            # Check if 'Your file is almost here' is still showing
+
+            # Fast CV check FIRST: if Dark Mode + Pencil Edit Mode are ALREADY active, skip OCR wait entirely!
+            h_c, w_c = img_chk.shape[:2]
+            body_s = img_chk[int(h_c * 0.22):int(h_c * 0.80), int(w_c * 0.15):int(w_c * 0.85)]
+            lum_c = float(np.mean(cv2.cvtColor(body_s, cv2.COLOR_BGR2GRAY))) if body_s.size > 0 else 128.0
+            active_mode_btn = _detect_active_toolbar_mode_button(img_chk)
+            if lum_c < 62.0 and active_mode_btn == "pencil":
+                already_dark_and_edit = True
+                actions.append(f"[Editor Prep] Fast-path: Editor already Fullscreen + Dark Mode (lum={lum_c:.1f}) + Edit Mode ✔")
+                break
+
+            # Check if 'Your file is almost here' loading spinner is still showing (offloaded to worker thread!)
             still_loading = False
             if ocr_inst is not None:
                 try:
-                    h_c, w_c = img_chk.shape[:2]
                     mid_crop = img_chk[int(h_c * 0.35):int(h_c * 0.72), int(w_c * 0.28):int(w_c * 0.72)]
-                    ocr_r, _ = ocr_inst(mid_crop)
+                    ocr_r, _ = await asyncio.to_thread(ocr_inst, mid_crop)
                     mid_txt = " ".join(str(t[1]).lower() for t in (ocr_r or []))
                     if "almost here" in mid_txt or "almosthere" in mid_txt.replace(" ", ""):
                         still_loading = True
                 except Exception:
                     pass
             if not still_loading:
+                # NOTE: `locate_toolbar_icons_cv` returns keys `"pencil"` and `"theme_dropdown"`!
                 tb_chk = locate_toolbar_icons_cv(img_chk)
-                if tb_chk.get("pencil_coords") or tb_chk.get("dark_mode_coords"):
+                if tb_chk.get("pencil") or tb_chk.get("theme_dropdown"):
                     break
-            await asyncio.sleep(0.65)
+            await asyncio.sleep(0.55)
 
-        # Re-verify fullscreen after loading completes
-        max_res2 = await maximize_floating_markdown_window(serial=ser, display_id=disp_id)
-        if max_res2.get("was_floating"):
-            actions.extend(max_res2.get("actions", []))
-            max_res = max_res2
-            await asyncio.sleep(0.7)
+        # Re-verify fullscreen AT MOST ONCE if initial maximize failed during loading
+        if not max_res.get("maximized", True):
+            max_res2 = await maximize_floating_markdown_window(serial=ser, display_id=disp_id)
+            if max_res2.get("was_floating"):
+                actions.extend(max_res2.get("actions", []))
+                max_res = max_res2
+                await asyncio.sleep(0.55)
 
-    # 2. Switch from Read-Only to Edit Mode FIRST using automation (Pencil icon)
-    #    (In Read-Only / Preview mode, the Sun/Moon theme dropdown is disabled until Edit Mode is enabled!)
-    edit_res = await enable_edit_mode(serial=ser, display_id=disp_id)
-    actions.extend(edit_res.get("actions", []))
-
-    # 3. Select Dark Mode using automation (Moon/Sun theme dropdown)
-    dark_res = await select_dark_mode(serial=ser, display_id=disp_id)
-    actions.extend(dark_res.get("actions", []))
-
-    # 4. Self-healing verification: re-verify Edit Mode & Dark Mode if needed
-    if not dark_res.get("success", False):
+    # 2. Switch from Read-Only to Edit Mode FIRST (Pencil icon) & 3. Select Dark Mode
+    if already_dark_and_edit:
+        edit_res = {"success": True, "actions": []}
+        dark_res = {"success": True, "actions": []}
+    else:
         edit_res = await enable_edit_mode(serial=ser, display_id=disp_id)
         actions.extend(edit_res.get("actions", []))
+
         dark_res = await select_dark_mode(serial=ser, display_id=disp_id)
         actions.extend(dark_res.get("actions", []))
+
+        # 4. Self-healing verification: single retry if Dark Mode needed Edit Mode first
+        if not dark_res.get("success", False):
+            edit_res = await enable_edit_mode(serial=ser, display_id=disp_id)
+            actions.extend(edit_res.get("actions", []))
+            dark_res = await select_dark_mode(serial=ser, display_id=disp_id)
+            actions.extend(dark_res.get("actions", []))
 
     # 5. Dismiss any floating mini-modals and suppress keyboard
     modal_res = await resolve_and_dismiss_mini_modals(serial=ser, display_id=disp_id, caller_node="prepare_markdown_editor")
@@ -1688,11 +1717,11 @@ async def open_bundle_map_file_in_teams(
     if snap_now:
         img_now = cv2.imdecode(np.frombuffer(snap_now, np.uint8), cv2.IMREAD_COLOR)
         if img_now is not None:
-            f_check = scan_folder_markdown_files_cv(img_now)
+            f_check = await asyncio.to_thread(scan_folder_markdown_files_cv, img_now)
             if f_check.get("is_folder_view"):
                 folder_scan = f_check
             else:
-                align_now = detect_teams_markdown_alignment(img_now)
+                align_now = await asyncio.to_thread(detect_teams_markdown_alignment, img_now)
                 cur_file = str(align_now.get("file_name") or "").strip()
                 mp_now = parse_multipart_markdown_filename(cur_file)
                 cur_stack = str(mp_now.get("tech_stack_folder") or split_bundle_and_tech_stack(cur_file).get("tech_stack_folder") or "")
@@ -1778,7 +1807,7 @@ async def open_bundle_map_file_in_teams(
                 if snap_st:
                     img_st = cv2.imdecode(np.frombuffer(snap_st, np.uint8), cv2.IMREAD_COLOR)
                     if img_st is not None:
-                        folder_scan = scan_folder_markdown_files_cv(img_st)
+                        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_st)
 
     def _matches_target_map(f_entry: Dict[str, Any]) -> bool:
         fn = str(f_entry.get("file_name") or "").strip()
@@ -1824,7 +1853,7 @@ async def open_bundle_map_file_in_teams(
             img_sc = cv2.imdecode(np.frombuffer(snap_sc, np.uint8), cv2.IMREAD_COLOR)
             if img_sc is None:
                 continue
-            sc_res = scan_folder_markdown_files_cv(img_sc)
+            sc_res = await asyncio.to_thread(scan_folder_markdown_files_cv, img_sc)
             live_maps = _find_map_in_scan(sc_res)
             if live_maps:
                 candidates = live_maps
@@ -1867,14 +1896,48 @@ async def open_bundle_map_file_in_teams(
     act_log.append(f"[Bundle Map] Tapped '{target_fn}' at ({tx}, {ty}) in Teams folder list")
     await asyncio.sleep(1.85)
 
-    snap_post = await capture_external_screenshot(ser, bypass_lock=True)
-    snap_post = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_post, act_log)
-    if snap_post:
+    # Verify Teams ACTUALLY left the folder view and opened the Markdown Editor BEFORE calling
+    # `prepare_markdown_editor_window` (never tap toolbar coordinates on top of a folder list!).
+    editor_opened = False
+    for open_chk_i in range(3):
+        snap_post = await capture_external_screenshot(ser, bypass_lock=True)
+        snap_post = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_post, act_log)
+        if not snap_post:
+            await asyncio.sleep(0.75)
+            continue
         img_post = cv2.imdecode(np.frombuffer(snap_post, np.uint8), cv2.IMREAD_COLOR)
-        if img_post is not None and scan_folder_markdown_files_cv(img_post).get("is_folder_view"):
+        if img_post is None:
+            await asyncio.sleep(0.75)
+            continue
+        post_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_post)
+        if not post_fscan.get("is_folder_view"):
+            editor_opened = True
+            break
+        if open_chk_i == 0:
+            # Re-verify live coordinates of `_map.md` in case scroll settled, then retry mouse tap ONCE
+            live_recheck = _find_map_in_scan(post_fscan)
+            if live_recheck and live_recheck[0].get("tap_coords"):
+                tx = int(live_recheck[0]["tap_coords"][0])
+                ty = int(live_recheck[0]["tap_coords"][1])
             await run_adb_shell(f"input {disp_pfx}mouse tap {tx} {ty}", ser, timeout=2.5)
             act_log.append(f"[Bundle Map] Retried mouse tap on '{target_fn}' at ({tx}, {ty})")
-            await asyncio.sleep(1.6)
+            await asyncio.sleep(1.8)
+        else:
+            await asyncio.sleep(1.0)
+
+    if not editor_opened:
+        warn_open = f"[Bundle Map] Teams stayed on folder list after tapping '{target_fn}' at ({tx}, {ty}); refusing to tap editor toolbar on folder view"
+        act_log.append(warn_open)
+        return {
+            "status": "tap_did_not_open",
+            "success": False,
+            "already_open": False,
+            "opened_file_name": "",
+            "target_map_file_name": target_fn,
+            "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
+            "message": warn_open,
+            "actions": act_log,
+        }
 
     prep_res = await prepare_markdown_editor_window(serial=ser, display_id=disp_id) if ensure_editor_ready else {}
     act_log.extend(prep_res.get("actions", []))
@@ -2963,20 +3026,66 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
     if img is None:
         return {"status": "error", "message": "Could not decode external display screenshot", "actions": actions}
 
-    # Check if already on the Teams / OneDrive folder file list (Image 5)
-    folder_scan = scan_folder_markdown_files_cv(img)
+    # Check if already on the Teams / OneDrive folder file list (offloaded from asyncio event loop)
+    folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
     detected_open_file = ""
     detected_open_part = target_part_number
     open_part_hdr: Dict[str, Any] = {}
 
     if not folder_scan.get("is_folder_view"):
         # Currently inside the Markdown Editor: read title-bar filename immediately BEFORE leaving the editor.
-        align = detect_teams_markdown_alignment(img)
+        align = await asyncio.to_thread(detect_teams_markdown_alignment, img)
         detected_open_file = align.get("file_name") or ""
         mp_open = parse_multipart_markdown_filename(detected_open_file)
         is_open_map_file = bool(align.get("is_map_file") or mp_open.get("is_map_file"))
         if mp_open.get("is_multipart") and mp_open.get("part_number"):
             detected_open_part = detected_open_part or int(mp_open["part_number"])
+
+        # FAST DATA-DRIVEN PATH: If Teams ALREADY has a consolidated `*_map.md` file open AND Node 0b
+        # is about to capture it (`reopen_editor=False`), DO NOT exit `_map.md` to the folder list just
+        # to re-open the exact same `_map.md` file 2 seconds later! `_map.md` already contains the full
+        # authoritative manifest of Parts 1..N!
+        if is_open_map_file and not reopen_editor and detected_open_file:
+            open_base = str(
+                mp_open.get("parent_bundle_name")
+                or mp_open.get("base_prefix")
+                or re.sub(r"_map\.md$", "", detected_open_file, flags=re.IGNORECASE)
+            ).strip()
+            open_stack = str(mp_open.get("tech_stack_folder") or "").strip()
+            open_map_obj = {
+                "file_name": detected_open_file,
+                "is_map_file": True,
+                "base_prefix": open_base,
+                "parent_bundle_name": open_base,
+                "tech_stack_folder": open_stack,
+            }
+            state.multipart_bundle_state.update({
+                "base_prefix": open_base or state.multipart_bundle_state.get("base_prefix", ""),
+                "folder_name": open_base or state.multipart_bundle_state.get("folder_name", ""),
+                "map_file_name": detected_open_file,
+                "map_file": open_map_obj,
+                "map_files": [open_map_obj],
+            })
+            actions.append(
+                f"[Bundle Detect] Consolidated map '{detected_open_file}' is already open in Teams — keeping editor open for direct Node 0b capture"
+            )
+            return {
+                "status": "success",
+                "is_multipart": True,
+                "folder_name": open_base,
+                "base_prefix": open_base,
+                "map_file": open_map_obj,
+                "map_files": [open_map_obj],
+                "map_file_name": detected_open_file,
+                "current_part": int(state.multipart_bundle_state.get("current_part") or 1),
+                "total_parts": max(1, int(state.multipart_bundle_state.get("total_parts") or len(state.multipart_bundle_state.get("predetermined_parts") or []) or 1)),
+                "available_parts": list(state.multipart_bundle_state.get("available_parts") or []),
+                "predetermined_parts": list(state.multipart_bundle_state.get("predetermined_parts") or []),
+                "bundle_totals": dict(state.multipart_bundle_state.get("bundle_totals") or {}),
+                "opened_file_name": detected_open_file,
+                "folder_scan": folder_scan,
+                "actions": actions,
+            }
         existing_pred = list(state.multipart_bundle_state.get("predetermined_parts") or [])
         existing_pfx = (state.multipart_bundle_state.get("base_prefix") or "").lower()
         open_pfx = (mp_open.get("base_prefix") or "").lower()

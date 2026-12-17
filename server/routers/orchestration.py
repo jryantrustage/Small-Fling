@@ -512,17 +512,28 @@ async def run_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]
     payload = payload or {}
     serial = payload.get("serial")
     if group_id in {"markdown_file_change", "bundle_detect", "file_change", "scan_folder", "dag_0", "group_0"}:
-        return await execute_dag_group_markdown_file_change(
+        from routers.dag_helpers import is_p0_group_running, launch_p0_group_background
+        if is_p0_group_running():
+            return {
+                "status": "already_running",
+                "group": "markdown_file_change",
+                "running": True,
+                "message": "Phase 0 Bundle & Map Detect is already running — skipping duplicate request.",
+            }
+        p0_kwargs = dict(
             serial=serial,
             project_id=payload.get("project_id"),
             display_id=payload.get("display_id"),
             mode=str(payload.get("mode") or "scan_folder"),
-            reopen_editor=bool(payload.get("reopen_editor", True)),
+            reopen_editor=bool(payload.get("reopen_editor", False)),
             force_rescan=bool(payload.get("force_rescan", True)),
             handoff_to_init=bool(payload.get("handoff_to_init", False)),
             handoff_to_phase3=bool(payload.get("handoff_to_phase3", True)),
             payload=payload,
         )
+        if bool(payload.get("async_run", False)):
+            return launch_p0_group_background(**p0_kwargs)
+        return await execute_dag_group_markdown_file_change(**p0_kwargs)
     elif group_id in {"initialize", "init"}:
         return await execute_dag_group_initialize(serial=serial, project_id=payload.get("project_id"), force_reset=bool(payload.get("force_reset", False)))
     elif group_id in {"capture_entire_markdown", "capture"}:

@@ -45,10 +45,10 @@ class PartMetadataScanNode(BaseDagNode):
     default_position = {"x": 240.0, "y": 140.0}
     default_config = {
         "only_when_multipart": True,
-        "max_retries_per_map": 3,
+        "max_retries_per_map": 2,
         "base_wait_s": 1.5,
         "max_map_pages": 500,
-        "reopen_target_part": True,
+        "reopen_target_part": False,
         "force_rescan_verified": False,
     }
 
@@ -80,11 +80,12 @@ class PartMetadataScanNode(BaseDagNode):
         force_run = bool(payload.get("force_run", False))
         max_retries = max(
             1,
-            int(payload.get("max_retries_per_map", payload.get("max_retries_per_part", cfg.get("max_retries_per_map", 3))) or 3),
+            min(3, int(payload.get("max_retries_per_map", payload.get("max_retries_per_part", cfg.get("max_retries_per_map", 2))) or 2)),
         )
         base_wait_s = float(payload.get("base_wait_s", cfg.get("base_wait_s", 1.5)) or 1.5)
         max_map_pages = max(1, int(payload.get("max_map_pages", cfg.get("max_map_pages", 500)) or 500))
-        reopen_target = bool(payload.get("reopen_target_part", cfg.get("reopen_target_part", True)))
+        # P0 opens ONLY `_map.md` (never opens split `_part#.md` files unless explicitly requested via payload)
+        reopen_target = bool(payload.get("reopen_target_part", cfg.get("reopen_target_part", False)))
 
         mp_state = dict(getattr(state, "multipart_bundle_state", {}) or {})
         existing_pred: List[Dict[str, Any]] = [
