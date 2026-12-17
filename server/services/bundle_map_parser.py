@@ -58,6 +58,7 @@ CODESCAN_INDEX table parsing with single-pass parsing of Analyzer's consolidated
   <!-- CODESCAN_MAP_END -->
 """
 
+from datetime import datetime
 import json
 import re
 from pathlib import Path
@@ -1257,3 +1258,692 @@ def merge_parsed_bundle_maps(
         "bundle_totals": bundle_totals,
         "map_complete": all(bool(m.get("map_complete")) for m in valid_maps),
     }
+
+
+def _format_size_human_label(size_bytes: int) -> str:
+    if size_bytes <= 0:
+        return "0 B"
+    if size_bytes >= 1024 * 1024:
+        return f"{size_bytes / (1024.0 * 1024.0):.2f} MB"
+    if size_bytes >= 1024:
+        return f"{size_bytes / 1024.0:.1f} KB"
+    return f"{size_bytes} B"
+
+
+def build_recreated_map_json(
+    project_name: str,
+    parts: List[Dict[str, Any]],
+    *,
+    schema_version: str = "1.0",
+    generated_by: str = "Analyzer",
+    generated_at: str = "",
+    raw_schema: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Produces the canonical Analyzer `map.json` object (`schemaVersion`, `projectName`,
+    `totalParts`, `totalProjectFiles`, `totalSize`, `totalSizeBytes`, `totalLines`,
+    `totalChars`, `parts: [...]`) either from an intact `raw_schema` or rebuilt cleanly
+    from normalized part entries hydrated from `_map.md`.
+    """
+    if isinstance(raw_schema, dict) and isinstance(raw_schema.get("parts"), list) and raw_schema["parts"]:
+        return raw_schema
+
+    norm_parts = [p for p in (parts or []) if isinstance(p, dict)]
+    schema_parts: List[Dict[str, Any]] = []
+    tot_parts = max(len(norm_parts), max((_safe_int(p.get("total_parts"), 0) for p in norm_parts), default=0), 1)
+
+    total_files_sum = 0
+    total_size_bytes = 0
+    total_part_file_bytes = 0
+    total_lines = 0
+    total_chars = 0
+
+    for idx, pt in enumerate(norm_parts, start=1):
+        pno = _safe_int(pt.get("part_number"), idx)
+        ds_obj = pt.get("directory_structure") if isinstance(pt.get("directory_structure"), dict) else {}
+        ds_dirs = [d for d in (ds_obj.get("directories") or []) if isinstance(d, dict)]
+
+        if not ds_dirs:
+            # Rebuild grouped directoryStructure from codescan_index / file_ranges
+            grouped: Dict[str, List[Dict[str, Any]]] = {}
+            src_entries = list(pt.get("codescan_index") or ds_obj.get("file_ranges") or [])
+            for f_i, entry in enumerate(src_entries, start=1):
+                if not isinstance(entry, dict):
+                    continue
+                raw_p = str(entry.get("path") or entry.get("normalized_path") or entry.get("short_name") or "").strip()
+                norm_p = _normalize_vfs_path_local(raw_p)
+                short_nm = str(entry.get("short_name") or (Path(norm_p).name if norm_p else raw_p))
+                dir_p = str(entry.get("dir_path") or "").strip()
+                if not dir_p:
+                    parent_str = str(Path(norm_p).parent).replace("\\", "/") if "/" in norm_p else "Root"
+                    dir_p = "Root" if parent_str in ("", ".") else parent_str
+                grouped.setdefault(dir_p, []).append({
+                    "name": short_nm,
+                    "startLine": _safe_int(entry.get("start_line"), 0),
+                    "endLine": _safe_int(entry.get("end_line"), 0),
+                    "code_scan_index": {
+                        "#": _safe_int(entry.get("file_number"), f_i),
+                        "path": raw_p or norm_p,
+                        "lines": _safe_int(entry.get("lines"), 0),
+                        "bytes": _safe_int(entry.get("size", entry.get("bytes")), 0),
+                    },
+                })
+            ds_dirs = [{"path": dp, "files": flist} for dp, flist in grouped.items()]
+
+        files_in_part = _safe_int(pt.get("files_in_part"), 0) or sum(len(d.get("files") or []) for d in ds_dirs)
+        p_size_bytes = _safe_int(pt.get("part_size_bytes"), 0) or int(round(_safe_float(pt.get("part_size_kb"), 0.0) * 1024.0))
+        p_file_bytes = _safe_int(pt.get("part_file_bytes"), 0) or p_size_bytes
+        p_lines = _safe_int(pt.get("declared_lines"), 0)
+        p_chars = _safe_int(pt.get("declared_chars"), 0)
+
+        total_files_sum += files_in_part
+        total_size_bytes += p_size_bytes
+        total_part_file_bytes += p_file_bytes
+        total_lines += p_lines
+        total_chars += p_chars
+
+        schema_parts.append({
+            "fileName": str(pt.get("file_name") or pt.get("part_file_name") or f"{project_name}_part{pno}.md"),
+            "part": f"{pno} of {tot_parts}",
+            "partIndex": pno,
+            "totalParts": tot_parts,
+            "filesInPart": files_in_part,
+            "totalProjectFiles": _safe_int(pt.get("total_project_files"), 0) or total_files_sum,
+            "partSize": str(pt.get("part_size_label") or _format_size_kb_label(p_size_bytes)),
+            "partSizeBytes": p_size_bytes,
+            "partFileBytes": p_file_bytes,
+            "partTotalLines": p_lines,
+            "partTotalChars": p_chars,
+            "directoryStructure": ds_dirs,
+        })
+
+    resolved_total_files = max(
+        total_files_sum,
+        max((_safe_int(p.get("total_project_files"), 0) for p in norm_parts), default=0),
+    )
+    for sp in schema_parts:
+        if resolved_total_files > 0:
+            sp["totalProjectFiles"] = resolved_total_files
+
+    return {
+        "schemaVersion": schema_version or "1.0",
+        "projectName": project_name or "Bundle",
+        "generatedBy": generated_by or "Analyzer",
+        "generatedAt": generated_at or "",
+        "totalParts": tot_parts,
+        "totalProjectFiles": resolved_total_files,
+        "totalSize": _format_size_human_label(total_size_bytes),
+        "totalSizeBytes": total_size_bytes,
+        "totalPartFileBytes": total_part_file_bytes,
+        "totalLines": total_lines,
+        "totalChars": total_chars,
+        "parts": schema_parts,
+    }
+
+
+def render_stitched_map_markdown(
+    recreated_map_json: Dict[str, Any],
+    project_name: str = "",
+) -> str:
+    """Renders a canonical stitched `_map.md` document from a `map.json` schema object."""
+    pname = project_name or str(recreated_map_json.get("projectName") or "Bundle")
+    gen_by = str(recreated_map_json.get("generatedBy") or "Analyzer")
+    gen_at = str(recreated_map_json.get("generatedAt") or "")
+    tot_parts = _safe_int(recreated_map_json.get("totalParts"), len(recreated_map_json.get("parts") or []))
+    tot_files = _safe_int(recreated_map_json.get("totalProjectFiles"), 0)
+    json_str = json.dumps(recreated_map_json, indent=2)
+    return (
+        f"# {pname} (Bundle Map)\n\n"
+        f"> **Generated by {gen_by}**{f' | {gen_at}' if gen_at else ''}\n"
+        f"> Total Parts: **{tot_parts}** | Total Project Files: **{tot_files}**\n\n"
+        f"<!-- CODESCAN_MAP_START -->\n"
+        f"```json\n"
+        f"{json_str}\n"
+        f"```\n"
+        f"<!-- CODESCAN_MAP_END -->\n"
+    )
+
+
+def get_bundle_maps_dir() -> Path:
+    """Resolves the active `bundle_maps` storage directory alongside the active SQLite DB."""
+    import db
+    from services import state
+    db_path_cfg = getattr(db, "DB_PATH", None)
+    if db_path_cfg:
+        return Path(db_path_cfg).parent / "bundle_maps"
+    frames_dir_cfg = getattr(state, "FRAMES_DIR", None)
+    if frames_dir_cfg:
+        return Path(frames_dir_cfg).parent / "data" / "bundle_maps"
+    return Path(__file__).resolve().parents[1] / "storage" / "data" / "bundle_maps"
+
+
+def _normalize_slug_token(raw: str) -> str:
+    s = str(raw or "").strip().lower()
+    s = re.sub(r"^bundle_", "", s)
+    s = re.sub(r"(?:_map\.md|_map\.json|_part\d+\.md|\.md|\.json)$", "", s, flags=re.IGNORECASE)
+    return re.sub(r"[^a-z0-9]+", "", s)
+
+
+def _slugs_match(a: str, b: str) -> bool:
+    na = _normalize_slug_token(a)
+    nb = _normalize_slug_token(b)
+    if not na or not nb:
+        return False
+    if na == nb:
+        return True
+    if len(na) >= 5 and len(nb) >= 5 and (na in nb or nb in na):
+        return True
+    return False
+
+
+def discover_map_frames_on_disk(
+    bundle_id: str = "",
+    bundle_name: str = "",
+    map_file_name: str = "",
+) -> List[Dict[str, Any]]:
+    """
+    Scans `FRAMES_DIR` for captured `p0_map_<slug>_pg<N>.png` screenshots matching a bundle/map
+    and returns them ordered naturally by page index (`1..N`).
+    """
+    import config
+    import db
+    from services import state
+
+    candidate_slugs = [
+        s for s in (map_file_name, bundle_name, bundle_id)
+        if str(s or "").strip()
+    ]
+    if not candidate_slugs:
+        return []
+
+    search_dirs: List[Path] = []
+    primary_frames_dir = getattr(state, "FRAMES_DIR", None) or getattr(config, "FRAMES_DIR", None)
+    if primary_frames_dir:
+        try:
+            p_fd = Path(primary_frames_dir)
+            if p_fd.exists():
+                search_dirs.append(p_fd)
+        except Exception:
+            pass
+
+    pg_re = re.compile(r"^(p0_map_(.+)_pg(\d+))\.png$", re.IGNORECASE)
+    matched: List[Dict[str, Any]] = []
+    seen_ids = set()
+
+    for fdir in search_dirs:
+        try:
+            for ent in fdir.iterdir():
+                if not ent.is_file():
+                    continue
+                m = pg_re.match(ent.name)
+                if not m:
+                    continue
+                frame_id = m.group(1)
+                if frame_id in seen_ids:
+                    continue
+                slug_part = m.group(2)
+                pg_num = int(m.group(3))
+                if any(_slugs_match(slug_part, cand) for cand in candidate_slugs):
+                    seen_ids.add(frame_id)
+                    try:
+                        st = ent.stat()
+                        f_sz = int(st.st_size)
+                        mtime_iso = datetime.fromtimestamp(st.st_mtime).isoformat()
+                    except Exception:
+                        f_sz = 0
+                        mtime_iso = ""
+                    matched.append({
+                        "page_index": pg_num,
+                        "frame_id": frame_id,
+                        "filename": ent.name,
+                        "file_path": str(ent),
+                        "file_size": f_sz,
+                        "image_url": f"/api/frames/{frame_id}/image",
+                        "thumbnail_url": f"/api/frames/{frame_id}/thumbnail?w=320&h=180&q=78&fmt=webp",
+                        "top_line": 0,
+                        "bottom_line": 0,
+                        "lines_count": 0,
+                        "has_codescan_map_start": pg_num == 1,
+                        "has_codescan_map_end": False,
+                        "captured_at": mtime_iso,
+                        "exists": True,
+                    })
+        except Exception:
+            continue
+
+    matched.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
+    if matched:
+        matched[-1]["has_codescan_map_end"] = True
+    return matched
+
+
+def _load_matching_snapshot_json(
+    bundle_id: str,
+    bundle_name: str = "",
+    map_file_name: str = "",
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    maps_dir = get_bundle_maps_dir()
+    if not maps_dir.exists():
+        return None, ""
+
+    safe_bid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(bundle_id or "")).strip("_")
+    if safe_bid:
+        exact = maps_dir / f"{safe_bid}_map.json"
+        if exact.exists() and exact.is_file():
+            try:
+                return json.loads(exact.read_text(encoding="utf-8")), str(exact)
+            except Exception:
+                pass
+
+    candidates = [s for s in (bundle_id, bundle_name, map_file_name) if str(s or "").strip()]
+    for fp in sorted(maps_dir.glob("*_map.json")):
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        snap_tokens = [
+            str(data.get("bundle_id") or ""),
+            str(data.get("bundle_name") or ""),
+            str(data.get("map_file_name") or ""),
+            fp.stem,
+        ]
+        if any(_slugs_match(c, st) for c in candidates for st in snap_tokens if st):
+            return data, str(fp)
+    return None, ""
+
+
+def resolve_bundle_map_artifact(
+    bundle_id: str,
+    bundle_name: str = "",
+    map_file_name: str = "",
+) -> Dict[str, Any]:
+    """
+    Resolves the complete `_map.md` inspection artifact for a bundle/project:
+      - `map_frames`: captured `_map.md` screenshots with image/thumbnail URLs & line spans
+      - `ocr_map_lines` & `stitched_markdown`: line-numbered stitched OCR text of `_map.md`
+      - `recreated_map_json`: canonical Analyzer `map.json` object reconstructed from `_map.md`
+      - `parts`: normalized per-part summaries with `directory_structure` & `codescan_index`
+      - `totals`: authoritative bundle-wide totals
+    """
+    import db
+    from alignment_engine import derive_bundle_map_filename
+    from services import state
+
+    bid = str(bundle_id or "").strip()
+    db_parts = db.get_bundle_projects(bid) if bid else []
+    if not db_parts and bid:
+        single_proj = db.get_project(bid)
+        if single_proj:
+            db_parts = [single_proj]
+
+    resolved_bname = (
+        str(bundle_name or "").strip()
+        or next((str(p.get("bundle_name") or "").strip() for p in db_parts if p.get("bundle_name")), "")
+        or next((str(p.get("name") or "").strip() for p in db_parts if p.get("name")), "")
+        or re.sub(r"^bundle_", "", bid)
+    )
+
+    snap_data, snap_path = _load_matching_snapshot_json(bid, resolved_bname, map_file_name)
+
+    mp_state = dict(getattr(state, "multipart_bundle_state", {}) or {})
+    mp_matches = bool(
+        mp_state
+        and any(
+            _slugs_match(c, m)
+            for c in (bid, resolved_bname, map_file_name) if c
+            for m in (mp_state.get("bundle_id"), mp_state.get("base_prefix"), mp_state.get("map_file_name")) if m
+        )
+    )
+
+    eff_map_fn = (
+        str(map_file_name or "").strip()
+        or str((snap_data or {}).get("map_file_name") or "").strip()
+        or (str(mp_state.get("map_file_name") or "").strip() if mp_matches else "")
+        or next(
+            (
+                str((p.get("part_header") or {}).get("map_file_name") or (p.get("p0_verification") or {}).get("map_file_name") or "").strip()
+                for p in db_parts
+                if (p.get("part_header") or {}).get("map_file_name") or (p.get("p0_verification") or {}).get("map_file_name")
+            ),
+            "",
+        )
+        or (derive_bundle_map_filename(resolved_bname) if resolved_bname else "bundle_map.md")
+    )
+
+    # 1. Resolve normalized parts (prefer snapshot -> live multipart_bundle_state -> SQLite DB parts)
+    parts: List[Dict[str, Any]] = []
+    if isinstance((snap_data or {}).get("parts"), list) and snap_data["parts"]:
+        parts = [dict(p) for p in snap_data["parts"] if isinstance(p, dict)]
+    elif mp_matches and isinstance(mp_state.get("predetermined_parts"), list) and mp_state["predetermined_parts"]:
+        parts = [dict(p) for p in mp_state["predetermined_parts"] if isinstance(p, dict)]
+    elif db_parts:
+        for idx, dp in enumerate(sorted(db_parts, key=lambda r: int(r.get("part_number") or 0)), start=1):
+            p_hdr = dict(dp.get("part_header") or {})
+            pno = int(dp.get("part_number") or p_hdr.get("part_number") or idx)
+            tot_p = max(int(dp.get("total_parts") or p_hdr.get("total_parts") or len(db_parts)), len(db_parts))
+            parts.append({
+                "part_number": pno,
+                "total_parts": tot_p,
+                "part_label": f"{pno} of {tot_p}",
+                "project_id": dp.get("id", ""),
+                "file_name": dp.get("part_file_name") or p_hdr.get("file_name") or dp.get("name") or f"{resolved_bname}_part{pno}.md",
+                "files_in_part": int(dp.get("files_in_part") or dp.get("declared_files_in_part") or len(dp.get("codescan_index") or [])),
+                "total_project_files": int(dp.get("total_project_files") or 0),
+                "part_size_kb": float(dp.get("part_size_kb") or dp.get("declared_part_size_kb") or 0.0),
+                "part_size_bytes": int(dp.get("part_size_bytes") or dp.get("declared_part_size_bytes") or 0),
+                "declared_lines": int(dp.get("declared_lines") or dp.get("declared_part_lines") or 0),
+                "declared_chars": int(dp.get("declared_chars") or dp.get("declared_part_chars") or 0),
+                "expected_markdown_lines": int(p_hdr.get("expected_markdown_lines") or dp.get("target_total_lines") or 0),
+                "directory_structure": dict(dp.get("directory_structure") or {}),
+                "codescan_index": list(dp.get("codescan_index") or []),
+                "p0_verification": dict(dp.get("p0_verification") or {}),
+                "source": "bundle_map",
+                "map_file_name": eff_map_fn,
+            })
+
+    # 2. Resolve map_frames (merge snapshot metadata with actual PNGs on disk)
+    disk_frames = discover_map_frames_on_disk(bid, resolved_bname, eff_map_fn)
+    disk_by_id = {f["frame_id"]: f for f in disk_frames}
+    snap_frames_raw = list((snap_data or {}).get("map_frames") or [])
+    map_frames: List[Dict[str, Any]] = []
+    seen_fids = set()
+    for sf in snap_frames_raw:
+        if not isinstance(sf, dict):
+            continue
+        fid = str(sf.get("frame_id") or "").strip()
+        if not fid or fid in seen_fids:
+            continue
+        seen_fids.add(fid)
+        df = disk_by_id.get(fid)
+        fpath_val = str(sf.get("file_path") or (df["file_path"] if df else ""))
+        exists_flag = bool(df is not None or (fpath_val and Path(fpath_val).exists()))
+        map_frames.append({
+            "page_index": int(sf.get("page_index") or (df["page_index"] if df else len(map_frames) + 1)),
+            "frame_id": fid,
+            "filename": str(sf.get("filename") or (df["filename"] if df else f"{fid}.png")),
+            "file_path": fpath_val,
+            "file_size": int(sf.get("file_size") or (df["file_size"] if df else 0)),
+            "image_url": f"/api/frames/{fid}/image",
+            "thumbnail_url": f"/api/frames/{fid}/thumbnail?w=320&h=180&q=78&fmt=webp",
+            "top_line": int(sf.get("top_line") or 0),
+            "bottom_line": int(sf.get("bottom_line") or 0),
+            "lines_count": int(sf.get("lines_count") or 0),
+            "has_codescan_map_start": bool(sf.get("has_codescan_map_start")),
+            "has_codescan_map_end": bool(sf.get("has_codescan_map_end")),
+            "captured_at": str(sf.get("captured_at") or (df["captured_at"] if df else "")),
+            "exists": exists_flag,
+        })
+    for df in disk_frames:
+        if df["frame_id"] not in seen_fids:
+            seen_fids.add(df["frame_id"])
+            map_frames.append(df)
+    map_frames.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
+
+    # 3. Build canonical recreated map.json
+    raw_schema = (snap_data or {}).get("raw_schema") or (snap_data or {}).get("recreated_map_json")
+    recreated_map_json = build_recreated_map_json(
+        project_name=str((snap_data or {}).get("bundle_name") or resolved_bname or "Bundle"),
+        parts=parts,
+        generated_at=str((snap_data or {}).get("captured_at") or ""),
+        raw_schema=raw_schema if isinstance(raw_schema, dict) else None,
+    )
+
+    # 4. Resolve OCR stitched lines & stitched `_map.md`
+    ocr_map_lines: List[Dict[str, Any]] = []
+    ocr_lines_source = "none"
+    raw_ocr_lines = (snap_data or {}).get("ocr_map_lines")
+    if isinstance(raw_ocr_lines, list) and raw_ocr_lines:
+        ocr_map_lines = [dict(r) for r in raw_ocr_lines if isinstance(r, dict)]
+        ocr_lines_source = str((snap_data or {}).get("ocr_lines_source") or "captured_ocr")
+    elif isinstance((snap_data or {}).get("stitched_markdown"), str) and snap_data["stitched_markdown"].strip():
+        st_lines = snap_data["stitched_markdown"].splitlines()
+        ocr_map_lines = [
+            {"line_number": i, "text": ln, "confidence": 1.0, "frame_id": "", "page_index": 0}
+            for i, ln in enumerate(st_lines, start=1)
+        ]
+        ocr_lines_source = str((snap_data or {}).get("ocr_lines_source") or "source_markdown")
+    elif parts:
+        rebuilt_md = render_stitched_map_markdown(recreated_map_json, project_name=resolved_bname)
+        st_lines = rebuilt_md.splitlines()
+        # Distribute page_index estimates cleanly if disk frames exist without per-line frame pointers
+        n_frames = len(map_frames)
+        lines_per_pg = max(1, (len(st_lines) + n_frames - 1) // n_frames) if n_frames > 0 else 0
+        for i, ln in enumerate(st_lines, start=1):
+            pg_idx = min(n_frames, ((i - 1) // lines_per_pg) + 1) if (n_frames > 0 and lines_per_pg > 0) else 0
+            fid_est = map_frames[pg_idx - 1]["frame_id"] if pg_idx > 0 else ""
+            ocr_map_lines.append({
+                "line_number": i,
+                "text": ln,
+                "confidence": 1.0,
+                "frame_id": fid_est,
+                "page_index": pg_idx,
+            })
+        if n_frames > 0:
+            for idx_f, mf in enumerate(map_frames):
+                if int(mf.get("top_line") or 0) <= 0:
+                    est_top = idx_f * lines_per_pg + 1
+                    est_bot = min(len(st_lines), (idx_f + 1) * lines_per_pg)
+                    if est_top <= len(st_lines):
+                        mf["top_line"] = est_top
+                        mf["bottom_line"] = max(est_top, est_bot)
+                        mf["lines_count"] = max(1, est_bot - est_top + 1)
+        ocr_lines_source = "reconstructed_from_snapshot"
+
+    stitched_markdown = (
+        str((snap_data or {}).get("stitched_markdown") or "")
+        or "\n".join(str(r.get("text") or "") for r in ocr_map_lines)
+    )
+    map_size_bytes = int((snap_data or {}).get("map_size_bytes") or 0)
+    if map_size_bytes <= 0:
+        if stitched_markdown:
+            map_size_bytes = len(stitched_markdown.encode("utf-8"))
+        elif snap_path and Path(snap_path).exists():
+            try:
+                map_size_bytes = int(Path(snap_path).stat().st_size)
+            except Exception:
+                map_size_bytes = 0
+
+    tot_parts = max(
+        int((snap_data or {}).get("total_parts") or 0),
+        int(recreated_map_json.get("totalParts") or 0),
+        len(parts),
+    )
+    tot_files = max(
+        int((snap_data or {}).get("total_project_files") or 0),
+        int(recreated_map_json.get("totalProjectFiles") or 0),
+        sum(int(p.get("files_in_part") or 0) for p in parts),
+    )
+    tot_lines = max(
+        int((snap_data or {}).get("total_lines") or 0),
+        int(recreated_map_json.get("totalLines") or 0),
+        sum(int(p.get("declared_lines") or 0) for p in parts),
+    )
+    tot_chars = max(
+        int((snap_data or {}).get("total_chars") or 0),
+        int(recreated_map_json.get("totalChars") or 0),
+        sum(int(p.get("declared_chars") or 0) for p in parts),
+    )
+    tot_size_bytes = max(
+        int((snap_data or {}).get("total_size_bytes") or 0),
+        int(recreated_map_json.get("totalSizeBytes") or 0),
+        sum(int(p.get("part_size_bytes") or 0) for p in parts),
+    )
+    tot_size_kb = round(tot_size_bytes / 1024.0, 2) if tot_size_bytes > 0 else float((snap_data or {}).get("total_size_kb") or 0.0)
+
+    map_start_ln = int((snap_data or {}).get("map_start_line") or 0)
+    map_end_ln = int((snap_data or {}).get("map_end_line") or 0)
+    if map_start_ln <= 0 and ocr_map_lines:
+        for r in ocr_map_lines[:20]:
+            if CODESCAN_MAP_START_RE.match(str(r.get("text") or "").strip()):
+                map_start_ln = int(r.get("line_number") or 0)
+                break
+    if map_end_ln <= 0 and ocr_map_lines:
+        for r in reversed(ocr_map_lines[-20:]):
+            if CODESCAN_MAP_END_RE.match(str(r.get("text") or "").strip()):
+                map_end_ln = int(r.get("line_number") or 0)
+                break
+
+    found = bool(snap_data is not None or len(map_frames) > 0 or len(parts) > 0)
+    return {
+        "status": "ok",
+        "found": found,
+        "bundle_id": str((snap_data or {}).get("bundle_id") or bid),
+        "bundle_name": str((snap_data or {}).get("bundle_name") or resolved_bname),
+        "map_file_name": eff_map_fn,
+        "map_files": list((snap_data or {}).get("map_files") or ([eff_map_fn] if eff_map_fn else [])),
+        "map_snapshot_path": snap_path,
+        "captured_at": str((snap_data or {}).get("captured_at") or (map_frames[0]["captured_at"] if map_frames else "")),
+        "parse_mode": str((snap_data or {}).get("parse_mode") or ("snapshot" if snap_data else ("frames_only" if map_frames else "hydrated"))),
+        "ocr_lines_source": ocr_lines_source,
+        "stop_gate_triggered": bool((snap_data or {}).get("stop_gate_triggered", map_end_ln > 0)),
+        "stop_gate_reason": str((snap_data or {}).get("stop_gate_reason") or ("codescan_map_end_reached" if map_end_ln > 0 else "")),
+        "map_start_line": map_start_ln,
+        "map_end_line": map_end_ln,
+        "map_size_bytes": map_size_bytes,
+        "map_size_kb": round(map_size_bytes / 1024.0, 1) if map_size_bytes > 0 else 0.0,
+        "totals": {
+            "total_parts": tot_parts,
+            "total_project_files": tot_files,
+            "total_lines": tot_lines,
+            "total_chars": tot_chars,
+            "total_size_bytes": tot_size_bytes,
+            "total_size_kb": tot_size_kb,
+            "total_size_label": _format_size_human_label(tot_size_bytes),
+            "map_frames_captured": max(len(map_frames), int((snap_data or {}).get("map_frames_captured") or 0)),
+            "stitched_lines_count": len(ocr_map_lines),
+        },
+        "map_frames": map_frames,
+        "ocr_map_lines": ocr_map_lines,
+        "stitched_markdown": stitched_markdown,
+        "recreated_map_json": recreated_map_json,
+        "parts": parts,
+    }
+
+
+def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
+    """
+    Returns lightweight `_map.md` metadata summaries for every known bundle (from SQLite projects,
+    `bundle_maps/*_map.json` snapshots, and `p0_map_*.png` captures on disk) so the left sidebar
+    can display every project's amber `_map.md` card instantly.
+    """
+    import db
+    from alignment_engine import derive_bundle_map_filename
+
+    summaries: Dict[str, Dict[str, Any]] = {}
+    maps_dir = get_bundle_maps_dir()
+    snapshots: List[Tuple[Path, Dict[str, Any]]] = []
+    if maps_dir.exists():
+        for fp in sorted(maps_dir.glob("*_map.json")):
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    snapshots.append((fp, data))
+            except Exception:
+                continue
+
+    # Collect unique bundle_ids from SQLite projects
+    bundle_meta: Dict[str, Dict[str, Any]] = {}
+    try:
+        for p in db.get_projects():
+            bid = str(p.get("bundle_id") or "").strip()
+            if not bid:
+                continue
+            entry = bundle_meta.setdefault(bid, {
+                "bundle_id": bid,
+                "bundle_name": str(p.get("bundle_name") or p.get("name") or bid),
+                "parts_count": 0,
+                "total_parts": int(p.get("total_parts") or 0),
+                "total_files": 0,
+                "total_lines": 0,
+                "total_size_bytes": 0,
+                "map_file_name": "",
+            })
+            entry["parts_count"] += 1
+            entry["total_parts"] = max(entry["total_parts"], int(p.get("total_parts") or 0), int(p.get("part_number") or 0))
+            entry["total_files"] += int(p.get("files_in_part") or p.get("declared_files_in_part") or len(p.get("codescan_index") or []))
+            entry["total_lines"] += int(p.get("declared_lines") or p.get("declared_part_lines") or 0)
+            entry["total_size_bytes"] += int(p.get("part_size_bytes") or p.get("declared_part_size_bytes") or round(float(p.get("part_size_kb") or 0.0) * 1024.0))
+            p_mfn = str((p.get("part_header") or {}).get("map_file_name") or (p.get("p0_verification") or {}).get("map_file_name") or "").strip()
+            if p_mfn and not entry["map_file_name"]:
+                entry["map_file_name"] = p_mfn
+    except Exception:
+        pass
+
+    for bid, bm in bundle_meta.items():
+        bname = bm["bundle_name"]
+        matched_snap: Optional[Dict[str, Any]] = None
+        matched_fp: Optional[Path] = None
+        for fp, sdata in snapshots:
+            if any(
+                _slugs_match(c, st)
+                for c in (bid, bname, bm["map_file_name"]) if c
+                for st in (sdata.get("bundle_id"), sdata.get("bundle_name"), sdata.get("map_file_name"), fp.stem) if st
+            ):
+                matched_snap = sdata
+                matched_fp = fp
+                break
+
+        mfn = str(
+            (matched_snap or {}).get("map_file_name")
+            or bm["map_file_name"]
+            or derive_bundle_map_filename(bname)
+        )
+        disk_frames = discover_map_frames_on_disk(bid, bname, mfn)
+        snap_frames_cnt = len((matched_snap or {}).get("map_frames") or []) or int((matched_snap or {}).get("map_frames_captured") or 0)
+        frames_cnt = max(len(disk_frames), snap_frames_cnt)
+        map_bytes = int((matched_snap or {}).get("map_size_bytes") or 0)
+        if map_bytes <= 0 and matched_fp and matched_fp.exists():
+            try:
+                map_bytes = int(matched_fp.stat().st_size)
+            except Exception:
+                map_bytes = 0
+
+        summaries[bid] = {
+            "bundle_id": bid,
+            "bundle_name": str((matched_snap or {}).get("bundle_name") or bname),
+            "map_file_name": mfn,
+            "map_size_bytes": map_bytes,
+            "map_size_kb": round(map_bytes / 1024.0, 1) if map_bytes > 0 else 0.0,
+            "map_frames_captured": frames_cnt,
+            "stitched_lines_count": len((matched_snap or {}).get("ocr_map_lines") or []),
+            "total_parts": max(int((matched_snap or {}).get("total_parts") or 0), bm["total_parts"], bm["parts_count"]),
+            "total_project_files": max(int((matched_snap or {}).get("total_project_files") or 0), bm["total_files"]),
+            "total_lines": max(int((matched_snap or {}).get("total_lines") or 0), bm["total_lines"]),
+            "total_chars": int((matched_snap or {}).get("total_chars") or 0),
+            "total_size_bytes": max(int((matched_snap or {}).get("total_size_bytes") or 0), bm["total_size_bytes"]),
+            "parse_mode": str((matched_snap or {}).get("parse_mode") or ("snapshot" if matched_snap else ("frames_only" if frames_cnt > 0 else "pending"))),
+            "has_snapshot": matched_snap is not None,
+            "has_map_frames": frames_cnt > 0,
+            "captured_at": str((matched_snap or {}).get("captured_at") or (disk_frames[0]["captured_at"] if disk_frames else "")),
+        }
+
+    # Include standalone snapshots whose bundle_id isn't yet in SQLite
+    for fp, sdata in snapshots:
+        sbid = str(sdata.get("bundle_id") or fp.stem.replace("_map", "")).strip()
+        if sbid and sbid not in summaries:
+            sbname = str(sdata.get("bundle_name") or sbid)
+            smfn = str(sdata.get("map_file_name") or derive_bundle_map_filename(sbname))
+            disk_frames = discover_map_frames_on_disk(sbid, sbname, smfn)
+            frames_cnt = max(len(disk_frames), len(sdata.get("map_frames") or []), int(sdata.get("map_frames_captured") or 0))
+            map_bytes = int(sdata.get("map_size_bytes") or (fp.stat().st_size if fp.exists() else 0))
+            summaries[sbid] = {
+                "bundle_id": sbid,
+                "bundle_name": sbname,
+                "map_file_name": smfn,
+                "map_size_bytes": map_bytes,
+                "map_size_kb": round(map_bytes / 1024.0, 1) if map_bytes > 0 else 0.0,
+                "map_frames_captured": frames_cnt,
+                "stitched_lines_count": len(sdata.get("ocr_map_lines") or []),
+                "total_parts": int(sdata.get("total_parts") or len(sdata.get("parts") or [])),
+                "total_project_files": int(sdata.get("total_project_files") or 0),
+                "total_lines": int(sdata.get("total_lines") or 0),
+                "total_chars": int(sdata.get("total_chars") or 0),
+                "total_size_bytes": int(sdata.get("total_size_bytes") or 0),
+                "parse_mode": str(sdata.get("parse_mode") or "snapshot"),
+                "has_snapshot": True,
+                "has_map_frames": frames_cnt > 0,
+                "captured_at": str(sdata.get("captured_at") or ""),
+            }
+    return summaries

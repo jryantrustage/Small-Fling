@@ -700,3 +700,100 @@ def test_matrix_main_live_map_ocr_capture_and_sqlite_multipart_phase3_stitch(tmp
         state.document_lines._suppress_tracking = False
         state.dag_state["nodes"] = orig_dag_nodes
 
+
+def test_bundle_map_api_endpoints_serve_captures_ocr_and_recreated_map_json(tmp_path, monkeypatch):
+    """
+    Verifies GET /api/projects/bundle-maps and GET /api/projects/bundle/{bundle_id}/map
+    return image captures, stitched OCR map lines, and the recreated map.json payload.
+    """
+    from routers.projects import list_bundle_maps_endpoint, get_bundle_map_details_endpoint
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "api_map.db")
+    monkeypatch.setattr(state, "FRAMES_DIR", tmp_path / "frames")
+    db.init_db()
+    (tmp_path / "frames").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "frames" / "p0_map_demo_map_md_pg1.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 48)
+    (tmp_path / "frames" / "p0_map_demo_map_md_pg2.png").write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 48)
+
+    map_md = _build_sample_map_markdown("Demo")
+    ocr_lines = [
+        {
+            "line_number": i + 1,
+            "text": ln,
+            "confidence": 0.99,
+            "frame_id": "p0_map_demo_map_md_pg1" if i < 25 else "p0_map_demo_map_md_pg2",
+            "page_index": 1 if i < 25 else 2,
+        }
+        for i, ln in enumerate(map_md.splitlines())
+    ]
+
+    orig_mp = dict(state.multipart_bundle_state)
+    orig_dag_nodes = {k: dict(v) for k, v in (state.dag_state.get("nodes") or {}).items()}
+    orig_mfc_group = dict((state.dag_state.get("groups") or {}).get("markdown_file_change") or {})
+    try:
+        node_0b = PartMetadataScanNode()
+        bb = DagBlackboard(
+            active_serial="mock_dev",
+            payload={
+                "bundle_id": "bundle_demo",
+                "bundle_name": "Demo",
+                "map_file_name": "Demo_map.md",
+                "map_markdown": map_md,
+                "map_frames": [
+                    {
+                        "page_index": 1,
+                        "frame_id": "p0_map_demo_map_md_pg1",
+                        "filename": "p0_map_demo_map_md_pg1.png",
+                        "top_line": 1,
+                        "bottom_line": 25,
+                        "lines_count": 25,
+                        "has_codescan_map_start": True,
+                        "has_codescan_map_end": False,
+                    },
+                    {
+                        "page_index": 2,
+                        "frame_id": "p0_map_demo_map_md_pg2",
+                        "filename": "p0_map_demo_map_md_pg2.png",
+                        "top_line": 26,
+                        "bottom_line": len(ocr_lines),
+                        "lines_count": max(0, len(ocr_lines) - 25),
+                        "has_codescan_map_start": False,
+                        "has_codescan_map_end": True,
+                    },
+                ],
+                "ocr_map_lines": ocr_lines,
+                "reopen_target_part": False,
+            },
+        )
+        with patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            res = asyncio.run(node_0b.execute_core(bb))
+        assert res.status == "success"
+
+        # 1. Summary list endpoint
+        list_resp = asyncio.run(list_bundle_maps_endpoint())
+        assert "bundle_maps" in list_resp
+        assert "bundle_demo" in list_resp["bundle_maps"]
+        s = list_resp["bundle_maps"]["bundle_demo"]
+        assert s["map_file_name"] == "Demo_map.md"
+        assert s["map_frames_captured"] == 2
+        assert s["total_parts"] == 2
+        assert s["total_project_files"] == 3
+
+        # 2. Full bundle map inspector endpoint
+        detail_resp = asyncio.run(get_bundle_map_details_endpoint("bundle_demo"))
+        assert detail_resp["found"] is True
+        assert detail_resp["map_file_name"] == "Demo_map.md"
+        assert len(detail_resp["map_frames"]) == 2
+        assert detail_resp["map_frames"][0]["image_url"] == "/api/frames/p0_map_demo_map_md_pg1/image"
+        assert detail_resp["map_frames"][1]["thumbnail_url"].startswith("/api/frames/p0_map_demo_map_md_pg2/thumbnail")
+        assert len(detail_resp["ocr_map_lines"]) == len(ocr_lines)
+        assert "<!-- CODESCAN_MAP_START -->" in detail_resp["stitched_markdown"]
+        assert detail_resp["recreated_map_json"]["projectName"] == "Demo"
+        assert len(detail_resp["recreated_map_json"]["parts"]) == 2
+    finally:
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
+        state.dag_state["nodes"] = orig_dag_nodes
+        state.dag_state["groups"]["markdown_file_change"] = orig_mfc_group
+
+

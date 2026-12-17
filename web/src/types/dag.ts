@@ -238,9 +238,7 @@ export interface PartMetadataRow {
   codescan_index_complete?: boolean;
   codescan_index_start_line?: number;
   codescan_index_end_line?: number;
-  preamble_frames_saved?: number;
-  preamble_lines_saved?: number;
-  preamble_sections_captured?: string[];
+  map_end_line?: number;
   stop_gate_triggered?: boolean;
   stop_gate_reason?: string;
   p0_verification?: Record<string, any>;

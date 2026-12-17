@@ -50,7 +50,7 @@ class MarkdownFileChangeNode(BaseDagNode):
             "pin_authentication_guard",
             "onedrive_folder_navigation",
             "folder_manifest_discovery",
-            "part_header_content_inspection",
+            "bundle_map_capture_and_hydration",
             "fullscreen_dark_mode_guard",
         ]
 

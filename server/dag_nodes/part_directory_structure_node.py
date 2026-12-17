@@ -43,7 +43,6 @@ class PartDirectoryStructureNode(BaseDagNode):
         from services import state
         from services.bundle_map_parser import parse_bundle_map_markdown
         from dag_nodes.markdown_tag_parser_node import (
-            parse_directory_structure_tree,
             seed_codescan_entries_from_dir_structure,
         )
 
@@ -113,9 +112,7 @@ class PartDirectoryStructureNode(BaseDagNode):
             item_map_name = str(item.get("map_file_name") or map_file_name or "")
 
             dir_struct = dict(item.get("directory_structure") or {})
-            if not dir_struct.get("file_ranges") and isinstance(item.get("md_lines"), list) and item["md_lines"]:
-                dir_struct = parse_directory_structure_tree([str(x or "") for x in item["md_lines"]], start_line_offset=1)
-            elif not dir_struct:
+            if not dir_struct:
                 dir_struct = {
                     "has_directory_structure": False,
                     "directory_structure_complete": False,

@@ -60,9 +60,11 @@ class PartMetadataScanNode(BaseDagNode):
         from alignment_engine import derive_bundle_map_filename, normalize_folder_match_key
         from services import state
         from services.bundle_map_parser import (
+            build_recreated_map_json,
             merge_parsed_bundle_maps,
             normalize_map_part_entry,
             parse_bundle_map_markdown,
+            render_stitched_map_markdown,
         )
         from services.ui_automator_service import (
             inspect_bundle_map_with_retry,
@@ -191,6 +193,11 @@ class PartMetadataScanNode(BaseDagNode):
         stop_gate_triggered = False
         stop_gate_reason = ""
         parsed_maps: List[Dict[str, Any]] = []
+        all_map_frames: List[Dict[str, Any]] = []
+        all_ocr_map_lines: List[Dict[str, Any]] = []
+        stitched_markdown_chunks: List[str] = []
+        ocr_lines_source = "none"
+        resolved_parse_mode = ""
 
         # Reset 0c/0d visual states before single-pass hydration
         ds_node_state.update({
@@ -213,7 +220,6 @@ class PartMetadataScanNode(BaseDagNode):
             "current_part": 0,
             "total_parts": initial_total_parts,
             "indexed_parts_count": 0,
-            "total_preamble_frames_saved": 0,
             "map_frames_captured": 0,
             "total_indexed_files": 0,
             "stop_gate_active": False,
@@ -236,7 +242,6 @@ class PartMetadataScanNode(BaseDagNode):
             "failed_parts_count": 0,
             "total_retries": 0,
             "map_frames_captured": 0,
-            "total_preamble_frames_saved": 0,
             "error": None,
         })
         state.dag_state["current_active_node"] = self.id
@@ -306,6 +311,14 @@ class PartMetadataScanNode(BaseDagNode):
                     if md_src:
                         pm = parse_bundle_map_markdown(md_src, map_file_name=m_fn, tech_stack_folder=m_st)
                         parsed_maps.append(pm)
+                        if not resolved_parse_mode and pm.get("parse_mode"):
+                            resolved_parse_mode = str(pm["parse_mode"])
+                        md_text_str = md_src if isinstance(md_src, str) else "\n".join(str(x or "") for x in md_src)
+                        if md_text_str:
+                            stitched_markdown_chunks.append(md_text_str)
+                            for ln_i, ln_t in enumerate(md_text_str.splitlines(), start=1):
+                                all_ocr_map_lines.append({"line_number": ln_i, "text": ln_t, "confidence": 1.0, "frame_id": "", "page_index": 0})
+                            ocr_lines_source = "source_markdown"
                         if pm.get("has_map_end"):
                             stop_gate_triggered = True
                             map_end_line = max(map_end_line, int(pm.get("map_end_line") or 0))
@@ -323,6 +336,25 @@ class PartMetadataScanNode(BaseDagNode):
                     tech_stack_folder=str(payload.get("tech_stack_folder") or ""),
                 )
                 parsed_maps.append(pm)
+                resolved_parse_mode = str(pm.get("parse_mode") or resolved_parse_mode)
+                md_raw_src = payload["map_markdown"]
+                md_text_str = md_raw_src if isinstance(md_raw_src, str) else "\n".join(str(x or "") for x in md_raw_src)
+                if md_text_str:
+                    stitched_markdown_chunks.append(md_text_str)
+                    if isinstance(payload.get("ocr_map_lines"), list) and payload["ocr_map_lines"]:
+                        all_ocr_map_lines.extend(
+                            dict(item) for item in payload["ocr_map_lines"] if isinstance(item, dict)
+                        )
+                        ocr_lines_source = "captured_ocr"
+                    else:
+                        for ln_i, ln_t in enumerate(md_text_str.splitlines(), start=1):
+                            all_ocr_map_lines.append({"line_number": ln_i, "text": ln_t, "confidence": 1.0, "frame_id": "", "page_index": 0})
+                        ocr_lines_source = "source_markdown"
+                if isinstance(payload.get("map_frames"), list) and payload["map_frames"]:
+                    for mf in payload["map_frames"]:
+                        if isinstance(mf, dict):
+                            all_map_frames.append(dict(mf))
+                    total_map_frames_captured = max(total_map_frames_captured, len(all_map_frames))
                 stop_gate_triggered = bool(pm.get("has_map_end"))
                 map_start_line = int(pm.get("map_start_line") or 0)
                 map_end_line = int(pm.get("map_end_line") or 0)
@@ -342,6 +374,13 @@ class PartMetadataScanNode(BaseDagNode):
                         md_txt = mp_path.read_text(encoding="utf-8-sig", errors="replace")
                         pm = parse_bundle_map_markdown(md_txt, map_file_name=mp_path.name)
                         parsed_maps.append(pm)
+                        if not resolved_parse_mode and pm.get("parse_mode"):
+                            resolved_parse_mode = str(pm["parse_mode"])
+                        if md_txt:
+                            stitched_markdown_chunks.append(md_txt)
+                            for ln_i, ln_t in enumerate(md_txt.splitlines(), start=1):
+                                all_ocr_map_lines.append({"line_number": ln_i, "text": ln_t, "confidence": 1.0, "frame_id": "", "page_index": 0})
+                            ocr_lines_source = "disk_map_file"
                         if pm.get("has_map_end"):
                             stop_gate_triggered = True
                             map_end_line = max(map_end_line, int(pm.get("map_end_line") or 0))
@@ -520,6 +559,25 @@ class PartMetadataScanNode(BaseDagNode):
                     )
                     total_retries += max(0, int(map_scan_res.get("attempts") or 1) - 1)
                     total_map_frames_captured += int(map_scan_res.get("map_frames_captured") or 0)
+                    if isinstance(map_scan_res.get("map_frames"), list):
+                        all_map_frames.extend([dict(mf) for mf in map_scan_res["map_frames"] if isinstance(mf, dict)])
+                    if isinstance(map_scan_res.get("ocr_map_lines"), list) and map_scan_res["ocr_map_lines"]:
+                        all_ocr_map_lines.extend([dict(ol) for ol in map_scan_res["ocr_map_lines"] if isinstance(ol, dict)])
+                        ocr_lines_source = "captured_ocr"
+                    elif isinstance(map_scan_res.get("map_lines_by_num"), dict) and map_scan_res["map_lines_by_num"]:
+                        for ln_k in sorted(map_scan_res["map_lines_by_num"].keys(), key=lambda x: int(x)):
+                            all_ocr_map_lines.append({
+                                "line_number": int(ln_k),
+                                "text": str(map_scan_res["map_lines_by_num"][ln_k] or ""),
+                                "confidence": 0.95,
+                                "frame_id": "",
+                                "page_index": 0,
+                            })
+                        ocr_lines_source = "captured_ocr"
+                    if map_scan_res.get("stitched_markdown"):
+                        stitched_markdown_chunks.append(str(map_scan_res["stitched_markdown"]))
+                    if not resolved_parse_mode and map_scan_res.get("parse_mode"):
+                        resolved_parse_mode = str(map_scan_res["parse_mode"])
                     if map_scan_res.get("stop_gate_triggered"):
                         stop_gate_triggered = True
                     if map_scan_res.get("stop_gate_reason"):
@@ -602,7 +660,34 @@ class PartMetadataScanNode(BaseDagNode):
                     },
                 )
 
-            # Save consolidated parsed map snapshot alongside the active DB (`<db_dir>/bundle_maps/<bundle_id>_map.json`)
+            # Save consolidated parsed map snapshot alongside the active DB (`<db_dir>/bundle_maps/<bundle_id>_map.json`),
+            # preserving captured `_map.md` frames, stitched OCR lines, and recreated `map.json` schema!
+            raw_schema_single = (
+                parsed_maps[0].get("schema") or parsed_maps[0].get("raw_schema")
+                if len(parsed_maps) == 1 and isinstance(parsed_maps[0], dict)
+                else None
+            )
+            recreated_map_json = build_recreated_map_json(
+                project_name=bundle_name,
+                parts=parsed_parts,
+                generated_at=str(parsed_maps[0].get("generated_at") or datetime.now().isoformat()) if parsed_maps else datetime.now().isoformat(),
+                raw_schema=raw_schema_single if isinstance(raw_schema_single, dict) else None,
+            )
+            stitched_markdown = (
+                "\n\n".join(stitched_markdown_chunks).strip()
+                if stitched_markdown_chunks
+                else render_stitched_map_markdown(recreated_map_json, project_name=bundle_name)
+            )
+            if not all_ocr_map_lines and stitched_markdown:
+                all_ocr_map_lines = [
+                    {"line_number": i, "text": ln, "confidence": 1.0, "frame_id": "", "page_index": 0}
+                    for i, ln in enumerate(stitched_markdown.splitlines(), start=1)
+                ]
+                if ocr_lines_source == "none":
+                    ocr_lines_source = "schema_rendered"
+            map_size_bytes = len(stitched_markdown.encode("utf-8")) if stitched_markdown else 0
+            eff_parse_mode = resolved_parse_mode or str((parsed_maps[0].get("parse_mode") if parsed_maps else "") or "strict_json")
+
             map_snapshot_path = ""
             try:
                 db_path_cfg = getattr(db, "DB_PATH", None)
@@ -619,20 +704,30 @@ class PartMetadataScanNode(BaseDagNode):
                     "map_file_name": primary_map_file_name,
                     "map_files": list(merged_map.get("map_files") or [primary_map_file_name]),
                     "captured_at": datetime.now().isoformat(),
-                    "map_frames_captured": total_map_frames_captured,
+                    "parse_mode": eff_parse_mode,
+                    "ocr_lines_source": ocr_lines_source,
+                    "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                    "map_size_bytes": map_size_bytes,
                     "map_start_line": map_start_line,
                     "map_end_line": map_end_line,
                     "stop_gate_triggered": stop_gate_triggered,
+                    "stop_gate_reason": stop_gate_reason,
                     "total_parts": int(merged_map.get("total_parts") or len(parsed_parts)),
                     "total_project_files": int(merged_map.get("total_project_files") or 0),
                     "total_size_kb": float(merged_map.get("total_size_kb") or 0.0),
                     "total_size_bytes": int(merged_map.get("total_size_bytes") or 0),
                     "total_lines": int(merged_map.get("total_lines") or 0),
                     "total_chars": int(merged_map.get("total_chars") or 0),
+                    "map_frames": all_map_frames,
+                    "ocr_map_lines": all_ocr_map_lines,
+                    "stitched_markdown": stitched_markdown,
+                    "raw_schema": recreated_map_json,
                     "parts": parsed_parts,
                 }
                 snap_file.write_text(json.dumps(snap_payload, indent=2), encoding="utf-8")
                 map_snapshot_path = str(snap_file)
+                if map_size_bytes <= 0:
+                    map_size_bytes = snap_file.stat().st_size
             except Exception as snap_err:
                 actions_log.append(f"[Bundle Map] Snapshot save note: {snap_err}")
 
@@ -662,9 +757,6 @@ class PartMetadataScanNode(BaseDagNode):
                     "source": "bundle_map",
                     "map_file_name": str(mp_pt.get("map_file_name") or primary_map_file_name),
                     "map_frames_captured": total_map_frames_captured,
-                    "preamble_frames_saved": total_map_frames_captured,
-                    "preamble_lines_saved": 0,
-                    "preamble_sections_captured": ["bundle_map"],
                     "stop_gate_triggered": stop_gate_triggered,
                     "stop_gate_reason": stop_gate_reason,
                     "header_verified": True,
@@ -902,13 +994,48 @@ class PartMetadataScanNode(BaseDagNode):
             verified_cnt = sum(1 for p in hydrated_parts if p.get("header_verified"))
             failed_cnt = max(0, total_parts - verified_cnt)
 
+            bundle_map_summary = {
+                "bundle_id": bundle_id,
+                "bundle_name": bundle_name,
+                "map_file_name": primary_map_file_name,
+                "map_files": list(merged_map.get("map_files") or [primary_map_file_name]),
+                "map_snapshot_file": Path(map_snapshot_path).name if map_snapshot_path else "",
+                "map_size_bytes": map_size_bytes,
+                "map_size_kb": round(map_size_bytes / 1024.0, 1) if map_size_bytes > 0 else 0.0,
+                "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                "stitched_lines_count": len(all_ocr_map_lines),
+                "map_start_line": map_start_line,
+                "map_end_line": map_end_line,
+                "stop_gate_triggered": stop_gate_triggered,
+                "stop_gate_reason": stop_gate_reason,
+                "parse_mode": eff_parse_mode,
+                "ocr_lines_source": ocr_lines_source,
+                "total_parts": total_parts,
+                "verified_parts_count": verified_cnt,
+                "failed_parts_count": failed_cnt,
+                "total_project_files": resolved_proj_files,
+                "total_bundle_size_kb": sum_size_kb,
+                "total_bundle_size_bytes": sum_size_bytes,
+                "total_bundle_lines": sum_lines,
+                "total_bundle_chars": sum_chars,
+                "total_retries": total_retries,
+                "captured_at": datetime.now().isoformat(),
+            }
+
             bundle_totals = {
                 "is_multipart": bool(total_parts > 1 or len(hydrated_parts) > 1),
                 "source": "bundle_map",
                 "map_file_name": primary_map_file_name,
                 "map_files": list(merged_map.get("map_files") or [primary_map_file_name]),
-                "map_snapshot_path": map_snapshot_path,
-                "map_frames_captured": total_map_frames_captured,
+                "map_snapshot_file": Path(map_snapshot_path).name if map_snapshot_path else "",
+                "map_size_bytes": map_size_bytes,
+                "map_size_kb": round(map_size_bytes / 1024.0, 1) if map_size_bytes > 0 else 0.0,
+                "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                "stitched_lines_count": len(all_ocr_map_lines),
+                "parse_mode": eff_parse_mode,
+                "stop_gate_triggered": stop_gate_triggered,
+                "map_start_line": map_start_line,
+                "map_end_line": map_end_line,
                 "bundle_id": bundle_id,
                 "bundle_name": bundle_name,
                 "total_parts": total_parts,
@@ -925,6 +1052,7 @@ class PartMetadataScanNode(BaseDagNode):
 
             state.multipart_bundle_state.update({
                 "bundle_totals": bundle_totals,
+                "bundle_map_summary": bundle_map_summary,
                 "predetermined_parts": hydrated_parts,
             })
 
@@ -999,8 +1127,16 @@ class PartMetadataScanNode(BaseDagNode):
                 "source": "bundle_map",
                 "map_file_name": primary_map_file_name,
                 "map_snapshot_path": map_snapshot_path,
-                "map_frames_captured": total_map_frames_captured,
-                "total_preamble_frames_saved": total_map_frames_captured,
+                "map_size_bytes": map_size_bytes,
+                "map_size_kb": round(map_size_bytes / 1024.0, 1) if map_size_bytes > 0 else 0.0,
+                "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                "stitched_lines_count": len(all_ocr_map_lines),
+                "map_start_line": map_start_line,
+                "map_end_line": map_end_line,
+                "stop_gate_triggered": stop_gate_triggered,
+                "stop_gate_reason": stop_gate_reason,
+                "parse_mode": eff_parse_mode,
+                "bundle_map_summary": bundle_map_summary,
                 "current_scanning_part": target_part,
                 "total_parts": total_parts,
                 "verified_parts_count": verified_cnt,
@@ -1025,6 +1161,7 @@ class PartMetadataScanNode(BaseDagNode):
             if isinstance(mfc_node, dict):
                 mfc_node.update({
                     "map_file_name": primary_map_file_name,
+                    "bundle_map_summary": bundle_map_summary,
                     "predetermined_parts": hydrated_parts,
                     "bundle_totals": bundle_totals,
                     "p0_parts_summary": sorted_report,
@@ -1035,6 +1172,7 @@ class PartMetadataScanNode(BaseDagNode):
                 })
             if isinstance(mfc_grp, dict):
                 mfc_grp["p0_parts_summary"] = sorted_report
+                mfc_grp["bundle_map_summary"] = bundle_map_summary
 
             try:
                 await state.ws_manager.broadcast({
@@ -1062,8 +1200,11 @@ class PartMetadataScanNode(BaseDagNode):
                     "source": "bundle_map",
                     "map_file_name": primary_map_file_name,
                     "map_snapshot_path": map_snapshot_path,
-                    "map_frames_captured": total_map_frames_captured,
-                    "total_preamble_frames_saved": total_map_frames_captured,
+                    "map_size_bytes": map_size_bytes,
+                    "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                    "stitched_lines_count": len(all_ocr_map_lines),
+                    "parse_mode": eff_parse_mode,
+                    "bundle_map_summary": bundle_map_summary,
                     "total_parts": total_parts,
                     "verified_parts_count": verified_cnt,
                     "failed_parts_count": failed_cnt,
@@ -1119,9 +1260,7 @@ class PartMetadataScanNode(BaseDagNode):
             "codescan_index_complete": bool(pt.get("codescan_index_complete")),
             "codescan_index_start_line": int(pt.get("codescan_index_start_line") or 0),
             "codescan_index_end_line": int(pt.get("codescan_index_end_line") or 0),
-            "preamble_frames_saved": int(pt.get("map_frames_captured") or pt.get("preamble_frames_saved") or 0),
-            "preamble_lines_saved": 0,
-            "preamble_sections_captured": list(pt.get("preamble_sections_captured") or p0_ver.get("preamble_sections_captured") or ["bundle_map"]),
+            "map_frames_captured": int(pt.get("map_frames_captured") or 0),
             "stop_gate_triggered": bool(pt.get("stop_gate_triggered")),
             "stop_gate_reason": str(pt.get("stop_gate_reason") or ""),
             "correlation_status": str(pt.get("correlation_status") or ""),

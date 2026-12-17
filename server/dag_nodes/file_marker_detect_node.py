@@ -3,7 +3,7 @@ Node 5b: File Heading & CODESCAN Marker Detect (Phase II — between 5. Line Pos
 
 Inspects the verified OCR lines of each captured page during the DAG 2 loop:
 1. Tracks `## File Contents` section entry and compares detected files against the
-   part's `Files in this part` header metadata.
+   part's `filesInPart` metadata hydrated from the consolidated `_map.md` file.
 2. Detects file heading lines starting with three pound signs `###` followed by a
    file number, a period `.`, a space, and backticks around the file path/name
    (e.g. ``### 235. `InsuranceProviderAdapter/src/services/MockQuoteTobaccoResponse.ts` ``).
@@ -29,7 +29,6 @@ from dag_nodes.markdown_tag_parser_node import (
     FILE_CONTENTS_SECTION_RE,
     merge_codescan_index_entries,
     normalize_vfs_path,
-    parse_codescan_index_entries,
     parse_codescan_start_attributes,
     parse_file_heading_line,
     verify_codescan_file_markers_and_metrics,
@@ -159,7 +158,7 @@ class FileMarkerDetectNode(BaseDagNode):
             or max(1, len(getattr(state, "captured_frames", {}) or {}))
         )
 
-        # Resolve active bundle & part metadata (including `Files in this part` from Phase 0)
+        # Resolve active bundle & part metadata (hydrated from consolidated `_map.md` in Phase 0)
         pid = blackboard.project_id or payload.get("project_id") or state.get_current_project_id() or ""
         active_proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
         mp_state = dict(getattr(state, "multipart_bundle_state", {}) or {})

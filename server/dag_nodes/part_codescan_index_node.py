@@ -151,9 +151,6 @@ class PartCodescanIndexNode(BaseDagNode):
             p0_verification_obj.setdefault("source", "bundle_map")
             p0_verification_obj.setdefault("map_file_name", item_map_name)
             p0_verification_obj["map_frames_captured"] = item_map_frames
-            p0_verification_obj["preamble_frames_saved"] = item_map_frames
-            p0_verification_obj["preamble_lines_saved"] = 0
-            p0_verification_obj["preamble_sections_captured"] = ["bundle_map"]
             p0_verification_obj["stop_gate_triggered"] = item_stop_trig
             p0_verification_obj["map_end_line"] = item_map_end
             p0_verification_obj["codescan_index_end_line"] = item_map_end
@@ -254,10 +251,6 @@ class PartCodescanIndexNode(BaseDagNode):
                 "source": "bundle_map",
                 "map_file_name": item_map_name,
                 "map_frames_captured": item_map_frames,
-                "preamble_frames_saved": item_map_frames,
-                "preamble_lines_saved": 0,
-                "preamble_sections_captured": ["bundle_map"],
-                "max_preamble_line": item_map_end,
                 "codescan_index_start_line": item_map_start,
                 "codescan_index_end_line": item_map_end,
                 "map_end_line": item_map_end,
@@ -315,7 +308,6 @@ class PartCodescanIndexNode(BaseDagNode):
             "current_part": sorted_parts[-1]["part_number"] if sorted_parts else 0,
             "total_parts": total_parts,
             "indexed_parts_count": indexed_parts_cnt,
-            "total_preamble_frames_saved": map_frames_captured,
             "total_indexed_files": total_indexed_files,
             "stop_gate_active": stop_gate_triggered,
             "last_stop_gate_reason": eff_stop_reason,

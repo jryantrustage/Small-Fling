@@ -2,10 +2,10 @@ import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   Scan, Settings, Search, Coins, Layers, RotateCw, RefreshCw, AlertCircle, FolderKanban, Plus, Trash2,
   Camera, Cloud, Zap, Smartphone, Key, Cpu,
-  Monitor, ChevronRight, ChevronDown, FolderOpen, PanelLeft, PanelLeftClose, Info, Eye, EyeOff, Sliders, Maximize2, Activity,
+  Monitor, FolderOpen, PanelLeft, Info, Eye, EyeOff, Sliders, Maximize2, Activity,
   Check, FileText, X,
   Lock, ShieldCheck, ShieldAlert, ToggleLeft, ToggleRight, AlertTriangle,
-  Upload, Download
+  Download
 } from 'lucide-react';
 import { TelemetryToaster, type TelemetryData, type TelemetryEvent } from './TelemetryToaster';
 import { FlowDag } from './FlowDag';
@@ -13,9 +13,10 @@ import { useConfirm, Modal } from './ConfirmModal';
 import type {
   ProjectData, ProjectBundleGroup, LineData, FrameData, RecaptureItem, TokenStats, FrameBoundingBoxes, AlignmentData, DeviceInfoData,
   DeviceProfile, DeviceHardwareSpecs, DesktopVerificationInfo, MultipartBundleState, CodescanIndexEntry, CodescanIndexSummary,
-  DirectoryStructureData, P0PartVerificationData
+  DirectoryStructureData, P0PartVerificationData, BundleMapSummary
 } from './types';
-import { PartCodescanFilesList } from './components/sidebar/PartCodescanFilesList';
+import { ProjectsSidebarPanel } from './components/sidebar/ProjectsSidebarPanel';
+import { BundleMapInspectorWorkspace } from './components/map/BundleMapInspectorWorkspace';
 import { AlignmentDiagnosticsModal } from './components/AlignmentDiagnosticsModal';
 import { DeviceStudioDrawer } from './components/DeviceStudioDrawer';
 import { FrameTracePanel } from './components/FrameTracePanel';
@@ -955,6 +956,28 @@ function AppContent() {
     });
   }, []);
 
+  const [bundleMapSummaries, setBundleMapSummaries] = useState<Record<string, BundleMapSummary>>({});
+  const [selectedBundleMap, setSelectedBundleMap] = useState<{
+    bundleId: string;
+    bundleName: string;
+    mapFileName: string;
+  } | null>(null);
+  const lastP0SummaryRefreshKeyRef = useRef<string>('');
+
+  const fetchBundleMapSummaries = useCallback(async () => {
+    try {
+      const res = await api('/api/projects/bundle-maps');
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.bundle_maps && typeof data.bundle_maps === 'object') {
+          setBundleMapSummaries(data.bundle_maps);
+        }
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, []);
+
   const syncAutoExpandFromDag = useCallback((dagObj: any) => {
     if (!dagObj || typeof dagObj !== 'object') return;
     const mfcStatus = dagObj?.groups?.markdown_file_change?.status;
@@ -1017,7 +1040,7 @@ function AppContent() {
               codescan_index: Array.isArray(idxRow.entries) && idxRow.entries.length > 0
                 ? idxRow.entries
                 : merged[pno]?.codescan_index,
-              preamble_frames_saved: Number(idxRow.preamble_frames_saved ?? merged[pno]?.preamble_frames_saved ?? 0),
+              map_frames_captured: Number(idxRow.map_frames_captured ?? merged[pno]?.map_frames_captured ?? 0),
             };
           }
         }
@@ -1025,19 +1048,38 @@ function AppContent() {
       });
     }
 
-    // Auto-flip chevrons (> -> v) for every part that completed Directory Structure OCR intake (Node 0c)
-    for (const dsRow of dsRows) {
-      const pno = Number(dsRow?.part_number || 0);
-      const hasFiles = Number(dsRow?.dir_file_count || 0) > 0 || (Array.isArray(dsRow?.file_ranges) && dsRow.file_ranges.length > 0);
+    // When the consolidated `_map.md` parses successfully, expand the bundle and the currently selected part's `>` files list
+    const bmapSummary = mfcGroup.bundle_map_summary || pmsNode.bundle_map_summary;
+    if (bmapSummary && bmapSummary.bundle_id) {
+      const refreshKey = `${bmapSummary.bundle_id}_${bmapSummary.captured_at || bmapSummary.total_project_files || 0}_${mfcStatus}`;
+      if (lastP0SummaryRefreshKeyRef.current !== refreshKey) {
+        lastP0SummaryRefreshKeyRef.current = refreshKey;
+        fetchBundleMapSummaries();
+      }
+      setExpandedBundleIds(prev => {
+        if (prev.has(bmapSummary.bundle_id)) return prev;
+        const next = new Set(prev);
+        next.add(bmapSummary.bundle_id);
+        return next;
+      });
+    }
+
+    const activePno = Number(activeProjectRef.current?.part_number || multipartStateRef.current?.current_part || 1);
+    const selectedDsRow =
+      dsRows.find(r => Number(r?.part_number || 0) === activePno) ||
+      dsRows[0];
+    if (selectedDsRow) {
+      const pno = Number(selectedDsRow?.part_number || 0);
+      const hasFiles = Number(selectedDsRow?.dir_file_count || 0) > 0 || (Array.isArray(selectedDsRow?.file_ranges) && selectedDsRow.file_ranges.length > 0);
       if (pno > 0 && hasFiles) {
         autoExpandPartChevrons({
-          bundleId: dsRow.bundle_id,
+          bundleId: selectedDsRow.bundle_id,
           partNumber: pno,
-          projectId: dsRow.project_id,
+          projectId: selectedDsRow.project_id,
         });
       }
     }
-  }, [autoExpandPartChevrons]);
+  }, [autoExpandPartChevrons, fetchBundleMapSummaries]);
 
   const handleDagStatusChange = useCallback((status: DagStatusData) => {
     if (status?.dag) {
@@ -1045,7 +1087,6 @@ function AppContent() {
     }
   }, [syncAutoExpandFromDag]);
 
-  const [expandedStripPartNum, setExpandedStripPartNum] = useState<number | null>(null);
   const [verifyingCodescanProjectId, setVerifyingCodescanProjectId] = useState<string | null>(null);
 
   const handleVerifyPartCodescanIndex = useCallback(async (projectId: string, e?: React.MouseEvent) => {
@@ -1671,6 +1712,7 @@ function AppContent() {
           { key: 'queue', url: '/api/recapture-queue' },
           { key: 'config', url: '/api/config' },
           { key: 'mode', url: '/api/pipeline/mode' },
+          { key: 'bundleMaps', url: '/api/projects/bundle-maps' },
         );
       }
 
@@ -1811,12 +1853,22 @@ function AppContent() {
       }
 
       const projRes = resByKey['projects'];
+      const bundleMapsRes = resByKey['bundleMaps'];
       const docRes = resByKey['document'];
       const framesRes = resByKey['frames'];
       const queueRes = resByKey['queue'];
       const cfgRes = resByKey['config'];
       const modeRes = resByKey['mode'];
       const telRes = resByKey['telemetry'];
+
+      if (bundleMapsRes?.ok) {
+        try {
+          const bmJson = await bundleMapsRes.json();
+          if (bmJson?.bundle_maps && typeof bmJson.bundle_maps === 'object') {
+            setBundleMapSummaries(bmJson.bundle_maps);
+          }
+        } catch {}
+      }
 
       if (projRes?.ok) {
         try {
@@ -2017,6 +2069,7 @@ function AppContent() {
   }, [projectInitProgress?.active, projectInitProgress?.status, fetchData]);
 
   const handleSwitchProject = async (id: string) => {
+    setSelectedBundleMap(null);
     try {
       const res = await api(`/api/projects/${encodeURIComponent(id)}/activate`, { method: 'POST' });
       if (res.ok) {
@@ -2087,6 +2140,17 @@ function AppContent() {
     bundleName?: string,
     totalParts?: number
   ) => {
+    setSelectedBundleMap(null);
+    if (bundleId && partNumber > 0) {
+      const targetPartKey = `bundle_${bundleId}_part_${partNumber}`;
+      manuallyCollapsedPartKeysRef.current.delete(targetPartKey);
+      setExpandedPartKeys(prev => {
+        if (prev.has(targetPartKey)) return prev;
+        const next = new Set(prev);
+        next.add(targetPartKey);
+        return next;
+      });
+    }
     // Cancel any prior in-flight bundle part switch immediately so rapid sidebar browsing
     // never queues multiple concurrent POSTs or saturates browser HTTP/1.1 connections.
     activatePartAbortRef.current?.abort();
@@ -3498,9 +3562,11 @@ function AppContent() {
                 };
               });
             }
-            // Immediately flip part chevron > -> v upon Directory Structure OCR intake completion!
+            // Immediately expand the currently selected part's chevron upon Map Directory Structure hydration
+            const activePno = Number(activeProjectRef.current?.part_number || multipartStateRef.current?.current_part || 1);
             if (
               msg.auto_expand_chevron !== false &&
+              (targetPno === activePno || activePno <= 0) &&
               ((Array.isArray(msg.file_ranges) && msg.file_ranges.length > 0) ||
                 Number(nextDs?.file_count || 0) > 0 ||
                 (seededIdx && seededIdx.length > 0))
@@ -3548,9 +3614,10 @@ function AppContent() {
                   ...(nextIdx ? { codescan_index: nextIdx } : {}),
                   ...(nextDs ? { directory_structure: nextDs } : {}),
                   ...(nextP0Ver ? { p0_verification: nextP0Ver } : {}),
-                  ...(nextFrameCount !== undefined ? { preamble_frames_saved: nextFrameCount } : {}),
+                  ...(nextFrameCount !== undefined ? { map_frames_captured: nextFrameCount } : {}),
                 },
               }));
+              fetchBundleMapSummaries();
             }
             if (targetPid && (nextIdx || nextP0Ver || nextDs)) {
               setProjects(prev =>
@@ -4264,7 +4331,10 @@ function AppContent() {
             role="tab"
             aria-selected={workspaceMode === 'capture_dag'}
             className={`workspace-mode-pill ${workspaceMode === 'capture_dag' ? 'active' : ''}`}
-            onClick={() => setWorkspaceMode('capture_dag')}
+            onClick={() => {
+              setSelectedBundleMap(null);
+              setWorkspaceMode('capture_dag');
+            }}
           >
             <span>1. Capture &amp; DAG Flow</span>
           </button>
@@ -4278,6 +4348,7 @@ function AppContent() {
             badgeText={frames.length > 0 ? `${frames.length}f` : undefined}
             title="Correlated flow: Captured Source Frames -> OCR Line Inspector"
             onClick={() => {
+              setSelectedBundleMap(null);
               setWorkspaceMode('ocr_inspector');
               setShowStudioDrawer(false);
             }}
@@ -4289,6 +4360,7 @@ function AppContent() {
             aria-selected={workspaceMode === 'ocr_inspector'}
             className={`workspace-mode-pill ${workspaceMode === 'ocr_inspector' ? 'active' : ''}`}
             onClick={() => {
+              setSelectedBundleMap(null);
               setWorkspaceMode('ocr_inspector');
               setShowStudioDrawer(false);
             }}
@@ -4309,6 +4381,7 @@ function AppContent() {
             }
             title="Correlated flow: OCR Line Inspector Gutter -> Pre-Compile VFS, Diff View & Dual Scores"
             onClick={() => {
+              setSelectedBundleMap(null);
               setPendingAnalyzerTarget({ viewMode: liveAnalyzerScores ? 'diff' : 'editor' });
               setWorkspaceMode('analyzer_sandbox');
               setShowStudioDrawer(false);
@@ -4321,6 +4394,7 @@ function AppContent() {
             aria-selected={workspaceMode === 'analyzer_sandbox'}
             className={`workspace-mode-pill ${workspaceMode === 'analyzer_sandbox' ? 'active' : ''}`}
             onClick={() => {
+              setSelectedBundleMap(null);
               setWorkspaceMode('analyzer_sandbox');
               setShowStudioDrawer(false);
             }}
@@ -4449,7 +4523,16 @@ function AppContent() {
           setShowStudioDrawer(false);
         }}
         onOpenOcrInspector={() => {
+          setSelectedBundleMap(null);
           setWorkspaceMode('ocr_inspector');
+          setShowStudioDrawer(false);
+        }}
+        onOpenBundleMap={(bundleId, bundleName, mapFileName) => {
+          setSelectedBundleMap({
+            bundleId,
+            bundleName,
+            mapFileName: mapFileName || `${bundleName}_map.md`,
+          });
           setShowStudioDrawer(false);
         }}
       />
@@ -4513,1190 +4596,58 @@ function AppContent() {
       <div className="studio-body">
         {/* Slide-Out Left Sidebar for Fast Project & Multi-Part Bundle Selection */}
         {showProjectDropdown ? (
-          <aside className="projects-slideout-sidebar" data-testid="projects-slideout-sidebar">
-            <div className="projects-sidebar-header">
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', width: '100%' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <FolderKanban size={14} color="#00ff9d" />
-                  <span style={{ fontSize: '11.5px', fontWeight: 800, color: '#f0f6fc', letterSpacing: '0.5px' }}>
-                    PROJECTS ({projects.length})
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  data-testid="toggle-projects-sidebar-btn"
-                  onClick={() => setShowProjectDropdown(false)}
-                  title="Collapse Projects Left Sidebar to Full-Height Rail"
-                  style={{
-                    background: 'rgba(48, 54, 61, 0.45)',
-                    border: '1px solid #30363d',
-                    borderRadius: '5px',
-                    color: '#c9d1d9',
-                    padding: '4px 6px',
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    marginLeft: 'auto'
-                  }}
-                >
-                  <PanelLeftClose size={13} />
-                </button>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '5px', width: '100%' }}>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-primary"
-                  onClick={() => setShowNewProjectModal(true)}
-                  style={{ padding: '3px 8px', fontSize: '10px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
-                >
-                  <Plus size={11} />
-                  <span>New</span>
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-xs btn-outline"
-                  data-testid="sidebar-import-project-btn"
-                  onClick={() => projectImportInputRef.current?.click()}
-                  disabled={isImportingProject}
-                  title="Import Project or Multi-Part Markdown Bundle (.zip)"
-                  style={{ padding: '3px 8px', fontSize: '10px', display: 'inline-flex', alignItems: 'center', gap: '3px', color: '#38bdf8', borderColor: '#38bdf855' }}
-                >
-                  <Upload size={11} />
-                  <span>{isImportingProject ? '...' : 'Import'}</span>
-                </button>
-                {activeProject && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn-download-action variant-markdown"
-                      onClick={() =>
-                        activeProject.bundle_id
-                          ? handleExportBundleMarkdown(activeProject.bundle_id, activeProject.bundle_name || activeProject.name)
-                          : handleExportMarkdown(activeProject.id, activeProject.name)
-                      }
-                      disabled={isExportingMarkdown}
-                      title={`Download Active Markdown (.md) • Downloaded ${activeProject.markdown_download_count ?? 0} time(s)`}
-                    >
-                      <Download size={11} />
-                      <span>MD</span>
-                      <span className="download-counter-badge">{activeProject.markdown_download_count ?? 0}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-download-action variant-project"
-                      onClick={() => handleExportProject(activeProject.id, activeProject.name)}
-                      disabled={isExportingProject}
-                      title={`Export Active Project / Bundle Archive (.zip) • Downloaded ${activeProject.project_download_count ?? 0} time(s)`}
-                    >
-                      <Download size={11} />
-                      <span>Export</span>
-                      <span className="download-counter-badge">{activeProject.project_download_count ?? 0}</span>
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Multi-Part Auto-Chain & Predetermined Folder Manifest Row */}
-            <div className="projects-sidebar-toolbar" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
-              <div style={{
-                display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px',
-                padding: '5px 8px', background: '#161b22', borderRadius: '6px', border: '1px solid #21262d', fontSize: '10.5px', width: '100%'
-              }}>
-                <span style={{ color: '#c9d1d9', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  📂 Multi-Part Bundle ({alignmentData.part_number || multipartState.current_part || activeProject?.part_number || 1}..{multipartState.total_parts || alignmentData.total_parts || activeProject?.total_parts || (multipartState.predetermined_parts?.length || 'N')})
-                </span>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-                  <button
-                    type="button"
-                    data-testid="scan-folder-bundle-btn"
-                    onClick={() => handlePredetermineFolderBundle(true)}
-                    disabled={isScanningFolderBundle}
-                    title="Bundle & Map Detect: Scan Teams / OneDrive folder and read the consolidated _map.md file once to hydrate all part headers, directory structures, and code_scan_index entries"
-                    style={{
-                      padding: '2px 6px', borderRadius: '4px', fontSize: '9.5px', fontWeight: 700, cursor: 'pointer',
-                      border: '1px solid rgba(56, 189, 248, 0.45)',
-                      background: 'rgba(56, 189, 248, 0.12)',
-                      color: '#38bdf8'
-                    }}
-                  >
-                    {isScanningFolderBundle ? 'Detecting...' : '📸 Bundle Detect'}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleToggleAutoChainMultipart(!multipartState.auto_chain_enabled)}
-                    style={{
-                      padding: '2px 7px', borderRadius: '4px', fontSize: '9.5px', fontWeight: 800, cursor: 'pointer',
-                      border: `1px solid ${multipartState.auto_chain_enabled ? '#00ff9d66' : '#30363d'}`,
-                      background: multipartState.auto_chain_enabled ? 'rgba(0, 255, 157, 0.14)' : '#0d1117',
-                      color: multipartState.auto_chain_enabled ? '#00ff9d' : '#8b949e'
-                    }}
-                  >
-                    Auto-Chain: {multipartState.auto_chain_enabled ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-              </div>
-
-              {multipartState.bundle_totals &&
-                (!activeProject || doesMultipartMatchBundleUI(activeProject.bundle_name || activeProject.part_file_name || activeProject.name, activeProject.bundle_id)) &&
-                Boolean(
-                multipartState.bundle_totals.total_project_files ||
-                multipartState.bundle_totals.total_bundle_size_kb ||
-                multipartState.bundle_totals.total_bundle_chars
-              ) && (
-                <div
-                  data-testid="bundle-detect-totals-strip"
-                  style={{
-                    display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '4px',
-                    padding: '3px 8px', background: 'rgba(13, 17, 23, 0.92)', borderRadius: '6px',
-                    border: '1px solid rgba(56, 189, 248, 0.28)', fontSize: '9px', fontFamily: 'var(--font-mono, monospace)', color: '#c9d1d9'
-                  }}
-                >
-                  <span title="Total Project Files across entire multi-part bundle">
-                    Proj Files: <strong style={{ color: '#38bdf8' }}>{(multipartState.bundle_totals.total_project_files || multipartState.bundle_totals.sum_files_across_parts || 0).toLocaleString()}</strong>
-                  </span>
-                  <span title="Combined Bundle Size (KB)">
-                    Size: <strong style={{ color: '#d2a8ff' }}>{(multipartState.bundle_totals.total_bundle_size_kb || 0).toLocaleString()} KB</strong>
-                  </span>
-                  <span title="Combined Bundle Lines">
-                    Ln: <strong style={{ color: '#00ff9d' }}>{(multipartState.bundle_totals.total_bundle_lines || 0).toLocaleString()}</strong>
-                  </span>
-                  <span title="Combined Bundle Characters">
-                    Ch: <strong style={{ color: '#f0f6fc' }}>{(multipartState.bundle_totals.total_bundle_chars || 0).toLocaleString()}</strong>
-                  </span>
-                </div>
-              )}
-
-              {Array.isArray(multipartState.predetermined_parts) &&
-                multipartState.predetermined_parts.length > 0 &&
-                (!activeProject || doesMultipartMatchBundleUI(activeProject.bundle_name || activeProject.part_file_name || activeProject.name, activeProject.bundle_id)) && (() => {
-                const uniqueStripParts = Array.from(
-                  multipartState.predetermined_parts.reduce((acc, pt) => {
-                    const pno = Number(pt.part_number || 0);
-                    if (pno <= 0) return acc;
-                    const prev = acc.get(pno);
-                    if (!prev || (pt.header_verified && !prev.header_verified) || ((pt.files_in_part || 0) > (prev.files_in_part || 0))) {
-                      acc.set(pno, pt);
-                    }
-                    return acc;
-                  }, new Map<number, typeof multipartState.predetermined_parts[number]>()).values()
-                ).sort((a, b) => (a.part_number || 0) - (b.part_number || 0));
-                if (uniqueStripParts.length === 0) return null;
-                const activeStripExpandedPart = expandedStripPartNum !== null
-                  ? uniqueStripParts.find(p => p.part_number === expandedStripPartNum) || null
-                  : null;
-                const activeStripProject = activeStripExpandedPart
-                  ? projects.find(
-                      pr =>
-                        pr.part_number === activeStripExpandedPart.part_number &&
-                        doesMultipartMatchBundleUI(pr.bundle_name || pr.part_file_name || pr.name, pr.bundle_id)
-                    )
-                  : undefined;
-                const activeStripEntries: CodescanIndexEntry[] = activeStripExpandedPart
-                  ? (
-                      (activeStripProject?.id && activeStripProject.id === activeProject?.id && (!(telemetry as any)?.codescan_index_project_id || (telemetry as any).codescan_index_project_id === activeStripProject.id) && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
-                        ? (telemetry as any).codescan_index
-                        : null) ||
-                      (activeStripProject?.codescan_index && activeStripProject.codescan_index.length > 0
-                        ? activeStripProject.codescan_index
-                        : null) ||
-                      activeStripExpandedPart.codescan_index ||
-                      []
-                    )
-                  : [];
-                return (
-                <div
-                  data-testid="predetermined-parts-strip"
-                  style={{
-                    display: 'flex', flexDirection: 'column', gap: '4px',
-                    padding: '4px 8px', background: 'rgba(13, 17, 23, 0.9)', borderRadius: '6px', border: '1px solid rgba(163, 113, 247, 0.28)'
-                  }}
-                >
-                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '4px' }}>
-                    <span style={{ fontSize: '9.5px', color: '#a371f7', fontWeight: 700, marginRight: '2px' }}>
-                      Parts ({uniqueStripParts.length}):
-                    </span>
-                    {uniqueStripParts.map(pt => {
-                      const selectedPartNum = activeProject?.part_number || multipartState.current_part || alignmentData.part_number || 1;
-                      const st = pt.status || 'pending';
-                      const isScan = pt.part_number === selectedPartNum || st === 'scanning';
-                      const isPaused = !isScan && st === 'paused';
-                      const isDone = !isScan && !isPaused && st === 'completed';
-                      const isStripOpen = expandedStripPartNum === pt.part_number;
-                      const ptDetailTooltip = pt.files_in_part || pt.declared_lines
-                        ? ` • ${pt.files_in_part ?? 0} files, ${pt.part_size_kb ?? 0} KB, ${(pt.declared_lines ?? 0).toLocaleString()} ln, ${(pt.declared_chars ?? 0).toLocaleString()} ch`
-                        : '';
-                      return (
-                        <span
-                          key={pt.part_number}
-                          className="part-strip-chip-wrap"
-                          data-testid={`strip-part-chip-${pt.part_number}`}
-                          style={{
-                            background: isDone ? 'rgba(0, 255, 157, 0.16)' : isScan ? 'rgba(56, 189, 248, 0.2)' : isPaused ? 'rgba(227, 179, 65, 0.18)' : 'rgba(48, 54, 61, 0.45)',
-                            color: isDone ? '#00ff9d' : isScan ? '#38bdf8' : isPaused ? '#e3b341' : '#8b949e',
-                            border: `1px solid ${isDone ? 'rgba(0, 255, 157, 0.4)' : isScan ? 'rgba(56, 189, 248, 0.5)' : isPaused ? 'rgba(227, 179, 65, 0.45)' : '#30363d'}`
-                          }}
-                        >
-                          <button
-                            type="button"
-                            className="part-strip-chevron-btn"
-                            data-testid={`strip-part-chevron-${pt.part_number}`}
-                            data-expanded={isStripOpen ? 'true' : 'false'}
-                            onClick={e => {
-                              e.stopPropagation();
-                              setExpandedStripPartNum(prev => (prev === pt.part_number ? null : pt.part_number));
-                            }}
-                            title={isStripOpen ? `Collapse Part ${pt.part_number} files` : `Expand Part ${pt.part_number} indexed files`}
-                            aria-label={`Toggle files for Part ${pt.part_number}`}
-                          >
-                            {isStripOpen ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
-                          </button>
-                          <span
-                            onClick={() => handleActivateBundlePart(pt.part_number, pt.file_name, activeProject?.bundle_id, activeProject?.bundle_name, multipartState.total_parts || uniqueStripParts.length)}
-                            title={`${pt.file_name} • Status: ${isScan ? 'ACTIVE' : isDone ? 'DONE' : isPaused ? 'PAUSED' : st.toUpperCase()}${ptDetailTooltip}${pt.visual_row_index ? ` (Folder Row ${pt.visual_row_index})` : ''} (Click to activate)`}
-                            style={{ cursor: 'pointer' }}
-                          >
-                            P{pt.part_number}{pt.files_in_part ? `(${pt.files_in_part}f)` : ''}{isDone ? '✓' : isScan ? '●' : isPaused ? '◐' : ''}
-                          </span>
-                        </span>
-                      );
-                    })}
-                  </div>
-                  {activeStripExpandedPart && (
-                    <PartCodescanFilesList
-                      entries={activeStripEntries}
-                      summary={activeStripProject?.codescan_index_summary || activeStripExpandedPart.codescan_index_summary}
-                      partNumber={activeStripExpandedPart.part_number}
-                      totalParts={multipartState.total_parts || uniqueStripParts.length}
-                      projectId={activeStripProject?.id}
-                      isVerifying={Boolean(activeStripProject?.id && verifyingCodescanProjectId === activeStripProject.id)}
-                      onVerifyNow={handleVerifyPartCodescanIndex}
-                      partHeader={activeStripProject?.part_header || dagP0PartsByNum[activeStripExpandedPart.part_number]}
-                      directoryStructure={
-                        activeStripProject?.directory_structure ||
-                        activeStripExpandedPart.directory_structure ||
-                        dagP0PartsByNum[activeStripExpandedPart.part_number]?.directory_structure
-                      }
-                      p0Verification={
-                        activeStripProject?.p0_verification ||
-                        activeStripExpandedPart.p0_verification ||
-                        dagP0PartsByNum[activeStripExpandedPart.part_number]?.p0_verification
-                      }
-                      frameCount={
-                        activeStripProject?.frame_count ??
-                        activeStripExpandedPart.frame_count ??
-                        dagP0PartsByNum[activeStripExpandedPart.part_number]?.preamble_frames_saved
-                      }
-                      partStats={{
-                        files_in_part: activeStripProject?.files_in_part ?? activeStripExpandedPart.files_in_part,
-                        total_project_files: activeStripProject?.total_project_files ?? activeStripExpandedPart.total_project_files,
-                        part_size_kb: activeStripProject?.part_size_kb ?? activeStripExpandedPart.part_size_kb,
-                        declared_lines: activeStripProject?.declared_lines ?? activeStripExpandedPart.declared_lines,
-                        declared_chars: activeStripProject?.declared_chars ?? activeStripExpandedPart.declared_chars,
-                        file_name: activeStripProject?.part_file_name ?? activeStripExpandedPart.file_name,
-                        header_verified: activeStripExpandedPart.header_verified,
-                      }}
-                    />
-                  )}
-                </div>
-                );
-              })()}
-            </div>
-
-            {/* Scrollable Project & Bundle Cards */}
-            <div className="projects-sidebar-scroll" data-testid="projects-sidebar-list">
-              {projectGroups.map(group => {
-                if (group.type === 'bundle') {
-                  const isExpanded = expandedBundleIds.has(group.bundle_id);
-                  const expectedTotal = Math.max(group.total_parts_count, group.expected_total_parts || group.total_parts_count);
-                  const predeterminedList = (group.is_active && Array.isArray(multipartState.predetermined_parts) && doesMultipartMatchBundleUI(group.bundle_name, group.bundle_id))
-                    ? Array.from(
-                        multipartState.predetermined_parts
-                          .filter(pt => {
-                            const ptStem = normalizeBundleStemUI(pt.base_prefix || pt.file_name);
-                            const grpStem = normalizeBundleStemUI(group.bundle_name || group.bundle_id);
-                            return bundleStemsMatchUI(ptStem, grpStem);
-                          })
-                          .reduce((acc, pt) => {
-                            const pno = Number(pt.part_number || 0);
-                            if (pno <= 0) return acc;
-                            const prev = acc.get(pno);
-                            if (!prev || (pt.header_verified && !prev.header_verified) || ((pt.files_in_part || 0) > (prev.files_in_part || 0))) {
-                              acc.set(pno, pt);
-                            }
-                            return acc;
-                          }, new Map<number, typeof multipartState.predetermined_parts[number]>())
-                          .values()
-                      ).sort((a, b) => (a.part_number || 0) - (b.part_number || 0))
-                    : [];
-
-                  // Resolve the markdown part currently selected or open on the Live Desktop
-                  const selectedPartInBundle = group.parts.find(pt => pt.id === activeProject?.id)?.part_number;
-                  const liveAlignFileName = group.is_active ? (alignmentData.file_name || multipartState.active_file_name || '') : '';
-                  const liveAlignMatch = liveAlignFileName.match(/(?:part|pt)[_\-\s#]*(\d+)/i);
-                  const liveAlignPartNum = group.is_active
-                    ? (alignmentData.part_number || (liveAlignMatch ? parseInt(liveAlignMatch[1], 10) : 0) || multipartState.current_part || 0)
-                    : 0;
-                  const curActivePartNum = selectedPartInBundle
-                    || (group.is_active ? (multipartState.current_part || liveAlignPartNum || 1) : 1);
-
-                  // Build unified process scope queue (MD 1 / N .. MD N / N) combining scanned part projects + predetermined folder files
-                  // Collision-safe when legacy sibling tech-stack folders (e.g. typescript-frontend & shared-config) share part_number=1
-                  const partByNumber = new Map<number, ProjectData>();
-                  let nextOverflowSlot = Math.max(
-                    ...group.parts.map(pt => pt.part_number || 0),
-                    expectedTotal,
-                    0
-                  );
-                  group.parts.forEach((pt, idx) => {
-                    let slot = pt.part_number || idx + 1;
-                    if (partByNumber.has(slot)) {
-                      nextOverflowSlot += 1;
-                      slot = nextOverflowSlot;
-                    }
-                    partByNumber.set(slot, pt);
-                  });
-                  const predByNumber = new Map<number, typeof predeterminedList[number]>();
-                  predeterminedList.forEach(pt => {
-                    if (pt.part_number) predByNumber.set(pt.part_number, pt);
-                  });
-                  const effectiveDrawerTotal = Math.max(expectedTotal, nextOverflowSlot, partByNumber.size);
-                  const allPartNums = Array.from(
-                    new Set<number>([
-                      ...Array.from(partByNumber.keys()),
-                      ...Array.from(predByNumber.keys()),
-                      ...Array.from({ length: effectiveDrawerTotal }, (_, i) => i + 1)
-                    ])
-                  ).sort((a, b) => a - b);
-
-                  const activeScanningFileName =
-                    partByNumber.get(curActivePartNum)?.part_file_name ||
-                    predByNumber.get(curActivePartNum)?.file_name ||
-                    liveAlignFileName ||
-                    `${group.bundle_name}_part${curActivePartNum}.md`;
-
-                  return (
-                    <div
-                      key={group.bundle_id}
-                      className={`sidebar-bundle-card ${group.is_active ? 'active' : ''}`}
-                      data-testid="project-bundle-card"
-                      data-bundle-id={group.bundle_id}
-                    >
-                      <div
-                        className="bundle-card-header"
-                        data-testid="bundle-card-header"
-                        onClick={e => toggleBundleExpanded(group.bundle_id, e)}
-                      >
-                        <div className="bundle-card-top-row">
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
-                            <ChevronRight
-                              size={14}
-                              className={`bundle-chevron ${isExpanded ? 'expanded' : ''}`}
-                              style={{
-                                color: '#a371f7',
-                                flexShrink: 0,
-                                transform: isExpanded ? 'rotate(90deg)' : 'rotate(0deg)',
-                                transition: 'transform 0.18s ease'
-                              }}
-                            />
-                            <FolderOpen size={14} color="#a371f7" style={{ flexShrink: 0 }} />
-                            <span className="bundle-card-title" title={group.bundle_name}>
-                              {group.bundle_name}
-                            </span>
-                          </div>
-                          <span className="bundle-parts-count-pill" data-testid="bundle-parts-count">
-                            {expectedTotal > 1
-                              ? `MD ${curActivePartNum} / ${expectedTotal}`
-                              : `${group.total_parts_count} ${group.total_parts_count === 1 ? 'Part / MD' : 'Parts / MDs'}`}
-                          </span>
-                        </div>
-
-                        {/* Active Scanning Markdown Indicator Banner */}
-                        <div
-                          data-testid="bundle-active-markdown-banner"
-                          style={{
-                            marginTop: '5px',
-                            marginBottom: '4px',
-                            padding: '3px 6px',
-                            borderRadius: '5px',
-                            background: 'var(--color-primary-soft)',
-                            border: '1px solid var(--color-primary-border)',
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: '5px',
-                            fontSize: '9.5px'
-                          }}
-                          title={`Active markdown file being scanned: ${activeScanningFileName}`}
-                        >
-                          <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--color-primary)', flexShrink: 0 }} />
-                          <span
-                            style={{
-                              color: 'var(--text-main)',
-                              fontWeight: 600,
-                              fontFamily: 'var(--font-mono, monospace)',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
-                              flex: 1
-                            }}
-                          >
-                            {activeScanningFileName}
-                          </span>
-                        </div>
-
-                        {/* Collapsed/Summary Bundle Metrics Grid: Parts/Markdowns, Image Captures, Total Lines, Verified Lines */}
-                        <div className="bundle-metrics-grid">
-                          <div className="bundle-metric-chip" data-testid="bundle-metric-parts">
-                            <span className="metric-label">Parts / MDs</span>
-                            <span className="metric-val" style={{ color: 'var(--color-purple)' }}>
-                              {expectedTotal > 1 ? `MD ${curActivePartNum} / ${expectedTotal}` : group.total_parts_count}
-                            </span>
-                          </div>
-                          <div className="bundle-metric-chip" data-testid="bundle-metric-captures">
-                            <span className="metric-label">Image Captures</span>
-                            <span className="metric-val" style={{ color: 'var(--color-cyan)' }}>{group.total_frames.toLocaleString()}</span>
-                          </div>
-                          <div className="bundle-metric-chip" data-testid="bundle-metric-total-lines">
-                            <span className="metric-label">Total Lines</span>
-                            <span className="metric-val" style={{ color: 'var(--text-main)' }}>{group.total_lines.toLocaleString()}</span>
-                          </div>
-                          <div className="bundle-metric-chip" data-testid="bundle-metric-verified-lines">
-                            <span className="metric-label">Verified Lines</span>
-                            <span className="metric-val" style={{ color: 'var(--color-primary)' }}>{group.verified_lines.toLocaleString()}</span>
-                          </div>
-                        </div>
-
-                        {/* Detected Teams / OneDrive Folder Files Summary (shown when bundle is expanded to reduce sidebar clutter) */}
-                        {isExpanded && predeterminedList.length > 0 && (
-                          <div
-                            data-testid="bundle-card-detected-files"
-                            style={{
-                              marginTop: '6px',
-                              padding: '4px 6px',
-                              borderRadius: '5px',
-                              background: 'var(--bg-main)',
-                              border: '1px solid var(--border-color)',
-                              fontSize: '9.5px',
-                              color: 'var(--text-secondary)'
-                            }}
-                          >
-                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '2px' }}>
-                              <span style={{ color: 'var(--color-purple)', fontWeight: 700 }}>
-                                Folder Queue ({predeterminedList.length} files)
-                              </span>
-                            </div>
-                            <div
-                              style={{
-                                display: 'flex',
-                                flexDirection: 'column',
-                                gap: '1px',
-                                maxHeight: '72px',
-                                overflowY: 'auto',
-                                fontFamily: 'var(--font-mono, monospace)',
-                                fontSize: '9px',
-                                color: 'var(--text-muted)'
-                              }}
-                            >
-                              {predeterminedList.map(pt => (
-                                <div
-                                  key={`folder_file_${pt.part_number}`}
-                                  onClick={e => {
-                                    e.stopPropagation();
-                                    handleActivateBundlePart(
-                                      pt.part_number,
-                                      pt.file_name,
-                                      group.bundle_id,
-                                      group.bundle_name,
-                                      expectedTotal
-                                    );
-                                  }}
-                                  style={{
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    gap: '4px',
-                                    cursor: 'pointer',
-                                    color: pt.part_number === curActivePartNum ? 'var(--color-primary)' : 'var(--text-secondary)'
-                                  }}
-                                  title={
-                                    pt.files_in_part || pt.declared_lines
-                                      ? `Click to switch & resume ${pt.file_name} • Files: ${pt.files_in_part ?? 0} | Size: ${pt.part_size_kb ?? 0} KB | Lines: ${(pt.declared_lines ?? 0).toLocaleString()} | Chars: ${(pt.declared_chars ?? 0).toLocaleString()}`
-                                      : `Click to switch & resume ${pt.file_name}`
-                                  }
-                                >
-                                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {pt.file_name}
-                                    {Boolean(pt.files_in_part || pt.part_size_kb) && (
-                                      <span style={{ color: 'var(--text-muted)', marginLeft: '4px' }}>
-                                        ({pt.files_in_part ?? 0}f · {pt.part_size_kb ?? 0}KB)
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span style={{ flexShrink: 0, color: 'var(--color-purple)', fontWeight: 700 }}>
-                                    P{pt.part_number}/{expectedTotal}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Bundle Action Bar */}
-                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '4px', marginTop: '6px' }}>
-                          <button
-                            type="button"
-                            data-testid="bundle-toggle-parts-btn"
-                            onClick={e => toggleBundleExpanded(group.bundle_id, e)}
-                            style={{
-                              background: 'rgba(163, 113, 247, 0.12)',
-                              border: '1px solid rgba(163, 113, 247, 0.35)',
-                              color: '#d2a8ff',
-                              borderRadius: '5px',
-                              padding: '2px 7px',
-                              fontSize: '9.5px',
-                              fontWeight: 700,
-                              cursor: 'pointer'
-                            }}
-                          >
-                            {isExpanded ? 'Hide Queue' : `Queue (${allPartNums.length} MDs)`}
-                          </button>
-
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                            <button
-                              type="button"
-                              className="btn-download-action variant-markdown"
-                              data-testid="bundle-md-export-btn"
-                              onClick={e => {
-                                e.stopPropagation();
-                                handleExportBundleMarkdown(group.bundle_id, group.bundle_name);
-                              }}
-                              disabled={isExportingMarkdown}
-                              title={`Download Combined Bundle Markdown (.md) • Downloaded ${group.markdown_download_count} time(s)`}
-                            >
-                              <Download size={11} />
-                              <span>MD</span>
-                              <span className="download-counter-badge" data-testid="bundle-md-download-count">
-                                {group.markdown_download_count}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-download-action variant-project"
-                              data-testid="bundle-zip-export-btn"
-                              onClick={e => {
-                                e.stopPropagation();
-                                handleExportBundle(group.bundle_id, group.bundle_name);
-                              }}
-                              disabled={isExportingProject}
-                              title={`Export Full Bundle Archive with All ${group.total_parts_count} Markdown Parts (.zip) • Downloaded ${group.project_download_count} time(s)`}
-                            >
-                              <Download size={11} />
-                              <span>ZIP</span>
-                              <span className="download-counter-badge" data-testid="bundle-zip-download-count">
-                                {group.project_download_count}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              className="btn-text-danger"
-                              data-testid="bundle-delete-btn"
-                              onClick={e => {
-                                e.stopPropagation();
-                                handleDeleteBundle(group.bundle_id, group.bundle_name, group.parts.map(pt => pt.id));
-                              }}
-                              title={`Delete entire bundle "${group.bundle_name}" (${group.total_parts_count} parts)`}
-                              style={{ padding: '4px 5px' }}
-                            >
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Expanded Process Scope Queue (Parts MD 1 / N .. MD N / N) */}
-                      {isExpanded && (
-                        <div className="bundle-parts-drawer" data-testid="bundle-parts-drawer">
-                          <div
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'space-between',
-                              padding: '2px 4px 4px 4px',
-                              fontSize: '9px',
-                              fontWeight: 800,
-                              color: '#d2a8ff',
-                              letterSpacing: '0.4px',
-                              textTransform: 'uppercase',
-                              borderBottom: '1px solid rgba(163, 113, 247, 0.2)',
-                              marginBottom: '4px'
-                            }}
-                          >
-                            <span>Process Scope Queue ({allPartNums.length} Files)</span>
-                            <span>Parts MD 1 / {expectedTotal} → {expectedTotal} / {expectedTotal}</span>
-                          </div>
-                          {allPartNums.map(partNum => {
-                            const part = partByNumber.get(partNum);
-                            const predPt = predByNumber.get(partNum);
-                            const scopeLabel = `MD ${partNum} / ${expectedTotal}`;
-
-                            if (part) {
-                              const isPartSelected = part.id === activeProject?.id;
-                              const isPartScanning = isPartSelected || (group.is_active && partNum === curActivePartNum);
-                              const partFileLabel =
-                                part.part_file_name ||
-                                predPt?.file_name ||
-                                (part.name.toLowerCase().endsWith('.md') ? part.name : `${part.name}.md`);
-                              const partCaptures = part.frame_count ?? 0;
-                              const partCapturedLines = part.total_lines ?? part.line_count ?? 0;
-                              const partTargetLines = part.target_total_lines ?? 0;
-                              const partVerifiedLines = (part.verified_lines && part.verified_lines > 0)
-                                ? part.verified_lines
-                                : (part.line_count ?? 0);
-                              const isCompletedPart =
-                                !isPartScanning && (
-                                  (partTargetLines > 0 && partCapturedLines >= partTargetLines - 4) ||
-                                  (part.status === 'completed' && partTargetLines <= 0 && partCapturedLines > 0)
-                                );
-                              const isPausedPart =
-                                !isPartScanning && !isCompletedPart && (partCapturedLines > 0 || partCaptures > 0);
-                              const partPct = partTargetLines > 0
-                                ? Math.min(100, Math.round((partCapturedLines / partTargetLines) * 100))
-                                : 0;
-                              const partExpandKey = `bundle_${group.bundle_id}_part_${partNum}`;
-                              const isPartFilesExpanded = expandedPartKeys.has(partExpandKey);
-                              const telemetryMatchesPart =
-                                isPartSelected &&
-                                (!(telemetry as any)?.codescan_index_project_id || (telemetry as any).codescan_index_project_id === part.id);
-                              const dagP0Row =
-                                dagP0PartsByNum[partNum] &&
-                                (group.is_active ||
-                                  dagP0PartsByNum[partNum].project_id === part.id ||
-                                  dagP0PartsByNum[partNum].bundle_id === group.bundle_id)
-                                  ? dagP0PartsByNum[partNum]
-                                  : undefined;
-                              const livePartIndex: CodescanIndexEntry[] = (
-                                (telemetryMatchesPart && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
-                                  ? (telemetry as any).codescan_index
-                                  : null) ||
-                                (Array.isArray(part.codescan_index) && part.codescan_index.length > 0
-                                  ? part.codescan_index
-                                  : null) ||
-                                (Array.isArray(predPt?.codescan_index) && predPt.codescan_index.length > 0
-                                  ? predPt.codescan_index
-                                  : null) ||
-                                (Array.isArray(dagP0Row?.codescan_index) && dagP0Row.codescan_index.length > 0
-                                  ? dagP0Row.codescan_index
-                                  : null) ||
-                                []
-                              );
-                              const livePartIndexSummary =
-                                (telemetryMatchesPart ? (telemetry as any)?.codescan_index_summary : undefined) ||
-                                part.codescan_index_summary ||
-                                predPt?.codescan_index_summary;
-
-                              return (
-                                <div
-                                  key={part.id}
-                                  className={`bundle-part-card ${(isPartScanning || isPartSelected) ? 'active' : ''}`}
-                                  data-testid="bundle-part-card"
-                                  data-part-id={part.id}
-                                  data-part-number={partNum}
-                                  onClick={() =>
-                                    handleActivateBundlePart(
-                                      partNum,
-                                      partFileLabel,
-                                      group.bundle_id,
-                                      group.bundle_name,
-                                      expectedTotal
-                                    )
-                                  }
-                                  title={`Click to switch to ${scopeLabel} (${partFileLabel}) and resume where it last left off`}
-                                >
-                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
-                                      <button
-                                        type="button"
-                                        className={`part-chevron-btn ${isPartFilesExpanded ? 'expanded' : ''}`}
-                                        data-testid="part-files-chevron"
-                                        data-part-number={partNum}
-                                        data-expanded={isPartFilesExpanded ? 'true' : 'false'}
-                                        onClick={e => togglePartExpanded(partExpandKey, e)}
-                                        title={
-                                          isPartFilesExpanded
-                                            ? `Collapse ${scopeLabel} file list`
-                                            : `Expand ${scopeLabel} indexed files (${livePartIndex.length || part.files_in_part || predPt?.files_in_part || 0})`
-                                        }
-                                        aria-label={`Toggle files for ${scopeLabel}`}
-                                      >
-                                        {isPartFilesExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                                      </button>
-                                      <span className="part-index-badge" data-testid={`part-scope-badge-${partNum}`}>
-                                        {scopeLabel}
-                                      </span>
-                                      {Boolean(part.tech_stack_folder || predPt?.tech_stack_folder || stripTechStackSuffixUI(partFileLabel).techStack) && (
-                                        <span
-                                          data-testid={`part-tech-stack-badge-${partNum}`}
-                                          title={`Tech-stack folder: ${part.tech_stack_folder || predPt?.tech_stack_folder || stripTechStackSuffixUI(partFileLabel).techStack}`}
-                                          style={{
-                                            fontSize: '8.5px',
-                                            fontWeight: 700,
-                                            padding: '1px 5px',
-                                            borderRadius: '3px',
-                                            background: 'rgba(56, 189, 248, 0.14)',
-                                            border: '1px solid rgba(56, 189, 248, 0.35)',
-                                            color: '#7dd3fc',
-                                            whiteSpace: 'nowrap',
-                                            flexShrink: 0,
-                                          }}
-                                        >
-                                          {part.tech_stack_folder || predPt?.tech_stack_folder || stripTechStackSuffixUI(partFileLabel).techStack}
-                                        </span>
-                                      )}
-                                      <FileText size={11} color={isPartScanning ? '#00ff9d' : '#8b949e'} style={{ flexShrink: 0 }} />
-                                      <span
-                                        className="part-file-name"
-                                        title={partFileLabel}
-                                        style={{
-                                          fontSize: '11px',
-                                          fontWeight: 700,
-                                          color: isPartScanning ? '#00ff9d' : '#f0f6fc',
-                                          overflow: 'hidden',
-                                          textOverflow: 'ellipsis',
-                                          whiteSpace: 'nowrap'
-                                        }}
-                                      >
-                                        {partFileLabel}
-                                      </span>
-                                    </div>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexShrink: 0 }}>
-                                      <span
-                                        style={{
-                                          fontSize: '8.5px',
-                                          fontWeight: 800,
-                                          padding: '1px 4px',
-                                          borderRadius: '3px',
-                                          color: isPartScanning ? '#38bdf8' : isCompletedPart ? '#00ff9d' : isPausedPart ? '#e3b341' : '#8b949e',
-                                          background: isPartScanning
-                                            ? 'rgba(56, 189, 248, 0.16)'
-                                            : isCompletedPart
-                                            ? 'rgba(0, 255, 157, 0.14)'
-                                            : isPausedPart
-                                            ? 'rgba(227, 179, 65, 0.16)'
-                                            : 'rgba(139, 148, 158, 0.15)'
-                                        }}
-                                      >
-                                        {isPartScanning ? 'ACTIVE ●' : isCompletedPart ? 'DONE ✓' : isPausedPart ? (partTargetLines > 0 ? `PAUSED ${partPct}%` : 'PAUSED ●') : 'READY'}
-                                      </span>
-                                      <button
-                                        type="button"
-                                        className="btn-download-action variant-markdown"
-                                        onClick={e => {
-                                          e.stopPropagation();
-                                          handleExportMarkdown(part.id, partFileLabel);
-                                        }}
-                                        disabled={isExportingMarkdown}
-                                        title={`Download ${scopeLabel} Markdown (${partFileLabel})`}
-                                        style={{ padding: '2px 5px', fontSize: '9px' }}
-                                      >
-                                        <Download size={10} />
-                                        <span>MD</span>
-                                        <span className="download-counter-badge" data-testid="project-md-download-count">
-                                          {part.markdown_download_count ?? 0}
-                                        </span>
-                                      </button>
-                                      <button
-                                        type="button"
-                                        className="btn-text-danger"
-                                        onClick={e => {
-                                          e.stopPropagation();
-                                          handleDeleteProject(part.id, part.name);
-                                        }}
-                                        disabled={deletingProjectId === part.id}
-                                        title={`Delete ${scopeLabel}`}
-                                        style={{ padding: '2px 4px' }}
-                                      >
-                                        <Trash2 size={11} />
-                                      </button>
-                                    </div>
-                                  </div>
-                                  <div className="part-metrics-row" style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '9.5px', color: '#8b949e', marginTop: '3px', flexWrap: 'wrap' }}>
-                                    <span style={{ color: '#58a6ff', fontWeight: 600 }}>{partCaptures} captures</span>
-                                    <span>•</span>
-                                    <span>
-                                      {partTargetLines > 0 && partTargetLines !== partCapturedLines
-                                        ? `${partCapturedLines.toLocaleString()} / ${partTargetLines.toLocaleString()} lines (${partPct}%)`
-                                        : `${partCapturedLines.toLocaleString()} total lines`}
-                                    </span>
-                                    <span>•</span>
-                                    <span style={{ color: '#00ff9d', fontWeight: 600 }}>{partVerifiedLines.toLocaleString()} verified</span>
-                                      {Boolean(part.files_in_part || predPt?.files_in_part || part.part_size_kb || predPt?.part_size_kb) && (
-                                        <>
-                                          <span>•</span>
-                                          <span style={{ color: '#d2a8ff', fontWeight: 600 }}>
-                                            {part.files_in_part || predPt?.files_in_part || 0} files
-                                            {Boolean(part.part_size_kb || predPt?.part_size_kb) ? ` • ${part.part_size_kb || predPt?.part_size_kb} KB` : ''}
-                                            {Boolean(part.declared_chars || predPt?.declared_chars) ? ` • ${(part.declared_chars || predPt?.declared_chars || 0).toLocaleString()} ch` : ''}
-                                          </span>
-                                        </>
-                                      )}
-                                    </div>
-                                    {isPartFilesExpanded && (
-                                      <PartCodescanFilesList
-                                        entries={livePartIndex}
-                                        summary={livePartIndexSummary}
-                                        partNumber={partNum}
-                                        totalParts={expectedTotal}
-                                        projectId={part.id}
-                                        isVerifying={verifyingCodescanProjectId === part.id}
-                                        onVerifyNow={handleVerifyPartCodescanIndex}
-                                        partHeader={part.part_header || dagP0Row}
-                                        directoryStructure={
-                                          part.directory_structure ||
-                                          predPt?.directory_structure ||
-                                          dagP0Row?.directory_structure
-                                        }
-                                        p0Verification={
-                                          part.p0_verification ||
-                                          predPt?.p0_verification ||
-                                          dagP0Row?.p0_verification
-                                        }
-                                        frameCount={
-                                          part.frame_count ??
-                                          predPt?.frame_count ??
-                                          dagP0Row?.preamble_frames_saved
-                                        }
-                                        partStats={{
-                                          files_in_part: part.files_in_part ?? predPt?.files_in_part,
-                                          total_project_files: part.total_project_files ?? predPt?.total_project_files,
-                                          part_size_kb: part.part_size_kb ?? predPt?.part_size_kb,
-                                          declared_lines: part.declared_lines ?? predPt?.declared_lines,
-                                          declared_chars: part.declared_chars ?? predPt?.declared_chars,
-                                          file_name: partFileLabel,
-                                          header_verified: Boolean(part.part_header || predPt?.header_verified),
-                                        }}
-                                      />
-                                    )}
-                                  </div>
-                                );
-                              }
-
-                              const queuedFileName = predPt?.file_name || `${group.bundle_name}_part${partNum}.md`;
-                              const isQueuedPartActive = (group.is_active && partNum === curActivePartNum) || predPt?.status === 'scanning';
-                              const queuedRawStatus = predPt?.status || 'pending';
-                              const queuedStatus = isQueuedPartActive
-                                ? 'scanning'
-                                : (queuedRawStatus === 'completed' && !predPt?.header_verified && !(predPt?.files_in_part && predPt.files_in_part > 0))
-                                ? 'pending'
-                                : queuedRawStatus;
-                              const queuedExpandKey = `bundle_${group.bundle_id}_part_${partNum}`;
-                              const isQueuedExpanded = expandedPartKeys.has(queuedExpandKey);
-                              const queuedDagP0Row =
-                                dagP0PartsByNum[partNum] &&
-                                (group.is_active || dagP0PartsByNum[partNum].bundle_id === group.bundle_id)
-                                  ? dagP0PartsByNum[partNum]
-                                  : undefined;
-                              const queuedIndexEntries: CodescanIndexEntry[] =
-                                (Array.isArray(predPt?.codescan_index) && predPt.codescan_index.length > 0
-                                  ? predPt.codescan_index
-                                  : Array.isArray(queuedDagP0Row?.codescan_index)
-                                  ? queuedDagP0Row.codescan_index
-                                  : []);
-                              return (
-                                <div
-                                  key={`queued_part_${partNum}`}
-                                  className={`bundle-part-card ${isQueuedPartActive ? 'active' : ''}`}
-                                  data-testid="bundle-queued-part-card"
-                                  data-part-number={partNum}
-                                  onClick={() => handleActivateBundlePart(partNum, queuedFileName, group.bundle_id, group.bundle_name, expectedTotal)}
-                                  style={{
-                                    opacity: isQueuedPartActive ? 1 : 0.78,
-                                    borderStyle: isQueuedPartActive ? 'solid' : 'dashed',
-                                    cursor: 'pointer'
-                                  }}
-                                  title={`Click to activate ${scopeLabel} (${queuedFileName})`}
-                                >
-                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
-                                      <button
-                                        type="button"
-                                        className={`part-chevron-btn ${isQueuedExpanded ? 'expanded' : ''}`}
-                                        data-testid="part-files-chevron"
-                                        data-part-number={partNum}
-                                        data-expanded={isQueuedExpanded ? 'true' : 'false'}
-                                        onClick={e => togglePartExpanded(queuedExpandKey, e)}
-                                        title={isQueuedExpanded ? `Collapse ${scopeLabel} file list` : `Expand ${scopeLabel} indexed files (${queuedIndexEntries.length})`}
-                                        aria-label={`Toggle files for ${scopeLabel}`}
-                                      >
-                                        {isQueuedExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                                      </button>
-                                      <span
-                                        className="part-index-badge"
-                                        data-testid={`part-scope-badge-${partNum}`}
-                                        style={{
-                                          background: isQueuedPartActive ? 'rgba(0, 255, 157, 0.2)' : 'rgba(163, 113, 247, 0.18)',
-                                          color: isQueuedPartActive ? '#00ff9d' : '#d2a8ff'
-                                        }}
-                                      >
-                                        {scopeLabel}
-                                      </span>
-                                      {Boolean(predPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack) && (
-                                        <span
-                                          data-testid={`part-tech-stack-badge-${partNum}`}
-                                          title={`Tech-stack folder: ${predPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack}`}
-                                          style={{
-                                            fontSize: '8.5px',
-                                            fontWeight: 700,
-                                            padding: '1px 5px',
-                                            borderRadius: '3px',
-                                            background: 'rgba(56, 189, 248, 0.14)',
-                                            border: '1px solid rgba(56, 189, 248, 0.35)',
-                                            color: '#7dd3fc',
-                                            whiteSpace: 'nowrap',
-                                            flexShrink: 0,
-                                          }}
-                                        >
-                                          {predPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack}
-                                        </span>
-                                      )}
-                                    <FileText size={11} color={isQueuedPartActive ? '#00ff9d' : '#8b949e'} style={{ flexShrink: 0 }} />
-                                    <span
-                                      className="part-file-name"
-                                      title={queuedFileName}
-                                      style={{
-                                        fontSize: '10.5px',
-                                        fontWeight: isQueuedPartActive ? 700 : 600,
-                                        color: isQueuedPartActive ? '#00ff9d' : '#c9d1d9',
-                                        overflow: 'hidden',
-                                        textOverflow: 'ellipsis',
-                                        whiteSpace: 'nowrap'
-                                      }}
-                                    >
-                                      {queuedFileName}
-                                    </span>
-                                  </div>
-                                  <span
-                                    style={{
-                                      fontSize: '8.5px',
-                                      color: isQueuedPartActive ? '#38bdf8' : queuedStatus === 'completed' ? '#00ff9d' : '#a371f7',
-                                      background: isQueuedPartActive ? 'rgba(56, 189, 248, 0.16)' : 'transparent',
-                                      padding: isQueuedPartActive ? '1px 4px' : undefined,
-                                      borderRadius: isQueuedPartActive ? '3px' : undefined,
-                                      fontWeight: 800,
-                                      flexShrink: 0
-                                    }}
-                                  >
-                                    {queuedStatus === 'completed' ? 'DONE ✓' : isQueuedPartActive ? 'ACTIVE ●' : 'QUEUED ⏳'}
-                                  </span>
-                                </div>
-                                {Boolean(predPt?.files_in_part || predPt?.declared_lines || predPt?.part_size_kb) && (
-                                  <div className="part-metrics-row" style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '9px', color: '#8b949e', marginTop: '2px', flexWrap: 'wrap' }}>
-                                    <span style={{ color: '#d2a8ff', fontWeight: 600 }}>{predPt?.files_in_part ?? 0} files</span>
-                                    {Boolean(predPt?.part_size_kb) && (
-                                      <>
-                                        <span>•</span>
-                                        <span>{predPt?.part_size_kb} KB</span>
-                                      </>
-                                    )}
-                                    {Boolean(predPt?.declared_lines) && (
-                                      <>
-                                        <span>•</span>
-                                        <span>{(predPt?.declared_lines ?? 0).toLocaleString()} lines</span>
-                                      </>
-                                    )}
-                                    {Boolean(predPt?.declared_chars) && (
-                                      <>
-                                        <span>•</span>
-                                        <span>{(predPt?.declared_chars ?? 0).toLocaleString()} chars</span>
-                                      </>
-                                    )}
-                                  </div>
-                                )}
-                                {isQueuedExpanded && (
-                                  <PartCodescanFilesList
-                                    entries={queuedIndexEntries}
-                                    summary={predPt?.codescan_index_summary}
-                                    partNumber={partNum}
-                                    totalParts={expectedTotal}
-                                    partHeader={queuedDagP0Row}
-                                    directoryStructure={
-                                      predPt?.directory_structure ||
-                                      queuedDagP0Row?.directory_structure
-                                    }
-                                    p0Verification={
-                                      predPt?.p0_verification ||
-                                      queuedDagP0Row?.p0_verification
-                                    }
-                                    frameCount={
-                                      predPt?.frame_count ??
-                                      queuedDagP0Row?.preamble_frames_saved
-                                    }
-                                    partStats={{
-                                      files_in_part: predPt?.files_in_part,
-                                      total_project_files: predPt?.total_project_files,
-                                      part_size_kb: predPt?.part_size_kb,
-                                      declared_lines: predPt?.declared_lines,
-                                      declared_chars: predPt?.declared_chars,
-                                      file_name: queuedFileName,
-                                      header_verified: predPt?.header_verified,
-                                    }}
-                                  />
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  );
-                }
-
-                const p = group.parts[0];
-                const isSingleActive = p.id === activeProject?.id;
-                const pFrames = p.frame_count ?? 0;
-                const pTotalLines = p.total_lines ?? p.line_count ?? 0;
-                const pVerifiedLines = p.verified_lines ?? p.line_count ?? 0;
-                const singleExpandKey = `single_${p.id}`;
-                const isSingleFilesExpanded = expandedPartKeys.has(singleExpandKey);
-                const telemetryMatchesSingle =
-                  isSingleActive &&
-                  (!(telemetry as any)?.codescan_index_project_id || (telemetry as any).codescan_index_project_id === p.id);
-                const singleCodescanIndex: CodescanIndexEntry[] = (
-                  (telemetryMatchesSingle && Array.isArray((telemetry as any)?.codescan_index) && (telemetry as any).codescan_index.length > 0
-                    ? (telemetry as any).codescan_index
-                    : null) ||
-                  (Array.isArray(p.codescan_index) ? p.codescan_index : [])
-                );
-                const singleCodescanSummary =
-                  (telemetryMatchesSingle ? (telemetry as any)?.codescan_index_summary : undefined) ||
-                  p.codescan_index_summary;
-                return (
-                  <div
-                    key={p.id}
-                    className={`sidebar-project-card ${isSingleActive ? 'active' : ''}`}
-                    data-testid="project-card"
-                    onClick={() => handleSwitchProject(p.id)}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                      <div style={{ minWidth: 0, flex: 1 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-                          <button
-                            type="button"
-                            className={`part-chevron-btn ${isSingleFilesExpanded ? 'expanded' : ''}`}
-                            data-testid="part-files-chevron"
-                            data-part-number={p.part_number || 1}
-                            data-expanded={isSingleFilesExpanded ? 'true' : 'false'}
-                            onClick={e => togglePartExpanded(singleExpandKey, e)}
-                            title={isSingleFilesExpanded ? 'Collapse indexed files' : `Expand indexed files (${singleCodescanIndex.length})`}
-                            aria-label={`Toggle files for ${p.name}`}
-                          >
-                            {isSingleFilesExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                          </button>
-                          <span
-                            style={{
-                              width: '6px',
-                              height: '6px',
-                              borderRadius: '50%',
-                              background: isSingleActive ? '#00ff9d' : '#484f58',
-                              boxShadow: isSingleActive ? '0 0 6px #00ff9d' : 'none',
-                              flexShrink: 0
-                            }}
-                          />
-                          <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#f0f6fc', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {p.name}
-                          </div>
-                        </div>
-                        <div style={{ fontSize: '9.5px', color: '#8b949e', marginTop: '3px' }}>
-                          {pFrames} frames • {pTotalLines} lines • <span style={{ color: '#00ff9d' }}>{pVerifiedLines} verified</span>
-                          {singleCodescanIndex.length > 0 && (
-                            <> • <span style={{ color: '#d2a8ff', fontWeight: 600 }}>{singleCodescanIndex.length} files</span></>
-                          )}
-                        </div>
-                      </div>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexShrink: 0 }}>
-                        <button
-                          type="button"
-                          className="btn-download-action variant-markdown"
-                          onClick={e => {
-                            e.stopPropagation();
-                            handleExportMarkdown(p.id, p.name);
-                          }}
-                          disabled={isExportingMarkdown}
-                          title={`Download Markdown (.md) • Downloaded ${p.markdown_download_count ?? 0} time(s)`}
-                        >
-                          <Download size={11} />
-                          <span>MD</span>
-                          <span className="download-counter-badge" data-testid="project-md-download-count">
-                            {p.markdown_download_count ?? 0}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-download-action variant-project"
-                          onClick={e => {
-                            e.stopPropagation();
-                            handleExportProject(p.id, p.name);
-                          }}
-                          disabled={isExportingProject}
-                          title={`Export Project Archive (.zip) • Downloaded ${p.project_download_count ?? 0} time(s)`}
-                        >
-                          <Download size={11} />
-                          <span>ZIP</span>
-                          <span className="download-counter-badge" data-testid="project-zip-download-count">
-                            {p.project_download_count ?? 0}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-text-danger"
-                          onClick={e => {
-                            e.stopPropagation();
-                            handleDeleteProject(p.id, p.name);
-                          }}
-                          disabled={deletingProjectId === p.id}
-                          title="Delete project"
-                          style={{ padding: '4px 5px' }}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </div>
-                    </div>
-                    {isSingleFilesExpanded && (
-                      <PartCodescanFilesList
-                        entries={singleCodescanIndex}
-                        summary={singleCodescanSummary}
-                        partNumber={p.part_number || 1}
-                        totalParts={p.total_parts || 1}
-                        projectId={p.id}
-                        isVerifying={verifyingCodescanProjectId === p.id}
-                        onVerifyNow={handleVerifyPartCodescanIndex}
-                        partHeader={p.part_header || (isSingleActive ? dagP0PartsByNum[p.part_number || 1] : undefined)}
-                        directoryStructure={
-                          p.directory_structure ||
-                          (isSingleActive ? dagP0PartsByNum[p.part_number || 1]?.directory_structure : undefined)
-                        }
-                        p0Verification={
-                          p.p0_verification ||
-                          (isSingleActive ? dagP0PartsByNum[p.part_number || 1]?.p0_verification : undefined)
-                        }
-                        frameCount={p.frame_count ?? (isSingleActive ? dagP0PartsByNum[p.part_number || 1]?.preamble_frames_saved : undefined)}
-                        partStats={{
-                          files_in_part: p.files_in_part ?? p.declared_files_in_part,
-                          total_project_files: p.total_project_files,
-                          part_size_kb: p.part_size_kb ?? p.declared_part_size_kb,
-                          declared_lines: p.declared_lines ?? p.declared_part_lines,
-                          declared_chars: p.declared_chars ?? p.declared_part_chars,
-                          file_name: p.part_file_name || p.name,
-                          header_verified: Boolean(p.part_header),
-                        }}
-                      />
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </aside>
+          <ProjectsSidebarPanel
+            projectGroups={projectGroups}
+            activeProject={activeProject}
+            multipartState={multipartState}
+            alignmentData={alignmentData}
+            telemetry={telemetry}
+            bundleMapSummaries={bundleMapSummaries}
+            dagP0PartsByNum={dagP0PartsByNum}
+            expandedBundleIds={expandedBundleIds}
+            expandedPartKeys={expandedPartKeys}
+            selectedBundleMap={selectedBundleMap}
+            isImportingProject={isImportingProject}
+            isExportingMarkdown={isExportingMarkdown}
+            isExportingProject={isExportingProject}
+            isScanningFolderBundle={isScanningFolderBundle}
+            deletingProjectId={deletingProjectId}
+            verifyingCodescanProjectId={verifyingCodescanProjectId}
+            onCollapseSidebar={() => setShowProjectDropdown(false)}
+            onOpenNewProject={() => setShowNewProjectModal(true)}
+            onTriggerImport={() => projectImportInputRef.current?.click()}
+            onBundleDetect={() => handlePredetermineFolderBundle(true)}
+            onToggleAutoChain={handleToggleAutoChainMultipart}
+            onToggleBundleExpanded={toggleBundleExpanded}
+            onTogglePartExpanded={togglePartExpanded}
+            onSelectBundleMap={(sel) => {
+              setSelectedBundleMap(sel);
+              setShowStudioDrawer(false);
+            }}
+            onActivateBundlePart={handleActivateBundlePart}
+            onSwitchProject={handleSwitchProject}
+            onExportMarkdown={handleExportMarkdown}
+            onExportBundleMarkdown={handleExportBundleMarkdown}
+            onExportProject={handleExportProject}
+            onExportBundle={handleExportBundle}
+            onDeleteProject={handleDeleteProject}
+            onDeleteBundle={handleDeleteBundle}
+            onVerifyPartCodescanIndex={handleVerifyPartCodescanIndex}
+            onSelectFile={(entry) => {
+              setSelectedBundleMap(null);
+              if (entry.start_line > 0) {
+                setSelectedLineNumbers(new Set([entry.start_line]));
+                handleCrossSurfaceLineSyncStable({
+                  source: 'ocr_inspector',
+                  gutterLine: entry.start_line,
+                });
+              }
+            }}
+            doesMultipartMatchBundleUI={doesMultipartMatchBundleUI}
+            normalizeBundleStemUI={normalizeBundleStemUI}
+            bundleStemsMatchUI={bundleStemsMatchUI}
+            stripTechStackSuffixUI={stripTechStackSuffixUI}
+          />
         ) : (
           <aside
             className="projects-collapsed-rail"
@@ -5781,10 +4732,26 @@ function AppContent() {
           </aside>
         )}
 
+        {selectedBundleMap && (
+          <BundleMapInspectorWorkspace
+            apiBase={API_BASE}
+            bundleId={selectedBundleMap.bundleId}
+            bundleName={selectedBundleMap.bundleName}
+            mapFileName={selectedBundleMap.mapFileName}
+            onClose={() => setSelectedBundleMap(null)}
+            onSelectPart={(pno, fn, totP) => {
+              const targetBundleId = selectedBundleMap.bundleId;
+              const targetBundleName = selectedBundleMap.bundleName;
+              setSelectedBundleMap(null);
+              handleActivateBundlePart(pno, fn, targetBundleId, targetBundleName, totP);
+            }}
+          />
+        )}
+
         {(visitedWorkspaces.ocr_inspector || workspaceMode === 'ocr_inspector') && (
           <div
             style={{
-              display: workspaceMode === 'ocr_inspector' ? 'flex' : 'none',
+              display: !selectedBundleMap && workspaceMode === 'ocr_inspector' ? 'flex' : 'none',
               flex: 1,
               minWidth: 0,
               minHeight: 0,
@@ -5826,7 +4793,7 @@ function AppContent() {
         {(visitedWorkspaces.analyzer_sandbox || workspaceMode === 'analyzer_sandbox') && (
           <div
             style={{
-              display: workspaceMode === 'analyzer_sandbox' ? 'flex' : 'none',
+              display: !selectedBundleMap && workspaceMode === 'analyzer_sandbox' ? 'flex' : 'none',
               flex: 1,
               minWidth: 0,
               minHeight: 0,
@@ -5852,7 +4819,7 @@ function AppContent() {
 
         <div
           style={{
-            display: workspaceMode === 'capture_dag' ? 'flex' : 'none',
+            display: !selectedBundleMap && workspaceMode === 'capture_dag' ? 'flex' : 'none',
             flexDirection: 'row',
             flex: 1,
             minWidth: 0,

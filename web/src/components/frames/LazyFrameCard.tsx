@@ -114,29 +114,6 @@ export interface FrameItem {
   created_at?: string;
 }
 
-function getPreambleFrameSections(frame: FrameItem): string[] {
-  const fromBbox = frame.bounding_boxes?.preamble_sections;
-  if (Array.isArray(fromBbox) && fromBbox.length > 0) {
-    return fromBbox.map(String);
-  }
-  const m = String(frame.model_used || '');
-  if (m.startsWith('p0_preamble_')) {
-    return m
-      .slice('p0_preamble_'.length)
-      .split('+')
-      .map(s => s.trim())
-      .filter(Boolean);
-  }
-  return [];
-}
-
-function formatPreambleSectionLabel(sec: string): string {
-  if (sec === 'header') return 'Header';
-  if (sec === 'directory_structure') return 'DirTree';
-  if (sec === 'codescan_index') return 'Index';
-  return sec;
-}
-
 export interface LazyFrameCardProps {
   frame: FrameItem;
   isSelected: boolean;
@@ -179,7 +156,6 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
   // Always use JIT WebP thumbnail endpoint in list views; never transmit full-resolution PNGs
   const thumbUrl = buildFrameThumbnailUrl(apiBase, frame.frame_id);
   const isAlreadyCached = isThumbnailCached(thumbUrl);
-  const preambleSections = getPreambleFrameSections(frame);
 
   const [isVisible, setIsVisible] = useState<boolean>(() => isAlreadyCached || (defaultVisible && !isFastScrolling));
   const [imgError, setImgError] = useState(false);
@@ -394,15 +370,6 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           <span className="frame-lines-badge">
             Ln {frame.top_line}&ndash;{frame.bottom_line}
           </span>
-          {preambleSections.length > 0 && (
-            <span className="frame-section-badges" data-testid="frame-preamble-sections">
-              {preambleSections.map(sec => (
-                <span key={sec} className={`frame-section-badge sec-${sec}`}>
-                  {formatPreambleSectionLabel(sec)}
-                </span>
-              ))}
-            </span>
-          )}
           {displayPageNum > 1 && (
             <span
               className="frame-arrows-badge"

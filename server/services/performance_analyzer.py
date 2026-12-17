@@ -592,9 +592,9 @@ Fix and steer the DAG viewport positioning and frame acquisition pipeline (`eof_
    - Before capturing any frame on Display `#2+` (Android Desktop mode), verify the Teams Markdown editor is in **Fullscreen** (`is_fullscreen == True`), **Single-Pane Edit Mode**, and **Dark Mode** (`gutter_bg_mean < 48.0`) with the Android soft keyboard (`InputMethod`) suppressed.
    - Exclude the bottom-left floating `Offline` / `Saving` pill (`x < 220, y > 0.88 * H`) from the gutter digit band (`x = 58..178px`) so `Offline` is never misread as `Ln 205` or `Ln 0`.
 
-2. **Part Header Calibration & Ground-Truth Reconciliation (`eof_calibration` & `document_assemble`)**:
-   - Parse Lines 1–6 at the top of the file (`# <bundle> (Part X of Y)`, `Part: **X of Y** | Files in this part: **N** (Total project files: **M**)`, `Part Size: **S KB** | Lines: **L** | Characters: **C**`).
-   - Reconcile `target_total_lines` directly with the part header's `Lines: **L**` attribute so premature EOF termination cannot occur when the `Offline` badge obscures the bottom gutter line number.
+2. **Consolidated `_map.md` Calibration & Ground-Truth Reconciliation (`part_metadata_scan`, `eof_calibration` & `document_assemble`)**:
+   - Hydrate all part attributes from the centralized `[project]_map.md` JSON schema (`partIndex`, `totalParts`, `filesInPart`, `totalProjectFiles`, `partSize`, `partTotalLines`, `partTotalChars`, `directoryStructure`, and nested `code_scan_index`).
+   - Reconcile `target_total_lines` directly with `_map.md` line bounds so premature EOF termination cannot occur when the `Offline` badge obscures the bottom gutter line number.
 
 3. **Deterministic Viewport Pacing Across Normal & Ultra-Long Wrapped Lines (`arrow_down` & `verification_trigger`)**:
    - Standard code lines: Advance exactly `target_top_line = bottom_line + 1` using calibrated `DPAD_DOWN` steps and verify row-pitch alignment (`~31px/row`).
@@ -625,9 +625,9 @@ def generate_telemetry_correlation_and_steering_rescan_prompt(report: Dict[str, 
 Enhance the telemetry and instance-data tracking for both **single Markdown scans** and **multi-part Markdown bundle scans** so every OCR line and `CODESCAN_FILE_START` block is bi-directionally correlated to its exact source screen capture (`frame_id`, `filename`, `top_line..bottom_line`, and row Y-coordinates) and automatically re-scanned whenever `size`, `lines`, or `chars` diverge from the declared ground-truth attributes.
 
 ## 1. Hierarchical Ground-Truth Drivers (Part Header + Per-File Markers)
-1. **Top-of-File Part Header Driver (`part_header_metadata`)**:
-   - Extracted from Lines 1–6 of each Markdown part:
-     - `bundle_name`, `part_number`, `total_parts`, `files_in_part`, `total_project_files`, `part_size_kb`, `declared_lines`, `declared_chars`.
+1. **Consolidated `_map.md` Part Metadata Driver (`part_header_metadata`)**:
+   - Hydrated once in DAG 0 from `[project]_map.md`:
+     - `bundle_name`, `part_number`, `total_parts`, `files_in_part`, `total_project_files`, `part_size_kb`, `declared_lines`, `declared_chars`, `directory_structure`, and `codescan_index`.
    - Continuously compared against assembled document totals (`actual_files_found`, `actual_size_kb`, `actual_lines`, `actual_chars`) to compute `overall_ocr_accuracy_pct`.
 2. **Per-File Marker Driver (`<!-- CODESCAN_FILE_START path="..." type="..." size="..." lines="..." chars="..." -->` .. `<!-- CODESCAN_FILE_END -->`)**:
    - Every embedded file block is parsed and verified for distinct metric equivalence:

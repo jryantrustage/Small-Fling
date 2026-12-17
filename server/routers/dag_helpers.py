@@ -1626,13 +1626,24 @@ async def execute_dag_group_markdown_file_change(
                 "actual": f"{len(detected_files)} markdown part(s) hydrated ({part_label}){metrics_summary}",
             },
         })
+        pms_node_done = state.dag_state.get("nodes", {}).get("part_metadata_scan") or {}
         pms_summary = list(
-            (state.dag_state.get("nodes", {}).get("part_metadata_scan") or {}).get("p0_parts_summary")
-            or (state.dag_state.get("nodes", {}).get("part_metadata_scan") or {}).get("parts_metadata")
+            pms_node_done.get("p0_parts_summary")
+            or pms_node_done.get("parts_metadata")
             or predetermined
             or []
         )
+        bmap_summary = dict(
+            pms_node_done.get("bundle_map_summary")
+            or mp_state.get("bundle_map_summary")
+            or {}
+        )
         mfc_group["p0_parts_summary"] = pms_summary
+        if bmap_summary:
+            mfc_group["bundle_map_summary"] = bmap_summary
+            mfc_node["bundle_map_summary"] = bmap_summary
+            if bmap_summary.get("map_file_name"):
+                mfc_node["map_file_name"] = bmap_summary["map_file_name"]
         mfc_group["status"] = "completed" if passed else "warning"
         mfc_group["progress"] = {
             "percent": 100,

@@ -54,9 +54,6 @@ export interface P0PartVerificationData {
     error?: number;
     undetermined?: number;
   };
-  preamble_frames_saved?: number;
-  preamble_lines_saved?: number;
-  preamble_sections_captured?: string[];
   stop_gate_triggered?: boolean;
   codescan_index_end_line?: number;
   discrepancies?: string[];
@@ -68,6 +65,7 @@ export interface CodescanIndexEntry {
   path: string;
   normalized_path: string;
   short_name: string;
+  dir_path?: string;
   start_line: number;
   end_line: number;
   lines: number;
@@ -349,11 +347,112 @@ export interface PredeterminedBundlePart {
   codescan_index_summary?: CodescanIndexSummary;
 }
 
+export interface BundleMapSummary {
+  bundle_id: string;
+  bundle_name: string;
+  map_file_name: string;
+  map_files?: string[];
+  map_snapshot_path?: string;
+  map_size_bytes?: number;
+  map_size_kb?: number;
+  map_frames_captured?: number;
+  stitched_lines_count?: number;
+  map_start_line?: number;
+  map_end_line?: number;
+  stop_gate_triggered?: boolean;
+  stop_gate_reason?: string;
+  parse_mode?: string;
+  ocr_lines_source?: string;
+  total_parts?: number;
+  verified_parts_count?: number;
+  failed_parts_count?: number;
+  total_project_files?: number;
+  total_lines?: number;
+  total_bundle_lines?: number;
+  total_chars?: number;
+  total_bundle_chars?: number;
+  total_size_bytes?: number;
+  total_bundle_size_bytes?: number;
+  total_bundle_size_kb?: number;
+  total_retries?: number;
+  has_snapshot?: boolean;
+  has_map_frames?: boolean;
+  captured_at?: string;
+}
+
+export interface BundleMapFrame {
+  page_index: number;
+  frame_id: string;
+  filename: string;
+  file_path?: string;
+  file_size?: number;
+  image_url: string;
+  thumbnail_url: string;
+  top_line: number;
+  bottom_line: number;
+  lines_count: number;
+  has_codescan_map_start?: boolean;
+  has_codescan_map_end?: boolean;
+  captured_at?: string;
+  exists?: boolean;
+}
+
+export interface BundleMapOcrLine {
+  line_number: number;
+  text: string;
+  confidence?: number;
+  frame_id?: string;
+  page_index?: number;
+}
+
+export interface BundleMapArtifact {
+  status: string;
+  found: boolean;
+  bundle_id: string;
+  bundle_name: string;
+  map_file_name: string;
+  map_files: string[];
+  map_snapshot_path?: string;
+  captured_at?: string;
+  parse_mode?: string;
+  ocr_lines_source?: string;
+  stop_gate_triggered?: boolean;
+  stop_gate_reason?: string;
+  map_start_line?: number;
+  map_end_line?: number;
+  map_size_bytes?: number;
+  map_size_kb?: number;
+  totals: {
+    total_parts: number;
+    total_project_files: number;
+    total_lines: number;
+    total_chars: number;
+    total_size_bytes: number;
+    total_size_kb: number;
+    total_size_label?: string;
+    map_frames_captured: number;
+    stitched_lines_count: number;
+  };
+  map_frames: BundleMapFrame[];
+  ocr_map_lines: BundleMapOcrLine[];
+  stitched_markdown: string;
+  recreated_map_json: Record<string, any>;
+  parts: Array<Record<string, any>>;
+}
+
 export interface BundleTotalsSummary {
   source?: string;
   map_file_name?: string;
   map_files?: string[];
+  map_snapshot_path?: string;
+  map_size_bytes?: number;
+  map_size_kb?: number;
   map_frames_captured?: number;
+  stitched_lines_count?: number;
+  parse_mode?: string;
+  stop_gate_triggered?: boolean;
+  map_start_line?: number;
+  map_end_line?: number;
   total_parts?: number;
   inspected_parts_count?: number;
   total_project_files?: number;
@@ -373,6 +472,7 @@ export interface MultipartBundleState {
   map_file_name?: string;
   map_file?: Record<string, any> | null;
   map_files?: Array<Record<string, any>>;
+  bundle_map_summary?: BundleMapSummary | null;
   category_folder?: string;
   tech_stack_folders?: string[];
   active_tech_stack_folder?: string;

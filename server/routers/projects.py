@@ -39,6 +39,34 @@ router = APIRouter(tags=["Projects"])
 async def list_projects():
     return await asyncio.to_thread(db.get_projects)
 
+@router.get("/api/projects/bundle-maps")
+async def list_bundle_maps_endpoint():
+    """Returns lightweight `_map.md` metadata summaries keyed by `bundle_id` for the left sidebar."""
+    from services.bundle_map_parser import list_bundle_map_summaries
+    summaries = await asyncio.to_thread(list_bundle_map_summaries)
+    return {"status": "ok", "bundle_maps": summaries}
+
+@router.get("/api/projects/bundle/{bundle_id}/map")
+async def get_bundle_map_details_endpoint(
+    bundle_id: str,
+    bundle_name: Optional[str] = None,
+    map_file_name: Optional[str] = None,
+):
+    """
+    Returns the complete `_map.md` inspection artifact for a project/bundle:
+      - Captured `_map.md` PNG frames (`map_frames` with image & thumbnail URLs)
+      - Stitched OCR lines (`ocr_map_lines` & `stitched_markdown`)
+      - Recreated canonical `map.json` object (`recreated_map_json`)
+      - Hydrated parts (`parts`) & authoritative bundle totals (`totals`)
+    """
+    from services.bundle_map_parser import resolve_bundle_map_artifact
+    return await asyncio.to_thread(
+        resolve_bundle_map_artifact,
+        bundle_id,
+        bundle_name or "",
+        map_file_name or "",
+    )
+
 @router.get("/api/projects/active")
 async def get_active_project():
     return await asyncio.to_thread(db.get_active_project)
@@ -816,6 +844,13 @@ async def delete_project_bundle(bundle_id: str):
         state.capture_loop_running = False
 
     deleted_ids = db.delete_bundle_projects(bundle_id)
+    try:
+        from services.bundle_map_parser import get_bundle_maps_dir
+        snap_p = get_bundle_maps_dir() / f"{bundle_id}_map.json"
+        if snap_p.exists():
+            snap_p.unlink()
+    except Exception:
+        pass
     from routers.frames_document import clear_ocr_inspect_cache, _doc_payload
     clear_ocr_inspect_cache()
 

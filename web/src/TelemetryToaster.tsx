@@ -86,8 +86,7 @@ const isEventForNode = (ev: TelemetryEvent, nodeId: string): boolean => {
              msg.includes('folder') || msg.includes('multi-part') || msg.includes('node 0');
     case 'part_metadata_scan':
       return msg.includes('part_metadata') || msg.includes('bundle map') || msg.includes('map capture') ||
-             msg.includes('_map.md') || msg.includes('header capture') || msg.includes('preamble') ||
-             msg.includes('0b');
+             msg.includes('_map.md') || msg.includes('codescan_map') || msg.includes('0b');
     case 'part_directory_structure':
       return msg.includes('directory structure') || msg.includes('map dir tree') || msg.includes('dirtree') ||
              msg.includes('part_directory_structure') || msg.includes('0c');

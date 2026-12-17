@@ -3,10 +3,10 @@ import {
   Play, Check, AlertTriangle, RotateCw, Sliders, Zap, Lock, Unlock,
   ChevronRight, ChevronDown, ChevronUp, Sparkles, X, Activity, GitCompare, Network,
   ShieldAlert, ShieldCheck, Wrench, Smartphone, Monitor, Clock, CheckCircle2, XCircle, Circle,
-  FileText, FolderTree
+  FileText, Layers, Camera, FileJson
 } from 'lucide-react';
 import type { ProjectData, CodescanIndexEntry } from './types';
-import { normalizeChipStatus, resolveEntryChipStatus } from './components/sidebar/PartCodescanFilesList';
+import { normalizeChipStatus, resolveEntryChipStatus, formatBytesUltraCompact } from './components/sidebar/PartCodescanFilesList';
 import type {
   DagStatusData, NodeMeta, DagEdge, DagGroup, OcrAndCorrectionScores, TroubleshootingStepState
 } from './types/dag';
@@ -62,6 +62,7 @@ export interface FlowDagProps {
   onOpenHeadlessTelemetry?: () => void;
   onOpenAnalyzerSurface?: (viewMode?: 'bridge' | 'editor' | 'diff' | 'lineage') => void;
   onOpenOcrInspector?: () => void;
+  onOpenBundleMap?: (bundleId: string, bundleName: string, mapFileName?: string) => void;
 }
 
 interface RibbonStepConfig {
@@ -117,6 +118,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   desktopKeyboardProhibited = true,
   onToggleProhibitKeyboard,
   onOpenAnalyzerSurface,
+  onOpenBundleMap,
 }) => {
   const [dagStatus, setDagStatus] = useState<DagStatusData | null>(null);
   const [popoverNodeId, setPopoverNodeId] = useState<string | null>(null);
@@ -611,10 +613,18 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const fileMarkerNodeState = dagStatus?.dag?.nodes?.file_marker_detect || {};
   const liveScanPage = fileMarkerNodeState.current_scan_page || dagStatus?.current_scan_page || null;
   const liveActiveFileMarker = fileMarkerNodeState.active_file_marker || dagStatus?.active_file_marker || null;
+  const mfcNodeState = dagStatus?.dag?.nodes?.markdown_file_change || {};
   const partMetadataNodeState = dagStatus?.dag?.nodes?.part_metadata_scan || {};
   const partDirStructNodeState = dagStatus?.dag?.nodes?.part_directory_structure || {};
   const partCodescanIdxNodeState = dagStatus?.dag?.nodes?.part_codescan_index || {};
   const mfcGroupState = dagStatus?.dag?.groups?.markdown_file_change || {};
+  const p0BundleMapSummary =
+    mfcGroupState.bundle_map_summary ||
+    partMetadataNodeState.bundle_map_summary ||
+    mfcNodeState.bundle_map_summary ||
+    partMetadataNodeState.bundle_totals ||
+    mfcNodeState.bundle_totals ||
+    null;
 
   // Build unified per-part P0 completion chip summary across Nodes 0b, 0c, and 0d
   const p0CompletedParts = React.useMemo(() => {
@@ -680,14 +690,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         codescan_index: entries,
         codescan_index_count: Number(ix.codescan_index_count ?? entries.length ?? cur.codescan_index_count ?? 0),
         codescan_index_end_line: Number(ix.codescan_index_end_line ?? cur.codescan_index_end_line ?? 0),
-        preamble_frames_saved: Number(ix.preamble_frames_saved ?? cur.preamble_frames_saved ?? p0v.preamble_frames_saved ?? 0),
-        preamble_sections_captured:
-          (Array.isArray(ix.preamble_sections_captured) && ix.preamble_sections_captured.length > 0
-            ? ix.preamble_sections_captured
-            : null) ||
-          (Array.isArray(p0v.preamble_sections_captured) && p0v.preamble_sections_captured.length > 0
-            ? p0v.preamble_sections_captured
-            : cur.preamble_sections_captured || []),
+        map_frames_captured: Number(ix.map_frames_captured ?? cur.map_frames_captured ?? p0v.map_frames_captured ?? 0),
         p0_verification: p0v,
         overall_p0_status: ix.overall_p0_status || p0v.overall_status || cur.overall_p0_status || ix.correlation_status,
         header_status: ix.header_status || p0v.header_status || cur.header_status,
@@ -754,17 +757,17 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         <div className="dag-ribbon-phase-header compact">
           <span className="dag-phase-dot" style={{ background: phaseAccent, color: phaseAccent }} />
           <span className="dag-phase-title">{phaseTitle}</span>
-          {phaseNum === 0 && (Number(partCodescanIdxNodeState.map_frames_captured || partCodescanIdxNodeState.total_preamble_frames_saved || 0) > 0 || partCodescanIdxNodeState.stop_gate_active || partMetadataNodeState.map_file_name) && (
+          {phaseNum === 0 && (Number(partMetadataNodeState.map_frames_captured || partCodescanIdxNodeState.map_frames_captured || 0) > 0 || partCodescanIdxNodeState.stop_gate_active || partMetadataNodeState.map_file_name) && (
             <span
               className="dag-phase-telemetry-chip cyan"
-              data-testid="dag-phase0-preamble-chip"
+              data-testid="dag-phase0-map-chip"
               title={
                 partCodescanIdxNodeState.last_stop_gate_reason ||
-                `Hydrated ${partCodescanIdxNodeState.indexed_parts_count || 0}/${partCodescanIdxNodeState.total_parts || 1} part(s) from ${partMetadataNodeState.map_file_name || partCodescanIdxNodeState.map_file_name || '_map.md'} (${partCodescanIdxNodeState.map_frames_captured || partCodescanIdxNodeState.total_preamble_frames_saved || 0} map frame(s), stopped at CODESCAN_MAP_END)`
+                `Hydrated ${partCodescanIdxNodeState.indexed_parts_count || 0}/${partCodescanIdxNodeState.total_parts || 1} part(s) from ${partMetadataNodeState.map_file_name || partCodescanIdxNodeState.map_file_name || '_map.md'} (${partMetadataNodeState.map_frames_captured || partCodescanIdxNodeState.map_frames_captured || 0} map frame(s), stopped at CODESCAN_MAP_END)`
               }
             >
-              {Number(partCodescanIdxNodeState.map_frames_captured || partCodescanIdxNodeState.total_preamble_frames_saved || 0)}F
-              {partCodescanIdxNodeState.stop_gate_active ? ' · END✔' : ''}
+              {Number(partMetadataNodeState.map_frames_captured || partCodescanIdxNodeState.map_frames_captured || 0)}F
+              {partCodescanIdxNodeState.stop_gate_active ? ' · MAP_END✔' : ''}
             </span>
           )}
           {phaseNum === 0 && isPhase0Completed && (
@@ -773,10 +776,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               className="dag-phase-mini-link-btn"
               data-testid="toggle-p0-chips-panel-btn"
               onClick={() => setP0ChipsPanelOpen(prev => !prev)}
-              title={p0ChipsPanelOpen ? 'Hide Phase 0 Verification Color-Border Chips' : 'Show Phase 0 Verification Color-Border Chips'}
+              title={p0ChipsPanelOpen ? 'Hide Phase 0 Bundle Map Summary' : 'Show Phase 0 Bundle Map Summary'}
             >
               {p0ChipsPanelOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
-              <span>P0 Chips ({p0CompletedParts.length})</span>
+              <span>Map Summary ({p0CompletedParts.length})</span>
             </button>
           )}
           {phaseNum === 2 && frontierBottomLine > 0 && (
@@ -1199,107 +1202,217 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         </div>
       )}
 
-      {/* Phase 0 Completion Summary: All Parts Header Details, Directory Tree & CODESCAN_INDEX as 4-Color Border Chips */}
-      {!isMinimized && isPhase0Completed && p0ChipsPanelOpen && (
-        <div className="p0-completion-chips-panel" data-testid="p0-completion-chips-panel">
+      {/* Phase 0 Completion Summary: Consolidated _map.md Capture, Stitched OCR & Hydrated Parts */}
+      {!isMinimized && isPhase0Completed && p0ChipsPanelOpen && (() => {
+        const sumMapFileName = String(
+          p0BundleMapSummary?.map_file_name ||
+            partMetadataNodeState.map_file_name ||
+            mfcNodeState.map_file_name ||
+            partCodescanIdxNodeState.map_file_name ||
+            (p0CompletedParts[0]?.map_file_name) ||
+            `${activeProject?.bundle_name || 'Bundle'}_map.md`
+        );
+        const sumBundleId = String(
+          p0BundleMapSummary?.bundle_id ||
+            activeProject?.bundle_id ||
+            p0CompletedParts[0]?.bundle_id ||
+            ''
+        );
+        const sumBundleName = String(
+          p0BundleMapSummary?.bundle_name ||
+            activeProject?.bundle_name ||
+            sumMapFileName.replace(/_map\.md$/i, '') ||
+            'Bundle'
+        );
+        const sumMapFrames = Number(
+          p0BundleMapSummary?.map_frames_captured ??
+            partMetadataNodeState.map_frames_captured ??
+            partCodescanIdxNodeState.map_frames_captured ??
+            0
+        );
+        const sumStitchedLines = Number(
+          p0BundleMapSummary?.stitched_lines_count ??
+            partMetadataNodeState.stitched_lines_count ??
+            0
+        );
+        const sumMapSizeKb = Number(
+          p0BundleMapSummary?.map_size_kb ??
+            partMetadataNodeState.map_size_kb ??
+            0
+        );
+        const sumParseMode = String(
+          p0BundleMapSummary?.parse_mode ||
+            partMetadataNodeState.parse_mode ||
+            'strict_json'
+        );
+        const sumStopGate = Boolean(
+          p0BundleMapSummary?.stop_gate_triggered ??
+            partMetadataNodeState.stop_gate_triggered ??
+            partCodescanIdxNodeState.stop_gate_active
+        );
+        const sumMapEndLine = Number(
+          p0BundleMapSummary?.map_end_line ??
+            partMetadataNodeState.map_end_line ??
+            partCodescanIdxNodeState.last_index_end_line ??
+            0
+        );
+        const sumTotalFiles = Number(
+          p0BundleMapSummary?.total_project_files ??
+            mfcNodeState.total_project_files ??
+            p0CompletedParts.reduce((a: number, p: any) => a + Number(p.files_in_part || p.codescan_index_count || 0), 0)
+        );
+        const sumTotalLines = Number(
+          p0BundleMapSummary?.total_bundle_lines ??
+            p0BundleMapSummary?.total_lines ??
+            mfcNodeState.total_bundle_lines ??
+            p0CompletedParts.reduce((a: number, p: any) => a + Number(p.declared_lines || 0), 0)
+        );
+        const sumTotalChars = Number(
+          p0BundleMapSummary?.total_bundle_chars ??
+            p0BundleMapSummary?.total_chars ??
+            mfcNodeState.total_bundle_chars ??
+            p0CompletedParts.reduce((a: number, p: any) => a + Number(p.declared_chars || 0), 0)
+        );
+        const sumTotalSizeKb = Number(
+          p0BundleMapSummary?.total_bundle_size_kb ??
+            mfcNodeState.total_bundle_size_kb ??
+            p0CompletedParts.reduce((a: number, p: any) => a + Number(p.part_size_kb || 0), 0)
+        );
+        const sumTotalSizeLabel =
+          sumTotalSizeKb >= 1024
+            ? `${(sumTotalSizeKb / 1024).toFixed(2)} MB`
+            : `${sumTotalSizeKb.toFixed(1)} KB`;
+
+        return (
+        <div className="p0-completion-chips-panel p0-map-summary-panel" data-testid="p0-completion-chips-panel">
+          {/* Top Consolidated _map.md Hero Summary Strip */}
           <div className="p0-completion-chips-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#e9d5ff', letterSpacing: '0.25px' }}>
-                P0 COMPLETE — HEADER · DIRECTORY TREE · CODESCAN_INDEX VERIFICATION CHIPS ({p0CompletedParts.length} Part{p0CompletedParts.length === 1 ? '' : 's'})
+              <span className="p0-map-complete-title" data-testid="p0-map-summary-heading">
+                <Layers size={13} color="#f59e0b" />
+                <span className="sidebar-map-badge">MAP</span>
+                <span>DAG 0 COMPLETE — {sumMapFileName}</span>
               </span>
-              <div className="p0-completion-legend" data-testid="p0-chips-color-legend">
-                <span className="p0-legend-pill legend-grey">Grey: Undetermined</span>
-                <span className="p0-legend-pill legend-green">Green: 100% Match</span>
-                <span className="p0-legend-pill legend-orange">Orange: &lt;100% Match</span>
-                <span className="p0-legend-pill legend-red">Red: Error</span>
-              </div>
+              <span className="p0-map-stat-pill pill-amber">
+                <Camera size={10} />
+                <span>{sumMapFrames} Capture{sumMapFrames === 1 ? '' : 's'}</span>
+              </span>
+              {sumStitchedLines > 0 && (
+                <span className="p0-map-stat-pill pill-cyan">
+                  <span>{sumStitchedLines.toLocaleString()} OCR Lines</span>
+                </span>
+              )}
+              {sumMapSizeKb > 0 && (
+                <span className="p0-map-stat-pill">
+                  <span>Map: {sumMapSizeKb.toFixed(1)} KB</span>
+                </span>
+              )}
+              <span className="p0-map-stat-pill pill-purple">
+                <FileJson size={10} />
+                <span>map.json ({sumParseMode})</span>
+              </span>
+              {sumStopGate && (
+                <span className="p0-map-stat-pill pill-emerald">
+                  <span>CODESCAN_MAP_END{sumMapEndLine > 0 ? ` L${sumMapEndLine}` : ' ✔'}</span>
+                </span>
+              )}
             </div>
-            <button
-              type="button"
-              className="p0-dirtree-toggle-btn"
-              onClick={() => setP0ChipsPanelOpen(false)}
-              title="Collapse P0 verification chips panel"
-            >
-              <ChevronUp size={10} />
-              <span>Hide</span>
-            </button>
+
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+              {onOpenBundleMap && sumBundleId && (
+                <button
+                  type="button"
+                  className="p0-inspect-map-btn"
+                  data-testid="p0-summary-inspect-map-btn"
+                  onClick={() => onOpenBundleMap(sumBundleId, sumBundleName, sumMapFileName)}
+                  title={`Open ${sumMapFileName} image captures, stitched OCR map, and recreated map.json`}
+                >
+                  <Layers size={11} />
+                  <span>Inspect _map Captures &amp; map.json</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="p0-dirtree-toggle-btn"
+                onClick={() => setP0ChipsPanelOpen(false)}
+                title="Collapse Phase 0 bundle map summary"
+              >
+                <ChevronUp size={10} />
+                <span>Hide</span>
+              </button>
+            </div>
           </div>
 
+          {/* Centralized Bundle Totals Bar (replaces legacy separate Header / DirTree / Index summaries) */}
+          <div className="p0-map-totals-bar" data-testid="p0-map-totals-bar">
+            <span>
+              Parts: <strong>{p0CompletedParts.length}</strong>
+            </span>
+            <span>•</span>
+            <span>
+              Files: <strong style={{ color: '#38bdf8' }}>{sumTotalFiles.toLocaleString()}</strong>
+            </span>
+            <span>•</span>
+            <span>
+              Lines: <strong style={{ color: '#34d399' }}>{sumTotalLines.toLocaleString()} TLC</strong>
+            </span>
+            {sumTotalChars > 0 && (
+              <>
+                <span>•</span>
+                <span>
+                  Chars: <strong>{sumTotalChars.toLocaleString()}</strong>
+                </span>
+              </>
+            )}
+            {sumTotalSizeKb > 0 && (
+              <>
+                <span>•</span>
+                <span>
+                  Total Size: <strong style={{ color: '#c4b5fd' }}>{sumTotalSizeLabel}</strong>
+                </span>
+              </>
+            )}
+            <div className="p0-completion-legend" data-testid="p0-chips-color-legend" style={{ marginLeft: 'auto' }}>
+              <span className="p0-legend-pill legend-green">100% Match</span>
+              <span className="p0-legend-pill legend-orange">&lt;100% Partial</span>
+              <span className="p0-legend-pill legend-red">Error</span>
+              <span className="p0-legend-pill legend-grey">Pending</span>
+            </div>
+          </div>
+
+          {/* Hydrated Parts Grid (from consolidated _map.md) */}
           <div className="p0-parts-chips-grid">
             {p0CompletedParts.map((pt: any) => {
               const pno = Number(pt.part_number || 1);
               const totalPts = Number(pt.total_parts || p0CompletedParts.length || 1);
-              const headerStatus = normalizeChipStatus(
-                pt.header_status ||
-                  pt.p0_verification?.header_status ||
-                  (pt.status === 'failed' || pt.status === 'wrong_part_mismatch'
-                    ? 'error'
-                    : pt.metadata_complete || (pt.header_verified && Number(pt.files_in_part || 0) > 0 && Number(pt.declared_lines || 0) > 0)
-                    ? 'matched'
-                    : pt.header_verified
-                    ? 'partial'
-                    : 'undetermined')
-              );
               const dsObj = pt.directory_structure || {};
-              const dsRanges: any[] = Array.isArray(dsObj.file_ranges)
-                ? dsObj.file_ranges
-                : Array.isArray(pt.directory_structure_file_ranges)
-                ? pt.directory_structure_file_ranges
-                : [];
-              const dirCount = Number(dsObj.file_count ?? pt.directory_structure_file_count ?? dsRanges.length ?? 0);
-              const dirRanged = Number(
-                dsObj.ranged_file_count ?? dsRanges.filter((r: any) => r?.has_line_range || Number(r?.start_line || 0) > 0).length
-              );
-              const dirStatus = normalizeChipStatus(
-                pt.dir_tree_status || pt.p0_verification?.dir_tree_status || dsObj.verification_status || 'undetermined'
-              );
+              const dsDirs: any[] = Array.isArray(dsObj.directories) ? dsObj.directories : [];
               const idxEntries: CodescanIndexEntry[] = Array.isArray(pt.codescan_index) ? pt.codescan_index : [];
-              const idxStatus = normalizeChipStatus(
-                pt.codescan_index_status || pt.p0_verification?.codescan_index_status || pt.correlation_status || 'undetermined'
-              );
               const overallStatus = normalizeChipStatus(
                 pt.overall_p0_status ||
                   pt.p0_verification?.overall_status ||
-                  (headerStatus === 'error' || dirStatus === 'error' || idxStatus === 'error'
-                    ? 'error'
-                    : headerStatus === 'matched' && dirStatus === 'matched' && idxStatus === 'matched'
-                    ? 'matched'
-                    : headerStatus === 'partial' || dirStatus === 'partial' || idxStatus === 'partial'
-                    ? 'partial'
-                    : 'undetermined')
+                  pt.codescan_index_status ||
+                  pt.header_status ||
+                  'undetermined'
               );
-              const isTreeOpen = expandedP0TreeParts.has(pno);
-              const treeText =
-                (typeof dsObj.raw_tree === 'string' && dsObj.raw_tree.trim()) ||
-                dsRanges
-                  .map((r: any) => `${r.path || r.short_name}${Number(r.start_line || 0) > 0 ? ` [L${r.start_line}-L${r.end_line}]` : ''}`)
-                  .join('\n');
-              const savedFrames = Number(pt.preamble_frames_saved || pt.p0_verification?.preamble_frames_saved || 0);
-              const savedSections: string[] = Array.isArray(pt.preamble_sections_captured)
-                ? pt.preamble_sections_captured
-                : Array.isArray(pt.p0_verification?.preamble_sections_captured)
-                ? pt.p0_verification.preamble_sections_captured
-                : [];
-              const formatSec = (s: string) =>
-                s === 'bundle_map'
-                  ? '_map.md'
-                  : s === 'header'
-                  ? 'Header'
-                  : s === 'directory_structure'
-                  ? 'DirTree'
-                  : s === 'codescan_index'
-                  ? 'Index'
-                  : s;
-              const statusText = (st: string, pct?: number) =>
-                st === 'matched'
-                  ? '100%'
-                  : st === 'partial'
-                  ? typeof pct === 'number' && pct > 0 && pct < 100
-                    ? `${pct.toFixed(0)}%`
-                    : '<100%'
-                  : st === 'error' || st === 'mismatch'
+              const isFilesOpen = expandedP0TreeParts.has(pno);
+              const filesCount = Number(pt.files_in_part || idxEntries.length || pt.codescan_index_count || 0);
+              const declLines = Number(pt.declared_lines || 0);
+              const declChars = Number(pt.declared_chars || 0);
+              const expMdLines = Number(pt.expected_markdown_lines || 0);
+              const sizeLabel =
+                pt.part_size_label ||
+                (Number(pt.part_size_kb || 0) >= 1024
+                  ? `${(Number(pt.part_size_kb) / 1024).toFixed(2)} MB`
+                  : `${Number(pt.part_size_kb || 0).toFixed(1)} KB`);
+              const statusBadgeText =
+                overallStatus === 'matched'
+                  ? '100% MATCH'
+                  : overallStatus === 'partial'
+                  ? 'PARTIAL'
+                  : overallStatus === 'error' || overallStatus === 'mismatch'
                   ? 'ERROR'
-                  : 'UNDET';
+                  : 'MAPPED';
 
               return (
                 <div
@@ -1311,7 +1424,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
                     <span
                       style={{
-                        fontSize: '10px',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        fontSize: '10.5px',
                         fontWeight: 800,
                         fontFamily: 'var(--font-mono)',
                         color: '#f0f6fc',
@@ -1321,143 +1437,88 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                       }}
                       title={pt.file_name}
                     >
-                      Part {pno}/{totalPts} · {pt.file_name || `part${pno}.md`}
+                      <FileText size={11} color="#a78bfa" style={{ flexShrink: 0 }} />
+                      <span>{pt.file_name || `Part ${pno} of ${totalPts}`}</span>
                     </span>
-                    <span style={{ fontSize: '8.5px', fontFamily: 'var(--font-mono)', color: '#67e8f9', flexShrink: 0 }}>
-                      {savedFrames}F{savedSections.length > 0 ? ` (${savedSections.map(formatSec).join('·')})` : ''}
+                    <span className={`p0-part-status-pill status-${overallStatus}`}>
+                      {statusBadgeText}
                     </span>
                   </div>
 
-                  {/* 1. Header Details Color-Border Chip */}
-                  <div
-                    className={`p0-section-chip status-${headerStatus}`}
-                    data-testid={`p0-header-chip-${pno}`}
-                    data-verification-status={headerStatus}
-                  >
-                    <div className="p0-section-chip-head">
-                      <span className="p0-section-chip-title">
-                        <FileText size={10} />
-                        <span>Header Details</span>
-                      </span>
-                      <span className="p0-section-status-pill">{statusText(headerStatus, pt.header_match_pct)}</span>
-                    </div>
-                    <div className="p0-section-attrs">
-                      <span className="codescan-attr-pill">Files: {Number(pt.files_in_part || 0)}</span>
-                      {Number(pt.total_project_files || 0) > 0 && (
-                        <span className="codescan-attr-pill">Proj: {Number(pt.total_project_files)}</span>
-                      )}
-                      <span className="codescan-attr-pill">
-                        {pt.part_size_label || `${Number(pt.part_size_kb || 0).toFixed(1)} KB`}
-                      </span>
-                      <span className="codescan-attr-pill">{Number(pt.declared_lines || 0).toLocaleString()} ln</span>
-                      <span className="codescan-attr-pill">{Number(pt.declared_chars || 0).toLocaleString()} ch</span>
-                    </div>
+                  {/* Unified centralized attributes pill from _map.md */}
+                  <div className="p0-section-attrs">
+                    <span className="codescan-attr-pill">Part {pno}/{totalPts}</span>
+                    <span className="codescan-attr-pill">Files: {filesCount}</span>
+                    <span className="codescan-attr-pill">{declLines.toLocaleString()} L</span>
+                    {declChars > 0 && <span className="codescan-attr-pill">{declChars.toLocaleString()} ch</span>}
+                    <span className="codescan-attr-pill">{sizeLabel}</span>
+                    {expMdLines > 0 && <span className="codescan-attr-pill">EOF L{expMdLines.toLocaleString()}</span>}
+                    {dsDirs.length > 0 && <span className="codescan-attr-pill">{dsDirs.length} dir{dsDirs.length === 1 ? '' : 's'}</span>}
+                    {pt.tech_stack_folder && <span className="codescan-attr-pill">{pt.tech_stack_folder}</span>}
                   </div>
 
-                  {/* 2. Directory Tree Color-Border Chip */}
-                  <div
-                    className={`p0-section-chip status-${dirStatus}`}
-                    data-testid={`p0-dirtree-chip-${pno}`}
-                    data-verification-status={dirStatus}
-                  >
-                    <div className="p0-section-chip-head">
-                      <span className="p0-section-chip-title">
-                        <FolderTree size={10} />
+                  {/* Expandable mapped files list (hydrated directly from _map.md) */}
+                  {idxEntries.length > 0 && (
+                    <div className="p0-map-part-files-block">
+                      <button
+                        type="button"
+                        className="p0-dirtree-toggle-btn"
+                        data-testid={`p0-part-files-toggle-${pno}`}
+                        onClick={() =>
+                          setExpandedP0TreeParts(prev => {
+                            const next = new Set(prev);
+                            if (next.has(pno)) next.delete(pno);
+                            else next.add(pno);
+                            return next;
+                          })
+                        }
+                      >
+                        {isFilesOpen ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
                         <span>
-                          Directory Tree ({dirCount}f{dirRanged > 0 ? ` · ${dirRanged} [L-L]` : ''})
+                          {isFilesOpen ? 'Hide' : 'Show'} Mapped Files ({idxEntries.length})
                         </span>
-                      </span>
-                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                        {treeText && (
-                          <button
-                            type="button"
-                            className="p0-dirtree-toggle-btn"
-                            data-testid={`p0-dirtree-toggle-${pno}`}
-                            onClick={() =>
-                              setExpandedP0TreeParts(prev => {
-                                const next = new Set(prev);
-                                if (next.has(pno)) next.delete(pno);
-                                else next.add(pno);
-                                return next;
-                              })
-                            }
-                          >
-                            {isTreeOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
-                            <span>Tree</span>
-                          </button>
-                        )}
-                        <span className="p0-section-status-pill">{statusText(dirStatus, pt.dir_tree_match_pct)}</span>
-                      </div>
-                    </div>
-                    {isTreeOpen && treeText && (
-                      <pre className="p0-dirtree-preview" data-testid={`p0-dirtree-body-${pno}`}>
-                        {treeText}
-                      </pre>
-                    )}
-                  </div>
+                      </button>
 
-                  {/* 3. <!-- CODESCAN_INDEX_START --> | # | Path | Start Line | End Line | Lines | Bytes | Chips */}
-                  <div
-                    className={`p0-section-chip status-${idxStatus}`}
-                    data-testid={`p0-index-section-chip-${pno}`}
-                    data-verification-status={idxStatus}
-                  >
-                    <div className="p0-section-chip-head">
-                      <span className="p0-section-chip-title" style={{ fontFamily: 'var(--font-mono)' }}>
-                        <span>&lt;!-- CODESCAN_INDEX_START --&gt; ({idxEntries.length || Number(pt.codescan_index_count || 0)})</span>
-                      </span>
-                      <span className="p0-section-status-pill">{statusText(idxStatus, pt.codescan_index_match_pct)}</span>
-                    </div>
-                    <div style={{ fontSize: '8px', fontFamily: 'var(--font-mono)', opacity: 0.78 }}>
-                      | # | Path | Start Line | End Line | Lines | Bytes |
-                    </div>
-                    {idxEntries.length > 0 && (
-                      <div className="p0-index-chips-list">
-                        {idxEntries.map((entry: CodescanIndexEntry, eIdx: number) => {
-                          const eStatus = resolveEntryChipStatus(entry);
-                          const eReason =
-                            (entry.mismatch_reasons && entry.mismatch_reasons[0]) ||
-                            (entry.p0_mismatch_reasons && entry.p0_mismatch_reasons[0]) ||
-                            '';
-                          return (
-                            <div
-                              key={`p0_idx_${pno}_${entry.file_number}_${entry.normalized_path || eIdx}`}
-                              className={`codescan-file-chip status-${eStatus}`}
-                              data-testid={`p0-index-file-chip-${pno}-${entry.file_number}`}
-                              data-verification-status={eStatus}
-                              data-full-path={entry.path}
-                              title={`${entry.path} | #${entry.file_number} | L${entry.start_line}-L${entry.end_line} | ${entry.lines} ln | ${entry.size} B`}
-                            >
-                              <div className="codescan-file-chip-header">
-                                <span className="codescan-file-num-badge">#{entry.file_number}</span>
-                                <span className="codescan-file-short-name" title={entry.path}>
-                                  {entry.short_name || entry.normalized_path || entry.path}
-                                </span>
+                      {isFilesOpen && (
+                        <div className="p0-index-chips-list" style={{ marginTop: '4px' }}>
+                          {idxEntries.map((entry: CodescanIndexEntry, eIdx: number) => {
+                            const eStatus = resolveEntryChipStatus(entry);
+                            return (
+                              <div
+                                key={`p0_idx_${pno}_${entry.file_number}_${entry.normalized_path || eIdx}`}
+                                className={`sidebar-map-file-row compact status-${eStatus}`}
+                                data-testid={`p0-index-file-chip-${pno}-${entry.file_number}`}
+                                data-verification-status={eStatus}
+                                data-full-path={entry.path}
+                                title={`${entry.path} | #${entry.file_number} | L${entry.start_line}-L${entry.end_line} | ${entry.lines}L | ${entry.size}B`}
+                              >
+                                <div className="sidebar-map-file-row-main">
+                                  <span className="sidebar-map-file-name">
+                                    {entry.short_name || entry.normalized_path || entry.path}
+                                  </span>
+                                  {entry.dir_path && (
+                                    <span className="sidebar-map-file-dir">{entry.dir_path}</span>
+                                  )}
+                                  <span className="sidebar-map-file-metrics">
+                                    <span>L{entry.start_line}–{entry.end_line}</span>
+                                    <span>{Number(entry.lines || 0).toLocaleString()}L</span>
+                                    <span>{formatBytesUltraCompact(Number(entry.size || 0))}</span>
+                                  </span>
+                                </div>
                               </div>
-                              <div className="codescan-file-attrs-row">
-                                <span className="codescan-attr-pill">S:{entry.start_line}</span>
-                                <span className="codescan-attr-pill">E:{entry.end_line}</span>
-                                <span className="codescan-attr-pill">{Number(entry.lines || 0).toLocaleString()} ln</span>
-                                <span className="codescan-attr-pill">{Number(entry.size || 0).toLocaleString()} B</span>
-                                {eStatus === 'partial' && typeof entry.p0_match_pct === 'number' && entry.p0_match_pct > 0 && entry.p0_match_pct < 100 && (
-                                  <span className="codescan-attr-pill attr-pct">{entry.p0_match_pct.toFixed(0)}%</span>
-                                )}
-                              </div>
-                              {(eStatus === 'error' || eStatus === 'mismatch' || eStatus === 'partial') && eReason && (
-                                <div className="codescan-file-mismatch-note">{eReason}</div>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               );
             })}
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Phase II Completed Post-Scan Handoff Panel -> Phase III (Generate Tree -> Pattern Fix-Up -> Compile & Image Root-Cause) */}
       {isProjectCompleted && loopDiag && !loopDiag.loop_running && (
@@ -1931,15 +1992,15 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                       </div>
                     )}
 
-                    {/* Dedicated Inspector for Node 0b: Preamble Capture & Analyzer Header Metadata */}
+                    {/* Dedicated Inspector for Node 0b: Consolidated Bundle Map Capture & Hydration (_map.md) */}
                     {popoverNodeId === 'part_metadata_scan' && (
                       <div className="dag-popover-section" data-testid="part-metadata-inspector" style={{ marginBottom: '10px' }}>
                         <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span>0b. Preamble Capture &amp; Header (**Generated by Analyzer**)</span>
+                          <span>0b. Bundle Map Capture &amp; JSON Hydration (_map.md)</span>
                           <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#c084fc' }}>
-                            {partMetadataNodeState.verified_parts_count || 0}/{partMetadataNodeState.total_parts || 1} Verified
-                            {Number(partMetadataNodeState.total_preamble_frames_saved || 0) > 0
-                              ? ` · ${partMetadataNodeState.total_preamble_frames_saved}F Saved`
+                            {partMetadataNodeState.verified_parts_count || 0}/{partMetadataNodeState.total_parts || 1} Hydrated
+                            {Number(partMetadataNodeState.map_frames_captured || 0) > 0
+                              ? ` · ${partMetadataNodeState.map_frames_captured}F Map`
                               : ''}
                             {partMetadataNodeState.total_retries ? ` · ${partMetadataNodeState.total_retries} Retries` : ''}
                           </span>
@@ -1954,8 +2015,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                                   <th style={{ padding: '4px 6px' }}>Size</th>
                                   <th style={{ padding: '4px 6px' }}>Lines</th>
                                   <th style={{ padding: '4px 6px' }}>Chars</th>
-                                  <th style={{ padding: '4px 6px' }}>Frames</th>
-                                  <th style={{ padding: '4px 6px' }}>Tries</th>
+                                  <th style={{ padding: '4px 6px' }}>EOF</th>
                                 </tr>
                               </thead>
                               <tbody>
@@ -1968,10 +2028,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                                     <td style={{ padding: '4px 6px', color: '#c9d1d9' }}>{pt.part_size_label || `${pt.part_size_kb ?? 0} KB`}</td>
                                     <td style={{ padding: '4px 6px', color: '#58a6ff' }}>{Number(pt.declared_lines || 0).toLocaleString()}</td>
                                     <td style={{ padding: '4px 6px', color: '#8b949e' }}>{Number(pt.declared_chars || 0).toLocaleString()}</td>
-                                    <td style={{ padding: '4px 6px', color: Number(pt.preamble_frames_saved || 0) > 0 ? '#22d3ee' : '#8b949e' }}>
-                                      {Number(pt.preamble_frames_saved || 0)}F
+                                    <td style={{ padding: '4px 6px', color: '#22d3ee' }}>
+                                      {pt.expected_markdown_lines ? `L${Number(pt.expected_markdown_lines).toLocaleString()}` : '—'}
                                     </td>
-                                    <td style={{ padding: '4px 6px', color: (pt.attempts || 1) > 1 ? '#ffa657' : '#8b949e' }}>{pt.attempts || 1}x</td>
                                   </tr>
                                 ))}
                               </tbody>
@@ -1980,18 +2039,18 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                         ) : (
                           <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
                             {partMetadataNodeState.skipped
-                              ? 'Preamble capture skipped for this run.'
-                              : 'Run Phase 0 (Bundle Detect) to capture initial preamble frames & OCR Analyzer header attributes for every part.'}
+                              ? 'Bundle map capture skipped for this run.'
+                              : 'Run Phase 0 (Bundle & Map Detect) to capture and stitch consolidated `_map.md` once and recreate `map.json` for every part.'}
                           </div>
                         )}
                       </div>
                     )}
 
-                    {/* Dedicated Inspector for Node 0c: ## Directory Structure Files & [Lstart-Lend] Line Ranges */}
+                    {/* Dedicated Inspector for Node 0c: Map directoryStructure Hydration */}
                     {popoverNodeId === 'part_directory_structure' && (
                       <div className="dag-popover-section" data-testid="part-directory-structure-inspector" style={{ marginBottom: '10px' }}>
                         <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span>0c. ## Directory Structure (Files &amp; Line Ranges)</span>
+                          <span>0c. Map Directory Structure (from _map.md)</span>
                           <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#a855f7' }}>
                             {partDirStructNodeState.parts_processed_count || 0}/{partDirStructNodeState.total_parts || 1} Parts ·{' '}
                             {partDirStructNodeState.total_directory_files || 0} Files
@@ -2005,7 +2064,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                                   <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', textAlign: 'left' }}>
                                     <th style={{ padding: '4px 6px' }}>Part</th>
                                     <th style={{ padding: '4px 6px' }}>Dir Files</th>
-                                    <th style={{ padding: '4px 6px' }}>Header</th>
+                                    <th style={{ padding: '4px 6px' }}>Declared</th>
                                     <th style={{ padding: '4px 6px' }}>Ranged</th>
                                     <th style={{ padding: '4px 6px' }}>Match</th>
                                   </tr>
@@ -2046,19 +2105,19 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                           </div>
                         ) : (
                           <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
-                            Parses `## Directory Structure` from each part's preamble frames to extract file names &amp; `[Lstart-Lend]` line bounds.
+                            Hydrates every part's nested <code>directoryStructure</code> (folder paths and <code>[Lstart-Lend]</code> bounds) directly from the consolidated <code>_map.md</code> JSON schema.
                           </div>
                         )}
                       </div>
                     )}
 
-                    {/* Dedicated Inspector for Node 0d: CODESCAN_INDEX Correlation & Stop Gate */}
+                    {/* Dedicated Inspector for Node 0d: Map code_scan_index & CODESCAN_MAP_END Stop Gate */}
                     {popoverNodeId === 'part_codescan_index' && (
                       <div className="dag-popover-section" data-testid="part-codescan-index-inspector" style={{ marginBottom: '10px' }}>
                         <div className="dag-popover-section-title" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span>0d. CODESCAN_INDEX &amp; Stop Gate</span>
+                          <span>0d. Map code_scan_index &amp; CODESCAN_MAP_END Gate</span>
                           <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', color: '#22d3ee' }}>
-                            {partCodescanIdxNodeState.total_preamble_frames_saved || 0}F Saved ·{' '}
+                            {partCodescanIdxNodeState.map_frames_captured || 0}F Map ·{' '}
                             {partCodescanIdxNodeState.total_indexed_files || 0} Files
                           </span>
                         </div>
@@ -2076,7 +2135,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                               color: partCodescanIdxNodeState.stop_gate_active ? '#00ff9d' : '#e3b341',
                             }}
                           >
-                            {partCodescanIdxNodeState.stop_gate_active ? '🛑 STOP GATE ENGAGED: ' : 'ℹ️ '}
+                            {partCodescanIdxNodeState.stop_gate_active ? '🛑 MAP STOP GATE ENGAGED: ' : 'ℹ️ '}
                             {partCodescanIdxNodeState.last_stop_gate_reason}
                           </div>
                         )}
@@ -2086,22 +2145,22 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                               <thead>
                                 <tr style={{ borderBottom: '1px solid var(--border-color)', color: 'var(--text-muted)', textAlign: 'left' }}>
                                   <th style={{ padding: '4px 6px' }}>Part</th>
-                                  <th style={{ padding: '4px 6px' }}>Frames</th>
+                                  <th style={{ padding: '4px 6px' }}>Map Frames</th>
                                   <th style={{ padding: '4px 6px' }}>Dir→Idx</th>
-                                  <th style={{ padding: '4px 6px' }}>End Ln</th>
-                                  <th style={{ padding: '4px 6px' }}>Corr</th>
+                                  <th style={{ padding: '4px 6px' }}>Map End</th>
+                                  <th style={{ padding: '4px 6px' }}>Status</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {partCodescanIdxNodeState.parts_index_summary.map((pt: any) => (
                                   <tr key={`idx_row_${pt.part_number}`} style={{ borderBottom: '1px solid rgba(255,255,255,0.04)' }}>
                                     <td style={{ padding: '4px 6px', color: '#22d3ee', fontWeight: 700 }}>{pt.part_label || `Part ${pt.part_number}`}</td>
-                                    <td style={{ padding: '4px 6px', color: '#f0f6fc' }}>{pt.preamble_frames_saved ?? 0}F</td>
+                                    <td style={{ padding: '4px 6px', color: '#f0f6fc' }}>{pt.map_frames_captured ?? 0}F</td>
                                     <td style={{ padding: '4px 6px', color: '#c9d1d9' }}>
                                       {pt.dir_structure_files_count ?? 0}→{pt.codescan_index_count ?? 0}
                                     </td>
                                     <td style={{ padding: '4px 6px', color: '#58a6ff' }}>
-                                      {pt.codescan_index_end_line > 0 ? `L${pt.codescan_index_end_line}` : '—'}
+                                      {(pt.map_end_line || pt.codescan_index_end_line) > 0 ? `L${pt.map_end_line || pt.codescan_index_end_line}` : '—'}
                                     </td>
                                     <td
                                       style={{
@@ -2124,7 +2183,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                           </div>
                         ) : (
                           <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', padding: '6px 8px', background: 'var(--bg-main)', borderRadius: '6px', border: '1px solid var(--border-color)' }}>
-                            Extracts <code>&lt;!-- CODESCAN_INDEX_START --&gt;</code> ... <code>&lt;!-- CODESCAN_INDEX_END --&gt;</code>, persists preamble frames strictly up to the Stop Gate, and loops (<code>0d ↺ 0b</code>) to the next part.
+                            Hydrates &amp; cross-validates every part's nested <code>code_scan_index</code> from <code>&lt;!-- CODESCAN_MAP_START --&gt;</code> ... <code>&lt;!-- CODESCAN_MAP_END --&gt;</code> in one pass without opening split parts, then hands off to Phase I.
                           </div>
                         )}
                       </div>
