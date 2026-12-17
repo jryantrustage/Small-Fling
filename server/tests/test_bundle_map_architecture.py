@@ -1438,6 +1438,183 @@ def test_p0_single_flight_lock_map_only_open_and_folder_guard(tmp_path, monkeypa
     assert exit_mock.await_count == 0, "Must NOT exit already-open _map.md during P0!"
 
 
+def test_auto_new_project_full_dag_pipeline_and_single_flight_guard(tmp_path, monkeypatch):
+    """
+    Verifies the zero-prompt New Project workflow (`POST /api/projects/auto-create-and-run`):
+      1. Detects bundle name in DAG 0 (`reopen_target_part=False` preserving P0 map-only contract),
+         creates/activates the SQLite project without prompting, opens Part 1, runs Phase I Initialize,
+         and launches Phase II Capture Loop with `auto_chain_enabled=True` (auto-chaining to Phase III).
+      2. Enforces single-flight locking (`already_running`) when a second request arrives concurrently.
+      3. Halts safely without opening a part or starting Phase I/II when Phase 0 detects nothing or errors.
+      4. Auto-creates a project for a single markdown file fallback (no `_map.md`) and still runs P1 -> P2.
+    """
+    import routers.dag_helpers as dh
+    import routers.orchestration as orch
+    from routers.projects import auto_create_project_and_run_full_dag
+    from services import ui_automator_service as uia
+
+    monkeypatch.setattr(db, "DB_PATH", tmp_path / "auto_new_proj.db")
+    db.init_db()
+
+    orig_mp = dict(state.multipart_bundle_state)
+    orig_align = dict(state.latest_alignment_status)
+    orig_loop = bool(getattr(state, "capture_loop_running", False))
+    state.capture_loop_running = False
+
+    try:
+        # 1. Full happy path: P0 (map-only) -> open Part 1 -> Phase I -> Phase II (auto_chain_enabled=True)
+        call_order = []
+
+        async def _fake_p0(**kwargs):
+            call_order.append(("p0", kwargs.get("mode"), bool((kwargs.get("payload") or {}).get("reopen_target_part"))))
+            assert kwargs.get("mode") == "scan_folder"
+            assert bool((kwargs.get("payload") or {}).get("reopen_target_part")) is False
+            await state.activate_or_create_bundle_part_project(
+                part_number=1,
+                file_name="DIXUI_impact_part1.md",
+                bundle_id="bundle_dixui_impact",
+                bundle_name="DIXUI_impact",
+                total_parts=8,
+                broadcast=False,
+            )
+            state.multipart_bundle_state.update({
+                "is_multipart": True,
+                "bundle_id": "bundle_dixui_impact",
+                "base_prefix": "DIXUI_impact",
+                "map_file_name": "DIXUI_impact_map.md",
+                "current_part": 1,
+                "total_parts": 8,
+                "active_file_name": "DIXUI_impact_part1.md",
+                "predetermined_parts": [{"part_number": 1, "file_name": "DIXUI_impact_part1.md"}],
+            })
+            return {
+                "status": "success",
+                "base_prefix": "DIXUI_impact",
+                "map_file_name": "DIXUI_impact_map.md",
+                "predetermined_parts": [{"part_number": 1, "file_name": "DIXUI_impact_part1.md"}],
+                "bundle_totals": {"bundle_name": "DIXUI_impact", "total_parts": 8},
+            }
+
+        async def _fake_open_part(**kwargs):
+            call_order.append(("open_part", kwargs.get("target_part_number"), kwargs.get("target_file_name")))
+            return {"status": "success", "success": True, "opened_file_name": kwargs.get("target_file_name")}
+
+        async def _fake_init(**kwargs):
+            call_order.append(("initialize", kwargs.get("project_id")))
+            return {"status": "success", "group": "initialize", "total_lines": 1200, "verified": True}
+
+        async def _fake_start_loop(payload=None):
+            call_order.append(("start_dag_loop", bool(state.multipart_bundle_state.get("auto_chain_enabled"))))
+            return {"status": "started", "resume_top_line": 1}
+
+        with patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="REAL-PIXEL-8")), \
+             patch.object(dh, "detect_external_display_id", AsyncMock(return_value=8)), \
+             patch.object(dh, "execute_dag_group_markdown_file_change", side_effect=_fake_p0), \
+             patch.object(uia, "open_specific_bundle_part_in_teams", side_effect=_fake_open_part), \
+             patch.object(dh, "execute_dag_group_initialize", side_effect=_fake_init), \
+             patch.object(orch, "start_dag_loop", side_effect=_fake_start_loop), \
+             patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            res = asyncio.run(
+                auto_create_project_and_run_full_dag({"async_run": False, "serial": "REAL-PIXEL-8"})
+            )
+
+        assert res["status"] == "success"
+        assert res["bundle_name"] == "DIXUI_impact"
+        assert res["project"]["bundle_name"] == "DIXUI_impact"
+        assert res["project"]["part_file_name"] == "DIXUI_impact_part1.md"
+        assert [c[0] for c in call_order] == ["p0", "open_part", "initialize", "start_dag_loop"]
+        assert call_order[0] == ("p0", "scan_folder", False)
+        assert call_order[1] == ("open_part", 1, "DIXUI_impact_part1.md")
+        assert call_order[3] == ("start_dag_loop", True)
+
+        # 2. Single-flight lock rejects overlapping concurrent auto-create requests
+        async def _check_concurrent_guard():
+            gate = asyncio.Event()
+            entered = asyncio.Event()
+
+            async def _slow_p0(**kwargs):
+                entered.set()
+                await gate.wait()
+                return {"status": "error", "error": "cancelled_in_test"}
+
+            with patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="REAL-PIXEL-8")), \
+                 patch.object(dh, "detect_external_display_id", AsyncMock(return_value=8)), \
+                 patch.object(dh, "execute_dag_group_markdown_file_change", side_effect=_slow_p0), \
+                 patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+                t1 = asyncio.create_task(
+                    auto_create_project_and_run_full_dag({"async_run": False, "serial": "REAL-PIXEL-8"})
+                )
+                await entered.wait()
+                dup = await auto_create_project_and_run_full_dag({"async_run": True, "serial": "REAL-PIXEL-8"})
+                gate.set()
+                await t1
+                return dup
+
+        dup_res = asyncio.run(_check_concurrent_guard())
+        assert dup_res["status"] == "already_running"
+        assert dup_res["running"] is True
+
+        # 3. Halt safely if Phase 0 detects NO bundle/file (never touch open_part / init / capture loop)
+        open_mock = AsyncMock()
+        init_mock = AsyncMock()
+        loop_mock = AsyncMock()
+        state.multipart_bundle_state.clear()
+        state.latest_alignment_status.clear()
+        with patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="REAL-PIXEL-8")), \
+             patch.object(dh, "detect_external_display_id", AsyncMock(return_value=8)), \
+             patch.object(dh, "execute_dag_group_markdown_file_change", AsyncMock(return_value={
+                 "status": "success",
+                 "base_prefix": "",
+                 "map_file_name": "",
+                 "opened_file_name": "",
+                 "predetermined_parts": [],
+                 "bundle_totals": {},
+             })), \
+             patch.object(uia, "open_specific_bundle_part_in_teams", open_mock), \
+             patch.object(dh, "execute_dag_group_initialize", init_mock), \
+             patch.object(orch, "start_dag_loop", loop_mock), \
+             patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            empty_res = asyncio.run(
+                auto_create_project_and_run_full_dag({"async_run": False, "serial": "REAL-PIXEL-8"})
+            )
+        assert empty_res["status"] == "error"
+        assert empty_res["stage"] == "detect_and_create"
+        assert open_mock.await_count == 0
+        assert init_mock.await_count == 0
+        assert loop_mock.await_count == 0
+
+        # 4. Single-file fallback (no _map.md, single standalone .md detected) auto-creates SQLite project & runs P1 -> P2
+        init_single = AsyncMock(return_value={"status": "success", "total_lines": 250, "verified": True})
+        loop_single = AsyncMock(return_value={"status": "started", "resume_top_line": 1})
+        with patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="mock_dev")), \
+             patch.object(dh, "execute_dag_group_markdown_file_change", AsyncMock(return_value={
+                 "status": "success",
+                 "base_prefix": "StandaloneGuide",
+                 "map_file_name": "",
+                 "opened_file_name": "StandaloneGuide.md",
+                 "predetermined_parts": [],
+                 "bundle_totals": {},
+             })), \
+             patch.object(dh, "execute_dag_group_initialize", init_single), \
+             patch.object(orch, "start_dag_loop", loop_single), \
+             patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+            single_res = asyncio.run(
+                auto_create_project_and_run_full_dag({"async_run": False, "serial": "mock_dev"})
+            )
+        assert single_res["status"] == "success"
+        assert single_res["bundle_name"] == "StandaloneGuide"
+        assert single_res["project"]["part_file_name"] == "StandaloneGuide.md"
+        assert init_single.await_count == 1
+        assert loop_single.await_count == 1
+    finally:
+        state.capture_loop_running = orig_loop
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
+        state.latest_alignment_status.clear()
+        state.latest_alignment_status.update(orig_align)
+
+
+
 
 
 

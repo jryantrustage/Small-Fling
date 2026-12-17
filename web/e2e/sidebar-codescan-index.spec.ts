@@ -1011,4 +1011,82 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
     await expect(page.getByTestId('bundle-map-inspector-workspace')).toBeVisible({ timeout: 10000 });
     await expect(page.getByTestId('bundle-map-inspector-title')).toHaveText('InsuranceApp_impact_map.md');
   });
+
+  test('clicking + New skips Create New Project modal and auto-detects bundle to run full DAG pipeline', async ({ page }) => {
+    const autoRunRequests: Array<Record<string, any>> = [];
+    let legacyCreateProjectCalled = false;
+
+    await page.routeWebSocket('**/ws', ws => {
+      ws.onMessage(() => {});
+    });
+    await page.route('**/api/**', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', frames: [], lines: [], total_lines: 0 }),
+      });
+    });
+    await page.route('**/api/projects', async route => {
+      if (route.request().method() === 'POST') {
+        legacyCreateProjectCalled = true;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([]) });
+    });
+    await page.route('**/api/projects/active', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(null) });
+    });
+    await page.route('**/api/projects/auto-create-and-run', async route => {
+      const body = route.request().postDataJSON?.() ?? {};
+      autoRunRequests.push(body);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'started',
+          pipeline: 'auto_new_project_full_dag',
+          running: true,
+          stages: ['markdown_file_change', 'open_part', 'initialize', 'capture_entire_markdown', 'post_capture_analyzer'],
+          message: 'Auto-detecting bundle name, creating project, and launching full DAG pipeline (P0 -> P1 -> P2 -> P3)...',
+        }),
+      });
+    });
+    await page.route('**/api/device/info', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ active_serial: 'PIXEL8-E2E', active_model: 'pixel_8' }),
+      });
+    });
+    await page.route('**/api/dag/status', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ running: false, auto_pipeline_running: autoRunRequests.length > 0, dag: { nodes: {}, groups: {} } }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+    const collapsedRail = page.getByTestId('projects-collapsed-rail');
+    if (await collapsedRail.isVisible().catch(() => false)) {
+      await collapsedRail.click();
+    }
+
+    const newBtn = page.getByTestId('sidebar-new-project-btn');
+    await expect(newBtn).toBeVisible({ timeout: 10000 });
+    await newBtn.click();
+
+    // Must NOT open any "Create New Project" modal dialog or prompt for a project name
+    await expect(page.getByText('Create New Project')).toHaveCount(0);
+    await expect(page.getByPlaceholder('e.g. Small-Fling Core')).toHaveCount(0);
+
+    // Must immediately dispatch POST /api/projects/auto-create-and-run with async_run: true
+    await expect.poll(() => autoRunRequests.length, { timeout: 5000 }).toBe(1);
+    expect(autoRunRequests[0]).toMatchObject({
+      async_run: true,
+      serial: 'PIXEL8-E2E',
+    });
+    expect(legacyCreateProjectCalled).toBe(false);
+  });
 });

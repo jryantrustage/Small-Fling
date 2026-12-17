@@ -110,6 +110,8 @@ async def get_dag_status():
             "capture_telemetry": state.latest_telemetry.get("capture_telemetry", {}),
             "loop_diagnosis": diag,
             "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
+            "p0_running": is_p0_group_running(),
+            "auto_pipeline_running": is_full_pipeline_running(),
         }
     return await asyncio.to_thread(_build_dag_status_sync)
 @router.get("/api/dag/file-markers/current")
@@ -290,6 +292,7 @@ async def delete_dag_edge(edge_id: str):
 async def abort_running_node(target_node_id: Optional[str] = None, reason: str = "Operation aborted") -> Optional[str]:
     global _current_running_node_task, _current_running_node_id, capture_loop_task
     aborted_node, curr_task = None, asyncio.current_task()
+    cancel_full_pipeline_if_running()
     if getattr(state, "capture_loop_running", False):
         state.capture_loop_running = False
         state.latest_telemetry["is_pacing"] = False
@@ -433,6 +436,7 @@ async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
 @router.post("/api/dag/loop/stop")
 async def stop_dag_loop():
     global capture_loop_task
+    cancel_full_pipeline_if_running()
     if getattr(state, "capture_loop_running", False):
         state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason="Stopped manually by user via Stop Loop button")
     state.capture_loop_running = False

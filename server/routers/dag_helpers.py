@@ -1197,12 +1197,39 @@ async def align_viewport_for_auto_resume(
 _P0_GROUP_LOCK = asyncio.Lock()
 _P0_RUNNING_TASK: Optional[asyncio.Task] = None
 
+# Single-flight concurrency guard for Zero-Prompt Auto New Project -> Full DAG Pipeline (P0 -> P1 -> P2 -> P3)
+_FULL_PIPELINE_LOCK = asyncio.Lock()
+_FULL_PIPELINE_TASK: Optional[asyncio.Task] = None
+_FULL_PIPELINE_CANCEL_REQUESTED: bool = False
+
 
 def is_p0_group_running() -> bool:
     return bool(
         _P0_GROUP_LOCK.locked()
         or (_P0_RUNNING_TASK is not None and not _P0_RUNNING_TASK.done())
     )
+
+
+def is_full_pipeline_running() -> bool:
+    return bool(
+        _FULL_PIPELINE_LOCK.locked()
+        or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
+        or is_p0_group_running()
+        or bool(getattr(state, "capture_loop_running", False))
+    )
+
+
+def cancel_full_pipeline_if_running() -> bool:
+    """Signals any active auto-create full DAG pipeline to halt between phases and cancels its wrapper task."""
+    global _FULL_PIPELINE_CANCEL_REQUESTED, _FULL_PIPELINE_TASK
+    cancelled = False
+    if _FULL_PIPELINE_LOCK.locked() or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done()):
+        _FULL_PIPELINE_CANCEL_REQUESTED = True
+        curr_task = asyncio.current_task()
+        if _FULL_PIPELINE_TASK is not None and _FULL_PIPELINE_TASK is not curr_task and not _FULL_PIPELINE_TASK.done():
+            _FULL_PIPELINE_TASK.cancel()
+            cancelled = True
+    return cancelled
 
 
 def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
@@ -1229,6 +1256,465 @@ def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
         "running": True,
         "message": "Phase 0 Bundle & Map Detect started in background (single-flight).",
     }
+
+
+def launch_auto_new_project_full_pipeline_background(**kwargs: Any) -> Dict[str, Any]:
+    """Starts the zero-prompt auto-detect bundle -> create project -> full DAG (P0->P1->P2->P3) pipeline in background."""
+    global _FULL_PIPELINE_TASK, _FULL_PIPELINE_CANCEL_REQUESTED
+    if is_full_pipeline_running():
+        return {
+            "status": "already_running",
+            "pipeline": "auto_new_project_full_dag",
+            "running": True,
+            "message": "A DAG pipeline or capture loop is already running — follow live progress in the DAG ribbon.",
+        }
+
+    _FULL_PIPELINE_CANCEL_REQUESTED = False
+
+    async def _runner() -> None:
+        try:
+            await execute_auto_new_project_full_pipeline(**kwargs)
+        except asyncio.CancelledError:
+            print("[launch_auto_new_project_full_pipeline_background] Auto full DAG pipeline cancelled.")
+        except Exception as bg_err:
+            print(f"[launch_auto_new_project_full_pipeline_background] Unhandled auto pipeline error: {bg_err}")
+
+    _FULL_PIPELINE_TASK = asyncio.create_task(_runner(), name="auto_new_project_full_pipeline")
+    return {
+        "status": "started",
+        "pipeline": "auto_new_project_full_dag",
+        "running": True,
+        "stages": [
+            "markdown_file_change",
+            "open_part",
+            "initialize",
+            "capture_entire_markdown",
+            "post_capture_analyzer",
+        ],
+        "message": "Auto-detecting bundle name, creating project, and launching full DAG pipeline (P0 -> P1 -> P2 -> P3)...",
+    }
+
+
+async def execute_auto_new_project_full_pipeline(
+    serial: Optional[str] = None,
+    display_id: Optional[int] = None,
+    headless_mode: Optional[bool] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Zero-prompt New Project & Full DAG Orchestrator:
+      1. Auto-detects the active bundle name & consolidated `_map.md` (or single markdown file) on the device.
+      2. Runs DAG Group 0 (`markdown_file_change` -> `part_metadata_scan` -> `part_directory_structure` ->
+         `part_codescan_index`) strictly on `_map.md` to hydrate & create the new bundle project(s) in SQLite.
+      3. Opens the target split part (`_part1.md`, or first uncompleted part) in Fullscreen + Edit + Dark Mode.
+      4. Runs DAG Group 1 (`initialize`: `init_end` EOF calibration -> `reset_home` Line 1 verification).
+      5. Starts DAG Group 2 (`capture_entire_markdown` continuous loop) with `auto_chain_enabled=True`, which
+         automatically progresses through Parts 1..N via `switch_next` and chains into DAG Group 3
+         (`post_capture_analyzer`: `markdown_tag_parser` -> `ast_compiler_validator` -> `sandbox_ide`) upon completion.
+    """
+    global _FULL_PIPELINE_CANCEL_REQUESTED
+    payload = dict(payload or {})
+
+    if _FULL_PIPELINE_LOCK.locked() or is_p0_group_running() or bool(getattr(state, "capture_loop_running", False)):
+        return {
+            "status": "already_running",
+            "pipeline": "auto_new_project_full_dag",
+            "running": True,
+            "message": "A DAG pipeline or capture loop is already running — skipping duplicate launch.",
+        }
+
+    async with _FULL_PIPELINE_LOCK:
+        _FULL_PIPELINE_CANCEL_REQUESTED = False
+        from services.ui_automator_service import open_specific_bundle_part_in_teams
+
+        async def _emit_pipeline_status(
+            stage: str,
+            status_val: str,
+            percent: int,
+            message: str,
+            extra: Optional[Dict[str, Any]] = None,
+        ) -> None:
+            state.latest_telemetry["status_message"] = message
+            ws_msg: Dict[str, Any] = {
+                "type": "auto_new_project_pipeline_status",
+                "pipeline": "auto_new_project_full_dag",
+                "stage": stage,
+                "status": status_val,
+                "percent": percent,
+                "message": message,
+                "dag": state.dag_state,
+                "telemetry": state.latest_telemetry,
+            }
+            if extra:
+                ws_msg.update(extra)
+            try:
+                await state.ws_manager.broadcast(ws_msg)
+            except Exception:
+                pass
+
+        has_offline_map_input = any(
+            payload.get(k) is not None
+            for k in ("map_schema", "map_markdown", "map_markdowns", "map_file_path", "map_file_paths")
+        )
+        active_serial = await get_active_adb_serial(serial or payload.get("serial"))
+        if not active_serial and not has_offline_map_input:
+            err_msg = "No active Android device connected — connect a device to auto-detect bundle & run full DAG pipeline."
+            await emit_dag_telemetry_event(
+                category="ERROR",
+                message=f"❌ Auto New Project failed: {err_msg}",
+                dag="markdown_file_change",
+                level="error",
+            )
+            await _emit_pipeline_status("device_check", "error", 0, err_msg, {"error": err_msg})
+            return {"status": "error", "stage": "device_check", "error": err_msg, "message": err_msg}
+
+        disp_id = display_id
+        if disp_id is None and active_serial and "mock" not in str(active_serial).lower():
+            disp_id = await detect_external_display_id(active_serial)
+
+        if headless_mode is not None:
+            state.headless_mode = state.dag_state["headless_mode"] = bool(headless_mode)
+
+        # Guarantee multi-part auto-chaining is ON so Parts 1..N -> Phase III run start-to-finish
+        state.multipart_bundle_state["auto_chain_enabled"] = True
+
+        await emit_dag_telemetry_event(
+            category="SYSTEM",
+            message="🚀 Auto New Project: Detecting bundle name & creating project without prompting — running full DAG pipeline (P0 -> P1 -> P2 -> P3)...",
+            dag="markdown_file_change",
+            serial=active_serial,
+        )
+        await _emit_pipeline_status(
+            "detect_and_create",
+            "running",
+            10,
+            "Auto-detecting bundle name & running Phase 0 (_map.md capture & hydration)...",
+        )
+
+        # Stage 0: Run DAG Group 0 strictly on `_map.md` (reopen_target_part=False preserves P0 map-only contract)
+        p0_payload = dict(payload)
+        p0_payload["reopen_target_part"] = False
+        p0_payload["inspect_part_contents"] = True
+        p0_res = await execute_dag_group_markdown_file_change(
+            serial=active_serial,
+            display_id=disp_id,
+            mode="scan_folder",
+            reopen_editor=False,
+            force_rescan=True,
+            handoff_to_init=False,
+            handoff_to_phase3=True,
+            payload=p0_payload,
+        )
+
+        if _FULL_PIPELINE_CANCEL_REQUESTED:
+            msg = "Auto New Project pipeline cancelled during Phase 0."
+            await _emit_pipeline_status("cancelled", "cancelled", 25, msg)
+            return {"status": "cancelled", "stage": "markdown_file_change", "message": msg, "p0": p0_res}
+
+        if p0_res.get("status") in ("error", "already_running"):
+            err_msg = str(p0_res.get("error") or p0_res.get("message") or "Phase 0 bundle detection failed")
+            await emit_dag_telemetry_event(
+                category="ERROR",
+                message=f"❌ Auto New Project halted in Phase 0: {err_msg}",
+                dag="markdown_file_change",
+                level="error",
+                serial=active_serial,
+            )
+            await _emit_pipeline_status("markdown_file_change", "error", 20, err_msg, {"error": err_msg, "p0": p0_res})
+            return {"status": "error", "stage": "markdown_file_change", "error": err_msg, "p0": p0_res}
+
+        # Verify bundle / markdown file was freshly detected by THIS Phase 0 run
+        # (strictly inspect `p0_res` first — NEVER fall back to an unrelated stale active project in SQLite!)
+        detected_parts = list(p0_res.get("predetermined_parts") or [])
+        p0_totals = dict(p0_res.get("bundle_totals") or {})
+        detected_bundle_name = str(
+            p0_res.get("base_prefix")
+            or p0_totals.get("bundle_name")
+            or p0_res.get("folder_name")
+            or ""
+        ).strip()
+        detected_file_name = str(
+            p0_res.get("opened_file_name")
+            or (detected_parts[0].get("file_name") if detected_parts else "")
+            or ""
+        ).strip()
+        detected_map_name = str(p0_res.get("map_file_name") or "").strip()
+
+        if not detected_parts and not detected_bundle_name and not detected_file_name and not detected_map_name:
+            err_msg = (
+                "Could not auto-detect a bundle or markdown file on the connected display. "
+                "Open a bundle folder or _map.md in Teams and try again."
+            )
+            await emit_dag_telemetry_event(
+                category="ERROR",
+                message=f"❌ Auto New Project halted: {err_msg}",
+                dag="markdown_file_change",
+                level="error",
+                serial=active_serial,
+            )
+            await _emit_pipeline_status("detect_and_create", "error", 25, err_msg, {"error": err_msg, "p0": p0_res})
+            return {"status": "error", "stage": "detect_and_create", "error": err_msg, "p0": p0_res}
+
+        mp_state = state.sync_multipart_state_from_alignment(prefer_active_project=True)
+
+        active_proj = db.get_active_project()
+        expected_ref = detected_bundle_name or detected_file_name or detected_map_name
+        active_matches = bool(
+            active_proj
+            and expected_ref
+            and state._identifiers_match_same_bundle(
+                expected_ref,
+                active_proj.get("bundle_name")
+                or active_proj.get("part_file_name")
+                or active_proj.get("name")
+                or "",
+            )
+        )
+        if not active_proj or not active_matches:
+            # Single-file markdown fallback (no `_map.md` & no `_part#.md`): auto-create & activate without prompting
+            fallback_fn = detected_file_name or (
+                f"{detected_bundle_name}.md"
+                if detected_bundle_name and not detected_bundle_name.lower().endswith(".md")
+                else detected_bundle_name
+            )
+            fallback_bundle = detected_bundle_name or re.sub(r"\.(md|markdown)$", "", fallback_fn, flags=re.IGNORECASE)
+            fallback_bid = f"bundle_{re.sub(r'[^a-z0-9]+', '_', fallback_bundle.lower()).strip('_') or 'project'}"
+            await state.activate_or_create_bundle_part_project(
+                part_number=1,
+                file_name=fallback_fn,
+                bundle_id=fallback_bid,
+                bundle_name=fallback_bundle,
+                total_parts=max(1, len(detected_parts)),
+                broadcast=True,
+            )
+            active_proj = db.get_active_project()
+
+        updated_projects = db.get_projects()
+        mp_state = state.sync_multipart_state_from_alignment(prefer_active_project=True)
+        resolved_bundle_name = str(
+            (active_proj or {}).get("bundle_name")
+            or detected_bundle_name
+            or (active_proj or {}).get("name")
+            or "Bundle"
+        ).strip()
+        target_part = int((active_proj or {}).get("part_number") or mp_state.get("current_part") or 1)
+        target_total_parts = int((active_proj or {}).get("total_parts") or mp_state.get("total_parts") or max(1, len(detected_parts)))
+        target_fn = str(
+            (active_proj or {}).get("part_file_name")
+            or mp_state.get("active_file_name")
+            or detected_file_name
+            or ""
+        ).strip()
+        target_stack = str((active_proj or {}).get("tech_stack_folder") or mp_state.get("active_tech_stack_folder") or "").strip() or None
+        target_stack_part = int((active_proj or {}).get("stack_part_number") or 0) or None
+
+        if active_proj:
+            await state.ws_manager.broadcast({
+                "type": "project_updated",
+                "project": active_proj,
+                "projects": updated_projects,
+            })
+
+        await emit_dag_telemetry_event(
+            category="SYSTEM",
+            message=(
+                f"✅ Project '{resolved_bundle_name}' auto-created/activated "
+                f"(Part {target_part}/{target_total_parts}: {target_fn or resolved_bundle_name}). "
+                f"Proceeding automatically to Phase I -> Phase II -> Phase III..."
+            ),
+            dag="markdown_file_change",
+            level="success",
+            serial=active_serial,
+        )
+        await _emit_pipeline_status(
+            "project_created",
+            "running",
+            35,
+            f"Project '{resolved_bundle_name}' ready (MD {target_part}/{target_total_parts}) — opening target part for Phase I...",
+            {
+                "bundle_name": resolved_bundle_name,
+                "project": active_proj,
+                "projects": updated_projects,
+                "multipart_state": mp_state,
+            },
+        )
+
+        # Stage 0 -> Stage 1 Handoff: Open target split part (`_part1.md`) in Teams Editor
+        # (P0 stayed strictly on `_map.md`; now we open Part 1 so Phase I calibrates Part 1!)
+        open_part_res: Optional[Dict[str, Any]] = None
+        is_mock_dev = not active_serial or "mock" in str(active_serial).lower()
+        if not is_mock_dev:
+            if _FULL_PIPELINE_CANCEL_REQUESTED:
+                msg = "Auto New Project pipeline cancelled before opening target part."
+                await _emit_pipeline_status("cancelled", "cancelled", 40, msg)
+                return {"status": "cancelled", "stage": "open_part", "message": msg, "project": active_proj}
+
+            await _emit_pipeline_status(
+                "open_part",
+                "running",
+                45,
+                f"Opening {target_fn or f'Part {target_part}'} in Fullscreen + Edit + Dark Mode...",
+            )
+            open_part_res = await open_specific_bundle_part_in_teams(
+                serial=active_serial,
+                display_id=disp_id,
+                target_part_number=target_part,
+                target_file_name=target_fn or None,
+                base_prefix=resolved_bundle_name or None,
+                ensure_editor_ready=True,
+                tech_stack_folder=target_stack,
+                stack_part_number=target_stack_part if target_stack else None,
+            )
+            if open_part_res.get("status") not in ("success", "mock"):
+                err_msg = str(
+                    open_part_res.get("message")
+                    or open_part_res.get("error")
+                    or f"Failed to open target part '{target_fn or target_part}' in Teams before Phase I"
+                )
+                await emit_dag_telemetry_event(
+                    category="ERROR",
+                    message=f"❌ Auto New Project halted opening Part {target_part}: {err_msg}",
+                    dag="markdown_file_change",
+                    level="error",
+                    serial=active_serial,
+                )
+                await _emit_pipeline_status(
+                    "open_part",
+                    "error",
+                    45,
+                    err_msg,
+                    {"error": err_msg, "open_part": open_part_res, "project": active_proj},
+                )
+                return {
+                    "status": "error",
+                    "stage": "open_part",
+                    "error": err_msg,
+                    "bundle_name": resolved_bundle_name,
+                    "project": active_proj,
+                    "p0": p0_res,
+                    "open_part": open_part_res,
+                }
+        else:
+            open_part_res = {
+                "status": "mock",
+                "success": True,
+                "part_number": target_part,
+                "opened_file_name": target_fn or f"{resolved_bundle_name}_part{target_part}.md",
+            }
+
+        if _FULL_PIPELINE_CANCEL_REQUESTED:
+            msg = "Auto New Project pipeline cancelled before Phase I Initialize."
+            await _emit_pipeline_status("cancelled", "cancelled", 55, msg)
+            return {"status": "cancelled", "stage": "initialize", "message": msg, "project": active_proj}
+
+        # Stage 1: DAG Group 1 (Initialize: EOF Ctrl+End & Return to Line 1)
+        if not state.captured_frames and not state.document_lines:
+            if "initialize" in state.dag_state.get("groups", {}):
+                state.dag_state["groups"]["initialize"]["status"] = "idle"
+            if "init_end" in state.dag_state.get("nodes", {}):
+                state.dag_state["nodes"]["init_end"]["status"] = "idle"
+                state.dag_state["nodes"]["init_end"]["total_lines"] = 0
+            if "reset_home" in state.dag_state.get("nodes", {}):
+                state.dag_state["nodes"]["reset_home"]["status"] = "idle"
+                state.dag_state["nodes"]["reset_home"]["verified"] = False
+
+        await _emit_pipeline_status(
+            "initialize",
+            "running",
+            65,
+            f"Running Phase I Initialize on {target_fn or resolved_bundle_name} (Ctrl+End EOF & Reset Home)...",
+        )
+        init_res = await execute_dag_group_initialize(
+            serial=active_serial,
+            project_id=(active_proj or {}).get("id"),
+            force_reset=False,
+        )
+        if init_res.get("status") in ("error", "failed"):
+            err_msg = str(init_res.get("error") or init_res.get("message") or "Phase I Initialize failed")
+            await emit_dag_telemetry_event(
+                category="ERROR",
+                message=f"❌ Auto New Project halted in Phase I: {err_msg}",
+                dag="initialize",
+                level="error",
+                serial=active_serial,
+            )
+            await _emit_pipeline_status(
+                "initialize",
+                "error",
+                65,
+                err_msg,
+                {"error": err_msg, "initialize": init_res, "project": active_proj},
+            )
+            return {
+                "status": "error",
+                "stage": "initialize",
+                "error": err_msg,
+                "bundle_name": resolved_bundle_name,
+                "project": active_proj,
+                "p0": p0_res,
+                "open_part": open_part_res,
+                "initialize": init_res,
+            }
+
+        if _FULL_PIPELINE_CANCEL_REQUESTED:
+            msg = "Auto New Project pipeline cancelled before Phase II Capture Loop."
+            await _emit_pipeline_status("cancelled", "cancelled", 80, msg)
+            return {"status": "cancelled", "stage": "capture_entire_markdown", "message": msg, "project": active_proj}
+
+        # Stage 2 & Stage 3: Launch continuous DAG Group 2 Capture Loop (auto-chains Parts 1..N -> Phase III Analyzer & Sandbox)
+        state.multipart_bundle_state["auto_chain_enabled"] = True
+        await _emit_pipeline_status(
+            "capture_entire_markdown",
+            "running",
+            85,
+            f"Phase I complete — launching Phase II Capture & OCR Loop (auto-chaining {target_total_parts} part(s) -> Phase III Analyzer)...",
+        )
+
+        start_loop_fn = _get_orch_attr("start_dag_loop", None)
+        if start_loop_fn is None:
+            from routers.orchestration import start_dag_loop as start_loop_fn
+        loop_payload: Dict[str, Any] = {
+            "serial": active_serial,
+            "headless_mode": bool(getattr(state, "headless_mode", False)),
+        }
+        loop_res = await start_loop_fn(loop_payload)
+
+        done_msg = (
+            f"🚀 Full DAG Pipeline active for '{resolved_bundle_name}' "
+            f"(P0 ✔ -> Part {target_part}/{target_total_parts} -> P1 ✔ -> P2 Loop Running -> P3 Auto-Chain ON)"
+        )
+        await emit_dag_telemetry_event(
+            category="SYSTEM",
+            message=done_msg,
+            dag="capture_entire_markdown",
+            level="success",
+            serial=active_serial,
+        )
+        await _emit_pipeline_status(
+            "pipeline_running",
+            "completed",
+            100,
+            done_msg,
+            {
+                "bundle_name": resolved_bundle_name,
+                "project": db.get_active_project() or active_proj,
+                "projects": db.get_projects(),
+                "capture_loop": loop_res,
+            },
+        )
+        return {
+            "status": "success",
+            "pipeline": "auto_new_project_full_dag",
+            "bundle_name": resolved_bundle_name,
+            "project": db.get_active_project() or active_proj,
+            "projects": db.get_projects(),
+            "multipart_state": state.sync_multipart_state_from_alignment(prefer_active_project=True),
+            "p0": p0_res,
+            "open_part": open_part_res,
+            "initialize": init_res,
+            "capture_loop": loop_res,
+            "message": done_msg,
+        }
 
 
 async def execute_dag_group_markdown_file_change(

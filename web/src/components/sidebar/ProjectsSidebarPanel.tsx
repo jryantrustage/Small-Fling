@@ -44,6 +44,7 @@ interface ProjectsSidebarPanelProps {
   isExportingMarkdown: boolean;
   isExportingProject: boolean;
   isScanningFolderBundle: boolean;
+  isAutoCreatingProject?: boolean;
   deletingProjectId: string | null;
   verifyingCodescanProjectId: string | null;
   onCollapseSidebar: () => void;
@@ -111,6 +112,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   isExportingMarkdown,
   isExportingProject,
   isScanningFolderBundle,
+  isAutoCreatingProject = false,
   deletingProjectId,
   verifyingCodescanProjectId,
   onCollapseSidebar,
@@ -165,11 +167,13 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             <button
               type="button"
               className="sidebar-pill-btn accent-emerald"
+              data-testid="sidebar-new-project-btn"
               onClick={onOpenNewProject}
-              title="Create new project"
+              disabled={isAutoCreatingProject || isScanningFolderBundle}
+              title="Auto-detect bundle name, create project without prompting, and run full DAG pipeline (P0 → P1 → P2 → P3)"
             >
               <Plus size={11} />
-              <span>New</span>
+              <span>{isAutoCreatingProject ? 'Starting...' : 'New'}</span>
             </button>
             <button
               type="button"

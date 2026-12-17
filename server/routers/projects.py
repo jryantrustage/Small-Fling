@@ -553,6 +553,41 @@ async def create_project(req: ProjectCreateRequest):
     # Initialization and description detection will run on first 'Run Loop'.
     return new_proj
 
+
+@router.post("/api/projects/auto-create-and-run")
+async def auto_create_project_and_run_full_dag(payload: Optional[Dict[str, Any]] = None):
+    """
+    Zero-prompt New Project workflow:
+    Auto-detects the active bundle name on the connected Android/Teams display, creates/activates
+    the bundle project without prompting, and automatically runs the full DAG pipeline from start
+    to finish (DAG 0 _map.md capture & hydration -> open Part 1 -> DAG 1 Initialize -> DAG 2
+    Continuous Capture & OCR across Parts 1..N -> DAG 3 Post-Capture Analyzer & Sandbox).
+    """
+    from routers.dag_helpers import (
+        execute_auto_new_project_full_pipeline,
+        is_full_pipeline_running,
+        launch_auto_new_project_full_pipeline_background,
+    )
+
+    body = dict(payload or {})
+    if is_full_pipeline_running():
+        return {
+            "status": "already_running",
+            "pipeline": "auto_new_project_full_dag",
+            "running": True,
+            "message": "A DAG pipeline or capture loop is already running — follow live progress in the DAG ribbon.",
+        }
+
+    run_kwargs = dict(
+        serial=body.get("serial"),
+        display_id=body.get("display_id"),
+        headless_mode=body.get("headless_mode") if "headless_mode" in body else None,
+        payload=body,
+    )
+    if bool(body.get("async_run", True)):
+        return launch_auto_new_project_full_pipeline_background(**run_kwargs)
+    return await execute_auto_new_project_full_pipeline(**run_kwargs)
+
 @router.get("/api/projects/{project_id}/device-settings")
 async def get_project_device_settings(project_id: str):
     proj = db.get_project(project_id)

@@ -272,6 +272,9 @@ export interface DagStatusData {
   };
   active_node: string;
   loop_running?: boolean;
+  capture_loop_running?: boolean;
+  p0_running?: boolean;
+  auto_pipeline_running?: boolean;
   loop_diagnosis?: LoopDiagnosisData;
   current_scan_page?: CurrentScanPageDetails | null;
   active_file_marker?: ActiveFileMarkerDetails | null;

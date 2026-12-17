@@ -86,8 +86,7 @@ function AppContent() {
   const [projects, setProjects] = useState<ProjectData[]>([]);
   const [activeProject, setActiveProject] = useState<ProjectData | null>(null);
   const [_isSidebarOpen, _setIsSidebarOpen] = useState(false);
-  const [showNewProjectModal, setShowNewProjectModal] = useState(false);
-  const [newProject, setNewProject] = useState({ name: '', desc: '', target: 0, deviceProfileId: 'auto', lockDevice: true });
+  const [isAutoCreatingProject, setIsAutoCreatingProject] = useState<boolean>(false);
   const [projectInitProgress, setProjectInitProgress] = useState<{
     active: boolean;
     percent: number;
@@ -593,15 +592,6 @@ function AppContent() {
   const [isTransitioningNextPart, setIsTransitioningNextPart] = useState<boolean>(false);
   const [isScanningFolderBundle, setIsScanningFolderBundle] = useState<boolean>(false);
   const [isDagP0Active, setIsDagP0Active] = useState<boolean>(false);
-  const [startupProjectName, setStartupProjectName] = useState<string>('');
-  const [startupNameTouched, setStartupNameTouched] = useState<boolean>(false);
-
-  // Auto-fill startup project name when alignment detects a filename on the live mobile screen
-  useEffect(() => {
-    if (!activeProject && !startupNameTouched && alignmentData?.file_name) {
-      setStartupProjectName(alignmentData.file_name);
-    }
-  }, [activeProject, startupNameTouched, alignmentData?.file_name]);
 
   const handleToggleHeadlessMode = async () => {
     try {
@@ -638,9 +628,6 @@ function AppContent() {
         const d = await res.json();
         if (d.alignment) setAlignmentData(d.alignment);
         if (d.multipart_state) setMultipartState(d.multipart_state);
-        if (d.detected_file_name && !startupNameTouched) {
-          setStartupProjectName(d.detected_file_name);
-        }
         setStreamKey(Date.now());
       }
     } catch (e) {
@@ -1106,7 +1093,10 @@ function AppContent() {
           return Boolean(n && (n.is_active || n.status === 'active' || n.status === 'running'));
         }
       );
-      setIsDagP0Active(Boolean(mfcGrpSt === 'active' || mfcGrpSt === 'running' || p0NodeActive));
+      setIsDagP0Active(Boolean(mfcGrpSt === 'active' || mfcGrpSt === 'running' || p0NodeActive || status.p0_running));
+    }
+    if (typeof status?.auto_pipeline_running === 'boolean') {
+      setIsAutoCreatingProject(status.auto_pipeline_running && !status.capture_loop_running);
     }
   }, [syncAutoExpandFromDag]);
 
@@ -2262,59 +2252,106 @@ function AppContent() {
   };
 
   const isCreatingProjectRef = useRef(false);
-  const handleCreateProject = async (overrideName?: string, autoStartLoop?: boolean) => {
-    if (isCreatingProjectRef.current) return;
-    const projName = (typeof overrideName === 'string' ? overrideName : newProject.name).trim();
-    if (!projName) return;
+  const handleAutoCreateProjectAndRunFullDag = async (options?: { headlessMode?: boolean }) => {
+    if (isCreatingProjectRef.current || isAutoCreatingProject) return;
     isCreatingProjectRef.current = true;
-
+    setIsAutoCreatingProject(true);
+    setSelectedBundleMap(null);
     setInspectorMode('live');
     setOcrInspectImageId('');
     setShowDag(true);
     setSelectedDag('all');
-    setProjectInitProgress(null);
-    addTelemetryEvent('SYSTEM', `Created project "${projName}" (Ready to run loop)`, null, 'initialize');
-    setShowNewProjectModal(false);
+    setProjectInitProgress({
+      active: true,
+      percent: 10,
+      stage: 'Auto-detecting bundle name & launching full DAG pipeline (P0 → P1 → P2 → P3)...',
+      status: 'running',
+    });
 
     try {
-      const selectedProf = deviceProfiles.find(p => p.id === newProject.deviceProfileId);
-      const payload: any = {
-        name: projName,
-        description: newProject.desc || (alignmentData?.file_name ? `File: ${alignmentData.file_name}` : ''),
-        target_total_lines: newProject.target,
-        lock_device: newProject.lockDevice
-      };
-      if (selectedProf && selectedProf.id !== 'auto') {
-        payload.device_model = selectedProf.model_name || selectedProf.id;
-        payload.device_name = selectedProf.display_name || selectedProf.name;
-        payload.target_dpi = selectedProf.target_dpi;
-        payload.display_width = selectedProf.display_width;
-        payload.display_height = selectedProf.display_height;
-        payload.display_id = selectedProf.display_id;
-        payload.lines_per_page = selectedProf.lines_per_page;
-        payload.step_size = selectedProf.step_size;
-        payload.scroll_padding_lines = selectedProf.scroll_padding_lines ?? 4;
-        payload.arrow_count_init = selectedProf.arrow_count_init ?? ((selectedProf.lines_per_page + (selectedProf.scroll_padding_lines ?? 4)) * 2);
-        payload.arrow_count_step = selectedProf.arrow_count_step ?? (selectedProf.lines_per_page + (selectedProf.scroll_padding_lines ?? 4));
-        payload.hid_config = selectedProf.hid_config;
-      }
-      const res = await api('/api/projects', {
+      const activeSer = deviceInfo?.active_serial || deviceInfo?.target_serial;
+      const effHeadless = typeof options?.headlessMode === 'boolean' ? options.headlessMode : headlessMode;
+      const res = await api('/api/projects/auto-create-and-run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
+        body: JSON.stringify({
+          async_run: true,
+          serial: activeSer,
+          headless_mode: effHeadless,
+        }),
       });
       if (res.ok) {
-        setNewProject({ name: '', desc: '', target: 0, deviceProfileId: 'auto', lockDevice: true });
-        await fetchData();
-        if (autoStartLoop) {
-          await handleStartStopCaptureLoop(true);
+        const d = await res.json();
+        if (d.status === 'already_running') {
+          addTelemetryEvent(
+            'SYSTEM',
+            d.message || 'Full DAG pipeline is already running — following live progress...',
+            d,
+            'markdown_file_change'
+          );
+          await fetchData();
+          return;
         }
+        if (d.status === 'started') {
+          addTelemetryEvent(
+            'SYSTEM',
+            d.message || 'Auto-detecting bundle name, creating project without prompting, and running full DAG pipeline (P0 → P1 → P2 → P3)...',
+            d,
+            'markdown_file_change'
+          );
+          await fetchData();
+          return;
+        }
+        if (d.status === 'error') {
+          const errMsg = d.error || d.message || 'Failed to auto-detect bundle & start DAG pipeline';
+          addTelemetryEvent('ERROR', `Auto New Project failed: ${errMsg}`, d, 'markdown_file_change');
+          setProjectInitProgress({
+            active: true,
+            percent: 0,
+            stage: errMsg,
+            status: 'error',
+            error: errMsg,
+          });
+          setIsAutoCreatingProject(false);
+          return;
+        }
+        if (d.project) {
+          if (d.project.id) deletedProjectIdsRef.current.delete(d.project.id);
+          setActiveProject(d.project);
+        }
+        if (Array.isArray(d.projects)) {
+          d.projects.forEach((p: any) => {
+            if (p?.id) deletedProjectIdsRef.current.delete(p.id);
+          });
+          setProjects(d.projects);
+        }
+        setProjectInitProgress(null);
+        setIsAutoCreatingProject(false);
+        await fetchData();
       } else {
-        const errData = await res.json().catch(() => ({ detail: 'Failed to create project' }));
-        setProjectInitProgress(prev => prev ? ({ ...prev, status: 'error', error: errData.detail || 'Failed to create project', stage: 'Project creation failed' }) : null);
+        const errData = await res.json().catch(() => ({ detail: 'Failed to start auto project creation pipeline' }));
+        const errMsg = errData?.detail?.message || errData?.detail || errData?.error || `HTTP ${res.status}`;
+        addTelemetryEvent('ERROR', `Auto New Project failed: ${errMsg}`, errData, 'markdown_file_change');
+        setProjectInitProgress({
+          active: true,
+          percent: 0,
+          stage: errMsg,
+          status: 'error',
+          error: errMsg,
+        });
+        setIsAutoCreatingProject(false);
       }
     } catch (e: any) {
-      setProjectInitProgress(prev => prev ? ({ ...prev, status: 'error', error: e.message, stage: 'Network error creating project' }) : null);
+      const errMsg = e?.message || 'Network error starting auto project pipeline';
+      addTelemetryEvent('ERROR', `Auto New Project failed: ${errMsg}`, null, 'markdown_file_change');
+      setProjectInitProgress({
+        active: true,
+        percent: 0,
+        stage: errMsg,
+        status: 'error',
+        error: errMsg,
+      });
+      setIsAutoCreatingProject(false);
     } finally {
       isCreatingProjectRef.current = false;
     }
@@ -3486,6 +3523,58 @@ function AppContent() {
             if (d) setAlignmentData(d);
             if (msg.telemetry) setTelemetry(p => ({ ...p, ...msg.telemetry }));
             if (msg.multipart_state) setMultipartState(msg.multipart_state);
+          } else if (msg.type === 'auto_new_project_pipeline_status') {
+            if (msg.telemetry) {
+              setTelemetry(p => ({ ...p, ...msg.telemetry }));
+            }
+            if (msg.multipart_state) {
+              setMultipartState(msg.multipart_state);
+            }
+            if (Array.isArray(msg.projects)) {
+              msg.projects.forEach((p: any) => {
+                if (p?.id) deletedProjectIdsRef.current.delete(p.id);
+              });
+              setProjects(msg.projects.filter((item: any) => item && !deletedProjectIdsRef.current.has(item.id)));
+            }
+            if (msg.project?.id) {
+              deletedProjectIdsRef.current.delete(msg.project.id);
+              setActiveProject(msg.project);
+              const bid = msg.project.bundle_id || (
+                msg.bundle_name
+                  ? `bundle_${String(msg.bundle_name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
+                  : ''
+              );
+              if (bid) {
+                setExpandedBundleIds(prev => {
+                  const next = new Set(prev);
+                  next.add(bid);
+                  return next;
+                });
+              }
+            }
+            if (msg.status === 'running') {
+              setIsAutoCreatingProject(true);
+              setProjectInitProgress({
+                active: true,
+                percent: Number(msg.percent ?? 20),
+                stage: String(msg.message || 'Running full DAG pipeline...'),
+                status: 'running',
+                projectName: msg.bundle_name || msg.project?.bundle_name || msg.project?.name,
+              });
+            } else if (msg.status === 'completed') {
+              setIsAutoCreatingProject(false);
+              setProjectInitProgress(null);
+              fetchData();
+            } else if (msg.status === 'error' || msg.status === 'cancelled') {
+              setIsAutoCreatingProject(false);
+              const errMsg = String(msg.error || msg.message || 'Auto New Project pipeline stopped');
+              setProjectInitProgress(
+                msg.status === 'error'
+                  ? { active: true, percent: Number(msg.percent ?? 0), stage: errMsg, status: 'error', error: errMsg }
+                  : null
+              );
+              fetchData();
+            }
           } else if (msg.type === 'capture_loop_status') {
             if (typeof msg.running === 'boolean') {
               setIsCaptureLoopRunning(msg.running);
@@ -4470,7 +4559,7 @@ function AppContent() {
             }
             onClick={() => {
               if (!activeProject && !isCaptureLoopRunning) {
-                handleCreateProject(startupProjectName || alignmentData.file_name || 'Markdown_Capture_Part1.md', true);
+                handleAutoCreateProjectAndRunFullDag();
               } else {
                 handleStartStopCaptureLoop(!isCaptureLoopRunning);
               }
@@ -4634,10 +4723,11 @@ function AppContent() {
             isExportingMarkdown={isExportingMarkdown}
             isExportingProject={isExportingProject}
             isScanningFolderBundle={isScanningFolderBundle || isDagP0Active}
+            isAutoCreatingProject={isAutoCreatingProject}
             deletingProjectId={deletingProjectId}
             verifyingCodescanProjectId={verifyingCodescanProjectId}
             onCollapseSidebar={() => setShowProjectDropdown(false)}
-            onOpenNewProject={() => setShowNewProjectModal(true)}
+            onOpenNewProject={() => handleAutoCreateProjectAndRunFullDag()}
             onTriggerImport={() => projectImportInputRef.current?.click()}
             onBundleDetect={() => handlePredetermineFolderBundle(false)}
             onToggleAutoChain={handleToggleAutoChainMultipart}
@@ -4902,11 +4992,12 @@ function AppContent() {
                   <button
                     type="button"
                     className="btn btn-primary"
-                    onClick={() => handleCreateProject(startupProjectName || alignmentData.file_name || 'Markdown_Capture_Part1.md', true)}
+                    disabled={isAutoCreatingProject || isScanningFolderBundle}
+                    onClick={() => handleAutoCreateProjectAndRunFullDag({ headlessMode: true })}
                     style={{ background: '#059669', borderColor: '#10b981', padding: '8px 14px', fontSize: '12px', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '6px' }}
                   >
                     <Zap size={14} />
-                    <span>Create Project &amp; Start Headless Loop</span>
+                    <span>{isAutoCreatingProject ? 'Detecting Bundle & Starting...' : 'Auto-Detect Project & Run Full DAG (Headless)'}</span>
                   </button>
                 ) : (
                   <button
@@ -6352,38 +6443,19 @@ function AppContent() {
                   <span>{isTransitioningNextPart ? 'Opening Next...' : 'Exit & Next Part'}</span>
                 </button>
 
-                {/* Inline Project Name & 1-Click Create / Create & Start Loop */}
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', background: 'var(--bg-main)', border: '1px solid var(--border-color)', borderRadius: 'var(--radius-sm)', padding: '2px 5px' }}>
-                  <input
-                    type="text"
-                    value={startupProjectName}
-                    onChange={e => { setStartupProjectName(e.target.value); setStartupNameTouched(true); }}
-                    placeholder={alignmentData.file_name || 'Project Name (e.g. part1.md)...'}
-                    style={{
-                      width: '190px', background: 'transparent', border: 'none', color: 'var(--text-main)',
-                      fontSize: '11px', fontFamily: 'var(--font-mono)', outline: 'none'
-                    }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-outline"
-                    onClick={() => handleCreateProject(startupProjectName || alignmentData.file_name || 'Markdown_Capture_Part1.md', false)}
-                    style={{ padding: '3px 8px', fontSize: '10.5px' }}
-                  >
-                    <Plus size={11} />
-                    <span>Create</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm btn-primary"
-                    onClick={() => handleCreateProject(startupProjectName || alignmentData.file_name || 'Markdown_Capture_Part1.md', true)}
-                    style={{ padding: '3px 9px', fontSize: '10.5px' }}
-                    title="Creates project for current markdown file and immediately starts continuous capture loop (with automatic multi-part progression)"
-                  >
-                    <Zap size={11} />
-                    <span>Create &amp; Run</span>
-                  </button>
-                </div>
+                {/* 1-Click Zero-Prompt Auto-Detect Bundle, Create Project & Run Full DAG */}
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  data-testid="empty-state-auto-new-project-btn"
+                  disabled={isAutoCreatingProject || isScanningFolderBundle}
+                  onClick={() => handleAutoCreateProjectAndRunFullDag()}
+                  style={{ padding: '4px 10px', fontSize: '11px' }}
+                  title="Auto-detects the active bundle name, creates the project without prompting, and runs the full DAG pipeline (P0 → P1 → P2 → P3)"
+                >
+                  <Zap size={11} />
+                  <span>{isAutoCreatingProject ? 'Detecting & Starting...' : 'Auto-Detect & Run Full DAG'}</span>
+                </button>
 
                 <button
                   type="button"
@@ -7420,131 +7492,6 @@ function AppContent() {
               </div>
             </div>
           )}
-        </Modal>
-      )}
-
-      {showNewProjectModal && (
-        <Modal
-          title="Create New Project"
-          onClose={() => setShowNewProjectModal(false)}
-          onConfirm={() => handleCreateProject()}
-          confirmText="Create & Activate"
-          confirmIcon={Plus}
-          disabled={!newProject.name.trim()}
-        >
-          <form
-            onSubmit={e => {
-              e.preventDefault();
-              const val = (newProject.name || '').trim();
-              if (val) {
-                const confirmBtn = (document.getElementById('modal-confirm-btn') || document.querySelector('.modal-btn-confirm')) as HTMLButtonElement | null;
-                if (confirmBtn) {
-                  confirmBtn.classList.add('is-pressed');
-                  setTimeout(() => {
-                    confirmBtn.classList.remove('is-pressed');
-                    handleCreateProject(val);
-                  }, 120);
-                } else {
-                  handleCreateProject(val);
-                }
-              }
-            }}
-          >
-            <div className="modal-form-group" style={{ marginBottom: '12px' }}>
-              <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', fontWeight: 700 }}>PROJECT NAME *</label>
-              <input
-                type="text"
-                placeholder="e.g. Small-Fling Core"
-                className="modal-input"
-                value={newProject.name}
-                onChange={e => setNewProject(p => ({ ...p, name: e.target.value }))}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    const val = (e.currentTarget.value || newProject.name || '').trim();
-                    if (val) {
-                      if (newProject.name !== val) {
-                        setNewProject(p => ({ ...p, name: val }));
-                      }
-                      const confirmBtn = (document.getElementById('modal-confirm-btn') || document.querySelector('.modal-btn-confirm')) as HTMLButtonElement | null;
-                      if (confirmBtn) {
-                        confirmBtn.classList.add('is-pressed');
-                        setTimeout(() => {
-                          confirmBtn.classList.remove('is-pressed');
-                          handleCreateProject(val);
-                        }, 120);
-                      } else {
-                        handleCreateProject(val);
-                      }
-                    }
-                  }
-                }}
-                autoFocus
-              />
-            </div>
-
-            <div className="modal-form-group" style={{ marginBottom: '12px' }}>
-              <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', fontWeight: 700 }}>TARGET DEVICE &amp; CHARACTERISTICS</label>
-              <select
-                className="modal-input"
-                style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: '12px' }}
-                value={newProject.deviceProfileId}
-                onChange={e => setNewProject(p => ({ ...p, deviceProfileId: e.target.value }))}
-              >
-                <option value="auto">⚡ Auto-Detect Connected Hardware (Zero Hardcoding)</option>
-                {deviceProfiles.map(prof => (
-                  <option key={prof.id} value={prof.id}>
-                    📱 {prof.display_name || prof.name} ({prof.target_dpi} DPI • {prof.display_width}x{prof.display_height})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div style={{
-              background: 'var(--bg-main)',
-              border: `1px solid ${newProject.lockDevice ? 'rgba(210, 153, 34, 0.35)' : 'var(--border-color)'}`,
-              borderRadius: '8px',
-              padding: '10px 12px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: '10px'
-            }}>
-              <div style={{ flex: 1 }}>
-                <div style={{ fontSize: '12px', fontWeight: 600, color: newProject.lockDevice ? '#e3b341' : 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                  <Lock size={13} color={newProject.lockDevice ? '#e3b341' : '#8b949e'} />
-                  <span>Lock Project to Device Characteristics</span>
-                </div>
-                <div style={{ fontSize: '10px', color: 'var(--text-muted)', marginTop: '2px', lineHeight: 1.4 }}>
-                  {newProject.lockDevice
-                    ? 'DAG execution strictly verifies hardware matches this device profile. Switching devices safely halts runs.'
-                    : 'Unlocked: DAG dynamically extracts DPI & resolution from whichever device is attached.'}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setNewProject(p => ({ ...p, lockDevice: !p.lockDevice }))}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '5px',
-                  padding: '4px 10px',
-                  borderRadius: '5px',
-                  border: `1px solid ${newProject.lockDevice ? '#d29922' : '#30363d'}`,
-                  background: newProject.lockDevice ? 'rgba(210, 153, 34, 0.25)' : '#21262d',
-                  color: newProject.lockDevice ? '#e3b341' : '#8b949e',
-                  fontSize: '10px',
-                  fontFamily: 'var(--font-mono)',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                {newProject.lockDevice ? <Lock size={11} /> : <Sliders size={11} />}
-                <span>{newProject.lockDevice ? 'LOCKED' : 'UNLOCKED'}</span>
-              </button>
-            </div>
-          </form>
         </Modal>
       )}
 
