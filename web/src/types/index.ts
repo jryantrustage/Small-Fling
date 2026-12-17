@@ -347,6 +347,29 @@ export interface PredeterminedBundlePart {
   codescan_index_summary?: CodescanIndexSummary;
 }
 
+export interface BundleMapAuditCheck {
+  id: string;
+  label: string;
+  passed: boolean;
+  detail: string;
+  severity: 'ok' | 'warning' | 'error' | string;
+}
+
+export interface BundleMapAuditReport {
+  passed: boolean;
+  integrity_pct: number;
+  checks_passed: number;
+  checks_total: number;
+  coverage_pct: number;
+  total_expected_lines: number;
+  captured_unique_lines: number;
+  missing_lines_count: number;
+  missing_line_ranges: Array<[number, number]>;
+  discrepancies: string[];
+  warnings: string[];
+  checks: BundleMapAuditCheck[];
+}
+
 export interface BundleMapSummary {
   bundle_id: string;
   bundle_name: string;
@@ -359,6 +382,10 @@ export interface BundleMapSummary {
   stitched_lines_count?: number;
   map_start_line?: number;
   map_end_line?: number;
+  map_eof_total_lines?: number;
+  offline_overlay_detected?: boolean;
+  eof_probe_method?: string;
+  duplicates_skipped?: number;
   stop_gate_triggered?: boolean;
   stop_gate_reason?: string;
   parse_mode?: string;
@@ -377,6 +404,8 @@ export interface BundleMapSummary {
   total_retries?: number;
   has_snapshot?: boolean;
   has_map_frames?: boolean;
+  needs_reocr?: boolean;
+  audit?: BundleMapAuditReport | null;
   captured_at?: string;
 }
 
@@ -408,6 +437,7 @@ export interface BundleMapOcrLine {
 export interface BundleMapArtifact {
   status: string;
   found: boolean;
+  needs_reocr?: boolean;
   bundle_id: string;
   bundle_name: string;
   map_file_name: string;
@@ -420,8 +450,13 @@ export interface BundleMapArtifact {
   stop_gate_reason?: string;
   map_start_line?: number;
   map_end_line?: number;
+  map_eof_total_lines?: number;
+  offline_overlay_detected?: boolean;
+  eof_probe_method?: string;
+  duplicates_skipped?: number;
   map_size_bytes?: number;
   map_size_kb?: number;
+  audit?: BundleMapAuditReport | null;
   totals: {
     total_parts: number;
     total_project_files: number;

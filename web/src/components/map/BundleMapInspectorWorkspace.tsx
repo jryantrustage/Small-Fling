@@ -1,25 +1,35 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  AlertTriangle,
   Camera,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
   Code2,
   Copy,
+  CornerDownLeft,
+  Cpu,
   Download,
   FileJson,
   FileText,
   FolderTree,
   Layers,
+  LayoutGrid,
+  List,
   RefreshCw,
   Search,
+  ShieldAlert,
+  ShieldCheck,
   Sparkles,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import type { BundleMapArtifact, BundleMapFrame, BundleMapOcrLine } from '../../types';
+import type { BundleMapArtifact, BundleMapAuditReport, BundleMapFrame, BundleMapOcrLine } from '../../types';
 
 interface BundleMapInspectorWorkspaceProps {
   apiBase: string;
@@ -62,6 +72,8 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
 
   const [selectedFrameIndex, setSelectedFrameIndex] = useState<number>(0);
   const [zoomed, setZoomed] = useState(false);
+  const [isCompactThumbs, setIsCompactThumbs] = useState(false);
+  const [thumbJumpInput, setThumbJumpInput] = useState('');
   const [ocrSearch, setOcrSearch] = useState('');
   const [onlySelectedFrameLines, setOnlySelectedFrameLines] = useState(false);
   const [jsonViewMode, setJsonViewMode] = useState<'structured' | 'raw'>('structured');
@@ -69,8 +81,13 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
   const [expandedJsonParts, setExpandedJsonParts] = useState<Set<number>>(new Set([1]));
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [layoutMode, setLayoutMode] = useState<'all' | 'captures_ocr' | 'ocr_json'>('all');
+  const [reocring, setReocring] = useState(false);
+  const [reocrNote, setReocrNote] = useState<string | null>(null);
+  const [auditDrawerOpen, setAuditDrawerOpen] = useState(false);
 
   const ocrListRef = useRef<HTMLDivElement>(null);
+  const thumbStripRef = useRef<HTMLDivElement>(null);
+  const thumbCardRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const fetchMapArtifact = useCallback(async () => {
     setLoading(true);
@@ -98,9 +115,176 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
     fetchMapArtifact();
   }, [fetchMapArtifact]);
 
+  const handleReocrCaptures = useCallback(async () => {
+    if (reocring) return;
+    setReocring(true);
+    setReocrNote(null);
+    setError(null);
+    try {
+      const res = await fetch(
+        `${apiBase}/api/projects/bundle/${encodeURIComponent(bundleId)}/map/reocr`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            bundle_name: bundleName || artifact?.bundle_name || '',
+            map_file_name: mapFileName || artifact?.map_file_name || '',
+            hydrate_sqlite: true,
+          }),
+        }
+      );
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: Failed to re-OCR captured _map.md frames`);
+      }
+      const data = await res.json();
+      if (data?.artifact) {
+        setArtifact(data.artifact as BundleMapArtifact);
+      } else {
+        await fetchMapArtifact();
+      }
+      const rInfo = data?.reocr || {};
+      const aud: BundleMapAuditReport | undefined = rInfo.audit || data?.artifact?.audit;
+      const linesCnt = Number(rInfo.unique_lines_stitched ?? data?.artifact?.ocr_map_lines?.length ?? 0);
+      const framesCnt = Number(rInfo.frames_scanned ?? data?.artifact?.map_frames?.length ?? 0);
+      const dupsRemoved = Number(rInfo.duplicates_removed ?? 0);
+      const dupText = dupsRemoved > 0 ? ` (${dupsRemoved} dup${dupsRemoved === 1 ? '' : 's'} removed)` : '';
+      const pctLabel = aud ? `${aud.integrity_pct}% audit (${aud.checks_passed}/${aud.checks_total})` : 'complete';
+      setReocrNote(`Re-OCR'd ${framesCnt} unique captures${dupText} → ${linesCnt.toLocaleString()} lines • ${pctLabel}`);
+      if (aud && !aud.passed) {
+        setAuditDrawerOpen(true);
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Re-OCR captures failed');
+    } finally {
+      setReocring(false);
+    }
+  }, [apiBase, bundleId, bundleName, mapFileName, artifact?.bundle_name, artifact?.map_file_name, reocring, fetchMapArtifact]);
+
   const mapFrames: BundleMapFrame[] = artifact?.map_frames || [];
+  const clampedFrameIdx = mapFrames.length > 0 ? Math.min(selectedFrameIndex, mapFrames.length - 1) : 0;
   const activeFrame: BundleMapFrame | null =
-    mapFrames.length > 0 ? mapFrames[Math.min(selectedFrameIndex, mapFrames.length - 1)] : null;
+    mapFrames.length > 0 ? mapFrames[clampedFrameIdx] : null;
+  const thumbStepDelta = mapFrames.length > 250 ? 50 : mapFrames.length > 80 ? 25 : 10;
+
+  const centerThumbnailInRail = useCallback((idx: number, behavior: ScrollBehavior = 'smooth') => {
+    const rail = thumbStripRef.current;
+    const card = thumbCardRefs.current[idx];
+    if (!rail) return;
+    if (card) {
+      const targetLeft = Math.max(
+        0,
+        card.offsetLeft - Math.max(0, (rail.clientWidth - card.offsetWidth) / 2)
+      );
+      rail.scrollTo({ left: targetLeft, behavior });
+    } else if (mapFrames.length > 1) {
+      const ratio = idx / (mapFrames.length - 1);
+      rail.scrollTo({ left: Math.round(ratio * Math.max(0, rail.scrollWidth - rail.clientWidth)), behavior });
+    }
+  }, [mapFrames.length]);
+
+  const selectAndCenterFrame = useCallback(
+    (targetIdx: number, behavior: ScrollBehavior = 'smooth') => {
+      if (mapFrames.length === 0) return;
+      const clamped = Math.max(0, Math.min(mapFrames.length - 1, targetIdx));
+      setSelectedFrameIndex(clamped);
+      requestAnimationFrame(() => centerThumbnailInRail(clamped, behavior));
+    },
+    [mapFrames.length, centerThumbnailInRail]
+  );
+
+  // Keep the active thumbnail centered whenever selection changes (e.g. clicking OCR line or arrows)
+  useEffect(() => {
+    if (mapFrames.length === 0) return;
+    const raf = requestAnimationFrame(() => centerThumbnailInRail(clampedFrameIdx, 'smooth'));
+    return () => cancelAnimationFrame(raf);
+  }, [clampedFrameIdx, mapFrames.length, isCompactThumbs, centerThumbnailInRail]);
+
+  const handleThumbJumpSubmit = useCallback(
+    (e: React.FormEvent) => {
+      e.preventDefault();
+      const raw = thumbJumpInput.trim();
+      if (!raw || mapFrames.length === 0) return;
+      const lineMatch = raw.match(/^(?:l|ln|line)\s*[:#]?\s*(\d+)$/i);
+      if (lineMatch) {
+        const targetLn = parseInt(lineMatch[1], 10);
+        if (!Number.isNaN(targetLn)) {
+          let bestIdx = mapFrames.findIndex(
+            f => f.top_line > 0 && f.bottom_line >= f.top_line && targetLn >= f.top_line && targetLn <= f.bottom_line
+          );
+          if (bestIdx < 0) {
+            let bestDist = Infinity;
+            mapFrames.forEach((f, idx) => {
+              const anchor = f.top_line > 0 ? f.top_line : f.bottom_line;
+              if (anchor > 0) {
+                const d = Math.abs(anchor - targetLn);
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestIdx = idx;
+                }
+              }
+            });
+          }
+          if (bestIdx >= 0) {
+            selectAndCenterFrame(bestIdx, 'smooth');
+            setThumbJumpInput('');
+          }
+        }
+        return;
+      }
+      const pgMatch = raw.match(/^(?:p|pg|page)?\s*[:#]?\s*(\d+)$/i);
+      if (pgMatch) {
+        const targetPg = parseInt(pgMatch[1], 10);
+        if (!Number.isNaN(targetPg)) {
+          let idx = mapFrames.findIndex(f => f.page_index === targetPg);
+          if (idx < 0) {
+            idx = Math.max(0, Math.min(mapFrames.length - 1, targetPg - 1));
+          }
+          selectAndCenterFrame(idx, 'smooth');
+          setThumbJumpInput('');
+        }
+      }
+    },
+    [thumbJumpInput, mapFrames, selectAndCenterFrame]
+  );
+
+  const handleThumbStripWheel = useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    const rail = thumbStripRef.current;
+    if (!rail || rail.scrollWidth <= rail.clientWidth) return;
+    const primaryDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+    if (primaryDelta !== 0) {
+      e.preventDefault();
+      const mult = e.shiftKey || e.altKey ? 6 : 1.4;
+      rail.scrollLeft += primaryDelta * mult;
+    }
+  }, []);
+
+  const handleCapturesPaneKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLElement>) => {
+      if (mapFrames.length === 0) return;
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        selectAndCenterFrame(clampedFrameIdx - 1);
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        selectAndCenterFrame(clampedFrameIdx + 1);
+      } else if (e.key === 'Home') {
+        e.preventDefault();
+        selectAndCenterFrame(0);
+      } else if (e.key === 'End') {
+        e.preventDefault();
+        selectAndCenterFrame(mapFrames.length - 1);
+      } else if (e.key === 'PageUp') {
+        e.preventDefault();
+        selectAndCenterFrame(clampedFrameIdx - thumbStepDelta);
+      } else if (e.key === 'PageDown') {
+        e.preventDefault();
+        selectAndCenterFrame(clampedFrameIdx + thumbStepDelta);
+      }
+    },
+    [mapFrames.length, clampedFrameIdx, thumbStepDelta, selectAndCenterFrame]
+  );
 
   const ocrLines: BundleMapOcrLine[] = artifact?.ocr_map_lines || [];
 
@@ -241,6 +425,8 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
 
   const displayMapName = artifact?.map_file_name || mapFileName || `${bundleName}_map.md`;
   const totals = artifact?.totals;
+  const audit: BundleMapAuditReport | null = artifact?.audit || null;
+  const needsReocr = Boolean(artifact?.needs_reocr || artifact?.ocr_lines_source === 'unscanned_captures');
 
   return (
     <div className="bundle-map-workspace" data-testid="bundle-map-inspector-workspace">
@@ -263,6 +449,47 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
               <span className="bundle-map-meta-tag tag-stopgate">
                 CODESCAN_MAP_END {artifact.map_end_line ? `L${artifact.map_end_line}` : '✔'}
               </span>
+            )}
+            {artifact?.map_eof_total_lines ? (
+              <span
+                className="bundle-map-meta-tag tag-eof"
+                data-testid="bundle-map-eof-tag"
+                title={
+                  artifact.offline_overlay_detected
+                    ? `Ctrl+End EOF calibrated at Line ${artifact.map_eof_total_lines.toLocaleString()} (Offline overlay icon compensated via ${artifact.eof_probe_method || 'gutter'})`
+                    : `Ctrl+End EOF calibrated at Line ${artifact.map_eof_total_lines.toLocaleString()}`
+                }
+              >
+                EOF L{artifact.map_eof_total_lines.toLocaleString()}
+                {artifact.offline_overlay_detected ? ' · Offline✔' : ''}
+              </span>
+            ) : null}
+            {audit && (
+              <button
+                type="button"
+                className={`bundle-map-audit-badge ${audit.passed ? 'audit-pass' : 'audit-fail'}`}
+                data-testid="bundle-map-audit-badge"
+                onClick={() => setAuditDrawerOpen(v => !v)}
+                title={
+                  audit.passed
+                    ? `100% Map Integrity Audit Passed (${audit.checks_passed}/${audit.checks_total} checks) — click to inspect checklist`
+                    : `Map Integrity Audit ${audit.integrity_pct}% (${audit.checks_passed}/${audit.checks_total} passed, ${audit.missing_lines_count} missing lines) — click to inspect discrepancies`
+                }
+              >
+                {audit.passed ? <ShieldCheck size={11} /> : <ShieldAlert size={11} />}
+                <span>
+                  {audit.passed
+                    ? `100% AUDIT PASS (${audit.checks_passed}/${audit.checks_total})`
+                    : `AUDIT ${audit.integrity_pct}% (${audit.checks_passed}/${audit.checks_total})`}
+                </span>
+                <ChevronDown
+                  size={10}
+                  style={{
+                    transform: auditDrawerOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                    transition: 'transform 140ms ease',
+                  }}
+                />
+              </button>
             )}
           </div>
           <div className="bundle-map-kpis-row" data-testid="bundle-map-kpis">
@@ -316,6 +543,20 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
               OCR + map.json
             </button>
           </div>
+
+          {mapFrames.length > 0 && (
+            <button
+              type="button"
+              className={`bundle-map-action-btn ${needsReocr || (audit && !audit.passed) ? 'reocr-highlight' : ''}`}
+              data-testid="bundle-map-reocr-btn"
+              onClick={handleReocrCaptures}
+              disabled={reocring || loading}
+              title="Re-run tuned precision _map.md OCR across captured PNG screenshots, rebuild map.json, and re-audit all 8 integrity checks"
+            >
+              {reocring ? <RefreshCw size={12} className="spin" /> : <Cpu size={12} />}
+              <span>{reocring ? 'Re-OCR Running...' : 'Re-OCR Captures'}</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -381,6 +622,85 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
         </div>
       </div>
 
+      {reocrNote && (
+        <div className="bundle-map-reocr-note" data-testid="bundle-map-reocr-note">
+          <Sparkles size={12} color="#34d399" />
+          <span>{reocrNote}</span>
+          <button type="button" onClick={() => setReocrNote(null)} title="Dismiss notice">
+            <X size={11} />
+          </button>
+        </div>
+      )}
+
+      {auditDrawerOpen && audit && (
+        <div className="bundle-map-audit-drawer" data-testid="bundle-map-audit-panel">
+          <div className="bundle-map-audit-drawer-head">
+            <div className="bundle-map-audit-summary-line">
+              {audit.passed ? (
+                <ShieldCheck size={14} color="#34d399" />
+              ) : (
+                <ShieldAlert size={14} color="#f59e0b" />
+              )}
+              <strong>
+                {audit.passed
+                  ? 'Map Integrity Verified — Ready to Police Split Parts'
+                  : `Map Integrity Issues Detected (${audit.checks_passed}/${audit.checks_total} Checks Passed)`}
+              </strong>
+              <span className="audit-meta-pill">
+                Coverage: <strong>{audit.coverage_pct.toFixed(1)}%</strong> ({audit.captured_unique_lines.toLocaleString()}/{audit.total_expected_lines.toLocaleString()} ln)
+              </span>
+              {audit.missing_lines_count > 0 && (
+                <span className="audit-meta-pill pill-warn">
+                  Missing: <strong>{audit.missing_lines_count.toLocaleString()}</strong> ln across {audit.missing_line_ranges.length} gap{audit.missing_line_ranges.length === 1 ? '' : 's'}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="bundle-map-action-btn icon-only"
+              onClick={() => setAuditDrawerOpen(false)}
+              title="Collapse audit checklist"
+            >
+              <X size={12} />
+            </button>
+          </div>
+
+          <div className="bundle-map-audit-grid">
+            {audit.checks.map(chk => (
+              <div
+                key={chk.id}
+                className={`bundle-map-audit-check ${chk.passed ? 'check-pass' : 'check-fail'}`}
+                data-testid={`bundle-map-audit-check-${chk.id}`}
+              >
+                <div className="audit-check-title">
+                  {chk.passed ? (
+                    <Check size={12} color="#34d399" />
+                  ) : (
+                    <AlertTriangle size={12} color="#f87171" />
+                  )}
+                  <span>{chk.label}</span>
+                </div>
+                <div className="audit-check-detail">{chk.detail}</div>
+              </div>
+            ))}
+          </div>
+
+          {audit.missing_line_ranges.length > 0 && (
+            <div className="bundle-map-audit-gaps">
+              <span className="gaps-label">Missing Line Gaps:</span>
+              {audit.missing_line_ranges.slice(0, 12).map(([a, b], idx) => (
+                <span key={`gap_${idx}`} className="audit-gap-chip">
+                  {a === b ? `L${a}` : `L${a}–L${b}`}
+                </span>
+              ))}
+              {audit.missing_line_ranges.length > 12 && (
+                <span className="audit-gap-more">+{audit.missing_line_ranges.length - 12} more</span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {loading && !artifact ? (
         <div className="bundle-map-loading-state">
           <RefreshCw size={18} className="spin" color="#f59e0b" />
@@ -397,7 +717,12 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
         <div className={`bundle-map-panes layout-${layoutMode}`}>
           {/* PANE 1: Image Captures used to scan _map.md */}
           {layoutMode !== 'ocr_json' && (
-            <section className="bundle-map-pane pane-captures" data-testid="bundle-map-captures-pane">
+            <section
+              className="bundle-map-pane pane-captures"
+              data-testid="bundle-map-captures-pane"
+              tabIndex={0}
+              onKeyDown={handleCapturesPaneKeyDown}
+            >
               <div className="bundle-map-pane-header">
                 <div className="bundle-map-pane-title">
                   <Camera size={13} color="#f59e0b" />
@@ -407,22 +732,38 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
                   <div className="bundle-map-frame-nav">
                     <button
                       type="button"
-                      disabled={selectedFrameIndex <= 0}
-                      onClick={() => setSelectedFrameIndex(i => Math.max(0, i - 1))}
-                      title="Previous capture page"
+                      disabled={clampedFrameIdx <= 0}
+                      onClick={() => selectAndCenterFrame(0)}
+                      title="First capture page (Home)"
+                    >
+                      <ChevronsLeft size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clampedFrameIdx <= 0}
+                      onClick={() => selectAndCenterFrame(clampedFrameIdx - 1)}
+                      title="Previous capture page (Left Arrow)"
                     >
                       <ChevronLeft size={12} />
                     </button>
                     <span>
-                      Pg {activeFrame?.page_index ?? selectedFrameIndex + 1} / {mapFrames.length}
+                      Pg {activeFrame?.page_index ?? clampedFrameIdx + 1} / {mapFrames.length}
                     </span>
                     <button
                       type="button"
-                      disabled={selectedFrameIndex >= mapFrames.length - 1}
-                      onClick={() => setSelectedFrameIndex(i => Math.min(mapFrames.length - 1, i + 1))}
-                      title="Next capture page"
+                      disabled={clampedFrameIdx >= mapFrames.length - 1}
+                      onClick={() => selectAndCenterFrame(clampedFrameIdx + 1)}
+                      title="Next capture page (Right Arrow)"
                     >
                       <ChevronRight size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={clampedFrameIdx >= mapFrames.length - 1}
+                      onClick={() => selectAndCenterFrame(mapFrames.length - 1)}
+                      title="Last capture page (End)"
+                    >
+                      <ChevronsRight size={12} />
                     </button>
                     <button
                       type="button"
@@ -482,36 +823,198 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
                     </div>
                   )}
 
-                  {/* Scrollable thumbnail strip of all _map.md capture pages */}
-                  <div className="bundle-map-thumb-strip" data-testid="bundle-map-thumb-strip">
-                    {mapFrames.map((mf, idx) => {
-                      const isSel = idx === selectedFrameIndex;
-                      return (
+                  {/* Horizontal Filmstrip Navigation Controls (Parity with Part VirtualizedFrameStrip) */}
+                  <div className="bundle-map-thumb-dock" data-testid="bundle-map-thumb-dock">
+                    <div className="bundle-map-thumb-scrubber" data-testid="bundle-map-thumb-scrubber">
+                      <div className="bundle-map-scrubber-row">
                         <button
-                          key={mf.frame_id}
                           type="button"
-                          className={`bundle-map-thumb-card ${isSel ? 'selected' : ''}`}
-                          data-testid={`bundle-map-thumb-${mf.page_index}`}
-                          onClick={() => setSelectedFrameIndex(idx)}
-                          title={`${mf.filename}${mf.top_line > 0 ? ` • Lines ${mf.top_line}–${mf.bottom_line}` : ''}`}
+                          className="scrubber-step-btn"
+                          data-testid="bundle-map-thumb-first"
+                          disabled={clampedFrameIdx <= 0}
+                          onClick={() => selectAndCenterFrame(0)}
+                          title="Jump to Page 1 (Start)"
                         >
-                          <img
-                            src={`${apiBase}${mf.thumbnail_url}`}
-                            alt={`Pg ${mf.page_index}`}
-                            loading="lazy"
-                            className="bundle-map-thumb-img"
-                          />
-                          <div className="bundle-map-thumb-caption">
-                            <span className="thumb-pg">Pg {mf.page_index}</span>
-                            {mf.top_line > 0 && (
-                              <span className="thumb-ln">
-                                L{mf.top_line}–{mf.bottom_line}
-                              </span>
-                            )}
-                          </div>
+                          <ChevronsLeft size={11} />
+                          <span>1</span>
                         </button>
-                      );
-                    })}
+                        <button
+                          type="button"
+                          className="scrubber-step-btn"
+                          data-testid="bundle-map-thumb-step-back"
+                          disabled={clampedFrameIdx <= 0}
+                          onClick={() => selectAndCenterFrame(clampedFrameIdx - thumbStepDelta)}
+                          title={`Back ${thumbStepDelta} Pages`}
+                        >
+                          -{thumbStepDelta}
+                        </button>
+                        <input
+                          type="range"
+                          className="bundle-map-thumb-slider"
+                          data-testid="bundle-map-thumb-slider"
+                          min={0}
+                          max={Math.max(0, mapFrames.length - 1)}
+                          value={clampedFrameIdx}
+                          title={`Scrub Map Captures 1..${mapFrames.length} (Current: Pg ${activeFrame?.page_index ?? clampedFrameIdx + 1}${activeFrame?.top_line ? `, L${activeFrame.top_line}–L${activeFrame.bottom_line}` : ''})`}
+                          onChange={e => {
+                            const nextIdx = parseInt(e.target.value, 10);
+                            if (!Number.isNaN(nextIdx)) {
+                              selectAndCenterFrame(nextIdx, 'auto');
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="scrubber-step-btn"
+                          data-testid="bundle-map-thumb-step-fwd"
+                          disabled={clampedFrameIdx >= mapFrames.length - 1}
+                          onClick={() => selectAndCenterFrame(clampedFrameIdx + thumbStepDelta)}
+                          title={`Forward ${thumbStepDelta} Pages`}
+                        >
+                          +{thumbStepDelta}
+                        </button>
+                        <button
+                          type="button"
+                          className="scrubber-step-btn"
+                          data-testid="bundle-map-thumb-last"
+                          disabled={clampedFrameIdx >= mapFrames.length - 1}
+                          onClick={() => selectAndCenterFrame(mapFrames.length - 1)}
+                          title={`Jump to Last Page (${mapFrames.length})`}
+                        >
+                          <span>{mapFrames.length}</span>
+                          <ChevronsRight size={11} />
+                        </button>
+                      </div>
+
+                      <div className="bundle-map-scrubber-meta-row">
+                        <span
+                          className="bundle-map-scrubber-pos"
+                          data-testid="bundle-map-thumb-position"
+                          title="Scroll wheel horizontally across thumbnails; hold Shift+Wheel for 6x turbo scroll"
+                        >
+                          Pg <strong>{activeFrame?.page_index ?? clampedFrameIdx + 1}</strong>/{mapFrames.length}
+                          {activeFrame && activeFrame.top_line > 0 ? (
+                            <>
+                              {' '}• L<strong>{activeFrame.top_line}</strong>–<strong>{activeFrame.bottom_line}</strong>
+                            </>
+                          ) : null}
+                        </span>
+
+                        <form className="scrubber-jump-form" onSubmit={handleThumbJumpSubmit}>
+                          <input
+                            type="text"
+                            className="scrubber-jump-input"
+                            data-testid="bundle-map-thumb-jump-input"
+                            value={thumbJumpInput}
+                            onChange={e => setThumbJumpInput(e.target.value)}
+                            placeholder="Pg# or L#"
+                            title="Enter a Page number (e.g. 42) or Line number (e.g. L5011) and press Enter"
+                          />
+                          <button
+                            type="submit"
+                            className="scrubber-jump-go-btn"
+                            data-testid="bundle-map-thumb-jump-btn"
+                            title="Jump to Page or Line"
+                          >
+                            <CornerDownLeft size={10} />
+                          </button>
+                        </form>
+
+                        <button
+                          type="button"
+                          className="scrubber-step-btn"
+                          data-testid="bundle-map-thumb-center-btn"
+                          onClick={() => centerThumbnailInRail(clampedFrameIdx, 'smooth')}
+                          title="Center the currently selected page in the horizontal strip"
+                        >
+                          Center
+                        </button>
+
+                        <button
+                          type="button"
+                          className={`scrubber-density-btn ${isCompactThumbs ? 'active' : ''}`}
+                          data-testid="bundle-map-thumb-density-toggle"
+                          onClick={() => setIsCompactThumbs(v => !v)}
+                          title={
+                            isCompactThumbs
+                              ? 'Switch to Full Thumbnail Cards'
+                              : 'Switch to Compact Horizontal Strip (fits 2x more pages)'
+                          }
+                        >
+                          {isCompactThumbs ? <LayoutGrid size={10} /> : <List size={10} />}
+                          <span>{isCompactThumbs ? 'Thumb' : 'Compact'}</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Consistent Horizontal Thumbnail Strip with Always-Visible Fast Scrollbar */}
+                    <div
+                      ref={thumbStripRef}
+                      className={`bundle-map-thumb-strip ${isCompactThumbs ? 'compact' : ''}`}
+                      data-testid="bundle-map-thumb-strip"
+                      onWheel={handleThumbStripWheel}
+                    >
+                      {mapFrames.map((mf, idx) => {
+                        const isSel = idx === clampedFrameIdx;
+                        const prevMf = idx > 0 ? mapFrames[idx - 1] : null;
+                        const hasGapBefore = Boolean(
+                          prevMf &&
+                            prevMf.bottom_line > 0 &&
+                            mf.top_line > 0 &&
+                            mf.top_line > prevMf.bottom_line + 1
+                        );
+                        return (
+                          <button
+                            key={mf.frame_id}
+                            ref={el => {
+                              thumbCardRefs.current[idx] = el;
+                            }}
+                            type="button"
+                            className={`bundle-map-thumb-card ${isSel ? 'selected' : ''} ${
+                              hasGapBefore ? 'has-gap' : ''
+                            } ${isCompactThumbs ? 'compact' : ''}`}
+                            data-testid={`bundle-map-thumb-${mf.page_index}`}
+                            onClick={() => selectAndCenterFrame(idx, 'smooth')}
+                            title={`${mf.filename}${
+                              mf.top_line > 0 ? ` • Lines ${mf.top_line}–${mf.bottom_line}` : ''
+                            }${hasGapBefore ? ` • GAP after L${prevMf?.bottom_line}` : ''}`}
+                          >
+                            {!isCompactThumbs && (
+                              <div className="bundle-map-thumb-media">
+                                <img
+                                  src={`${apiBase}${mf.thumbnail_url}`}
+                                  alt={`Pg ${mf.page_index}`}
+                                  loading="lazy"
+                                  className="bundle-map-thumb-img"
+                                />
+                                {mf.has_codescan_map_start && (
+                                  <span className="thumb-corner-tag tag-start">START</span>
+                                )}
+                                {mf.has_codescan_map_end && (
+                                  <span className="thumb-corner-tag tag-end">END</span>
+                                )}
+                                {hasGapBefore && (
+                                  <span className="thumb-corner-tag tag-gap" title={`Line gap before L${mf.top_line}`}>
+                                    <AlertCircle size={8} />
+                                    <span>GAP</span>
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                            <div className="bundle-map-thumb-caption">
+                              <span className="thumb-pg">Pg {mf.page_index}</span>
+                              <span className={`thumb-ln ${mf.top_line > 0 ? '' : 'muted'}`}>
+                                {mf.top_line > 0
+                                  ? `L${mf.top_line}–${mf.bottom_line}`
+                                  : mf.has_codescan_map_end
+                                  ? 'END'
+                                  : '—'}
+                              </span>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
@@ -590,7 +1093,25 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
             )}
 
             <div className="bundle-map-ocr-lines" ref={ocrListRef} data-testid="bundle-map-ocr-lines">
-              {visibleOcrLines.length === 0 ? (
+              {needsReocr && visibleOcrLines.length === 0 ? (
+                <div className="bundle-map-reocr-banner" data-testid="bundle-map-reocr-banner">
+                  <AlertTriangle size={20} color="#f59e0b" />
+                  <strong>{mapFrames.length} Captured _map.md Screenshots Not Yet OCR-Stitched</strong>
+                  <p>
+                    Screenshots exist on disk, but no verified OCR snapshot has been saved yet. Run the tuned precision{' '}
+                    <code>_map.md</code> OCR engine to extract all lines and rebuild <code>map.json</code> with zero fabricated fields.
+                  </p>
+                  <button
+                    type="button"
+                    className="bundle-map-action-btn reocr-highlight"
+                    onClick={handleReocrCaptures}
+                    disabled={reocring}
+                  >
+                    {reocring ? <RefreshCw size={12} className="spin" /> : <Cpu size={12} />}
+                    <span>{reocring ? 'Re-OCR Running...' : 'Run Tuned _map.md Re-OCR'}</span>
+                  </button>
+                </div>
+              ) : visibleOcrLines.length === 0 ? (
                 <div className="bundle-map-pane-empty">
                   <FileText size={20} color="#64748b" />
                   <p>No stitched OCR lines available.</p>
@@ -654,7 +1175,16 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
                 </div>
               </div>
 
-              {jsonViewMode === 'raw' ? (
+              {needsReocr && schemaParts.length === 0 ? (
+                <div className="bundle-map-reocr-banner">
+                  <FileJson size={20} color="#a78bfa" />
+                  <strong>map.json Awaits Tuned OCR Stitch</strong>
+                  <p>
+                    Click <strong>Re-OCR Captures</strong> to reconstruct <code>map.json</code> directly from the captured{' '}
+                    <code>{displayMapName}</code> screenshots and run all 8 mathematical checksum audits.
+                  </p>
+                </div>
+              ) : jsonViewMode === 'raw' ? (
                 <>
                   <div className="bundle-map-pane-search">
                     <Search size={12} color="#64748b" />

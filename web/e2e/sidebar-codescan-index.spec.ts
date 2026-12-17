@@ -185,6 +185,9 @@ const MOCK_MAP_ARTIFACT = {
   stop_gate_reason: 'codescan_map_end_reached',
   map_start_line: 4,
   map_end_line: 18,
+  map_eof_total_lines: 18,
+  offline_overlay_detected: true,
+  eof_probe_method: 'codescan_map_end_marker',
   captured_at: '2026-12-17T10:00:00.000Z',
   map_frames: [
     {
@@ -227,6 +230,29 @@ const MOCK_MAP_ARTIFACT = {
   stitched_markdown: '# InsuranceApp_impact (Bundle Map)\n<!-- CODESCAN_MAP_START -->\n```json\n{}\n```\n<!-- CODESCAN_MAP_END -->\n',
   recreated_map_json: MOCK_RECREATED_MAP_JSON,
   parts: MOCK_RECREATED_MAP_JSON.parts,
+  audit: {
+    passed: true,
+    integrity_pct: 100.0,
+    checks_passed: 8,
+    checks_total: 8,
+    coverage_pct: 100.0,
+    total_expected_lines: 18,
+    captured_unique_lines: 18,
+    missing_lines_count: 0,
+    missing_line_ranges: [],
+    discrepancies: [],
+    warnings: [],
+    checks: [
+      { id: 'line_continuity', label: 'Line Continuity (Zero Gaps)', passed: true, detail: '100% continuous (18/18 lines, 0 gaps)', severity: 'ok' },
+      { id: 'map_end_stop_gate', label: 'CODESCAN_MAP_END Stop Gate', passed: true, detail: 'Reached at Line 18', severity: 'ok' },
+      { id: 'parts_completeness', label: 'Parts Completeness', passed: true, detail: '2/2 parts indexed sequentially', severity: 'ok' },
+      { id: 'file_count_checksum', label: 'File Count Checksum', passed: true, detail: '376/376 files verified across all 2 parts', severity: 'ok' },
+      { id: 'line_count_checksum', label: 'Line Count Checksum', passed: true, detail: 'sum(partTotalLines)=98,696 == totalLines=98,696', severity: 'ok' },
+      { id: 'byte_size_checksum', label: 'Byte Size Checksum', passed: true, detail: 'sum(partSizeBytes)=5,767,168 == totalSizeBytes=5,767,168', severity: 'ok' },
+      { id: 'char_count_checksum', label: 'Character Count Checksum', passed: true, detail: 'sum(partTotalChars)=4,512,000 == totalChars=4,512,000', severity: 'ok' },
+      { id: 'file_invariants', label: 'Per-File Bounds & Path Consistency', passed: true, detail: 'All 376 files have valid monotonic bounds & matching paths', severity: 'ok' },
+    ],
+  },
   totals: {
     total_parts: 2,
     total_project_files: 376,
@@ -388,7 +414,28 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
         }),
       });
     });
+    await page.route('**/api/projects/bundle/*/map/reocr', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          status: 'ok',
+          reocr: {
+            status: 'ok',
+            frames_scanned: 2,
+            unique_lines_stitched: 18,
+            parts_parsed: 2,
+            audit: MOCK_MAP_ARTIFACT.audit,
+          },
+          artifact: MOCK_MAP_ARTIFACT,
+        }),
+      });
+    });
     await page.route('**/api/projects/bundle/*/map*', async route => {
+      if (route.request().method() === 'POST') {
+        await route.fallback();
+        return;
+      }
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -509,12 +556,46 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
     await expect(mapWorkspace.getByTestId('bundle-map-inspector-title')).toHaveText('InsuranceApp_impact_map.md');
     await expect(mapWorkspace.getByTestId('bundle-map-parse-mode')).toContainText('strict_json');
 
-    // Pane 1: Image captures + thumbnail strip
+    // Verify Integrity Audit Badge & expandable 8-check checklist drawer + Re-OCR Captures flow
+    const auditBadge = mapWorkspace.getByTestId('bundle-map-audit-badge');
+    await expect(auditBadge).toBeVisible();
+    await expect(auditBadge).toContainText('100% AUDIT PASS (8/8)');
+    await auditBadge.click();
+    const auditPanel = mapWorkspace.getByTestId('bundle-map-audit-panel');
+    await expect(auditPanel).toBeVisible();
+    await expect(auditPanel.getByTestId('bundle-map-audit-check-line_continuity')).toContainText('0 gaps');
+    await expect(auditPanel.getByTestId('bundle-map-audit-check-file_count_checksum')).toContainText('376/376');
+
+    const reocrBtn = mapWorkspace.getByTestId('bundle-map-reocr-btn');
+    await expect(reocrBtn).toBeVisible();
+    await reocrBtn.click();
+    await expect(mapWorkspace.getByTestId('bundle-map-reocr-note')).toContainText('100% audit (8/8)');
+
+    // Pane 1: Image captures + horizontal scrubber navigation bar + uniform thumbnail strip
     const capturesPane = mapWorkspace.getByTestId('bundle-map-captures-pane');
     await expect(capturesPane).toBeVisible();
     await expect(capturesPane.getByTestId('bundle-map-active-image')).toBeVisible();
+    await expect(mapWorkspace.getByTestId('bundle-map-eof-tag')).toContainText('EOF L18');
+    await expect(mapWorkspace.getByTestId('bundle-map-eof-tag')).toContainText('Offline✔');
+    await expect(capturesPane.getByTestId('bundle-map-thumb-scrubber')).toBeVisible();
+    await expect(capturesPane.getByTestId('bundle-map-thumb-slider')).toBeVisible();
     await expect(capturesPane.getByTestId('bundle-map-thumb-1')).toBeVisible();
     await expect(capturesPane.getByTestId('bundle-map-thumb-2')).toBeVisible();
+
+    // Test direct Line# jump (`L12` -> jumps cleanly to Page 2) & First/Last buttons & Compact toggle
+    const jumpInput = capturesPane.getByTestId('bundle-map-thumb-jump-input');
+    await jumpInput.fill('L12');
+    await jumpInput.press('Enter');
+    await expect(capturesPane).toContainText('Pg 2 / 2');
+    await expect(capturesPane).toContainText('MAP_END');
+
+    await capturesPane.getByTestId('bundle-map-thumb-first').click();
+    await expect(capturesPane).toContainText('Pg 1 / 2');
+
+    await capturesPane.getByTestId('bundle-map-thumb-density-toggle').click();
+    await expect(capturesPane.getByTestId('bundle-map-thumb-density-toggle')).toContainText('Thumb');
+    await capturesPane.getByTestId('bundle-map-thumb-density-toggle').click();
+    await expect(capturesPane.getByTestId('bundle-map-thumb-density-toggle')).toContainText('Compact');
 
     // Pane 2: Stitched OCR _map.md lines
     const ocrPane = mapWorkspace.getByTestId('bundle-map-ocr-pane');
@@ -522,10 +603,11 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
     await expect(ocrPane.getByTestId('bundle-map-ocr-lines')).toContainText('CODESCAN_MAP_START');
     await expect(ocrPane.getByTestId('bundle-map-ocr-lines')).toContainText('CODESCAN_MAP_END');
 
-    // Clicking Page 2 thumbnail switches active frame to Pg 2 (with MAP_END badge)
+    // Clicking Page 2 thumbnail switches active frame to Pg 2 (with MAP_END badge) & centers thumbnail
     await capturesPane.getByTestId('bundle-map-thumb-2').click();
     await expect(capturesPane).toContainText('Pg 2 / 2');
     await expect(capturesPane).toContainText('MAP_END');
+    await capturesPane.getByTestId('bundle-map-thumb-center-btn').click();
 
     // Pane 3: Recreated map.json (Structured Parts Tree & Raw JSON)
     const jsonPane = mapWorkspace.getByTestId('bundle-map-json-pane');
@@ -739,6 +821,7 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
               total_bundle_lines: 98696,
               total_bundle_chars: 4512000,
               total_bundle_size_kb: 5632.0,
+              audit: MOCK_MAP_ARTIFACT.audit,
             },
             p0_parts_summary: [
               {
@@ -913,6 +996,7 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
     await expect(p0Panel).toContainText('Map: 143.1 KB');
     await expect(p0Panel).toContainText('map.json (strict_json)');
     await expect(p0Panel).toContainText('CODESCAN_MAP_END L18');
+    await expect(p0Panel.getByTestId('p0-map-audit-pill')).toContainText('100% VALID (8/8)');
     await expect(p0Panel.getByTestId('p0-map-totals-bar')).toContainText('98,696 TLC');
     await expect(p0Panel.getByTestId('p0-map-totals-bar')).toContainText('376');
 

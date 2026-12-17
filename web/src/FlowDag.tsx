@@ -1278,6 +1278,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             mfcNodeState.total_bundle_size_kb ??
             p0CompletedParts.reduce((a: number, p: any) => a + Number(p.part_size_kb || 0), 0)
         );
+        const sumAudit = p0BundleMapSummary?.audit || partMetadataNodeState.audit || null;
         const sumTotalSizeLabel =
           sumTotalSizeKb >= 1024
             ? `${(sumTotalSizeKb / 1024).toFixed(2)} MB`
@@ -1314,6 +1315,24 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               {sumStopGate && (
                 <span className="p0-map-stat-pill pill-emerald">
                   <span>CODESCAN_MAP_END{sumMapEndLine > 0 ? ` L${sumMapEndLine}` : ' ✔'}</span>
+                </span>
+              )}
+              {sumAudit && (
+                <span
+                  className={`p0-map-stat-pill ${sumAudit.passed ? 'pill-emerald' : 'pill-amber'}`}
+                  data-testid="p0-map-audit-pill"
+                  title={
+                    sumAudit.passed
+                      ? `All ${sumAudit.checks_total} mathematical integrity checks passed`
+                      : `${sumAudit.checks_passed}/${sumAudit.checks_total} checks passed (${sumAudit.missing_lines_count || 0} missing lines)`
+                  }
+                >
+                  {sumAudit.passed ? <ShieldCheck size={10} /> : <ShieldAlert size={10} />}
+                  <span>
+                    {sumAudit.passed
+                      ? `100% VALID (${sumAudit.checks_passed}/${sumAudit.checks_total})`
+                      : `AUDIT ${sumAudit.integrity_pct}% (${sumAudit.checks_passed}/${sumAudit.checks_total})`}
+                  </span>
                 </span>
               )}
             </div>

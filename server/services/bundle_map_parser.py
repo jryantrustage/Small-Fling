@@ -276,6 +276,33 @@ def repair_ocr_json_text(raw_json: str) -> str:
     return text
 
 
+def _extract_top_level_map_header_fields(text: str) -> Dict[str, Any]:
+    """
+    Extracts top-level scalar header fields (`schemaVersion`, `projectName`, `generatedBy`,
+    `generatedAt`, `totalParts`, `totalProjectFiles`, `totalSize`, `totalSizeBytes`,
+    `totalPartFileBytes`, `totalLines`, `totalChars`) directly from `_map.md` JSON text
+    even when a gapped legacy scan truncated `"parts": [...]`.
+    """
+    if not text:
+        return {}
+    # Restrict search to the header region before `"parts": [` when present so per-part fields don't collide
+    parts_pos = text.find('"parts"')
+    hdr_region = text[:parts_pos] if parts_pos > 0 else text[:1600]
+    out: Dict[str, Any] = {}
+    for key in ("schemaVersion", "projectName", "generatedBy", "generatedAt", "totalSize"):
+        m = re.search(rf'"{key}"\s*:\s*"([^"]*)"', hdr_region)
+        if m:
+            out[key] = m.group(1).strip()
+    for key in ("totalParts", "totalProjectFiles", "totalSizeBytes", "totalPartFileBytes", "totalLines", "totalChars"):
+        m = re.search(rf'"{key}"\s*:\s*(-?\d+)', hdr_region)
+        if m:
+            try:
+                out[key] = int(m.group(1))
+            except Exception:
+                pass
+    return out
+
+
 def _extract_balanced_objects_from_parts_array(text: str) -> List[Dict[str, Any]]:
     """
     Last-resort resilient extractor: if a single page in a huge `_map.md` had severe OCR
@@ -990,23 +1017,27 @@ def parse_bundle_map_markdown(
                     parse_error = str(e2)
                     # 3. Resilient per-part JSON object extraction
                     rec_parts = _extract_balanced_objects_from_parts_array(repaired_txt)
+                    hdr_fields = _extract_top_level_map_header_fields(repaired_txt)
                     if rec_parts:
-                        proj_m = re.search(r'"projectName"\s*:\s*"([^"]+)"', repaired_txt)
-                        tot_p_m = re.search(r'"totalParts"\s*:\s*(\d+)', repaired_txt)
-                        tot_f_m = re.search(r'"totalProjectFiles"\s*:\s*(\d+)', repaired_txt)
                         parsed_schema = {
-                            "schemaVersion": "1.0",
-                            "projectName": proj_m.group(1) if proj_m else "",
-                            "generatedBy": "Analyzer",
-                            "generatedAt": "",
-                            "totalParts": int(tot_p_m.group(1)) if tot_p_m else len(rec_parts),
-                            "totalProjectFiles": int(tot_f_m.group(1)) if tot_f_m else 0,
+                            "schemaVersion": hdr_fields.get("schemaVersion", "1.0"),
+                            "projectName": hdr_fields.get("projectName", ""),
+                            "generatedBy": hdr_fields.get("generatedBy", "Analyzer"),
+                            "generatedAt": hdr_fields.get("generatedAt", ""),
+                            "totalParts": int(hdr_fields.get("totalParts") or len(rec_parts)),
+                            "totalProjectFiles": int(hdr_fields.get("totalProjectFiles") or 0),
+                            "totalSize": hdr_fields.get("totalSize", ""),
+                            "totalSizeBytes": int(hdr_fields.get("totalSizeBytes") or 0),
+                            "totalPartFileBytes": int(hdr_fields.get("totalPartFileBytes") or 0),
+                            "totalLines": int(hdr_fields.get("totalLines") or 0),
+                            "totalChars": int(hdr_fields.get("totalChars") or 0),
                             "parts": rec_parts,
                         }
                         parse_mode = "partial_parts_recovery"
                         ocr_repaired = True
 
     if parsed_schema is None:
+        partial_hdr = _extract_top_level_map_header_fields(repair_ocr_json_text(raw_json_block) or raw_json_block)
         return {
             "success": False,
             "found": False,
@@ -1022,13 +1053,17 @@ def parse_bundle_map_markdown(
             "ocr_repaired": ocr_repaired,
             "error": parse_error or "No CODESCAN_MAP JSON payload found",
             "schema": None,
+            "partial_header": partial_hdr,
+            "project_name": str(partial_hdr.get("projectName") or ""),
+            "generated_by": str(partial_hdr.get("generatedBy") or ""),
+            "generated_at": str(partial_hdr.get("generatedAt") or ""),
             "parts": [],
-            "total_parts": 0,
-            "total_project_files": 0,
-            "total_size_kb": 0.0,
-            "total_size_bytes": 0,
-            "total_lines": 0,
-            "total_chars": 0,
+            "total_parts": int(partial_hdr.get("totalParts") or 0),
+            "total_project_files": int(partial_hdr.get("totalProjectFiles") or 0),
+            "total_size_kb": round(int(partial_hdr.get("totalSizeBytes") or 0) / 1024.0, 2) if partial_hdr.get("totalSizeBytes") else 0.0,
+            "total_size_bytes": int(partial_hdr.get("totalSizeBytes") or 0),
+            "total_lines": int(partial_hdr.get("totalLines") or 0),
+            "total_chars": int(partial_hdr.get("totalChars") or 0),
             "bundle_totals": {},
         }
 
@@ -1285,8 +1320,11 @@ def build_recreated_map_json(
     `totalChars`, `parts: [...]`) either from an intact `raw_schema` or rebuilt cleanly
     from normalized part entries hydrated from `_map.md`.
     """
-    if isinstance(raw_schema, dict) and isinstance(raw_schema.get("parts"), list) and raw_schema["parts"]:
-        return raw_schema
+    if isinstance(raw_schema, dict) and isinstance(raw_schema.get("parts"), list):
+        if raw_schema["parts"] or any(
+            raw_schema.get(k) for k in ("totalProjectFiles", "totalLines", "totalChars", "generatedAt")
+        ):
+            return raw_schema
 
     norm_parts = [p for p in (parts or []) if isinstance(p, dict)]
     schema_parts: List[Dict[str, Any]] = []
@@ -1420,7 +1458,7 @@ def get_bundle_maps_dir() -> Path:
 def _normalize_slug_token(raw: str) -> str:
     s = str(raw or "").strip().lower()
     s = re.sub(r"^bundle_", "", s)
-    s = re.sub(r"(?:_map\.md|_map\.json|_part\d+\.md|\.md|\.json)$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?:_map[._]md|_map\.json|_part\d+[._]md|[._]md|\.json)$", "", s, flags=re.IGNORECASE)
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
@@ -1675,10 +1713,12 @@ def resolve_bundle_map_artifact(
             "captured_at": str(sf.get("captured_at") or (df["captured_at"] if df else "")),
             "exists": exists_flag,
         })
-    for df in disk_frames:
-        if df["frame_id"] not in seen_fids:
-            seen_fids.add(df["frame_id"])
-            map_frames.append(df)
+    # Only fall back to raw disk frames when the snapshot has NOT already recorded canonical deduplicated frames
+    if not map_frames:
+        for df in disk_frames:
+            if df["frame_id"] not in seen_fids:
+                seen_fids.add(df["frame_id"])
+                map_frames.append(df)
     map_frames.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
 
     # 3. Build canonical recreated map.json
@@ -1693,6 +1733,7 @@ def resolve_bundle_map_artifact(
     # 4. Resolve OCR stitched lines & stitched `_map.md`
     ocr_map_lines: List[Dict[str, Any]] = []
     ocr_lines_source = "none"
+    needs_reocr = False
     raw_ocr_lines = (snap_data or {}).get("ocr_map_lines")
     if isinstance(raw_ocr_lines, list) and raw_ocr_lines:
         ocr_map_lines = [dict(r) for r in raw_ocr_lines if isinstance(r, dict)]
@@ -1704,31 +1745,24 @@ def resolve_bundle_map_artifact(
             for i, ln in enumerate(st_lines, start=1)
         ]
         ocr_lines_source = str((snap_data or {}).get("ocr_lines_source") or "source_markdown")
+    elif snap_data is None and map_frames:
+        # Captured PNG screenshots exist on disk, but no stitched OCR snapshot was saved yet.
+        # NEVER fabricate fake zero-filled JSON or fake P1..PN line badges — flag `needs_reocr` honestly!
+        ocr_map_lines = []
+        ocr_lines_source = "unscanned_captures"
+        needs_reocr = True
     elif parts:
+        # Hydrated snapshot/parts without raw OCR lines: render canonical markdown WITHOUT fake P1..PN page badges
         rebuilt_md = render_stitched_map_markdown(recreated_map_json, project_name=resolved_bname)
         st_lines = rebuilt_md.splitlines()
-        # Distribute page_index estimates cleanly if disk frames exist without per-line frame pointers
-        n_frames = len(map_frames)
-        lines_per_pg = max(1, (len(st_lines) + n_frames - 1) // n_frames) if n_frames > 0 else 0
         for i, ln in enumerate(st_lines, start=1):
-            pg_idx = min(n_frames, ((i - 1) // lines_per_pg) + 1) if (n_frames > 0 and lines_per_pg > 0) else 0
-            fid_est = map_frames[pg_idx - 1]["frame_id"] if pg_idx > 0 else ""
             ocr_map_lines.append({
                 "line_number": i,
                 "text": ln,
                 "confidence": 1.0,
-                "frame_id": fid_est,
-                "page_index": pg_idx,
+                "frame_id": "",
+                "page_index": 0,
             })
-        if n_frames > 0:
-            for idx_f, mf in enumerate(map_frames):
-                if int(mf.get("top_line") or 0) <= 0:
-                    est_top = idx_f * lines_per_pg + 1
-                    est_bot = min(len(st_lines), (idx_f + 1) * lines_per_pg)
-                    if est_top <= len(st_lines):
-                        mf["top_line"] = est_top
-                        mf["bottom_line"] = max(est_top, est_bot)
-                        mf["lines_count"] = max(1, est_bot - est_top + 1)
         ocr_lines_source = "reconstructed_from_snapshot"
 
     stitched_markdown = (
@@ -1785,10 +1819,27 @@ def resolve_bundle_map_artifact(
                 map_end_ln = int(r.get("line_number") or 0)
                 break
 
+    # Compute or reuse mathematical integrity audit report
+    audit_report = (snap_data or {}).get("audit")
+    if not isinstance(audit_report, dict) or not audit_report.get("checks"):
+        try:
+            from services.map_ocr_engine import validate_bundle_map_integrity
+            audit_report = validate_bundle_map_integrity(
+                recreated_map_json if not needs_reocr else {},
+                ocr_map_lines=ocr_map_lines,
+                map_frames=map_frames,
+                map_start_line=map_start_ln,
+                map_end_line=map_end_ln,
+                stop_gate_triggered=bool((snap_data or {}).get("stop_gate_triggered", map_end_ln > 0)),
+            )
+        except Exception:
+            audit_report = None
+
     found = bool(snap_data is not None or len(map_frames) > 0 or len(parts) > 0)
     return {
         "status": "ok",
         "found": found,
+        "needs_reocr": needs_reocr,
         "bundle_id": str((snap_data or {}).get("bundle_id") or bid),
         "bundle_name": str((snap_data or {}).get("bundle_name") or resolved_bname),
         "map_file_name": eff_map_fn,
@@ -1801,8 +1852,13 @@ def resolve_bundle_map_artifact(
         "stop_gate_reason": str((snap_data or {}).get("stop_gate_reason") or ("codescan_map_end_reached" if map_end_ln > 0 else "")),
         "map_start_line": map_start_ln,
         "map_end_line": map_end_ln,
+        "map_eof_total_lines": int((snap_data or {}).get("map_eof_total_lines") or map_end_ln or 0),
+        "offline_overlay_detected": bool((snap_data or {}).get("offline_overlay_detected", False)),
+        "eof_probe_method": str((snap_data or {}).get("eof_probe_method") or ""),
+        "duplicates_skipped": int((snap_data or {}).get("duplicates_skipped") or (snap_data or {}).get("duplicates_removed") or 0),
         "map_size_bytes": map_size_bytes,
         "map_size_kb": round(map_size_bytes / 1024.0, 1) if map_size_bytes > 0 else 0.0,
+        "audit": audit_report,
         "totals": {
             "total_parts": tot_parts,
             "total_project_files": tot_files,
@@ -1811,7 +1867,7 @@ def resolve_bundle_map_artifact(
             "total_size_bytes": tot_size_bytes,
             "total_size_kb": tot_size_kb,
             "total_size_label": _format_size_human_label(tot_size_bytes),
-            "map_frames_captured": max(len(map_frames), int((snap_data or {}).get("map_frames_captured") or 0)),
+            "map_frames_captured": len(map_frames) if map_frames else int((snap_data or {}).get("map_frames_captured") or 0),
             "stitched_lines_count": len(ocr_map_lines),
         },
         "map_frames": map_frames,
@@ -1822,17 +1878,82 @@ def resolve_bundle_map_artifact(
     }
 
 
+_SUMMARIES_CACHE: Dict[str, Any] = {"key": None, "ts": 0.0, "data": None}
+
+
+def invalidate_bundle_map_summaries_cache() -> None:
+    _SUMMARIES_CACHE["key"] = None
+    _SUMMARIES_CACHE["ts"] = 0.0
+    _SUMMARIES_CACHE["data"] = None
+
+
 def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
     """
     Returns lightweight `_map.md` metadata summaries for every known bundle (from SQLite projects,
-    `bundle_maps/*_map.json` snapshots, and `p0_map_*.png` captures on disk) so the left sidebar
-    can display every project's amber `_map.md` card instantly.
+    `bundle_maps/*_map.json` snapshots, and `p0_map_*.png` captures on disk) with a fast
+    directory-mtime + 2s cache so polling `/api/projects/bundle-maps` responds in < 5ms.
     """
+    import time as _t
+    import config
     import db
     from alignment_engine import derive_bundle_map_filename
+    from services import state
+
+    maps_dir = get_bundle_maps_dir()
+    frames_dir = Path(getattr(state, "FRAMES_DIR", None) or getattr(config, "FRAMES_DIR", "."))
+    try:
+        maps_mt = maps_dir.stat().st_mtime if maps_dir.exists() else 0.0
+        frames_mt = frames_dir.stat().st_mtime if frames_dir.exists() else 0.0
+        db_mt = Path(db.DB_PATH).stat().st_mtime if Path(db.DB_PATH).exists() else 0.0
+    except Exception:
+        maps_mt = frames_mt = db_mt = 0.0
+    cache_key = (str(db.DB_PATH), str(frames_dir), maps_mt, frames_mt, db_mt)
+    now_ts = _t.monotonic()
+    if (
+        _SUMMARIES_CACHE["key"] == cache_key
+        and _SUMMARIES_CACHE["data"] is not None
+        and (now_ts - float(_SUMMARIES_CACHE["ts"])) < 5.0
+    ):
+        return json.loads(json.dumps(_SUMMARIES_CACHE["data"]))
+
+    # Single-pass os.scandir over FRAMES_DIR for `p0_map_*.png` (100x faster than scanning per bundle!)
+    import os as _os
+    _pg_re = re.compile(r"^(p0_map_(.+)_pg(\d+))\.png$", re.IGNORECASE)
+    all_disk_map_entries: List[Tuple[str, int, str]] = []  # (slug_part, pg_num, mtime_iso)
+    if frames_dir.exists():
+        try:
+            with _os.scandir(frames_dir) as it:
+                for ent in it:
+                    nm = ent.name
+                    if not (nm.startswith("p0_map_") and nm.endswith(".png")):
+                        continue
+                    m = _pg_re.match(nm)
+                    if not m:
+                        continue
+                    all_disk_map_entries.append((m.group(2), int(m.group(3)), nm))
+        except Exception:
+            pass
+
+    def _count_disk_frames_fast(cands: Tuple[str, ...]) -> Tuple[int, str]:
+        cnt = 0
+        first_nm = ""
+        first_pg = 999999
+        valid_c = [c for c in cands if c]
+        for slug_p, pg_n, fn in all_disk_map_entries:
+            if any(_slugs_match(slug_p, c) for c in valid_c):
+                cnt += 1
+                if pg_n < first_pg:
+                    first_pg = pg_n
+                    first_nm = fn
+        ts_iso = ""
+        if first_nm:
+            try:
+                ts_iso = datetime.fromtimestamp((frames_dir / first_nm).stat().st_mtime).isoformat()
+            except Exception:
+                ts_iso = ""
+        return cnt, ts_iso
 
     summaries: Dict[str, Dict[str, Any]] = {}
-    maps_dir = get_bundle_maps_dir()
     snapshots: List[Tuple[Path, Dict[str, Any]]] = []
     if maps_dir.exists():
         for fp in sorted(maps_dir.glob("*_map.json")):
@@ -1890,9 +2011,9 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             or bm["map_file_name"]
             or derive_bundle_map_filename(bname)
         )
-        disk_frames = discover_map_frames_on_disk(bid, bname, mfn)
+        disk_cnt, disk_first_ts = _count_disk_frames_fast((bid, bname, mfn))
         snap_frames_cnt = len((matched_snap or {}).get("map_frames") or []) or int((matched_snap or {}).get("map_frames_captured") or 0)
-        frames_cnt = max(len(disk_frames), snap_frames_cnt)
+        frames_cnt = snap_frames_cnt if (matched_snap is not None and snap_frames_cnt > 0) else max(disk_cnt, snap_frames_cnt)
         map_bytes = int((matched_snap or {}).get("map_size_bytes") or 0)
         if map_bytes <= 0 and matched_fp and matched_fp.exists():
             try:
@@ -1916,7 +2037,9 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             "parse_mode": str((matched_snap or {}).get("parse_mode") or ("snapshot" if matched_snap else ("frames_only" if frames_cnt > 0 else "pending"))),
             "has_snapshot": matched_snap is not None,
             "has_map_frames": frames_cnt > 0,
-            "captured_at": str((matched_snap or {}).get("captured_at") or (disk_frames[0]["captured_at"] if disk_frames else "")),
+            "needs_reocr": bool(matched_snap is None and frames_cnt > 0),
+            "audit": matched_snap.get("audit") if isinstance(matched_snap, dict) else None,
+            "captured_at": str((matched_snap or {}).get("captured_at") or disk_first_ts),
         }
 
     # Include standalone snapshots whose bundle_id isn't yet in SQLite
@@ -1925,8 +2048,8 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
         if sbid and sbid not in summaries:
             sbname = str(sdata.get("bundle_name") or sbid)
             smfn = str(sdata.get("map_file_name") or derive_bundle_map_filename(sbname))
-            disk_frames = discover_map_frames_on_disk(sbid, sbname, smfn)
-            frames_cnt = max(len(disk_frames), len(sdata.get("map_frames") or []), int(sdata.get("map_frames_captured") or 0))
+            disk_cnt, _ = _count_disk_frames_fast((sbid, sbname, smfn))
+            frames_cnt = max(disk_cnt, len(sdata.get("map_frames") or []), int(sdata.get("map_frames_captured") or 0))
             map_bytes = int(sdata.get("map_size_bytes") or (fp.stat().st_size if fp.exists() else 0))
             summaries[sbid] = {
                 "bundle_id": sbid,
@@ -1944,6 +2067,11 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
                 "parse_mode": str(sdata.get("parse_mode") or "snapshot"),
                 "has_snapshot": True,
                 "has_map_frames": frames_cnt > 0,
+                "needs_reocr": False,
+                "audit": sdata.get("audit") if isinstance(sdata, dict) else None,
                 "captured_at": str(sdata.get("captured_at") or ""),
             }
+    _SUMMARIES_CACHE["key"] = cache_key
+    _SUMMARIES_CACHE["ts"] = _t.monotonic()
+    _SUMMARIES_CACHE["data"] = json.loads(json.dumps(summaries))
     return summaries

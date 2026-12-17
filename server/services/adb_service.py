@@ -4822,16 +4822,16 @@ async def dispatch_accelerated_viewport_step(
             key_sequence.extend([trim_key] * min(abs(rem), 24))
         keys_str = " ".join(key_sequence)
         shell_cmds.append(f"input {disp_cmd}keyevent {keys_str} >/dev/null 2>&1")
-    elif chosen_method == "swipe":
-        # Option C: Direct calibrated touch fling with line pitch px
-        pitch = 16.0
+    elif chosen_method in ("swipe", "drag"):
+        # Controlled non-inertial touch drag (slow >= 520ms duration avoids Android OverScroller kinetic fling!)
+        pitch = 26.5 if chosen_method == "drag" else 22.0
         dy = int(round(delta_lines * pitch))
-        dy_clamped = max(-600, min(600, dy))
+        dy_clamped = max(-520, min(520, dy))
         y_center = 600
         y_from = y_center + int(dy_clamped / 2)
         y_to = y_center - int(dy_clamped / 2)
-        # Fast 120ms crisp gesture
-        shell_cmds.append(f"input {disp_cmd}swipe 960 {y_from} 960 {y_to} 120 >/dev/null 2>&1")
+        drag_ms = 620 if chosen_method == "drag" else 520
+        shell_cmds.append(f"input {disp_cmd}swipe 960 {y_from} 960 {y_to} {drag_ms} >/dev/null 2>&1")
     else:
         # Option B: Batched ADB DownArrow (20) or UpArrow (19) keyevents
         # Passing keyevents in a single shell command runs in < 1s without process-spawning overhead

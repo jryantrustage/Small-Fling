@@ -190,6 +190,10 @@ class PartMetadataScanNode(BaseDagNode):
         total_map_frames_captured = 0
         map_start_line = 0
         map_end_line = 0
+        map_eof_total_lines = 0
+        offline_overlay_detected = False
+        eof_probe_method = ""
+        duplicates_skipped = 0
         stop_gate_triggered = False
         stop_gate_reason = ""
         parsed_maps: List[Dict[str, Any]] = []
@@ -585,6 +589,12 @@ class PartMetadataScanNode(BaseDagNode):
                     if int(map_scan_res.get("map_start_line") or 0) > 0 and map_start_line == 0:
                         map_start_line = int(map_scan_res["map_start_line"])
                     map_end_line = max(map_end_line, int(map_scan_res.get("map_end_line") or 0))
+                    map_eof_total_lines = max(map_eof_total_lines, int(map_scan_res.get("map_eof_total_lines") or 0))
+                    if map_scan_res.get("offline_overlay_detected"):
+                        offline_overlay_detected = True
+                    if map_scan_res.get("eof_probe_method"):
+                        eof_probe_method = str(map_scan_res["eof_probe_method"])
+                    duplicates_skipped += int(map_scan_res.get("duplicates_skipped") or 0)
                     if map_scan_res.get("parts"):
                         parsed_maps.append(map_scan_res)
 
@@ -603,8 +613,82 @@ class PartMetadataScanNode(BaseDagNode):
                 if not payload.get("bundle_id") and not mp_state.get("bundle_id"):
                     bundle_id = f"bundle_{bundle_slug}"
 
-            # If no map parts were parsed, report clean error (no legacy per-part fallback)
+            # If no map parts were parsed, still persist any captured frames/OCR lines & audit diagnostics
+            # so real evidence is never discarded, then report a clean error (no legacy per-part fallback)
             if not parsed_parts:
+                partial_audit: Optional[Dict[str, Any]] = None
+                if all_map_frames or all_ocr_map_lines:
+                    try:
+                        from services.map_ocr_engine import validate_bundle_map_integrity
+                        from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                        partial_stitched = "\n\n".join(stitched_markdown_chunks).strip() if stitched_markdown_chunks else "\n".join(
+                            str(r.get("text") or "") for r in all_ocr_map_lines
+                        )
+                        partial_parsed = parse_bundle_map_markdown(partial_stitched, map_file_name=primary_map_file_name) if partial_stitched else {}
+                        partial_hdr = partial_parsed.get("partial_header") if isinstance(partial_parsed.get("partial_header"), dict) else {}
+                        partial_schema = {
+                            "schemaVersion": str(partial_hdr.get("schemaVersion") or "1.0"),
+                            "projectName": str(partial_hdr.get("projectName") or bundle_name or "Bundle"),
+                            "generatedBy": str(partial_hdr.get("generatedBy") or "Analyzer"),
+                            "generatedAt": str(partial_hdr.get("generatedAt") or ""),
+                            "totalParts": int(partial_hdr.get("totalParts") or initial_total_parts or 0),
+                            "totalProjectFiles": int(partial_hdr.get("totalProjectFiles") or 0),
+                            "totalSize": str(partial_hdr.get("totalSize") or ""),
+                            "totalSizeBytes": int(partial_hdr.get("totalSizeBytes") or 0),
+                            "totalPartFileBytes": int(partial_hdr.get("totalPartFileBytes") or 0),
+                            "totalLines": int(partial_hdr.get("totalLines") or 0),
+                            "totalChars": int(partial_hdr.get("totalChars") or 0),
+                            "parts": [],
+                        }
+                        partial_audit = validate_bundle_map_integrity(
+                            partial_schema,
+                            ocr_map_lines=all_ocr_map_lines,
+                            map_frames=all_map_frames,
+                            map_start_line=map_start_line,
+                            map_end_line=map_end_line,
+                            stop_gate_triggered=stop_gate_triggered,
+                        )
+                        db_path_cfg = getattr(db, "DB_PATH", None)
+                        if db_path_cfg:
+                            maps_dir = Path(db_path_cfg).parent / "bundle_maps"
+                            maps_dir.mkdir(parents=True, exist_ok=True)
+                            snap_file = maps_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                            snap_file.write_text(
+                                json.dumps(
+                                    {
+                                        "bundle_id": bundle_id,
+                                        "bundle_name": str(partial_hdr.get("projectName") or bundle_name),
+                                        "map_file_name": primary_map_file_name,
+                                        "map_files": [primary_map_file_name],
+                                        "captured_at": datetime.now().isoformat(),
+                                        "parse_mode": resolved_parse_mode or "partial_capture_error",
+                                        "ocr_lines_source": ocr_lines_source if ocr_lines_source != "none" else "captured_ocr",
+                                        "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                                        "map_size_bytes": len(partial_stitched.encode("utf-8")) if partial_stitched else 0,
+                                        "map_start_line": map_start_line,
+                                        "map_end_line": map_end_line,
+                                        "stop_gate_triggered": stop_gate_triggered,
+                                        "stop_gate_reason": stop_gate_reason or "parse_failed",
+                                        "total_parts": int(partial_schema["totalParts"]),
+                                        "total_project_files": int(partial_schema["totalProjectFiles"]),
+                                        "total_size_bytes": int(partial_schema["totalSizeBytes"]),
+                                        "total_lines": int(partial_schema["totalLines"]),
+                                        "total_chars": int(partial_schema["totalChars"]),
+                                        "map_frames": all_map_frames,
+                                        "ocr_map_lines": all_ocr_map_lines,
+                                        "stitched_markdown": partial_stitched,
+                                        "raw_schema": partial_schema,
+                                        "parts": [],
+                                        "audit": partial_audit,
+                                    },
+                                    indent=2,
+                                ),
+                                encoding="utf-8",
+                            )
+                            invalidate_bundle_map_summaries_cache()
+                    except Exception:
+                        pass
+
                 dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
                 err_msg = (
                     f"Could not parse consolidated bundle map '{primary_map_file_name}' "
@@ -626,6 +710,7 @@ class PartMetadataScanNode(BaseDagNode):
                     "error": err_msg,
                     "duration_ms": dur_ms,
                     "finished_at": datetime.now().strftime("%H:%M:%S"),
+                    "audit": partial_audit,
                     "evaluator": {
                         "type": "part_metadata_scan",
                         "passed": False,
@@ -688,6 +773,21 @@ class PartMetadataScanNode(BaseDagNode):
             map_size_bytes = len(stitched_markdown.encode("utf-8")) if stitched_markdown else 0
             eff_parse_mode = resolved_parse_mode or str((parsed_maps[0].get("parse_mode") if parsed_maps else "") or "strict_json")
 
+            # Compute mathematical integrity audit report on recreated map.json & stitched lines
+            audit_report: Optional[Dict[str, Any]] = None
+            try:
+                from services.map_ocr_engine import validate_bundle_map_integrity
+                audit_report = validate_bundle_map_integrity(
+                    recreated_map_json,
+                    ocr_map_lines=all_ocr_map_lines,
+                    map_frames=all_map_frames,
+                    map_start_line=map_start_line,
+                    map_end_line=map_end_line,
+                    stop_gate_triggered=stop_gate_triggered,
+                )
+            except Exception:
+                audit_report = None
+
             map_snapshot_path = ""
             try:
                 db_path_cfg = getattr(db, "DB_PATH", None)
@@ -707,6 +807,11 @@ class PartMetadataScanNode(BaseDagNode):
                     "parse_mode": eff_parse_mode,
                     "ocr_lines_source": ocr_lines_source,
                     "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                    "frames_deduplicated": True,
+                    "duplicates_skipped": duplicates_skipped,
+                    "map_eof_total_lines": map_eof_total_lines or map_end_line,
+                    "offline_overlay_detected": offline_overlay_detected,
+                    "eof_probe_method": eof_probe_method,
                     "map_size_bytes": map_size_bytes,
                     "map_start_line": map_start_line,
                     "map_end_line": map_end_line,
@@ -723,8 +828,14 @@ class PartMetadataScanNode(BaseDagNode):
                     "stitched_markdown": stitched_markdown,
                     "raw_schema": recreated_map_json,
                     "parts": parsed_parts,
+                    "audit": audit_report,
                 }
                 snap_file.write_text(json.dumps(snap_payload, indent=2), encoding="utf-8")
+                try:
+                    from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                    invalidate_bundle_map_summaries_cache()
+                except Exception:
+                    pass
                 map_snapshot_path = str(snap_file)
                 if map_size_bytes <= 0:
                     map_size_bytes = snap_file.stat().st_size
@@ -1006,6 +1117,10 @@ class PartMetadataScanNode(BaseDagNode):
                 "stitched_lines_count": len(all_ocr_map_lines),
                 "map_start_line": map_start_line,
                 "map_end_line": map_end_line,
+                "map_eof_total_lines": map_eof_total_lines or map_end_line,
+                "offline_overlay_detected": offline_overlay_detected,
+                "eof_probe_method": eof_probe_method,
+                "duplicates_skipped": duplicates_skipped,
                 "stop_gate_triggered": stop_gate_triggered,
                 "stop_gate_reason": stop_gate_reason,
                 "parse_mode": eff_parse_mode,
@@ -1019,6 +1134,7 @@ class PartMetadataScanNode(BaseDagNode):
                 "total_bundle_lines": sum_lines,
                 "total_bundle_chars": sum_chars,
                 "total_retries": total_retries,
+                "audit": audit_report,
                 "captured_at": datetime.now().isoformat(),
             }
 
@@ -1133,6 +1249,10 @@ class PartMetadataScanNode(BaseDagNode):
                 "stitched_lines_count": len(all_ocr_map_lines),
                 "map_start_line": map_start_line,
                 "map_end_line": map_end_line,
+                "map_eof_total_lines": map_eof_total_lines or map_end_line,
+                "offline_overlay_detected": offline_overlay_detected,
+                "eof_probe_method": eof_probe_method,
+                "duplicates_skipped": duplicates_skipped,
                 "stop_gate_triggered": stop_gate_triggered,
                 "stop_gate_reason": stop_gate_reason,
                 "parse_mode": eff_parse_mode,

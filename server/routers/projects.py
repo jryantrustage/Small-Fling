@@ -7,7 +7,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Tuple, Optional, Dict, Any, List
-from fastapi import APIRouter, HTTPException, Request, Response, UploadFile, File
+from fastapi import APIRouter, Body, HTTPException, Request, Response, UploadFile, File
 from fastapi.responses import PlainTextResponse
 
 import config
@@ -66,6 +66,54 @@ async def get_bundle_map_details_endpoint(
         bundle_name or "",
         map_file_name or "",
     )
+
+
+@router.post("/api/projects/bundle/{bundle_id}/map/reocr")
+async def reocr_bundle_map_endpoint(
+    bundle_id: str,
+    payload: Optional[Dict[str, Any]] = Body(default=None),
+    bundle_name: Optional[str] = None,
+    map_file_name: Optional[str] = None,
+):
+    """
+    Re-runs the tuned precision `_map.md` OCR engine over all captured `p0_map_*.png`
+    screenshots on disk for `bundle_id`, rebuilds `map.json`, executes the 8-check
+    mathematical integrity audit, persists `<bundle_id>_map.json`, and hydrates SQLite parts.
+    """
+    from services.map_ocr_engine import reocr_bundle_map_from_captured_frames
+    from services.bundle_map_parser import resolve_bundle_map_artifact
+
+    body_dict = payload if isinstance(payload, dict) else {}
+    eff_bname = str(bundle_name or body_dict.get("bundle_name") or "").strip()
+    eff_mfn = str(map_file_name or body_dict.get("map_file_name") or "").strip()
+    eff_hydrate = bool(body_dict.get("hydrate_sqlite", True))
+
+    reocr_res = await asyncio.to_thread(
+        reocr_bundle_map_from_captured_frames,
+        bundle_id,
+        eff_bname,
+        eff_mfn,
+        hydrate_sqlite=eff_hydrate,
+    )
+    artifact = await asyncio.to_thread(
+        resolve_bundle_map_artifact,
+        bundle_id,
+        eff_bname,
+        eff_mfn,
+    )
+    try:
+        if hasattr(state, "ws_manager") and state.ws_manager:
+            await state.ws_manager.broadcast({
+                "type": "projects_updated",
+                "projects": db.get_projects(),
+            })
+    except Exception:
+        pass
+    return {
+        "status": reocr_res.get("status", "ok"),
+        "reocr": reocr_res,
+        "artifact": artifact,
+    }
 
 @router.get("/api/projects/active")
 async def get_active_project():
@@ -845,10 +893,11 @@ async def delete_project_bundle(bundle_id: str):
 
     deleted_ids = db.delete_bundle_projects(bundle_id)
     try:
-        from services.bundle_map_parser import get_bundle_maps_dir
+        from services.bundle_map_parser import get_bundle_maps_dir, invalidate_bundle_map_summaries_cache
         snap_p = get_bundle_maps_dir() / f"{bundle_id}_map.json"
         if snap_p.exists():
             snap_p.unlink()
+        invalidate_bundle_map_summaries_cache()
     except Exception:
         pass
     from routers.frames_document import clear_ocr_inspect_cache, _doc_payload
