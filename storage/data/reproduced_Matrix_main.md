@@ -854,3 +854,47 @@ size="930569" 1ines="19308" chars="930569" startLine="3" endLine="19314" -->
                             },
                             {
                                 "coverage": 16000,
+                                "premium": 260.33
+                            },
+                            {
+                                "coverage": 17000,
+                                "premium": 275.43
+                            },
+                            {
+                                "coverage": 18000,
+                                "premium": 290.52
+                            },
+                            {
+                                "coverage": 19000,
+                                "premium": 305.62
+                            },
+                            {
+                                "coverage": 20000,
+                                "premium": 320.71
+                            },
+                            {
+                                "coverage": 21000,
+                                "premium": 335.81
+                            },
+                            {
+                                "coverage": 22000,
+                                "premium": 350.91
+                            },
+                            {
+                                "coverage": 23000,
+                                "premium": 366
+                            },
+                            {
+                                "coverage": 24000,
+                                "premium": 381.1
+                            },
+                            {
+                                "coverage": 25000,
+                                "premium": 380.54
+                            },
+                            {
+                                "coverage": 26000,
+                                "premium": 395.01
+                            },
+                            {
+                                "coverage": 27000,
