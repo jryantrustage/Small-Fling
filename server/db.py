@@ -283,6 +283,12 @@ def init_db():
         # Clean up any legacy default project and orphaned frames
         c.execute("DELETE FROM projects WHERE id = 'proj_default';")
         conn.commit()
+        # Apply idempotent SQL-backed DAG schema & seed scripts from sql-scripts/
+        try:
+            from services.dag_catalog_service import ensure_dag_catalog_initialized
+            ensure_dag_catalog_initialized(conn=conn)
+        except Exception as _dag_sql_err:
+            print(f"[db.init_db] DAG sql-scripts bootstrap note: {_dag_sql_err}")
 
 def get_device_profiles() -> List[Dict[str, Any]]:
     with get_connection() as conn:

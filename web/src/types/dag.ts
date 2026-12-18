@@ -55,15 +55,122 @@ export interface PerformanceDiagnosis {
 }
 
 export type DagGroup =
+  | 'bundle_map_acquisition'
+  | 'part_initialization'
+  | 'part_capture_alignment'
+  | 'part_ocr_reproduction'
+  | 'post_capture_analyzer'
+  | 'troubleshooting'
+  // Legacy aliases retained for backward compatibility with historical telemetry/events
   | 'markdown_file_change'
   | 'initialize'
   | 'capture_entire_markdown'
   | 'position_navigation'
-  | 'verify_assemble'
-  | 'post_capture_analyzer'
-  | 'troubleshooting';
+  | 'verify_assemble';
 
-export type DagPhase = 'phase0_file_change' | 'phase1_init' | 'phase2_capture' | 'phase3_analyzer' | 'phase_t_troubleshoot';
+export type DagPhase =
+  | 'G1'
+  | 'G2'
+  | 'G3'
+  | 'G4'
+  | 'G5'
+  | 'R'
+  | 'phase0_file_change'
+  | 'phase1_init'
+  | 'phase2_capture'
+  | 'phase3_analyzer'
+  | 'phase_t_troubleshoot';
+
+export interface DagLogicStep {
+  step_id: string;
+  node_id: string;
+  step_order: number;
+  step_key: string;
+  title: string;
+  description: string;
+  handler_hint?: string;
+  is_optional?: boolean;
+}
+
+export interface DagConfigOption {
+  value: string;
+  label: string;
+}
+
+export interface DagConfigDescriptor {
+  descriptor_id: string;
+  scope_type: 'group' | 'node';
+  scope_id: string;
+  logic_step_key: string;
+  field_key: string;
+  label: string;
+  description: string;
+  data_type: 'boolean' | 'integer' | 'number' | 'string' | 'select' | 'json';
+  ui_widget: string;
+  default_value: any;
+  value: any;
+  is_overridden?: boolean;
+  min_value?: number | null;
+  max_value?: number | null;
+  step_value?: number | null;
+  unit?: string;
+  options?: DagConfigOption[];
+  is_required?: boolean;
+  is_advanced?: boolean;
+  display_order?: number;
+  updated_at?: string | null;
+}
+
+export interface DagCatalogGroup {
+  group_id: string;
+  id: string;
+  phase_code: 'G1' | 'G2' | 'G3' | 'G4' | 'G5' | 'R' | string;
+  display_order: number;
+  name: string;
+  title: string;
+  short_label: string;
+  description: string;
+  accent_color: string;
+  execution_strategy: string;
+  legacy_aliases: string[];
+  is_conditional: boolean;
+  is_enabled: boolean;
+  nodes: string[];
+  config_descriptors: DagConfigDescriptor[];
+  config: Record<string, any>;
+}
+
+export interface DagCatalogNode {
+  node_id: string;
+  id: string;
+  group_id: string;
+  step_order: number;
+  step_badge: string;
+  standard_name: string;
+  compact_label: string;
+  title: string;
+  subhead: string;
+  description: string;
+  logic_role: string;
+  accent_color: string;
+  position: { x: number; y: number };
+  legacy_aliases: string[];
+  is_enabled: boolean;
+  logic_steps: DagLogicStep[];
+  config_descriptors: DagConfigDescriptor[];
+  config: Record<string, any>;
+}
+
+export interface DagCatalogResponse {
+  status: string;
+  groups_ordered: DagCatalogGroup[];
+  groups: Record<string, DagCatalogGroup>;
+  nodes_ordered: DagCatalogNode[];
+  nodes: Record<string, DagCatalogNode>;
+  edges: DagEdge[];
+  group_aliases: Record<string, string>;
+  node_aliases: Record<string, string>;
+}
 
 export interface TroubleshootingStepState {
   id: string;
@@ -298,177 +405,204 @@ export interface DagStatusData {
 }
 
 export const NODES_METADATA: NodeMeta[] = [
+  // G1 · Bundle & Map Acquisition (steps 1..5 scoped to G1)
   {
     id: 'markdown_file_change',
-    step: '0',
-    shortName: 'Bundle & Map',
-    fullName: '0. BUNDLE & MAP DETECT (FOLDER QUEUE)',
+    step: '1',
+    shortName: 'Detect Bundle',
+    fullName: '1. DETECT BUNDLE & MAP QUEUE',
     subhead: 'Discover _map.md & Split Parts 1..N',
     desc: 'Discovers the active Teams/OneDrive markdown bundle (including tech-stack subfolders), separates consolidated `_map.md` from headerless `_part#.md` files, and builds the MD 1 / N queue.',
-    group: 'markdown_file_change',
+    group: 'bundle_map_acquisition',
     accentColor: '#d2a8ff',
     hasConfig: true
   },
   {
     id: 'part_metadata_scan',
-    step: '0b',
-    shortName: 'Map Capture',
-    fullName: '0b. BUNDLE MAP CAPTURE & HYDRATION (_map.md)',
-    subhead: 'Capture _map.md Once • Hydrate All Parts',
-    desc: 'Opens ONLY the consolidated `[project name]_map.md` file up to `<!-- CODESCAN_MAP_END -->`, parses all part headers, sizes, lines, chars, and exact headerless EOF bounds in a single pass, and hydrates every part SQLite project.',
-    group: 'markdown_file_change',
+    step: '2',
+    shortName: 'Image Capture',
+    fullName: '2. IMAGE CAPTURE (_map.md)',
+    subhead: 'Decoupled Fast Map Capture & Hydration',
+    desc: 'Opens ONLY the consolidated `[project name]_map.md` file up to `<!-- CODESCAN_MAP_END -->`, captures frames decoupled from full-body OCR, parses map.json, and hydrates every part SQLite project.',
+    group: 'bundle_map_acquisition',
     accentColor: '#c084fc',
     hasConfig: true
   },
   {
     id: 'map_position_verify',
-    step: '0p',
-    shortName: 'Pos & 0-Gap',
-    fullName: '0p. MAP POSITION VERIFY & PRE-OCR 0-GAP GATE',
-    subhead: 'Gutter Tracking • Immediate Up-Arrow • 0 Gaps Gate',
-    desc: 'Closed-loop gutter position verifier & immediate Up-Arrow repositioner placing each previous page bottom line cleanly on top. Displays exact total gap count and enforces 0 gaps before OCR parsing begins.',
-    group: 'markdown_file_change',
+    step: '3',
+    shortName: 'Gutter Alignment',
+    fullName: '3. GUTTER ALIGNMENT & 0-GAP GATE',
+    subhead: 'Bottom->Top Alignment • Immediate Up-Arrow • 0 Gaps',
+    desc: 'Closed-loop gutter position verifier & immediate Up-Arrow repositioner placing each previous page bottom line cleanly on top. Enforces a hard 0-gap gate before OCR parsing begins.',
+    group: 'bundle_map_acquisition',
     accentColor: '#10b981',
     hasConfig: true
   },
   {
     id: 'part_directory_structure',
-    step: '0c',
-    shortName: 'Map Dir Tree',
-    fullName: '0c. MAP DIRECTORY STRUCTURE (ALL PARTS & RANGES)',
+    step: '4',
+    shortName: 'Map Structure',
+    fullName: '4. STITCH / REPRODUCE MAP TREE',
     subhead: 'Hydrate Nested directoryStructure [Lstart-Lend]',
     desc: 'Hydrates every part\'s nested `directoryStructure` (folder paths and `[Lstart-Lend]` line bounds inside each headerless `_part#.md` file) from `_map.md` and correlates file counts against `filesInPart`.',
-    group: 'markdown_file_change',
+    group: 'bundle_map_acquisition',
     accentColor: '#a855f7',
     hasConfig: true
   },
   {
     id: 'part_codescan_index',
-    step: '0d',
-    shortName: 'Map Index',
-    fullName: '0d. MAP CODESCAN_INDEX & HYDRATION (ALL PARTS)',
+    step: '5',
+    shortName: 'Verify File Type',
+    fullName: '5. VERIFY FILE TYPE & INDEX (MAP)',
     subhead: 'Hydrate code_scan_index • Stop at MAP_END',
-    desc: 'Hydrates and cross-validates every part\'s nested `code_scan_index` (`#`, `path`, `lines`, `bytes`, `startLine`, `endLine`) from `_map.md` into SQLite without polluting split-part frames/lines, then hands off to Phase I.',
-    group: 'markdown_file_change',
+    desc: 'Hydrates and cross-validates every part\'s nested `code_scan_index` (`#`, `path`, `type`, `lines`, `bytes`, `startLine`, `endLine`) from `_map.md` into SQLite without polluting split-part frames.',
+    group: 'bundle_map_acquisition',
     accentColor: '#22d3ee',
     hasConfig: true
   },
+  // G2 · Part Initialization (steps 1..2 scoped to G2)
   {
     id: 'init_end',
     step: '1',
-    shortName: 'Determine Lines',
-    fullName: '1. DETERMINE TOTAL LINES',
-    subhead: 'HID Ctrl + End & Last Line OCR',
-    desc: 'Sends HID Ctrl+End keys, verifies gutter at EOF, then displays total lines by OCR of last line.',
-    group: 'initialize',
+    shortName: 'Calibrate EOF',
+    fullName: '1. CALIBRATE EOF (CTRL+END)',
+    subhead: 'HID Ctrl + End & Offline-Aware EOF Probe',
+    desc: 'Sends HID Ctrl+End keys, verifies gutter at physical EOF (accounting for Offline overlay), and calibrates total lines.',
+    group: 'part_initialization',
     accentColor: '#58a6ff',
     hasConfig: true
   },
   {
     id: 'reset_home',
     step: '2',
-    shortName: 'Return to Line 1',
-    fullName: '2. RETURN TO LINE 1',
-    subhead: 'HID Ctrl + Home & Verify Line 1',
-    desc: 'Sends HID Ctrl+Home to return to line 1, then verifies line 1 is on top in gutter.',
-    group: 'initialize',
+    shortName: 'Flip to Home',
+    fullName: '2. FLIP TO HOME (CTRL+HOME)',
+    subhead: 'HID Ctrl + Home & Verify Line 1 Top',
+    desc: 'Sends HID Ctrl+Home to return to Line 1, then verifies Line 1 sits cleanly on top in the gutter.',
+    group: 'part_initialization',
     accentColor: '#a371f7',
     hasConfig: true
   },
+  // G3 · Capture & Align — Decoupled High-Speed Image Capture & Alignment (steps 1..5 scoped to G3)
   {
     id: 'frame_acquire',
-    step: '3',
-    shortName: 'Screen Capture',
-    fullName: '3. SCREEN CAPTURE',
-    subhead: 'Grab Screen Frame',
-    desc: 'Captures external display screenshot and saves image.',
-    group: 'capture_entire_markdown',
+    step: '1',
+    shortName: 'Image Capture',
+    fullName: '1. IMAGE CAPTURE (DECOUPLED)',
+    subhead: 'Lossless PNG • Modal / Fullscreen / Dup Guards',
+    desc: 'Captures external display screenshot decoupled from OCR with mini-modal dismissal, unmaximized window □ maximize guard, focus-ring check, and duplicate MAD/hash blocking.',
+    group: 'part_capture_alignment',
     accentColor: '#00ff9d',
     hasConfig: true
   },
   {
-    id: 'local_ai_ocr',
-    step: '4',
-    shortName: 'MiniCPM-V',
-    fullName: '4. LOCAL AI OCR',
-    subhead: 'MiniCPM-V Vision',
-    desc: 'Extracts verbatim markdown & code lines using local MiniCPM-V multimodal vision model in Ollama.',
-    group: 'capture_entire_markdown',
-    accentColor: '#388bfd',
+    id: 'part_gutter_align',
+    step: '2',
+    shortName: 'Gutter Alignment',
+    fullName: '2. GUTTER ALIGNMENT',
+    subhead: 'Fast Gutter Probe • Caret Tracker • 0-Gap Rollback',
+    desc: 'Sub-150ms gutter-strip bounds probe + 2ms blinking-caret row detector verifying bottom->top continuity, monotonic frontier guard, and immediate Up-Arrow overshoot rollback.',
+    group: 'part_capture_alignment',
+    accentColor: '#10b981',
     hasConfig: true
   },
   {
-    id: 'frame_ocr',
-    step: '5',
-    shortName: 'Line Pos Verify',
-    fullName: '5. GUTTER & LINE POSITION VERIFY',
-    subhead: '1:1 Row Position Verifier',
-    desc: 'Extracts gutter line numbers, verifies every OCR line maps 1:1 to its physical image row slice, and auto-repairs any shifted rows.',
-    group: 'position_navigation',
-    accentColor: '#8957e5',
-    hasConfig: true
-  },
-  {
-    id: 'file_marker_detect',
-    step: '5b',
-    shortName: 'File Marker',
-    fullName: '5b. FILE HEADING & CODESCAN MARKER DETECT',
-    subhead: '### N. `path` • CODESCAN Attrs',
-    desc: 'Detects `### <num>. `<path>`` file headings after `## File Contents`, captures `<!-- CODESCAN_FILE_START -->` attributes (`path`/`patth`, `type`, `size`, `lines`, `chars`), links each marker to its screenshot frame, and tracks the active bundle page & file live.',
-    group: 'position_navigation',
-    accentColor: '#22d3ee',
+    id: 'part_wrap_align',
+    step: '3',
+    shortName: 'Word-Wrap Alignment',
+    fullName: '3. WORD-WRAP ALIGNMENT',
+    subhead: 'Non-Gutter Content • Anchor & Visual-Row Stride',
+    desc: 'Dedicated non-gutter word-wrap / character-tracking alignment tracking bottom/target text anchors on long minified lines, rejecting bright non-editor frames, and verifying pixel-level forward progress.',
+    group: 'part_capture_alignment',
+    accentColor: '#f472b6',
     hasConfig: true
   },
   {
     id: 'arrow_down',
-    step: '6',
-    shortName: 'Scroll Down',
-    fullName: '6. VIEWPORT NAVIGATION',
-    subhead: 'Position Target Top',
-    desc: 'Positions next target top line (prev bottom + 1) onto top gutter using calculated DownArrow presses.',
-    group: 'position_navigation',
+    step: '4',
+    shortName: 'Flip Page',
+    fullName: '4. FLIP PAGE (ACCELERATED BURST)',
+    subhead: 'Visual-Row Burst • Passive Settle • Offline EOF',
+    desc: 'Dispatches caret-aware accelerated Down-Arrow bursts with upfront IME suppression, passive settle polling (eliminating double-jumps), focus-ring inner tap recovery, and Offline-aware EOF detection.',
+    group: 'part_capture_alignment',
     accentColor: '#ffa657',
     hasConfig: true
   },
   {
     id: 'verification_trigger',
-    step: '7',
-    shortName: 'Verify Trigger',
-    fullName: '7. VERIFY & TRIGGER',
-    subhead: 'Settle Timing & Qualifiers',
-    desc: 'Verifies top line is settled and evaluates qualifiers before advancing the capture loop.',
-    group: 'verify_assemble',
+    step: '5',
+    shortName: 'Verify Gate',
+    fullName: '5. VERIFY GATE (0-GAP & QUALIFIERS)',
+    subhead: 'Pre-OCR 0-Gap Audit • Surgical Fill • Qualifiers',
+    desc: 'Audits captured frame coverage across 1..EOF (running surgical gap-fill sweeps if any gap exists) and evaluates blocking qualifiers before handing off to G4 OCR & Reproduction.',
+    group: 'part_capture_alignment',
     accentColor: '#58a6ff',
     hasConfig: true
   },
-  {
-    id: 'document_assemble',
-    step: '8',
-    shortName: 'Assemble Doc',
-    fullName: '8. ASSEMBLE MARKDOWN',
-    subhead: 'Reconstruct Master Document',
-    desc: 'Assembles verified code blocks into continuous markdown and evaluates EOF loopback completion.',
-    group: 'verify_assemble',
-    accentColor: '#bc8cff',
-    hasConfig: true
-  },
+  // G4 · OCR & Reproduce — Decoupled Parallel OCR, Verify & Stitch (steps 1..5 scoped to G4)
   {
     id: 'batch_frames_ocr',
-    step: '9',
-    shortName: 'Batch Rescan',
-    fullName: '9. SEQUENTIAL BATCH OCR',
-    subhead: 'Sequential All-Frames Rescan',
-    desc: 'Runs full OCR rescan on each captured frame sequentially top-to-bottom, aligning duplicated line numbers and assembling markdown.',
-    group: 'verify_assemble',
+    step: '1',
+    shortName: 'OCR Scan',
+    fullName: '1. OCR SCAN (PARALLEL BATCH)',
+    subhead: 'Bounded Worker Pool • Row-Locked RapidOCR',
+    desc: 'Runs high-precision row-locked RapidOCR across all 0-gap captured PNG frames in strict ascending order using a bounded parallel worker pool and assembles wrapped continuation chunks.',
+    group: 'part_ocr_reproduction',
     accentColor: '#00ff9d',
     hasConfig: true
   },
   {
+    id: 'local_ai_ocr',
+    step: '2',
+    shortName: 'AI OCR',
+    fullName: '2. AI OCR (VISION / FALLBACK)',
+    subhead: 'MiniCPM-V / Gemini Precision Pass',
+    desc: 'Optional multimodal vision transcription (MiniCPM-V Ollama or Gemini Cloud) for targeted hard frames, steering-guided repairs, or legacy per-page coupled mode.',
+    group: 'part_ocr_reproduction',
+    accentColor: '#388bfd',
+    hasConfig: true
+  },
+  {
+    id: 'frame_ocr',
+    step: '3',
+    shortName: 'Verify Position',
+    fullName: '3. VERIFY POSITION (1:1 ROW LOCK)',
+    subhead: '1:1 Physical Row Position Verifier',
+    desc: 'Verifies every OCR line maps 1:1 to its physical image row slice, resolves wrapped continuation rows, and auto-repairs any shifted rows.',
+    group: 'part_ocr_reproduction',
+    accentColor: '#8957e5',
+    hasConfig: true
+  },
+  {
+    id: 'file_marker_detect',
+    step: '4',
+    shortName: 'Verify File Type',
+    fullName: '4. VERIFY FILE TYPE & CODESCAN ATTRS',
+    subhead: '### N. `path` • Type / Size / Lines / Chars',
+    desc: 'Detects `### <num>. `<path>`` headings and `<!-- CODESCAN_FILE_START/END -->` tags, validates file type, byte size, lines, and chars against `_map.md` codescan_index, and links source frames.',
+    group: 'part_ocr_reproduction',
+    accentColor: '#22d3ee',
+    hasConfig: true
+  },
+  {
+    id: 'document_assemble',
+    step: '5',
+    shortName: 'Stitch / Reproduce',
+    fullName: '5. STITCH / REPRODUCE MARKDOWN',
+    subhead: 'Overlap Merge • Steering Repair • Export',
+    desc: 'Deterministically stitches verified code lines and wrapped chunks into continuous reproduced markdown, auto-repairs metric mismatches from source PNGs, exports .md, and chains next part or G5.',
+    group: 'part_ocr_reproduction',
+    accentColor: '#bc8cff',
+    hasConfig: true
+  },
+  // G5 · Analyzer & Sandbox IDE (steps 1..3 scoped to G5)
+  {
     id: 'markdown_tag_parser',
-    step: '10',
-    shortName: 'Parse & Pre-Fix',
-    fullName: '10. PARSE FILE TAGS, LINEAGE & PRE-COMPILE OCR FIX',
-    subhead: 'Meta Tags • Lineage • Auto-Fix',
+    step: '1',
+    shortName: 'Parse VFS',
+    fullName: '1. PARSE VFS & PRE-COMPILE FIX',
+    subhead: 'Meta Tags • Lineage • OCR Substitutions',
     desc: 'Correlates CODESCAN meta tags across bundle parts to VFS files & source image gutters, auto-resolves common OCR issues pre-compile, and builds diff & baseline scores.',
     group: 'post_capture_analyzer',
     accentColor: '#38bdf8',
@@ -476,10 +610,10 @@ export const NODES_METADATA: NodeMeta[] = [
   },
   {
     id: 'ast_compiler_validator',
-    step: '11',
-    shortName: 'TS AST Compile',
-    fullName: '11. AST & TYPESCRIPT COMPILER CHECK',
-    subhead: 'memfs AST • Auto-Heal • Scores',
+    step: '2',
+    shortName: 'Verify AST',
+    fullName: '2. VERIFY AST & TYPESCRIPT COMPILE',
+    subhead: 'memfs AST • Auto-Heal • Dual Scores',
     desc: 'Validates all pre-fixed VFS files with TypeScript Compiler API in memfs, auto-heals remaining syntax errors from source crops, and computes dual OCR + Correction scores.',
     group: 'post_capture_analyzer',
     accentColor: '#f59e0b',
@@ -487,22 +621,23 @@ export const NODES_METADATA: NodeMeta[] = [
   },
   {
     id: 'sandbox_ide',
-    step: '12',
-    shortName: 'Sandbox & Diff',
-    fullName: '12. SANDBOX VFS, DIFF VIEW & LINEAGE READY',
-    subhead: 'Diff View • Dual Scores • IDE',
+    step: '3',
+    shortName: 'Sandbox IDE',
+    fullName: '3. SANDBOX IDE & DIFF READY',
+    subhead: 'Diff View • Dual Scores • Monaco IDE',
     desc: 'Materializes VFS files to disk and publishes interactive OCR Diff View, dual OCR/Correction scores, and Part → File → Gutter lineage connectors.',
     group: 'post_capture_analyzer',
     accentColor: '#10b981',
     hasConfig: true
   },
+  // R · Recovery Detour
   {
     id: 'troubleshoot_recovery',
-    step: 'T',
-    shortName: 'Troubleshoot',
-    fullName: 'T. ADVANCED TROUBLESHOOTING & AUTH RECOVERY',
+    step: 'R',
+    shortName: 'Auth & Recovery',
+    fullName: 'R. AUTH & SURFACE RECOVERY',
     subhead: 'Tracking Loss · Phone PIN 2992 Guard',
-    desc: 'Triggered automatically when line-number or wrapped content tracking is lost (e.g. blank white desktop during Phone Display #0 Corporate Portal PIN). Audits Phone & Desktop displays, submits Teams PIN 2992 at most once with lockout circuit-breaker protection, restores editor modes, and realigns to the capture frontier.',
+    desc: 'Triggered automatically when line-number or wrapped content tracking is lost. Audits Phone & Desktop Corporate Portal auth, submits Teams PIN 2992 at most once with lockout circuit-breaker protection, restores editor modes, and realigns frontier.',
     group: 'troubleshooting',
     accentColor: '#f59e0b',
     hasConfig: true

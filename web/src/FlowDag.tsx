@@ -28,7 +28,7 @@ export interface FlowDagProps {
   isOrchestrating?: boolean;
   onRefresh?: () => void;
   onDagStatusChange?: (status: DagStatusData) => void;
-  selectedDag?: 'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer';
+  selectedDag?: 'all' | 'bundle_map_acquisition' | 'part_initialization' | 'part_capture_alignment' | 'part_ocr_reproduction' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer';
   onSelectDag?: (dag: any) => void;
   selectedNodeId?: string | null;
   onSelectNodeId?: (nodeId: string | null) => void;
@@ -65,43 +65,57 @@ export interface FlowDagProps {
   onOpenBundleMap?: (bundleId: string, bundleName: string, mapFileName?: string) => void;
 }
 
+type PipelineGroupCode = 'G1' | 'G2' | 'G3' | 'G4' | 'G5' | 'R';
+
 interface RibbonStepConfig {
   id: string;
   stepNum: number;
-  stepBadge?: string;
+  stepBadge: string;
   label: string;
   compactLabel: string;
-  phase: 0 | 1 | 2 | 3 | 'T';
+  groupCode: PipelineGroupCode;
 }
 
+const GROUP_CODE_TO_ID: Record<PipelineGroupCode, DagGroup> = {
+  G1: 'bundle_map_acquisition',
+  G2: 'part_initialization',
+  G3: 'part_capture_alignment',
+  G4: 'part_ocr_reproduction',
+  G5: 'post_capture_analyzer',
+  R: 'troubleshooting',
+};
+
 const RIBBON_STEPS: RibbonStepConfig[] = [
-  // Phase 0 — Bundle & Map Detect (0 -> 0b _map.md Capture -> 0p Pos & 0-Gap Gate -> 0c Map Dir Tree -> 0d Map Index)
-  { id: 'markdown_file_change', stepNum: 0, stepBadge: '0', label: '0. Bundle & Map', compactLabel: 'Bundle', phase: 0 },
-  { id: 'part_metadata_scan', stepNum: 0.25, stepBadge: '0b', label: '0b. Map Capture', compactLabel: 'Map', phase: 0 },
-  { id: 'map_position_verify', stepNum: 0.5, stepBadge: '0p', label: '0p. Pos & 0-Gap', compactLabel: '0-Gap', phase: 0 },
-  { id: 'part_directory_structure', stepNum: 0.75, stepBadge: '0c', label: '0c. Map Dir Tree', compactLabel: 'DirTree', phase: 0 },
-  { id: 'part_codescan_index', stepNum: 0.9, stepBadge: '0d', label: '0d. Map Index', compactLabel: 'Index', phase: 0 },
-  // Phase I — Initialize
-  { id: 'init_end', stepNum: 1, label: '1. EOF Total Lines', compactLabel: 'EOF', phase: 1 },
-  { id: 'reset_home', stepNum: 2, label: '2. Home Line 1', compactLabel: 'Home', phase: 1 },
-  // Phase II — Capture & OCR Loop
-  { id: 'frame_acquire', stepNum: 3, label: '3. Screen Capture', compactLabel: 'Grab', phase: 2 },
-  { id: 'local_ai_ocr', stepNum: 4, label: '4. AI OCR', compactLabel: 'OCR', phase: 2 },
-  { id: 'frame_ocr', stepNum: 5, label: '5. Line Pos Verify', compactLabel: 'Pos', phase: 2 },
-  { id: 'file_marker_detect', stepNum: 5.5, stepBadge: '5b', label: '5b. File Marker', compactLabel: 'Mark', phase: 2 },
-  { id: 'arrow_down', stepNum: 6, label: '6. Pacer Down', compactLabel: 'Down', phase: 2 },
-  { id: 'verification_trigger', stepNum: 7, label: '7. Trigger', compactLabel: 'Trig', phase: 2 },
-  { id: 'document_assemble', stepNum: 8, label: '8. Assemble', compactLabel: 'Asm', phase: 2 },
-  { id: 'batch_frames_ocr', stepNum: 9, label: '9. Batch Rescan', compactLabel: 'Batch', phase: 2 },
-  // Phase III — Post-Capture Analyzer & Sandbox
-  { id: 'markdown_tag_parser', stepNum: 10, label: '10. Parse & Pre-Fix', compactLabel: 'Parse', phase: 3 },
-  { id: 'ast_compiler_validator', stepNum: 11, label: '11. TS AST Compile', compactLabel: 'AST', phase: 3 },
-  { id: 'sandbox_ide', stepNum: 12, label: '12. Sandbox & Diff', compactLabel: 'IDE', phase: 3 },
-  // Conditional Troubleshooting & Auth Recovery Pathway
-  { id: 'troubleshoot_recovery', stepNum: 99, stepBadge: 'T', label: 'T. Troubleshoot & Auth', compactLabel: 'Troubleshoot', phase: 'T' },
+  // G1 · Bundle & Map Acquisition (steps 1..5 scoped to G1)
+  { id: 'markdown_file_change', stepNum: 1, stepBadge: '1', label: '1. Detect Bundle', compactLabel: 'Detect Bundle', groupCode: 'G1' },
+  { id: 'part_metadata_scan', stepNum: 2, stepBadge: '2', label: '2. Image Capture', compactLabel: 'Image Capture', groupCode: 'G1' },
+  { id: 'map_position_verify', stepNum: 3, stepBadge: '3', label: '3. Gutter Alignment', compactLabel: 'Gutter Align', groupCode: 'G1' },
+  { id: 'part_directory_structure', stepNum: 4, stepBadge: '4', label: '4. Map Structure', compactLabel: 'Map Structure', groupCode: 'G1' },
+  { id: 'part_codescan_index', stepNum: 5, stepBadge: '5', label: '5. Verify File Type', compactLabel: 'Verify File Type', groupCode: 'G1' },
+  // G2 · Initialize Part (steps 1..2 scoped to G2)
+  { id: 'init_end', stepNum: 1, stepBadge: '1', label: '1. Calibrate EOF', compactLabel: 'Calibrate EOF', groupCode: 'G2' },
+  { id: 'reset_home', stepNum: 2, stepBadge: '2', label: '2. Flip to Home', compactLabel: 'Flip Home', groupCode: 'G2' },
+  // G3 · Capture & Align — Decoupled High-Speed Image Capture & Alignment (steps 1..5 scoped to G3)
+  { id: 'frame_acquire', stepNum: 1, stepBadge: '1', label: '1. Image Capture', compactLabel: 'Image Capture', groupCode: 'G3' },
+  { id: 'part_gutter_align', stepNum: 2, stepBadge: '2', label: '2. Gutter Alignment', compactLabel: 'Gutter Align', groupCode: 'G3' },
+  { id: 'part_wrap_align', stepNum: 3, stepBadge: '3', label: '3. Word-Wrap Alignment', compactLabel: 'Wrap Align', groupCode: 'G3' },
+  { id: 'arrow_down', stepNum: 4, stepBadge: '4', label: '4. Flip Page', compactLabel: 'Flip Page', groupCode: 'G3' },
+  { id: 'verification_trigger', stepNum: 5, stepBadge: '5', label: '5. Verify Gate', compactLabel: '0-Gap Gate', groupCode: 'G3' },
+  // G4 · OCR & Reproduce — Decoupled Parallel OCR, Verify & Stitch (steps 1..5 scoped to G4)
+  { id: 'batch_frames_ocr', stepNum: 1, stepBadge: '1', label: '1. OCR Scan', compactLabel: 'OCR Scan', groupCode: 'G4' },
+  { id: 'local_ai_ocr', stepNum: 2, stepBadge: '2', label: '2. AI OCR', compactLabel: 'AI OCR', groupCode: 'G4' },
+  { id: 'frame_ocr', stepNum: 3, stepBadge: '3', label: '3. Verify Position', compactLabel: 'Verify Pos', groupCode: 'G4' },
+  { id: 'file_marker_detect', stepNum: 4, stepBadge: '4', label: '4. Verify File Type', compactLabel: 'Verify File Type', groupCode: 'G4' },
+  { id: 'document_assemble', stepNum: 5, stepBadge: '5', label: '5. Stitch / Reproduce', compactLabel: 'Stitch / Repro', groupCode: 'G4' },
+  // G5 · Analyzer & Sandbox IDE (steps 1..3 scoped to G5)
+  { id: 'markdown_tag_parser', stepNum: 1, stepBadge: '1', label: '1. Parse VFS', compactLabel: 'Parse VFS', groupCode: 'G5' },
+  { id: 'ast_compiler_validator', stepNum: 2, stepBadge: '2', label: '2. Verify AST', compactLabel: 'Verify AST', groupCode: 'G5' },
+  { id: 'sandbox_ide', stepNum: 3, stepBadge: '3', label: '3. Sandbox IDE', compactLabel: 'Sandbox IDE', groupCode: 'G5' },
+  // R · Conditional Auth & Surface Recovery
+  { id: 'troubleshoot_recovery', stepNum: 1, stepBadge: 'R', label: 'R. Auth & Recovery', compactLabel: 'Recovery', groupCode: 'R' },
 ];
 
-type GroupScopeFilter = 'all' | '0' | '1' | '2' | '3' | 'T';
+type GroupScopeFilter = 'all' | PipelineGroupCode;
 type DetailModalTab = 'details' | 'config' | 'connectors';
 
 export const FlowDag: React.FC<FlowDagProps> = ({
@@ -131,6 +145,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const [togglingEdgeKey, setTogglingEdgeKey] = useState<string | null>(null);
   const [nodeActionFeedback, setNodeActionFeedback] = useState<string>('');
   const [universalConfigNode, setUniversalConfigNode] = useState<NodeMeta | null>(null);
+  const [groupConfigModal, setGroupConfigModal] = useState<{ groupId: DagGroup; code: PipelineGroupCode; title: string } | null>(null);
   const [showInitProgressGuardModal, setShowInitProgressGuardModal] = useState<boolean>(false);
   const [isResettingPinGuard, setIsResettingPinGuard] = useState<boolean>(false);
   const [isSavingTroubleshootCfg, setIsSavingTroubleshootCfg] = useState<boolean>(false);
@@ -368,16 +383,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         ? dagStatus.loop_diagnosis.next_expected_top_line
         : frontierBottomLine + 1;
 
-  const executePhaseRequest = async (phase: 0 | 1 | 2 | 3 | 'T', forceReset: boolean = false) => {
-    setRunningPhase(phase);
-    const groupMap: Record<string, DagGroup> = {
-      '0': 'markdown_file_change',
-      '1': 'initialize',
-      '2': 'capture_entire_markdown',
-      '3': 'post_capture_analyzer',
-      T: 'troubleshooting',
-    };
-    const groupName = groupMap[String(phase)];
+  const executePhaseRequest = async (groupCode: PipelineGroupCode, forceReset: boolean = false) => {
+    setRunningPhase(groupCode);
+    const groupName = GROUP_CODE_TO_ID[groupCode];
     try {
       await fetch(`${apiBase}/api/dag/groups/${groupName}/run`, {
         method: 'POST',
@@ -385,14 +393,14 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         body: JSON.stringify({
           project_id: activeProjectId,
           serial: activeDeviceSerial,
-          mode: phase === 0 ? 'scan_folder' : undefined,
-          async_run: phase === 0 ? true : undefined,
-          reopen_editor: phase === 0 ? false : undefined,
-          reopen_target_part: phase === 0 ? false : undefined,
-          force_rescan: phase === 0 ? true : undefined,
-          inspect_part_contents: phase === 0 ? true : undefined,
+          mode: groupCode === 'G1' ? 'scan_folder' : undefined,
+          async_run: groupCode === 'G1' ? true : undefined,
+          reopen_editor: groupCode === 'G1' ? false : undefined,
+          reopen_target_part: groupCode === 'G1' ? false : undefined,
+          force_rescan: groupCode === 'G1' ? true : undefined,
+          inspect_part_contents: groupCode === 'G1' ? true : undefined,
           force_reset: forceReset ? true : false,
-          resume_from_line: phase === 2 && frontierBottomLine > 0 ? autoResumeTopLine : undefined,
+          resume_from_line: groupCode === 'G3' && frontierBottomLine > 0 ? autoResumeTopLine : undefined,
         }),
       });
       await fetchDagStatus();
@@ -402,13 +410,13 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     }
   };
 
-  // Run an entire phase group (Phase 0, Phase I, Phase II, Phase III, or Troubleshooting T)
-  const handleRunPhase = async (phase: 0 | 1 | 2 | 3 | 'T') => {
-    if (phase === 1 && frontierBottomLine > 0) {
+  // Run an entire pipeline group (G1..G5 or R Recovery)
+  const handleRunPhase = async (groupCode: PipelineGroupCode) => {
+    if (groupCode === 'G2' && frontierBottomLine > 0) {
       setShowInitProgressGuardModal(true);
       return;
     }
-    await executePhaseRequest(phase, false);
+    await executePhaseRequest(groupCode, false);
   };
 
   // Toggle connector gate between any two DAG nodes
@@ -597,22 +605,27 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     dagStatus?.dag?.nodes?.markdown_tag_parser?.ocr_and_correction_scores ||
     null;
 
-  const isPhase3Active =
-    runningPhase === 3 ||
+  const isG5Active =
+    runningPhase === 'G5' ||
     ['markdown_tag_parser', 'ast_compiler_validator', 'sandbox_ide'].some(
       (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
     );
-  const isPhase2Active =
-    runningPhase === 2 ||
-    Boolean(loopDiag?.loop_running) ||
-    ['frame_acquire', 'local_ai_ocr', 'frame_ocr', 'file_marker_detect', 'arrow_down', 'verification_trigger', 'document_assemble', 'batch_frames_ocr'].some(
+  const isG4Active =
+    runningPhase === 'G4' ||
+    ['batch_frames_ocr', 'local_ai_ocr', 'frame_ocr', 'file_marker_detect', 'document_assemble'].some(
       (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
     );
-  const isPhase1Active =
-    runningPhase === 1 ||
+  const isG3Active =
+    runningPhase === 'G3' ||
+    Boolean(loopDiag?.loop_running) ||
+    ['frame_acquire', 'part_gutter_align', 'part_wrap_align', 'arrow_down', 'verification_trigger'].some(
+      (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
+    );
+  const isG2Active =
+    runningPhase === 'G2' ||
     ['init_end', 'reset_home'].some((id) => getStepStatus(id).isRunning || getStepStatus(id).isActive);
-  const isPhase0Active =
-    runningPhase === 0 ||
+  const isG1Active =
+    runningPhase === 'G1' ||
     ['markdown_file_change', 'part_metadata_scan', 'map_position_verify', 'part_directory_structure', 'part_codescan_index'].some(
       (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
     );
@@ -626,7 +639,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const mapPosVerifyNodeState = dagStatus?.dag?.nodes?.map_position_verify || {};
   const partDirStructNodeState = dagStatus?.dag?.nodes?.part_directory_structure || {};
   const partCodescanIdxNodeState = dagStatus?.dag?.nodes?.part_codescan_index || {};
-  const mfcGroupState = dagStatus?.dag?.groups?.markdown_file_change || {};
+  const mfcGroupState = dagStatus?.dag?.groups?.bundle_map_acquisition || dagStatus?.dag?.groups?.markdown_file_change || {};
+  const g3GroupState = dagStatus?.dag?.groups?.part_capture_alignment || dagStatus?.dag?.groups?.capture_entire_markdown || {};
+  const g3ExecutionMode = String(g3GroupState?.config?.execution_mode || 'decoupled_burst');
   const p0BundleMapSummary =
     mfcGroupState.bundle_map_summary ||
     partMetadataNodeState.bundle_map_summary ||
@@ -715,7 +730,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   }, [mfcGroupState, partMetadataNodeState, partDirStructNodeState, partCodescanIdxNodeState]);
 
   const isPhase0Completed =
-    !isPhase0Active &&
+    !isG1Active &&
     p0CompletedParts.length > 0 &&
     (mfcGroupState.status === 'completed' ||
       mfcGroupState.status === 'warning' ||
@@ -734,39 +749,44 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       ];
   const isTroubleshootLockout = Boolean(troubleshootNodeState.lockout_protected || teamsPinGuard?.locked);
   const isTroubleshootActive =
-    runningPhase === 'T' ||
+    runningPhase === 'R' ||
     runningNodeId === 'troubleshoot_recovery' ||
     getStepStatus('troubleshoot_recovery').isRunning ||
     getStepStatus('troubleshoot_recovery').isActive;
 
-  const p0ToP1Linked = isEdgeConnected('markdown_file_change', 'init_end');
-  const p1ToP2Linked = isEdgeConnected('reset_home', 'frame_acquire');
-  const p2ToP3Linked = isEdgeConnected('document_assemble', 'markdown_tag_parser');
-  const p2ToTroubleshootLinked = isEdgeConnected('local_ai_ocr', 'troubleshoot_recovery');
+  const g1ToG2Linked = isEdgeConnected('markdown_file_change', 'init_end');
+  const g2ToG3Linked = isEdgeConnected('reset_home', 'frame_acquire');
+  const g3ToG4Linked = isEdgeConnected('verification_trigger', 'batch_frames_ocr');
+  const g4ToG5Linked = isEdgeConnected('document_assemble', 'markdown_tag_parser');
+  const g3ToRecoveryLinked = isEdgeConnected('frame_acquire', 'troubleshoot_recovery');
 
   const handleRunPhase3AndOpenDiff = async () => {
-    await executePhaseRequest(3, false);
+    await executePhaseRequest('G5', false);
     onOpenAnalyzerSurface?.('diff');
   };
 
   const renderPhaseGroup = (
-    phaseNum: 0 | 1 | 2 | 3,
+    groupCode: Exclude<PipelineGroupCode, 'R'>,
     phaseTitle: string,
     phaseAccent: string
   ) => {
-    const steps = RIBBON_STEPS.filter((s) => s.phase === phaseNum);
-    const isPhase3Ready = phaseNum === 3 && (isProjectCompleted || Boolean(phase3Scores));
+    const steps = RIBBON_STEPS.filter((s) => s.groupCode === groupCode);
+    const groupId = GROUP_CODE_TO_ID[groupCode];
+    const isAnalyzerReady = groupCode === 'G5' && (isProjectCompleted || Boolean(phase3Scores));
+    const legacyPhaseClass =
+      groupCode === 'G1' ? 'dag-phase-0' : groupCode === 'G2' ? 'dag-phase-1' : groupCode === 'G3' || groupCode === 'G4' ? 'dag-phase-2' : 'dag-phase-3';
     return (
       <div
-        className={`dag-ribbon-phase-group compact dag-phase-${phaseNum} ${isPhase3Ready ? 'phase3-handoff-ready' : ''}`}
-        key={phaseNum}
-        data-testid={`dag-phase-${phaseNum}`}
+        className={`dag-ribbon-phase-group compact ${legacyPhaseClass} dag-group-${groupCode.toLowerCase()} ${isAnalyzerReady ? 'phase3-handoff-ready' : ''}`}
+        key={groupCode}
+        data-testid={`dag-group-${groupCode}`}
+        data-group-id={groupId}
         style={{ '--phase-accent': phaseAccent } as React.CSSProperties}
       >
         <div className="dag-ribbon-phase-header compact">
           <span className="dag-phase-dot" style={{ background: phaseAccent, color: phaseAccent }} />
           <span className="dag-phase-title">{phaseTitle}</span>
-          {phaseNum === 0 && (Number(partMetadataNodeState.map_frames_captured || partCodescanIdxNodeState.map_frames_captured || 0) > 0 || partCodescanIdxNodeState.stop_gate_active || partMetadataNodeState.map_file_name) && (
+          {groupCode === 'G1' && (Number(partMetadataNodeState.map_frames_captured || partCodescanIdxNodeState.map_frames_captured || 0) > 0 || partCodescanIdxNodeState.stop_gate_active || partMetadataNodeState.map_file_name) && (
             <span
               className="dag-phase-telemetry-chip cyan"
               data-testid="dag-phase0-map-chip"
@@ -779,27 +799,40 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               {partCodescanIdxNodeState.stop_gate_active ? ' · MAP_END✔' : ''}
             </span>
           )}
-          {phaseNum === 0 && isPhase0Completed && (
+          {groupCode === 'G1' && isPhase0Completed && (
             <button
               type="button"
               className="dag-phase-mini-link-btn"
               data-testid="toggle-p0-chips-panel-btn"
               onClick={() => setP0ChipsPanelOpen(prev => !prev)}
-              title={p0ChipsPanelOpen ? 'Hide Phase 0 Bundle Map Summary' : 'Show Phase 0 Bundle Map Summary'}
+              title={p0ChipsPanelOpen ? 'Hide G1 Bundle Map Summary' : 'Show G1 Bundle Map Summary'}
             >
               {p0ChipsPanelOpen ? <ChevronDown size={9} /> : <ChevronRight size={9} />}
               <span>Map Summary ({p0CompletedParts.length})</span>
             </button>
           )}
-          {phaseNum === 2 && frontierBottomLine > 0 && (
+          {groupCode === 'G3' && (
+            <span
+              className={`dag-phase-telemetry-chip ${g3ExecutionMode === 'decoupled_burst' ? 'emerald' : 'amber'}`}
+              data-testid="g3-execution-mode-chip"
+              title={
+                g3ExecutionMode === 'decoupled_burst'
+                  ? 'Decoupled Burst Capture active: captures all 0-gap PNGs fast (~1.5s/pg) before G4 parallel OCR'
+                  : 'Legacy Coupled Per-Page OCR mode active (configurable in G3 SQL settings)'
+              }
+            >
+              {g3ExecutionMode === 'decoupled_burst' ? 'FAST BURST' : 'COUPLED'}
+            </span>
+          )}
+          {groupCode === 'G3' && frontierBottomLine > 0 && (
             <span
               className="dag-phase-telemetry-chip emerald"
-              title={`Last captured frame ended at Line ${frontierBottomLine.toLocaleString()} • Next capture & OCR starts at Line ${autoResumeTopLine.toLocaleString()} on top`}
+              title={`Last captured frame ended at Line ${frontierBottomLine.toLocaleString()} • Next capture starts at Line ${autoResumeTopLine.toLocaleString()} on top`}
             >
               Ln {autoResumeTopLine.toLocaleString()}
             </span>
           )}
-          {phaseNum === 2 && (liveActiveFileMarker || liveScanPage) && (
+          {groupCode === 'G4' && (liveActiveFileMarker || liveScanPage) && (
             <button
               type="button"
               className="dag-phase-mini-link-btn"
@@ -807,7 +840,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               onClick={() => handleClickStep('file_marker_detect')}
               title={
                 liveActiveFileMarker
-                  ? `Part ${liveScanPage?.part_number ?? liveActiveFileMarker.part_number ?? 1}/${liveScanPage?.total_parts ?? liveActiveFileMarker.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? liveActiveFileMarker.page_index ?? 1}\npath: ${liveActiveFileMarker.path}\n(Click to inspect File Marker node 5b)`
+                  ? `Part ${liveScanPage?.part_number ?? liveActiveFileMarker.part_number ?? 1}/${liveScanPage?.total_parts ?? liveActiveFileMarker.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? liveActiveFileMarker.page_index ?? 1}\npath: ${liveActiveFileMarker.path}\n(Click to inspect Verify File Type node)`
                   : `Part ${liveScanPage?.part_number ?? 1}/${liveScanPage?.total_parts ?? 1} · Pg ${liveScanPage?.page_index ?? 1}`
               }
               style={{ maxWidth: '150px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
@@ -818,7 +851,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               </span>
             </button>
           )}
-          {phaseNum === 3 && phase3Scores && (
+          {groupCode === 'G5' && phase3Scores && (
             <div className="dag-phase3-score-strip" data-testid="dag-phase3-score-strip">
               <span className="dag-phase-telemetry-chip cyan">
                 {phase3Scores.raw_ocr_score_pct.toFixed(0)}%
@@ -842,15 +875,25 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           <button
             type="button"
             className="dag-phase-run-btn"
-            onClick={() => handleRunPhase(phaseNum)}
-            disabled={runningPhase === phaseNum || (phaseNum === 0 && isPhase0Active)}
+            data-testid={`dag-group-config-btn-${groupCode}`}
+            onClick={() => setGroupConfigModal({ groupId, code: groupCode, title: phaseTitle })}
+            title={`Configure dynamic SQL parameters for ${phaseTitle}`}
+          >
+            <Sliders size={8} />
+          </button>
+          <button
+            type="button"
+            className="dag-phase-run-btn"
+            data-testid={`dag-group-run-btn-${groupCode}`}
+            onClick={() => handleRunPhase(groupCode)}
+            disabled={runningPhase === groupCode || (groupCode === 'G1' && isG1Active)}
             title={
-              phaseNum === 2 && frontierBottomLine > 0
-                ? `Auto-Resume Capture & OCR Loop at Line ${autoResumeTopLine.toLocaleString()}`
+              groupCode === 'G3' && frontierBottomLine > 0
+                ? `Auto-Resume G3 Fast Capture at Line ${autoResumeTopLine.toLocaleString()}`
                 : `Run all nodes in ${phaseTitle}`
             }
           >
-            {runningPhase === phaseNum ? <RotateCw size={8} className="spin" /> : <Play size={8} />}
+            {runningPhase === groupCode ? <RotateCw size={8} className="spin" /> : <Play size={8} />}
           </button>
         </div>
         <div className="dag-ribbon-steps-row compact">
@@ -967,9 +1010,18 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           <button
             type="button"
             className="dag-phase-run-btn"
-            onClick={() => handleRunPhase('T')}
+            data-testid="dag-group-config-btn-R"
+            onClick={() => setGroupConfigModal({ groupId: 'troubleshooting', code: 'R', title: 'R · Recovery Detour' })}
+            title="Configure dynamic SQL parameters for R · Recovery Detour"
+          >
+            <Sliders size={8} />
+          </button>
+          <button
+            type="button"
+            className="dag-phase-run-btn"
+            onClick={() => handleRunPhase('R')}
             disabled={isTroubleshootActive}
-            title="Run Advanced Troubleshooting & Corporate Portal Auth Recovery (Node T)"
+            title="Run Auth & Surface Recovery Detour (R)"
           >
             {isTroubleshootActive ? <RotateCw size={8} className="spin" /> : <Wrench size={8} />}
           </button>
@@ -984,7 +1036,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             onMouseEnter={(e) => handleHoverNodeEnter('troubleshoot_recovery', e)}
             onMouseLeave={handleHoverNodeLeave}
             data-testid="dag-ribbon-node-troubleshoot_recovery"
-            aria-label={`Troubleshoot & Auth Recovery (${st.statusLabel})`}
+            aria-label={`Auth & Surface Recovery (${st.statusLabel})`}
           >
             <span
               className="dag-node-step-badge compact"
@@ -994,9 +1046,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 background: `${accent}1f`,
               }}
             >
-              T
+              R
             </span>
-            <span className="dag-node-step-name compact">Troubleshoot</span>
+            <span className="dag-node-step-name compact">Recovery</span>
             {/* 5-step micro-progress indicator */}
             <span className="dag-troubleshoot-micro-dots" aria-hidden="true">
               {troubleshootSteps.slice(0, 5).map((ts) => (
@@ -1052,7 +1104,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 ? 'Phase II Complete — 100% EOF'
                 : frontierBottomLine > 0
                 ? `Frontier Ln ${frontierBottomLine.toLocaleString()}${targetTotalLines > 0 ? ` / ${targetTotalLines.toLocaleString()}` : ''}`
-                : 'Ready (4 Phases + Recovery · 16 Nodes)'}
+                : 'Ready (5 Groups + Recovery · 21 Nodes)'}
             </span>
             {phase3Scores && (
               <span className="dag-phase-telemetry-chip emerald">
@@ -1077,23 +1129,24 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         </div>
       ) : (
         <div className="dag-ribbon-layout-shell">
-          {/* Compact Group Scope Filter Rail (reduces multi-group visual clutter) */}
+          {/* Compact Group Scope Filter Rail (Clean Sequential G1..G5 + R) */}
           <div className="dag-group-scope-rail" data-testid="dag-group-scope-rail" title="Filter visible DAG groups or view full pipeline">
             {(
               [
                 { id: 'all', label: 'All' },
-                { id: '0', label: 'P0' },
-                { id: '1', label: 'P1' },
-                { id: '2', label: 'P2' },
-                { id: 'T', label: 'T' },
-                { id: '3', label: 'P3' },
+                { id: 'G1', label: 'G1' },
+                { id: 'G2', label: 'G2' },
+                { id: 'G3', label: 'G3' },
+                { id: 'G4', label: 'G4' },
+                { id: 'R', label: 'R' },
+                { id: 'G5', label: 'G5' },
               ] as Array<{ id: GroupScopeFilter; label: string }>
             ).map((g) => (
               <button
                 key={g.id}
                 type="button"
                 className={`dag-group-scope-pill ${groupFilter === g.id ? 'active' : ''} ${
-                  g.id === 'T' && isTroubleshootLockout ? 'alert' : ''
+                  g.id === 'R' && isTroubleshootLockout ? 'alert' : ''
                 }`}
                 onClick={() => setGroupFilter(g.id)}
               >
@@ -1103,74 +1156,94 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           </div>
 
           <div className="dag-pipeline-ribbon compact" style={{ flex: 1, minWidth: 0 }}>
-            {(groupFilter === 'all' || groupFilter === '0') && renderPhaseGroup(0, 'P0 · Bundle', '#a78bfa')}
+            {(groupFilter === 'all' || groupFilter === 'G1') && renderPhaseGroup('G1', 'G1 · Bundle & Map', '#a78bfa')}
             {groupFilter === 'all' && (
               <SurfaceFlowConnector
                 variant="phase-bridge"
                 compact
-                fromLabel="P0"
-                toLabel="P1"
-                isConnected={p0ToP1Linked}
-                isActive={isPhase0Active || isPhase1Active}
+                fromLabel="G1"
+                toLabel="G2"
+                isConnected={g1ToG2Linked}
+                isActive={isG1Active || isG2Active}
                 isToggling={togglingEdgeKey === 'markdown_file_change->init_end'}
                 accentColor="#a78bfa"
-                onClick={() => handleToggleConnectorByPair('markdown_file_change', 'init_end', !p0ToP1Linked)}
-                testId="dag-bridge-p0-p1"
+                onClick={() => handleToggleConnectorByPair('markdown_file_change', 'init_end', !g1ToG2Linked)}
+                testId="dag-bridge-g1-g2"
               />
             )}
-            {(groupFilter === 'all' || groupFilter === '1') && renderPhaseGroup(1, 'P1 · Init', '#60a5fa')}
+            {(groupFilter === 'all' || groupFilter === 'G2') && renderPhaseGroup('G2', 'G2 · Init', '#60a5fa')}
             {groupFilter === 'all' && (
               <SurfaceFlowConnector
                 variant="phase-bridge"
                 compact
-                fromLabel="P1"
-                toLabel="P2"
-                isConnected={p1ToP2Linked}
-                isActive={isPhase1Active || isPhase2Active}
+                fromLabel="G2"
+                toLabel="G3"
+                isConnected={g2ToG3Linked}
+                isActive={isG2Active || isG3Active}
                 isToggling={togglingEdgeKey === 'reset_home->frame_acquire'}
                 accentColor="#34d399"
-                onClick={() => handleToggleConnectorByPair('reset_home', 'frame_acquire', !p1ToP2Linked)}
-                testId="dag-bridge-p1-p2"
+                onClick={() => handleToggleConnectorByPair('reset_home', 'frame_acquire', !g2ToG3Linked)}
+                testId="dag-bridge-g2-g3"
               />
             )}
-            {(groupFilter === 'all' || groupFilter === '2') && renderPhaseGroup(2, 'P2 · Capture Loop', '#34d399')}
+            {(groupFilter === 'all' || groupFilter === 'G3') && renderPhaseGroup('G3', 'G3 · Capture & Align', '#34d399')}
             {groupFilter === 'all' && (
               <SurfaceFlowConnector
                 variant="phase-bridge"
                 compact
-                fromLabel="P2"
-                toLabel="T"
-                isConnected={p2ToTroubleshootLinked}
+                fromLabel="G3"
+                toLabel="G4"
+                isConnected={g3ToG4Linked}
+                isActive={isG3Active || isG4Active}
+                isToggling={togglingEdgeKey === 'verification_trigger->batch_frames_ocr'}
+                accentColor="#22d3ee"
+                title={
+                  g3ToG4Linked
+                    ? '0-Gap Capture ➔ Parallel OCR Handoff [G3 ➔ G4] LINKED. Click to sever.'
+                    : '0-Gap Capture ➔ Parallel OCR Handoff [G3 ➔ G4] SEVERED. Click to reconnect.'
+                }
+                onClick={() => handleToggleConnectorByPair('verification_trigger', 'batch_frames_ocr', !g3ToG4Linked)}
+                testId="dag-bridge-g3-g4"
+              />
+            )}
+            {(groupFilter === 'all' || groupFilter === 'G4') && renderPhaseGroup('G4', 'G4 · OCR & Reproduce', '#22d3ee')}
+            {groupFilter === 'all' && (
+              <SurfaceFlowConnector
+                variant="phase-bridge"
+                compact
+                fromLabel="G3"
+                toLabel="R"
+                isConnected={g3ToRecoveryLinked}
                 isActive={isTroubleshootActive || isTroubleshootLockout}
-                isToggling={togglingEdgeKey === 'local_ai_ocr->troubleshoot_recovery'}
+                isToggling={togglingEdgeKey === 'frame_acquire->troubleshoot_recovery'}
                 accentColor={isTroubleshootLockout ? '#f87171' : '#f59e0b'}
                 title={
-                  p2ToTroubleshootLinked
-                    ? 'Tracking-Loss Detour [P2 ➔ T] ARMED: Auto-triggers Troubleshooting & Phone Corporate Portal PIN 2992 check if line/content tracking is lost. Click to disable.'
-                    : 'Tracking-Loss Detour [P2 ➔ T] DISABLED. Click to arm automatic troubleshooting.'
+                  g3ToRecoveryLinked
+                    ? 'Tracking-Loss Detour [G3 ➔ R] ARMED: Auto-triggers Auth & Surface Recovery (PIN 2992 guard) if tracking is lost. Click to disable.'
+                    : 'Tracking-Loss Detour [G3 ➔ R] DISABLED. Click to arm automatic recovery.'
                 }
-                onClick={() => handleToggleConnectorByPair('local_ai_ocr', 'troubleshoot_recovery', !p2ToTroubleshootLinked)}
-                testId="dag-bridge-p2-t"
+                onClick={() => handleToggleConnectorByPair('frame_acquire', 'troubleshoot_recovery', !g3ToRecoveryLinked)}
+                testId="dag-bridge-g3-r"
               />
             )}
-            {(groupFilter === 'all' || groupFilter === 'T') && renderTroubleshootingBranch()}
+            {(groupFilter === 'all' || groupFilter === 'R') && renderTroubleshootingBranch()}
             {groupFilter === 'all' && (
               <SurfaceFlowConnector
                 variant="phase-bridge"
                 compact
-                fromLabel="P2"
-                toLabel="P3"
-                isConnected={p2ToP3Linked}
-                isActive={isPhase3Active || (isProjectCompleted && p2ToP3Linked)}
+                fromLabel="G4"
+                toLabel="G5"
+                isConnected={g4ToG5Linked}
+                isActive={isG5Active || (isProjectCompleted && g4ToG5Linked)}
                 isToggling={togglingEdgeKey === 'document_assemble->markdown_tag_parser'}
-                accentColor="#60a5fa"
+                accentColor="#38bdf8"
                 title={
-                  p2ToP3Linked
-                    ? 'Phase II ➔ Phase III Handoff LINKED. Click to sever.'
-                    : 'Phase II ➔ Phase III Handoff SEVERED. Click to link.'
+                  g4ToG5Linked
+                    ? 'G4 OCR & Reproduce ➔ G5 Analyzer Handoff LINKED. Click to sever.'
+                    : 'G4 OCR & Reproduce ➔ G5 Analyzer Handoff SEVERED. Click to link.'
                 }
                 onClick={() =>
-                  handleToggleConnectorByPair('document_assemble', 'markdown_tag_parser', !p2ToP3Linked)
+                  handleToggleConnectorByPair('document_assemble', 'markdown_tag_parser', !g4ToG5Linked)
                 }
                 secondaryActionLabel={
                   phase3Scores
@@ -1182,7 +1255,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 secondaryActionTitle={
                   phase3Scores
                     ? `Open OCR Diff View (Raw OCR ${phase3Scores.raw_ocr_score_pct}% ➔ Corrected ${phase3Scores.correction_score_pct}%)`
-                    : 'Run Phase III Pre-Compile OCR Substitutions & Open Diff View'
+                    : 'Run G5 Pre-Compile OCR Substitutions & Open Diff View'
                 }
                 onSecondaryAction={() => {
                   if (phase3Scores) {
@@ -1191,10 +1264,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                     handleRunPhase3AndOpenDiff();
                   }
                 }}
-                testId="dag-bridge-p2-p3"
+                testId="dag-bridge-g4-g5"
               />
             )}
-            {(groupFilter === 'all' || groupFilter === '3') && renderPhaseGroup(3, 'P3 · Analyzer', '#60a5fa')}
+            {(groupFilter === 'all' || groupFilter === 'G5') && renderPhaseGroup('G5', 'G5 · Analyzer', '#38bdf8')}
           </div>
           {onToggleMinimize && (
             <button
@@ -1318,7 +1391,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               <span className="p0-map-complete-title" data-testid="p0-map-summary-heading">
                 <Layers size={13} color="#f59e0b" />
                 <span className="sidebar-map-badge">MAP</span>
-                <span>DAG 0 COMPLETE — {sumMapFileName}</span>
+                <span>G1 COMPLETE — {sumMapFileName}</span>
               </span>
               <span className="p0-map-stat-pill pill-amber">
                 <Camera size={10} />
@@ -2410,7 +2483,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                       <button
                         type="button"
                         className="btn btn-sm btn-outline"
-                        onClick={() => setUniversalConfigNode(activePopoverMeta)}
+                        onClick={() => {
+                          setPopoverNodeId(null);
+                          setUniversalConfigNode(activePopoverMeta);
+                        }}
                         style={{ padding: '5px 9px', fontSize: '11px' }}
                       >
                         <Zap size={11} />
@@ -2570,7 +2646,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                     <button
                       type="button"
                       className="btn btn-sm btn-outline"
-                      onClick={() => setUniversalConfigNode(activePopoverMeta)}
+                      onClick={() => {
+                        setPopoverNodeId(null);
+                        setUniversalConfigNode(activePopoverMeta);
+                      }}
                       style={{ alignSelf: 'flex-start', padding: '5px 10px', fontSize: '11px' }}
                     >
                       <Sliders size={11} />
@@ -2814,7 +2893,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   data-testid="init-modal-resume-btn"
                   onClick={async () => {
                     setShowInitProgressGuardModal(false);
-                    await executePhaseRequest(2, false);
+                    await executePhaseRequest('G3', false);
                   }}
                   style={{
                     width: '100%',
@@ -2838,7 +2917,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                   data-testid="init-modal-recalibrate-keep-btn"
                   onClick={async () => {
                     setShowInitProgressGuardModal(false);
-                    await executePhaseRequest(1, false);
+                    await executePhaseRequest('G2', false);
                   }}
                   style={{
                     width: '100%',
@@ -2865,7 +2944,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                     data-testid="init-modal-reset-clear-btn"
                     onClick={async () => {
                       setShowInitProgressGuardModal(false);
-                      await executePhaseRequest(1, true);
+                      await executePhaseRequest('G2', true);
                     }}
                     style={{
                       flex: 1,
@@ -2892,15 +2971,18 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         </div>
       )}
 
-      {/* Full Node Configuration Modal (when requested from popover) */}
+      {/* Full Node Configuration Modal (Dynamic Self-Describing SQL Schema) */}
       {universalConfigNode && (
         <UniversalNodeConfigModal
           isOpen={Boolean(universalConfigNode)}
+          scopeType="node"
           nodeId={universalConfigNode.id}
           nodeTitle={universalConfigNode.fullName}
           apiBase={apiBase}
           activeSerial={activeDeviceSerial}
           nodeConfig={dagStatus?.dag?.nodes?.[universalConfigNode.id]?.config || {}}
+          configDescriptors={dagStatus?.dag?.nodes?.[universalConfigNode.id]?.config_descriptors}
+          logicSteps={dagStatus?.dag?.nodes?.[universalConfigNode.id]?.logic_steps}
           initialAttachedActions={dagStatus?.dag?.nodes?.[universalConfigNode.id]?.attached_actions || []}
           onClose={() => setUniversalConfigNode(null)}
           onSave={async (cfg, actions) => {
@@ -2909,6 +2991,32 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ config: cfg, attached_actions: actions }),
+              });
+            } catch {}
+            await fetchDagStatus();
+            onRefresh?.();
+          }}
+        />
+      )}
+
+      {/* Dynamic SQL Group Configuration Modal */}
+      {groupConfigModal && (
+        <UniversalNodeConfigModal
+          isOpen={Boolean(groupConfigModal)}
+          scopeType="group"
+          nodeId={groupConfigModal.groupId}
+          nodeTitle={`Group ${groupConfigModal.title}`}
+          apiBase={apiBase}
+          activeSerial={activeDeviceSerial}
+          nodeConfig={dagStatus?.dag?.groups?.[groupConfigModal.groupId]?.config || {}}
+          configDescriptors={dagStatus?.dag?.groups?.[groupConfigModal.groupId]?.config_descriptors}
+          onClose={() => setGroupConfigModal(null)}
+          onSave={async (cfg) => {
+            try {
+              await fetch(`${apiBase}/api/dag/groups/${encodeURIComponent(groupConfigModal.groupId)}/config`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ config: cfg }),
               });
             } catch {}
             await fetchDagStatus();

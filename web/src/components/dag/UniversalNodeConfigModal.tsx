@@ -6,6 +6,7 @@ import {
   FolderGit2
 } from 'lucide-react';
 import { Modal } from '../../ConfirmModal';
+import type { DagConfigDescriptor, DagLogicStep } from '../../types/dag';
 
 export interface ObservationActionItem {
   action_id: string;
@@ -21,9 +22,12 @@ export interface UniversalNodeConfigModalProps {
   onClose: () => void;
   nodeId: string;
   nodeTitle?: string;
+  scopeType?: 'node' | 'group';
   apiBase: string;
   activeSerial?: string | null;
   nodeConfig: Record<string, any>;
+  configDescriptors?: DagConfigDescriptor[];
+  logicSteps?: DagLogicStep[];
   initialAttachedActions?: string[];
   onSave: (config: Record<string, any>, attachedActions: string[]) => Promise<void>;
 }
@@ -171,14 +175,21 @@ export const UniversalNodeConfigModal: React.FC<UniversalNodeConfigModalProps> =
   onClose,
   nodeId,
   nodeTitle,
+  scopeType = 'node',
   apiBase,
   activeSerial,
   nodeConfig,
+  configDescriptors,
+  logicSteps,
   initialAttachedActions = [],
   onSave,
 }) => {
-  const [activeTab, setActiveTab] = useState<'actions' | 'params'>('actions');
+  const [activeTab, setActiveTab] = useState<'actions' | 'params'>('params');
   const [localConfig, setLocalConfig] = useState<Record<string, any>>(nodeConfig || {});
+  const [descriptors, setDescriptors] = useState<DagConfigDescriptor[]>(configDescriptors || []);
+  const [stepsMeta, setStepsMeta] = useState<DagLogicStep[]>(logicSteps || []);
+  const [isLoadingSchema, setIsLoadingSchema] = useState<boolean>(false);
+  const [isResettingDefaults, setIsResettingDefaults] = useState<boolean>(false);
   const [attachedActions, setAttachedActions] = useState<string[]>([]);
   const [allActions, setAllActions] = useState<ObservationActionItem[]>(cachedCatalog || DEFAULT_OBSERVATION_PLUGINS);
   const [isLoadingActions, setIsLoadingActions] = useState(false);
@@ -240,6 +251,33 @@ export const UniversalNodeConfigModal: React.FC<UniversalNodeConfigModalProps> =
     }
   }, [apiBase]);
 
+  const fetchDynamicSchema = useCallback(async () => {
+    setIsLoadingSchema(true);
+    try {
+      const endpoint =
+        scopeType === 'group'
+          ? `${apiBase}/api/dag/groups/${encodeURIComponent(nodeId)}/config`
+          : `${apiBase}/api/dag/nodes/${encodeURIComponent(nodeId)}/config`;
+      const res = await fetch(endpoint);
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data.config_descriptors)) {
+          setDescriptors(data.config_descriptors);
+        }
+        if (Array.isArray(data.logic_steps)) {
+          setStepsMeta(data.logic_steps);
+        }
+        if (data.config && typeof data.config === 'object') {
+          setLocalConfig(prev => ({ ...data.config, ...prev }));
+        }
+      }
+    } catch {
+      // Retain prop descriptors if backend endpoint unavailable
+    } finally {
+      setIsLoadingSchema(false);
+    }
+  }, [apiBase, nodeId, scopeType]);
+
   // Sync state ONCE when modal transitions to open, or when nodeId changes.
   useEffect(() => {
     const isJustOpening = isOpen && !prevIsOpenRef.current;
@@ -247,16 +285,52 @@ export const UniversalNodeConfigModal: React.FC<UniversalNodeConfigModalProps> =
 
     if (isJustOpening || isNodeChanged) {
       setLocalConfig({ ...(nodeConfigRef.current || {}) });
+      setDescriptors(configDescriptors || []);
+      setStepsMeta(logicSteps || []);
+      setActiveTab('params');
       const normalized = (initialActionsRef.current || []).map(normalizeActionId);
       setAttachedActions(normalized);
       setScanResults(null);
       setRemediationMsg(null);
-      fetchCatalog(false);
+      fetchDynamicSchema();
+      if (scopeType === 'node') {
+        fetchCatalog(false);
+      }
     }
 
     prevIsOpenRef.current = isOpen;
     prevNodeIdRef.current = nodeId;
-  }, [isOpen, nodeId, fetchCatalog]);
+  }, [isOpen, nodeId, scopeType, configDescriptors, logicSteps, fetchCatalog, fetchDynamicSchema]);
+
+  const handleResetToSqlDefaults = async () => {
+    setIsResettingDefaults(true);
+    try {
+      await fetch(`${apiBase}/api/dag/catalog/reset`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ scope_type: scopeType, scope_id: nodeId }),
+      });
+      const resetCfg: Record<string, any> = {};
+      for (const d of descriptors) {
+        resetCfg[d.field_key] = d.default_value;
+      }
+      setLocalConfig(prev => ({ ...prev, ...resetCfg }));
+      await fetchDynamicSchema();
+      setRemediationMsg({
+        id: 'reset_defaults',
+        success: true,
+        msg: 'Reset parameters to SQL seed defaults.',
+      });
+    } catch (e: any) {
+      setRemediationMsg({
+        id: 'reset_defaults',
+        success: false,
+        msg: `Reset failed: ${e.message}`,
+      });
+    } finally {
+      setIsResettingDefaults(false);
+    }
+  };
 
   const handleRunScan = async () => {
     setIsScanning(true);
@@ -508,24 +582,32 @@ export const UniversalNodeConfigModal: React.FC<UniversalNodeConfigModalProps> =
           <div className="ui-segmented">
             <button
               type="button"
-              className={`ui-segmented-btn ${activeTab === 'actions' ? 'active' : ''}`}
-              onClick={() => setActiveTab('actions')}
-            >
-              <Zap size={12} />
-              <span>Observation &amp; Workarounds ({attachedActions.length})</span>
-            </button>
-            <button
-              type="button"
               className={`ui-segmented-btn ${activeTab === 'params' ? 'active' : ''}`}
+              data-testid="config-tab-dynamic-params"
               onClick={() => setActiveTab('params')}
             >
               <Sliders size={12} />
-              <span>Node Parameters</span>
+              <span>Dynamic Logic Config ({descriptors.length})</span>
             </button>
+            {scopeType === 'node' && (
+              <button
+                type="button"
+                className={`ui-segmented-btn ${activeTab === 'actions' ? 'active' : ''}`}
+                data-testid="config-tab-observations"
+                onClick={() => setActiveTab('actions')}
+              >
+                <Zap size={12} />
+                <span>Observation &amp; Workarounds ({attachedActions.length})</span>
+              </button>
+            )}
           </div>
           <span style={{ fontSize: '10.5px', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
             <ShieldCheck size={13} color="var(--color-primary)" />
-            <span>{attachedActions.length} of {allActions.length} guards active</span>
+            <span>
+              {activeTab === 'params'
+                ? `${descriptors.length} SQL-described field${descriptors.length === 1 ? '' : 's'}`
+                : `${attachedActions.length} of ${allActions.length} guards active`}
+            </span>
           </span>
         </div>
 
@@ -1083,292 +1165,254 @@ export const UniversalNodeConfigModal: React.FC<UniversalNodeConfigModalProps> =
           </div>
         )}
 
-        {/* TAB 2: NODE PARAMETERS */}
+        {/* TAB 2: SELF-DESCRIBING DYNAMIC SQL PARAMETERS */}
         {activeTab === 'params' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '440px', overflowY: 'auto', paddingRight: '4px' }}>
-            {/* Generic / Settle delay */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-              <label style={{ fontSize: '11px', fontWeight: 700, color: '#8b949e' }}>SETTLE DELAY (MS)</label>
-              <input
-                type="number"
-                value={localConfig.settle_delay_ms ?? (nodeId === 'init_end' ? 1200 : (nodeId === 'reset_home' ? 1000 : (nodeId === 'frame_acquire' ? 40 : (nodeId === 'arrow_down' ? 60 : 50))))}
-                onChange={(e) => setLocalConfig(prev => ({ ...prev, settle_delay_ms: parseInt(e.target.value) || 0 }))}
-                style={{
-                  background: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                  padding: '7px 10px', color: '#f0f6fc', fontSize: '12px'
-                }}
-              />
-              <span style={{ fontSize: '10px', color: '#8b949e' }}>Dwell time allowed for hardware and UI rendering to settle before next execution.</span>
-            </div>
-
-            {/* Node 1 specifics */}
-            {nodeId === 'init_end' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '11px', fontWeight: 700, color: '#8b949e' }}>MANUAL TOTAL LINES OVERRIDE (0 = AUTO)</label>
-                <input
-                  type="number"
-                  value={localConfig.manual_total_lines ?? 0}
-                  onChange={(e) => setLocalConfig(prev => ({ ...prev, manual_total_lines: parseInt(e.target.value) || 0 }))}
+          <div
+            data-testid="dynamic-sql-config-panel"
+            style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '460px', overflowY: 'auto', paddingRight: '4px' }}
+          >
+            {descriptors.length > 0 ? (
+              <>
+                <div
                   style={{
-                    background: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                    padding: '7px 10px', color: '#f0f6fc', fontSize: '12px'
-                  }}
-                />
-                <span style={{ fontSize: '10px', color: '#8b949e' }}>Override total line calibration if OCR auto-calibration is skipped.</span>
-              </div>
-            )}
-
-            {/* Node 2 specifics */}
-            {nodeId === 'reset_home' && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                <label style={{ fontSize: '11px', fontWeight: 700, color: '#8b949e' }}>EXPECTED RESET TARGET LINE</label>
-                <input
-                  type="number"
-                  value={localConfig.expected_line ?? 1}
-                  onChange={(e) => setLocalConfig(prev => ({ ...prev, expected_line: parseInt(e.target.value) || 1 }))}
-                  style={{
-                    background: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                    padding: '7px 10px', color: '#f0f6fc', fontSize: '12px'
-                  }}
-                />
-                <span style={{ fontSize: '10px', color: '#8b949e' }}>Target top line number expected when viewport navigation reset completes.</span>
-              </div>
-            )}
-
-            {/* Node 3 specifics */}
-            {nodeId === 'frame_acquire' && (
-              <>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#161b22', padding: '10px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#f0f6fc' }}>Guard Soft Keyboard</div>
-                    <div style={{ fontSize: '10px', color: '#8b949e' }}>Automatically suppresses soft keyboard before screen capture.</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setLocalConfig(prev => ({ ...prev, guard_keyboard: !prev.guard_keyboard }))}
-                    style={{
-                      background: localConfig.guard_keyboard !== false ? '#238636' : '#21262d',
-                      color: '#fff', border: 'none', borderRadius: '16px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
-                    }}
-                  >
-                    {localConfig.guard_keyboard !== false ? 'ACTIVE' : 'OFF'}
-                  </button>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#161b22', padding: '10px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#f0f6fc' }}>Fast Acquisition Mode</div>
-                    <div style={{ fontSize: '10px', color: '#8b949e' }}>Optimizes screen stream buffers for low-latency capture cycles.</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setLocalConfig(prev => ({ ...prev, fast_mode: !prev.fast_mode }))}
-                    style={{
-                      background: localConfig.fast_mode ? '#238636' : '#21262d',
-                      color: '#fff', border: 'none', borderRadius: '16px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
-                    }}
-                  >
-                    {localConfig.fast_mode ? 'ENABLED' : 'DISABLED'}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* Node 4 specifics */}
-            {nodeId === 'local_ai_ocr' && (
-              <>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 700, color: '#8b949e' }}>LOCAL AI MODEL TARGET</label>
-                  <select
-                    value={localConfig.model || 'MiniCPM-V (Ollama)'}
-                    onChange={(e) => setLocalConfig(prev => ({ ...prev, model: e.target.value }))}
-                    style={{
-                      background: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                      padding: '7px 10px', color: '#f0f6fc', fontSize: '12px'
-                    }}
-                  >
-                    <option value="MiniCPM-V (Ollama)">MiniCPM-V (Ollama verbatim)</option>
-                    <option value="RapidOCR">RapidOCR (Fast fallback)</option>
-                  </select>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#161b22', padding: '10px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#f0f6fc' }}>Background Worker Mode</div>
-                    <div style={{ fontSize: '10px', color: '#8b949e' }}>Dispatches AI transcription asynchronously so navigation proceeds immediately.</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setLocalConfig(prev => ({ ...prev, background_worker: !prev.background_worker }))}
-                    style={{
-                      background: localConfig.background_worker ? '#238636' : '#21262d',
-                      color: '#fff', border: 'none', borderRadius: '16px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
-                    }}
-                  >
-                    {localConfig.background_worker ? 'ENABLED' : 'DISABLED'}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* Node 5 specifics */}
-            {nodeId === 'frame_ocr' && (
-              <>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 700, color: '#8b949e' }}>OCR ENGINE</label>
-                  <select
-                    value={localConfig.engine || 'RapidOCR'}
-                    onChange={(e) => setLocalConfig(prev => ({ ...prev, engine: e.target.value }))}
-                    style={{
-                      background: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                      padding: '7px 10px', color: '#f0f6fc', fontSize: '12px'
-                    }}
-                  >
-                    <option value="RapidOCR">RapidOCR (Local ONNX/OpenVINO)</option>
-                    <option value="OpenCV">OpenCV Heuristic Gutter Solver</option>
-                  </select>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#161b22', padding: '10px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#f0f6fc' }}>Fast Non-Healing Loop</div>
-                    <div style={{ fontSize: '10px', color: '#8b949e' }}>Skips extensive gutter pitch heuristics when document has no wraps.</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setLocalConfig(prev => ({ ...prev, fast_loop: !prev.fast_loop }))}
-                    style={{
-                      background: localConfig.fast_loop ? '#238636' : '#21262d',
-                      color: '#fff', border: 'none', borderRadius: '16px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
-                    }}
-                  >
-                    {localConfig.fast_loop ? 'ON' : 'OFF'}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {/* Node 6 specifics */}
-            {nodeId === 'arrow_down' && (
-              <>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 700, color: '#8b949e' }}>SCROLL PADDING LINES</label>
-                  <input
-                    type="number"
-                    value={localConfig.scroll_padding_lines ?? 4}
-                    onChange={(e) => setLocalConfig(prev => ({ ...prev, scroll_padding_lines: parseInt(e.target.value) || 0 }))}
-                    style={{
-                      background: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                      padding: '7px 10px', color: '#f0f6fc', fontSize: '12px'
-                    }}
-                  />
-                  <span style={{ fontSize: '10px', color: '#8b949e' }}>Margin lines required before scroll viewport begins advancing.</span>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 700, color: '#8b949e' }}>MAX ADJUSTMENT ATTEMPTS</label>
-                  <input
-                    type="number"
-                    value={localConfig.max_adjust_attempts ?? 7}
-                    onChange={(e) => setLocalConfig(prev => ({ ...prev, max_adjust_attempts: parseInt(e.target.value) || 0 }))}
-                    style={{
-                      background: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                      padding: '7px 10px', color: '#f0f6fc', fontSize: '12px'
-                    }}
-                  />
-                  <span style={{ fontSize: '10px', color: '#8b949e' }}>Maximum corrective scroll steps attempted if gutter line is obscured.</span>
-                </div>
-              </>
-            )}
-
-            {/* Node 7 specifics */}
-            {nodeId === 'verification_trigger' && (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#161b22', padding: '10px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                <div>
-                  <div style={{ fontSize: '12px', fontWeight: 700, color: '#f0f6fc' }}>Prevent Trigger on Qualifier Issue</div>
-                  <div style={{ fontSize: '10px', color: '#8b949e' }}>Blocks next cycle transition if any blocking qualifier (e.g. keyboard open or view mode) fails.</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setLocalConfig(prev => ({ ...prev, prevent_trigger_on_issue: !prev.prevent_trigger_on_issue }))}
-                  style={{
-                    background: localConfig.prevent_trigger_on_issue !== false ? '#238636' : '#21262d',
-                    color: '#fff', border: 'none', borderRadius: '16px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    background: 'rgba(56, 189, 248, 0.08)',
+                    border: '1px solid rgba(56, 189, 248, 0.25)',
+                    borderRadius: '6px',
+                    padding: '7px 10px',
+                    fontSize: '10.5px',
+                    color: '#93c5fd',
                   }}
                 >
-                  {localConfig.prevent_trigger_on_issue !== false ? 'ENABLED' : 'DISABLED'}
-                </button>
+                  <span>
+                    Self-describing SQL schema ({scopeType}: <strong>{nodeId}</strong>) · {descriptors.length} configurable field(s)
+                    {stepsMeta.length > 0 ? ` across ${stepsMeta.length} logic step(s)` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    data-testid="reset-sql-defaults-btn"
+                    onClick={handleResetToSqlDefaults}
+                    disabled={isResettingDefaults}
+                    style={{ padding: '2px 8px', fontSize: '10px' }}
+                  >
+                    {isResettingDefaults ? 'Resetting...' : 'Reset SQL Defaults'}
+                  </button>
+                </div>
+
+                {(() => {
+                  const stepByKey = new Map(stepsMeta.map((s) => [s.step_key, s]));
+                  const grouped = new Map<string, DagConfigDescriptor[]>();
+                  for (const d of descriptors) {
+                    const sk = d.logic_step_key || 'general';
+                    if (!grouped.has(sk)) grouped.set(sk, []);
+                    grouped.get(sk)!.push(d);
+                  }
+                  const orderedKeys = [
+                    ...stepsMeta.map((s) => s.step_key).filter((k) => grouped.has(k)),
+                    ...Array.from(grouped.keys()).filter((k) => !stepByKey.has(k)),
+                  ];
+
+                  return orderedKeys.map((stepKey) => {
+                    const stepInfo = stepByKey.get(stepKey);
+                    const fields = grouped.get(stepKey) || [];
+                    return (
+                      <div
+                        key={stepKey}
+                        data-testid={`logic-step-section-${stepKey}`}
+                        style={{
+                          background: 'rgba(13, 17, 23, 0.7)',
+                          border: '1px solid var(--border-color)',
+                          borderRadius: '8px',
+                          padding: '10px 12px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '9px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                            <span style={{ fontSize: '11px', fontWeight: 800, color: '#e2e8f0', textTransform: 'uppercase', letterSpacing: '0.4px' }}>
+                              {stepInfo ? `Step ${stepInfo.step_order}: ${stepInfo.title}` : stepKey.replace(/_/g, ' ')}
+                            </span>
+                            {stepInfo?.description && (
+                              <span style={{ fontSize: '10px', color: '#8b949e' }}>{stepInfo.description}</span>
+                            )}
+                          </div>
+                          {stepInfo?.handler_hint && (
+                            <span style={{ fontSize: '9px', fontFamily: 'var(--font-mono)', color: '#60a5fa', background: 'rgba(56, 139, 253, 0.12)', padding: '2px 6px', borderRadius: '4px' }}>
+                              {stepInfo.handler_hint}
+                            </span>
+                          )}
+                        </div>
+
+                        {fields.map((desc) => {
+                          const curVal =
+                            localConfig[desc.field_key] !== undefined
+                              ? localConfig[desc.field_key]
+                              : desc.value !== undefined
+                              ? desc.value
+                              : desc.default_value;
+
+                          if (desc.data_type === 'boolean') {
+                            const boolVal = Boolean(curVal);
+                            return (
+                              <div
+                                key={desc.descriptor_id}
+                                data-testid={`dynamic-field-${desc.field_key}`}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: '12px',
+                                  background: '#161b22',
+                                  padding: '8px 10px',
+                                  borderRadius: '6px',
+                                  border: '1px solid #30363d',
+                                }}
+                              >
+                                <div style={{ minWidth: 0 }}>
+                                  <div style={{ fontSize: '11.5px', fontWeight: 700, color: '#f0f6fc', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                    <span>{desc.label}</span>
+                                    {desc.is_overridden && (
+                                      <span style={{ fontSize: '8.5px', color: '#34d399', background: 'rgba(52, 211, 153, 0.14)', padding: '1px 4px', borderRadius: '3px' }}>
+                                        CUSTOM
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div style={{ fontSize: '10px', color: '#8b949e', lineHeight: 1.3 }}>{desc.description}</div>
+                                </div>
+                                <button
+                                  type="button"
+                                  data-testid={`dynamic-input-${desc.field_key}`}
+                                  onClick={() => setLocalConfig(prev => ({ ...prev, [desc.field_key]: !boolVal }))}
+                                  style={{
+                                    background: boolVal ? '#238636' : '#21262d',
+                                    color: '#fff',
+                                    border: '1px solid rgba(255,255,255,0.1)',
+                                    borderRadius: '14px',
+                                    padding: '4px 11px',
+                                    fontSize: '10.5px',
+                                    fontWeight: 700,
+                                    cursor: 'pointer',
+                                    flexShrink: 0,
+                                  }}
+                                >
+                                  {boolVal ? 'ENABLED' : 'DISABLED'}
+                                </button>
+                              </div>
+                            );
+                          }
+
+                          if (desc.data_type === 'select' && Array.isArray(desc.options) && desc.options.length > 0) {
+                            return (
+                              <div key={desc.descriptor_id} data-testid={`dynamic-field-${desc.field_key}`} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                <label style={{ fontSize: '10.5px', fontWeight: 700, color: '#c9d1d9', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                  <span>{desc.label}</span>
+                                  {desc.is_overridden && (
+                                    <span style={{ fontSize: '8.5px', color: '#34d399', background: 'rgba(52, 211, 153, 0.14)', padding: '1px 4px', borderRadius: '3px' }}>
+                                      CUSTOM
+                                    </span>
+                                  )}
+                                </label>
+                                <select
+                                  data-testid={`dynamic-input-${desc.field_key}`}
+                                  value={String(curVal ?? '')}
+                                  onChange={(e) => setLocalConfig(prev => ({ ...prev, [desc.field_key]: e.target.value }))}
+                                  style={{
+                                    background: '#161b22',
+                                    border: '1px solid #30363d',
+                                    borderRadius: '6px',
+                                    padding: '7px 10px',
+                                    color: '#f0f6fc',
+                                    fontSize: '11.5px',
+                                  }}
+                                >
+                                  {desc.options.map((opt) => (
+                                    <option key={opt.value} value={opt.value}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <span style={{ fontSize: '10px', color: '#8b949e' }}>{desc.description}</span>
+                              </div>
+                            );
+                          }
+
+                          if (desc.data_type === 'integer' || desc.data_type === 'number') {
+                            return (
+                              <div key={desc.descriptor_id} data-testid={`dynamic-field-${desc.field_key}`} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                                <label style={{ fontSize: '10.5px', fontWeight: 700, color: '#c9d1d9', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                  <span>
+                                    {desc.label}
+                                    {desc.unit ? ` (${desc.unit})` : ''}
+                                  </span>
+                                  {(desc.min_value != null || desc.max_value != null) && (
+                                    <span style={{ fontSize: '9.5px', color: '#8b949e', fontFamily: 'var(--font-mono)' }}>
+                                      [{desc.min_value ?? '−∞'} .. {desc.max_value ?? '∞'}]
+                                    </span>
+                                  )}
+                                </label>
+                                <input
+                                  type="number"
+                                  data-testid={`dynamic-input-${desc.field_key}`}
+                                  value={curVal ?? ''}
+                                  min={desc.min_value ?? undefined}
+                                  max={desc.max_value ?? undefined}
+                                  step={desc.step_value ?? (desc.data_type === 'integer' ? 1 : 0.1)}
+                                  onChange={(e) => {
+                                    const parsed = desc.data_type === 'integer' ? parseInt(e.target.value, 10) : parseFloat(e.target.value);
+                                    setLocalConfig(prev => ({
+                                      ...prev,
+                                      [desc.field_key]: Number.isNaN(parsed) ? desc.default_value : parsed,
+                                    }));
+                                  }}
+                                  style={{
+                                    background: '#161b22',
+                                    border: '1px solid #30363d',
+                                    borderRadius: '6px',
+                                    padding: '7px 10px',
+                                    color: '#f0f6fc',
+                                    fontSize: '11.5px',
+                                  }}
+                                />
+                                <span style={{ fontSize: '10px', color: '#8b949e' }}>{desc.description}</span>
+                              </div>
+                            );
+                          }
+
+                          return (
+                            <div key={desc.descriptor_id} data-testid={`dynamic-field-${desc.field_key}`} style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                              <label style={{ fontSize: '10.5px', fontWeight: 700, color: '#c9d1d9' }}>{desc.label}</label>
+                              <input
+                                type="text"
+                                data-testid={`dynamic-input-${desc.field_key}`}
+                                value={String(curVal ?? '')}
+                                onChange={(e) => setLocalConfig(prev => ({ ...prev, [desc.field_key]: e.target.value }))}
+                                style={{
+                                  background: '#161b22',
+                                  border: '1px solid #30363d',
+                                  borderRadius: '6px',
+                                  padding: '7px 10px',
+                                  color: '#f0f6fc',
+                                  fontSize: '11.5px',
+                                }}
+                              />
+                              <span style={{ fontSize: '10px', color: '#8b949e' }}>{desc.description}</span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  });
+                })()}
+              </>
+            ) : (
+              <div style={{ padding: '12px', color: '#8b949e', fontSize: '11px' }}>
+                {isLoadingSchema ? 'Loading self-describing SQL schema...' : 'No SQL descriptors loaded for this scope.'}
               </div>
-            )}
-
-            {/* Node 8 specifics */}
-            {nodeId === 'document_assemble' && (
-              <>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#161b22', padding: '10px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#f0f6fc' }}>Auto-Save Markdown</div>
-                    <div style={{ fontSize: '10px', color: '#8b949e' }}>Automatically writes compiled markdown document to workspace output.</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setLocalConfig(prev => ({ ...prev, auto_save_markdown: !prev.auto_save_markdown }))}
-                    style={{
-                      background: localConfig.auto_save_markdown !== false ? '#238636' : '#21262d',
-                      color: '#fff', border: 'none', borderRadius: '16px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
-                    }}
-                  >
-                    {localConfig.auto_save_markdown !== false ? 'ENABLED' : 'DISABLED'}
-                  </button>
-                </div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-                  <label style={{ fontSize: '11px', fontWeight: 700, color: '#8b949e' }}>OUTPUT FILENAME (OPTIONAL)</label>
-                  <input
-                    type="text"
-                    value={localConfig.output_filename || ''}
-                    placeholder="e.g. document_assembled.md"
-                    onChange={(e) => setLocalConfig(prev => ({ ...prev, output_filename: e.target.value }))}
-                    style={{
-                      background: '#161b22', border: '1px solid #30363d', borderRadius: '6px',
-                      padding: '7px 10px', color: '#f0f6fc', fontSize: '12px'
-                    }}
-                  />
-                  <span style={{ fontSize: '10px', color: '#8b949e' }}>Custom filename or path. Leave blank to use default timestamped name.</span>
-                </div>
-              </>
-            )}
-
-            {/* Node 9 specifics */}
-            {nodeId === 'batch_frames_ocr' && (
-              <>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#161b22', padding: '10px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#f0f6fc' }}>Clear Existing Text Before Rescan</div>
-                    <div style={{ fontSize: '10px', color: '#8b949e' }}>Purges previous markdown buffer before starting batch pass.</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setLocalConfig(prev => ({ ...prev, clear_existing: !prev.clear_existing }))}
-                    style={{
-                      background: localConfig.clear_existing ? '#238636' : '#21262d',
-                      color: '#fff', border: 'none', borderRadius: '16px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
-                    }}
-                  >
-                    {localConfig.clear_existing ? 'ENABLED' : 'DISABLED'}
-                  </button>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', background: '#161b22', padding: '10px', borderRadius: '6px', border: '1px solid #30363d' }}>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 700, color: '#f0f6fc' }}>Auto-Save Markdown Output</div>
-                    <div style={{ fontSize: '10px', color: '#8b949e' }}>Exports final transcript once all captured frames are processed.</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setLocalConfig(prev => ({ ...prev, auto_save_markdown: !prev.auto_save_markdown }))}
-                    style={{
-                      background: localConfig.auto_save_markdown !== false ? '#238636' : '#21262d',
-                      color: '#fff', border: 'none', borderRadius: '16px', padding: '4px 10px', fontSize: '11px', fontWeight: 700, cursor: 'pointer'
-                    }}
-                  >
-                    {localConfig.auto_save_markdown !== false ? 'ENABLED' : 'DISABLED'}
-                  </button>
-                </div>
-              </>
             )}
           </div>
         )}

@@ -3020,6 +3020,17 @@ DEFAULT_DAG_EDGES = [
     {"id": "troubleshoot_recovery->frame_acquire", "from": "troubleshoot_recovery", "to": "frame_acquire", "enabled": True, "condition": "ON_RECOVERED", "is_loopback": True, "label": "Recovered -> Resume Capture"}
 ]
 
+def refresh_dag_state_from_catalog() -> Dict[str, Any]:
+    """Hydrates `state.dag_state` from SQL-backed `sql-scripts/` catalog definitions and persisted config overrides."""
+    try:
+        from services.dag_catalog_service import sync_catalog_into_dag_state
+        return sync_catalog_into_dag_state(dag_state)
+    except Exception as _cat_err:
+        print(f"[state] DAG catalog sync note: {_cat_err}")
+        return {}
+
+refresh_dag_state_from_catalog()
+
 analyzer_workspaces: Dict[str, Dict[str, Any]] = {}
 
 capture_loop_running: bool = False

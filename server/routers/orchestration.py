@@ -132,17 +132,72 @@ async def get_current_file_marker_status():
         "needs_ai_recheck_count": int(fm_node.get("needs_ai_recheck_count") or 0),
         "detected_file_markers": list(fm_node.get("detected_file_markers") or []),
     }
+@router.get("/api/dag/catalog")
+async def get_dag_catalog_api():
+    """Returns the full SQL-backed self-describing DAG catalog (groups, standardized nodes, edges, logic steps, config descriptors & effective values)."""
+    from services.dag_catalog_service import get_dag_catalog
+    cat = await asyncio.to_thread(get_dag_catalog)
+    return {"status": "success", **cat}
+@router.post("/api/dag/catalog/reset")
+async def reset_dag_catalog_config_api(payload: Optional[Dict[str, Any]] = None):
+    """Resets persisted DAG config overrides back to SQL seed defaults (all or scoped to one group/node)."""
+    from services.dag_catalog_service import reset_scope_config
+    payload = payload or {}
+    res = await asyncio.to_thread(
+        reset_scope_config,
+        payload.get("scope_type"),
+        payload.get("scope_id"),
+    )
+    state.refresh_dag_state_from_catalog()
+    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state})
+    return {"status": "success", **res}
+@router.get("/api/dag/groups/{group_id}/config")
+async def get_dag_group_config_api(group_id: str):
+    from services.dag_catalog_service import get_dag_catalog, resolve_canonical_group_id
+    cid = resolve_canonical_group_id(group_id)
+    cat = await asyncio.to_thread(get_dag_catalog)
+    grp = cat["groups"].get(cid)
+    if not grp:
+        raise HTTPException(status_code=404, detail=f"DAG group '{group_id}' not found")
+    return {
+        "status": "success",
+        "group_id": cid,
+        "phase_code": grp["phase_code"],
+        "name": grp["name"],
+        "config": grp["config"],
+        "config_descriptors": grp["config_descriptors"],
+        "nodes": grp["nodes"],
+    }
+@router.post("/api/dag/groups/{group_id}/config")
+async def update_dag_group_config_api(group_id: str, payload: Dict[str, Any]):
+    return await handle_group_config_update(group_id, payload)
 @router.get("/api/dag/nodes/metadata")
 async def get_all_dag_nodes_metadata():
     return {"status": "success", "nodes": [n.get_metadata() for n in dag_node_registry.get_all_nodes()]}
 @router.get("/api/dag/nodes/{node_id}/config")
 async def get_dag_node_config(node_id: str):
+    from services.dag_catalog_service import get_dag_catalog
     target_key = NODE_ALIAS_MAP.get(node_id, node_id)
     node = state.dag_state["nodes"].get(target_key)
     if not node:
         raise HTTPException(status_code=404, detail=f"Node {node_id} not found in DAG")
     dag_node = dag_node_registry.get_node(target_key)
-    return {"status": "success", "node_id": target_key, "title": dag_node.title if dag_node else node.get("title", ""), "config": dag_node.get_config() if dag_node else node.get("config", {}), "status_code": node.get("status", "idle"), "trigger_decision": node.get("trigger_decision", {}) if target_key == "verification_trigger" else None}
+    cat = await asyncio.to_thread(get_dag_catalog)
+    cat_node = cat["nodes"].get(target_key) or {}
+    merged_cfg = {**(dag_node.get_config() if dag_node else {}), **(node.get("config") or {}), **(cat_node.get("config") or {})}
+    return {
+        "status": "success",
+        "node_id": target_key,
+        "group_id": cat_node.get("group_id") or node.get("group", ""),
+        "standard_name": cat_node.get("standard_name") or node.get("standard_name", ""),
+        "title": cat_node.get("title") or (dag_node.title if dag_node else node.get("title", "")),
+        "config": merged_cfg,
+        "config_descriptors": cat_node.get("config_descriptors") or node.get("config_descriptors", []),
+        "logic_steps": cat_node.get("logic_steps") or node.get("logic_steps", []),
+        "attached_actions": node.get("attached_actions", []),
+        "status_code": node.get("status", "idle"),
+        "trigger_decision": node.get("trigger_decision", {}) if target_key == "verification_trigger" else None,
+    }
 @router.get("/api/dag/nodes/{node_id}/root-cause")
 async def get_dag_node_root_cause(node_id: str):
     from services.performance_analyzer import analyze_node_performance, generate_ai_resolution_prompt
@@ -229,7 +284,9 @@ async def update_batch_node_canvas_positions(payload: Dict[str, Any]):
     return {"status": "success", "positions": updated}
 @router.post("/api/dag/layout/clean")
 async def snap_to_clean_layout():
-    clean_coords = {"markdown_file_change": {"x": 60.0, "y": 140.0}, "part_metadata_scan": {"x": 220.0, "y": 140.0}, "map_position_verify": {"x": 380.0, "y": 140.0}, "part_directory_structure": {"x": 540.0, "y": 140.0}, "part_codescan_index": {"x": 700.0, "y": 140.0}, "init_end": {"x": 880.0, "y": 140.0}, "reset_home": {"x": 1000.0, "y": 140.0}, "frame_acquire": {"x": 1220.0, "y": 140.0}, "local_ai_ocr": {"x": 1440.0, "y": 140.0}, "frame_ocr": {"x": 1660.0, "y": 140.0}, "file_marker_detect": {"x": 1880.0, "y": 140.0}, "arrow_down": {"x": 2100.0, "y": 140.0}, "verification_trigger": {"x": 2320.0, "y": 140.0}, "document_assemble": {"x": 2540.0, "y": 140.0}, "batch_frames_ocr": {"x": 2760.0, "y": 140.0}, "markdown_tag_parser": {"x": 2980.0, "y": 140.0}, "ast_compiler_validator": {"x": 3200.0, "y": 140.0}, "sandbox_ide": {"x": 3420.0, "y": 140.0}, "troubleshoot_recovery": {"x": 1440.0, "y": 280.0}}
+    from services.dag_catalog_service import get_dag_catalog
+    cat = await asyncio.to_thread(get_dag_catalog)
+    clean_coords = {n["node_id"]: dict(n["position"]) for n in cat["nodes_ordered"]}
     for nid, pos in clean_coords.items():
         if nid in state.dag_state.get("nodes", {}):
             state.dag_state["nodes"][nid]["position"] = dict(pos)
@@ -433,16 +490,29 @@ async def evaluate_dag_node_5_qualifiers(serial: Optional[str] = None):
 @router.post("/api/dag/loop/resume")
 async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
     global capture_loop_task
+    from services.dag_catalog_service import get_scope_config
     payload = payload or {}
     if "headless_mode" in payload:
         state.headless_mode = state.dag_state["headless_mode"] = bool(payload["headless_mode"])
     if getattr(state, "capture_loop_running", False):
         return {"status": "already_running", "message": "Capture loop is already running", "diagnosis": state.get_loop_diagnosis()}
     resume_info = state.sync_resume_frontier_state(override_resume_top_line=payload.get("resume_from_line"))
+    g3_cfg = get_scope_config("group", "part_capture_alignment")
+    exec_mode = str(payload.get("execution_mode") or g3_cfg.get("execution_mode") or "decoupled_burst")
     state.capture_loop_running = True
-    capture_loop_task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial"), resume_from_line=payload.get("resume_from_line")))
-    await state.ws_manager.broadcast({"type": "capture_loop_status", "running": True, "dag": state.dag_state, "telemetry": state.latest_telemetry})
-    return {"status": "started", "resume_top_line": resume_info.get("next_top_line", 1), "last_bottom_line": resume_info.get("last_bottom_line", 0), "message": f"Capture loop started at Line {resume_info.get('next_top_line', 1)}{' (Headless Mode)' if getattr(state, 'headless_mode', False) else ''}", "diagnosis": state.get_loop_diagnosis()}
+    if exec_mode == "coupled_per_page":
+        capture_loop_task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial"), resume_from_line=payload.get("resume_from_line")))
+    else:
+        capture_loop_task = asyncio.create_task(
+            run_decoupled_continuous_part_worker(
+                serial=payload.get("serial"),
+                resume_from_line=payload.get("resume_from_line"),
+                project_id=payload.get("project_id"),
+                payload=payload,
+            )
+        )
+    await state.ws_manager.broadcast({"type": "capture_loop_status", "running": True, "execution_mode": exec_mode, "dag": state.dag_state, "telemetry": state.latest_telemetry})
+    return {"status": "started", "execution_mode": exec_mode, "resume_top_line": resume_info.get("next_top_line", 1), "last_bottom_line": resume_info.get("last_bottom_line", 0), "message": f"Capture loop started ({exec_mode}) at Line {resume_info.get('next_top_line', 1)}", "diagnosis": state.get_loop_diagnosis()}
 @router.post("/api/dag/loop/stop")
 async def stop_dag_loop():
     global capture_loop_task
@@ -525,14 +595,15 @@ async def reset_dag_connectors():
 async def run_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]] = None):
     payload = payload or {}
     serial = payload.get("serial")
-    if group_id in {"markdown_file_change", "bundle_detect", "file_change", "scan_folder", "dag_0", "group_0"}:
+    gid_low = str(group_id or "").strip().lower()
+    if gid_low in {"bundle_map_acquisition", "g1", "markdown_file_change", "bundle_detect", "file_change", "scan_folder", "dag_0", "group_0", "p0"}:
         from routers.dag_helpers import is_p0_group_running, launch_p0_group_background
         if is_p0_group_running():
             return {
                 "status": "already_running",
-                "group": "markdown_file_change",
+                "group": "bundle_map_acquisition",
                 "running": True,
-                "message": "Phase 0 Bundle & Map Detect is already running — skipping duplicate request.",
+                "message": "G1 Bundle & Map Acquisition is already running — skipping duplicate request.",
             }
         p0_kwargs = dict(
             serial=serial,
@@ -548,17 +619,31 @@ async def run_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]
         if bool(payload.get("async_run", False)):
             return launch_p0_group_background(**p0_kwargs)
         return await execute_dag_group_markdown_file_change(**p0_kwargs)
-    elif group_id in {"initialize", "init"}:
+    elif gid_low in {"part_initialization", "g2", "initialize", "init", "dag_1", "group_1", "p1"}:
         return await execute_dag_group_initialize(serial=serial, project_id=payload.get("project_id"), force_reset=bool(payload.get("force_reset", False)))
-    elif group_id in {"capture_entire_markdown", "capture"}:
-        return await execute_dag_group_capture_markdown(serial=serial) if payload.get("single_cycle") else await start_dag_loop(payload)
-    elif group_id in {"position_navigation", "positioning", "dag_3", "group_3"}:
+    elif gid_low in {"part_capture_alignment", "g3", "capture_entire_markdown", "capture", "dag_2", "group_2", "p2"}:
+        if payload.get("single_cycle"):
+            return await execute_dag_group_capture_markdown(serial=serial)
+        if payload.get("sync_decoupled"):
+            return await execute_dag_group_capture_alignment(
+                serial=serial,
+                project_id=payload.get("project_id"),
+                display_id=payload.get("display_id"),
+                resume_from_line=payload.get("resume_from_line"),
+                payload=payload,
+            )
+        return await start_dag_loop(payload)
+    elif gid_low in {"position_navigation", "positioning", "dag_3", "group_3"}:
         return await execute_dag_group_position_navigation(serial=serial, payload=payload)
-    elif group_id in {"verify_assemble", "verify", "assemble", "dag_4", "group_4"}:
+    elif gid_low in {"part_ocr_reproduction", "g4", "ocr_reproduce", "batch_ocr"}:
+        return await execute_dag_group_ocr_reproduction(project_id=payload.get("project_id"), payload=payload)
+    elif gid_low in {"verify_assemble", "verify", "assemble", "dag_4", "group_4"}:
+        if payload.get("decoupled_ocr"):
+            return await execute_dag_group_ocr_reproduction(project_id=payload.get("project_id"), payload=payload)
         return await execute_dag_group_verify_assemble(serial=serial, payload=payload)
-    elif group_id in {"post_capture_analyzer", "analyzer", "post_capture", "dag_5", "group_5"}:
+    elif gid_low in {"post_capture_analyzer", "g5", "analyzer", "post_capture", "dag_5", "group_5", "p3"}:
         return await execute_dag_group_post_capture_analyzer(project_id=payload.get("project_id"), payload=payload)
-    elif group_id in {"troubleshooting", "troubleshoot", "troubleshoot_recovery", "recovery", "dag_t", "group_t"}:
+    elif gid_low in {"troubleshooting", "r", "troubleshoot", "troubleshoot_recovery", "recovery", "dag_t", "group_t"}:
         return await execute_dag_group_troubleshooting(serial=serial, payload=payload)
     raise HTTPException(status_code=400, detail=f"Unknown DAG group: {group_id}")
 @router.get("/api/pipeline/mode")

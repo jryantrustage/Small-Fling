@@ -63,6 +63,8 @@ NODE_ALIAS_MAP = {
     "node_1": "init_end", "node_1_end": "init_end", "init_end": "init_end",
     "node_2": "reset_home", "node_2_home": "reset_home", "reset_home": "reset_home",
     "node_3": "frame_acquire", "frame_acquire": "frame_acquire", "frame_capture": "frame_acquire", "capture": "frame_acquire",
+    "node_3g": "part_gutter_align", "part_gutter_align": "part_gutter_align", "gutter_align": "part_gutter_align", "part_position_verify": "part_gutter_align",
+    "node_3w": "part_wrap_align", "part_wrap_align": "part_wrap_align", "wrap_align": "part_wrap_align", "word_wrap_align": "part_wrap_align", "character_tracking_align": "part_wrap_align",
     "node_4": "local_ai_ocr", "node_3b": "local_ai_ocr", "node_3_5": "local_ai_ocr", "local_ai_ocr": "local_ai_ocr", "ai_ocr": "local_ai_ocr", "local_ocr": "local_ai_ocr", "minicpm": "local_ai_ocr",
     "node_5": "frame_ocr", "frame_ocr": "frame_ocr", "ocr": "frame_ocr", "frame_ocr_extract": "frame_ocr",
     "node_5b": "file_marker_detect", "file_marker_detect": "file_marker_detect", "file_marker": "file_marker_detect", "codescan_marker_detect": "file_marker_detect",
@@ -3060,6 +3062,176 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
     }
 
 
+async def execute_dag_group_capture_alignment(
+    serial: Optional[str] = None,
+    project_id: Optional[str] = None,
+    display_id: Optional[int] = None,
+    resume_from_line: Optional[int] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Executes Group G3 (`part_capture_alignment`): Decoupled high-speed part image
+    capture + gutter alignment + non-gutter word-wrap alignment + page flip +
+    Pre-OCR 0-Gap Gate. Optionally hands off directly to Group G4 (`part_ocr_reproduction`).
+    """
+    from services.dag_catalog_service import get_scope_config
+    from services.part_decoupled_capture_service import (
+        run_decoupled_part_capture_group,
+        run_decoupled_part_ocr_reproduction_group,
+    )
+
+    payload = dict(payload or {})
+    grp_cfg = get_scope_config("group", "part_capture_alignment")
+    res = await run_decoupled_part_capture_group(
+        serial=serial,
+        project_id=project_id,
+        display_id=display_id,
+        resume_from_line=resume_from_line,
+        max_pages=int(payload.get("max_pages") or 2000),
+        config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
+    )
+    auto_handoff = bool(
+        payload.get("auto_handoff_to_ocr_group", grp_cfg.get("auto_handoff_to_ocr_group", True))
+    )
+    if (
+        res.get("status") == "success"
+        and res.get("pre_ocr_gate_passed")
+        and auto_handoff
+        and not payload.get("capture_only")
+        and state.is_edge_connected("verification_trigger", "batch_frames_ocr")
+    ):
+        g4_res = await run_decoupled_part_ocr_reproduction_group(
+            project_id=res.get("project_id") or project_id,
+            clear_existing=bool(payload.get("clear_existing", False)),
+            auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+        )
+        res["ocr_reproduction_result"] = g4_res
+        res["g4_status"] = g4_res.get("status")
+        if g4_res.get("is_complete") and state.is_edge_connected("document_assemble", "markdown_tag_parser"):
+            try:
+                g5_cfg = get_scope_config("group", "post_capture_analyzer")
+                if g5_cfg.get("auto_run_on_part_complete", True) and not payload.get("skip_analyzer"):
+                    res["analyzer_result"] = await execute_dag_group_post_capture_analyzer(
+                        project_id=res.get("project_id") or project_id
+                    )
+            except Exception as g5_err:
+                print(f"[G3->G4->G5] post-capture analyzer note: {g5_err}")
+    return res
+
+
+async def execute_dag_group_ocr_reproduction(
+    project_id: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Executes Group G4 (`part_ocr_reproduction`): Decoupled parallel batch OCR scan,
+    1:1 row position verify, file type / CODESCAN attribute verification, and
+    markdown stitching / reproduction.
+    """
+    from services.part_decoupled_capture_service import run_decoupled_part_ocr_reproduction_group
+
+    payload = dict(payload or {})
+    return await run_decoupled_part_ocr_reproduction_group(
+        project_id=project_id or payload.get("project_id"),
+        frame_ids=payload.get("frame_ids"),
+        clear_existing=bool(payload.get("clear_existing", False)),
+        auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+        config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
+    )
+
+
+async def run_decoupled_continuous_part_worker(
+    serial: Optional[str] = None,
+    resume_from_line: Optional[int] = None,
+    project_id: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    High-speed decoupled continuous part capture worker:
+      1. Runs G2 Initialize Part if uncalibrated.
+      2. Runs G3 Fast Decoupled Capture & Alignment (0-Gap Gate).
+      3. Runs G4 Decoupled Parallel OCR Scan, Verify File Type & Stitch/Reproduce.
+      4. Chains across remaining multipart bundle parts via G1 -> G2 -> G3 -> G4, then G5 Analyzer.
+    """
+    active_serial = await get_active_adb_serial(serial)
+    state.capture_loop_running = True
+    state.orchestration_state["status"] = "RUNNING"
+    state.orchestration_state["manual_attention_required"] = False
+    state.orchestration_state["halt_reason"] = None
+    last_result: Dict[str, Any] = {"status": "idle"}
+
+    try:
+        while state.capture_loop_running:
+            state.prune_regressed_frames()
+            resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
+            target_lines_pre = int(
+                resume_info.get("target_total_lines", 0)
+                or state.latest_telemetry.get("target_total_lines", 0)
+                or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines", 0)
+                or 0
+            )
+            if target_lines_pre <= 0:
+                init_res = await execute_dag_group_initialize(
+                    serial=active_serial,
+                    project_id=project_id or state.get_current_project_id(),
+                    force_reset=False,
+                )
+                if init_res.get("status") in ("error", "failed"):
+                    last_result = init_res
+                    break
+
+            disp_id = await detect_external_display_id(active_serial)
+            if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
+                await align_viewport_for_auto_resume(
+                    serial=active_serial,
+                    disp_id=disp_id,
+                    override_resume_top_line=resume_from_line,
+                )
+                resume_from_line = None
+
+            last_result = await execute_dag_group_capture_alignment(
+                serial=active_serial,
+                project_id=project_id or state.get_current_project_id(),
+                display_id=disp_id,
+                resume_from_line=resume_from_line,
+                payload=payload,
+            )
+            resume_from_line = None
+
+            if last_result.get("status") != "success":
+                state.orchestration_state["manual_attention_required"] = True
+                state.orchestration_state["halt_reason"] = last_result.get("error") or last_result.get("message")
+                break
+
+            # Multi-part auto-chain: switch to next part if bundle has more pending parts
+            mp_state = state.sync_multipart_state_from_alignment()
+            if mp_state.get("is_multipart") and mp_state.get("auto_chain_enabled", True) and state.capture_loop_running:
+                mfc_res = await execute_dag_group_markdown_file_change(
+                    serial=active_serial,
+                    display_id=disp_id,
+                    mode="switch_next",
+                    handoff_to_init=False,
+                    handoff_to_phase3=True,
+                )
+                if mfc_res.get("status") == "success" and not mfc_res.get("bundle_completed") and state.capture_loop_running:
+                    project_id = state.get_current_project_id()
+                    await asyncio.sleep(0.35)
+                    continue
+            break
+    finally:
+        state.capture_loop_running = False
+        state.latest_telemetry["is_pacing"] = False
+        state.dag_state["current_active_node"] = None
+        await state.ws_manager.broadcast({
+            "type": "capture_loop_status",
+            "running": False,
+            "result": last_result,
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+    return last_result
+
+
 async def execute_dag_group_capture_markdown(serial: Optional[str] = None) -> Dict[str, Any]:
     try:
         return await _execute_dag_group_capture_markdown_impl(serial=serial)
@@ -4956,31 +5128,108 @@ async def handle_orchestrate_command(payload: Any) -> Dict[str, Any]:
 
 
 async def handle_node_config_update(node_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    from services.dag_catalog_service import validate_and_persist_config
+
     target_key = NODE_ALIAS_MAP.get(node_id, node_id)
     node = state.dag_state["nodes"].get(target_key)
     if not node:
         raise HTTPException(status_code=404, detail=f"Node {node_id} not found in DAG")
-    cfg = node.setdefault("config", {})
-    if target_key == "arrow_down" and ("prevent_trigger_on_issue" in payload or "qualifiers" in payload):
+
+    raw_payload = dict(payload or {})
+    attached_actions = raw_payload.pop("attached_actions", None)
+    cfg_updates = dict(raw_payload["config"]) if isinstance(raw_payload.get("config"), dict) else raw_payload
+
+    if target_key == "arrow_down" and ("prevent_trigger_on_issue" in cfg_updates or "qualifiers" in cfg_updates):
         target_key = "verification_trigger"
         node = state.dag_state["nodes"].get(target_key)
-        cfg = node.setdefault("config", {})
+
+    cfg = node.setdefault("config", {})
     if target_key == "verification_trigger":
-        if payload.get("prevent_trigger_on_issue") is not None:
-            cfg["prevent_trigger_on_issue"] = bool(payload["prevent_trigger_on_issue"])
-        if isinstance(payload.get("qualifiers"), dict):
-            for q_id, q_data in payload["qualifiers"].items():
+        if cfg_updates.get("prevent_trigger_on_issue") is not None:
+            cfg["prevent_trigger_on_issue"] = bool(cfg_updates["prevent_trigger_on_issue"])
+        if isinstance(cfg_updates.get("qualifiers"), dict):
+            for q_id, q_data in cfg_updates["qualifiers"].items():
                 if q_id in cfg.get("qualifiers", {}):
                     cfg["qualifiers"][q_id].update(q_data)
+        extra_vt = {k: v for k, v in cfg_updates.items() if k not in ("qualifiers",)}
+        try:
+            persisted = validate_and_persist_config("node", target_key, extra_vt)
+            cfg.update(persisted["config"])
+            node["config_descriptors"] = persisted["config_descriptors"]
+        except ValueError as ve:
+            raise HTTPException(status_code=422, detail=str(ve))
+        except Exception:
+            cfg.update(extra_vt)
         decision = state.evaluate_dag_node_5_trigger_sync()
         node["trigger_decision"] = decision
     else:
-        cfg.update(payload)
+        try:
+            persisted = validate_and_persist_config("node", target_key, cfg_updates)
+            cfg.update(persisted["config"])
+            node["config_descriptors"] = persisted["config_descriptors"]
+        except ValueError as ve:
+            raise HTTPException(status_code=422, detail=str(ve))
+        except Exception:
+            cfg.update(cfg_updates)
         decision = None
+
+    if isinstance(attached_actions, list):
+        node["attached_actions"] = list(attached_actions)
+        if dag_node_a := dag_node_registry.get_node(target_key):
+            dag_node_a.set_attached_actions(list(attached_actions))
+
     if dag_node := dag_node_registry.get_node(target_key):
         dag_node.set_config(cfg)
-    await state.ws_manager.broadcast({"type": "dag_node_configured", "node_id": target_key, "config": cfg, "trigger_decision": decision, "dag": state.dag_state})
-    return {"status": "success", "node_id": target_key, "config": cfg, "trigger_decision": decision}
+
+    await state.ws_manager.broadcast({
+        "type": "dag_node_configured",
+        "node_id": target_key,
+        "config": cfg,
+        "config_descriptors": node.get("config_descriptors", []),
+        "trigger_decision": decision,
+        "dag": state.dag_state,
+    })
+    return {
+        "status": "success",
+        "node_id": target_key,
+        "config": cfg,
+        "config_descriptors": node.get("config_descriptors", []),
+        "logic_steps": node.get("logic_steps", []),
+        "attached_actions": node.get("attached_actions", []),
+        "trigger_decision": decision,
+    }
+
+
+async def handle_group_config_update(group_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
+    from services.dag_catalog_service import resolve_canonical_group_id, validate_and_persist_config
+
+    canonical_gid = resolve_canonical_group_id(group_id)
+    grp = state.dag_state.get("groups", {}).get(canonical_gid)
+    if not grp:
+        raise HTTPException(status_code=404, detail=f"DAG group '{group_id}' not found")
+
+    raw_payload = dict(payload or {})
+    cfg_updates = dict(raw_payload["config"]) if isinstance(raw_payload.get("config"), dict) else raw_payload
+    try:
+        persisted = validate_and_persist_config("group", canonical_gid, cfg_updates)
+    except ValueError as ve:
+        raise HTTPException(status_code=422, detail=str(ve))
+
+    grp["config"] = dict(persisted["config"])
+    grp["config_descriptors"] = persisted["config_descriptors"]
+    await state.ws_manager.broadcast({
+        "type": "dag_group_configured",
+        "group_id": canonical_gid,
+        "config": grp["config"],
+        "config_descriptors": grp["config_descriptors"],
+        "dag": state.dag_state,
+    })
+    return {
+        "status": "success",
+        "group_id": canonical_gid,
+        "config": grp["config"],
+        "config_descriptors": grp["config_descriptors"],
+    }
 
 
 async def handle_set_semaphore(payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

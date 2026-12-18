@@ -989,16 +989,16 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/', { waitUntil: 'domcontentloaded' });
 
-    // Verify Phase 0 ribbon badge shows consolidated map captures & END✔
-    const p0Group = page.getByTestId('dag-phase-0');
-    await expect(p0Group).toBeVisible({ timeout: 10000 });
-    await expect(p0Group.getByTestId('dag-phase0-map-chip')).toContainText('2F');
-    await expect(p0Group.getByTestId('dag-phase0-map-chip')).toContainText('END✔');
+    // Verify G1 ribbon badge shows consolidated map captures & END✔
+    const g1Group = page.getByTestId('dag-group-G1');
+    await expect(g1Group).toBeVisible({ timeout: 10000 });
+    await expect(g1Group.getByTestId('dag-phase0-map-chip')).toContainText('2F');
+    await expect(g1Group.getByTestId('dag-phase0-map-chip')).toContainText('END✔');
 
-    // Verify DAG 0 completion summary panel displays consolidated _map.md metrics
+    // Verify G1 completion summary panel displays consolidated _map.md metrics
     const p0Panel = page.getByTestId('p0-completion-chips-panel');
     await expect(p0Panel).toBeVisible({ timeout: 10000 });
-    await expect(p0Panel.getByTestId('p0-map-summary-heading')).toContainText('DAG 0 COMPLETE — InsuranceApp_impact_map.md');
+    await expect(p0Panel.getByTestId('p0-map-summary-heading')).toContainText('G1 COMPLETE — InsuranceApp_impact_map.md');
     await expect(p0Panel).toContainText('2 Captures');
     await expect(p0Panel).toContainText('8 OCR Lines');
     await expect(p0Panel).toContainText('Map: 143.1 KB');

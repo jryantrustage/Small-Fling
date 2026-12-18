@@ -5678,3 +5678,480 @@ expect(app.externalApp.contentAuthoring.productName).toBe('Trustage Simplified I
 							"premium": 85.13
 						},
 						{
+							"coverage": 35000,
+							"premium": 87.54
+						},
+						{
+							"coverage": 36000,
+							"premium": 89.95
+						},
+						{
+							"coverage": 37000,
+							"premium": 92.36
+						},
+						{
+							"coverage": 38000,
+							"premium": 94.77
+						},
+						{
+							"coverage": 39000,
+							"premium": 97.18
+						},
+						{
+							"coverage": 40000,
+							"premium": 99.6
+						},
+						{
+							"coverage": 41000,
+							"premium": 102.01
+						},
+						{
+							"coverage": 42000,
+							"premium": 104.42
+						},
+						{
+							"coverage": 43000,
+							"premium": 106.83
+						},
+						{
+							"coverage": 44000,
+							"premium": 109.24
+						},
+						{
+							"coverage": 45000,
+							"premium": 111.65
+						},
+						{
+							"coverage": 46000,
+							"premium": 114.07
+						},
+						{
+							"coverage": 47000,
+							"premium": 116.48
+						},
+						{
+							"coverage": 48000,
+							"premium": 118.89
+						},
+						{
+							"coverage": 49000,
+							"premium": 121.3
+						},
+						{
+							"coverage": 50000,
+							"premium": 119.01
+						},
+						{
+							"coverage": 51000,
+							"premium": 121.33
+						},
+						{
+							"coverage": 52000,
+							"premium": 123.65
+						},
+						{
+							"coverage": 53000,
+							"premium": 125.97
+						},
+						{
+							"coverage": 54000,
+							"premium": 128.28
+						},
+						{
+							"coverage": 55000,
+							"premium": 130.6
+						},
+						{
+							"coverage": 56000,
+							"premium": 132.92
+						},
+						{
+							"coverage": 57000,
+							"premium": 135.24
+						},
+						{
+							"coverage": 58000,
+							"premium": 137.56
+						},
+						{
+							"coverage": 59000,
+							"premium": 139.87
+						},
+						{
+							"coverage": 60000,
+							"premium": 142.19
+						},
+						{
+							"coverage": 61000,
+							"premium": 144.51
+						},
+						{
+							"coverage": 62000,
+							"premium": 146.83
+						},
+						{
+							"coverage": 63000,
+							"premium": 149.14
+						},
+						{
+							"coverage": 64000,
+							"premium": 151.46
+						},
+						{
+							"coverage": 65000,
+							"premium": 153.78
+						},
+						{
+							"coverage": 66000,
+							"premium": 156.1
+						},
+						{
+							"coverage": 67000,
+							"premium": 158.41
+						},
+						{
+							"coverage": 68000,
+							"premium": 160.73
+						},
+						{
+							"coverage": 69000,
+							"premium": 163.05
+						},
+						{
+							"coverage": 70000,
+							"premium": 165.37
+						},
+						{
+							"coverage": 71000,
+							"premium": 167.69
+						},
+						{
+							"coverage": 72000,
+							"premium": 170
+						},
+						{
+							"coverage": 73000,
+							"premium": 172.32
+						},
+						{
+							"coverage": 74000,
+							"premium": 174.64
+						},
+						{
+							"coverage": 75000,
+							"premium": 176.96
+						},
+						{
+							"coverage": 76000,
+							"premium": 179.27
+						},
+						{
+							"coverage": 77000,
+							"premium": 181.59
+						},
+						{
+							"coverage": 78000,
+							"premium": 183.91
+						},
+						{
+							"coverage": 79000,
+							"premium": 186.23
+						},
+						{
+							"coverage": 80000,
+							"premium": 188.54
+						},
+						{
+							"coverage": 81000,
+							"premium": 190.86
+						},
+						{
+							"coverage": 82000,
+							"premium": 193.18
+						},
+						{
+							"coverage": 83000,
+							"premium": 195.5
+						},
+						{
+							"coverage": 84000,
+							"premium": 197.82
+						},
+						{
+							"coverage": 85000,
+							"premium": 200.13
+						},
+						{
+							"coverage": 86000,
+							"premium": 202.45
+						},
+						{
+							"coverage": 87000,
+							"premium": 204.77
+						},
+						{
+							"coverage": 88000,
+							"premium": 207.09
+						},
+						{
+							"coverage": 89000,
+							"premium": 209.4
+						},
+						{
+							"coverage": 90000,
+							"premium": 211.72
+						},
+						{
+							"coverage": 91000,
+							"premium": 214.04
+						},
+						{
+							"coverage": 92000,
+							"premium": 216.36
+						},
+						{
+							"coverage": 93000,
+							"premium": 218.67
+						},
+						{
+							"coverage": 94000,
+							"premium": 220.99
+						},
+						{
+							"coverage": 95000,
+							"premium": 223.31
+						},
+						{
+							"coverage": 96000,
+							"premium": 225.63
+						},
+						{
+							"coverage": 97000,
+							"premium": 227.94
+						},
+						{
+							"coverage": 98000,
+							"premium": 230.26
+						},
+						{
+							"coverage": 99000,
+							"premium": 232.58
+						},
+						{
+							"coverage": 100000,
+							"premium": 234.9
+						}
+					]
+				},
+				{
+					"billingMethod": "ACH",
+					"billingFrequency": "Quarterly",
+					"underwritingClassCode": "N",
+					"underwritingDescription": "Standard",
+					"coveragePremiums": [
+						{
+							"coverage": 5000,
+							"premium": 47.13
+						},
+						{
+							"coverage": 6000,
+							"premium": 54.68
+						},
+						{
+							"coverage": 7000,
+							"premium": 62.23
+						},
+						{
+							"coverage": 8000,
+							"premium": 69.77
+						},
+						{
+							"coverage": 9000,
+							"premium": 77.32
+						},
+						{
+							"coverage": 10000,
+							"premium": 84.87
+						},
+						{
+							"coverage": 11000,
+							"premium": 92.42
+						},
+						{
+							"coverage": 12000,
+							"premium": 99.97
+						},
+						{
+							"coverage": 13000,
+							"premium": 107.52
+						},
+						{
+							"coverage": 14000,
+							"premium": 115.06
+						},
+						{
+							"coverage": 15000,
+							"premium": 122.61
+						},
+						{
+							"coverage": 16000,
+							"premium": 130.16
+						},
+						{
+							"coverage": 17000,
+							"premium": 137.71
+						},
+						{
+							"coverage": 18000,
+							"premium": 145.26
+						},
+						{
+							"coverage": 19000,
+							"premium": 152.8
+						},
+						{
+							"coverage": 20000,
+							"premium": 160.35
+						},
+						{
+							"coverage": 21000,
+							"premium": 167.9
+						},
+						{
+							"coverage": 22000,
+							"premium": 175.45
+						},
+						{
+							"coverage": 23000,
+							"premium": 183
+						},
+						{
+							"coverage": 24000,
+							"premium": 190.54
+						},
+						{
+							"coverage": 25000,
+							"premium": 190.26
+						},
+						{
+							"coverage": 26000,
+							"premium": 197.5
+						},
+						{
+							"coverage": 27000,
+							"premium": 204.73
+						},
+						{
+							"coverage": 28000,
+							"premium": 211.97
+						},
+						{
+							"coverage": 29000,
+							"premium": 219.2
+						},
+						{
+							"coverage": 30000,
+							"premium": 226.44
+						},
+						{
+							"coverage": 31000,
+							"premium": 233.67
+						},
+						{
+							"coverage": 32000,
+							"premium": 240.91
+						},
+						{
+							"coverage": 33000,
+							"premium": 248.14
+						},
+						{
+							"coverage": 34000,
+							"premium": 255.38
+						},
+						{
+							"coverage": 35000,
+							"premium": 262.61
+						},
+						{
+							"coverage": 36000,
+							"premium": 269.85
+						},
+						{
+							"coverage": 37000,
+							"premium": 277.08
+						},
+						{
+							"coverage": 38000,
+							"premium": 284.32
+						},
+						{
+							"coverage": 39000,
+							"premium": 291.55
+						},
+						{
+							"coverage": 40000,
+							"premium": 298.79
+						},
+						{
+							"coverage": 41000,
+							"premium": 306.02
+						},
+						{
+							"coverage": 42000,
+							"premium": 313.26
+						},
+						{
+							"coverage": 43000,
+							"premium": 320.49
+						},
+						{
+							"coverage": 44000,
+							"premium": 327.73
+						},
+						{
+							"coverage": 45000,
+							"premium": 334.96
+						},
+						{
+							"coverage": 46000,
+							"premium": 342.2
+						},
+						{
+							"coverage": 47000,
+							"premium": 349.43
+						},
+						{
+							"coverage": 48000,
+							"premium": 356.67
+						},
+						{
+							"coverage": 49000,
+							"premium": 363.9
+						},
+						{
+							"coverage": 50000,
+							"premium": 357.04
+						},
+						{
+							"coverage": 51000,
+							"premium": 364
+						},
+						{
+							"coverage": 52000,
+							"premium": 370.95
+						},
+						{
+							"coverage": 53000,
+							"premium": 377.9
+						},
+						{
+							"coverage": 54000,
+							"premium": 384.85
+						},
+						{
+							"coverage": 55000,
+							"premium": 391.81
+						},
+						{
+							"coverage": 56000,

@@ -46,6 +46,10 @@ export function filterNodeTelemetry(nodeId: string, ev: { message?: string; cate
       msg.includes('line 1') || msg.includes('reset_home'),
     frame_acquire: () => msg.includes('frame_acquire') || msg.includes('capture') || msg.includes('screenshot') ||
       msg.includes('grab') || msg.includes('node 3') || cat === 'FRAME',
+    part_gutter_align: () => msg.includes('gutter') || msg.includes('0-gap') || msg.includes('rollback') ||
+      msg.includes('reposition') || msg.includes('part_gutter_align'),
+    part_wrap_align: () => msg.includes('wrap') || msg.includes('chartrack') || msg.includes('character_tracking') ||
+      msg.includes('part_wrap_align'),
     local_ai_ocr: () => msg.includes('local_ai') || msg.includes('minicpm') || msg.includes('rapidocr') || msg.includes('onnx') ||
       msg.includes('ai ocr') || msg.includes('node 4') || msg.includes('node 3b') || msg.includes('verbatim'),
     frame_ocr: () => msg.includes('frame_ocr') || msg.includes('gutter') || msg.includes('line reader') ||
@@ -269,11 +273,67 @@ export function calculateNodeLiveStatus(
           ? `Grab + ${csStarts.length} Tag`
           : partHdr?.files_in_part
             ? `Grab (${partHdr.files_in_part} files)`
-            : (isDone ? 'Frame Grab' : 'Grab Screen')
+            : (isDone ? 'Frame Grab' : 'Image Capture')
       );
       statusLabel = isThisActive ? 'ACQUIRING' : (isError ? 'FAILED' : (isDone ? 'CAPTURED' : 'READY'));
-      defaultInsight = isDone ? 'Screen frame acquired and CODESCAN metadata extracted' : 'Awaiting frame grab trigger';
+      defaultInsight = isDone ? 'Lossless screen frame acquired (decoupled from OCR)' : 'Awaiting lossless image capture';
       color = isError ? (healingStep ? '#ffa657' : '#ff7b72') : (isDone ? '#00ff9d' : '#00ff9d');
+      break;
+    }
+    case 'part_gutter_align': {
+      isDone = !isError && nodeData.status === 'completed';
+      const gapCnt = Number(nodeData.gap_count || 0);
+      const reps = Number(nodeData.reposition_count || 0);
+      defaultEvaluator = 'Fast Gutter Alignment & 0-Gap Evaluator';
+      metricLabel = healingStep || (
+        isThisActive
+          ? 'Probing Gutter...'
+          : nodeData.top_line
+            ? `L${nodeData.top_line}–L${nodeData.bottom_line || nodeData.safe_bottom_line || nodeData.top_line}${reps > 0 ? ` (${reps} fix)` : ''}`
+            : (gapCnt > 0 ? `${gapCnt} Gaps ⛔` : 'Gutter Align')
+      );
+      statusLabel = isThisActive ? 'ALIGNING' : (isError ? 'GAP BLOCKED' : (isDone ? 'ALIGNED' : 'READY'));
+      defaultInsight = isDone
+        ? `Gutter L${nodeData.top_line || 1}–L${nodeData.bottom_line || 0} aligned (${reps} rollback${reps === 1 ? '' : 's'})`
+        : 'Fast gutter-strip probe, blinking-caret tracker & Up-Arrow overshoot rollback';
+      color = isError ? '#ff7b72' : (isDone ? '#00ff9d' : '#10b981');
+      break;
+    }
+    case 'part_wrap_align': {
+      isDone = !isError && nodeData.status === 'completed';
+      const ctOn = Boolean(nodeData.character_tracking_mode);
+      const ctLn = Number(nodeData.character_tracking_line || 0);
+      defaultEvaluator = 'Word-Wrap & Character Tracking Evaluator';
+      metricLabel = healingStep || (
+        isThisActive
+          ? 'Tracking Wrap...'
+          : ctOn
+            ? `CharTrack L${ctLn}`
+            : (isDone ? 'Wrap Clean' : 'Wrap Align')
+      );
+      statusLabel = isThisActive ? 'TRACKING' : (isError ? 'REJECTED' : (ctOn ? 'CHAR-TRACK' : (isDone ? 'CLEAN' : 'READY')));
+      defaultInsight = ctOn
+        ? `Word-wrap continuation active on Ln ${ctLn} (visual stride ${nodeData.recommended_visual_stride || 20} rows)`
+        : 'Non-gutter word-wrap detection, anchor tracking & pixel-diff forward progress guard';
+      color = isError ? '#ff7b72' : (ctOn ? '#f472b6' : (isDone ? '#00ff9d' : '#f472b6'));
+      break;
+    }
+    case 'map_position_verify': {
+      isDone = !isError && nodeData.status === 'completed';
+      const gapCnt = Number(nodeData.gap_count || 0);
+      defaultEvaluator = 'Map Gutter Alignment & 0-Gap Gate Evaluator';
+      metricLabel = healingStep || (
+        isThisActive
+          ? 'Verifying 0-Gap...'
+          : isDone
+            ? `0 Gaps ✔ (${nodeData.pages_verified || 0}F)`
+            : (gapCnt > 0 ? `${gapCnt} Gaps ⛔` : 'Gutter Align')
+      );
+      statusLabel = isThisActive ? 'ALIGNING' : (isError ? 'GAP BLOCKED' : (isDone ? '0-GAP ✔' : 'READY'));
+      defaultInsight = isDone
+        ? `Map 0-Gap Gate passed (${nodeData.pages_verified || 0} frames, 0 missing lines)`
+        : 'Closed-loop gutter alignment & mandatory Pre-OCR 0-Gap Gate for _map.md';
+      color = isError ? '#ff7b72' : (isDone ? '#00ff9d' : '#10b981');
       break;
     }
     case 'local_ai_ocr': {
