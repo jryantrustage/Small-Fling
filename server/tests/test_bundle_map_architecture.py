@@ -1863,6 +1863,341 @@ def test_p0_zero_gap_immediate_reposition_pre_ocr_gate_and_forensic_ocr_fixes(tm
     assert bad_0p.status == "error" and bad_0p.data["gap_count"] == 1 and bad_0p.data["gap_ranges"] == [[19, 24]]
 
 
+def test_ocr_json_repair_and_cross_validation_all_dixui_error_classes():
+    """
+    Regression test covering EVERY OCR JSON syntax & character glitch pattern observed
+    across Parts 1, 3, 4, 6, 7, and 8 of `DIXUI_impact_map.md`:
+      - Trailing `":` / `".` / `";` misread from `",`
+      - Mid-string premature `", ` split on hyphen-wrapped `"path":` lines
+      - Missing colon & trailing period on `"#"` (`"#" 111.`, `"#" 31,`)
+      - Truncated string missing closing quote (`.stori`)
+      - Space after `.` before extension (`details-segment. json`) and around `/`
+      - Bidirectional `"name"` <-> `code_scan_index.path` repair (`mailCOnsentMOdal`,
+        `XternalFOoter`, `cInsurance...`, `sSummaryPage`)
+      - Impossible `endLine < startLine` (`999 < 9771`, `lines=225` -> `9999`)
+    """
+    from services.map_ocr_engine import (
+        canonicalize_map_line,
+        cross_validate_map_lines_before_parse,
+    )
+    from services.bundle_map_parser import parse_bundle_map_markdown, repair_ocr_json_text
+
+    # 1. `canonicalize_map_line` unit checks
+    assert canonicalize_map_line('                "#" 111.') == '"#": 111,'
+    assert canonicalize_map_line('                "#" 31,') == '"#": 31,'
+    assert (
+        canonicalize_map_line(
+            '                "path": "DIXUI/src/components/atoms/AgentApprovalModal/__TEST__/AgentApprovalModal.test.tsx":'
+        )
+        == '"path": "DIXUI/src/components/atoms/AgentApprovalModal/__TEST__/AgentApprovalModal.test.tsx",'
+    )
+    assert (
+        canonicalize_map_line(
+            '                "path": "DIXUI/src/components/organisms/DynamicFormSimple/custom-handlers /routingNumberHandler.ts".'
+        )
+        == '"path": "DIXUI/src/components/organisms/DynamicFormSimple/custom-handlers/routingNumberHandler.ts",'
+    )
+    assert (
+        canonicalize_map_line(
+            '                "path": "DIXUI/src/components/organisms/DynamicFormSimple/mock-data/payment-details-segment. json",'
+        )
+        == '"path": "DIXUI/src/components/organisms/DynamicFormSimple/mock-data/payment-details-segment.json",'
+    )
+    # Must NOT inject premature closing `",` when `allow_close_unterminated=False`
+    assert (
+        canonicalize_map_line(
+            '                "path": "DIXUI/src/components/organisms/DynamicFormSimple/custom-',
+            allow_close_unterminated=False,
+        )
+        == '"path": "DIXUI/src/components/organisms/DynamicFormSimple/custom-'
+    )
+
+    # 2. `cross_validate_map_lines_before_parse` bidirectional & malformed-line repair
+    corrupted_lines = {
+        1: "<!-- CODESCAN_MAP_START -->",
+        2: "```json",
+        3: "{",
+        4: '  "schemaVersion": "1.0",',
+        5: '  "projectName": "DIXUI",',
+        6: '  "totalParts": 1,',
+        7: '  "totalProjectFiles": 6,',
+        8: '  "parts": [',
+        9: "    {",
+        10: '      "fileName": "DIXUI_impact_part1.md",',
+        11: '      "part": "1 of 1",',
+        12: '      "partIndex": 1,',
+        13: '      "totalParts": 1,',
+        14: '      "filesInPart": 6,',
+        15: '      "totalProjectFiles": 6,',
+        16: '      "partSize": "10.0 KB",',
+        17: '      "partSizeBytes": 600,',
+        18: '      "partFileBytes": 620,',
+        19: '      "partTotalLines": 275,',
+        20: '      "partTotalChars": 600,',
+        21: '      "directoryStructure": [',
+        22: "        {",
+        23: '          "path": "src/components/atoms/EmailConsentModal/__test__",',
+        24: '          "files": [',
+        25: "            {",
+        26: '              "name": "mailCOnsentMOdal.test.tsx",',
+        27: '              "startLine": 3,',
+        28: '              "endLine": 16,',
+        29: '              "code_scan_index": {',
+        30: '                "#" 1.',
+        31: '                "path": "DIXUI/src/components/atoms/EmailConsentModal/__test__/EmailConsentModal.test.tsx":',
+        32: '                "lines": 10,',
+        33: '                "bytes": 100',
+        34: "              }",
+        35: "            }",
+        36: "          ]",
+        37: "        },",
+        38: "        {",
+        39: '          "path": "src/components/pages/SummaryPage",',
+        40: '          "files": [',
+        41: "            {",
+        42: '              "name": "sSummaryPage.stories.tsx",',
+        43: '              "startLine": 20,',
+        44: '              "endLine": 33,',
+        45: '              "code_scan_index": {',
+        46: '                "#" 2,',
+        47: '                "path": "DIXUI/src/components/pages/SummaryPage/SummaryPage.stories.tsx".',
+        48: '                "lines": 10,',
+        49: '                "bytes": 100',
+        50: "              }",
+        51: "            }",
+        52: "          ]",
+        53: "        },",
+        54: "        {",
+        55: '          "path": "src/components/molecules/DynamicExpositionInputWrapper",',
+        56: '          "files": [',
+        57: "            {",
+        58: '              "name": "DynamicExpositionInputWrapper.stories.tsx",',
+        59: '              "startLine": 40,',
+        60: '              "endLine": 53,',
+        61: '              "code_scan_index": {',
+        62: '                "#": 3,',
+        63: '                "path": "DIXUI/src/components/molecules/DynamicExpositionInputwrapper/DynamicExpositionInputwrapper.stori',
+        64: '                "lines": 10,',
+        65: '                "bytes": 100',
+        66: "              }",
+        67: "            }",
+        68: "          ]",
+        69: "        },",
+        70: "        {",
+        71: '          "path": "src/components/organisms/DynamicFormSimple/custom-handlers",',
+        72: '          "files": [',
+        73: "            {",
+        74: '              "name": "addressVerificationHandler.ts",',
+        75: '              "startLine": 60,',
+        76: '              "endLine": 73,',
+        77: '              "code_scan_index": {',
+        78: '                "#": 4,',
+        79: '                "path": "DIXUI/src/Components/OrganiSms/DynamiCFOrmsimple/cUstom-", handlers/addressVerificationHandler.ts",',
+        80: '                "lines": 10,',
+        81: '                "bytes": 100',
+        82: "              }",
+        83: "            },",
+        84: "            {",
+        85: '              "name": "naicReplacementTypeHandler.test.ts",',
+        86: '              "startLine": 80,',
+        87: '              "endLine": 93,',
+        88: '              "code_scan_index": {',
+        89: '                "#": 5,',
+        90: '                "path": "DIXUI/src/Components/OrganiSms/DynamiCFOrmsimple/cUstom-",',
+        91: '                "lines": 10,',
+        92: '                "bytes": 100',
+        93: "              }",
+        94: "            }",
+        95: "          ]",
+        96: "        },",
+        97: "        {",
+        98: '          "path": "src/components/organisms/CustomSegment",',
+        99: '          "files": [',
+        100: "            {",
+        101: '              "name": "CustomSegment.tsx",',
+        102: '              "startLine": 9771,',
+        103: '              "endLine": 999,',
+        104: '              "code_scan_index": {',
+        105: '                "#": 6,',
+        106: '                "path": "DIXUI/src/components/organisms/CustomSegment/CustomSegment.tsx",',
+        107: '                "lines": 225,',
+        108: '                "bytes": 100',
+        109: "              }",
+        110: "            }",
+        111: "          ]",
+        112: "        }",
+        113: "      ]",
+        114: "    }",
+        115: "  ]",
+        116: "}",
+        117: "```",
+        118: "<!-- CODESCAN_MAP_END -->",
+    }
+
+    # Test 2a: Direct `parse_bundle_map_markdown` on raw corrupted markdown (second line of defense via `repair_ocr_json_text`)
+    direct_parsed = parse_bundle_map_markdown(corrupted_lines, map_file_name="DIXUI_impact_map.md")
+    assert direct_parsed["success"] is True
+    assert direct_parsed["parse_mode"] == "ocr_repaired_json"
+    assert len(direct_parsed["parts"]) == 1
+    assert len(direct_parsed["parts"][0]["codescan_index"]) == 6
+
+    # Test 2b: After `cross_validate_map_lines_before_parse`, raw JSON parses STRICTLY with zero errors AND exact names/paths/bounds!
+    validated = cross_validate_map_lines_before_parse(corrupted_lines)
+    assert validated[26].strip() == '"name": "EmailConsentModal.test.tsx",'
+    assert validated[30].strip() == '"#": 1,'
+    assert validated[42].strip() == '"name": "SummaryPage.stories.tsx",'
+    assert validated[46].strip() == '"#": 2,'
+    assert validated[63].strip() == '"path": "DIXUI/src/components/molecules/DynamicExpositionInputWrapper/DynamicExpositionInputWrapper.stories.tsx",'
+    assert validated[79].strip() == '"path": "DIXUI/src/components/organisms/DynamicFormSimple/custom-handlers/addressVerificationHandler.ts",'
+    assert validated[90].strip() == '"path": "DIXUI/src/components/organisms/DynamicFormSimple/custom-handlers/naicReplacementTypeHandler.test.ts",'
+    assert validated[103].strip() == '"endLine": 9999,'
+
+    strict_parsed = parse_bundle_map_markdown(validated, map_file_name="DIXUI_impact_map.md")
+    assert strict_parsed["success"] is True
+    assert strict_parsed["parse_mode"] == "strict_json"
+    assert len(strict_parsed["parts"][0]["codescan_index"]) == 6
+
+
+def test_dixui_real_frames_wrap_punctuation_and_monospace_width_accuracy():
+    """
+    Runs `scan_map_frame_fast` directly against the real on-disk `DIXUI_impact_map.md`
+    screenshots that previously produced syntax & CTC glitches and verifies 100% exact OCR.
+    """
+    from services.map_ocr_engine import scan_map_frame_fast
+
+    frames_dir = Path(SERVER_DIR) / "storage" / "frames"
+    expectations = [
+        ("p0_map_dixui_impact_map_md_pg2.png", 31, '"partFileBytes": 344489,'),
+        ("p0_map_dixui_impact_map_md_pg20.png", 430, '"path": "DIXUI/src/components/atoms/AgentApprovalModal/__TEST__/AgentApprovalModal.test.tsx",'),
+        ("p0_map_dixui_impact_map_md_pg45.png", 955, '"name": "EmailConsentModal.test.tsx",'),
+        ("p0_map_dixui_impact_map_md_pg45.png", 971, '"name": "ExternalFooter.test.tsx",'),
+        ("p0_map_dixui_impact_map_md_pg68.png", 1455, '"name": "ccInsuranceWithAPLAppResponse.json",'),
+        ("p0_map_dixui_impact_map_md_pg69.png", 1487, '"path": "DIXUI/src/components/molecules/DynamicExpositionInputWrapper/DynamicExpositionInputWrapper.stories.tsx",'),
+        ("p0_map_dixui_impact_map_md_pg94.png", 2023, '"endLine": 9999,'),
+        ("p0_map_dixui_impact_map_md_pg103.png", 2211, '"path": "DIXUI/src/components/organisms/DynamicFormSimple/custom-handlers/addressVerificationHandler.ts",'),
+        ("p0_map_dixui_impact_map_md_pg106.png", 2282, '"path": "DIXUI/src/components/organisms/DynamicFormSimple/custom-handlers/__TEST__/naicReplacementTypeHandler.test.ts",'),
+        ("p0_map_dixui_impact_map_md_pg110.png", 2346, '"#": 111,'),
+        ("p0_map_dixui_impact_map_md_pg151.png", 3228, '"name": "SummaryPage.stories.tsx",'),
+        ("p0_map_dixui_impact_map_md_pg228.png", 4895, '"#": 31,'),
+    ]
+    available = [(fn, ln, exp) for (fn, ln, exp) in expectations if (frames_dir / fn).exists()]
+    if not available:
+        pytest.skip("Real DIXUI captured frames not present on disk")
+
+    cache_by_fn = {}
+    for fn, target_ln, expected_stripped in available:
+        if fn not in cache_by_fn:
+            cache_by_fn[fn] = scan_map_frame_fast(frames_dir / fn)
+        rows_by_ln = {int(r["line_number"]): r["text"].strip() for r in cache_by_fn[fn].get("logical_rows", [])}
+        assert target_ln in rows_by_ln, f"{fn} missing line {target_ln}"
+        assert rows_by_ln[target_ln] == expected_stripped, (
+            f"{fn} L{target_ln}: got {rows_by_ln[target_ln]!r}, expected {expected_stripped!r}"
+        )
+
+
+def test_hydrate_bundle_parts_in_sqlite_creates_missing_parts_and_preserves_active(tmp_path, monkeypatch):
+    """
+    Verifies `hydrate_bundle_parts_in_sqlite` creates missing SQLite part rows (e.g. when
+    an earlier partial parse only created Parts 1, 2, 5 out of 8), hydrates `codescan_index`,
+    `directory_structure`, `p0_verification`, and header metrics on ALL parts, and preserves
+    the user's active project selection.
+    """
+    import db
+    from services.bundle_map_parser import parse_bundle_map_markdown
+    from services.map_ocr_engine import hydrate_bundle_parts_in_sqlite
+
+    tmp_db = tmp_path / "hydrate_test.db"
+    monkeypatch.setattr(db, "DB_PATH", tmp_db)
+    db.init_db()
+
+    # Seed only Part 1 and Part 2 (missing Part 3!)
+    p1 = db.create_project(
+        name="Alpha_part1",
+        bundle_id="bundle_alpha",
+        bundle_name="Alpha",
+        part_number=1,
+        total_parts=3,
+        part_file_name="Alpha_part1.md",
+    )
+    db.create_project(
+        name="Alpha_part2",
+        bundle_id="bundle_alpha",
+        bundle_name="Alpha",
+        part_number=2,
+        total_parts=3,
+        part_file_name="Alpha_part2.md",
+    )
+    db.activate_project(p1["id"])
+
+    map_schema = {
+        "schemaVersion": "1.0",
+        "projectName": "Alpha",
+        "generatedBy": "Analyzer",
+        "generatedAt": "2026-12-17T00:00:00Z",
+        "totalParts": 3,
+        "totalProjectFiles": 3,
+        "totalSize": "3.0 KB",
+        "totalSizeBytes": 300,
+        "totalPartFileBytes": 330,
+        "totalLines": 30,
+        "totalChars": 300,
+        "parts": [
+            {
+                "fileName": f"Alpha_part{i}.md",
+                "part": f"{i} of 3",
+                "partIndex": i,
+                "totalParts": 3,
+                "filesInPart": 1,
+                "totalProjectFiles": 3,
+                "partSize": "1.0 KB",
+                "partSizeBytes": 100,
+                "partFileBytes": 110,
+                "partTotalLines": 10,
+                "partTotalChars": 100,
+                "directoryStructure": [
+                    {
+                        "path": "src",
+                        "files": [
+                            {
+                                "name": f"file{i}.ts",
+                                "startLine": 3,
+                                "endLine": 16,
+                                "code_scan_index": {
+                                    "#": 1,
+                                    "path": f"Alpha/src/file{i}.ts",
+                                    "lines": 10,
+                                    "bytes": 100,
+                                },
+                            }
+                        ],
+                    }
+                ],
+            }
+            for i in (1, 2, 3)
+        ],
+    }
+    md_text = f"<!-- CODESCAN_MAP_START -->\n```json\n{json.dumps(map_schema, indent=2)}\n```\n<!-- CODESCAN_MAP_END -->"
+    parsed = parse_bundle_map_markdown(md_text, map_file_name="Alpha_map.md")
+    assert parsed["success"] is True and len(parsed["parts"]) == 3
+
+    hyd = hydrate_bundle_parts_in_sqlite("bundle_alpha", "Alpha", parsed["parts"], parsed["schema"])
+    assert hyd["hydrated_parts_count"] == 3
+    assert hyd["created_parts_count"] == 1
+
+    rows = sorted(db.get_bundle_projects("bundle_alpha"), key=lambda r: int(r["part_number"]))
+    assert [r["part_number"] for r in rows] == [1, 2, 3]
+    for idx, r in enumerate(rows, start=1):
+        assert len(r["codescan_index"]) == 1
+        assert r["codescan_index"][0]["short_name"] == f"file{idx}.ts"
+        assert r["directory_structure"]["file_count"] == 1
+        assert r["p0_verification"]["overall_status"] == "matched"
+        assert r["target_total_lines"] == 18  # endLine(16) + 2
+
+    # Active project must stay on Part 1 (not hijacked by newly created Part 3)
+    assert (db.get_active_project() or {})["id"] == p1["id"]
+
+
+
 
 
 

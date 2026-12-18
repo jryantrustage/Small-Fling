@@ -231,11 +231,30 @@ def _repair_unescaped_backslashes_in_json(text: str) -> str:
     return "".join(out)
 
 
+_RE_MISSING_COLON_KV_LINE = re.compile(
+    r'^(\s*"(?:schemaVersion|projectName|generatedBy|generatedAt|totalParts|totalProjectFiles|'
+    r'totalSize|totalSizeBytes|totalPartFileBytes|totalLines|totalChars|parts|fileName|part|'
+    r'partIndex|filesInPart|partSize|partSizeBytes|partFileBytes|partTotalLines|partTotalChars|'
+    r'directoryStructure|path|files|name|startLine|endLine|code_scan_index|#|lines|bytes|'
+    r'folderSlug|techStack|techStackFolder)")\s+([\-+]?[\doOlI|]+[,.:;]?|".*|[\[\{].*)$'
+)
+_RE_MID_STRING_QUOTE_SPLIT = re.compile(
+    r'^(\s*"(?:path|name|fileName)"\s*:\s*")([^"]*?)"\s*[,.:;]\s+([^"]+)"\s*([,.:;]?)\s*$'
+)
+_RE_STRING_BAD_EOL_PUNCT = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*"[^"\r\n]*")[:.;]\s*$')
+_RE_NUM_BAD_EOL_PERIOD = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*-?\d+)\.\s*$')
+_RE_UNCLOSED_STRING_LINE = re.compile(r'^(\s*"(?:path|name|fileName|projectName|generatedBy|generatedAt|totalSize|part|partSize)"\s*:\s*"[^"\r\n]+)$')
+
+
 def repair_ocr_json_text(raw_json: str) -> str:
     """
     Repairs common OCR artifacts in pretty-printed JSON captured from Teams Markdown editor:
       - Smart quotes / fullwidth punctuation
       - Stray leading gutter line numbers on JSON lines
+      - Missing colons after canonical JSON keys (`"#" 111.` -> `"#": 111,`, `"#" 31,` -> `"#": 31,`)
+      - Mid-string premature `", ` splits on wrapped `"path"` values (`".../custom-", handlers/a.ts",`)
+      - Misread trailing `":`, `";`, or `".` instead of `",` on string/numeric lines
+      - Truncated unclosed string literals missing closing `",`
       - Unescaped Windows backslashes inside string literals
       - OCR digit confusions (`l`, `I`, `O`, `|`) inside numeric property values
       - Trailing commas, stray line-end semicolons, and missing commas between lines
@@ -248,6 +267,26 @@ def repair_ocr_json_text(raw_json: str) -> str:
         ln = _RE_LEADING_GUTTER_ON_JSON.sub("", ln)
         if _RE_MAP_JSON_FENCE_OPEN.match(ln) or _RE_MAP_JSON_FENCE_CLOSE.match(ln):
             continue
+        # Repair missing colon after canonical JSON key (`"#" 111.`, `"#" 31,`, etc.)
+        m_nc = _RE_MISSING_COLON_KV_LINE.match(ln)
+        if m_nc:
+            ln = f"{m_nc.group(1)}: {m_nc.group(2)}"
+        # Repair mid-string premature `", ` split on wrapped path lines
+        m_ms = _RE_MID_STRING_QUOTE_SPLIT.match(ln)
+        if m_ms:
+            ln = f'{m_ms.group(1)}{m_ms.group(2)}{m_ms.group(3)}",'
+        # Repair trailing `":`, `";`, or `".` misread from `",` on string values
+        m_ep = _RE_STRING_BAD_EOL_PUNCT.match(ln)
+        if m_ep:
+            ln = f"{m_ep.group(1)},"
+        # Repair trailing `.` instead of `,` on integer values (`"#": 111.`)
+        m_np = _RE_NUM_BAD_EOL_PERIOD.match(ln)
+        if m_np:
+            ln = f"{m_np.group(1)},"
+        # Repair unclosed truncated string literal missing closing `",`
+        m_uc = _RE_UNCLOSED_STRING_LINE.match(ln)
+        if m_uc:
+            ln = f'{m_uc.group(1)}",'
         cleaned_lines.append(ln)
     text = "\n".join(cleaned_lines).strip()
     if not text:
