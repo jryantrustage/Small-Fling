@@ -221,6 +221,32 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     return () => window.clearInterval(timer);
   }, [fetchDagStatus, activeProjectId]);
 
+  useEffect(() => {
+    const onDagStateReset = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ dag?: any }>)?.detail;
+      setRunningNodeId(null);
+      setRunningPhase(null);
+      setShowInitProgressGuardModal(false);
+      if (detail?.dag) {
+        setDagStatus((prev) => {
+          const next: DagStatusData = {
+            ...(prev || ({} as DagStatusData)),
+            dag: detail.dag,
+            active_node: '',
+            capture_loop_running: false,
+            p0_running: false,
+            auto_pipeline_running: false,
+          };
+          onDagStatusChangeRef.current?.(next);
+          return next;
+        });
+      }
+      fetchDagStatus();
+    };
+    window.addEventListener('small-fling:dag-state-reset', onDagStateReset);
+    return () => window.removeEventListener('small-fling:dag-state-reset', onDagStateReset);
+  }, [fetchDagStatus]);
+
   // Close init-progress-guard-modal on Escape
   useEffect(() => {
     if (!showInitProgressGuardModal) return;

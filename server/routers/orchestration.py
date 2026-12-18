@@ -437,42 +437,44 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
     _current_running_node_task, _current_running_node_id = curr_task, target_key
     await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "running_node": target_key, "node_id": target_key, "is_active": True, "started_at": started_at_str})
     was_cancelled = False
-    try:
-        disp_id = 0 if is_post_capture_node else await detect_external_display_id(active_serial)
-        init_top = (state.orchestration_state.get("next_target_top") or state.latest_telemetry.get("current_top_line") or state.dag_state["nodes"].get("frame_ocr", {}).get("top_line", 0)) if target_key == "frame_acquire" else (state.dag_state["nodes"].get("frame_ocr", {}).get("top_line", 0) or state.latest_telemetry.get("current_top_line", 0))
-        cur_fid = state.orchestration_state.get("last_acquired_frame_id") or state.dag_state["nodes"].get("frame_acquire", {}).get("frame_id")
-        bb = DagBlackboard(active_serial=active_serial or "", display_id=disp_id, project_id=payload.get("project_id") or state.get_current_project_id() or "", config=cfg, payload=payload, frame_id=cur_fid, top_line=init_top, bottom_line=state.dag_state["nodes"].get("frame_ocr", {}).get("bottom_line", 0), total_lines=state.dag_state["nodes"].get("init_end", {}).get("total_lines", 0), metadata=dict(payload.get("metadata") or {}))
-        exec_res = await graph_executor.run_single_node(target_key, blackboard=bb)
-        if exec_res.status == "error":
-            raise HTTPException(status_code=500, detail={"message": f"DAG Node '{target_key}' failed: {exec_res.error or exec_res.message}"})
-        return exec_res.to_dict()
-    except asyncio.CancelledError:
-        was_cancelled = True
-        state.dag_state["last_cancelled_node"] = target_key
-        node.update({"status": "aborted", "error": f"DAG Node '{target_key}' cancelled/timed out", "is_active": False})
-        raise
-    except HTTPException:
-        raise
-    except Exception as e:
-        node.update({"status": "error", "error": str(e), "is_active": False})
-        raise HTTPException(status_code=500, detail={"message": f"DAG Node '{target_key}' failed: {e}"})
-    finally:
-        end_time = datetime.now()
-        dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
-        node["finished_at"] = node.get("finished_at") or end_time.strftime("%H:%M:%S")
-        node["finished_at_iso"] = node.get("finished_at_iso") or end_time.isoformat()
-        node["duration_ms"] = node.get("duration_ms") or dur_ms
-        node["is_active"] = False
-        if node.get("status") == "active":
-            node["status"] = "aborted" if was_cancelled else "completed"
-        timings = {"started_at": node.get("started_at"), "finished_at": node["finished_at"], "duration_ms": dur_ms, "action_ms": dur_ms, "timestamp_iso": end_time.isoformat()}
-        node["timings"] = timings
-        if state.dag_state.get("current_active_node") == target_key:
-            state.dag_state["current_active_node"] = None
-        if _current_running_node_task is curr_task:
-            _current_running_node_task = _current_running_node_id = None
-        if not was_cancelled:
-            await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": target_key, "timings": timings})
+    node_pid = payload.get("project_id") or state.get_current_project_id() or ""
+    with state.track_project_task(f"dag_node:{target_key}", project_id=node_pid or None):
+        try:
+            disp_id = 0 if is_post_capture_node else await detect_external_display_id(active_serial)
+            init_top = (state.orchestration_state.get("next_target_top") or state.latest_telemetry.get("current_top_line") or state.dag_state["nodes"].get("frame_ocr", {}).get("top_line", 0)) if target_key == "frame_acquire" else (state.dag_state["nodes"].get("frame_ocr", {}).get("top_line", 0) or state.latest_telemetry.get("current_top_line", 0))
+            cur_fid = state.orchestration_state.get("last_acquired_frame_id") or state.dag_state["nodes"].get("frame_acquire", {}).get("frame_id")
+            bb = DagBlackboard(active_serial=active_serial or "", display_id=disp_id, project_id=node_pid, config=cfg, payload=payload, frame_id=cur_fid, top_line=init_top, bottom_line=state.dag_state["nodes"].get("frame_ocr", {}).get("bottom_line", 0), total_lines=state.dag_state["nodes"].get("init_end", {}).get("total_lines", 0), metadata=dict(payload.get("metadata") or {}))
+            exec_res = await graph_executor.run_single_node(target_key, blackboard=bb)
+            if exec_res.status == "error":
+                raise HTTPException(status_code=500, detail={"message": f"DAG Node '{target_key}' failed: {exec_res.error or exec_res.message}"})
+            return exec_res.to_dict()
+        except asyncio.CancelledError:
+            was_cancelled = True
+            state.dag_state["last_cancelled_node"] = target_key
+            node.update({"status": "aborted", "error": f"DAG Node '{target_key}' cancelled/timed out", "is_active": False})
+            raise
+        except HTTPException:
+            raise
+        except Exception as e:
+            node.update({"status": "error", "error": str(e), "is_active": False})
+            raise HTTPException(status_code=500, detail={"message": f"DAG Node '{target_key}' failed: {e}"})
+        finally:
+            end_time = datetime.now()
+            dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
+            node["finished_at"] = node.get("finished_at") or end_time.strftime("%H:%M:%S")
+            node["finished_at_iso"] = node.get("finished_at_iso") or end_time.isoformat()
+            node["duration_ms"] = node.get("duration_ms") or dur_ms
+            node["is_active"] = False
+            if node.get("status") == "active":
+                node["status"] = "aborted" if was_cancelled else "completed"
+            timings = {"started_at": node.get("started_at"), "finished_at": node["finished_at"], "duration_ms": dur_ms, "action_ms": dur_ms, "timestamp_iso": end_time.isoformat()}
+            node["timings"] = timings
+            if state.dag_state.get("current_active_node") == target_key:
+                state.dag_state["current_active_node"] = None
+            if _current_running_node_task is curr_task:
+                _current_running_node_task = _current_running_node_id = None
+            if not was_cancelled:
+                await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": target_key, "timings": timings})
 @router.post("/api/dag/nodes/abort")
 @router.post("/api/dag/nodes/{node_id}/abort")
 async def abort_dag_node_endpoint(node_id: Optional[str] = None):
@@ -500,6 +502,7 @@ async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
     g3_cfg = get_scope_config("group", "part_capture_alignment")
     exec_mode = str(payload.get("execution_mode") or g3_cfg.get("execution_mode") or "decoupled_burst")
     state.capture_loop_running = True
+    loop_pid = payload.get("project_id") or state.get_current_project_id()
     if exec_mode == "coupled_per_page":
         capture_loop_task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial"), resume_from_line=payload.get("resume_from_line")))
     else:
@@ -511,6 +514,7 @@ async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
                 payload=payload,
             )
         )
+    state.register_project_task(capture_loop_task, label="capture_loop", project_id=loop_pid)
     await state.ws_manager.broadcast({"type": "capture_loop_status", "running": True, "execution_mode": exec_mode, "dag": state.dag_state, "telemetry": state.latest_telemetry})
     return {"status": "started", "execution_mode": exec_mode, "resume_top_line": resume_info.get("next_top_line", 1), "last_bottom_line": resume_info.get("last_bottom_line", 0), "message": f"Capture loop started ({exec_mode}) at Line {resume_info.get('next_top_line', 1)}", "diagnosis": state.get_loop_diagnosis()}
 @router.post("/api/dag/loop/stop")
@@ -838,6 +842,7 @@ async def api_transition_next_multipart(payload: Optional[Dict[str, Any]] = None
     if res.get("status") == "success" and not res.get("bundle_completed") and payload.get("auto_start_loop") and not getattr(state, "capture_loop_running", False):
         state.capture_loop_running = True
         capture_loop_task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial")))
+        state.register_project_task(capture_loop_task, label="capture_loop", project_id=state.get_current_project_id())
         res["loop_started"] = True
     return res
 @router.post("/api/dag/multipart/predetermine-folder")

@@ -154,6 +154,11 @@ async def perform_full_project_calibration(project_id: str, requested_target: in
     HID Ctrl+Home -> External Screencap -> Line 1 Verification.
     Returns (total_lines, is_home_verified, detected_first_line).
     """
+    with state.track_project_task("project_calibration", project_id=project_id):
+        return await _perform_full_project_calibration_impl(project_id, requested_target)
+
+
+async def _perform_full_project_calibration_impl(project_id: str, requested_target: int = 0) -> Tuple[int, bool, int]:
     serial = await get_active_adb_serial()
     total_lines = 0
     is_verified = False
@@ -454,6 +459,7 @@ async def create_project(req: ProjectCreateRequest):
         category_folder=req.category_folder or "",
     )
     new_proj_ref = req.bundle_name or req.bundle_id or req.part_file_name or req.name or ""
+    state.clear_deleted_project_id(new_proj["id"])
     if new_proj_ref:
         state.clear_deleted_bundle_suppression(new_proj_ref, part_number=req.part_number or None)
     existing_mp_ref = (
@@ -740,43 +746,51 @@ async def calibrate_project_end(project_id: str, request: Request):
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    contents = await extract_request_image(request)
-    if not contents:
-        serial = await get_active_adb_serial()
-        await send_hid_keycombination(113, 123, serial)
-        await asyncio.sleep(0.5)
-        contents = await capture_external_screenshot(serial)
+    with state.track_project_task("project_calibration", project_id=project_id):
+        contents = await extract_request_image(request)
+        if not contents:
+            serial = await get_active_adb_serial()
+            await send_hid_keycombination(113, 123, serial)
+            await asyncio.sleep(0.5)
+            contents = await capture_external_screenshot(serial)
 
-    if not contents:
-        raise HTTPException(status_code=400, detail="Could not capture or receive screenshot for Ctrl+End calibration.")
+        if state.is_project_id_deleted(project_id) or not db.get_project(project_id):
+            return {"status": "cancelled", "project_id": project_id, "total_lines": 0, "target_total_lines": 0}
 
-    calib_path = state.FRAMES_DIR / f"calib_end_{project_id}.png"
-    with open(calib_path, "wb") as f:
-        f.write(contents)
+        if not contents:
+            raise HTTPException(status_code=400, detail="Could not capture or receive screenshot for Ctrl+End calibration.")
 
-    total_lines = await state.detect_last_line_in_process(calib_path)
-    if total_lines <= 0:
-        res_scan = await state.scan_image_in_process(calib_path)
-        total_lines = res_scan.get("bottom_line", 0)
+        calib_path = state.FRAMES_DIR / f"calib_end_{project_id}.png"
+        with open(calib_path, "wb") as f:
+            f.write(contents)
 
-    if total_lines > 0:
-        db.update_project_target_lines(project_id, total_lines)
-        state.latest_telemetry["target_total_lines"] = total_lines
-        state.latest_telemetry["status_message"] = f"Total lines calibrated: {total_lines} via Ctrl+End"
-        state.dag_state["nodes"]["init_end"].update({"status": "completed", "total_lines": total_lines})
-        state.dag_state["nodes"]["reset_home"].update({"status": "active"})
-        state.dag_state["current_active_node"] = "reset_home"
-    else:
-        state.dag_state["nodes"]["init_end"].update({"status": "error", "total_lines": 0})
-        state.latest_telemetry["status_message"] = "Calibration failed: 0 lines detected at EOF via Ctrl+End"
+        total_lines = await state.detect_last_line_in_process(calib_path)
+        if total_lines <= 0:
+            res_scan = await state.scan_image_in_process(calib_path)
+            total_lines = res_scan.get("bottom_line", 0)
 
-    await state.ws_manager.broadcast({
-        "type": "dag_updated",
-        "dag": state.dag_state,
-        "calibration_event": "end_detected",
-        "total_lines": total_lines
-    })
-    return {"status": "success" if total_lines > 0 else "warning", "project_id": project_id, "total_lines": total_lines, "target_total_lines": total_lines}
+        if state.is_project_id_deleted(project_id) or not db.get_project(project_id):
+            calib_path.unlink(missing_ok=True)
+            return {"status": "cancelled", "project_id": project_id, "total_lines": 0, "target_total_lines": 0}
+
+        if total_lines > 0:
+            db.update_project_target_lines(project_id, total_lines)
+            state.latest_telemetry["target_total_lines"] = total_lines
+            state.latest_telemetry["status_message"] = f"Total lines calibrated: {total_lines} via Ctrl+End"
+            state.dag_state["nodes"]["init_end"].update({"status": "completed", "total_lines": total_lines})
+            state.dag_state["nodes"]["reset_home"].update({"status": "active"})
+            state.dag_state["current_active_node"] = "reset_home"
+        else:
+            state.dag_state["nodes"]["init_end"].update({"status": "error", "total_lines": 0})
+            state.latest_telemetry["status_message"] = "Calibration failed: 0 lines detected at EOF via Ctrl+End"
+
+        await state.ws_manager.broadcast({
+            "type": "dag_updated",
+            "dag": state.dag_state,
+            "calibration_event": "end_detected",
+            "total_lines": total_lines
+        })
+        return {"status": "success" if total_lines > 0 else "warning", "project_id": project_id, "total_lines": total_lines, "target_total_lines": total_lines}
 
 @router.post("/api/projects/{project_id}/verify-home")
 async def verify_project_home(project_id: str, request: Request):
@@ -789,83 +803,90 @@ async def verify_project_home(project_id: str, request: Request):
     if not proj:
         raise HTTPException(status_code=404, detail="Project not found")
 
-    contents = await extract_request_image(request)
-    if not contents:
-        serial = await get_active_adb_serial()
-        disp_id = await detect_external_display_id(serial) or 3
-        try:
-            disp_w, disp_h = await get_display_dimensions(serial, disp_id)
-            focus_x = min(disp_w // 3, 500) if disp_w > 0 else 500
-            focus_y = min(disp_h // 2, 500) if disp_h > 0 else 500
-            await run_adb_shell(f"input -d {disp_id} tap {focus_x} {focus_y} >/dev/null 2>&1", serial)
-            await asyncio.sleep(0.08)
-            await dismiss_keyboard(serial, disp_id)
-            await asyncio.sleep(0.08)
-        except Exception:
-            pass
+    with state.track_project_task("project_calibration", project_id=project_id):
+        contents = await extract_request_image(request)
+        if not contents:
+            serial = await get_active_adb_serial()
+            disp_id = await detect_external_display_id(serial) or 3
+            try:
+                disp_w, disp_h = await get_display_dimensions(serial, disp_id)
+                focus_x = min(disp_w // 3, 500) if disp_w > 0 else 500
+                focus_y = min(disp_h // 2, 500) if disp_h > 0 else 500
+                await run_adb_shell(f"input -d {disp_id} tap {focus_x} {focus_y} >/dev/null 2>&1", serial)
+                await asyncio.sleep(0.08)
+                await dismiss_keyboard(serial, disp_id)
+                await asyncio.sleep(0.08)
+            except Exception:
+                pass
 
-        await auto_fix_viewport(serial)
-        await send_hid_keycombination(113, 122, serial)
-        await asyncio.sleep(0.2)
-        try:
-            await dismiss_keyboard(serial, disp_id)
-        except Exception:
-            pass
-        
-        home_path = state.FRAMES_DIR / f"calib_home_{project_id}.png"
-        is_verified = False
-        detected_first = 0
-        for _ in range(6):
-            await asyncio.sleep(0.35)
-            contents = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
-            if contents:
-                with open(home_path, "wb") as f:
-                    f.write(contents)
-                is_verified, detected_first = await state.verify_first_line_in_process(home_path)
-                if not is_verified:
-                    res_scan = await state.scan_image_in_process(home_path)
-                    detected_first = res_scan.get("top_line", 1)
-                    is_verified = (detected_first == 1 or (0 < detected_first <= 2))
-                if is_verified:
-                    detected_first = 1
-                    break
-        if is_verified:
             await auto_fix_viewport(serial)
-    else:
-        home_path = state.FRAMES_DIR / f"calib_home_{project_id}.png"
-        with open(home_path, "wb") as f:
-            f.write(contents)
-        is_verified, detected_first = await state.verify_first_line_in_process(home_path)
-        if not is_verified:
-            res_scan = await state.scan_image_in_process(home_path)
-            detected_first = res_scan.get("top_line", 1)
-            is_verified = (detected_first == 1 or (0 < detected_first <= 2))
+            await send_hid_keycombination(113, 122, serial)
+            await asyncio.sleep(0.2)
+            try:
+                await dismiss_keyboard(serial, disp_id)
+            except Exception:
+                pass
+            
+            home_path = state.FRAMES_DIR / f"calib_home_{project_id}.png"
+            is_verified = False
+            detected_first = 0
+            for _ in range(6):
+                if state.is_project_id_deleted(project_id) or not db.get_project(project_id):
+                    home_path.unlink(missing_ok=True)
+                    return {"status": "cancelled", "verified": False, "first_line": 0}
+                await asyncio.sleep(0.35)
+                contents = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
+                if contents:
+                    with open(home_path, "wb") as f:
+                        f.write(contents)
+                    is_verified, detected_first = await state.verify_first_line_in_process(home_path)
+                    if not is_verified:
+                        res_scan = await state.scan_image_in_process(home_path)
+                        detected_first = res_scan.get("top_line", 1)
+                        is_verified = (detected_first == 1 or (0 < detected_first <= 2))
+                    if is_verified:
+                        detected_first = 1
+                        break
+            if is_verified:
+                await auto_fix_viewport(serial)
+        else:
+            home_path = state.FRAMES_DIR / f"calib_home_{project_id}.png"
+            with open(home_path, "wb") as f:
+                f.write(contents)
+            is_verified, detected_first = await state.verify_first_line_in_process(home_path)
+            if not is_verified:
+                res_scan = await state.scan_image_in_process(home_path)
+                detected_first = res_scan.get("top_line", 1)
+                is_verified = (detected_first == 1 or (0 < detected_first <= 2))
+            if is_verified:
+                detected_first = 1
+
+        if state.is_project_id_deleted(project_id) or not db.get_project(project_id):
+            return {"status": "cancelled", "verified": False, "first_line": 0}
+
+        node_status = "completed" if is_verified else "error"
+        state.dag_state["nodes"]["reset_home"].update({
+            "status": node_status,
+            "verified": is_verified,
+            "first_line": detected_first
+        })
         if is_verified:
-            detected_first = 1
+            state.dag_state["nodes"]["frame_acquire"].update({"status": "idle", "page": 1, "is_active": False})
+            state.dag_state["current_active_node"] = None
+            state.latest_telemetry["current_top_line"] = 1
+            state.latest_telemetry["current_page"] = 1
+            state.latest_telemetry["status_message"] = "Line 1 Verified at Top via Ctrl+Home ✔"
+        else:
+            state.latest_telemetry["status_message"] = f"Line 1 Verification Failed (Detected Ln {detected_first}) via Ctrl+Home"
 
-    node_status = "completed" if is_verified else "error"
-    state.dag_state["nodes"]["reset_home"].update({
-        "status": node_status,
-        "verified": is_verified,
-        "first_line": detected_first
-    })
-    if is_verified:
-        state.dag_state["nodes"]["frame_acquire"].update({"status": "idle", "page": 1, "is_active": False})
-        state.dag_state["current_active_node"] = None
-        state.latest_telemetry["current_top_line"] = 1
-        state.latest_telemetry["current_page"] = 1
-        state.latest_telemetry["status_message"] = "Line 1 Verified at Top via Ctrl+Home ✔"
-    else:
-        state.latest_telemetry["status_message"] = f"Line 1 Verification Failed (Detected Ln {detected_first}) via Ctrl+Home"
-
-    await state.ws_manager.broadcast({
-        "type": "dag_updated",
-        "dag": state.dag_state,
-        "calibration_event": "home_verified",
-        "verified": is_verified,
-        "first_line": detected_first
-    })
-    return {"status": "success", "verified": is_verified, "first_line": detected_first}
+        await state.ws_manager.broadcast({
+            "type": "dag_updated",
+            "dag": state.dag_state,
+            "calibration_event": "home_verified",
+            "verified": is_verified,
+            "first_line": detected_first
+        })
+        return {"status": "success", "verified": is_verified, "first_line": detected_first}
 
 @router.post("/api/projects/{project_id}/activate")
 async def activate_project(project_id: str):
@@ -917,17 +938,141 @@ async def activate_project(project_id: str):
         "ocr_images": ocr_imgs
     }
 
+def _reset_dag_and_runtime_after_project_delete(has_active_project: bool, stopped_processes: Dict[str, Any]) -> None:
+    """Resets DAG, telemetry, and orchestration states cleanly after deleting project(s) and stopping background tasks."""
+    stopped_global = bool(stopped_processes.get("stopped_global"))
+    if not has_active_project:
+        for node_data in state.dag_state.get("nodes", {}).values():
+            node_data.update({
+                "status": "idle",
+                "is_active": False,
+                "error": None,
+                "total_lines": 0,
+            })
+        for grp_data in state.dag_state.get("groups", {}).values():
+            grp_data.update({
+                "status": "idle",
+                "progress": None,
+            })
+        state.dag_state["current_active_node"] = None
+        state.dag_state["current_active_group"] = None
+        state.latest_telemetry["target_total_lines"] = 0
+        state.latest_telemetry["current_top_line"] = 0
+        state.latest_telemetry["current_bottom_line"] = 0
+        state.latest_telemetry["current_page"] = 0
+        state.latest_telemetry["is_pacing"] = False
+        state.latest_telemetry["phase"] = "IDLE"
+        state.latest_telemetry["status_message"] = "Matrix Capture Studio ready"
+        state.orchestration_state["eof_reached"] = False
+        state.orchestration_state["manual_attention_required"] = False
+        state.orchestration_state["halt_reason"] = None
+        state.orchestration_state["status"] = "IDLE"
+        state.orchestration_state["active_step"] = "START_READY"
+        state.headless_telemetry_session["is_active"] = False
+        state.headless_telemetry_session["status"] = "IDLE"
+        state.capture_loop_running = False
+        state.bundle_detect_running = False
+    elif stopped_global:
+        for node_data in state.dag_state.get("nodes", {}).values():
+            if node_data.get("is_active") or node_data.get("status") in ("active", "running", "aborted"):
+                node_data.update({
+                    "status": "idle",
+                    "is_active": False,
+                    "error": None,
+                })
+        for grp_data in state.dag_state.get("groups", {}).values():
+            if grp_data.get("status") in ("active", "running") or grp_data.get("progress"):
+                grp_data.update({
+                    "status": "idle",
+                    "progress": None,
+                })
+        state.dag_state["current_active_node"] = None
+        state.dag_state["current_active_group"] = None
+        state.latest_telemetry["is_pacing"] = False
+        if str(state.latest_telemetry.get("phase") or "").startswith("DAG_"):
+            state.latest_telemetry["phase"] = "IDLE"
+        state.orchestration_state["status"] = "IDLE"
+        state.orchestration_state["active_step"] = "START_READY"
+        state.headless_telemetry_session["is_active"] = False
+        state.capture_loop_running = False
+        state.bundle_detect_running = False
+
+
+async def _broadcast_stopped_processes_after_delete(
+    stop_res: Dict[str, Any],
+    has_active_project: bool,
+    reason: str,
+) -> None:
+    if not (stop_res.get("stopped_global") or not has_active_project):
+        return
+    try:
+        await state.ws_manager.broadcast({
+            "type": "auto_new_project_pipeline_status",
+            "pipeline": "auto_new_project_full_dag",
+            "stage": "cancelled",
+            "status": "cancelled",
+            "percent": 0,
+            "message": reason,
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+        await state.ws_manager.broadcast({
+            "type": "capture_loop_status",
+            "running": False,
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+        await state.ws_manager.broadcast({
+            "type": "project_init_progress",
+            "stage": reason,
+            "percent": 0,
+            "status": "cancelled",
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+        await state.ws_manager.broadcast({
+            "type": "dag_updated",
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+    except Exception as be:
+        print(f"[project_delete] Stop-broadcast warning: {be}")
+
+
 @router.delete("/api/projects/bundle/{bundle_id}")
 async def delete_project_bundle(bundle_id: str):
+    from routers.dag_helpers import (
+        is_full_pipeline_running,
+        is_p0_group_running,
+        stop_background_processes_for_project_deletion,
+    )
+
     parts = db.get_bundle_projects(bundle_id)
     part_ids = {p.get("id") for p in parts if p.get("id")}
+    was_current = bool(state.get_current_project_id() in part_ids)
     bundle_names_deleted = {
         str(p.get("bundle_name") or p.get("part_file_name") or p.get("name") or "")
         for p in parts
     } | {str(bundle_id)}
     state.mark_bundle_deleted(bundle_names_deleted)
-    if state.get_current_project_id() in part_ids and getattr(state, "capture_loop_running", False):
-        state.capture_loop_running = False
+    for pid_m in part_ids:
+        state.mark_project_id_deleted(pid_m)
+
+    # Stop & await all background tasks (auto-create pipeline, P0, G2 init, G3/G4 capture/OCR,
+    # device switches, sequential rescan, analyzer) BEFORE deleting DB rows and resetting state.
+    stop_res = await stop_background_processes_for_project_deletion(
+        project_ids=list(part_ids),
+        bundle_id=bundle_id,
+        bundle_refs=list(bundle_names_deleted),
+        was_current=was_current,
+        reason=f"Project bundle '{bundle_id}' deleted by user",
+    )
+
+    # Re-check bundle parts in case any part was created right before cancellation completed
+    for extra_p in db.get_bundle_projects(bundle_id):
+        if extra_p.get("id"):
+            part_ids.add(extra_p["id"])
+            state.mark_project_id_deleted(extra_p["id"])
 
     deleted_ids = db.delete_bundle_projects(bundle_id)
     try:
@@ -941,13 +1086,21 @@ async def delete_project_bundle(bundle_id: str):
     from routers.frames_document import clear_ocr_inspect_cache, _doc_payload
     clear_ocr_inspect_cache()
 
-    for tmp_file in ["dag_node3_capture_temp.png", "dag_node1_end.png"]:
+    for tmp_file in ["dag_node3_capture_temp.png", "dag_node1_end.png", "dag_node2_home.png"]:
         tmp_p = state.FRAMES_DIR / tmp_file
         if tmp_p.exists():
             try:
                 tmp_p.unlink()
             except Exception:
                 pass
+    for d_pid in (part_ids | set(deleted_ids)):
+        for calib_name in [f"calib_end_{d_pid}.png", f"calib_home_{d_pid}.png"]:
+            calib_p = state.FRAMES_DIR / calib_name
+            if calib_p.exists():
+                try:
+                    calib_p.unlink()
+                except Exception:
+                    pass
 
     mp_ref_now = (
         state.multipart_bundle_state.get("bundle_id")
@@ -971,29 +1124,15 @@ async def delete_project_bundle(bundle_id: str):
     active_pid = active_proj["id"] if active_proj else None
     all_projects = db.get_projects()
 
+    _reset_dag_and_runtime_after_project_delete(bool(active_proj), stop_res)
     if not active_proj:
-        for node_data in state.dag_state.get("nodes", {}).values():
-            node_data.update({
-                "status": "idle",
-                "is_active": False,
-                "error": None,
-                "total_lines": 0,
-            })
-        for grp_data in state.dag_state.get("groups", {}).values():
-            grp_data.update({
-                "status": "idle",
-                "progress": None,
-            })
-        state.dag_state["current_active_node"] = None
-        state.dag_state["current_active_group"] = None
-        state.latest_telemetry["target_total_lines"] = 0
-        state.latest_telemetry["current_top_line"] = 0
-        state.latest_telemetry["current_bottom_line"] = 0
-        state.latest_telemetry["current_page"] = 0
-        state.orchestration_state["eof_reached"] = False
-        state.orchestration_state["manual_attention_required"] = False
-        state.orchestration_state["halt_reason"] = None
-        state.orchestration_state["status"] = "IDLE"
+        state.save_persisted_state()
+
+    await _broadcast_stopped_processes_after_delete(
+        stop_res,
+        bool(active_proj),
+        f"Background processes stopped: bundle '{bundle_id}' deleted.",
+    )
 
     try:
         for d_pid in deleted_ids:
@@ -1005,6 +1144,10 @@ async def delete_project_bundle(bundle_id: str):
                 "multipart_state": state.multipart_bundle_state,
                 "telemetry": state.latest_telemetry,
                 "dag": state.dag_state,
+                "stopped_processes": stop_res,
+                "auto_pipeline_running": is_full_pipeline_running(),
+                "p0_running": is_p0_group_running(),
+                "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
             })
         await state.ws_manager.broadcast({
             "type": "project_switched",
@@ -1038,10 +1181,20 @@ async def delete_project_bundle(bundle_id: str):
         "multipart_state": state.multipart_bundle_state,
         "telemetry": state.latest_telemetry,
         "dag": state.dag_state,
+        "stopped_processes": stop_res,
+        "auto_pipeline_running": is_full_pipeline_running(),
+        "p0_running": is_p0_group_running(),
+        "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
     }
 
 @router.delete("/api/projects/{project_id}")
 async def delete_project(project_id: str):
+    from routers.dag_helpers import (
+        is_full_pipeline_running,
+        is_p0_group_running,
+        stop_background_processes_for_project_deletion,
+    )
+
     was_current = (state.get_current_project_id() == project_id)
     deleted_proj_info = db.get_project(project_id) or {}
     deleted_bundle_id = str(deleted_proj_info.get("bundle_id") or "")
@@ -1053,17 +1206,33 @@ async def delete_project(project_id: str):
         or ""
     )
     deleted_part_num = int(deleted_proj_info.get("part_number") or 0)
+    state.mark_project_id_deleted(project_id)
     if deleted_bundle_ref and deleted_part_num > 0:
         state.mark_bundle_part_deleted(deleted_bundle_ref, deleted_part_num)
-    if was_current and getattr(state, "capture_loop_running", False):
-        state.capture_loop_running = False
+
+    # Check proactively if this is the last part in its bundle so P0/pipeline cannot resurrect sibling parts
+    pre_remaining_in_bundle = [
+        p for p in (db.get_bundle_projects(deleted_bundle_id) if deleted_bundle_id else [])
+        if p.get("id") != project_id
+    ]
+    if not pre_remaining_in_bundle and (deleted_bundle_ref or deleted_bundle_id):
+        state.mark_bundle_deleted([deleted_bundle_ref, deleted_bundle_id])
+
+    # Stop & await all background tasks BEFORE deleting DB records and resetting runtime state.
+    stop_res = await stop_background_processes_for_project_deletion(
+        project_ids=[project_id],
+        bundle_id=deleted_bundle_id or None,
+        bundle_refs=[r for r in (deleted_bundle_ref, deleted_bundle_id) if r],
+        was_current=was_current,
+        reason=f"Project '{deleted_proj_info.get('name') or project_id}' deleted by user",
+    )
 
     db.delete_project(project_id)
     from routers.frames_document import clear_ocr_inspect_cache
     clear_ocr_inspect_cache()
 
     # Clean up any leftover temporary frame files so they do not bleed into other projects
-    for tmp_file in ["dag_node3_capture_temp.png", "dag_node1_end.png"]:
+    for tmp_file in ["dag_node3_capture_temp.png", "dag_node1_end.png", "dag_node2_home.png"]:
         tmp_p = state.FRAMES_DIR / tmp_file
         if tmp_p.exists():
             try:
@@ -1106,29 +1275,8 @@ async def delete_project(project_id: str):
     state.load_persisted_state()
     active_proj = db.get_active_project()
     active_pid = active_proj["id"] if active_proj else None
+    _reset_dag_and_runtime_after_project_delete(bool(active_proj), stop_res)
     if not active_proj:
-        for node_data in state.dag_state.get("nodes", {}).values():
-            node_data.update({
-                "status": "idle",
-                "is_active": False,
-                "error": None,
-                "total_lines": 0
-            })
-        for grp_data in state.dag_state.get("groups", {}).values():
-            grp_data.update({
-                "status": "idle",
-                "progress": None
-            })
-        state.dag_state["current_active_node"] = None
-        state.dag_state["current_active_group"] = None
-        state.latest_telemetry["target_total_lines"] = 0
-        state.latest_telemetry["current_top_line"] = 0
-        state.latest_telemetry["current_bottom_line"] = 0
-        state.latest_telemetry["current_page"] = 0
-        state.orchestration_state["eof_reached"] = False
-        state.orchestration_state["manual_attention_required"] = False
-        state.orchestration_state["halt_reason"] = None
-        state.orchestration_state["status"] = "IDLE"
         state.reset_multipart_and_codescan_state(
             preserve_auto_chain=True,
             clear_alignment_filename=True,
@@ -1136,6 +1284,12 @@ async def delete_project(project_id: str):
             persist_trace=True,
         )
         state.save_persisted_state()
+
+    await _broadcast_stopped_processes_after_delete(
+        stop_res,
+        bool(active_proj),
+        f"Background processes stopped: project '{deleted_proj_info.get('name') or project_id}' deleted.",
+    )
 
     all_projects = db.get_projects()
     # Broadcast project deletion and state synchronization to all connected clients
@@ -1148,6 +1302,10 @@ async def delete_project(project_id: str):
             "multipart_state": state.multipart_bundle_state,
             "telemetry": state.latest_telemetry,
             "dag": state.dag_state,
+            "stopped_processes": stop_res,
+            "auto_pipeline_running": is_full_pipeline_running(),
+            "p0_running": is_p0_group_running(),
+            "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
         })
         await state.ws_manager.broadcast({
             "type": "project_switched",
@@ -1181,24 +1339,53 @@ async def delete_project(project_id: str):
         "multipart_state": state.multipart_bundle_state,
         "telemetry": state.latest_telemetry,
         "dag": state.dag_state,
+        "stopped_processes": stop_res,
+        "auto_pipeline_running": is_full_pipeline_running(),
+        "p0_running": is_p0_group_running(),
+        "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
     }
 
 @router.post("/api/projects/{project_id}/abort")
 async def abort_project(project_id: str):
+    from routers.dag_helpers import stop_background_processes_for_project_deletion
+
+    p_pre = db.get_project(project_id)
+    if not p_pre:
+        raise HTTPException(status_code=404, detail="Project not found")
+    stop_res = await stop_background_processes_for_project_deletion(
+        project_ids=[project_id],
+        bundle_id=str(p_pre.get("bundle_id") or "") or None,
+        bundle_refs=[r for r in (p_pre.get("bundle_name"), p_pre.get("bundle_id"), p_pre.get("name")) if r],
+        was_current=(state.get_current_project_id() == project_id),
+        reason=f"Project '{p_pre.get('name') or project_id}' aborted by user",
+    )
     if not db.abort_project(project_id):
         raise HTTPException(status_code=404, detail="Project not found")
     p_info = db.get_project(project_id) or {}
     state.reset_project_diagnostics_trace(project_id=project_id, project_name=p_info.get("name"), target_total_lines=int(p_info.get("target_total_lines") or 0))
     state.load_persisted_state()
     active_proj = db.get_active_project()
+    _reset_dag_and_runtime_after_project_delete(bool(active_proj), stop_res)
+    await _broadcast_stopped_processes_after_delete(
+        stop_res,
+        bool(active_proj),
+        f"Background processes stopped: project '{p_info.get('name') or project_id}' aborted.",
+    )
     await state.ws_manager.broadcast({
         "type": "project_aborted",
         "project_id": project_id,
         "active_project": active_proj,
         "multipart_state": state.multipart_bundle_state,
         "telemetry": state.latest_telemetry,
+        "dag": state.dag_state,
+        "stopped_processes": stop_res,
     })
-    return {"status": "success", "message": f"Project '{project_id}' aborted and data cleared.", "multipart_state": state.multipart_bundle_state}
+    return {
+        "status": "success",
+        "message": f"Project '{project_id}' aborted and data cleared.",
+        "multipart_state": state.multipart_bundle_state,
+        "stopped_processes": stop_res,
+    }
 
 @router.post("/api/projects/{project_id}/clear")
 async def clear_project_data(project_id: str):
@@ -1676,6 +1863,8 @@ async def import_project_zip(file: UploadFile = File(...)):
 
     active_imported = imported_projects[0]
     for imp_p in imported_projects:
+        if imp_p.get("id"):
+            state.clear_deleted_project_id(imp_p["id"])
         imp_ref = imp_p.get("bundle_name") or imp_p.get("bundle_id") or imp_p.get("part_file_name") or imp_p.get("name") or ""
         if imp_ref:
             state.clear_deleted_bundle_suppression(imp_ref, part_number=int(imp_p.get("part_number") or 0) or None)

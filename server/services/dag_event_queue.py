@@ -148,6 +148,17 @@ async def queue_dag_event(
 
             return {"status": "resolved", "event_id": event_id, "duration_ms": duration_ms, "result": res}
 
+        except asyncio.CancelledError:
+            duration_ms = round((time.perf_counter() - t0) * 1000, 2)
+            event_payload.update({
+                "status": "cancelled",
+                "resolved": False,
+                "duration_ms": duration_ms,
+                "error": "Event cancelled"
+            })
+            _active_events.pop(event_id, None)
+            raise
+
         except Exception as ex:
             duration_ms = round((time.perf_counter() - t0) * 1000, 2)
             err_msg = str(ex)
@@ -186,6 +197,15 @@ async def queue_dag_event(
 
 def get_active_events() -> List[Dict[str, Any]]:
     return list(_active_events.values())
+
+
+def clear_active_events() -> int:
+    count = len(_active_events)
+    for ev in list(_active_events.values()):
+        ev["status"] = "cancelled"
+        ev["resolved"] = False
+    _active_events.clear()
+    return count
 
 
 def get_event_history(limit: int = 50) -> List[Dict[str, Any]]:

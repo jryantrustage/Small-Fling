@@ -165,6 +165,8 @@ async def process_frame_with_gemini(frame_id: str, image_path: Path, top_line: i
             (state.token_stats["total_prompt_tokens"] / 1e6 * config.GEMINI_PRICE_PER_MILLION_PROMPT_TOKENS) +
             (state.token_stats["total_candidates_tokens"] / 1e6 * config.GEMINI_PRICE_PER_MILLION_CANDIDATE_TOKENS), 6
         )
+        if frame_id not in state.captured_frames:
+            return
         state.captured_frames[frame_id]["token_usage"] = {"prompt_tokens": pt, "candidates_tokens": ct, "total_tokens": tt}
         state.captured_frames[frame_id]["model_used"] = model_used
 
@@ -186,9 +188,11 @@ async def process_frame_with_gemini(frame_id: str, image_path: Path, top_line: i
         _apply_extracted_lines(frame_id, plines, top_g, bot_g, f"Gemini Vision OCR ({model_used})")
     except Exception as e:
         print(f"Error processing frame {frame_id} with Gemini: {e}")
-        state.captured_frames[frame_id]["status"] = f"error: {str(e)}"
+        if frame_id in state.captured_frames:
+            state.captured_frames[frame_id]["status"] = f"error: {str(e)}"
     finally:
-        state.save_persisted_state()
+        if frame_id in state.captured_frames:
+            state.save_persisted_state()
 
 async def process_frame_with_local_ocr(frame_id: str, image_path: Path) -> Dict[str, Any]:
     res = await scan_image_with_minicpm(image_path, live_capture=False)
@@ -613,35 +617,45 @@ async def process_frame_with_ollama(frame_id: str, image_path: Path, top_line: i
         plines, top_g, bot_g, _, detected_filename = parse_minicpm_output(raw_resp)
         top_val = top_g if top_g > 0 else (top_line if top_line > 0 else None)
         bot_val = bot_g if bot_g > 0 else (bottom_line if bottom_line > 0 else None)
+        if frame_id not in state.captured_frames:
+            return
         _apply_extracted_lines(frame_id, plines, top_val, bot_val, f"Ollama Vision ({model_used})")
         state.captured_frames[frame_id]["model_used"] = f"ollama:{model_used}"
         if detected_filename:
             pid = state.captured_frames[frame_id].get("project_id") or state.get_current_project_id()
-            if pid:
+            if pid and not state.is_project_id_deleted(pid):
                 db.append_project_filename(pid, detected_filename)
                 try:
                     proj = db.get_project(pid)
-                    await state.ws_manager.broadcast({"type": "project_updated", "project": proj})
+                    if proj:
+                        await state.ws_manager.broadcast({"type": "project_updated", "project": proj})
                 except Exception:
                     pass
     except Exception as e:
         print(f"[Ollama] Frame {frame_id} failed or timed out: {e}")
         connection_stats["last_connection_error"] = str(e)
         connection_stats["last_error_timestamp"] = datetime.now().isoformat()
+        if frame_id not in state.captured_frames:
+            return
         if config.GEMINI_API_KEY:
             print(f"[Ollama] Falling back to Gemini Cloud API for frame {frame_id}")
             await process_frame_with_gemini(frame_id, image_path, top_line, bottom_line)
         else:
             state.captured_frames[frame_id]["status"] = f"error: {str(e)}"
     finally:
-        state.save_persisted_state()
+        if frame_id in state.captured_frames:
+            state.save_persisted_state()
 
 async def process_frame_with_target(frame_id: str, image_path: Path, top_line: int, bottom_line: int, model_target: Optional[str] = None):
-    target = normalize_model_target(model_target)
-    if target == "ollama":
-        await process_frame_with_ollama(frame_id, image_path, top_line, bottom_line)
-    else:
-        await process_frame_with_gemini(frame_id, image_path, top_line, bottom_line)
+    f_pid = (state.captured_frames.get(frame_id) or {}).get("project_id") or state.get_current_project_id()
+    with state.track_project_task("frame_ocr_reprocess", project_id=f_pid):
+        if f_pid and state.is_project_id_deleted(f_pid):
+            return
+        target = normalize_model_target(model_target)
+        if target == "ollama":
+            await process_frame_with_ollama(frame_id, image_path, top_line, bottom_line)
+        else:
+            await process_frame_with_gemini(frame_id, image_path, top_line, bottom_line)
 
 async def route_frame_ocr(frame_id: str, image_path: Path, top_line: int = 0, bottom_line: int = 0, engine: Optional[str] = None, model_target: Optional[str] = None, pipeline_mode: Optional[str] = None) -> Dict[str, Any]:
     has_key = bool(config.GEMINI_API_KEY)
@@ -1437,6 +1451,20 @@ async def sequential_rescan_all_frames_task(
     For each frame, performs RapidOCR gutter detection and selective high-precision line cropping,
     overwriting and aligning genuine line numbers in state.document_lines.
     """
+    pid = project_id or state.get_current_project_id()
+    with state.track_project_task("sequential_rescan", project_id=pid):
+        return await _sequential_rescan_all_frames_task_impl(
+            project_id=pid,
+            frame_ids=frame_ids,
+            clear_existing=clear_existing,
+        )
+
+
+async def _sequential_rescan_all_frames_task_impl(
+    project_id: Optional[str] = None,
+    frame_ids: Optional[List[str]] = None,
+    clear_existing: bool = False
+) -> Dict[str, Any]:
     state.is_sequential_rescan_running = True
     state.cancel_sequential_rescan = False
 
@@ -1518,6 +1546,9 @@ async def sequential_rescan_all_frames_task(
             "telemetry": session
         })
 
+    was_task_cancelled = False
+    project_deleted_mid_run = False
+
     try:
         # Resolve valid frame paths upfront in a single O(F) pass
         resolved_frames: List[Tuple[int, Dict[str, Any], str, Path]] = []
@@ -1545,6 +1576,10 @@ async def sequential_rescan_all_frames_task(
                     return None, round((time.perf_counter() - t0_f) * 1000, 1), ex_f
 
         for batch_start in range(0, len(resolved_frames), batch_size):
+            if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+                project_deleted_mid_run = True
+                state.sequential_rescan_progress["status_message"] = "Cancelled (project deleted)"
+                break
             if getattr(state, "cancel_sequential_rescan", False):
                 state.sequential_rescan_progress["status_message"] = "Cancelled by user"
                 break
@@ -1555,6 +1590,10 @@ async def sequential_rescan_all_frames_task(
             )
 
             for (idx, finfo, fid, ipath), (aux, scan_dur_ms, scan_err) in zip(batch_slice, batch_results):
+                if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+                    project_deleted_mid_run = True
+                    state.sequential_rescan_progress["status_message"] = "Cancelled (project deleted)"
+                    break
                 if getattr(state, "cancel_sequential_rescan", False):
                     state.sequential_rescan_progress["status_message"] = "Cancelled by user"
                     break
@@ -1741,35 +1780,64 @@ async def sequential_rescan_all_frames_task(
                             "data": _doc_payload()
                         })
 
+    except asyncio.CancelledError:
+        was_task_cancelled = True
+        state.cancel_sequential_rescan = True
+        if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+            project_deleted_mid_run = True
+        raise
     finally:
+        was_cancelled = bool(was_task_cancelled or project_deleted_mid_run or getattr(state, "cancel_sequential_rescan", False))
+        proj_gone = bool(project_deleted_mid_run or (pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None)))
         state.is_sequential_rescan_running = False
         state.cancel_sequential_rescan = False
         state.sequential_rescan_progress["is_running"] = False
-        state.save_persisted_state()
-        state.assemble_and_save_reconstructed_markdown()
 
-        summary = state.complete_headless_telemetry_session(
-            status="COMPLETED" if not getattr(state, "cancel_sequential_rescan", False) else "CANCELLED",
-            message=f"🎉 Headless Sequential Rescan Complete: {processed_count} frames processed, {len(state.document_lines)} total lines verified."
-        )
+        if proj_gone:
+            state.headless_telemetry_session["is_active"] = False
+            state.headless_telemetry_session["status"] = "CANCELLED"
+            if hasattr(state, "ws_manager") and state.ws_manager:
+                try:
+                    await state.ws_manager.broadcast({
+                        "type": "rescan_all_frames_complete",
+                        "status": "cancelled",
+                        "total_frames_processed": processed_count,
+                        "total_verified_lines": 0,
+                        "min_line": 0,
+                        "max_line": 0,
+                    })
+                except Exception:
+                    pass
+        else:
+            state.save_persisted_state()
+            state.assemble_and_save_reconstructed_markdown()
 
-        if hasattr(state, "ws_manager") and state.ws_manager:
-            await state.ws_manager.broadcast({
-                "type": "rescan_all_frames_complete",
-                "status": "success",
-                "total_frames_processed": processed_count,
-                "total_verified_lines": len(state.document_lines),
-                "min_line": min(state.document_lines.keys()) if state.document_lines else 0,
-                "max_line": max(state.document_lines.keys()) if state.document_lines else 0
-            })
-            await state.ws_manager.broadcast({
-                "type": "headless_telemetry_complete",
-                "telemetry": summary
-            })
-            await state.ws_manager.broadcast({
-                "type": "document_updated",
-                "data": _doc_payload()
-            })
+            summary = state.complete_headless_telemetry_session(
+                status="CANCELLED" if was_cancelled else "COMPLETED",
+                message=(
+                    f"Sequential Rescan Cancelled after {processed_count} frame(s)."
+                    if was_cancelled
+                    else f"🎉 Headless Sequential Rescan Complete: {processed_count} frames processed, {len(state.document_lines)} total lines verified."
+                )
+            )
+
+            if hasattr(state, "ws_manager") and state.ws_manager:
+                await state.ws_manager.broadcast({
+                    "type": "rescan_all_frames_complete",
+                    "status": "cancelled" if was_cancelled else "success",
+                    "total_frames_processed": processed_count,
+                    "total_verified_lines": len(state.document_lines),
+                    "min_line": min(state.document_lines.keys()) if state.document_lines else 0,
+                    "max_line": max(state.document_lines.keys()) if state.document_lines else 0
+                })
+                await state.ws_manager.broadcast({
+                    "type": "headless_telemetry_complete",
+                    "telemetry": summary
+                })
+                await state.ws_manager.broadcast({
+                    "type": "document_updated",
+                    "data": _doc_payload()
+                })
 
     return {
         "status": "success",

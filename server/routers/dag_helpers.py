@@ -1343,17 +1343,22 @@ async def align_viewport_for_auto_resume(
 # competing over the same Android device simultaneously!
 _P0_GROUP_LOCK = asyncio.Lock()
 _P0_RUNNING_TASK: Optional[asyncio.Task] = None
+_P0_ACTIVE_TASK: Optional[asyncio.Task] = None
+_P0_CANCEL_REQUESTED: bool = False
 
 # Single-flight concurrency guard for Zero-Prompt Auto New Project -> Full DAG Pipeline (P0 -> P1 -> P2 -> P3)
 _FULL_PIPELINE_LOCK = asyncio.Lock()
 _FULL_PIPELINE_TASK: Optional[asyncio.Task] = None
+_FULL_PIPELINE_ACTIVE_TASK: Optional[asyncio.Task] = None
 _FULL_PIPELINE_CANCEL_REQUESTED: bool = False
+_FULL_PIPELINE_CONTEXT: Dict[str, Any] = {}
 
 
 def is_p0_group_running() -> bool:
     return bool(
         _P0_GROUP_LOCK.locked()
         or (_P0_RUNNING_TASK is not None and not _P0_RUNNING_TASK.done())
+        or (_P0_ACTIVE_TASK is not None and not _P0_ACTIVE_TASK.done())
     )
 
 
@@ -1361,27 +1366,320 @@ def is_full_pipeline_running() -> bool:
     return bool(
         _FULL_PIPELINE_LOCK.locked()
         or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
+        or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
         or is_p0_group_running()
         or bool(getattr(state, "capture_loop_running", False))
     )
 
 
-def cancel_full_pipeline_if_running() -> bool:
-    """Signals any active auto-create full DAG pipeline to halt between phases and cancels its wrapper task."""
-    global _FULL_PIPELINE_CANCEL_REQUESTED, _FULL_PIPELINE_TASK
+def cancel_p0_group_if_running() -> bool:
+    """Signals any active Phase 0 Bundle & Map Detect run to halt and cancels its task."""
+    global _P0_CANCEL_REQUESTED, _P0_RUNNING_TASK, _P0_ACTIVE_TASK
     cancelled = False
-    if _FULL_PIPELINE_LOCK.locked() or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done()):
+    if is_p0_group_running():
+        _P0_CANCEL_REQUESTED = True
+        curr_task = asyncio.current_task()
+        for t in (_P0_RUNNING_TASK, _P0_ACTIVE_TASK):
+            if t is not None and t is not curr_task and not t.done():
+                t.cancel()
+                cancelled = True
+    return cancelled
+
+
+def cancel_full_pipeline_if_running() -> bool:
+    """Signals any active auto-create full DAG pipeline (and Phase 0 task) to halt and cancels its wrapper task."""
+    global _FULL_PIPELINE_CANCEL_REQUESTED, _FULL_PIPELINE_TASK, _FULL_PIPELINE_ACTIVE_TASK
+    cancelled = False
+    if (
+        _FULL_PIPELINE_LOCK.locked()
+        or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
+        or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
+    ):
         _FULL_PIPELINE_CANCEL_REQUESTED = True
         curr_task = asyncio.current_task()
-        if _FULL_PIPELINE_TASK is not None and _FULL_PIPELINE_TASK is not curr_task and not _FULL_PIPELINE_TASK.done():
-            _FULL_PIPELINE_TASK.cancel()
-            cancelled = True
+        for t in (_FULL_PIPELINE_TASK, _FULL_PIPELINE_ACTIVE_TASK):
+            if t is not None and t is not curr_task and not t.done():
+                t.cancel()
+                cancelled = True
+    if cancel_p0_group_if_running():
+        cancelled = True
     return cancelled
+
+
+def _reset_active_dag_runtime_nodes_to_idle(reset_all_nodes: bool = False) -> None:
+    """Clears active/running DAG nodes and groups back to idle when background processes are stopped."""
+    for node_data in state.dag_state.get("nodes", {}).values():
+        if reset_all_nodes or node_data.get("is_active") or node_data.get("status") in ("active", "running"):
+            updates: Dict[str, Any] = {
+                "status": "idle",
+                "is_active": False,
+                "error": None,
+            }
+            if reset_all_nodes:
+                updates["total_lines"] = 0
+            node_data.update(updates)
+    for grp_data in state.dag_state.get("groups", {}).values():
+        if reset_all_nodes or grp_data.get("status") in ("active", "running") or grp_data.get("progress"):
+            grp_data.update({
+                "status": "idle",
+                "progress": None,
+            })
+    state.dag_state["current_active_node"] = None
+    state.dag_state["current_active_group"] = None
+
+
+async def stop_background_processes_for_project_deletion(
+    project_ids: Optional[List[str]] = None,
+    *,
+    bundle_id: Optional[str] = None,
+    bundle_refs: Optional[List[str]] = None,
+    was_current: bool = False,
+    stop_all_global: bool = False,
+    reason: str = "Project deleted by user",
+    wait_timeout_s: float = 2.5,
+) -> Dict[str, Any]:
+    """
+    Cancels and awaits EVERY background task, pipeline, capture loop, Phase 0 scan,
+    initialization/calibration run, device part switch, sequential rescan, local AI OCR
+    worker, and post-capture analyzer task associated with deleted project(s)/bundle(s).
+
+    Must be invoked BEFORE deleting DB rows and resetting `state.dag_state` so cancelled
+    coroutines finish unwinding cleanly and cannot write stale frames/lines/status back.
+    """
+    global _FULL_PIPELINE_CANCEL_REQUESTED, _FULL_PIPELINE_TASK, _FULL_PIPELINE_ACTIVE_TASK
+    global _P0_CANCEL_REQUESTED, _P0_RUNNING_TASK, _P0_ACTIVE_TASK
+    global _part_switch_seq, _active_device_switch_task
+
+    curr_task = asyncio.current_task()
+    orch_mod = sys.modules.get("routers.orchestration") or sys.modules.get("server.routers.orchestration")
+    deleted_pids = {str(p).strip() for p in (project_ids or []) if p and str(p).strip()}
+    raw_refs: List[str] = []
+    if bundle_id and str(bundle_id).strip():
+        raw_refs.append(str(bundle_id).strip())
+    for r in (bundle_refs or []):
+        if r and str(r).strip():
+            raw_refs.append(str(r).strip())
+    deleted_refs = list(dict.fromkeys(raw_refs))
+
+    def _matches_deleted_refs(cand: Any) -> bool:
+        c_str = str(cand or "").strip()
+        if not c_str or not deleted_refs:
+            return False
+        for dr in deleted_refs:
+            if c_str.lower() == dr.lower() or state._identifiers_match_same_bundle(c_str, dr):
+                return True
+        return False
+
+    cur_pid = state.get_current_project_id()
+    active_proj_db = db.get_active_project()
+    active_pid_db = str((active_proj_db or {}).get("id") or "").strip()
+    remaining_projects = [
+        p for p in db.get_projects()
+        if str(p.get("id") or "").strip() not in deleted_pids
+    ]
+    mp_ref_now = (
+        state.multipart_bundle_state.get("bundle_id")
+        or state.multipart_bundle_state.get("base_prefix")
+        or state.multipart_bundle_state.get("folder_name")
+        or ""
+    )
+    active_proj_bundle_ref = (
+        (active_proj_db or {}).get("bundle_id")
+        or (active_proj_db or {}).get("bundle_name")
+        or (active_proj_db or {}).get("part_file_name")
+        or (active_proj_db or {}).get("name")
+        or ""
+    )
+    fp_ctx = dict(_FULL_PIPELINE_CONTEXT or {})
+    fp_pid = str(fp_ctx.get("project_id") or "").strip()
+    auto_or_p0_running = bool(
+        _FULL_PIPELINE_LOCK.locked()
+        or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
+        or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
+        or is_p0_group_running()
+    )
+    fp_matches = bool(
+        (fp_pid and fp_pid in deleted_pids)
+        or _matches_deleted_refs(fp_ctx.get("bundle_id"))
+        or _matches_deleted_refs(fp_ctx.get("bundle_name"))
+        or (not fp_pid and not fp_ctx.get("bundle_id") and not fp_ctx.get("bundle_name") and auto_or_p0_running)
+    )
+
+    should_stop_global = bool(
+        stop_all_global
+        or was_current
+        or (cur_pid and cur_pid in deleted_pids)
+        or (active_pid_db and active_pid_db in deleted_pids)
+        or not active_proj_db
+        or len(remaining_projects) == 0
+        or _matches_deleted_refs(active_proj_bundle_ref)
+        or _matches_deleted_refs(mp_ref_now)
+        or fp_matches
+    )
+
+    def _task_matches_deletion(meta: Dict[str, Any]) -> bool:
+        if should_stop_global:
+            return True
+        t_pid = str(meta.get("project_id") or "").strip()
+        if t_pid and t_pid in deleted_pids:
+            return True
+        if _matches_deleted_refs(meta.get("bundle_id")) or _matches_deleted_refs(meta.get("bundle_name")):
+            return True
+        if not t_pid and not meta.get("bundle_id") and not meta.get("bundle_name"):
+            return True
+        return False
+
+    tasks_to_cancel: Dict[asyncio.Task, str] = {}
+    flags_cleared: List[str] = []
+
+    def _queue_task(t: Optional[asyncio.Task], label: str) -> None:
+        if t is not None and t is not curr_task and not t.done():
+            tasks_to_cancel.setdefault(t, label)
+
+    # 1. Cancel matching Post-Capture Analyzer tasks (`_inflight_p3_analyzer_tasks`)
+    for pid_k, t_p3 in list(_inflight_p3_analyzer_tasks.items()):
+        if should_stop_global or pid_k in deleted_pids:
+            _queue_task(t_p3, f"post_capture_analyzer:{pid_k}")
+            _inflight_p3_analyzer_tasks.pop(pid_k, None)
+    for pid_d in deleted_pids:
+        if isinstance(getattr(state, "analyzer_workspaces", None), dict):
+            state.analyzer_workspaces.pop(pid_d, None)
+
+    # 2. Cancel all matching tasks registered in `state.active_project_background_tasks`
+    for t_reg, meta in list(state.active_project_background_tasks.items()):
+        if _task_matches_deletion(meta):
+            lbl = str(meta.get("label") or "background_task")
+            _queue_task(t_reg, lbl)
+            if lbl == "sequential_rescan":
+                state.cancel_sequential_rescan = True
+                if "cancel_sequential_rescan" not in flags_cleared:
+                    flags_cleared.append("cancel_sequential_rescan")
+
+    # 3. Stop all global pipeline / capture / P0 / node / switch tasks when deleting active/matching/last project
+    if should_stop_global:
+        if is_full_pipeline_running() or _FULL_PIPELINE_LOCK.locked():
+            _FULL_PIPELINE_CANCEL_REQUESTED = True
+            flags_cleared.append("full_pipeline")
+        if is_p0_group_running() or _P0_GROUP_LOCK.locked():
+            _P0_CANCEL_REQUESTED = True
+            flags_cleared.append("p0_group")
+        if getattr(state, "capture_loop_running", False):
+            state.capture_loop_running = False
+            flags_cleared.append("capture_loop_running")
+        if getattr(state, "bundle_detect_running", False):
+            state.bundle_detect_running = False
+            flags_cleared.append("bundle_detect_running")
+        if getattr(state, "is_sequential_rescan_running", False):
+            state.cancel_sequential_rescan = True
+            flags_cleared.append("sequential_rescan")
+        if state.latest_telemetry.get("is_pacing"):
+            state.latest_telemetry["is_pacing"] = False
+            flags_cleared.append("is_pacing")
+        if state.headless_telemetry_session.get("is_active"):
+            state.headless_telemetry_session["is_active"] = False
+            state.headless_telemetry_session["status"] = "CANCELLED"
+            flags_cleared.append("headless_telemetry_session")
+
+        _part_switch_seq += 1
+        _queue_task(_FULL_PIPELINE_TASK, "auto_new_project_full_pipeline")
+        _queue_task(_FULL_PIPELINE_ACTIVE_TASK, "auto_new_project_full_pipeline_active")
+        _queue_task(_P0_RUNNING_TASK, "dag0_markdown_file_change")
+        _queue_task(_P0_ACTIVE_TASK, "dag0_markdown_file_change_active")
+        _queue_task(_active_device_switch_task, "device_part_switch")
+
+        if orch_mod is not None:
+            _queue_task(getattr(orch_mod, "capture_loop_task", None), "capture_loop_task")
+            node_lbl = getattr(orch_mod, "_current_running_node_id", None) or "running_node"
+            _queue_task(getattr(orch_mod, "_current_running_node_task", None), f"dag_node:{node_lbl}")
+
+        try:
+            from services.dag_event_queue import clear_active_events
+            if clear_active_events() > 0:
+                flags_cleared.append("dag_event_queue")
+        except Exception:
+            pass
+
+    # 4. Issue cancellation to every collected task and await clean unwinding (bounded timeout)
+    cancelled_labels: List[str] = []
+    live_tasks: List[asyncio.Task] = []
+    for t_obj, t_label in tasks_to_cancel.items():
+        if not t_obj.done():
+            t_obj.cancel()
+            cancelled_labels.append(t_label)
+            live_tasks.append(t_obj)
+
+    pending_count = 0
+    if live_tasks:
+        done_set, pending_set = await asyncio.wait(live_tasks, timeout=wait_timeout_s)
+        pending_count = len(pending_set)
+        for dt in done_set:
+            try:
+                dt.exception()
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    # 5. Clear references to completed/cancelled module-level task handles & enforce stopped flags
+    if _FULL_PIPELINE_TASK is not None and _FULL_PIPELINE_TASK.done():
+        _FULL_PIPELINE_TASK = None
+    if _FULL_PIPELINE_ACTIVE_TASK is not None and _FULL_PIPELINE_ACTIVE_TASK.done():
+        _FULL_PIPELINE_ACTIVE_TASK = None
+    if _P0_RUNNING_TASK is not None and _P0_RUNNING_TASK.done():
+        _P0_RUNNING_TASK = None
+    if _P0_ACTIVE_TASK is not None and _P0_ACTIVE_TASK.done():
+        _P0_ACTIVE_TASK = None
+    if _active_device_switch_task is not None and _active_device_switch_task.done():
+        _active_device_switch_task = None
+    if orch_mod is not None:
+        clt = getattr(orch_mod, "capture_loop_task", None)
+        if clt is not None and clt.done():
+            orch_mod.capture_loop_task = None
+        crnt = getattr(orch_mod, "_current_running_node_task", None)
+        if crnt is not None and crnt.done():
+            orch_mod._current_running_node_task = None
+            orch_mod._current_running_node_id = None
+
+    stopped_any = bool(cancelled_labels or flags_cleared)
+    if should_stop_global:
+        state.capture_loop_running = False
+        state.bundle_detect_running = False
+        state.latest_telemetry["is_pacing"] = False
+        has_live_rescan = any(
+            not t.done() and m.get("label") == "sequential_rescan"
+            for t, m in list(state.active_project_background_tasks.items())
+        )
+        if not has_live_rescan:
+            state.is_sequential_rescan_running = False
+            state.cancel_sequential_rescan = False
+            state.sequential_rescan_progress["is_running"] = False
+        _FULL_PIPELINE_CONTEXT.clear()
+        _reset_active_dag_runtime_nodes_to_idle(reset_all_nodes=False)
+        if state.orchestration_state.get("status") in ("RUNNING", "PAUSED"):
+            state.orchestration_state["status"] = "IDLE"
+            state.orchestration_state["active_step"] = "START_READY"
+    elif stopped_any:
+        has_live_rescan = any(
+            not t.done() and m.get("label") == "sequential_rescan"
+            for t, m in list(state.active_project_background_tasks.items())
+        )
+        if not has_live_rescan and "cancel_sequential_rescan" in flags_cleared:
+            state.is_sequential_rescan_running = False
+            state.cancel_sequential_rescan = False
+            state.sequential_rescan_progress["is_running"] = False
+
+    return {
+        "stopped_any": stopped_any,
+        "stopped_global": should_stop_global,
+        "cancelled_tasks": cancelled_labels,
+        "cancelled_count": len(cancelled_labels),
+        "still_pending_count": pending_count,
+        "flags_cleared": flags_cleared,
+        "reason": reason,
+    }
 
 
 def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
     """Starts Phase 0 (`execute_dag_group_markdown_file_change`) as a single-flight background task."""
-    global _P0_RUNNING_TASK
+    global _P0_RUNNING_TASK, _P0_CANCEL_REQUESTED
     if is_p0_group_running():
         return {
             "status": "already_running",
@@ -1390,13 +1688,22 @@ def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
             "message": "Phase 0 Bundle & Map Detect is already running — follow live progress in DAG status.",
         }
 
+    _P0_CANCEL_REQUESTED = False
+
     async def _runner() -> None:
         try:
             await execute_dag_group_markdown_file_change(**kwargs)
+        except asyncio.CancelledError:
+            print("[launch_p0_group_background] Phase 0 Bundle & Map Detect cancelled.")
         except Exception as bg_err:
             print(f"[launch_p0_group_background] Unhandled Phase 0 error: {bg_err}")
 
     _P0_RUNNING_TASK = asyncio.create_task(_runner(), name="dag0_markdown_file_change")
+    state.register_project_task(
+        _P0_RUNNING_TASK,
+        label="dag0_markdown_file_change",
+        project_id=kwargs.get("project_id"),
+    )
     return {
         "status": "started",
         "group": "markdown_file_change",
@@ -1427,6 +1734,10 @@ def launch_auto_new_project_full_pipeline_background(**kwargs: Any) -> Dict[str,
             print(f"[launch_auto_new_project_full_pipeline_background] Unhandled auto pipeline error: {bg_err}")
 
     _FULL_PIPELINE_TASK = asyncio.create_task(_runner(), name="auto_new_project_full_pipeline")
+    state.register_project_task(
+        _FULL_PIPELINE_TASK,
+        label="auto_new_project_full_pipeline",
+    )
     return {
         "status": "started",
         "pipeline": "auto_new_project_full_dag",
@@ -1459,7 +1770,7 @@ async def execute_auto_new_project_full_pipeline(
          automatically progresses through Parts 1..N via `switch_next` and chains into DAG Group 3
          (`post_capture_analyzer`: `markdown_tag_parser` -> `ast_compiler_validator` -> `sandbox_ide`) upon completion.
     """
-    global _FULL_PIPELINE_CANCEL_REQUESTED
+    global _FULL_PIPELINE_CANCEL_REQUESTED, _FULL_PIPELINE_ACTIVE_TASK
     payload = dict(payload or {})
 
     if _FULL_PIPELINE_LOCK.locked() or is_p0_group_running() or bool(getattr(state, "capture_loop_running", False)):
@@ -1472,6 +1783,8 @@ async def execute_auto_new_project_full_pipeline(
 
     async with _FULL_PIPELINE_LOCK:
         _FULL_PIPELINE_CANCEL_REQUESTED = False
+        _FULL_PIPELINE_ACTIVE_TASK = asyncio.current_task()
+        _FULL_PIPELINE_CONTEXT.clear()
         from services.ui_automator_service import open_specific_bundle_part_in_teams
 
         async def _emit_pipeline_status(
@@ -1499,6 +1812,57 @@ async def execute_auto_new_project_full_pipeline(
             except Exception:
                 pass
 
+        def _is_pipeline_aborted_or_deleted(target_pid: Optional[str] = None, target_ref: Optional[str] = None) -> bool:
+            if _FULL_PIPELINE_CANCEL_REQUESTED:
+                return True
+            if target_pid and (state.is_project_id_deleted(target_pid) or db.get_project(target_pid) is None):
+                return True
+            if target_ref and state.is_bundle_deleted_suppressed(target_ref):
+                return True
+            return False
+
+        with state.track_project_task("auto_new_project_full_pipeline"):
+            try:
+                return await _execute_auto_new_project_full_pipeline_body(
+                    serial=serial,
+                    display_id=display_id,
+                    headless_mode=headless_mode,
+                    payload=payload,
+                    open_specific_bundle_part_in_teams=open_specific_bundle_part_in_teams,
+                    _emit_pipeline_status=_emit_pipeline_status,
+                    _is_pipeline_aborted_or_deleted=_is_pipeline_aborted_or_deleted,
+                )
+            except asyncio.CancelledError:
+                _reset_active_dag_runtime_nodes_to_idle(reset_all_nodes=False)
+                state.bundle_detect_running = False
+                state.capture_loop_running = False
+                state.latest_telemetry["is_pacing"] = False
+                try:
+                    await _emit_pipeline_status(
+                        "cancelled",
+                        "cancelled",
+                        0,
+                        "Auto New Project pipeline stopped.",
+                    )
+                except Exception:
+                    pass
+                raise
+            finally:
+                if _FULL_PIPELINE_ACTIVE_TASK is asyncio.current_task():
+                    _FULL_PIPELINE_ACTIVE_TASK = None
+                _FULL_PIPELINE_CONTEXT.clear()
+
+
+async def _execute_auto_new_project_full_pipeline_body(
+    *,
+    serial: Optional[str],
+    display_id: Optional[int],
+    headless_mode: Optional[bool],
+    payload: Dict[str, Any],
+    open_specific_bundle_part_in_teams: Any,
+    _emit_pipeline_status: Any,
+    _is_pipeline_aborted_or_deleted: Any,
+) -> Dict[str, Any]:
         has_offline_map_input = any(
             payload.get(k) is not None
             for k in ("map_schema", "map_markdown", "map_markdowns", "map_file_path", "map_file_paths")
@@ -1606,6 +1970,11 @@ async def execute_auto_new_project_full_pipeline(
 
         active_proj = db.get_active_project()
         expected_ref = detected_bundle_name or detected_file_name or detected_map_name
+        if _is_pipeline_aborted_or_deleted(target_ref=expected_ref):
+            msg = "Auto New Project pipeline cancelled because the project or bundle was deleted."
+            await _emit_pipeline_status("cancelled", "cancelled", 0, msg)
+            return {"status": "cancelled", "stage": "detect_and_create", "message": msg, "p0": p0_res}
+
         active_matches = bool(
             active_proj
             and expected_ref
@@ -1635,6 +2004,20 @@ async def execute_auto_new_project_full_pipeline(
                 broadcast=True,
             )
             active_proj = db.get_active_project()
+
+        active_pid_bound = str((active_proj or {}).get("id") or "").strip()
+        active_bid_bound = str((active_proj or {}).get("bundle_id") or "").strip()
+        active_bname_bound = str((active_proj or {}).get("bundle_name") or detected_bundle_name or (active_proj or {}).get("name") or "").strip()
+        _FULL_PIPELINE_CONTEXT.update({
+            "project_id": active_pid_bound,
+            "bundle_id": active_bid_bound,
+            "bundle_name": active_bname_bound,
+        })
+        state.update_project_task_context(
+            project_id=active_pid_bound or None,
+            bundle_id=active_bid_bound or None,
+            bundle_name=active_bname_bound or None,
+        )
 
         updated_projects = db.get_projects()
         mp_state = state.sync_multipart_state_from_alignment(prefer_active_project=True)
@@ -1691,7 +2074,7 @@ async def execute_auto_new_project_full_pipeline(
         open_part_res: Optional[Dict[str, Any]] = None
         is_mock_dev = not active_serial or "mock" in str(active_serial).lower()
         if not is_mock_dev:
-            if _FULL_PIPELINE_CANCEL_REQUESTED:
+            if _is_pipeline_aborted_or_deleted(target_pid=active_pid_bound, target_ref=resolved_bundle_name or active_bid_bound):
                 msg = "Auto New Project pipeline cancelled before opening target part."
                 await _emit_pipeline_status("cancelled", "cancelled", 40, msg)
                 return {"status": "cancelled", "stage": "open_part", "message": msg, "project": active_proj}
@@ -1712,6 +2095,10 @@ async def execute_auto_new_project_full_pipeline(
                 tech_stack_folder=target_stack,
                 stack_part_number=target_stack_part if target_stack else None,
             )
+            if _is_pipeline_aborted_or_deleted(target_pid=active_pid_bound, target_ref=resolved_bundle_name or active_bid_bound):
+                msg = "Auto New Project pipeline cancelled while opening target part."
+                await _emit_pipeline_status("cancelled", "cancelled", 0, msg)
+                return {"status": "cancelled", "stage": "open_part", "message": msg, "project": None}
             if open_part_res.get("status") not in ("success", "mock"):
                 err_msg = str(
                     open_part_res.get("message")
@@ -1749,10 +2136,10 @@ async def execute_auto_new_project_full_pipeline(
                 "opened_file_name": target_fn or f"{resolved_bundle_name}_part{target_part}.md",
             }
 
-        if _FULL_PIPELINE_CANCEL_REQUESTED:
+        if _is_pipeline_aborted_or_deleted(target_pid=active_pid_bound, target_ref=resolved_bundle_name or active_bid_bound):
             msg = "Auto New Project pipeline cancelled before Phase I Initialize."
-            await _emit_pipeline_status("cancelled", "cancelled", 55, msg)
-            return {"status": "cancelled", "stage": "initialize", "message": msg, "project": active_proj}
+            await _emit_pipeline_status("cancelled", "cancelled", 0, msg)
+            return {"status": "cancelled", "stage": "initialize", "message": msg, "project": None}
 
         # Stage 1: DAG Group 1 (Initialize: EOF Ctrl+End & Return to Line 1)
         if not state.captured_frames and not state.document_lines:
@@ -1776,6 +2163,10 @@ async def execute_auto_new_project_full_pipeline(
             project_id=(active_proj or {}).get("id"),
             force_reset=False,
         )
+        if _is_pipeline_aborted_or_deleted(target_pid=active_pid_bound, target_ref=resolved_bundle_name or active_bid_bound) or init_res.get("status") == "cancelled":
+            msg = "Auto New Project pipeline cancelled during Phase I Initialize."
+            await _emit_pipeline_status("cancelled", "cancelled", 0, msg)
+            return {"status": "cancelled", "stage": "initialize", "message": msg, "project": None, "initialize": init_res}
         if init_res.get("status") in ("error", "failed"):
             err_msg = str(init_res.get("error") or init_res.get("message") or "Phase I Initialize failed")
             await emit_dag_telemetry_event(
@@ -1803,10 +2194,10 @@ async def execute_auto_new_project_full_pipeline(
                 "initialize": init_res,
             }
 
-        if _FULL_PIPELINE_CANCEL_REQUESTED:
+        if _is_pipeline_aborted_or_deleted(target_pid=active_pid_bound, target_ref=resolved_bundle_name or active_bid_bound):
             msg = "Auto New Project pipeline cancelled before Phase II Capture Loop."
-            await _emit_pipeline_status("cancelled", "cancelled", 80, msg)
-            return {"status": "cancelled", "stage": "capture_entire_markdown", "message": msg, "project": active_proj}
+            await _emit_pipeline_status("cancelled", "cancelled", 0, msg)
+            return {"status": "cancelled", "stage": "capture_entire_markdown", "message": msg, "project": None}
 
         # Stage 2 & Stage 3: Launch continuous DAG Group 2 Capture Loop (auto-chains Parts 1..N -> Phase III Analyzer & Sandbox)
         state.multipart_bundle_state["auto_chain_enabled"] = True
@@ -1903,6 +2294,7 @@ async def execute_dag_group_markdown_file_change(
         handoff_to_phase3 = bool(payload["handoff_to_phase3"])
 
     # Strict single-flight guard: NEVER allow two concurrent P0 flows to fight over the same device!
+    global _P0_ACTIVE_TASK, _P0_CANCEL_REQUESTED
     if _P0_GROUP_LOCK.locked():
         return {
             "status": "already_running",
@@ -1913,17 +2305,24 @@ async def execute_dag_group_markdown_file_change(
         }
 
     async with _P0_GROUP_LOCK:
-        return await _execute_dag_group_markdown_file_change_locked(
-            serial=serial,
-            project_id=project_id,
-            display_id=display_id,
-            mode=mode,
-            reopen_editor=reopen_editor,
-            force_rescan=force_rescan,
-            handoff_to_init=handoff_to_init,
-            handoff_to_phase3=handoff_to_phase3,
-            payload=payload,
-        )
+        _P0_CANCEL_REQUESTED = False
+        _P0_ACTIVE_TASK = asyncio.current_task()
+        with state.track_project_task("dag0_markdown_file_change", project_id=project_id):
+            try:
+                return await _execute_dag_group_markdown_file_change_locked(
+                    serial=serial,
+                    project_id=project_id,
+                    display_id=display_id,
+                    mode=mode,
+                    reopen_editor=reopen_editor,
+                    force_rescan=force_rescan,
+                    handoff_to_init=handoff_to_init,
+                    handoff_to_phase3=handoff_to_phase3,
+                    payload=payload,
+                )
+            finally:
+                if _P0_ACTIVE_TASK is asyncio.current_task():
+                    _P0_ACTIVE_TASK = None
 
 
 async def _execute_dag_group_markdown_file_change_locked(
@@ -2396,12 +2795,14 @@ async def _execute_dag_group_markdown_file_change_locked(
         })
 
         init_res = None
-        if handoff_to_init and state.is_edge_connected("markdown_file_change", "init_end"):
-            init_res = await execute_dag_group_initialize(
-                serial=active_serial,
-                project_id=(active_proj_now or {}).get("id"),
-                force_reset=bool(payload.get("force_reset", False)),
-            )
+        if handoff_to_init and not _P0_CANCEL_REQUESTED and state.is_edge_connected("markdown_file_change", "init_end"):
+            init_pid = (active_proj_now or {}).get("id")
+            if not (init_pid and (state.is_project_id_deleted(init_pid) or db.get_project(init_pid) is None)):
+                init_res = await execute_dag_group_initialize(
+                    serial=active_serial,
+                    project_id=init_pid,
+                    force_reset=bool(payload.get("force_reset", False)),
+                )
 
         return {
             "status": "success",
@@ -2420,6 +2821,19 @@ async def _execute_dag_group_markdown_file_change_locked(
             "multipart_state": mp_state,
             "initialize_handoff": init_res,
         }
+    except asyncio.CancelledError:
+        mfc_group["status"] = "idle"
+        mfc_group["progress"] = None
+        mfc_node.update({"status": "idle", "is_active": False, "error": None})
+        for child_nid in ("part_metadata_scan", "map_position_verify", "part_directory_structure", "part_codescan_index"):
+            cn = state.dag_state.get("nodes", {}).get(child_nid)
+            if isinstance(cn, dict) and (cn.get("is_active") or cn.get("status") in ("active", "running")):
+                cn.update({"status": "idle", "is_active": False, "error": None})
+        state.bundle_detect_running = False
+        if state.dag_state.get("current_active_group") in ("markdown_file_change", "bundle_map_acquisition"):
+            state.dag_state["current_active_group"] = None
+        state.dag_state["current_active_node"] = None
+        raise
     except Exception as exc:
         err_str = str(exc)
         mfc_group["status"] = "error"
@@ -2439,6 +2853,25 @@ async def execute_dag_group_initialize(
     project_id: Optional[str] = None,
     force_reset: bool = False,
 ) -> Dict[str, Any]:
+    bound_pid = project_id or state.get_current_project_id() or ""
+    with state.track_project_task("dag_initialize", project_id=bound_pid or None):
+        return await _execute_dag_group_initialize_impl(
+            serial=serial,
+            project_id=project_id,
+            force_reset=force_reset,
+        )
+
+
+async def _execute_dag_group_initialize_impl(
+    serial: Optional[str] = None,
+    project_id: Optional[str] = None,
+    force_reset: bool = False,
+) -> Dict[str, Any]:
+    def _init_target_deleted(check_pid: Optional[str]) -> bool:
+        if check_pid and (state.is_project_id_deleted(check_pid) or db.get_project(check_pid) is None):
+            return True
+        return False
+
     state.dag_state.setdefault("groups", {})
     init_group = state.dag_state["groups"].setdefault("initialize", {
         "id": "initialize", "title": "Initialize", "description": "Auto-calibrates total lines via EOF Ctrl+End and verifies return to Line 1",
@@ -2575,8 +3008,20 @@ async def execute_dag_group_initialize(
             "type": "project_init_progress", "stage": "Sending Ctrl+End to determine EOF total lines...", "percent": 25, "status": "running", "dag": state.dag_state
         })
 
+        if _init_target_deleted(project_id):
+            init_group["status"] = "idle"
+            init_group["progress"] = None
+            state.dag_state["current_active_node"] = None
+            return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
+
         node1_res = await _call_run_single_dag_node("init_end", {"serial": active_serial})
         total_lines = node1_res.get("total_lines", 0)
+
+        if _init_target_deleted(project_id):
+            init_group["status"] = "idle"
+            init_group["progress"] = None
+            state.dag_state["current_active_node"] = None
+            return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
 
         if node1_res.get("status") == "error" or total_lines <= 0:
             err_msg = node1_res.get("message") or "EOF Navigation Failed: could not determine total lines."
@@ -2596,6 +3041,11 @@ async def execute_dag_group_initialize(
         )
 
         node2_res = await _call_run_single_dag_node("reset_home", {"serial": active_serial, "skip_env_heal": True})
+        if _init_target_deleted(project_id):
+            init_group["status"] = "idle"
+            init_group["progress"] = None
+            state.dag_state["current_active_node"] = None
+            return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
         is_verified = bool(node2_res.get("verified", False) or node2_res.get("status") == "success" or node2_res.get("top_line") == 1)
         first_line = node2_res.get("first_line", 1)
 
@@ -2675,6 +3125,18 @@ async def execute_dag_group_initialize(
             "detected_filename": detected_fn, "first_line": first_line, "verified": is_verified,
             "node1": node1_res, "node2": node2_res,
         }
+    except asyncio.CancelledError:
+        init_group["status"] = "idle"
+        init_group["progress"] = None
+        for init_nid in ("init_end", "reset_home"):
+            in_nd = state.dag_state.get("nodes", {}).get(init_nid)
+            if isinstance(in_nd, dict) and (in_nd.get("is_active") or in_nd.get("status") in ("active", "running")):
+                in_nd.update({"status": "idle", "is_active": False, "error": None})
+        if state.dag_state.get("current_active_group") in ("initialize", "part_initialization"):
+            state.dag_state["current_active_group"] = None
+        if state.dag_state.get("current_active_node") in ("init_end", "reset_home"):
+            state.dag_state["current_active_node"] = None
+        raise
     except Exception as e:
         init_group["status"] = "error"
         err = str(e)
@@ -3081,42 +3543,47 @@ async def execute_dag_group_capture_alignment(
     )
 
     payload = dict(payload or {})
-    grp_cfg = get_scope_config("group", "part_capture_alignment")
-    res = await run_decoupled_part_capture_group(
-        serial=serial,
-        project_id=project_id,
-        display_id=display_id,
-        resume_from_line=resume_from_line,
-        max_pages=int(payload.get("max_pages") or 2000),
-        config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
-    )
-    auto_handoff = bool(
-        payload.get("auto_handoff_to_ocr_group", grp_cfg.get("auto_handoff_to_ocr_group", True))
-    )
-    if (
-        res.get("status") == "success"
-        and res.get("pre_ocr_gate_passed")
-        and auto_handoff
-        and not payload.get("capture_only")
-        and state.is_edge_connected("verification_trigger", "batch_frames_ocr")
-    ):
-        g4_res = await run_decoupled_part_ocr_reproduction_group(
-            project_id=res.get("project_id") or project_id,
-            clear_existing=bool(payload.get("clear_existing", False)),
-            auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+    target_pid = project_id or payload.get("project_id") or state.get_current_project_id() or ""
+    with state.track_project_task("dag_capture_alignment", project_id=target_pid or None):
+        grp_cfg = get_scope_config("group", "part_capture_alignment")
+        res = await run_decoupled_part_capture_group(
+            serial=serial,
+            project_id=project_id,
+            display_id=display_id,
+            resume_from_line=resume_from_line,
+            max_pages=int(payload.get("max_pages") or 2000),
+            config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
         )
-        res["ocr_reproduction_result"] = g4_res
-        res["g4_status"] = g4_res.get("status")
-        if g4_res.get("is_complete") and state.is_edge_connected("document_assemble", "markdown_tag_parser"):
-            try:
-                g5_cfg = get_scope_config("group", "post_capture_analyzer")
-                if g5_cfg.get("auto_run_on_part_complete", True) and not payload.get("skip_analyzer"):
-                    res["analyzer_result"] = await execute_dag_group_post_capture_analyzer(
-                        project_id=res.get("project_id") or project_id
-                    )
-            except Exception as g5_err:
-                print(f"[G3->G4->G5] post-capture analyzer note: {g5_err}")
-    return res
+        eff_pid = res.get("project_id") or project_id or target_pid
+        if eff_pid and (state.is_project_id_deleted(eff_pid) or db.get_project(eff_pid) is None):
+            return {**res, "status": "cancelled", "message": "Capture halted because project was deleted."}
+        auto_handoff = bool(
+            payload.get("auto_handoff_to_ocr_group", grp_cfg.get("auto_handoff_to_ocr_group", True))
+        )
+        if (
+            res.get("status") == "success"
+            and res.get("pre_ocr_gate_passed")
+            and auto_handoff
+            and not payload.get("capture_only")
+            and state.is_edge_connected("verification_trigger", "batch_frames_ocr")
+        ):
+            g4_res = await run_decoupled_part_ocr_reproduction_group(
+                project_id=res.get("project_id") or project_id,
+                clear_existing=bool(payload.get("clear_existing", False)),
+                auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+            )
+            res["ocr_reproduction_result"] = g4_res
+            res["g4_status"] = g4_res.get("status")
+            if g4_res.get("is_complete") and state.is_edge_connected("document_assemble", "markdown_tag_parser"):
+                try:
+                    g5_cfg = get_scope_config("group", "post_capture_analyzer")
+                    if g5_cfg.get("auto_run_on_part_complete", True) and not payload.get("skip_analyzer"):
+                        res["analyzer_result"] = await execute_dag_group_post_capture_analyzer(
+                            project_id=res.get("project_id") or project_id
+                        )
+                except Exception as g5_err:
+                    print(f"[G3->G4->G5] post-capture analyzer note: {g5_err}")
+        return res
 
 
 async def execute_dag_group_ocr_reproduction(
@@ -3131,13 +3598,15 @@ async def execute_dag_group_ocr_reproduction(
     from services.part_decoupled_capture_service import run_decoupled_part_ocr_reproduction_group
 
     payload = dict(payload or {})
-    return await run_decoupled_part_ocr_reproduction_group(
-        project_id=project_id or payload.get("project_id"),
-        frame_ids=payload.get("frame_ids"),
-        clear_existing=bool(payload.get("clear_existing", False)),
-        auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
-        config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
-    )
+    eff_pid = project_id or payload.get("project_id") or state.get_current_project_id() or ""
+    with state.track_project_task("dag_ocr_reproduction", project_id=eff_pid or None):
+        return await run_decoupled_part_ocr_reproduction_group(
+            project_id=project_id or payload.get("project_id"),
+            frame_ids=payload.get("frame_ids"),
+            clear_existing=bool(payload.get("clear_existing", False)),
+            auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+            config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
+        )
 
 
 async def run_decoupled_continuous_part_worker(
@@ -3153,82 +3622,97 @@ async def run_decoupled_continuous_part_worker(
       3. Runs G4 Decoupled Parallel OCR Scan, Verify File Type & Stitch/Reproduce.
       4. Chains across remaining multipart bundle parts via G1 -> G2 -> G3 -> G4, then G5 Analyzer.
     """
+    bound_pid = project_id or state.get_current_project_id() or ""
     active_serial = await get_active_adb_serial(serial)
     state.capture_loop_running = True
     state.orchestration_state["status"] = "RUNNING"
     state.orchestration_state["manual_attention_required"] = False
     state.orchestration_state["halt_reason"] = None
     last_result: Dict[str, Any] = {"status": "idle"}
+    was_cancelled = False
 
-    try:
-        while state.capture_loop_running:
-            state.prune_regressed_frames()
-            resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
-            target_lines_pre = int(
-                resume_info.get("target_total_lines", 0)
-                or state.latest_telemetry.get("target_total_lines", 0)
-                or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines", 0)
-                or 0
-            )
-            if target_lines_pre <= 0:
-                init_res = await execute_dag_group_initialize(
+    with state.track_project_task("decoupled_capture_loop", project_id=bound_pid or None):
+        try:
+            while state.capture_loop_running:
+                cur_pid_chk = project_id or state.get_current_project_id() or ""
+                if cur_pid_chk and (state.is_project_id_deleted(cur_pid_chk) or db.get_project(cur_pid_chk) is None):
+                    last_result = {"status": "cancelled", "message": "Capture loop stopped because project was deleted."}
+                    break
+                state.prune_regressed_frames()
+                resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
+                target_lines_pre = int(
+                    resume_info.get("target_total_lines", 0)
+                    or state.latest_telemetry.get("target_total_lines", 0)
+                    or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines", 0)
+                    or 0
+                )
+                if target_lines_pre <= 0:
+                    init_res = await execute_dag_group_initialize(
+                        serial=active_serial,
+                        project_id=project_id or state.get_current_project_id(),
+                        force_reset=False,
+                    )
+                    if init_res.get("status") in ("error", "failed", "cancelled") or not state.capture_loop_running:
+                        last_result = init_res
+                        break
+
+                disp_id = await detect_external_display_id(active_serial)
+                if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
+                    await align_viewport_for_auto_resume(
+                        serial=active_serial,
+                        disp_id=disp_id,
+                        override_resume_top_line=resume_from_line,
+                    )
+                    resume_from_line = None
+
+                last_result = await execute_dag_group_capture_alignment(
                     serial=active_serial,
                     project_id=project_id or state.get_current_project_id(),
-                    force_reset=False,
-                )
-                if init_res.get("status") in ("error", "failed"):
-                    last_result = init_res
-                    break
-
-            disp_id = await detect_external_display_id(active_serial)
-            if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
-                await align_viewport_for_auto_resume(
-                    serial=active_serial,
-                    disp_id=disp_id,
-                    override_resume_top_line=resume_from_line,
+                    display_id=disp_id,
+                    resume_from_line=resume_from_line,
+                    payload=payload,
                 )
                 resume_from_line = None
 
-            last_result = await execute_dag_group_capture_alignment(
-                serial=active_serial,
-                project_id=project_id or state.get_current_project_id(),
-                display_id=disp_id,
-                resume_from_line=resume_from_line,
-                payload=payload,
-            )
-            resume_from_line = None
+                if last_result.get("status") != "success" or not state.capture_loop_running:
+                    if last_result.get("status") not in ("cancelled", "stopped"):
+                        state.orchestration_state["manual_attention_required"] = True
+                        state.orchestration_state["halt_reason"] = last_result.get("error") or last_result.get("message")
+                    break
 
-            if last_result.get("status") != "success":
-                state.orchestration_state["manual_attention_required"] = True
-                state.orchestration_state["halt_reason"] = last_result.get("error") or last_result.get("message")
+                # Multi-part auto-chain: switch to next part if bundle has more pending parts
+                mp_state = state.sync_multipart_state_from_alignment()
+                if mp_state.get("is_multipart") and mp_state.get("auto_chain_enabled", True) and state.capture_loop_running:
+                    mfc_res = await execute_dag_group_markdown_file_change(
+                        serial=active_serial,
+                        display_id=disp_id,
+                        mode="switch_next",
+                        handoff_to_init=False,
+                        handoff_to_phase3=True,
+                    )
+                    if mfc_res.get("status") == "success" and not mfc_res.get("bundle_completed") and state.capture_loop_running:
+                        project_id = state.get_current_project_id()
+                        state.update_project_task_context(project_id=project_id)
+                        await asyncio.sleep(0.35)
+                        continue
                 break
-
-            # Multi-part auto-chain: switch to next part if bundle has more pending parts
-            mp_state = state.sync_multipart_state_from_alignment()
-            if mp_state.get("is_multipart") and mp_state.get("auto_chain_enabled", True) and state.capture_loop_running:
-                mfc_res = await execute_dag_group_markdown_file_change(
-                    serial=active_serial,
-                    display_id=disp_id,
-                    mode="switch_next",
-                    handoff_to_init=False,
-                    handoff_to_phase3=True,
-                )
-                if mfc_res.get("status") == "success" and not mfc_res.get("bundle_completed") and state.capture_loop_running:
-                    project_id = state.get_current_project_id()
-                    await asyncio.sleep(0.35)
-                    continue
-            break
-    finally:
-        state.capture_loop_running = False
-        state.latest_telemetry["is_pacing"] = False
-        state.dag_state["current_active_node"] = None
-        await state.ws_manager.broadcast({
-            "type": "capture_loop_status",
-            "running": False,
-            "result": last_result,
-            "dag": state.dag_state,
-            "telemetry": state.latest_telemetry,
-        })
+        except asyncio.CancelledError:
+            was_cancelled = True
+            last_result = {"status": "cancelled", "message": "Decoupled capture loop cancelled"}
+            raise
+        finally:
+            state.capture_loop_running = False
+            state.latest_telemetry["is_pacing"] = False
+            state.dag_state["current_active_node"] = None
+            if was_cancelled and (not db.get_active_project() or (bound_pid and state.is_project_id_deleted(bound_pid))):
+                state.orchestration_state["status"] = "IDLE"
+            await state.ws_manager.broadcast({
+                "type": "capture_loop_status",
+                "running": False,
+                "result": last_result,
+                "dag": state.dag_state,
+                "telemetry": state.latest_telemetry,
+            })
     return last_result
 
 
@@ -3250,6 +3734,20 @@ async def execute_dag_group_capture_markdown(serial: Optional[str] = None) -> Di
 
 
 async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resume_from_line: Optional[int] = None):
+    loop_bound_pid = state.get_current_project_id() or ""
+    with state.track_project_task("continuous_capture_loop", project_id=loop_bound_pid or None):
+        return await _run_continuous_capture_loop_worker_impl(
+            serial=serial,
+            resume_from_line=resume_from_line,
+            loop_bound_pid=loop_bound_pid,
+        )
+
+
+async def _run_continuous_capture_loop_worker_impl(
+    serial: Optional[str] = None,
+    resume_from_line: Optional[int] = None,
+    loop_bound_pid: str = "",
+):
     active_serial = await get_active_adb_serial(serial)
     env_fn = _get_orch_attr("resolve_and_enforce_dag_device_environment", resolve_and_enforce_dag_device_environment)
     dev_env = await env_fn(serial=active_serial)
@@ -3297,9 +3795,14 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
     stop_reason_logged = False
     is_headless = False
     active_part_completed_in_ledger = False
+    was_cancelled_for_delete = False
 
     try:
         while state.capture_loop_running:
+            cur_pid_now = state.get_current_project_id() or loop_bound_pid
+            if cur_pid_now and (state.is_project_id_deleted(cur_pid_now) or db.get_project(cur_pid_now) is None):
+                was_cancelled_for_delete = True
+                break
             active_part_completed_in_ledger = False
             state.sync_multipart_state_from_alignment()
             resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
@@ -4373,7 +4876,9 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                 continue
             break
     except asyncio.CancelledError:
-        if not stop_reason_logged:
+        if (loop_bound_pid and state.is_project_id_deleted(loop_bound_pid)) or not db.get_active_project():
+            was_cancelled_for_delete = True
+        if not stop_reason_logged and not was_cancelled_for_delete:
             state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason="Loop stopped manually by user (task cancelled)")
             stop_reason_logged = True
     except HTTPException as he:
@@ -4389,7 +4894,12 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
             state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason=f"Unhandled exception in loop: {e}")
             stop_reason_logged = True
     finally:
-        if not active_part_completed_in_ledger:
+        deleted_or_no_project = bool(
+            was_cancelled_for_delete
+            or (loop_bound_pid and state.is_project_id_deleted(loop_bound_pid))
+            or not db.get_active_project()
+        )
+        if not active_part_completed_in_ledger and not deleted_or_no_project:
             try:
                 from services.bundle_timing_telemetry import record_part_ended
                 b_ctx = _get_active_bundle_timing_ctx()
@@ -4408,18 +4918,25 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                 )
             except Exception:
                 pass
-        if not stop_reason_logged and not state.project_diagnostics_trace.get("is_completed"):
+        if not stop_reason_logged and not deleted_or_no_project and not state.project_diagnostics_trace.get("is_completed"):
             state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason=state.latest_telemetry.get("status_message") or "Capture loop stopped")
         state.capture_loop_running = False
         state.latest_telemetry["is_pacing"] = False
         state.dag_state["current_active_node"] = None
-        state.orchestration_state["status"] = "COMPLETED" if state.project_diagnostics_trace.get("is_completed") else "PAUSED"
+        if deleted_or_no_project:
+            state.orchestration_state["status"] = "IDLE"
+        else:
+            state.orchestration_state["status"] = "COMPLETED" if state.project_diagnostics_trace.get("is_completed") else "PAUSED"
 
         if is_headless and state.headless_telemetry_session.get("is_active"):
-            status_str = "COMPLETED" if state.headless_telemetry_session.get("total_lines_reached") else "STOPPED"
-            final_summary = state.complete_headless_telemetry_session(status=status_str, message=state.latest_telemetry.get("status_message"))
-            if hasattr(state, "ws_manager") and state.ws_manager:
-                await state.ws_manager.broadcast({"type": "headless_telemetry_complete", "telemetry": final_summary})
+            if deleted_or_no_project:
+                state.headless_telemetry_session["is_active"] = False
+                state.headless_telemetry_session["status"] = "CANCELLED"
+            else:
+                status_str = "COMPLETED" if state.headless_telemetry_session.get("total_lines_reached") else "STOPPED"
+                final_summary = state.complete_headless_telemetry_session(status=status_str, message=state.latest_telemetry.get("status_message"))
+                if hasattr(state, "ws_manager") and state.ws_manager:
+                    await state.ws_manager.broadcast({"type": "headless_telemetry_complete", "telemetry": final_summary})
 
         await state.ws_manager.broadcast({
             "type": "capture_loop_status", "running": False, "dag": state.dag_state, "telemetry": state.latest_telemetry
@@ -4756,6 +5273,7 @@ async def execute_dag_group_post_capture_analyzer(
 
     task = asyncio.create_task(_execute_dag_group_post_capture_analyzer_impl(pid, payload))
     _inflight_p3_analyzer_tasks[pid] = task
+    state.register_project_task(task, label="post_capture_analyzer", project_id=pid if pid != "default" else None)
     try:
         return await asyncio.shield(task)
     finally:
@@ -5071,16 +5589,23 @@ async def handle_orchestrate_command(payload: Any) -> Dict[str, Any]:
         if start_fn := _get_orch_attr("start_dag_loop"):
             await start_fn({"serial": active_serial})
         elif not getattr(state, "capture_loop_running", False):
-            asyncio.create_task(run_continuous_capture_loop_worker(serial=active_serial))
+            t_loop = asyncio.create_task(run_continuous_capture_loop_worker(serial=active_serial))
+            orch_m = sys.modules.get("routers.orchestration") or sys.modules.get("server.routers.orchestration")
+            if orch_m is not None:
+                orch_m.capture_loop_task = t_loop
+            state.register_project_task(t_loop, label="continuous_capture_loop", project_id=state.get_current_project_id())
     elif cmd in ("RUN_DAG_INIT", "INIT_DAG"):
         await ensure_adb_keyboard_closed()
         state.orchestration_state.update({"status": "RUNNING", "active_step": "DAG_INIT", "step_label": f"DAG Init Started by {invoker}"})
         state.latest_telemetry.update({"is_pacing": False, "phase": "DAG_INIT", "status_message": f"DAG Initialize Group • Invoked by {invoker}"})
-        asyncio.create_task(execute_dag_group_initialize(serial=active_serial, project_id=state.get_current_project_id()))
+        cur_pid_init = state.get_current_project_id()
+        t_init = asyncio.create_task(execute_dag_group_initialize(serial=active_serial, project_id=cur_pid_init))
+        state.register_project_task(t_init, label="dag_initialize", project_id=cur_pid_init)
     elif cmd == "CAPTURE_DESKTOP":
         state.orchestration_state.update({"last_command": "CAPTURE_DESKTOP", "active_step": "FRAME_ACQUIRE", "step_label": f"Single Frame Capture by {invoker}"})
         state.latest_telemetry.update({"status_message": f"DAG Frame Acquisition • Invoked by {invoker}"})
-        asyncio.create_task(_call_run_single_dag_node("frame_acquire", {"serial": active_serial}))
+        t_cap = asyncio.create_task(_call_run_single_dag_node("frame_acquire", {"serial": active_serial}))
+        state.register_project_task(t_cap, label="dag_node:frame_acquire", project_id=state.get_current_project_id())
     elif cmd == "GET_NEXT_LINE":
         next_ln = state.get_next_expected_top_line()
         state.orchestration_state.update({"next_target_top": next_ln, "step_label": f"Next Target Line: {next_ln} (Queried by {invoker})"})
@@ -5097,7 +5622,11 @@ async def handle_orchestrate_command(payload: Any) -> Dict[str, Any]:
         if start_fn := _get_orch_attr("start_dag_loop"):
             await start_fn({"serial": active_serial})
         elif not getattr(state, "capture_loop_running", False):
-            asyncio.create_task(run_continuous_capture_loop_worker(serial=active_serial))
+            t_loop_r = asyncio.create_task(run_continuous_capture_loop_worker(serial=active_serial))
+            orch_m = sys.modules.get("routers.orchestration") or sys.modules.get("server.routers.orchestration")
+            if orch_m is not None:
+                orch_m.capture_loop_task = t_loop_r
+            state.register_project_task(t_loop_r, label="continuous_capture_loop", project_id=state.get_current_project_id())
     elif cmd in ("END", "ABORT_DAG", "STOP"):
         state.orchestration_state.update({"status": "COMPLETED", "active_step": "IDLE", "step_label": f"DAG Stopped by {invoker}"})
         state.latest_telemetry.update({"is_pacing": False, "phase": "IDLE", "status_message": f"DAG Pipeline Stopped • Invoked by {invoker}"})
@@ -5109,7 +5638,9 @@ async def handle_orchestrate_command(payload: Any) -> Dict[str, Any]:
         lpp = prof["lines_per_page"]
         state.orchestration_state.update({"status": "RUNNING", "active_step": "DAG_INIT", "step_label": f"Restarted at Line 1 by {invoker}", "top_line": 1, "bottom_line": lpp, "next_target_top": lpp + 1, "page": 1, "device_model": current_device_model, "lines_per_page": lpp})
         state.latest_telemetry.update({"current_page": 1, "current_top_line": 1, "current_bottom_line": 0, "is_pacing": False, "phase": "DAG_INIT", "status_message": f"DAG Restarted • Invoked by {invoker}"})
-        asyncio.create_task(execute_dag_group_initialize(serial=active_serial, project_id=state.get_current_project_id()))
+        cur_pid_rst = state.get_current_project_id()
+        t_rst = asyncio.create_task(execute_dag_group_initialize(serial=active_serial, project_id=cur_pid_rst))
+        state.register_project_task(t_rst, label="dag_initialize", project_id=cur_pid_rst)
     elif cmd in ("CALIBRATE_INSTANT", "CALIBRATE"):
         await auto_fix_viewport()
         state.orchestration_state.update({"active_step": "CALIBRATING", "step_label": f"Instant Calibration by {invoker}"})
@@ -5512,10 +6043,21 @@ async def switch_active_bundle_part_and_resume(
             except Exception:
                 pass
 
+            switched_pid_bg = str(switched_proj.get("id") or "")
+            if switched_pid_bg and (state.is_project_id_deleted(switched_pid_bg) or db.get_project(switched_pid_bg) is None):
+                return
+
             if should_resume_scan and my_seq == _part_switch_seq:
                 state.capture_loop_running = True
                 orch_mod.capture_loop_task = asyncio.create_task(
                     run_continuous_capture_loop_worker(active_ser, resume_from_line=resume_from_line)
+                )
+                state.register_project_task(
+                    orch_mod.capture_loop_task,
+                    label="continuous_capture_loop",
+                    project_id=switched_pid_bg or None,
+                    bundle_id=str(switched_proj.get("bundle_id") or bundle_id or "") or None,
+                    bundle_name=str(resolved_bundle_name or switched_proj.get("bundle_name") or "") or None,
                 )
                 try:
                     await state.ws_manager.broadcast({
@@ -5537,6 +6079,13 @@ async def switch_active_bundle_part_and_resume(
                 pass
 
         _active_device_switch_task = asyncio.create_task(_bg_device_switch_and_resume())
+        state.register_project_task(
+            _active_device_switch_task,
+            label="device_part_switch",
+            project_id=str(switched_proj.get("id") or "") or None,
+            bundle_id=str(switched_proj.get("bundle_id") or bundle_id or "") or None,
+            bundle_name=str(resolved_bundle_name or switched_proj.get("bundle_name") or "") or None,
+        )
         device_switch_queued = True
 
     switch_msg = (

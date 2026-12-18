@@ -352,6 +352,9 @@ async def run_decoupled_part_capture_group(
     state.FRAMES_DIR.mkdir(parents=True, exist_ok=True)
 
     for step_iter in range(1, eff_max_pages + 1):
+        if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+            stop_reason = "project_deleted"
+            break
         if getattr(state, "capture_loop_running", True) is False and step_iter > 1:
             stop_reason = "stopped_by_user"
             break
@@ -684,6 +687,11 @@ async def run_decoupled_part_capture_group(
             cur_bot = cur_top + visible_visual_rows - 1
             cur_safe_bot = cur_bot
 
+        # Guard against saving a frame after the target project was deleted mid-capture
+        if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+            stop_reason = "project_deleted"
+            break
+
         # Save verified PNG frame to disk & SQLite (`status='captured'` — OCR deferred to G4!)
         page_idx = len(existing_frames) + len(captured_records) + 1
         now_dt = datetime.now()
@@ -794,6 +802,24 @@ async def run_decoupled_part_capture_group(
                     eof_reached = True
                     stop_reason = eof_r2 or "offline_overlay_eof_reached"
                     break
+
+    # If stopped manually or because the project was deleted, exit immediately without running
+    # surgical gap-fill navigation or marking errors on a cancelled/deleted project.
+    if stop_reason in ("stopped_by_user", "project_deleted"):
+        for g3_nid in ("frame_acquire", "part_gutter_align", "part_wrap_align", "arrow_down", "verification_trigger"):
+            _set_node_state(g3_nid, {"status": "idle", "is_active": False})
+        _set_group_status("part_capture_alignment", "idle", None)
+        state.dag_state["current_active_node"] = None
+        return {
+            "status": "cancelled" if stop_reason == "project_deleted" else "stopped",
+            "group": "part_capture_alignment",
+            "project_id": pid,
+            "execution_mode": "decoupled_burst",
+            "frames_captured_this_run": len(captured_records),
+            "stop_reason": stop_reason,
+            "pre_ocr_gate_passed": False,
+            "message": f"G3 capture halted ({stop_reason})",
+        }
 
     # ── STEP 5: VERIFY GATE (`verification_trigger`) — PRE-OCR 0-GAP GATE + SURGICAL FILL ──
     state.dag_state["current_active_node"] = "verification_trigger"
@@ -991,11 +1017,22 @@ async def run_decoupled_part_ocr_reproduction_group(
     await _broadcast_dag_update("batch_frames_ocr")
 
     eff_clear = bool(clear_existing or bfo_cfg.get("clear_existing", False))
+    if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+        _set_node_state("batch_frames_ocr", {"status": "idle", "is_active": False})
+        _set_group_status("part_ocr_reproduction", "idle", None)
+        state.dag_state["current_active_node"] = None
+        return {"status": "cancelled", "group": "part_ocr_reproduction", "project_id": pid, "message": "G4 halted because project was deleted"}
+
     ocr_res = await sequential_rescan_all_frames_task(
         project_id=pid,
         frame_ids=frame_ids,
         clear_existing=eff_clear,
     )
+    if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+        _set_node_state("batch_frames_ocr", {"status": "idle", "is_active": False})
+        _set_group_status("part_ocr_reproduction", "idle", None)
+        state.dag_state["current_active_node"] = None
+        return {"status": "cancelled", "group": "part_ocr_reproduction", "project_id": pid, "message": "G4 halted because project was deleted"}
     ocr_ok = ocr_res.get("status") == "success"
     frames_processed = int(ocr_res.get("frames_processed", 0) or 0)
     total_doc_lines = int(ocr_res.get("total_document_lines", len(state.document_lines)) or 0)

@@ -366,6 +366,11 @@ async def get_token_stats():
 
 @app.post("/api/reset-state")
 async def reset_state(payload: Optional[ResetStateRequest] = None):
+    from routers.dag_helpers import stop_background_processes_for_project_deletion
+    await stop_background_processes_for_project_deletion(
+        stop_all_global=True,
+        reason="Application state reset",
+    )
     tlines = payload.target_total_lines if payload and payload.target_total_lines is not None else config.TARGET_TOTAL_LINES
     state.document_lines.clear()
     state.captured_frames.clear()

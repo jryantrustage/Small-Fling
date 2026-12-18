@@ -443,9 +443,20 @@ class LocalAiOcrNode(BaseDagNode):
         # Background worker mode support
         is_bg = bool(cfg.get("background_worker", False) or (blackboard.payload and blackboard.payload.get("background_worker")))
         if is_bg:
-            async def _bg_worker(target_img: Path, top_expected: int):
+            bg_target_pid = blackboard.project_id or state.get_current_project_id() or ""
+
+            async def _bg_worker(target_img: Path, top_expected: int, bound_pid: str):
                 try:
+                    import db as _bg_db
+                    if bound_pid and (state.is_project_id_deleted(bound_pid) or _bg_db.get_project(bound_pid) is None):
+                        return
                     res = await ocr_svc.scan_image_with_minicpm(target_img, expected_top=top_expected, live_capture=True)
+                    if bound_pid and (
+                        state.is_project_id_deleted(bound_pid)
+                        or _bg_db.get_project(bound_pid) is None
+                        or state.get_current_project_id() != bound_pid
+                    ):
+                        return
                     lines_det = res.get("lines", [])
                     for item in lines_det:
                         try:
@@ -474,10 +485,13 @@ class LocalAiOcrNode(BaseDagNode):
                             "document": state.get_document_metrics(),
                             "data": state.get_document_metrics()
                         })
+                except asyncio.CancelledError:
+                    return
                 except Exception as ex:
                     print(f"[LocalAiOcrNode bg worker] error: {ex}")
 
-            asyncio.create_task(_bg_worker(temp_calib, exp_top))
+            bg_task = asyncio.create_task(_bg_worker(temp_calib, exp_top, bg_target_pid))
+            state.register_project_task(bg_task, label="local_ai_ocr_bg", project_id=bg_target_pid or None)
             bg_msg = "Dispatched Local AI OCR to background worker"
             state.dag_state.setdefault("nodes", {}).setdefault("local_ai_ocr", {}).update({
                 "status": "completed",

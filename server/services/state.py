@@ -14,6 +14,7 @@ import config
 import db
 from ocr_engine import LocalGutterOCREngine, worker_scan_image, worker_detect_last_line, worker_verify_first_line, worker_detect_top_line, worker_detect_gutter_bounds
 import asyncio
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Tuple
 
@@ -419,6 +420,152 @@ sequential_rescan_progress: Dict[str, Any] = {
     "total_verified_lines": 0,
     "status_message": "Ready"
 }
+
+# Central registry of in-flight project-scoped / pipeline asyncio Tasks so deleting
+# a project or bundle cancels every background coroutine cleanly before state cleanup.
+active_project_background_tasks: Dict[asyncio.Task, Dict[str, Any]] = {}
+_deleted_project_ids: set = set()
+
+
+def mark_project_id_deleted(project_id: Optional[str]) -> None:
+    if not project_id:
+        return
+    pid = str(project_id).strip()
+    if not pid:
+        return
+    if len(_deleted_project_ids) > 500:
+        _deleted_project_ids.clear()
+    _deleted_project_ids.add(pid)
+
+
+def clear_deleted_project_id(project_id: Optional[str] = None) -> None:
+    if project_id is None:
+        _deleted_project_ids.clear()
+        return
+    _deleted_project_ids.discard(str(project_id).strip())
+
+
+def is_project_id_deleted(project_id: Optional[str]) -> bool:
+    if not project_id:
+        return False
+    return str(project_id).strip() in _deleted_project_ids
+
+
+def register_project_task(
+    task: Optional[asyncio.Task] = None,
+    *,
+    label: str = "background_task",
+    project_id: Optional[str] = None,
+    bundle_id: Optional[str] = None,
+    bundle_name: Optional[str] = None,
+) -> Optional[asyncio.Task]:
+    """Registers an asyncio.Task in `active_project_background_tasks` with automatic cleanup on completion."""
+    if task is None:
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:
+            return None
+    if task is None or task.done():
+        return task
+    already_tracked = task in active_project_background_tasks
+    prev = active_project_background_tasks.get(task) or {}
+    active_project_background_tasks[task] = {
+        "label": label or prev.get("label") or "background_task",
+        "project_id": (str(project_id).strip() if project_id else prev.get("project_id") or ""),
+        "bundle_id": (str(bundle_id).strip() if bundle_id else prev.get("bundle_id") or ""),
+        "bundle_name": (str(bundle_name).strip() if bundle_name else prev.get("bundle_name") or ""),
+        "started_at": prev.get("started_at") or datetime.now().isoformat(),
+    }
+    if not already_tracked:
+        def _cleanup(t: asyncio.Task) -> None:
+            active_project_background_tasks.pop(t, None)
+        try:
+            task.add_done_callback(_cleanup)
+        except Exception:
+            pass
+    return task
+
+
+def update_project_task_context(
+    task: Optional[asyncio.Task] = None,
+    *,
+    project_id: Optional[str] = None,
+    bundle_id: Optional[str] = None,
+    bundle_name: Optional[str] = None,
+) -> None:
+    """Updates bound project/bundle metadata on an already-registered task (e.g. after P0 creates a project)."""
+    if task is None:
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:
+            return
+    if task is None or task.done():
+        return
+    meta = active_project_background_tasks.get(task)
+    if meta is None:
+        register_project_task(
+            task,
+            project_id=project_id,
+            bundle_id=bundle_id,
+            bundle_name=bundle_name,
+        )
+        return
+    if project_id:
+        meta["project_id"] = str(project_id).strip()
+    if bundle_id:
+        meta["bundle_id"] = str(bundle_id).strip()
+    if bundle_name:
+        meta["bundle_name"] = str(bundle_name).strip()
+
+
+def unregister_project_task(task: Optional[asyncio.Task] = None) -> None:
+    if task is None:
+        try:
+            task = asyncio.current_task()
+        except RuntimeError:
+            return
+    if task is not None:
+        active_project_background_tasks.pop(task, None)
+
+
+@contextmanager
+def track_project_task(
+    label: str = "background_task",
+    *,
+    project_id: Optional[str] = None,
+    bundle_id: Optional[str] = None,
+    bundle_name: Optional[str] = None,
+):
+    """Nesting-safe context manager that tracks the current asyncio.Task while executing project work."""
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        task = None
+    if task is None or task.done():
+        yield None
+        return
+    had_prev = task in active_project_background_tasks
+    prev_meta = dict(active_project_background_tasks[task]) if had_prev else None
+    register_project_task(
+        task,
+        label=label,
+        project_id=project_id,
+        bundle_id=bundle_id,
+        bundle_name=bundle_name,
+    )
+    try:
+        yield task
+    finally:
+        if had_prev and prev_meta is not None and not task.done():
+            cur_meta = active_project_background_tasks.get(task) or {}
+            # Preserve any project/bundle identifiers discovered during inner execution
+            restored = dict(prev_meta)
+            for k in ("project_id", "bundle_id", "bundle_name"):
+                if not restored.get(k) and cur_meta.get(k):
+                    restored[k] = cur_meta[k]
+            active_project_background_tasks[task] = restored
+        else:
+            active_project_background_tasks.pop(task, None)
 
 latest_telemetry: Dict[str, Any] = {
     "device_id": "idle", "is_pacing": False, "current_page": 0, "current_top_line": 0, "current_bottom_line": 0,

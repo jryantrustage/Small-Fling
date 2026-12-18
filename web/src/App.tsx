@@ -2182,7 +2182,20 @@ function AppContent() {
     const t = setInterval(async () => {
       try {
         const d = await apiJson<any>('/api/dag/status');
+        const initStatus = d?.dag?.groups?.initialize?.status;
+        const anyRunning = Boolean(
+          d?.auto_pipeline_running ||
+          d?.p0_running ||
+          d?.capture_loop_running ||
+          initStatus === 'active' ||
+          initStatus === 'running'
+        );
         const p = d?.dag?.groups?.initialize?.progress;
+        if (!anyRunning && (!p || p.status === 'idle' || p.status === 'cancelled' || p.status === 'aborted')) {
+          setProjectInitProgress(null);
+          setIsAutoCreatingProject(false);
+          return;
+        }
         if (p) {
           setProjectInitProgress(curr => {
             if (!curr || curr.status === 'completed') return curr;
@@ -2839,6 +2852,19 @@ function AppContent() {
     finally { setIsNavigating(false); }
   };
 
+  const resetTransientPipelineUiState = useCallback((dagSnapshot?: any) => {
+    isCreatingProjectRef.current = false;
+    setIsAutoCreatingProject(false);
+    setIsScanningFolderBundle(false);
+    setIsDagP0Active(false);
+    setIsCaptureLoopRunning(false);
+    setProjectInitProgress(null);
+    setSequentialRescanStatus(prev => ({ ...prev, is_running: false }));
+    try {
+      window.dispatchEvent(new CustomEvent('small-fling:dag-state-reset', { detail: { dag: dagSnapshot } }));
+    } catch {}
+  }, []);
+
   const handleDeleteProject = async (id: string, name?: string) => {
     const projName = name || projects.find(p => p.id === id)?.name || id;
     console.log('[App] handleDeleteProject initiated for:', id, projName);
@@ -2863,6 +2889,7 @@ function AppContent() {
       return remaining;
     });
     if (wasActiveBeforeDelete) {
+      resetTransientPipelineUiState();
       setFrames([]);
       setSelectedFrameId(null);
       setSelectedFrameIds(new Set());
@@ -2878,6 +2905,7 @@ function AppContent() {
       console.log(`[App] DELETE /api/projects/${id} response status:`, res.status, res.ok);
       if (res.ok || res.status === 404) {
         const delData = await res.json().catch(() => null);
+        const stoppedBg = Boolean(delData?.stopped_processes?.stopped_any || delData?.stopped_processes?.stopped_global);
         if (Array.isArray(delData?.projects)) {
           const filtered = delData.projects.filter((p: any) => p && !deletedProjectIdsRef.current.has(p.id));
           setProjects(filtered);
@@ -2885,6 +2913,9 @@ function AppContent() {
             ? delData.active_project
             : (filtered.find((p: any) => p.is_active) || filtered[0] || null);
           setActiveProject(nextAct);
+          if (stoppedBg || !nextAct || wasActiveBeforeDelete) {
+            resetTransientPipelineUiState(delData?.dag);
+          }
           if (delData?.multipart_state) {
             setMultipartState(delData.multipart_state);
           } else if (!nextAct) {
@@ -2924,6 +2955,8 @@ function AppContent() {
             setInspectorMode('live');
             setOcrInspectImageId('');
           }
+        } else if (stoppedBg || wasActiveBeforeDelete) {
+          resetTransientPipelineUiState(delData?.dag);
         }
         addTelemetryEvent('SYSTEM', `Deleted project "${projName}" (${id})`);
       } else {
@@ -3132,6 +3165,7 @@ function AppContent() {
       return remaining;
     });
     if (wasActiveInBundle) {
+      resetTransientPipelineUiState();
       setFrames([]);
       setSelectedFrameId(null);
       setSelectedFrameIds(new Set());
@@ -3145,11 +3179,15 @@ function AppContent() {
       const res = await api(`/api/projects/bundle/${encodeURIComponent(bundleId)}`, { method: 'DELETE' });
       if (res.ok || res.status === 404) {
         const delData = await res.json().catch(() => null);
+        const stoppedBg = Boolean(delData?.stopped_processes?.stopped_any || delData?.stopped_processes?.stopped_global);
         if (Array.isArray(delData?.projects)) {
           const filtered = delData.projects.filter((p: any) => p && !deletedProjectIdsRef.current.has(p.id));
           setProjects(filtered);
           const nextAct = delData.active_project || filtered.find((p: any) => p.is_active) || filtered[0] || null;
           setActiveProject(nextAct);
+          if (stoppedBg || !nextAct || wasActiveInBundle) {
+            resetTransientPipelineUiState(delData?.dag);
+          }
           if (delData?.multipart_state) {
             setMultipartState(delData.multipart_state);
           } else if (!nextAct || wasActiveInBundle) {
@@ -3183,6 +3221,8 @@ function AppContent() {
           if (!nextAct) {
             setAlignmentData(prev => ({ ...prev, file_name: '', part_number: undefined, total_parts: undefined, is_multipart: false }));
           }
+        } else if (stoppedBg || wasActiveInBundle) {
+          resetTransientPipelineUiState(delData?.dag);
         }
         addTelemetryEvent('SYSTEM', `Deleted project bundle "${label}"`);
       } else {
@@ -3401,6 +3441,15 @@ function AppContent() {
                 process_accuracy: msg.telemetry.process_accuracy,
               }));
             }
+            const stoppedOnDelete = Boolean(
+              msg.stopped_processes?.stopped_any ||
+              msg.stopped_processes?.stopped_global ||
+              !msg.active_project ||
+              activeProjectRef.current?.id === msg.project_id
+            );
+            if (stoppedOnDelete) {
+              resetTransientPipelineUiState(msg.dag);
+            }
             if (activeProjectRef.current?.id === msg.project_id || !msg.active_project) {
               setActiveProject(msg.active_project || null);
               setInspectorMode('live');
@@ -3571,20 +3620,30 @@ function AppContent() {
           } else if (msg.type === 'frame_bounding_boxes' && msg.data?.frame_id) {
             setFrameBoundingBoxes(p => ({ ...p, [msg.data.frame_id]: msg.data.boxes }));
           } else if (msg.type === 'project_init_progress') {
-            setShowDag(true);
-            setSelectedDag('all');
-            setProjectInitProgress(prev => ({
-              active: true,
-              percent: msg.percent ?? prev?.percent ?? 50,
-              stage: msg.stage || prev?.stage || 'Initializing project...',
-              status: msg.status || (msg.percent === 100 ? 'completed' : 'running'),
-              totalLines: msg.total_lines ?? prev?.totalLines,
-              error: msg.error,
-              projectName: prev?.projectName
-            }));
-            addTelemetryEvent('SYSTEM', `[DAG 1 Init] ${msg.stage || 'In progress'} (${msg.percent ?? 50}%)`, msg, 'initialize');
-            if (msg.status === 'completed' || msg.percent === 100) {
-              fetchData();
+            if (msg.status === 'cancelled' || msg.status === 'aborted') {
+              setProjectInitProgress(null);
+              setIsAutoCreatingProject(false);
+              if (msg.dag) {
+                try {
+                  window.dispatchEvent(new CustomEvent('small-fling:dag-state-reset', { detail: { dag: msg.dag } }));
+                } catch {}
+              }
+            } else {
+              setShowDag(true);
+              setSelectedDag('all');
+              setProjectInitProgress(prev => ({
+                active: true,
+                percent: msg.percent ?? prev?.percent ?? 50,
+                stage: msg.stage || prev?.stage || 'Initializing project...',
+                status: msg.status || (msg.percent === 100 ? 'completed' : 'running'),
+                totalLines: msg.total_lines ?? prev?.totalLines,
+                error: msg.error,
+                projectName: prev?.projectName
+              }));
+              addTelemetryEvent('SYSTEM', `[DAG 1 Init] ${msg.stage || 'In progress'} (${msg.percent ?? 50}%)`, msg, 'initialize');
+              if (msg.status === 'completed' || msg.percent === 100) {
+                fetchData();
+              }
             }
           } else if (msg.type === 'dag_telemetry_event' && msg.event) {
             const ev = msg.event;
@@ -3713,13 +3772,20 @@ function AppContent() {
               setProjectInitProgress(null);
               fetchData();
             } else if (msg.status === 'error' || msg.status === 'cancelled') {
+              isCreatingProjectRef.current = false;
               setIsAutoCreatingProject(false);
-              const errMsg = String(msg.error || msg.message || 'Auto New Project pipeline stopped');
-              setProjectInitProgress(
-                msg.status === 'error'
-                  ? { active: true, percent: Number(msg.percent ?? 0), stage: errMsg, status: 'error', error: errMsg }
-                  : null
-              );
+              if (msg.status === 'cancelled') {
+                resetTransientPipelineUiState(msg.dag);
+              } else {
+                const errMsg = String(msg.error || msg.message || 'Auto New Project pipeline stopped');
+                setProjectInitProgress({
+                  active: true,
+                  percent: Number(msg.percent ?? 0),
+                  stage: errMsg,
+                  status: 'error',
+                  error: errMsg,
+                });
+              }
               fetchData();
             }
           } else if (msg.type === 'capture_loop_status') {
