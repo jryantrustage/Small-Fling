@@ -3952,7 +3952,10 @@ def reconcile_eof_total_lines_and_complete_project(
             })
         if "initialize" in dag_state.get("groups", {}):
             dag_state["groups"]["initialize"]["status"] = "completed"
-            prog = dag_state["groups"]["initialize"].setdefault("progress", {})
+            prog = dag_state["groups"]["initialize"].get("progress")
+            if not isinstance(prog, dict):
+                prog = {}
+                dag_state["groups"]["initialize"]["progress"] = prog
             prog["total_lines"] = corrected_total
             prog["status"] = "completed"
             prog["percent"] = 100

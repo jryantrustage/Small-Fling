@@ -630,7 +630,7 @@ def sync_catalog_into_dag_state(dag_state: Dict[str, Any], conn: Optional[sqlite
             "config_descriptors": grp["config_descriptors"],
             "config": dict(grp["config"]),
             "status": existing.get("status", "idle"),
-            "progress": existing.get("progress"),
+            "progress": dict(existing["progress"]) if isinstance(existing.get("progress"), dict) else {},
         }
         groups_map[gid] = merged_grp
         # Keep backward-compatible legacy group keys pointing to the SAME live dict

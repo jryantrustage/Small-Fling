@@ -618,10 +618,11 @@ def reconcile_codescan_index_with_vfs(
                     mismatch_reasons.append(f"size mismatch ({act_size}B vs {exp_size}B)")
             attr_checks["size"] = {"expected": exp_size, "actual": act_size, "delta": (act_size - exp_size) if exp_size > 0 else 0, "matched": sz_ok}
 
-            # 5. chars check (from CODESCAN_FILE_START)
+            # 5. chars check (from CODESCAN_FILE_START / index)
             ch_ok = True
             if exp_chars > 0:
-                ch_ok = bool(vf.get("chars_matches"))
+                vf_exp_chars = int(vf.get("expected_chars") or 0)
+                ch_ok = bool(vf.get("chars_matches") if (vf_exp_chars == exp_chars and vf_exp_chars > 0) else (act_chars == exp_chars))
                 if not ch_ok:
                     mismatch_reasons.append(f"chars mismatch ({act_chars} vs {exp_chars})")
             attr_checks["chars"] = {"expected": exp_chars, "actual": act_chars, "delta": (act_chars - exp_chars) if exp_chars > 0 else 0, "matched": ch_ok}

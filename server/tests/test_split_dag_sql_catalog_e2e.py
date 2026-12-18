@@ -71,6 +71,9 @@ def isolated_env(tmp_path):
     orig_orch = copy.deepcopy(state.orchestration_state)
     orig_tel = copy.deepcopy(state.latest_telemetry)
     orig_mp = copy.deepcopy(state.multipart_bundle_state)
+    orig_headless = copy.deepcopy(state.headless_telemetry_session)
+    orig_diag = copy.deepcopy(state.project_diagnostics_trace)
+    orig_align = copy.deepcopy(state.latest_alignment_status)
     orig_loop = state.capture_loop_running
 
     db.close_all_connections()
@@ -83,6 +86,7 @@ def isolated_env(tmp_path):
     state.captured_frames.clear()
     state.document_lines.clear()
     state.multipart_bundle_state.clear()
+    state.headless_telemetry_session.clear()
     state.orchestration_state["character_tracking_mode"] = False
     state.orchestration_state["character_tracking_line"] = 0
     state.orchestration_state["offline_overlay_detected"] = False
@@ -110,6 +114,12 @@ def isolated_env(tmp_path):
         state.latest_telemetry.update(orig_tel)
         state.multipart_bundle_state.clear()
         state.multipart_bundle_state.update(orig_mp)
+        state.headless_telemetry_session.clear()
+        state.headless_telemetry_session.update(orig_headless)
+        state.project_diagnostics_trace.clear()
+        state.project_diagnostics_trace.update(orig_diag)
+        state.latest_alignment_status.clear()
+        state.latest_alignment_status.update(orig_align)
         state.capture_loop_running = orig_loop
 
 
@@ -489,7 +499,7 @@ def test_g3_to_g4_full_decoupled_reproduction_pipeline_e2e(isolated_env):
     expected_chars = len(code_body)
     synthetic_lines = [
         (1, "### 1. `src/math.ts`"),
-        (2, f'<!-- CODESCAN_FILE_START path="src/math.ts" type=".ts" size="{expected_bytes}" lines="2" chars="{expected_chars}" start_line="2" end_line="7" -->'),
+        (2, f'<!-- CODESCAN_FILE_START path="src/math.ts" type=".ts" size="{expected_bytes}" lines="2" chars="{expected_chars}" startLine="2" endLine="7" -->'),
         (3, "```ts"),
         (4, "export const sum = (a: number, b: number) => a + b;"),
         (5, "export default sum;"),

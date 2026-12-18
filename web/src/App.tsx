@@ -1106,6 +1106,35 @@ function AppContent() {
   const [loadingValidationProjectId, setLoadingValidationProjectId] = useState<string | null>(null);
   const validationFetchTsRef = useRef<Record<string, number>>({});
 
+  // Preserve freshly loaded per-attribute validation checks when a background
+  // /api/projects or /api/telemetry poll returns a summary codescan_index without them.
+  const mergePreservingCodescanChecks = useCallback(
+    (
+      prevIdx?: CodescanIndexEntry[] | null,
+      nextIdx?: CodescanIndexEntry[] | null
+    ): CodescanIndexEntry[] | undefined => {
+      if (!Array.isArray(nextIdx)) return Array.isArray(prevIdx) ? prevIdx : undefined;
+      if (!Array.isArray(prevIdx) || prevIdx.length === 0) return nextIdx;
+      const prevByKey = new Map<string, CodescanIndexEntry>();
+      for (const item of prevIdx) {
+        const key = String(item?.normalized_path || item?.path || '').toLowerCase();
+        if (key) prevByKey.set(key, item);
+      }
+      return nextIdx.map(item => {
+        const nextHasChecks = Boolean(item?.attribute_checks && Object.keys(item.attribute_checks).length > 0);
+        if (nextHasChecks) return item;
+        const key = String(item?.normalized_path || item?.path || '').toLowerCase();
+        const prevItem = key ? prevByKey.get(key) : undefined;
+        const prevHasChecks = Boolean(prevItem?.attribute_checks && Object.keys(prevItem.attribute_checks).length > 0);
+        if (prevHasChecks && prevItem) {
+          return { ...item, attribute_checks: prevItem.attribute_checks };
+        }
+        return item;
+      });
+    },
+    []
+  );
+
   const applyCodescanIndexUpdate = useCallback(
     (projectId: string, updatedIdx: CodescanIndexEntry[], updatedSum?: CodescanIndexSummary) => {
       setProjects(prev =>
@@ -1943,9 +1972,24 @@ function AppContent() {
           const pList = await projRes.json();
           if (Array.isArray(pList)) {
             const filtered = pList.filter((p: any) => p && !deletedProjectIdsRef.current.has(p.id));
-            setProjects(filtered);
+            setProjects(prevProjects => {
+              const prevById = new Map(prevProjects.map(pp => [pp.id, pp]));
+              return filtered.map((np: any) => {
+                const prevP = prevById.get(np.id);
+                if (!prevP?.codescan_index?.length) return np;
+                const mergedIdx = mergePreservingCodescanChecks(prevP.codescan_index, np.codescan_index);
+                return mergedIdx ? { ...np, codescan_index: mergedIdx } : np;
+              });
+            });
             const act = filtered.find((p: any) => p.is_active) || filtered[0] || null;
-            setActiveProject(act);
+            setActiveProject(prevAct => {
+              if (!act) return null;
+              if (prevAct && prevAct.id === act.id && prevAct.codescan_index?.length) {
+                const mergedIdx = mergePreservingCodescanChecks(prevAct.codescan_index, act.codescan_index);
+                return mergedIdx ? { ...act, codescan_index: mergedIdx } : act;
+              }
+              return act;
+            });
             if (!act) {
               setFrames([]);
               setDocumentData({ total_lines: 0, issue_count: 0, min_line: 0, max_line: 0, lines: [] });
@@ -2036,7 +2080,24 @@ function AppContent() {
         try {
           const telJson = await telRes.json();
           const telPayload = telJson?.telemetry ? telJson.telemetry : telJson;
-          if (telPayload) setTelemetry(telPayload);
+          if (telPayload) {
+            setTelemetry(prevTel => {
+              const prevPid = (prevTel as any)?.codescan_index_project_id;
+              const nextPid = (telPayload as any)?.codescan_index_project_id;
+              if (
+                Array.isArray((prevTel as any)?.codescan_index) &&
+                (prevTel as any).codescan_index.length > 0 &&
+                (!prevPid || !nextPid || prevPid === nextPid)
+              ) {
+                const mergedIdx = mergePreservingCodescanChecks(
+                  (prevTel as any).codescan_index,
+                  (telPayload as any).codescan_index
+                );
+                return mergedIdx ? { ...telPayload, codescan_index: mergedIdx } : telPayload;
+              }
+              return telPayload;
+            });
+          }
           if (typeof telJson?.capture_loop_running === 'boolean') {
             setIsCaptureLoopRunning(telJson.capture_loop_running);
           } else if (typeof telJson?.loop_diagnosis?.loop_running === 'boolean') {
