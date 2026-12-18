@@ -920,3 +920,47 @@ size="930569" 1ines="19308" chars="930569" startLine="3" endLine="19314" -->
                                 "coverage": 32000,
                                 "premium": 481.82
                             },
+                            {
+                                "coverage": 33000,
+                                "premium": 496.29
+                            },
+                            {
+                                "coverage": 34000,
+                                "premium": 510.76
+                            },
+                            {
+                                "coverage": 35000,
+                                "premium": 525.23
+                            },
+                            {
+                                "coverage": 36000,
+                                "premium": 539.7
+                            },
+                            {
+                                "coverage": 37000,
+                                "premium": 554.17
+                            },
+                            {
+                                "coverage": 38000,
+                                "premium": 568.64
+                            },
+                            {
+                                "coverage": 39000,
+                                "premium": 583.11
+                            },
+                            {
+                                "coverage": 40000,
+                                "premium": 597.58
+                            },
+                            {
+                                "coverage": 41000,
+                                "premium": 612.05
+                            },
+                            {
+                                "coverage": 42000,
+                                "premium": 626.52
+                            },
+                            {
+                                "coverage": 43000,
+                                "premium": 640.99
+                            },
