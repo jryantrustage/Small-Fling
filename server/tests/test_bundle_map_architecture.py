@@ -2197,6 +2197,59 @@ def test_hydrate_bundle_parts_in_sqlite_creates_missing_parts_and_preserves_acti
     assert (db.get_active_project() or {})["id"] == p1["id"]
 
 
+def test_teams_pin_update_to_1213_syncs_config_resets_guard_and_allows_entry(tmp_path, monkeypatch):
+    """
+    Verifies that updating the Teams PIN from 2992 to 1213 in Settings:
+      1. Syncs BOTH `config.DEVICE_PIN` and `config.TEAMS_PIN` and persists both to `config.json`
+      2. Resets any tripped `teams_pin_lockout_guard` on `POST /api/config`
+      3. Allows `PinCodeRequestedClassifier.fix()` to submit `1213` without hard-refusing it
+    """
+    import config
+    from fastapi.testclient import TestClient
+    import main as app_main
+    from classifiers.base import ClassifierContext
+    from classifiers.editor_classifiers import PinCodeRequestedClassifier
+    from services import adb_service as adb
+
+    tmp_cfg = tmp_path / "config.json"
+    monkeypatch.setattr(config, "CONFIG_FILE", tmp_cfg)
+    monkeypatch.setattr(config, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(config, "DEVICE_PIN", "2992")
+    monkeypatch.setattr(config, "TEAMS_PIN", "2992")
+    monkeypatch.setattr(config, "PHONE_UNLOCK_PIN", "1213")
+
+    # Trip lockout guard as if 2992 was rejected with wrongpin
+    adb._trip_teams_pin_lockout_guard("Teams PIN 2992 rejected (wrongpin)", outcome="failed_pin_rejected")
+    assert adb.get_teams_pin_lockout_guard()["locked"] is True
+
+    client = TestClient(app_main.app)
+    resp = client.post("/api/config", json={"device_pin": "1213", "teams_pin": "1213"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["device_pin"] == "1213"
+    assert body["teams_pin"] == "1213"
+    assert config.DEVICE_PIN == "1213"
+    assert config.TEAMS_PIN == "1213"
+    persisted = json.loads(tmp_cfg.read_text(encoding="utf-8"))
+    assert persisted["device_pin"] == "1213"
+    assert persisted["teams_pin"] == "1213"
+    assert adb.get_teams_pin_lockout_guard()["locked"] is False
+
+    # PinCodeRequestedClassifier must now accept 1213 when configured as Teams PIN
+    clf = PinCodeRequestedClassifier()
+    fix_res = asyncio.run(
+        clf.fix(
+            ClassifierContext(
+                serial="mock-pixel-8",
+                metadata={"mock_pin_requested": True, "force_enter_pin": True, "pin": "1213"},
+            )
+        )
+    )
+    assert fix_res.success is True
+    assert "1213" in fix_res.message
+
+
+
 
 
 

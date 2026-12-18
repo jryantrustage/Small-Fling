@@ -1850,10 +1850,13 @@ async def auto_handle_pin_authentication(
         to protect the user from a corporate account lockout.
     """
     import config
-    teams_pin_default = getattr(config, "TEAMS_PIN", None) or getattr(config, "DEVICE_PIN", "2992") or "2992"
-    phone_unlock_pin_val = getattr(config, "PHONE_UNLOCK_PIN", "1213") or "1213"
-    # STRICT TWO-PIN SEPARATION GUARD: Never allow Phone Unlock PIN (1213) to be entered into Teams PIN prompt!
-    if not pin or str(pin).strip() == str(phone_unlock_pin_val).strip():
+    teams_pin_default = str(getattr(config, "TEAMS_PIN", None) or getattr(config, "DEVICE_PIN", "1213") or "1213").strip()
+    phone_unlock_pin_val = str(getattr(config, "PHONE_UNLOCK_PIN", "1213") or "1213").strip()
+    # Two-PIN separation guard: if configured Teams PIN differs from Phone Unlock PIN, never submit Phone Unlock PIN to Teams;
+    # if the user explicitly configured Teams PIN to match (e.g., 1213), honor their configured Teams PIN!
+    if not pin:
+        active_pin = teams_pin_default
+    elif str(pin).strip() == phone_unlock_pin_val and teams_pin_default != phone_unlock_pin_val:
         active_pin = teams_pin_default
     else:
         active_pin = str(pin).strip()
@@ -1950,40 +1953,53 @@ async def auto_handle_pin_authentication(
     auth_eval = await detect_auth_screen_type(ser, ext_id, screen_img=screen_img)
     auth_type = auth_eval.get("auth_type", "none")
 
-    # 2b. If a PIN error / lockout warning is ALREADY visible on Phone or Desktop: TRIP GUARD & ABORT!
+    # 2b. If a PIN error / lockout warning is ALREADY visible on Phone or Desktop:
+    #     - On automatic attempts, TRIP GUARD & ABORT immediately to prevent lockout.
+    #     - On an explicit manual retry with `force=True` and `reset_lockout_guard=True` (e.g. after the user updated
+    #       their Teams PIN in Settings while "Wrong PIN" is still shown in the input box), proceed to enter the new PIN!
     if auth_type == "pin_error" or auth_eval.get("pin_error_detected"):
-        err_txt = str(auth_eval.get("error_text") or auth_eval.get("details") or "PIN error detected on screen")
-        tripped = _trip_teams_pin_lockout_guard(
-            reason=f"Existing PIN error / lockout warning detected on {auth_eval.get('display_target', 'device')}: {err_txt}",
-            outcome="failed_pin_rejected",
-            display_target=auth_eval.get("display_target"),
-            error_text=err_txt,
-        )
-        msg = f"Teams PIN error/lockout warning detected ({err_txt}). Auto-entry halted to prevent account lockout."
-        actions.append(msg)
-        try:
-            from services.state import ws_manager
-            await ws_manager.broadcast({
-                "type": "teams_pin_lockout_guard_triggered",
-                "message": msg,
+        if force and reset_lockout_guard:
+            auth_type = "pin"
+            auth_eval["auth_type"] = "pin"
+            auth_eval["pin_error_detected"] = False
+            if auth_eval.get("display_target") == "phone":
+                auth_eval["auth_subtype"] = "mam_pin_prompt_phone"
+            else:
+                auth_eval["auth_subtype"] = "mam_pin_prompt"
+            actions.append("Proceeding with explicit user-triggered Teams PIN retry after lockout guard reset")
+        else:
+            err_txt = str(auth_eval.get("error_text") or auth_eval.get("details") or "PIN error detected on screen")
+            tripped = _trip_teams_pin_lockout_guard(
+                reason=f"Existing PIN error / lockout warning detected on {auth_eval.get('display_target', 'device')}: {err_txt}",
+                outcome="failed_pin_rejected",
+                display_target=auth_eval.get("display_target"),
+                error_text=err_txt,
+            )
+            msg = f"Teams PIN error/lockout warning detected ({err_txt}). Auto-entry halted to prevent account lockout."
+            actions.append(msg)
+            try:
+                from services.state import ws_manager
+                await ws_manager.broadcast({
+                    "type": "teams_pin_lockout_guard_triggered",
+                    "message": msg,
+                    "guard_state": tripped,
+                    "details": auth_eval,
+                })
+            except Exception:
+                pass
+            return {
+                "status": "blocked_lockout_guard",
+                "auth_detected": True,
+                "auth_type": "pin_error",
+                "pin_submitted": False,
+                "verified_cleared": False,
+                "pin_sufficient": False,
+                "lockout_protected": True,
+                "keyguard_unlocked": keyguard_unlocked,
                 "guard_state": tripped,
-                "details": auth_eval,
-            })
-        except Exception:
-            pass
-        return {
-            "status": "blocked_lockout_guard",
-            "auth_detected": True,
-            "auth_type": "pin_error",
-            "pin_submitted": False,
-            "verified_cleared": False,
-            "pin_sufficient": False,
-            "lockout_protected": True,
-            "keyguard_unlocked": keyguard_unlocked,
-            "guard_state": tripped,
-            "message": msg,
-            "actions": actions,
-        }
+                "message": msg,
+                "actions": actions,
+            }
 
     # 3. If Username / Password / Account Chooser / MFA is detected: STRICTLY PROHIBIT PIN ENTRY!
     if auth_type == "username_password":
@@ -2252,9 +2268,12 @@ async def auto_handle_pin_authentication(
                     _frame_cache[(ser, "desktop")]["ts"] = 0.0
 
         # B2. Teams PIN Prompt on Desktop Display (#ext_id)
-        elif subtype == "mam_pin_prompt" and ext_id and ext_id > 0:
-            px, py = (int(pin_coords[0]), int(pin_coords[1])) if (pin_coords and len(pin_coords) >= 2) else (960, 635)
-            ox, oy = (int(ok_coords[0]), int(ok_coords[1])) if (ok_coords and len(ok_coords) >= 2) else (935, 725)
+        elif (subtype in ("mam_pin_prompt", "mam_pin_error_desktop") or (disp_target == "desktop" and force)) and ext_id and ext_id > 0:
+            dw, dh = await get_display_dimensions(ser, ext_id)
+            dw = dw if dw and dw > 0 else 1280
+            dh = dh if dh and dh > 0 else 1024
+            px, py = (int(pin_coords[0]), int(pin_coords[1])) if (pin_coords and len(pin_coords) >= 2) else (int(dw * 0.5), int(dh * 0.61))
+            ox, oy = (int(ok_coords[0]), int(ok_coords[1])) if (ok_coords and len(ok_coords) >= 2) else (int(dw * 0.5), int(dh * 0.69))
             _teams_pin_lockout_guard["attempts_this_incident"] = int(_teams_pin_lockout_guard.get("attempts_this_incident", 0)) + 1
             _teams_pin_lockout_guard["last_attempt_ts"] = datetime.now().isoformat()
             _teams_pin_lockout_guard["last_display_target"] = "desktop"
@@ -2266,9 +2285,10 @@ async def auto_handle_pin_authentication(
                 f"input -d {ext_id} text {active_pin}; "
                 f"sleep 0.2; "
                 f"input -d {ext_id} keyevent 66; "
+                f"sleep 0.15; "
                 f"input -d {ext_id} tap {ox} {oy}",
                 ser,
-                timeout=3.5
+                timeout=4.0
             )
             pin_submitted = True
             actions.append(f"Directed HID to desktop display #{ext_id} and submitted PIN {active_pin} [attempt 1/1] to verified Teams PIN prompt")

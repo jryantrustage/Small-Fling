@@ -30,7 +30,8 @@ if CONFIG_FILE.exists():
 
 _persisted_key = _persisted_cfg.get("api_key", "").strip()
 _persisted_auto_pin = _persisted_cfg.get("auto_enter_pin", False)
-_persisted_device_pin = _persisted_cfg.get("device_pin", "").strip()
+_persisted_teams_pin = (_persisted_cfg.get("teams_pin") or _persisted_cfg.get("device_pin") or "").strip()
+_persisted_phone_pin = (_persisted_cfg.get("phone_unlock_pin") or "").strip()
 
 GEMINI_API_KEY: str = os.environ.get("GEMINI_API_KEY", "").strip() or _persisted_key
 GEMINI_PRIMARY_MODEL: str = os.environ.get("GEMINI_PRIMARY_MODEL", "gemini-3.6-flash").strip()
@@ -48,12 +49,11 @@ CORS_ALLOWED_ORIGINS: List[str] = ["*"] if _cors == "*" else [o.strip() for o in
 TARGET_TOTAL_LINES: int = int(os.environ.get("TARGET_TOTAL_LINES", "9951"))
 ADB_PATH: str = os.environ.get("ADB_PATH", "adb").strip()
 # Automated PIN Entry:
-#   - PHONE_UNLOCK_PIN ("1213"): Strictly for unlocking the Android Phone OS Lockscreen (Display #0 Bouncer).
-#   - TEAMS_PIN / DEVICE_PIN ("2992"): Strictly for authenticating Microsoft Teams (MAM PIN prompt on Desktop Mode).
-#   NEVER mix these two PINs up!
+#   - PHONE_UNLOCK_PIN: Android Phone OS Lockscreen (Display #0 Bouncer)
+#   - TEAMS_PIN / DEVICE_PIN: Microsoft Teams / Intune MAM PIN prompt (Desktop Mode / Phone)
 AUTO_ENTER_PIN: bool = bool(_persisted_auto_pin if "auto_enter_pin" in _persisted_cfg else os.environ.get("AUTO_ENTER_PIN", "true").lower() in ("true", "1", "yes"))
-PHONE_UNLOCK_PIN: str = _persisted_cfg.get("phone_unlock_pin", "").strip() or os.environ.get("PHONE_UNLOCK_PIN", "").strip() or "1213"
-TEAMS_PIN: str = _persisted_device_pin or os.environ.get("TEAMS_PIN", "").strip() or os.environ.get("DEVICE_PIN", "").strip() or "2992"
+PHONE_UNLOCK_PIN: str = _persisted_phone_pin or os.environ.get("PHONE_UNLOCK_PIN", "").strip() or "1213"
+TEAMS_PIN: str = _persisted_teams_pin or os.environ.get("TEAMS_PIN", "").strip() or os.environ.get("DEVICE_PIN", "").strip() or "1213"
 DEVICE_PIN: str = TEAMS_PIN
 PACER_LINE_PITCH_PX: float = float(os.environ.get("PACER_LINE_PITCH_PX", "32.0"))
 PACER_AUTO_TUNE_FACTOR: float = float(os.environ.get("PACER_AUTO_TUNE_FACTOR", "1.0"))
@@ -66,30 +66,49 @@ OLLAMA_TIMEOUT: int = int(os.environ.get("OLLAMA_TIMEOUT", "180"))
 def set_api_key(new_key: str) -> None:
     update_config(api_key=new_key)
 
-def update_config(api_key: Optional[str] = None, auto_enter_pin: Optional[bool] = None, device_pin: Optional[str] = None) -> None:
-    global GEMINI_API_KEY, AUTO_ENTER_PIN, DEVICE_PIN
+def update_config(
+    api_key: Optional[str] = None,
+    auto_enter_pin: Optional[bool] = None,
+    device_pin: Optional[str] = None,
+    teams_pin: Optional[str] = None,
+    phone_unlock_pin: Optional[str] = None,
+) -> None:
+    global GEMINI_API_KEY, AUTO_ENTER_PIN, DEVICE_PIN, TEAMS_PIN, PHONE_UNLOCK_PIN
     if api_key is not None:
         GEMINI_API_KEY = api_key.strip()
     if auto_enter_pin is not None:
         AUTO_ENTER_PIN = bool(auto_enter_pin)
-    if device_pin is not None:
-        DEVICE_PIN = device_pin.strip()
-        os.environ["DEVICE_PIN"] = DEVICE_PIN
+    effective_teams_pin = teams_pin if teams_pin is not None else device_pin
+    if effective_teams_pin is not None:
+        clean_pin = effective_teams_pin.strip()
+        DEVICE_PIN = clean_pin
+        TEAMS_PIN = clean_pin
+        os.environ["DEVICE_PIN"] = clean_pin
+        os.environ["TEAMS_PIN"] = clean_pin
         try:
             env_path = PROJECT_ROOT / ".env"
             if env_path.exists():
                 env_txt = env_path.read_text(encoding="utf-8")
                 import re
                 if re.search(r"^DEVICE_PIN=", env_txt, flags=re.MULTILINE):
-                    env_txt = re.sub(r"^DEVICE_PIN=.*$", f"DEVICE_PIN={DEVICE_PIN}", env_txt, flags=re.MULTILINE)
-                    env_path.write_text(env_txt, encoding="utf-8")
+                    env_txt = re.sub(r"^DEVICE_PIN=.*$", f"DEVICE_PIN={clean_pin}", env_txt, flags=re.MULTILINE)
+                else:
+                    env_txt = env_txt.rstrip() + f"\nDEVICE_PIN={clean_pin}\n"
+                if re.search(r"^TEAMS_PIN=", env_txt, flags=re.MULTILINE):
+                    env_txt = re.sub(r"^TEAMS_PIN=.*$", f"TEAMS_PIN={clean_pin}", env_txt, flags=re.MULTILINE)
+                env_path.write_text(env_txt, encoding="utf-8")
         except Exception:
             pass
+    if phone_unlock_pin is not None and phone_unlock_pin.strip():
+        PHONE_UNLOCK_PIN = phone_unlock_pin.strip()
+        os.environ["PHONE_UNLOCK_PIN"] = PHONE_UNLOCK_PIN
     try:
         data = {
             "api_key": GEMINI_API_KEY,
             "auto_enter_pin": AUTO_ENTER_PIN,
-            "device_pin": DEVICE_PIN
+            "device_pin": DEVICE_PIN,
+            "teams_pin": TEAMS_PIN,
+            "phone_unlock_pin": PHONE_UNLOCK_PIN,
         }
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)

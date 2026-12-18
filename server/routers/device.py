@@ -836,14 +836,16 @@ async def auto_pin_endpoint(req: Request):
     except Exception: pass
     serial = data.get("serial")
     disp_id = data.get("display_id")
-    pin = data.get("pin")
+    pin = data.get("pin") or getattr(config, "TEAMS_PIN", None) or getattr(config, "DEVICE_PIN", "1213")
     force = bool(data.get("force", True))
+    reset_lockout_guard = bool(data.get("reset_lockout_guard", False))
     target_display = data.get("target_display") or data.get("mode")
     res = await adb.auto_handle_pin_authentication(
         serial=serial,
         ext_display_id=disp_id,
         pin=pin,
         force=force,
+        reset_lockout_guard=reset_lockout_guard,
         target_display=target_display,
     )
     return {"status": "ok", "details": res}
@@ -996,11 +998,13 @@ async def phone_keypad_endpoint(req: Request):
             adb._frame_cache[(ser, "phone")]["ts"] = 0.0
         return {"status": "ok", "target": "phone", "display_id": 0, "action": action, "details": res}
 
-    if action == "teams_pin_2992":
+    if action in ("teams_pin_2992", "teams_pin"):
+        eff_teams_pin = str(data.get("pin") or getattr(config, "TEAMS_PIN", None) or getattr(config, "DEVICE_PIN", "1213") or "1213").strip()
         res = await adb.auto_handle_pin_authentication(
             serial=ser,
-            pin="2992",
+            pin=eff_teams_pin,
             force=True,
+            reset_lockout_guard=bool(data.get("reset_lockout_guard", True)),
             target_display="phone",
         )
         if (ser, "phone") in adb._frame_cache:

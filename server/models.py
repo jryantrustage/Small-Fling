@@ -90,6 +90,8 @@ class ConfigRequest(BaseModel):
     gemini_api_key: Optional[str] = None
     auto_enter_pin: Optional[bool] = None
     device_pin: Optional[str] = None
+    teams_pin: Optional[str] = None
+    phone_unlock_pin: Optional[str] = None
 
 class LineEditRequest(BaseModel):
     text: str

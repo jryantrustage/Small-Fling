@@ -259,23 +259,35 @@ async def get_config():
         "api_key_preview": config.get_api_key_preview(),
         "auto_enter_pin": config.AUTO_ENTER_PIN,
         "device_pin_configured": bool(config.DEVICE_PIN),
-        "device_pin": config.DEVICE_PIN
+        "device_pin": config.DEVICE_PIN,
+        "teams_pin": config.TEAMS_PIN,
+        "phone_unlock_pin": config.PHONE_UNLOCK_PIN,
     }
 
 @app.post("/api/config")
 async def set_config(req: ConfigRequest):
     key = req.api_key if req.api_key is not None else req.gemini_api_key
+    new_teams_pin = req.teams_pin if req.teams_pin is not None else req.device_pin
     config.update_config(
         api_key=key,
         auto_enter_pin=req.auto_enter_pin,
-        device_pin=req.device_pin
+        device_pin=new_teams_pin,
+        teams_pin=new_teams_pin,
+        phone_unlock_pin=req.phone_unlock_pin,
     )
+    if new_teams_pin is not None and new_teams_pin.strip():
+        try:
+            from services.adb_service import reset_teams_pin_lockout_guard
+            reset_teams_pin_lockout_guard("Teams PIN updated in Settings")
+        except Exception:
+            pass
     if key is not None:
         ocr_svc.sync_pipeline_mode_with_keys()
     await state.ws_manager.broadcast({
         "type": "config_updated",
         "auto_enter_pin": config.AUTO_ENTER_PIN,
         "device_pin": config.DEVICE_PIN,
+        "teams_pin": config.TEAMS_PIN,
         "pipeline_mode": ocr_svc.active_pipeline_mode,
         "mode": ocr_svc.active_pipeline_mode,
         "model_target": ocr_svc.active_model_target,
@@ -287,7 +299,8 @@ async def set_config(req: ConfigRequest):
         "status": "success",
         "message": "Configuration updated.",
         "auto_enter_pin": config.AUTO_ENTER_PIN,
-        "device_pin": config.DEVICE_PIN
+        "device_pin": config.DEVICE_PIN,
+        "teams_pin": config.TEAMS_PIN,
     }
 
 @app.post("/api/security/enter-pin")
@@ -296,11 +309,22 @@ async def manual_enter_pin(payload: Optional[Dict[str, Any]] = None):
     Explicitly dispatches one-shot PIN entry on the device under manual user control.
     Prevents account lockouts by ensuring user observes and confirms the action.
     """
-    serial = (payload or {}).get("serial")
+    body = payload or {}
+    serial = body.get("serial")
+    explicit_pin = str(body.get("pin") or "").strip()
+    if explicit_pin:
+        config.update_config(device_pin=explicit_pin, teams_pin=explicit_pin)
     from classifiers.base import ClassifierContext
     from classifiers.editor_classifiers import PinCodeRequestedClassifier
     classifier = PinCodeRequestedClassifier()
-    ctx = ClassifierContext(serial=serial)
+    ctx = ClassifierContext(
+        serial=serial,
+        metadata={
+            "force_enter_pin": True,
+            "reset_lockout_guard": bool(body.get("reset_lockout_guard", True)),
+            "pin": explicit_pin or config.TEAMS_PIN or config.DEVICE_PIN,
+        },
+    )
     fix_res = await classifier.fix(ctx)
     await state.ws_manager.broadcast({
         "type": "pin_entry_executed",

@@ -232,7 +232,9 @@ function AppContent() {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [apiKeyConfigured, setApiKeyConfigured] = useState(false);
   const [autoEnterPin, setAutoEnterPin] = useState(false);
-  const [devicePinInput, setDevicePinInput] = useState('2992');
+  const [savedDevicePin, setSavedDevicePin] = useState('1213');
+  const [devicePinInput, setDevicePinInput] = useState('1213');
+  const isPinDirtyRef = useRef<boolean>(false);
   const [showPinPassword, setShowPinPassword] = useState(false);
   const [isSavingPin, setIsSavingPin] = useState(false);
   const [isCheckingPinPrompt, setIsCheckingPinPrompt] = useState(false);
@@ -1966,7 +1968,14 @@ function AppContent() {
           const c = await cfgRes.json();
           setApiKeyConfigured(Boolean(c.api_key_configured ?? c.gemini_api_key_configured));
           if (typeof c.auto_enter_pin === 'boolean') setAutoEnterPin(c.auto_enter_pin);
-          if (c.device_pin) setDevicePinInput(c.device_pin);
+          const srvPin = String(c.teams_pin || c.device_pin || '').trim();
+          if (srvPin) {
+            setSavedDevicePin(srvPin);
+            // Never clobber the user's in-progress draft inside the Settings PIN input while typing/unsaved!
+            if (!isPinDirtyRef.current && document.activeElement?.id !== 'device-pin-input') {
+              setDevicePinInput(srvPin);
+            }
+          }
         } catch {}
       }
       if (modeRes?.ok) { try { const m = await modeRes.json(); setPipelineMode(m.pipeline_mode); } catch {} }
@@ -3782,7 +3791,13 @@ function AppContent() {
             }
           } else if (msg.type === 'config_updated') {
             if (typeof msg.auto_enter_pin === 'boolean') setAutoEnterPin(msg.auto_enter_pin);
-            if (msg.device_pin) setDevicePinInput(msg.device_pin);
+            const srvPin = String(msg.teams_pin || msg.device_pin || '').trim();
+            if (srvPin) {
+              setSavedDevicePin(srvPin);
+              if (!isPinDirtyRef.current && document.activeElement?.id !== 'device-pin-input') {
+                setDevicePinInput(srvPin);
+              }
+            }
           } else if (msg.type === 'pin_entry_executed') {
             setManualPinFeedback({
               success: Boolean(msg.success),
@@ -3915,13 +3930,18 @@ function AppContent() {
       const res = await api('/api/config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ device_pin: pin })
+        body: JSON.stringify({ device_pin: pin, teams_pin: pin })
       });
       if (res.ok) {
-        addTelemetryEvent('SYSTEM', 'Device PIN updated in secure configuration ✔', undefined, 'system');
+        const saved = await res.json().catch(() => ({}));
+        const nextPin = String(saved.teams_pin || saved.device_pin || pin).trim();
+        isPinDirtyRef.current = false;
+        setSavedDevicePin(nextPin);
+        setDevicePinInput(nextPin);
+        addTelemetryEvent('SYSTEM', `Teams PIN updated to ${nextPin} in secure configuration ✔`, undefined, 'system');
         setManualPinFeedback({
           success: true,
-          message: 'PIN successfully saved to server config and .env',
+          message: `Teams PIN (${nextPin}) saved to server config & .env (lockout guard reset)`,
           timestamp: Date.now()
         });
       } else {
@@ -3960,10 +3980,15 @@ function AppContent() {
     setManualPinFeedback(null);
     try {
       const activeSer = deviceInfo?.active_serial || deviceInfo?.target_serial;
+      const pinToUse = devicePinInput.trim() || undefined;
       const res = await api('/api/security/enter-pin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ serial: activeSer })
+        body: JSON.stringify({
+          serial: activeSer,
+          pin: pinToUse,
+          reset_lockout_guard: true,
+        })
       });
       const d = await res.json();
       setManualPinFeedback({
@@ -5804,53 +5829,39 @@ function AppContent() {
                           type="button"
                           className="ui-icon-btn"
                           onClick={async () => {
+                            const effTeamsPin = (devicePinInput || '1213').trim();
                             try {
                               const res = await fetch(`${API_BASE}/api/device/auto-pin`, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({
                                   serial: deviceInfo?.active_serial,
-                                  pin: '2992',
+                                  pin: effTeamsPin,
                                   force: true,
+                                  reset_lockout_guard: true,
                                   target_display: liveMode,
                                 }),
                               });
                               const data = await res.json().catch(() => null);
-                              if (liveMode === 'phone' && (!data || !data.authenticated)) {
-                                const kpRes = await fetch(`${API_BASE}/api/device/phone-keypad`, {
+                              if (liveMode === 'phone' && (!data || !data.details?.verified_cleared)) {
+                                await fetch(`${API_BASE}/api/device/phone-keypad`, {
                                   method: 'POST',
                                   headers: { 'Content-Type': 'application/json' },
                                   body: JSON.stringify({
-                                    action: 'teams_pin_2992',
+                                    action: 'teams_pin',
+                                    pin: effTeamsPin,
+                                    reset_lockout_guard: true,
                                     serial: deviceInfo?.active_serial,
                                   }),
                                 });
-                                if (kpRes.status === 404) {
-                                  const taps: Array<[number, number]> = [
-                                    [0.500, 0.396],
-                                    [0.500, 0.665],
-                                    [0.735, 0.810],
-                                    [0.735, 0.810],
-                                    [0.500, 0.665],
-                                    [0.735, 0.885],
-                                    [0.500, 0.458],
-                                  ];
-                                  for (const [nx, ny] of taps) {
-                                    await fetch(`${API_BASE}/api/device/phone-tap`, {
-                                      method: 'POST',
-                                      headers: { 'Content-Type': 'application/json' },
-                                      body: JSON.stringify({ norm_x: nx, norm_y: ny, serial: deviceInfo?.active_serial }),
-                                    });
-                                  }
-                                }
                               }
                               setStreamKey(Date.now());
                             } catch {}
                           }}
-                          title="Authenticate Microsoft Teams Passcode using Teams PIN 2992 (Dismisses biometric prompt -> enters 2992 on Teams PIN screen)"
+                          title={`Authenticate Microsoft Teams Passcode using configured Teams PIN (${devicePinInput || '1213'})`}
                           style={{ height: '22px', fontSize: '10px', color: '#fbbf24' }}
                         >
-                          Teams PIN (2992)
+                          Teams PIN ({devicePinInput || '1213'})
                         </button>
                       </div>
 
@@ -6682,7 +6693,11 @@ function AppContent() {
         <Modal
           title="Studio Settings"
           width={settingsTab === 'device' ? "720px" : "560px"}
-          onClose={() => setShowConfigModal(false)}
+          onClose={() => {
+            isPinDirtyRef.current = false;
+            setDevicePinInput(savedDevicePin);
+            setShowConfigModal(false);
+          }}
           onConfirm={settingsTab === 'secrets' ? handleSaveApiKey : undefined}
           confirmText={settingsTab === 'secrets' ? "Save Key" : undefined}
         >
@@ -7238,7 +7253,7 @@ function AppContent() {
                 </div>
                 <p style={{ fontSize: '11px', color: '#c9d1d9', margin: 0, lineHeight: 1.45 }}>
                   {autoEnterPin
-                    ? 'Autonomous PIN entry is enabled. The pipeline will automatically type and submit your configured PIN (1213) whenever Intune/MAM or device prompts appear.'
+                    ? `Autonomous PIN entry is enabled. The pipeline will automatically type and submit your configured PIN (${savedDevicePin || devicePinInput || '1213'}) whenever Intune/MAM or device prompts appear.`
                     : 'To prevent Okta Authenticator 2FA resets and corporate account lockouts from failed attempts, Small-Fling will NOT enter the PIN automatically without your permission. You can observe the screen and trigger PIN entry manually below.'}
                 </p>
               </div>
@@ -7317,7 +7332,16 @@ function AppContent() {
                       className="modal-input"
                       style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: '13px', letterSpacing: '2px', paddingRight: '36px' }}
                       value={devicePinInput}
-                      onChange={e => setDevicePinInput(e.target.value)}
+                      onChange={e => {
+                        isPinDirtyRef.current = true;
+                        setDevicePinInput(e.target.value);
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && devicePinInput.trim() && !isSavingPin) {
+                          e.preventDefault();
+                          handleSaveDevicePin();
+                        }
+                      }}
                     />
                     <button
                       type="button"

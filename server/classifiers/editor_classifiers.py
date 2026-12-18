@@ -1199,9 +1199,15 @@ class PinCodeRequestedClassifier(BaseClassifier):
         )
 
     async def fix(self, context: ClassifierContext) -> FixResult:
-        pin = str(getattr(config, "DEVICE_PIN", "2992") or "2992").strip()
+        pin = str(
+            context.metadata.get("pin")
+            or getattr(config, "TEAMS_PIN", None)
+            or getattr(config, "DEVICE_PIN", "1213")
+            or "1213"
+        ).strip()
         auto_pin_enabled = getattr(config, "AUTO_ENTER_PIN", False)
         force_entry = bool(context.metadata.get("force_enter_pin", False))
+        reset_guard = bool(context.metadata.get("reset_lockout_guard", False))
 
         # Check mock hook for username/password prompt
         if context.metadata.get("mock_username_password_requested"):
@@ -1213,13 +1219,15 @@ class PinCodeRequestedClassifier(BaseClassifier):
                 metadata={"blocked_by_credential_presence": True}
             )
 
-        # SAFETY LOCK: Never send Phone Unlock PIN (1213) to Teams Passcode prompt (2992)
-        if pin == "1213":
+        # SAFETY LOCK: Only block mismatched Phone Unlock PIN if the user's configured Teams PIN is different
+        configured_teams_pin = str(getattr(config, "TEAMS_PIN", None) or getattr(config, "DEVICE_PIN", "") or "").strip()
+        configured_phone_pin = str(getattr(config, "PHONE_UNLOCK_PIN", "1213") or "1213").strip()
+        if configured_teams_pin and configured_teams_pin != configured_phone_pin and pin == configured_phone_pin:
             return FixResult(
                 classifier_id=self.id,
                 success=False,
-                message="Refused to submit Phone Unlock PIN (1213) to Teams Desktop passcode prompt; expected Teams Passcode (2992).",
-                actions_taken=["Blocked mismatched PIN (1213) on Teams Desktop prompt"],
+                message=f"Refused to submit Phone Unlock PIN ({configured_phone_pin}) to Teams Desktop passcode prompt; expected configured Teams Passcode ({configured_teams_pin}).",
+                actions_taken=[f"Blocked mismatched PIN ({configured_phone_pin}) on Teams Desktop prompt"],
                 metadata={"blocked_mismatched_pin": True}
             )
 
@@ -1263,6 +1271,7 @@ class PinCodeRequestedClassifier(BaseClassifier):
             ext_display_id=disp_id,
             pin=pin,
             force=force_entry,
+            reset_lockout_guard=reset_guard,
             screen_img=_get_cv_img(context),
         )
         actions = pin_res.get("actions", [])

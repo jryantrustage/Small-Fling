@@ -319,7 +319,7 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
   }, [effectiveLiveMode, baseW, baseH, viewMode, deviceInfo?.active_serial, onRefreshStream, triggerPhoneRealtimeRefresh]);
 
   const handleSendPhoneKeypad = useCallback(async (
-    payload: { action?: string; key?: string; text?: string; submit_enter?: boolean; focus_pin_box?: boolean; tap_ok?: boolean },
+    payload: { action?: string; key?: string; text?: string; pin?: string; submit_enter?: boolean; focus_pin_box?: boolean; tap_ok?: boolean; reset_lockout_guard?: boolean },
     statusLabel: string
   ) => {
     setIsSendingPhoneKey(true);
@@ -354,11 +354,14 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
             body: JSON.stringify({ serial: deviceInfo?.active_serial, pin: '1213' }),
           });
           setPhoneKeypadStatus(`${statusLabel} ✔`);
-        } else if (payload.action === 'teams_pin_2992') {
+        } else if (payload.action === 'teams_pin_2992' || payload.action === 'teams_pin') {
           await tapNormPhone(0.500, 0.396);
-          for (const d of ['2', '9', '9', '2']) {
-            const [kx, ky] = keyCoords[d];
-            await tapNormPhone(kx, ky);
+          const fallbackDigits = String(payload.pin || '1213').split('');
+          for (const d of fallbackDigits) {
+            if (keyCoords[d]) {
+              const [kx, ky] = keyCoords[d];
+              await tapNormPhone(kx, ky);
+            }
           }
           await tapNormPhone(0.735, 0.885);
           await tapNormPhone(0.500, 0.458);
@@ -1075,17 +1078,17 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                 type="button"
                 disabled={isSendingPhoneKey}
                 onClick={() => {
-                  setPhoneDigitsBuffer('2992');
+                  setPhoneDigitsBuffer('••••');
                   handleSendPhoneKeypad(
-                    { action: 'teams_pin_2992' },
-                    'Sending Teams PIN (2992) + Enter to Phone #0...'
+                    { action: 'teams_pin', reset_lockout_guard: true },
+                    'Sending configured Teams PIN + Enter to Phone #0...'
                   );
                 }}
                 className="btn btn-outline btn-sm"
                 style={{ width: '100%', justifyContent: 'center', fontFamily: 'var(--font-mono)', fontSize: '10px', color: '#fbbf24', borderColor: 'rgba(234, 179, 8, 0.4)', background: 'var(--color-warning-soft)' }}
-                title="Focuses the Teams PIN box on Phone Display #0, enters 2992, and submits with Enter + OK"
+                title="Focuses the Teams PIN box on Phone Display #0, enters the configured Teams PIN, and submits with Enter + OK"
               >
-                Teams PIN (2992) + Enter
+                Teams PIN + Enter
               </button>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px' }}>
