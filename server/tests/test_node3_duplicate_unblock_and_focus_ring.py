@@ -460,8 +460,25 @@ def test_capture_loop_bounds_repeated_duplicate_blocks_even_if_node_t_claims_rec
 
     async def _run():
         state.capture_loop_running = True
-        with patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="pixel_8_live")), \
+        state.latest_telemetry["target_total_lines"] = 1000
+        state.dag_state.setdefault("groups", {}).setdefault("initialize", {})["status"] = "completed"
+        state.dag_state.setdefault("nodes", {}).setdefault("init_end", {})["total_lines"] = 1000
+        state.dag_state.setdefault("nodes", {}).setdefault("reset_home", {})["verified"] = True
+        fake_env = AsyncMock(return_value={"status": "success", "serial": "pixel_8_live", "display_id": 10})
+        orig_get_orch_attr = dh._get_orch_attr
+
+        def _hermetic_orch_attr(name, default=None):
+            if name == "resolve_and_enforce_dag_device_environment":
+                return fake_env
+            return orig_get_orch_attr(name, default)
+
+        with patch.object(dh, "_get_orch_attr", side_effect=_hermetic_orch_attr), \
+             patch.object(dh, "resolve_and_enforce_dag_device_environment", fake_env), \
+             patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="pixel_8_live")), \
              patch.object(dh, "detect_external_display_id", AsyncMock(return_value=10)), \
+             patch.object(dh, "assert_markdown_open", AsyncMock(return_value=(True, 10, ""))), \
+             patch.object(dh, "capture_external_screenshot", AsyncMock(return_value=b"")), \
+             patch.object(dh, "align_viewport_for_auto_resume", AsyncMock(return_value={"status": "success", "expected_top": 21, "actual_top": 21})), \
              patch.object(dh, "execute_dag_group_capture_markdown", side_effect=fake_capture_cycle), \
              patch.object(dh, "_run_node_safe", side_effect=fake_run_node_safe), \
              patch.object(dh, "emit_dag_telemetry_event", AsyncMock(return_value=None)), \
