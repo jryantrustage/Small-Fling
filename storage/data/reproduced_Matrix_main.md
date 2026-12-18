@@ -898,3 +898,25 @@ size="930569" 1ines="19308" chars="930569" startLine="3" endLine="19314" -->
                             },
                             {
                                 "coverage": 27000,
+                                "premium": 409.48
+                            },
+                            {
+                                "coverage": 28000,
+                                "premium": 423.95
+                            },
+                            {
+                                "coverage": 29000,
+                                "premium": 438.42
+                            },
+                            {
+                                "coverage": 30000,
+                                "premium": 452.89
+                            },
+                            {
+                                "coverage": 31000,
+                                "premium": 467.36
+                            },
+                            {
+                                "coverage": 32000,
+                                "premium": 481.82
+                            },

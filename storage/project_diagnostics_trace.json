@@ -7,10 +7,10 @@
   "first_line_acquired_at_iso": "2026-12-18T13:37:38.134048",
   "first_line_acquired_at_ms": 1797629858134,
   "first_frame_id": "frame_00001_00020_20261218_133738_134",
-  "last_line_acquired_at_iso": "2026-12-18T14:05:59.620000",
-  "last_line_acquired_at_ms": 1797631559620,
-  "last_frame_id": "frame_00879_00900_20261218_140520_351",
-  "highest_line_acquired": 900,
+  "last_line_acquired_at_iso": "2026-12-18T14:06:27.193000",
+  "last_line_acquired_at_ms": 1797631587193,
+  "last_frame_id": "frame_00901_00922_20261218_140605_210",
+  "highest_line_acquired": 922,
   "completed_at_iso": null,
   "completed_at_ms": null,
   "is_completed": false,
@@ -22,7 +22,7 @@
   "total_manual_restarts": 0,
   "total_auto_recoveries": 0,
   "total_downtime_ms": 0,
-  "backfilled_up_to_frame_count": 41,
+  "backfilled_up_to_frame_count": 42,
   "metadata_driver_active": true,
   "bundle_metadata_driver": {
     "is_multipart": true,
@@ -39,11 +39,11 @@
     "bundle_files_captured": 1,
     "total_bundle_size_kb": 5606.77,
     "total_bundle_size_bytes": 5741332,
-    "bundle_size_kb_captured": 234.69,
+    "bundle_size_kb_captured": 235.59,
     "total_bundle_lines": 128821,
-    "bundle_lines_captured": 7079,
+    "bundle_lines_captured": 7101,
     "total_bundle_chars": 5617159,
-    "bundle_chars_captured": 240316,
+    "bundle_chars_captured": 241206,
     "overall_progress_pct": 5.5,
     "parts_overview": [
       {
@@ -71,14 +71,14 @@
         "files_in_part": 1,
         "files_captured": 1,
         "part_size_kb": 908.76,
-        "size_kb_captured": 36.4,
+        "size_kb_captured": 37.3,
         "declared_lines": 19308,
-        "captured_lines": 922,
+        "captured_lines": 944,
         "declared_chars": 930569,
-        "chars_captured": 37288,
+        "chars_captured": 38178,
         "status": "active",
         "header_verified": true,
-        "progress_pct": 4.8
+        "progress_pct": 4.9
       },
       {
         "part_number": 3,
@@ -185,12 +185,12 @@
     ],
     "process_accuracy": {
       "capture_accuracy_pct": 94.0,
-      "ocr_accuracy_pct": 94.67,
+      "ocr_accuracy_pct": 94.68,
       "position_accuracy_pct": 100.0,
       "assembly_accuracy_pct": 77.5,
-      "overall_accuracy_pct": 92.13
+      "overall_accuracy_pct": 92.14
     },
-    "updated_at_iso": "2026-12-18T14:06:15.597014"
+    "updated_at_iso": "2026-12-18T14:06:42.095191"
   },
   "part_metadata_driver": {
     "has_part_header": true,
@@ -213,24 +213,24 @@
     "source": "bundle_map",
     "actual_files_in_part": 1,
     "files_in_part_matches": true,
-    "actual_part_size_kb": 36.4,
-    "actual_part_size_bytes": 37290,
-    "part_size_delta_kb": -872.36,
-    "actual_lines": 922,
-    "lines_delta": -18394,
+    "actual_part_size_kb": 37.3,
+    "actual_part_size_bytes": 38180,
+    "part_size_delta_kb": -871.46,
+    "actual_lines": 944,
+    "lines_delta": -18372,
     "lines_matches": false,
-    "actual_chars": 37288,
-    "chars_delta": -893281,
+    "actual_chars": 38178,
+    "chars_delta": -892391,
     "chars_matches": false,
-    "overall_ocr_accuracy_pct": 94.67,
+    "overall_ocr_accuracy_pct": 94.68,
     "process_accuracy": {
       "capture_accuracy_pct": 94.0,
-      "ocr_accuracy_pct": 94.67,
+      "ocr_accuracy_pct": 94.68,
       "position_accuracy_pct": 100.0,
       "assembly_accuracy_pct": 77.5,
-      "overall_accuracy_pct": 92.13
+      "overall_accuracy_pct": 92.14
     },
-    "updated_at_iso": "2026-12-18T14:06:15.597002"
+    "updated_at_iso": "2026-12-18T14:06:42.095180"
   },
   "codescan_start_traces": [
     {
@@ -260,28 +260,28 @@
       "source_node": "local_ai_ocr",
       "detected_at_iso": "2026-12-18T13:38:23.759346",
       "detected_at_ms": 1797629903759,
-      "updated_at_iso": "2026-12-18T14:06:15.597019",
+      "updated_at_iso": "2026-12-18T14:06:42.095197",
       "status": "scanning_active",
-      "actual_size": 37180,
-      "actual_lines": 919,
-      "actual_chars": 37180,
+      "actual_size": 38070,
+      "actual_lines": 941,
+      "actual_chars": 38070,
       "markers_paired": false,
       "all_metrics_match": false,
       "process_accuracy": {
         "capture_accuracy_pct": 94.0,
-        "ocr_accuracy_pct": 94.67,
+        "ocr_accuracy_pct": 94.68,
         "position_accuracy_pct": 100.0,
         "assembly_accuracy_pct": 77.5,
-        "overall_accuracy_pct": 92.13,
-        "scan_progress_pct": 4.8
+        "overall_accuracy_pct": 92.14,
+        "scan_progress_pct": 4.9
       },
-      "size_delta": -893389,
+      "size_delta": -892499,
       "size_matches": false,
-      "line_count_delta": -18389,
+      "line_count_delta": -18367,
       "lines_matches": false,
       "chars_delta": 0,
       "chars_matches": false,
-      "end_md_line": 922,
+      "end_md_line": 944,
       "source_frame_ids": [
         "frame_00001_00020_20261218_133738_134",
         "frame_00021_00042_20261218_133859_796",
@@ -324,7 +324,8 @@
         "frame_00835_00856_20261218_140353_215",
         "frame_00857_00878_20261218_140430_788",
         "frame_00879_00900_20261218_140520_351",
-        "frame_00901_00922_20261218_140605_210"
+        "frame_00901_00922_20261218_140605_210",
+        "frame_00923_00944_20261218_140632_465"
       ]
     }
   ],
@@ -336,33 +337,33 @@
     "short_name": "mockQuote.json",
     "type": ".json",
     "expected_size": 930569,
-    "actual_size": 37180,
-    "size_delta": -893389,
+    "actual_size": 38070,
+    "size_delta": -892499,
     "size_matches": false,
     "expected_lines": 19308,
-    "actual_lines": 919,
-    "line_count_delta": -18389,
+    "actual_lines": 941,
+    "line_count_delta": -18367,
     "lines_matches": false,
     "expected_chars": 0,
-    "actual_chars": 37180,
+    "actual_chars": 38070,
     "chars_delta": 0,
     "chars_matches": false,
     "markers_paired": false,
     "all_metrics_match": false,
-    "distinct_accuracy_pct": 94.67,
-    "scan_progress_pct": 4.8,
+    "distinct_accuracy_pct": 94.68,
+    "scan_progress_pct": 4.9,
     "process_accuracy": {
       "capture_accuracy_pct": 94.0,
-      "ocr_accuracy_pct": 94.67,
+      "ocr_accuracy_pct": 94.68,
       "position_accuracy_pct": 100.0,
       "assembly_accuracy_pct": 77.5,
-      "overall_accuracy_pct": 92.13,
-      "scan_progress_pct": 4.8
+      "overall_accuracy_pct": 92.14,
+      "scan_progress_pct": 4.9
     },
     "lifecycle_status": "scanning_active",
     "tag_start_md_line": 3,
     "start_md_line": 3,
-    "end_md_line": 922,
+    "end_md_line": 944,
     "source_frame_ids": [
       "frame_00001_00020_20261218_133738_134",
       "frame_00021_00042_20261218_133859_796",
@@ -405,21 +406,22 @@
       "frame_00835_00856_20261218_140353_215",
       "frame_00857_00878_20261218_140430_788",
       "frame_00879_00900_20261218_140520_351",
-      "frame_00901_00922_20261218_140605_210"
+      "frame_00901_00922_20261218_140605_210",
+      "frame_00923_00944_20261218_140632_465"
     ],
     "mismatch_reasons": [
       "missing CODESCAN_FILE_END marker",
       "incomplete CODESCAN_FILE_START attributes",
-      "size mismatch (37180 vs 930569, -893389B)",
-      "lines mismatch (919 vs 19308, -18389)"
+      "size mismatch (38070 vs 930569, -892499B)",
+      "lines mismatch (941 vs 19308, -18367)"
     ]
   },
   "process_accuracy": {
     "capture_accuracy_pct": 94.0,
-    "ocr_accuracy_pct": 94.67,
+    "ocr_accuracy_pct": 94.68,
     "position_accuracy_pct": 100.0,
     "assembly_accuracy_pct": 77.5,
-    "overall_accuracy_pct": 92.13
+    "overall_accuracy_pct": 92.14
   },
   "stop_and_restart_log": [
     {
@@ -4701,6 +4703,130 @@
         "verification_trigger": 2910,
         "document_assemble": 43
       }
+    },
+    {
+      "loop_index": 42,
+      "loop_id": "loop_0042_20261218_140601",
+      "page_index": 42,
+      "frame_id": "frame_00901_00922_20261218_140605_210",
+      "top_line": 901,
+      "bottom_line": 922,
+      "target_next_top": 923,
+      "extracted_lines": 22,
+      "started_at_iso": "2026-12-18T14:06:01.184000",
+      "started_at_ms": 1797631561184,
+      "finished_at_iso": "2026-12-18T14:06:27.193000",
+      "finished_at_ms": 1797631587193,
+      "duration_ms": 26008,
+      "duration_formatted": "26.0s",
+      "status": "success",
+      "failed_node": null,
+      "error_reason": null,
+      "recovery_applied": null,
+      "arrows_pressed": 22,
+      "codescan_starts_in_page": [],
+      "active_codescan_file": {
+        "index": 1,
+        "total_in_part": 1,
+        "path": "DIxuI/src/components/atoms/EditCoverageModal/__test__/mockQuote.json",
+        "normalized_path": "DIxuI/src/components/atoms/EditCoverageModal/__test__/mockQuote.json",
+        "short_name": "mockQuote.json",
+        "type": ".json",
+        "expected_size": 930569,
+        "actual_size": 37180,
+        "size_delta": -893389,
+        "size_matches": false,
+        "expected_lines": 19308,
+        "actual_lines": 919,
+        "line_count_delta": -18389,
+        "lines_matches": false,
+        "expected_chars": 0,
+        "actual_chars": 37180,
+        "chars_delta": 0,
+        "chars_matches": false,
+        "markers_paired": false,
+        "all_metrics_match": false,
+        "distinct_accuracy_pct": 94.67,
+        "scan_progress_pct": 4.8,
+        "process_accuracy": {
+          "capture_accuracy_pct": 94.0,
+          "ocr_accuracy_pct": 94.67,
+          "position_accuracy_pct": 100.0,
+          "assembly_accuracy_pct": 77.5,
+          "overall_accuracy_pct": 92.13,
+          "scan_progress_pct": 4.8
+        },
+        "lifecycle_status": "scanning_active",
+        "tag_start_md_line": 3,
+        "start_md_line": 3,
+        "end_md_line": 922,
+        "source_frame_ids": [
+          "frame_00001_00020_20261218_133738_134",
+          "frame_00021_00042_20261218_133859_796",
+          "frame_00043_00064_20261218_133954_423",
+          "frame_00065_00086_20261218_134037_290",
+          "frame_00087_00108_20261218_134116_995",
+          "frame_00109_00130_20261218_134203_228",
+          "frame_00131_00152_20261218_134246_810",
+          "frame_00153_00174_20261218_134325_849",
+          "frame_00175_00196_20261218_134406_335",
+          "frame_00197_00218_20261218_134445_393",
+          "frame_00219_00240_20261218_134526_393",
+          "frame_00241_00262_20261218_134604_862",
+          "frame_00263_00284_20261218_134645_173",
+          "frame_00285_00306_20261218_134736_077",
+          "frame_00307_00328_20261218_134804_131",
+          "frame_00329_00350_20261218_134842_593",
+          "frame_00351_00372_20261218_134920_690",
+          "frame_00373_00394_20261218_135011_508",
+          "frame_00395_00416_20261218_135040_078",
+          "frame_00417_00438_20261218_135125_650",
+          "frame_00439_00460_20261218_135206_750",
+          "frame_00461_00482_20261218_135244_978",
+          "frame_00483_00504_20261218_135342_343",
+          "frame_00505_00526_20261218_135408_608",
+          "frame_00527_00548_20261218_135446_077",
+          "frame_00549_00570_20261218_135522_450",
+          "frame_00571_00592_20261218_135602_243",
+          "frame_00593_00614_20261218_135640_026",
+          "frame_00615_00636_20261218_135721_548",
+          "frame_00637_00658_20261218_135757_434",
+          "frame_00659_00680_20261218_135840_442",
+          "frame_00681_00702_20261218_135918_081",
+          "frame_00703_00724_20261218_135955_963",
+          "frame_00725_00746_20261218_140033_918",
+          "frame_00747_00768_20261218_140115_377",
+          "frame_00769_00790_20261218_140152_765",
+          "frame_00791_00812_20261218_140233_909",
+          "frame_00813_00834_20261218_140313_068",
+          "frame_00835_00856_20261218_140353_215",
+          "frame_00857_00878_20261218_140430_788",
+          "frame_00879_00900_20261218_140520_351",
+          "frame_00901_00922_20261218_140605_210"
+        ],
+        "mismatch_reasons": [
+          "missing CODESCAN_FILE_END marker",
+          "incomplete CODESCAN_FILE_START attributes",
+          "size mismatch (37180 vs 930569, -893389B)",
+          "lines mismatch (919 vs 19308, -18389)"
+        ]
+      },
+      "process_accuracy": {
+        "capture_accuracy_pct": 94.0,
+        "ocr_accuracy_pct": 94.67,
+        "position_accuracy_pct": 100.0,
+        "assembly_accuracy_pct": 77.5,
+        "overall_accuracy_pct": 92.13
+      },
+      "node_timings": {
+        "frame_acquire": 4030,
+        "local_ai_ocr": 6825,
+        "frame_ocr": 3572,
+        "file_marker_detect": 99,
+        "arrow_down": 8813,
+        "verification_trigger": 2614,
+        "document_assemble": 53
+      }
     }
   ],
   "lifecycle_events": [
@@ -4744,9 +4870,4 @@
       "reason": "CODE_SCAN_START detected at Ln 3: path=\"\" type=\".txt\" size=0 lines=0 chars=0",
       "recovery_action": null,
       "downtime_ms": 0,
-      "downtime_formatted": null
-    }
-  ],
-  "frontier_line": 0,
-  "next_expected_top_line": 1
-}
+    
