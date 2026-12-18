@@ -1098,4 +1098,362 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
     });
     expect(legacyCreateProjectCalled).toBe(false);
   });
+
+  test('Single-click expands file chip with color-coded validation chips & collapses others; double-click opens file in Analyzer & Sandbox IDE', async ({ page }) => {
+    const mockPartId = 'proj_dixui_part1_e2e';
+    let codescanGetHits = 0;
+
+    const initialIndex = [
+      {
+        file_number: 1,
+        path: 'DIXUI/.storybook/fonts.d.ts',
+        normalized_path: 'DIXUI/.storybook/fonts.d.ts',
+        short_name: 'fonts.d.ts',
+        start_line: 3,
+        end_line: 12,
+        lines: 6,
+        size: 122,
+        type: '.ts',
+        chars: 0,
+        verification_status: 'mismatch',
+        scanned: true,
+        markers_paired: true,
+        start_marker_detected: true,
+        actual_start_line: 3,
+        actual_end_line: 12,
+        actual_lines: 7,
+        actual_size: 160,
+        actual_chars: 160,
+        actual_type: '.ts',
+        attribute_checks: {},
+        mismatch_reasons: ['lines mismatch (7 vs 6)', 'size mismatch (160B vs 122B)'],
+        source_frame_ids: ['frame_00001_00020'],
+        source: 'bundle_map',
+        index_populated: true,
+      },
+      {
+        file_number: 2,
+        path: 'DIXUI/.storybook/tsconfig.json',
+        normalized_path: 'DIXUI/.storybook/tsconfig.json',
+        short_name: 'tsconfig.json',
+        start_line: 177,
+        end_line: 189,
+        lines: 9,
+        size: 158,
+        type: '.json',
+        chars: 158,
+        verification_status: 'matched',
+        scanned: true,
+        markers_paired: true,
+        start_marker_detected: true,
+        actual_start_line: 177,
+        actual_end_line: 189,
+        actual_lines: 9,
+        actual_size: 158,
+        actual_chars: 158,
+        actual_type: '.json',
+        attribute_checks: {
+          start_line: { expected: 177, actual: 177, delta: 0, matched: true },
+          end_line: { expected: 189, actual: 189, delta: 0, matched: true },
+          lines: { expected: 9, actual: 9, delta: 0, matched: true },
+          size: { expected: 158, actual: 158, delta: 0, matched: true },
+          chars: { expected: 158, actual: 158, delta: 0, matched: true },
+          type: { expected: '.json', actual: '.json', matched: true },
+          path: { expected: 'DIXUI/.storybook/tsconfig.json', actual: 'DIXUI/.storybook/tsconfig.json', matched: true },
+        },
+        mismatch_reasons: [],
+        source_frame_ids: ['frame_00175_00195'],
+        source: 'bundle_map',
+        index_populated: true,
+      },
+      {
+        file_number: 3,
+        path: 'DIXUI/src/components/FutureButton.tsx',
+        normalized_path: 'DIXUI/src/components/FutureButton.tsx',
+        short_name: 'FutureButton.tsx',
+        start_line: 5600,
+        end_line: 5650,
+        lines: 46,
+        size: 1420,
+        type: '.tsx',
+        chars: 1420,
+        verification_status: 'pending',
+        scanned: false,
+        markers_paired: false,
+        start_marker_detected: false,
+        attribute_checks: {},
+        mismatch_reasons: [],
+        source: 'bundle_map',
+        index_populated: true,
+      },
+    ];
+
+    const hydratedIndexWithChecks = [
+      {
+        ...initialIndex[0],
+        attribute_checks: {
+          start_line: { expected: 3, actual: 3, delta: 0, matched: true },
+          end_line: { expected: 12, actual: 12, delta: 0, matched: true },
+          lines: { expected: 6, actual: 7, delta: 1, matched: false },
+          size: { expected: 122, actual: 160, delta: 38, matched: false },
+          chars: { expected: 0, actual: 160, delta: 0, matched: true },
+          type: { expected: '.ts', actual: '.ts', matched: true },
+          path: { expected: 'DIXUI/.storybook/fonts.d.ts', actual: 'DIxUI/.storybook/fonts.d.ts', matched: true },
+        },
+      },
+      initialIndex[1],
+      initialIndex[2],
+    ];
+
+    const mockProject = {
+      id: mockPartId,
+      name: 'DIXUI_impact_part1',
+      description: 'Part 1 of DIXUI_impact',
+      target_total_lines: 10471,
+      status: 'active',
+      is_active: 1,
+      created_at: '2026-12-18T07:30:00',
+      updated_at: '2026-12-18T12:20:00',
+      frame_count: 10,
+      line_count: 250,
+      total_lines: 250,
+      bundle_id: 'bundle_dixui_e2e',
+      bundle_name: 'DIXUI_impact',
+      part_number: 1,
+      total_parts: 2,
+      part_file_name: 'DIXUI_impact_part1.md',
+      is_bundle_part: true,
+      files_in_part: 3,
+      declared_lines: 9959,
+      declared_chars: 328400,
+      part_size_kb: 320,
+      codescan_index: initialIndex,
+      codescan_index_summary: { total: 3, matched: 1, mismatch: 1, pending: 1, has_index: true },
+    };
+
+    await page.route('**/api/**', async route => {
+      const url = route.request().url();
+      if (url.includes(`/api/projects/${mockPartId}/codescan-index`)) {
+        codescanGetHits += 1;
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            project_id: mockPartId,
+            part_number: 1,
+            codescan_index: hydratedIndexWithChecks,
+            codescan_index_summary: { total: 3, matched: 1, mismatch: 1, pending: 1, has_index: true },
+          }),
+        });
+        return;
+      }
+      if (url.includes(`/api/analyzer/workspace/${mockPartId}/reproduced-markdown-block`)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            file_path: 'DIXUI/.storybook/tsconfig.json',
+            part_number: 1,
+            start_md_line: 177,
+            end_md_line: 189,
+            lines: [
+              { md_line: 177, part_line: 177, text: '<!-- CODESCAN_FILE_START path="DIXUI/.storybook/tsconfig.json" -->', role: 'start_tag' },
+              { md_line: 179, part_line: 179, file_line: 1, text: '{', role: 'code' },
+            ],
+          }),
+        });
+        return;
+      }
+      if (url.includes(`/api/analyzer/workspace/${mockPartId}`)) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            status: 'ok',
+            project_id: mockPartId,
+            vfs_files: [
+              {
+                path: 'DIXUI/.storybook/fonts.d.ts',
+                normalized_path: 'DIXUI/.storybook/fonts.d.ts',
+                ext: '.ts',
+                content: 'declare module "*.woff2";\n',
+                tag_start_md_line: 3,
+                start_md_line: 5,
+                end_md_line: 12,
+                expected_lines: 6,
+                actual_lines: 7,
+                expected_size: 122,
+                actual_size: 160,
+                expected_chars: 0,
+                actual_chars: 160,
+                part_number: 1,
+                source_frame_ids: ['frame_00001_00020'],
+                tag_status: 'valid',
+              },
+              {
+                path: 'DIXUI/.storybook/tsconfig.json',
+                normalized_path: 'DIXUI/.storybook/tsconfig.json',
+                ext: '.json',
+                content: '{\n  "extends": "../tsconfig.json"\n}\n',
+                tag_start_md_line: 177,
+                start_md_line: 179,
+                end_md_line: 189,
+                expected_lines: 9,
+                actual_lines: 9,
+                expected_size: 158,
+                actual_size: 158,
+                expected_chars: 158,
+                actual_chars: 158,
+                part_number: 1,
+                source_frame_ids: ['frame_00175_00195'],
+                tag_status: 'valid',
+              },
+            ],
+            diagnostics: [],
+            compilation_summary: { error_count: 0, file_count: 2 },
+            diff_files: [],
+            ocr_scores: { raw_ocr_score: 97.6, fix_score: 80.0, combined_score: 91.0 },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ok', frames: [], lines: [], total_lines: 0 }),
+      });
+    });
+
+    await page.route('**/api/projects', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify([mockProject]) });
+    });
+    await page.route('**/api/projects/active', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mockProject) });
+    });
+    await page.route('**/api/projects/bundle-maps', async route => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ status: 'ok', bundle_maps: {} }) });
+    });
+    await page.route('**/api/telemetry', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          telemetry: {
+            codescan_index: initialIndex,
+            codescan_index_summary: mockProject.codescan_index_summary,
+            codescan_index_project_id: mockPartId,
+          },
+          token_stats: {},
+          alignment: {},
+          document_summary: { total_lines: 250, verified_lines: 250 },
+        }),
+      });
+    });
+    await page.route('**/api/dag/status', async route => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ running: false, dag: { nodes: {}, groups: {} } }),
+      });
+    });
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+
+    const collapsedRail = page.getByTestId('projects-collapsed-rail');
+    if (await collapsedRail.isVisible().catch(() => false)) {
+      await collapsedRail.click();
+    }
+
+    const bundleCard = page.getByTestId('project-bundle-card').first();
+    await expect(bundleCard).toBeVisible({ timeout: 10000 });
+    const partCard = bundleCard.getByTestId('bundle-part-card').first();
+    if (!(await partCard.isVisible().catch(() => false))) {
+      await bundleCard.getByTestId('bundle-toggle-parts-btn').click();
+    }
+    await expect(partCard).toBeVisible({ timeout: 10000 });
+    const partChevron = partCard.getByTestId('part-files-chevron');
+    if ((await partChevron.getAttribute('data-expanded')) !== 'true') {
+      await partChevron.click();
+    }
+
+    const fileList = partCard.getByTestId('part-codescan-files-list-1');
+    const chips = fileList.getByTestId('codescan-file-chip');
+    await expect(chips).toHaveCount(3);
+
+    const fontsChip = chips.nth(0);
+    const tsconfigChip = chips.nth(1);
+    const futureChip = chips.nth(2);
+
+    // Measure original collapsed height of fonts.d.ts
+    const fontsHeightBefore = (await fontsChip.boundingBox())!.height;
+    await expect(fontsChip).toHaveAttribute('data-expanded', 'false');
+    await expect(fontsChip.getByTestId('codescan-validation-details')).toHaveCount(0);
+
+    // 1. Single-click fonts.d.ts -> loads validation details & expands height slightly with color-coded chips
+    await fontsChip.click();
+    await expect.poll(() => codescanGetHits, { timeout: 5000 }).toBeGreaterThanOrEqual(1);
+    await expect(fontsChip).toHaveAttribute('data-expanded', 'true');
+    const fontsDetails = fontsChip.getByTestId('codescan-validation-details');
+    await expect(fontsDetails).toBeVisible();
+
+    const fontsHeightExpanded = (await fontsChip.boundingBox())!.height;
+    expect(fontsHeightExpanded).toBeGreaterThan(fontsHeightBefore + 20);
+    expect(fontsHeightExpanded).toBeLessThan(fontsHeightBefore + 140);
+
+    // Verify Green (pass), Red (fail), and Orange (other issue) tiny chips + mouseover tooltips
+    const linesAttr = fontsDetails.locator('[data-attr-key="lines"]');
+    await expect(linesAttr).toHaveAttribute('data-chip-state', 'fail');
+    await expect(linesAttr).toHaveText('Ln 6≠7');
+    await expect(linesAttr).toHaveAttribute('title', /Expected: 6 ln[\s\S]*Determined: 7 ln/);
+
+    const sizeAttr = fontsDetails.locator('[data-attr-key="size"]');
+    await expect(sizeAttr).toHaveAttribute('data-chip-state', 'fail');
+    await expect(sizeAttr).toHaveText('Size 122B≠160B');
+    await expect(sizeAttr).toHaveAttribute('title', /Expected: 122 B[\s\S]*Determined: 160 B/);
+
+    const startAttr = fontsDetails.locator('[data-attr-key="start_line"]');
+    await expect(startAttr).toHaveAttribute('data-chip-state', 'pass');
+    await expect(startAttr).toHaveText('Start 3/3');
+
+    const charsAttr = fontsDetails.locator('[data-attr-key="chars"]');
+    await expect(charsAttr).toHaveAttribute('data-chip-state', 'warning');
+    await expect(charsAttr).toHaveAttribute('title', /OTHER ISSUE[\s\S]*Expected: 0[\s\S]*Determined: 160 chars/);
+
+    const pathAttr = fontsDetails.locator('[data-attr-key="path"]');
+    await expect(pathAttr).toHaveAttribute('data-chip-state', 'warning');
+    await expect(pathAttr).toHaveAttribute('title', /DIXUI\/\.storybook\/fonts\.d\.ts[\s\S]*DIxUI\/\.storybook\/fonts\.d\.ts/);
+
+    await page.screenshot({ path: 'test-results/part-file-chip-expanded-validation.png', fullPage: false });
+
+    // 2. Single-click FutureButton.tsx (unverified) -> collapses fonts.d.ts back to original height & shows Grey chips
+    await futureChip.click();
+    await expect(fontsChip).toHaveAttribute('data-expanded', 'false');
+    await expect(fontsChip.getByTestId('codescan-validation-details')).toHaveCount(0);
+    const fontsHeightAfterCollapse = (await fontsChip.boundingBox())!.height;
+    expect(Math.abs(fontsHeightAfterCollapse - fontsHeightBefore)).toBeLessThanOrEqual(2);
+
+    await expect(futureChip).toHaveAttribute('data-expanded', 'true');
+    const futureDetails = futureChip.getByTestId('codescan-validation-details');
+    await expect(futureDetails.locator('[data-attr-key="lines"]')).toHaveAttribute('data-chip-state', 'unverified');
+    await expect(futureDetails.locator('[data-attr-key="size"]')).toHaveAttribute('data-chip-state', 'unverified');
+
+    // 3. Double-click tsconfig.json -> switches view to Analyzer & Sandbox IDE and selects tsconfig.json in VFS tree!
+    await tsconfigChip.dblclick();
+    await expect(tsconfigChip).toHaveAttribute('data-expanded', 'true');
+    await expect(futureChip).toHaveAttribute('data-expanded', 'false');
+
+    const analyzerKeepalive = page.getByTestId('workspace-keepalive-analyzer-sandbox');
+    await expect(analyzerKeepalive).toBeVisible({ timeout: 10000 });
+    const analyzerWs = page.getByTestId('analyzer-sandbox-workspace');
+    await expect(analyzerWs).toBeVisible({ timeout: 10000 });
+
+    const vfsTsconfigItem = analyzerWs.locator('[data-vfs-tree-path="DIXUI/.storybook/tsconfig.json"]');
+    await expect(vfsTsconfigItem).toBeVisible({ timeout: 10000 });
+    await expect(vfsTsconfigItem).toHaveClass(/active/);
+
+    await page.screenshot({ path: 'test-results/part-file-chip-dblclick-analyzer-ide.png', fullPage: false });
+  });
 });

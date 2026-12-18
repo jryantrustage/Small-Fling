@@ -4641,6 +4641,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   background: #0e1324;
   border: 1px solid rgba(51, 65, 85, 0.48);
   cursor: pointer;
+  user-select: none;
   transition: border-color 0.13s ease, background 0.13s ease, box-shadow 0.13s ease;
 }
 
@@ -4742,6 +4743,103 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   line-height: 1.25;
   padding-top: 2px;
   padding-left: 19px;
+}
+
+/* Slightly expanded inline validation details panel inside single-clicked part file chip */
+.sidebar-map-file-row.expanded {
+  padding-bottom: 7px;
+  gap: 4px;
+}
+
+.codescan-validation-details {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 3px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+}
+
+.codescan-validation-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 9px;
+  font-family: var(--font-mono, monospace);
+  color: #94a3b8;
+  line-height: 1.15;
+}
+
+.codescan-validation-summary {
+  font-weight: 600;
+  color: #cbd5e1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.codescan-validation-ide-hint {
+  color: #5eead4;
+  opacity: 0.85;
+  font-size: 8.5px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.codescan-validation-chips-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  align-items: center;
+}
+
+.codescan-attr-tiny-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 600;
+  font-family: var(--font-mono, monospace);
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  border: 1px solid transparent;
+  white-space: nowrap;
+  cursor: help;
+  transition: filter 0.12s ease, transform 0.12s ease;
+}
+
+.codescan-attr-tiny-chip:hover {
+  filter: brightness(1.18);
+}
+
+/* Green: pass */
+.codescan-attr-tiny-chip.attr-chip-pass {
+  color: #6ee7b7;
+  background: rgba(16, 185, 129, 0.14);
+  border-color: rgba(16, 185, 129, 0.48);
+}
+
+/* Red: fail */
+.codescan-attr-tiny-chip.attr-chip-fail {
+  color: #fca5a5;
+  background: rgba(248, 81, 73, 0.16);
+  border-color: rgba(248, 81, 73, 0.56);
+}
+
+/* Grey: unverified */
+.codescan-attr-tiny-chip.attr-chip-unverified {
+  color: #cbd5e1;
+  background: rgba(148, 163, 184, 0.12);
+  border-color: rgba(148, 163, 184, 0.38);
+}
+
+/* Orange: other issue / warning */
+.codescan-attr-tiny-chip.attr-chip-warning {
+  color: #fdba74;
+  background: rgba(245, 158, 11, 0.15);
+  border-color: rgba(245, 158, 11, 0.54);
 }
 
 /* ==========================================================================

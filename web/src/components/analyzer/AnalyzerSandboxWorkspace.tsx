@@ -521,18 +521,68 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
     [emitFileLineSync]
   );
 
-  // Respond to cross-surface navigation targets (from FlowDag Phase 2->3 bridge or OCR Line Inspector)
+  // Respond to cross-surface navigation targets (from FlowDag Phase 2->3 bridge, OCR Line Inspector, or Sidebar double-click)
   useEffect(() => {
     if (!initialTarget) return;
+    if (initialTarget.projectId && initialTarget.projectId !== effectivePid) {
+      // Wait for active project switch to propagate before applying file target
+      return;
+    }
     if (initialTarget.viewMode) {
       setCenterViewMode(initialTarget.viewMode);
     }
+    const wsKey = `${apiBase}::${effectivePid}`;
+    if (initialTarget.filePath && vfsFiles.length === 0) {
+      // Do NOT clear initialTarget while workspace VFS files are still loading
+      if (isLoadingWorkspace || loadedWorkspaceKeyRef.current !== wsKey) {
+        return;
+      }
+    }
     if (initialTarget.filePath && vfsFiles.length > 0) {
-      const clean = initialTarget.filePath.replace(/^\/+/, '');
-      const found = vfsFiles.find(
-        (f) => f.normalized_path.replace(/^\/+/, '') === clean || f.path.replace(/^\/+/, '') === clean
-      );
+      const clean = initialTarget.filePath.replace(/\\/g, '/').replace(/^\/+/, '');
+      const cleanLower = clean.toLowerCase();
+      const baseNameLower = cleanLower.split('/').pop() || cleanLower;
+      const normalizeVfs = (p?: string) => (p || '').replace(/\\/g, '/').replace(/^\/+/, '');
+
+      const found =
+        vfsFiles.find(
+          (f) => normalizeVfs(f.normalized_path) === clean || normalizeVfs(f.path) === clean
+        ) ||
+        vfsFiles.find(
+          (f) =>
+            normalizeVfs(f.normalized_path).toLowerCase() === cleanLower ||
+            normalizeVfs(f.path).toLowerCase() === cleanLower
+        ) ||
+        vfsFiles.find((f) => {
+          const np = normalizeVfs(f.normalized_path).toLowerCase();
+          const fp = normalizeVfs(f.path).toLowerCase();
+          return (
+            np.endsWith(`/${cleanLower}`) ||
+            fp.endsWith(`/${cleanLower}`) ||
+            cleanLower.endsWith(`/${np}`)
+          );
+        }) ||
+        (initialTarget.bundleLine && initialTarget.bundleLine > 0
+          ? vfsFiles.find((f) => {
+              const s = Number(f.tag_start_md_line || f.start_md_line || 0);
+              const e = Number(f.end_md_line || 0);
+              const bl = Number(initialTarget.bundleLine || 0);
+              return s > 0 && e >= s && bl >= s && bl <= e;
+            })
+          : undefined) ||
+        vfsFiles.find(
+          (f) => (normalizeVfs(f.normalized_path).toLowerCase().split('/').pop() || '') === baseNameLower
+        );
+
       if (found) {
+        const matchedPath = normalizeVfs(found.normalized_path || found.path);
+        // Clear any VFS tree search filter that would hide the newly targeted file
+        if (
+          fileSearchQuery.trim() &&
+          !matchedPath.toLowerCase().includes(fileSearchQuery.trim().toLowerCase())
+        ) {
+          setFileSearchQuery('');
+        }
         handleSelectFile(
           found,
           initialTarget.fileLine || 1,
@@ -541,10 +591,16 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
           false
         );
         setSyncScrollToken((t) => t + 1);
+        window.requestAnimationFrame(() => {
+          const treeItem = vfsTreeRef.current?.querySelector(
+            `[data-vfs-tree-path="${CSS.escape(matchedPath)}"]`
+          ) as HTMLElement | null;
+          treeItem?.scrollIntoView({ block: 'nearest' });
+        });
       }
     }
     onClearInitialTargetRef.current?.();
-  }, [initialTarget, vfsFiles, handleSelectFile]);
+  }, [apiBase, effectivePid, isLoadingWorkspace, initialTarget, vfsFiles, fileSearchQuery, handleSelectFile]);
 
   // Respond to bidirectional line selection sync coming from OCR Line Inspector
   useEffect(() => {

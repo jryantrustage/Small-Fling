@@ -5043,3 +5043,616 @@ expect(app.externalApp.contentAuthoring.productName).toBe('Trustage Simplified I
                          "segmentNumber": 1
                     },
                     {
+                         "fieldCode":"FIELD-PAYMENT-SOURCE",Dark Mode
+                         "fieldLabel": "Payment Source",
+                         "ariaLabel": "",
+                         "helpText": "",
+                         "placeholder":"",
+                         "presentationorder": 45,
+                         "hidden": false,
+                         "usage": "display",
+                         "disabled": false,
+                         "required": false,
+                         "fieldType": "single-select",
+                         "maxLength": 2,
+                         "Value": "CREDIT-CARD",
+                         "options":[
+                             {
+                                 "order": 1,
+                                 "label": "Checking Account",
+                                 "value": "CHECKING",
+                                 "hidden": false
+                             },
+                             {
+                                 "order": 2,
+                                 "label": "Savings Account",Dark Mode
+                                 "value": "SAVINGS",
+                                 "hidden": false
+                             },
+                             {
+                                 "order": 3,
+                                 "label": "Credit Card",
+                                 "value": "CREDIT-CARD",
+                                 "hidden": false,
+                                 "disabled": true
+                             }
+                         ]
+                    },
+                    {
+                         "fieldCode": "FIELD-BILLING-METHOD",
+                         "fieldLabel": "Billing Method",
+                         "ariaLabel": "",
+                         "helpText": "",
+                         "placeholder": "",
+                         "presentationorder": 46,
+                         "hidden": true,
+                         "usage":"display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 50,
+                        "default": "",
+                        "value": "CreditCard"
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-FINANCIAL-INSTITUTION",
+                        "fieldLabel": "Financial Institution",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 47,
+                        "hidden": true,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 50,
+                        "default": "",
+                        "value": "",
+                         'presentationRulles": [
+                            {
+                                "field": "FIELD-BILLING-METHOD",
+                                "value": "ACH",
+                                "hidden": false
+                            },
+                            {
+                                "field": "FIELD-PAYMENT-FINANCIAL-INSTITUTION",
+                                "value": "",
+                                "hidden": true
+                            }
+                        ]
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-ROUTING-NUMBER",
+                        "fieldLabel": "Routing Number",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 48,
+                        "hidden": true,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "integer",
+                        "maxLength": 9,
+                        "default": "",
+                        "value": "",
+                        "presentationRules": [
+                            {
+                                "field": "FIELD-BILLING-METHOD",
+                                "value": "ACH",
+                                "hidden": false
+                            }
+                        ]
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-ACCOUNT-NUMBER-MASKED",
+                        "fieldLabel": "Account Number",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 49,
+                        "hidden": true,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 20,
+                        "default": "",
+                        "value": "",
+                        "presentationRules": [
+                            {
+                                "field": "FIELD-BILLING-METHOD",
+                                "value": "ACH",
+                                "hidden": false
+                            }
+                        ]
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-CC-NAME-ON-CARD",
+                        "fieldLabel": "Cardholder Name",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 50,
+                        "hidden": true,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 50,
+                        "default": "",
+                        "value": "Sam Samson",
+                        "presentationRules": [
+                            {
+                                "field": "FIELD-BILLING-METHOD",
+                                "value": "CreditCard",
+                                "hidden": false
+                            }
+                        ]
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-CC-MASKED-NUMBER",
+                        "fieldLabel": "Credit Card",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 51,
+                        "hidden": true,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 50,
+                        "default": "",
+                        "value": "XXXXXXXXXXXX6557",
+                        "presentationRules": [
+                            {
+                                "field": "FIELD-BILLING-METHOD",
+                                "value": "CreditCard",
+                                "hidden": false
+                            }
+                        ]
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-CC-CARD-TYPE",
+                        "fieldLabel": "Card Type",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 52,
+                        "hidden": true,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 50,
+                        "default": "",
+                        "value": "Discover",
+                        "presentationRules": [
+                            {
+                                "field": "FIELD-BILLING-METHOD",
+                                "value": "CreditCard",
+                                "hidden": false
+                            }
+                        ]
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-CC-EXPIRATION-DATE",
+                        "fieldLabel": "Card Expiration",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 53,
+                        "hidden": true,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 50,
+                        "default": "",
+                        "value": "11/2025",
+                        "presentationRules": [
+                            {
+                                "field": "FIELD-BILLING-METHOD",
+                                "value": "CreditCard",
+                                "hidden": false
+                            }
+                        ]
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-AMOUNT-FREQUENCY",
+                        "fieldLabel": "Payment Amount and Frequency",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 54,
+                        "hidden": false,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 50,
+                        "default": "",
+                        "value": "$148.62 Quarterly"
+                    },
+                    {
+                        "fieldCode": "FIELD-PAYMENT-DATE-RECEIPT",
+                        "fieldLabel": "Payment Date",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 55,
+                        "hidden": false,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "text",
+                        "maxLength": 50,
+                        "default": "",
+                        "value": "11/18/2024"
+                    },
+                    {
+                        "fieldCode": "FIELD-CURR-ADDR-STATE",
+                        "fieldLabel": "",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 56,
+                        "hidden": true,
+                        "usage": "display",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "single-select",
+                        "maxLength": 2,
+                        "value": "IL"
+                    }
+                ]
+            },
+            {
+                "groupCode": "GROUP-SUBMIT-REVIEW-APPLICATION",
+                "groupTitle": "",
+                "groupSubTitle": "",
+                "groupType": "progress",
+                "ariaLabel": "",
+                "helpText": "",
+                "isComplete": false,
+                "presentationOrder": 8,
+                "hidden": false,
+                "disabled": false,
+                "required": false,
+                "dataFields": [
+                    {
+                        "fieldCode": "FIELD-SUBMIT-REVIEW-APPLICATION",
+                        "fieldLabel": "",
+                        "ariaLabel": "",
+                        "helpText": "",
+                        "placeholder": "",
+                        "presentationOrder": 1,
+                        "hidden": false,
+                        "usage": "progress",
+                        "disabled": false,
+                        "required": false,
+                        "fieldType": "single-select",
+                        "maxLength": 30,
+                        "default": "save",
+                        "value": "save",
+                        "options": [
+                            {
+                                "order": 1,
+                                "label": "BACK",
+                                "value": "back",
+                                "hidden": false,
+                                "disabled": false
+                            },
+                            {
+                                "order": 2,
+                                "label": "CONTINUE",
+                                "value": "save",
+                                "hidden": false,
+                                "disabled": false
+                            }
+                        ],
+                        "exposition": []
+                    }
+                ]
+            }
+        ],
+        "fieldGroupCount": 8,
+        "sectionNumber": 3,
+        "segmentNumber": 1,
+        "visited": true
+    },
+    "progress": {
+        "sectionsCount": 3,
+        "sectionsComplete": 2,
+        "sectionsRequired": 3,
+        "segmentsCount": 11,
+        "segmentsComplete": 6,
+        "segmentsRequired": 2,
+        "currentSection": 3,
+        "currentSegment": 1,
+        "currentSegmentCode": "SEGMENT-REVIEW-APPLICATION",
+        "currentProgItemCode": "PROGRESS-REVIEW-AND-SUBMIT",
+        "progressItemList": [
+            {
+                "progressItemTitle": "Personal Information",
+                "ariaLabel": "",
+                "progressItemCode": "PROGRESS-PERSONAL-INFO",
+                "isComplete": true,
+                "active": false,
+                "display": true,
+                "progressSegmentCount": 4,
+                "progressSegmentsComplete": 4,
+                "sectionNumber": 1,
+                "startTimestamp": "2024-11-14T22:28:14.523+00:00",
+                "segmentNumber": 1,
+                "segments": [
+                    {
+                        "segmentNumber": 1,
+                        "navigationTitle": "Name Beneficiaries",
+                        "isComplete": true,
+                        "active": false
+                    },
+                    {
+                        "segmentNumber": 2,
+                        "navigationTitle": "Health Questions",
+                        "isComplete": true,
+                        "active": false
+                    },
+                    {
+                        "segmentNumber": 3,
+                        "navigationTitle": "Personal Information",
+                        "isComplete": true,
+                        "active": false
+                    },
+                    {
+                        "segmentNumber": 4,
+                        "navigationTitle": "Additional Information",
+                        "isComplete": true,
+                        "active": false
+                    }
+                ],
+                "completeTimestamp": "2024-11-14T22:29:04.955+00:00"
+            },
+            {
+                "progressItemTitle": "Payment",
+                "ariaLabel": "",
+                "progressItemCode": "PROGRESS-PAYMENT-INFO",
+                "isComplete": true,
+                "active": false,
+                "display": true,
+                "progressSegmentCount": 3,
+                "progressSegmentsComplete": 2,
+                "sectionNumber": 2,
+                "segments": [
+                    {
+                        "segmentNumber": 1,
+                        "navigationTitle": "Payment Method",
+                        "isComplete": true,
+                        "active": false
+                    },
+                    {
+                        "segmentNumber": 3,
+                        "navigationTitle": "Payment Details",
+                        "isComplete": true,
+                        "active": false
+                    }
+                ],
+                "segmentNumber": 1,
+                "startTimestamp": "2024-11-14T22:29:04.955+00:00",
+                "completeTimestamp": "2024-11-14T22:29:36.380+00:00"
+            },
+            {
+                "progressItemTitle": "Review & Submit",
+                "ariaLabel": "",
+                "progressItemCode": "PROGRESS-REVIEW-AND-SUBMIT",
+                "isComplete": false,
+                "active": true,
+                "display": true,
+                "progressSegmentCount": 3,
+                "progressSegmentsComplete": 0,
+                "sectionNumber": 3,
+                "segments": [
+                    {
+                        "segmentNumber": 1,
+                        "navigationTitle": "Review",
+                        "isComplete": false,
+                        "active": true
+                    },
+                    {
+                        "segmentNumber": 2,
+                        "navigationTitle": "Applicant Certification",
+                        "isComplete": false,
+                        "active": false
+                    },
+                    {
+                        "segmentNumber": 3,
+                        "navigationTitle": "Agree and Sign",
+                        "isComplete": false,
+                        "active": false
+                    }
+                ],
+                "segmentNumber": 1,
+                "startTimestamp": "2024-11-14T22:29:36.381+00:00"
+            }
+        ]
+    },
+    "externalApp": {
+        "appId": "dde6ce61-bb83-4fc6-b451-bb0b295fbc41",
+        "appStatus": "Approved",
+        "appSubStatus": "Approved",
+        "underwritingStatus": "Approved",
+        "underwritingClass": "Standard",
+        "billingStatus": "Incomplete",
+        "insuredStatus": "Approved",
+        "coverageAmount": 42000,
+        "coverageMaximumAmount": 58000,
+        "billingAmount": "$313.26",
+        "billingFreq": "Quarterly",
+        "insuredFirstName": "John",
+        "insuredLastName": "Smith",
+        "insuredFullName": "John Smith",
+        "productCode": "2016 SITERM80",
+        "productType": "Term Life",
+        "urlSuccessRedirect": "https://trustage.com",
+        "urlDeclineRedirect": "https://trustage.com/cancel-application",
+        "urlStartOver": "https://trustage.com",
+        "urlSource": "https://trustage.com",
+        "urlPrescriptionDecline": "https://trustage.com/cancel-application",
+        "beneficiaries": [
+            {
+                "name": {
+                    "firstName": "Sally",
+                    "lastName": "Sue"
+                },
+                "relationship": "CHILD"
+            }
+        ]
+    },
+    "googleAnalyticsData": {
+        "id": "dde6ce61-bb83-4fc6-b451-bb0b295fbc41",
+        "eAppId": "150ca837-d9e8-408f-8850-eaaad03ee93e",
+        "correlationId": "4b6478ee-6784-4544-85bd-1458e2bbbed3",
+        "insuredStatus": "Approved",
+        "productCode": "2016 SITERM80",
+        "coverageAmount": "42000",
+        "premiumAmount": "313.26",
+        "paymentFreq": "Quarterly",
+        "paymentMethod": "CREDIT-CARD",
+        "gender": "M",
+        "state": "IL",
+        "issueAge": "53"
+    },
+    "sessionId": "e9a21e53-e3e0-45bb-85ac-6954c8a9e7a3",
+    "lastFourSSN": "3653"
+}
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 50. `DIXUI/src/components/atoms/CoverageAdjusterModal/__test__/mockQuote.json`
+
+<!-- CODESCAN_FILE_START path="DIxuI/src/components/atoms/CoverageAdjusterModal/__test__/mockQuote.json" type=".json" size="57476" lines="3157" chars="57476" startLine="5537" endLine="8697" -->
+```json
+{
+    "appId": "fd5fcf69-1bb6-4e08-8a35-dc100114fe6f",
+    "maximumApplicationCoverage": 100000,
+    "quote": {
+        "productCode": "2016 SITERM80",
+        "displayName": "SIT",
+        "productType": "Term",
+        "productCategory": "Simplified Issue Term",
+        "lineOfBusiness": "Life",
+        "productDescription": "SI Term to Age 80",
+        "isApplyOnline": true,
+        "errors": [],
+        "billingMethods": ["ACH/PAC", "Credit Card", "Direct Bill"],
+        "billingFrequencies": ["Annual", "Monthly", "Quarterly", "Semiannual"],
+			"coverageOptions": [
+				{
+					"billingMethod": "ACH",
+					"billingFrequency": "Monthly",
+					"underwritingClassCode": "N",
+					"underwritingDescription": "Standard",
+					"coveragePremiums": [
+						{
+							"coverage": 5000,
+							"premium": 15.71
+						},
+						{
+							"coverage": 6000,
+							"premium": 18.23
+						},
+						{
+							"coverage": 7000,
+							"premium": 20.74
+						},
+						{
+							"coverage": 8000,
+							"premium": 23.26
+						},
+						{
+							"coverage": 9000,
+							"premium": 25.77
+						},
+						{
+							"coverage": 10000,
+							"premium": 28.29
+						},
+						{
+							"coverage": 11000,
+							"premium": 30.81
+						},
+						{
+							"coverage": 12000,
+							"premium": 33.32
+						},
+						{
+							"coverage": 13000,
+							"premium": 35.84
+						},
+						{
+							"coverage": 14000,
+							"premium": 38.35
+						},
+						{
+							"coverage": 15000,
+							"premium": 40.87
+						},
+						{
+							"coverage": 16000,
+							"premium": 43.39
+						},
+						{
+							"coverage": 17000,
+							"premium": 45.9
+						},
+						{
+							"coverage": 18000,
+							"premium": 48.42
+						},
+						{
+							"coverage": 19000,
+							"premium": 50.93
+						},
+						{
+							"coverage": 20000,
+							"premium": 53.45
+						},
+						{
+							"coverage": 21000,
+							"premium": 55.97
+						},
+						{
+							"coverage": 22000,
+							"premium": 58.48
+						},
+						{
+							"coverage": 23000,
+							"premium": 61
+						},
+						{
+							"coverage": 24000,
+							"premium": 63.51
+						},
+						{
+							"coverage": 25000,
+							"premium": 63.42
+						},
+						{
+							"coverage": 26000,
+							"premium": 65.83
+						},
+						{
+							"coverage": 27000,
+							"premium": 68.24
+						},
+						{
+							"coverage": 28000,
+							"premium": 70.66
+						},
+						{
+							"coverage": 29000,
+							"premium": 73.07

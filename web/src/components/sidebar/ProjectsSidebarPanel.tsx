@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Camera,
   ChevronDown,
@@ -47,6 +47,7 @@ interface ProjectsSidebarPanelProps {
   isAutoCreatingProject?: boolean;
   deletingProjectId: string | null;
   verifyingCodescanProjectId: string | null;
+  loadingValidationProjectId?: string | null;
   onCollapseSidebar: () => void;
   onOpenNewProject: () => void;
   onTriggerImport: () => void;
@@ -70,7 +71,8 @@ interface ProjectsSidebarPanelProps {
   onDeleteProject: (id: string, name: string) => void;
   onDeleteBundle: (bundleId: string, bundleName: string, partIds: string[]) => void;
   onVerifyPartCodescanIndex: (projectId: string, e?: React.MouseEvent) => void;
-  onSelectFile?: (entry: CodescanIndexEntry) => void;
+  onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
+  onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   doesMultipartMatchBundleUI: (name?: string | null, bundleId?: string | null) => boolean;
   normalizeBundleStemUI: (raw?: string | null) => string;
   bundleStemsMatchUI: (a: string, b: string) => boolean;
@@ -115,6 +117,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   isAutoCreatingProject = false,
   deletingProjectId,
   verifyingCodescanProjectId,
+  loadingValidationProjectId = null,
   onCollapseSidebar,
   onOpenNewProject,
   onTriggerImport,
@@ -133,11 +136,15 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   onDeleteBundle,
   onVerifyPartCodescanIndex,
   onSelectFile,
+  onOpenFileInAnalyzer,
   doesMultipartMatchBundleUI,
   normalizeBundleStemUI,
   bundleStemsMatchUI,
   stripTechStackSuffixUI,
 }) => {
+  // Single-expanded accordion key shared across ALL parts so single-clicking any file chip
+  // returns every other expanded file chip in the sidebar to its original compact height.
+  const [selectedFileKey, setSelectedFileKey] = useState<string | null>(null);
   const resolveMapSummaryForBundle = (bundleId: string, bundleName: string): BundleMapSummary | undefined => {
     if (bundleMapSummaries[bundleId]) return bundleMapSummaries[bundleId];
     const targetStem = normalizeBundleStemUI(bundleName || bundleId);
@@ -765,6 +772,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                                     totalParts={effectiveTotalParts}
                                     projectId={part.id}
                                     isVerifying={verifyingCodescanProjectId === part.id}
+                                    isLoadingValidation={loadingValidationProjectId === part.id}
                                     onVerifyNow={onVerifyPartCodescanIndex}
                                     partHeader={part.part_header || dagP0Row}
                                     directoryStructure={
@@ -778,7 +786,10 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                                       dagP0Row?.p0_verification
                                     }
                                     frameCount={part.frame_count ?? predPt?.frame_count}
+                                    selectedFileKey={selectedFileKey}
+                                    onSelectedFileKeyChange={setSelectedFileKey}
                                     onSelectFile={onSelectFile}
+                                    onOpenFileInAnalyzer={onOpenFileInAnalyzer}
                                   />
                                 )}
                               </div>
@@ -894,7 +905,10 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                                     predPt?.p0_verification || queuedDagP0Row?.p0_verification
                                   }
                                   frameCount={predPt?.frame_count}
+                                  selectedFileKey={selectedFileKey}
+                                  onSelectedFileKeyChange={setSelectedFileKey}
                                   onSelectFile={onSelectFile}
+                                  onOpenFileInAnalyzer={onOpenFileInAnalyzer}
                                 />
                               )}
                             </div>
@@ -1052,12 +1066,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                     totalParts={p.total_parts || 1}
                     projectId={p.id}
                     isVerifying={verifyingCodescanProjectId === p.id}
+                    isLoadingValidation={loadingValidationProjectId === p.id}
                     onVerifyNow={onVerifyPartCodescanIndex}
                     partHeader={p.part_header}
                     directoryStructure={p.directory_structure}
                     p0Verification={p.p0_verification}
                     frameCount={p.frame_count}
+                    selectedFileKey={selectedFileKey}
+                    onSelectedFileKeyChange={setSelectedFileKey}
                     onSelectFile={onSelectFile}
+                    onOpenFileInAnalyzer={onOpenFileInAnalyzer}
                   />
                 )}
               </div>

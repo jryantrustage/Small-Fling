@@ -1103,6 +1103,36 @@ function AppContent() {
   }, [syncAutoExpandFromDag]);
 
   const [verifyingCodescanProjectId, setVerifyingCodescanProjectId] = useState<string | null>(null);
+  const [loadingValidationProjectId, setLoadingValidationProjectId] = useState<string | null>(null);
+  const validationFetchTsRef = useRef<Record<string, number>>({});
+
+  const applyCodescanIndexUpdate = useCallback(
+    (projectId: string, updatedIdx: CodescanIndexEntry[], updatedSum?: CodescanIndexSummary) => {
+      setProjects(prev =>
+        prev.map(p =>
+          p.id === projectId
+            ? { ...p, codescan_index: updatedIdx, codescan_index_summary: updatedSum ?? p.codescan_index_summary }
+            : p
+        )
+      );
+      setActiveProject(prev =>
+        prev && prev.id === projectId
+          ? { ...prev, codescan_index: updatedIdx, codescan_index_summary: updatedSum ?? prev.codescan_index_summary }
+          : prev
+      );
+      setTelemetry(prev => {
+        const curActiveId = activeProjectRef.current?.id;
+        if (curActiveId && curActiveId !== projectId) return prev;
+        return {
+          ...prev,
+          codescan_index: updatedIdx,
+          codescan_index_summary: updatedSum ?? (prev as any).codescan_index_summary,
+          codescan_index_project_id: projectId,
+        };
+      });
+    },
+    []
+  );
 
   const handleVerifyPartCodescanIndex = useCallback(async (projectId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -1116,32 +1146,55 @@ function AppContent() {
         const data = await res.json();
         const updatedIdx: CodescanIndexEntry[] = Array.isArray(data.codescan_index) ? data.codescan_index : [];
         const updatedSum: CodescanIndexSummary | undefined = data.codescan_index_summary;
-        setProjects(prev =>
-          prev.map(p =>
-            p.id === projectId
-              ? { ...p, codescan_index: updatedIdx, codescan_index_summary: updatedSum }
-              : p
-          )
-        );
-        setActiveProject(prev =>
-          prev && prev.id === projectId
-            ? { ...prev, codescan_index: updatedIdx, codescan_index_summary: updatedSum }
-            : prev
-        );
-        setTelemetry(prev => {
-          const curActiveId = activeProjectRef.current?.id;
-          if (curActiveId && curActiveId !== projectId) return prev;
-          return {
-            ...prev,
-            codescan_index: updatedIdx,
-            codescan_index_summary: updatedSum,
-            codescan_index_project_id: projectId,
-          };
-        });
+        applyCodescanIndexUpdate(projectId, updatedIdx, updatedSum);
+        validationFetchTsRef.current[projectId] = Date.now();
       }
     } catch {}
     setVerifyingCodescanProjectId(null);
-  }, []);
+  }, [applyCodescanIndexUpdate]);
+
+  const handleLoadPartFileValidationDetails = useCallback(
+    async (projectId: string, entry: CodescanIndexEntry) => {
+      if (!projectId) return;
+      const hasChecksAlready = Boolean(
+        entry.attribute_checks && Object.keys(entry.attribute_checks).length > 0
+      );
+      const lastFetched = validationFetchTsRef.current[projectId] || 0;
+      if (hasChecksAlready && Date.now() - lastFetched < 4000) {
+        return;
+      }
+      setLoadingValidationProjectId(projectId);
+      try {
+        const res = await api(`/api/projects/${encodeURIComponent(projectId)}/codescan-index`);
+        if (res.ok) {
+          const data = await res.json();
+          const freshIdx: CodescanIndexEntry[] = Array.isArray(data.codescan_index) ? data.codescan_index : [];
+          const freshSum: CodescanIndexSummary | undefined = data.codescan_index_summary;
+          if (freshIdx.length > 0) {
+            applyCodescanIndexUpdate(projectId, freshIdx, freshSum);
+          }
+          validationFetchTsRef.current[projectId] = Date.now();
+
+          // If the clicked entry still lacks attribute_checks and this part has captured frames/lines,
+          // compute fresh verification checks on demand so expected vs determined values populate.
+          const targetNorm = (entry.normalized_path || entry.path || '').toLowerCase();
+          const matchedFresh = freshIdx.find(
+            item => (item.normalized_path || item.path || '').toLowerCase() === targetNorm
+          );
+          const freshHasChecks = Boolean(
+            matchedFresh?.attribute_checks && Object.keys(matchedFresh.attribute_checks).length > 0
+          );
+          const projObj = projects.find(p => p.id === projectId) || (activeProjectRef.current?.id === projectId ? activeProjectRef.current : null);
+          const hasCapturedContent = Boolean((projObj?.frame_count ?? 0) > 0 || (projObj?.line_count ?? 0) > 0);
+          if (!freshHasChecks && hasCapturedContent && verifyingCodescanProjectId !== projectId) {
+            await handleVerifyPartCodescanIndex(projectId);
+          }
+        }
+      } catch {}
+      setLoadingValidationProjectId(prev => (prev === projectId ? null : prev));
+    },
+    [applyCodescanIndexUpdate, handleVerifyPartCodescanIndex, projects, verifyingCodescanProjectId]
+  );
 
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
@@ -2153,6 +2206,30 @@ function AppContent() {
       console.error('[App] handleSwitchProject error:', e);
     }
     await fetchData();
+  };
+
+  const handleOpenSidebarFileInAnalyzer = (
+    entry: CodescanIndexEntry,
+    partProjectId?: string,
+    partNumber?: number
+  ) => {
+    setSelectedBundleMap(null);
+    setShowStudioDrawer(false);
+    const targetProjectId = partProjectId || activeProjectRef.current?.id;
+    if (partProjectId && partProjectId !== activeProjectRef.current?.id) {
+      void handleSwitchProject(partProjectId);
+    }
+    if (entry.start_line > 0) {
+      setSelectedLineNumbers(new Set([entry.start_line]));
+    }
+    handleJumpToAnalyzerStable({
+      filePath: entry.normalized_path || entry.path || entry.short_name,
+      fileLine: 1,
+      bundleLine: entry.start_line > 0 ? entry.start_line : undefined,
+      viewMode: 'bridge',
+      projectId: targetProjectId,
+      partNumber,
+    });
   };
 
   const handleActivateBundlePart = async (
@@ -4751,6 +4828,7 @@ function AppContent() {
             isAutoCreatingProject={isAutoCreatingProject}
             deletingProjectId={deletingProjectId}
             verifyingCodescanProjectId={verifyingCodescanProjectId}
+            loadingValidationProjectId={loadingValidationProjectId}
             onCollapseSidebar={() => setShowProjectDropdown(false)}
             onOpenNewProject={() => handleAutoCreateProjectAndRunFullDag()}
             onTriggerImport={() => projectImportInputRef.current?.click()}
@@ -4771,8 +4849,12 @@ function AppContent() {
             onDeleteProject={handleDeleteProject}
             onDeleteBundle={handleDeleteBundle}
             onVerifyPartCodescanIndex={handleVerifyPartCodescanIndex}
-            onSelectFile={(entry) => {
+            onSelectFile={(entry, partProjectId) => {
               setSelectedBundleMap(null);
+              const pid = partProjectId || activeProjectRef.current?.id;
+              if (pid) {
+                void handleLoadPartFileValidationDetails(pid, entry);
+              }
               if (entry.start_line > 0) {
                 setSelectedLineNumbers(new Set([entry.start_line]));
                 handleCrossSurfaceLineSyncStable({
@@ -4781,6 +4863,7 @@ function AppContent() {
                 });
               }
             }}
+            onOpenFileInAnalyzer={handleOpenSidebarFileInAnalyzer}
             doesMultipartMatchBundleUI={doesMultipartMatchBundleUI}
             normalizeBundleStemUI={normalizeBundleStemUI}
             bundleStemsMatchUI={bundleStemsMatchUI}

@@ -980,6 +980,8 @@ export interface CrossSurfaceAnalyzerTarget {
   fileLine?: number;
   bundleLine?: number;
   viewMode?: 'editor' | 'diff' | 'lineage' | 'bridge';
+  projectId?: string;
+  partNumber?: number;
 }
 
 export interface CrossSurfaceLineSync {
