@@ -37,7 +37,10 @@ router = APIRouter(tags=["Projects"])
 
 @router.get("/api/projects")
 async def list_projects():
-    return await asyncio.to_thread(db.get_projects)
+    def _build_projects_json_sync() -> str:
+        return state.fast_json_dumps_safe(db.get_projects())
+    raw_json = await asyncio.to_thread(_build_projects_json_sync)
+    return Response(content=raw_json, media_type="application/json")
 
 @router.get("/api/projects/bundle-maps")
 async def list_bundle_maps_endpoint():

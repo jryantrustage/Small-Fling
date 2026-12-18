@@ -2,7 +2,7 @@ import asyncio, time
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 import config, db
@@ -50,35 +50,37 @@ async def get_dismissed_alignment_items_api():
     return {"dismissed_items": list(state.dismissed_alignment_items)}
 @router.get("/api/telemetry")
 async def get_telemetry():
-    def _build_telemetry_sync():
-        return {
+    def _build_telemetry_json_sync() -> str:
+        return state.fast_json_dumps_safe({
             "telemetry": state.get_fresh_telemetry(),
             "token_stats": state.token_stats,
             "alignment": state.latest_alignment_status,
             "document_summary": state.get_document_metrics(),
             "loop_diagnosis": state.get_loop_diagnosis(),
             "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
-        }
-    return await asyncio.to_thread(_build_telemetry_sync)
+        })
+    raw_json = await asyncio.to_thread(_build_telemetry_json_sync)
+    return Response(content=raw_json, media_type="application/json")
 @router.post("/api/telemetry")
 async def update_telemetry(p: TelemetryUpdateRequest):
     return await handle_telemetry_update(p)
 @router.get("/api/orchestrate")
 async def get_orchestration_state():
-    def _build_orch_sync():
-        return {
+    def _build_orch_json_sync() -> str:
+        return state.fast_json_dumps_safe({
             "orchestration": state.orchestration_state,
             "telemetry": state.get_fresh_telemetry(),
             "loop_diagnosis": state.get_loop_diagnosis(),
             "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
-        }
-    return await asyncio.to_thread(_build_orch_sync)
+        })
+    raw_json = await asyncio.to_thread(_build_orch_json_sync)
+    return Response(content=raw_json, media_type="application/json")
 @router.post("/api/orchestrate")
 async def handle_orchestration_command(payload: OrchestrationRequest):
     return await handle_orchestrate_command(payload)
 @router.get("/api/dag/status")
 async def get_dag_status():
-    def _build_dag_status_sync():
+    def _build_dag_status_json_sync() -> str:
         proj = db.get_active_project()
         diag = state.get_loop_diagnosis()
         if proj:
@@ -91,7 +93,7 @@ async def get_dag_status():
         from services.adb_service import get_teams_pin_lockout_guard
         pin_guard = get_teams_pin_lockout_guard()
         fresh_tel = state.get_fresh_telemetry()
-        return {
+        return state.fast_json_dumps_safe({
             "status": "success",
             "dag": state.dag_state,
             "target_total_lines": target_tot,
@@ -112,8 +114,9 @@ async def get_dag_status():
             "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
             "p0_running": is_p0_group_running(),
             "auto_pipeline_running": is_full_pipeline_running(),
-        }
-    return await asyncio.to_thread(_build_dag_status_sync)
+        })
+    raw_json = await asyncio.to_thread(_build_dag_status_json_sync)
+    return Response(content=raw_json, media_type="application/json")
 @router.get("/api/dag/file-markers/current")
 async def get_current_file_marker_status():
     """Returns live bundle page and active CODESCAN_FILE_START attributes (`path`/`patth`, `type`, `size`, `lines`, `chars`) at any time during DAG 2."""
@@ -376,6 +379,7 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
     state.dag_state["current_active_node"] = target_key
     _current_running_node_task, _current_running_node_id = curr_task, target_key
     await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "running_node": target_key, "node_id": target_key, "is_active": True, "started_at": started_at_str})
+    was_cancelled = False
     try:
         disp_id = 0 if is_post_capture_node else await detect_external_display_id(active_serial)
         init_top = (state.orchestration_state.get("next_target_top") or state.latest_telemetry.get("current_top_line") or state.dag_state["nodes"].get("frame_ocr", {}).get("top_line", 0)) if target_key == "frame_acquire" else (state.dag_state["nodes"].get("frame_ocr", {}).get("top_line", 0) or state.latest_telemetry.get("current_top_line", 0))
@@ -385,6 +389,11 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
         if exec_res.status == "error":
             raise HTTPException(status_code=500, detail={"message": f"DAG Node '{target_key}' failed: {exec_res.error or exec_res.message}"})
         return exec_res.to_dict()
+    except asyncio.CancelledError:
+        was_cancelled = True
+        state.dag_state["last_cancelled_node"] = target_key
+        node.update({"status": "aborted", "error": f"DAG Node '{target_key}' cancelled/timed out", "is_active": False})
+        raise
     except HTTPException:
         raise
     except Exception as e:
@@ -398,14 +407,15 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
         node["duration_ms"] = node.get("duration_ms") or dur_ms
         node["is_active"] = False
         if node.get("status") == "active":
-            node["status"] = "completed"
+            node["status"] = "aborted" if was_cancelled else "completed"
         timings = {"started_at": node.get("started_at"), "finished_at": node["finished_at"], "duration_ms": dur_ms, "action_ms": dur_ms, "timestamp_iso": end_time.isoformat()}
         node["timings"] = timings
         if state.dag_state.get("current_active_node") == target_key:
             state.dag_state["current_active_node"] = None
         if _current_running_node_task is curr_task:
             _current_running_node_task = _current_running_node_id = None
-        await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": target_key, "timings": timings})
+        if not was_cancelled:
+            await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "node_id": target_key, "timings": timings})
 @router.post("/api/dag/nodes/abort")
 @router.post("/api/dag/nodes/{node_id}/abort")
 async def abort_dag_node_endpoint(node_id: Optional[str] = None):

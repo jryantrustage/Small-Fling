@@ -172,12 +172,15 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   }, [activeProject?.id, activeProject?.lines_per_page, activeProject?.scroll_padding_lines, activeProject?.settle_delay_ms]);
 
   const dagFailSkipRef = useRef<number>(0);
+  const isFetchingDagStatusRef = useRef<boolean>(false);
 
   const fetchDagStatus = useCallback(async () => {
+    if (isFetchingDagStatusRef.current) return;
     if (dagFailSkipRef.current > 0) {
       dagFailSkipRef.current -= 1;
       return;
     }
+    isFetchingDagStatusRef.current = true;
     try {
       const res = await fetch(`${apiBase}/api/dag/status`);
       if (res.ok) {
@@ -192,6 +195,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       }
     } catch {
       dagFailSkipRef.current = 3;
+    } finally {
+      isFetchingDagStatusRef.current = false;
     }
   }, [apiBase]);
 

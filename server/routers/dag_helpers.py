@@ -979,6 +979,147 @@ async def _call_run_single_dag_node(node_id: str, payload: Optional[Dict[str, An
     return res.to_dict()
 
 
+CAPTURE_CYCLE_WATCHDOG_BASE_TIMEOUT_S = 120.0
+CAPTURE_CYCLE_WATCHDOG_PROGRESS_STALL_S = 90.0
+CAPTURE_CYCLE_WATCHDOG_MAX_TIMEOUT_S = 240.0
+
+
+def _reset_active_cycle_progress() -> Dict[str, Any]:
+    now_m = time.monotonic()
+    prog: Dict[str, Any] = {
+        "current_node": None,
+        "completed_nodes": [],
+        "last_progress_mono": now_m,
+        "cycle_started_mono": now_m,
+    }
+    state.orchestration_state["active_cycle_progress"] = prog
+    state.dag_state["last_cancelled_node"] = None
+    return prog
+
+
+def _mark_cycle_node_started(node_id: str) -> None:
+    now_m = time.monotonic()
+    prog = state.orchestration_state.get("active_cycle_progress")
+    if not isinstance(prog, dict):
+        prog = _reset_active_cycle_progress()
+    prog["current_node"] = node_id
+    prog["last_progress_mono"] = now_m
+
+
+def _mark_cycle_node_completed(node_id: str) -> None:
+    now_m = time.monotonic()
+    prog = state.orchestration_state.get("active_cycle_progress")
+    if not isinstance(prog, dict):
+        prog = _reset_active_cycle_progress()
+    completed = prog.setdefault("completed_nodes", [])
+    if node_id not in completed:
+        completed.append(node_id)
+    prog["last_progress_mono"] = now_m
+
+
+async def _await_capture_cycle_with_progress_watchdog(
+    coro,
+    base_timeout_s: float = CAPTURE_CYCLE_WATCHDOG_BASE_TIMEOUT_S,
+    progress_stall_s: float = CAPTURE_CYCLE_WATCHDOG_PROGRESS_STALL_S,
+    max_total_timeout_s: float = CAPTURE_CYCLE_WATCHDOG_MAX_TIMEOUT_S,
+) -> Dict[str, Any]:
+    """
+    Awaits a single P2-P4 capture cycle with a progress-aware watchdog:
+    - Cancels at `base_timeout_s` (120s) if no node has completed yet (true single-node hang).
+    - Grants bounded grace extensions up to `max_total_timeout_s` (240s) ONLY while nodes
+      are actively advancing (a node transition occurred within `progress_stall_s` = 90s),
+      preventing false timeouts during host CPU/battery throttling.
+    - Preserves the exact active node ID before cancellation unwinds `current_active_node`
+      so timeouts are never misattributed to `frame_acquire`.
+    """
+    prog = _reset_active_cycle_progress()
+    cycle_start = prog["cycle_started_mono"]
+    task = asyncio.create_task(coro)
+    try:
+        done, _ = await asyncio.wait({task}, timeout=base_timeout_s)
+        while not task.done():
+            now_m = time.monotonic()
+            elapsed = now_m - cycle_start
+            cur_prog = state.orchestration_state.get("active_cycle_progress")
+            if not isinstance(cur_prog, dict):
+                cur_prog = prog
+            completed = list(cur_prog.get("completed_nodes") or [])
+            last_prog = float(cur_prog.get("last_progress_mono") or cycle_start)
+            since_prog = now_m - last_prog
+
+            if (
+                elapsed < max_total_timeout_s
+                and len(completed) >= 1
+                and since_prog < progress_stall_s
+            ):
+                grace_slice = min(
+                    30.0,
+                    max(0.05, progress_stall_s - since_prog),
+                    max(0.05, max_total_timeout_s - elapsed),
+                )
+                await asyncio.wait({task}, timeout=grace_slice)
+                continue
+
+            active_before_cancel = (
+                cur_prog.get("current_node")
+                or state.dag_state.get("current_active_node")
+            )
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            timed_out_node = (
+                active_before_cancel
+                or state.dag_state.get("last_cancelled_node")
+                or "frame_acquire"
+            )
+            completed_str = f" (completed: {', '.join(completed)})" if completed else ""
+            return {
+                "status": "error",
+                "node_id": timed_out_node,
+                "error": (
+                    f"Cycle watchdog timeout ({int(round(elapsed))}s exceeded on {timed_out_node}"
+                    f"{completed_str}) — auto-resetting ADB focus & retrying"
+                ),
+                "result": {
+                    "watchdog_timeout": True,
+                    "elapsed_s": round(elapsed, 1),
+                    "timed_out_node": timed_out_node,
+                    "completed_nodes": completed,
+                },
+            }
+
+        return task.result()
+    except asyncio.TimeoutError:
+        elapsed = time.monotonic() - cycle_start
+        cur_prog = state.orchestration_state.get("active_cycle_progress") or prog
+        completed = list(cur_prog.get("completed_nodes") or [])
+        timed_out_node = (
+            cur_prog.get("current_node")
+            or state.dag_state.get("current_active_node")
+            or state.dag_state.get("last_cancelled_node")
+            or "frame_acquire"
+        )
+        completed_str = f" (completed: {', '.join(completed)})" if completed else ""
+        return {
+            "status": "error",
+            "node_id": timed_out_node,
+            "error": (
+                f"Cycle watchdog timeout ({int(round(elapsed))}s exceeded on {timed_out_node}"
+                f"{completed_str}) — auto-resetting ADB focus & retrying"
+            ),
+            "result": {
+                "watchdog_timeout": True,
+                "elapsed_s": round(elapsed, 1),
+                "timed_out_node": timed_out_node,
+                "completed_nodes": completed,
+            },
+        }
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        raise
+
+
 async def _run_node_safe(node_id: str, opts: Dict[str, Any]) -> Dict[str, Any]:
     try:
         return await _call_run_single_dag_node(node_id, opts)
@@ -1010,6 +1151,7 @@ async def align_viewport_for_auto_resume(
     state.orchestration_state["auto_resume_pending"] = True
     active_serial = await get_active_adb_serial(serial)
     if not active_serial or "mock" in str(active_serial).lower():
+        state.orchestration_state["auto_resume_aligned_at_mono"] = time.monotonic()
         return {"status": "aligned_mock", "expected_top": expected_top, "last_bottom_line": last_bot}
 
     if disp_id is None:
@@ -1099,6 +1241,7 @@ async def align_viewport_for_auto_resume(
             await emit_dag_telemetry_event(
                 category="PACER", message=msg, dag="position_navigation", node_id="frame_acquire", serial=active_serial
             )
+            state.orchestration_state["auto_resume_aligned_at_mono"] = time.monotonic()
             return {
                 "status": "already_aligned",
                 "expected_top": expected_top,
@@ -1177,6 +1320,7 @@ async def align_viewport_for_auto_resume(
         await emit_dag_telemetry_event(
             category="PACER", message=done_msg, dag="position_navigation", node_id="frame_acquire", serial=active_serial
         )
+        state.orchestration_state["auto_resume_aligned_at_mono"] = time.monotonic()
         return {
             "status": "aligned",
             "expected_top": expected_top,
@@ -2580,7 +2724,10 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
     opts = {"serial": active_serial, "fast_loop": True, "allow_concurrent": False, "pipelined": False, "skip_env_heal": True}
 
     disp_id = await detect_external_display_id(active_serial)
-    if loop_idx == 1 or state.orchestration_state.get("auto_resume_pending"):
+    recently_aligned = (
+        (time.monotonic() - float(state.orchestration_state.get("auto_resume_aligned_at_mono") or 0.0)) < 15.0
+    )
+    if loop_idx == 1 or (state.orchestration_state.get("auto_resume_pending") and not recently_aligned):
         is_open, _, _ = await assert_markdown_open(active_serial)
         pre_fs_ok = True
         pre_snap_p2 = None
@@ -2599,15 +2746,19 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
         if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
             opts["auto_resume"] = True
             await align_viewport_for_auto_resume(serial=active_serial, disp_id=disp_id)
+    elif state.orchestration_state.get("auto_resume_pending") and recently_aligned:
+        opts["auto_resume"] = True
 
     loop_start_ms = int(time.time() * 1000)
     loop_t0 = time.perf_counter()
     loop_nodes = []
 
     # Node 3: frame_acquire
+    _mark_cycle_node_started("frame_acquire")
     n3_t0, n3_start_ms = time.perf_counter(), int(time.time() * 1000)
     n3_res = await _run_node_safe("frame_acquire", opts)
     n3_end_ms, n3_dur_ms = int(time.time() * 1000), max(1, int((time.perf_counter() - n3_t0) * 1000))
+    _mark_cycle_node_completed("frame_acquire")
     loop_nodes.append({
         "node_id": "frame_acquire", "name": "Frame Acquire (Node 3)", "status": n3_res.get("status", "completed"),
         "started_at_ms": n3_start_ms, "finished_at_ms": n3_end_ms, "duration_ms": n3_dur_ms,
@@ -2640,9 +2791,11 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
     opts["skip_env_heal"] = True
 
     # Node 4: local_ai_ocr
+    _mark_cycle_node_started("local_ai_ocr")
     n4_t0, n4_start_ms = time.perf_counter(), int(time.time() * 1000)
     n4_res = await _run_node_safe("local_ai_ocr", opts)
     n4_end_ms, n4_dur_ms = int(time.time() * 1000), max(1, int((time.perf_counter() - n4_t0) * 1000))
+    _mark_cycle_node_completed("local_ai_ocr")
     loop_nodes.append({
         "node_id": "local_ai_ocr", "name": "Local AI OCR (Node 4)", "status": n4_res.get("status", "completed"),
         "started_at_ms": n4_start_ms, "finished_at_ms": n4_end_ms, "duration_ms": n4_dur_ms,
@@ -2692,9 +2845,11 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
     state.dag_state["current_active_group"] = "position_navigation"
 
     # Node 5: frame_ocr
+    _mark_cycle_node_started("frame_ocr")
     n5_t0, n5_start_ms = time.perf_counter(), int(time.time() * 1000)
     n5_res = await _run_node_safe("frame_ocr", opts)
     n5_end_ms, n5_dur_ms = int(time.time() * 1000), max(1, int((time.perf_counter() - n5_t0) * 1000))
+    _mark_cycle_node_completed("frame_ocr")
     loop_nodes.append({
         "node_id": "frame_ocr", "name": "Gutter Boundary Verify (Node 5)", "status": n5_res.get("status", "completed"),
         "started_at_ms": n5_start_ms, "finished_at_ms": n5_end_ms, "duration_ms": n5_dur_ms,
@@ -2739,6 +2894,7 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
     # Node 5b: file_marker_detect (between 5. Line Pos Verify and 6. Pacer Down)
     n5b_res: Dict[str, Any] = {}
     if state.is_edge_connected("frame_ocr", "file_marker_detect"):
+        _mark_cycle_node_started("file_marker_detect")
         n5b_t0, n5b_start_ms = time.perf_counter(), int(time.time() * 1000)
         n5b_opts = {
             **opts,
@@ -2750,6 +2906,7 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
         }
         n5b_res = await _run_node_safe("file_marker_detect", n5b_opts)
         n5b_end_ms, n5b_dur_ms = int(time.time() * 1000), max(1, int((time.perf_counter() - n5b_t0) * 1000))
+        _mark_cycle_node_completed("file_marker_detect")
         loop_nodes.append({
             "node_id": "file_marker_detect", "name": "File Marker & CODESCAN Detect (Node 5b)", "status": n5b_res.get("status", "completed"),
             "started_at_ms": n5b_start_ms, "finished_at_ms": n5b_end_ms, "duration_ms": n5b_dur_ms,
@@ -2763,9 +2920,11 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
         })
 
     # Node 6: arrow_down
+    _mark_cycle_node_started("arrow_down")
     n6_t0, n6_start_ms = time.perf_counter(), int(time.time() * 1000)
     n6_res = await _run_node_safe("arrow_down", opts)
     n6_end_ms, n6_dur_ms = int(time.time() * 1000), max(1, int((time.perf_counter() - n6_t0) * 1000))
+    _mark_cycle_node_completed("arrow_down")
     prev_b = opts.get("prev_bottom", 0)
     tgt_t = opts.get("target_top", prev_b + 1)
     arr_cnt = n6_res.get("arrow_count", 0)
@@ -2831,9 +2990,11 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
     state.dag_state["current_active_group"] = "verify_assemble"
 
     # Node 7: verification_trigger
+    _mark_cycle_node_started("verification_trigger")
     n7_t0, n7_start_ms = time.perf_counter(), int(time.time() * 1000)
     n7_res = await _run_node_safe("verification_trigger", opts)
     n7_end_ms, n7_dur_ms = int(time.time() * 1000), max(1, int((time.perf_counter() - n7_t0) * 1000))
+    _mark_cycle_node_completed("verification_trigger")
     loop_nodes.append({
         "node_id": "verification_trigger", "name": "Verification Trigger (Node 7)", "status": n7_res.get("status", "completed"),
         "started_at_ms": n7_start_ms, "finished_at_ms": n7_end_ms, "duration_ms": n7_dur_ms,
@@ -2852,9 +3013,11 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
         return {"status": st, "group": "verify_assemble", "node_id": "verification_trigger", "error": err_msg, "message": err_msg, "result": n7_res}
 
     # Node 8: document_assemble
+    _mark_cycle_node_started("document_assemble")
     n8_t0, n8_start_ms = time.perf_counter(), int(time.time() * 1000)
     n8_res = await _run_node_safe("document_assemble", opts)
     n8_end_ms, n8_dur_ms = int(time.time() * 1000), max(1, int((time.perf_counter() - n8_t0) * 1000))
+    _mark_cycle_node_completed("document_assemble")
     loop_nodes.append({
         "node_id": "document_assemble", "name": "Document Assemble (Node 8)", "status": n8_res.get("status", "completed"),
         "started_at_ms": n8_start_ms, "finished_at_ms": n8_end_ms, "duration_ms": n8_dur_ms,
@@ -3210,23 +3373,25 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
 
             consecutive_recovery_attempts = 0
             max_recovery_attempts = 8
+            auto_heal_resume_cycles = 0
+            max_auto_heal_resume_cycles = 2
             advance_to_next_multipart = False
             last_cycle_viewport_hash = ""
             consecutive_stalled_viewport_cycles = 0
 
             while state.capture_loop_running:
                 is_headless = bool(getattr(state, "headless_mode", False) or state.dag_state.get("headless_mode"))
-                try:
-                    res = await asyncio.wait_for(
-                        execute_dag_group_capture_markdown(serial=active_serial),
-                        timeout=120.0
-                    )
-                except asyncio.TimeoutError:
-                    res = {
-                        "status": "error",
-                        "node_id": state.dag_state.get("current_active_node") or "frame_acquire",
-                        "error": "Cycle watchdog timeout (120s exceeded) — auto-resetting ADB focus & retrying"
-                    }
+                cycle_start_progress = (
+                    len(state.captured_frames),
+                    len(state.document_lines),
+                    int(state.latest_telemetry.get("current_bottom_line") or 0),
+                )
+                res = await _await_capture_cycle_with_progress_watchdog(
+                    execute_dag_group_capture_markdown(serial=active_serial),
+                    base_timeout_s=CAPTURE_CYCLE_WATCHDOG_BASE_TIMEOUT_S,
+                    progress_stall_s=CAPTURE_CYCLE_WATCHDOG_PROGRESS_STALL_S,
+                    max_total_timeout_s=CAPTURE_CYCLE_WATCHDOG_MAX_TIMEOUT_S,
+                )
 
                 # Stalled-Viewport Circuit Breaker: if two consecutive P2 cycles capture the exact same
                 # editor body (clock- & caret-immune viewport_hash) without EOF, immediately escalate to
@@ -3262,7 +3427,6 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                         stop_reason_logged = True
                         break
 
-                    consecutive_recovery_attempts += 1
                     res_inner = res.get("result") if isinstance(res.get("result"), dict) else {}
                     is_dup_block = bool(
                         res_inner.get("duplicate_blocked")
@@ -3272,6 +3436,31 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                         res_inner.get("window_unmaximized")
                         or "window maximize failed" in str(err_reason or "").lower()
                     )
+                    is_watchdog_timeout = bool(
+                        res_inner.get("watchdog_timeout")
+                        or "cycle watchdog timeout" in str(err_reason or "").lower()
+                    )
+                    cycle_end_progress = (
+                        len(state.captured_frames),
+                        len(state.document_lines),
+                        int(state.latest_telemetry.get("current_bottom_line") or 0),
+                    )
+                    made_forward_progress = bool(
+                        not is_dup_block
+                        and not is_max_fail
+                        and (
+                            cycle_end_progress[0] > cycle_start_progress[0]
+                            or cycle_end_progress[1] > cycle_start_progress[1]
+                            or cycle_end_progress[2] > cycle_start_progress[2]
+                        )
+                    )
+                    if made_forward_progress:
+                        # A new frame/lines were genuinely captured before this late-cycle error/timeout;
+                        # reset the consecutive stall counter so steady page-by-page progress never false-halts.
+                        consecutive_recovery_attempts = 0
+                        auto_heal_resume_cycles = 0
+
+                    consecutive_recovery_attempts += 1
                     dup_limit = 3 if (is_dup_block or is_max_fail) else max_recovery_attempts
                     try:
                         from services.dag_trace_logger import trace_dag_event
@@ -3283,13 +3472,140 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                             failed_node=failed_node,
                             is_dup_block=is_dup_block,
                             is_max_fail=is_max_fail,
+                            is_watchdog_timeout=is_watchdog_timeout,
+                            made_forward_progress=made_forward_progress,
+                            auto_heal_resume_cycles=auto_heal_resume_cycles,
                             attempt=consecutive_recovery_attempts,
                             max_attempts=dup_limit,
                         )
                     except Exception:
                         pass
                     if consecutive_recovery_attempts > dup_limit:
-                        stop_msg = f"Loop stopped after {dup_limit} consecutive auto-recovery attempts on {failed_node}: {err_reason}"
+                        can_auto_heal_and_resume = bool(
+                            not is_dup_block
+                            and not is_max_fail
+                            and auto_heal_resume_cycles < max_auto_heal_resume_cycles
+                        )
+                        if can_auto_heal_and_resume:
+                            auto_heal_resume_cycles += 1
+                            ahr_msg = (
+                                f"🔄 Auto Heal & Resume ({auto_heal_resume_cycles}/{max_auto_heal_resume_cycles}) "
+                                f"triggered after {dup_limit} consecutive recovery attempts on {failed_node}: {err_reason}"
+                            )
+                            state.latest_telemetry["status_message"] = ahr_msg
+                            state.record_diagnostics_trace_event(
+                                event_type="LOOP_AUTO_HEAL_AND_RESUME",
+                                node_id=failed_node,
+                                reason=ahr_msg,
+                                recovery_action="Running automatic Heal & Resume (autofix-viewport + auto-heal + frontier prune & realign)",
+                            )
+                            await emit_dag_telemetry_event(
+                                category="SYSTEM",
+                                message=ahr_msg,
+                                dag="position_navigation",
+                                node_id=failed_node,
+                                serial=active_serial,
+                            )
+                            try:
+                                from services.dag_trace_logger import trace_dag_event
+                                trace_dag_event(
+                                    "LOOP_AUTO_HEAL_AND_RESUME",
+                                    node_id=failed_node,
+                                    level="WARN",
+                                    message=ahr_msg,
+                                    auto_heal_cycle=auto_heal_resume_cycles,
+                                    max_auto_heal_cycles=max_auto_heal_resume_cycles,
+                                    failed_node=failed_node,
+                                    is_watchdog_timeout=is_watchdog_timeout,
+                                )
+                            except Exception:
+                                pass
+
+                            try:
+                                await auto_fix_viewport(active_serial, disp_id)
+                            except Exception as af_ex:
+                                print(f"[CaptureLoop] Auto Heal & Resume autofix-viewport note: {af_ex}")
+
+                            heal_fn = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
+                            heal_out = None
+                            try:
+                                heal_out = await heal_fn(active_serial, disp_id, failed_node)
+                            except Exception as ah_ex:
+                                print(f"[CaptureLoop] Auto Heal & Resume auto-heal note: {ah_ex}")
+
+                            if isinstance(heal_out, dict) and heal_out.get("lockout_protected"):
+                                stop_msg = str(
+                                    heal_out.get("message")
+                                    or "Teams PIN lockout guard halted loop during Auto Heal & Resume."
+                                )
+                                state.latest_telemetry["status_message"] = stop_msg
+                                state.orchestration_state["manual_attention_required"] = True
+                                state.orchestration_state["halt_reason"] = stop_msg
+                                state.record_diagnostics_trace_event(
+                                    event_type="LOOP_STOPPED",
+                                    node_id="troubleshoot_recovery",
+                                    reason=stop_msg,
+                                )
+                                stop_reason_logged = True
+                                await state.ws_manager.broadcast({
+                                    "type": "loop_attention_required",
+                                    "error": stop_msg,
+                                    "lockout_protected": True,
+                                    "diagnosis": state.get_loop_diagnosis(),
+                                    "dag": state.dag_state,
+                                    "telemetry": state.latest_telemetry,
+                                })
+                                break
+
+                            try:
+                                state.prune_regressed_frames()
+                            except Exception:
+                                pass
+                            try:
+                                state.sync_resume_frontier_state()
+                            except Exception:
+                                pass
+                            try:
+                                await align_viewport_for_auto_resume(serial=active_serial, disp_id=disp_id)
+                            except Exception as al_ex:
+                                print(f"[CaptureLoop] Auto Heal & Resume align note: {al_ex}")
+
+                            consecutive_recovery_attempts = 0
+                            consecutive_stalled_viewport_cycles = 0
+                            last_cycle_viewport_hash = ""
+                            state.orchestration_state["manual_attention_required"] = False
+                            state.orchestration_state["halt_reason"] = None
+                            resumed_top = state.get_next_expected_top_line()
+                            state.record_diagnostics_trace_event(
+                                event_type="LOOP_AUTO_RECOVERED",
+                                node_id=failed_node,
+                                target_top_line=int(resumed_top or 1),
+                                reason=(
+                                    f"Automatic Heal & Resume ({auto_heal_resume_cycles}/{max_auto_heal_resume_cycles}) "
+                                    f"completed after {failed_node} failure; resuming at Line {resumed_top}"
+                                ),
+                                recovery_action="Executed autofix-viewport + auto-heal + frontier realignment and resumed loop",
+                            )
+                            await state.ws_manager.broadcast({
+                                "type": "capture_loop_status",
+                                "running": True,
+                                "auto_healed_and_resumed": True,
+                                "auto_heal_cycle": auto_heal_resume_cycles,
+                                "dag": state.dag_state,
+                                "telemetry": state.latest_telemetry,
+                            })
+                            await asyncio.sleep(0.35)
+                            continue
+
+                        ahr_suffix = (
+                            f" (including {auto_heal_resume_cycles} automatic Heal & Resume cycle(s))"
+                            if auto_heal_resume_cycles > 0
+                            else ""
+                        )
+                        stop_msg = (
+                            f"Loop stopped after {dup_limit} consecutive auto-recovery attempts{ahr_suffix} "
+                            f"on {failed_node}: {err_reason}"
+                        )
                         state.latest_telemetry["status_message"] = stop_msg
                         state.orchestration_state["manual_attention_required"] = True
                         state.orchestration_state["halt_reason"] = stop_msg
@@ -3323,28 +3639,88 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                         err_low = str(err_reason or "").lower()
                         tr_node_cfg = state.dag_state.get("nodes", {}).get("troubleshoot_recovery", {}).get("config", {}) or {}
                         auto_tr_enabled = bool(tr_node_cfg.get("auto_trigger_on_tracking_loss", True))
-                        tracking_loss_signal = (
-                            failed_node in ("frame_acquire", "local_ai_ocr", "frame_ocr")
-                            or any(
-                                kw in err_low
-                                for kw in (
-                                    "non-editor", "0 gutter", "luminance", "tracking", "pin",
-                                    "auth", "lockout", "blank", "not open", "navigation blocked",
-                                    "unmaximized", "floating", "gutter", "clipped", "reposition",
-                                    "stalled", "duplicate", "unchanged capture", "maximize failed",
+
+                        wd_tracking_healthy = False
+                        wd_live_snap = None
+                        if is_watchdog_timeout:
+                            # On a watchdog timeout, inspect live tracking health BEFORE routing to heavy
+                            # Node T (80-130s). If the editor is already healthy, run fast ADB focus +
+                            # viewport heal + frontier alignment directly.
+                            if active_serial and "mock" not in str(active_serial).lower():
+                                try:
+                                    from dag_nodes.troubleshooting_recovery_node import evaluate_tracking_health
+                                    wd_live_snap = await capture_external_screenshot(active_serial, max_cache_age_s=0.15, bypass_lock=True)
+                                    if wd_live_snap:
+                                        th_wd = await evaluate_tracking_health(wd_live_snap)
+                                        wd_tracking_healthy = bool(th_wd.get("tracking_in_effect"))
+                                except Exception:
+                                    wd_tracking_healthy = False
+                            else:
+                                wd_tracking_healthy = True
+                            tracking_loss_signal = not wd_tracking_healthy
+                        else:
+                            tracking_loss_signal = (
+                                failed_node in ("frame_acquire", "local_ai_ocr", "frame_ocr")
+                                or any(
+                                    kw in err_low
+                                    for kw in (
+                                        "non-editor", "0 gutter", "luminance", "tracking", "pin",
+                                        "auth", "lockout", "blank", "not open", "navigation blocked",
+                                        "unmaximized", "floating", "gutter", "clipped", "reposition",
+                                        "stalled", "duplicate", "unchanged capture", "maximize failed",
+                                    )
                                 )
                             )
-                        )
-                        if auto_tr_enabled and not tracking_loss_signal:
+                            if auto_tr_enabled and not tracking_loss_signal:
+                                try:
+                                    from dag_nodes.troubleshooting_recovery_node import evaluate_tracking_health
+                                    live_snap_chk = await capture_external_screenshot(active_serial, max_cache_age_s=0.15, bypass_lock=True)
+                                    if live_snap_chk:
+                                        th_chk = await evaluate_tracking_health(live_snap_chk)
+                                        if not th_chk.get("tracking_in_effect"):
+                                            tracking_loss_signal = True
+                                except Exception:
+                                    pass
+
+                        if is_watchdog_timeout and wd_tracking_healthy:
+                            await dismiss_keyboard(active_serial, disp_id)
                             try:
-                                from dag_nodes.troubleshooting_recovery_node import evaluate_tracking_health
-                                live_snap_chk = await capture_external_screenshot(active_serial, max_cache_age_s=0.15, bypass_lock=True)
-                                if live_snap_chk:
-                                    th_chk = await evaluate_tracking_health(live_snap_chk)
-                                    if not th_chk.get("tracking_in_effect"):
-                                        tracking_loss_signal = True
-                            except Exception:
-                                pass
+                                await auto_fix_viewport(active_serial, disp_id)
+                            except Exception as wd_af_ex:
+                                print(f"[CaptureLoop] Watchdog autofix-viewport note: {wd_af_ex}")
+                            if consecutive_recovery_attempts >= 4:
+                                heal_fn = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
+                                heal_wd = await heal_fn(active_serial, disp_id, failed_node, snap_bytes=wd_live_snap)
+                                if isinstance(heal_wd, dict) and heal_wd.get("lockout_protected"):
+                                    stop_msg = str(heal_wd.get("message") or "Teams PIN lockout guard halted loop.")
+                                    state.latest_telemetry["status_message"] = stop_msg
+                                    state.orchestration_state["manual_attention_required"] = True
+                                    state.orchestration_state["halt_reason"] = stop_msg
+                                    state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", node_id="troubleshoot_recovery", reason=stop_msg)
+                                    stop_reason_logged = True
+                                    await state.ws_manager.broadcast({
+                                        "type": "loop_attention_required",
+                                        "error": stop_msg,
+                                        "lockout_protected": True,
+                                        "diagnosis": state.get_loop_diagnosis(),
+                                        "dag": state.dag_state,
+                                        "telemetry": state.latest_telemetry,
+                                    })
+                                    break
+                            align_wd = await align_viewport_for_auto_resume(serial=active_serial, disp_id=disp_id)
+                            wd_top = int(align_wd.get("actual_top") or align_wd.get("expected_top") or state.get_next_expected_top_line() or 1)
+                            state.record_diagnostics_trace_event(
+                                event_type="LOOP_AUTO_RECOVERED",
+                                node_id=failed_node,
+                                target_top_line=wd_top,
+                                reason=(
+                                    f"Fast watchdog recovery healed ADB focus & viewport after timeout on {failed_node} "
+                                    f"(editor tracking healthy; frontier Ln {wd_top})"
+                                ),
+                                recovery_action="Ran autofix-viewport + frontier alignment (skipped heavy Node T auth audit)",
+                            )
+                            await asyncio.sleep(0.25)
+                            continue
 
                         if auto_tr_enabled and tracking_loss_signal and state.is_edge_connected(failed_node, "troubleshoot_recovery"):
                             expected_top_tr = state.get_next_expected_top_line()
@@ -3687,6 +4063,7 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                     continue
 
                 consecutive_recovery_attempts = 0
+                auto_heal_resume_cycles = 0
                 top_l = state.latest_telemetry.get("current_top_line", 0)
                 bot_l = state.latest_telemetry.get("current_bottom_line", 0)
                 target_lines = int(

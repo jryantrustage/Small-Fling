@@ -1,9 +1,10 @@
 import json
+import math
 import re
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, date
 from typing import Optional, Dict, Any, List
 import numpy as np
 from fastapi import WebSocket
@@ -43,16 +44,30 @@ _register_numpy_encoders()
 def sanitize_for_json(obj: Any) -> Any:
     if isinstance(obj, dict):
         return {str(k): sanitize_for_json(v) for k, v in obj.items()}
-    elif isinstance(obj, (list, tuple, set)):
+    elif isinstance(obj, (list, tuple, set, frozenset)):
         return [sanitize_for_json(v) for v in obj]
     elif isinstance(obj, (np.bool_, getattr(np, 'bool', np.bool_))):
         return bool(obj)
     elif isinstance(obj, np.integer):
         return int(obj)
     elif isinstance(obj, np.floating):
-        return float(obj)
+        val = float(obj)
+        return val if math.isfinite(val) else None
+    elif isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
     elif isinstance(obj, np.ndarray):
         return [sanitize_for_json(v) for v in obj.tolist()]
+    elif isinstance(obj, Path):
+        return str(obj)
+    elif isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    elif isinstance(obj, (bytes, bytearray)):
+        return obj.decode("utf-8", errors="replace")
+    elif hasattr(obj, "model_dump") and callable(getattr(obj, "model_dump")):
+        try:
+            return sanitize_for_json(obj.model_dump())
+        except Exception:
+            pass
     elif hasattr(obj, "item") and callable(getattr(obj, "item")):
         try:
             return obj.item()
@@ -67,15 +82,52 @@ class NumpySafeJSONEncoder(json.JSONEncoder):
         if isinstance(obj, np.integer):
             return int(obj)
         if isinstance(obj, np.floating):
-            return float(obj)
+            val = float(obj)
+            return val if math.isfinite(val) else None
         if isinstance(obj, np.ndarray):
             return obj.tolist()
+        if isinstance(obj, Path):
+            return str(obj)
+        if isinstance(obj, (datetime, date)):
+            return obj.isoformat()
+        if isinstance(obj, (set, frozenset)):
+            return list(obj)
+        if isinstance(obj, (bytes, bytearray)):
+            return obj.decode("utf-8", errors="replace")
+        if hasattr(obj, "model_dump") and callable(getattr(obj, "model_dump")):
+            try:
+                return obj.model_dump()
+            except Exception:
+                pass
         if hasattr(obj, "item") and callable(getattr(obj, "item")):
             try:
                 return obj.item()
             except Exception:
                 pass
         return super().default(obj)
+
+def fast_json_dumps_safe(obj: Any) -> str:
+    """
+    Fast C-accelerated JSON serializer safe for worker-thread offloading (bypasses
+    FastAPI's slow main-thread `jsonable_encoder` on multi-MB DAG/project payloads).
+    Handles concurrent dict mutation retries and non-finite float sanitization.
+    """
+    last_err: Optional[Exception] = None
+    for _ in range(3):
+        try:
+            return json.dumps(obj, cls=NumpySafeJSONEncoder, allow_nan=False, separators=(",", ":"))
+        except RuntimeError as re_err:
+            # Concurrent dict/list mutation while encoding in worker thread; retry briefly
+            last_err = re_err
+            time.sleep(0.002)
+        except (ValueError, TypeError):
+            return json.dumps(sanitize_for_json(obj), cls=NumpySafeJSONEncoder, allow_nan=False, separators=(",", ":"))
+    try:
+        return json.dumps(sanitize_for_json(obj), cls=NumpySafeJSONEncoder, allow_nan=False, separators=(",", ":"))
+    except Exception:
+        if last_err:
+            raise last_err
+        raise
 
 class WebSocketManager:
     def __init__(self):
@@ -90,8 +142,13 @@ class WebSocketManager:
             self.active.remove(ws)
 
     async def broadcast(self, message: Any):
+        if not self.active:
+            return
         try:
-            payload = json.dumps(message, cls=NumpySafeJSONEncoder) if not isinstance(message, str) else message
+            if isinstance(message, str):
+                payload = message
+            else:
+                payload = await asyncio.to_thread(fast_json_dumps_safe, message)
         except Exception as e:
             print(f"[WebSocketManager] broadcast serialization error: {e}")
             return
