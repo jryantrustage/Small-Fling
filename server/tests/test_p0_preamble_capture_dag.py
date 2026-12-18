@@ -92,6 +92,8 @@ def _dixui_sample_map_schema() -> dict:
 def test_p0_dag_group_nodes_and_edges_single_pass_map_flow():
     assert dag_node_registry.get_node("markdown_file_change") is not None
     assert dag_node_registry.get_node("part_metadata_scan") is not None
+    assert dag_node_registry.get_node("map_position_verify") is not None
+    assert dag_node_registry.get_node("node_0p") is not None
     assert dag_node_registry.get_node("part_directory_structure") is not None
     assert dag_node_registry.get_node("node_0c") is not None
     assert dag_node_registry.get_node("part_codescan_index") is not None
@@ -100,11 +102,14 @@ def test_p0_dag_group_nodes_and_edges_single_pass_map_flow():
     assert state.dag_state["groups"]["markdown_file_change"]["nodes"] == [
         "markdown_file_change",
         "part_metadata_scan",
+        "map_position_verify",
         "part_directory_structure",
         "part_codescan_index",
     ]
     edge_pairs = {(e["from"], e["to"]) for e in state.DEFAULT_DAG_EDGES}
     assert ("markdown_file_change", "part_metadata_scan") in edge_pairs
+    assert ("part_metadata_scan", "map_position_verify") in edge_pairs
+    assert ("map_position_verify", "part_directory_structure") in edge_pairs
     assert ("part_metadata_scan", "part_directory_structure") in edge_pairs
     assert ("part_directory_structure", "part_codescan_index") in edge_pairs
     assert ("part_codescan_index", "part_metadata_scan") not in edge_pairs

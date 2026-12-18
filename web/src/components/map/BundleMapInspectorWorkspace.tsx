@@ -428,6 +428,50 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
   const audit: BundleMapAuditReport | null = artifact?.audit || null;
   const needsReocr = Boolean(artifact?.needs_reocr || artifact?.ocr_lines_source === 'unscanned_captures');
 
+  // Compute exact total gap count (both true missing-line gaps across 1..EOF and frame-transition gaps)
+  const frameGapIndices = useMemo(() => {
+    const idxs: number[] = [];
+    for (let i = 1; i < mapFrames.length; i++) {
+      const prev = mapFrames[i - 1];
+      const cur = mapFrames[i];
+      if (prev.bottom_line > 0 && cur.top_line > 0 && cur.top_line > prev.bottom_line + 1) {
+        idxs.push(i);
+      }
+    }
+    return idxs;
+  }, [mapFrames]);
+
+  const totalGapCount = useMemo(() => {
+    const reported =
+      artifact?.gap_count ??
+      artifact?.capture_gap_count ??
+      audit?.gap_count ??
+      (Array.isArray(audit?.missing_line_ranges) ? audit.missing_line_ranges.length : undefined);
+    if (typeof reported === 'number' && Number.isFinite(reported)) {
+      return Math.max(0, reported);
+    }
+    return frameGapIndices.length;
+  }, [artifact?.gap_count, artifact?.capture_gap_count, audit?.gap_count, audit?.missing_line_ranges, frameGapIndices.length]);
+
+  const totalMissingLines = useMemo(() => {
+    const reported = artifact?.missing_lines_count ?? audit?.missing_lines_count;
+    if (typeof reported === 'number' && Number.isFinite(reported)) {
+      return Math.max(0, reported);
+    }
+    return 0;
+  }, [artifact?.missing_lines_count, audit?.missing_lines_count]);
+
+  const repositionCount = Number(artifact?.reposition_count ?? 0);
+  const preOcrGatePassed = Boolean(
+    artifact?.pre_ocr_gate_passed ?? (totalGapCount === 0 && !artifact?.ocr_blocked_by_gaps && mapFrames.length > 0)
+  );
+
+  const jumpToNextGapFrame = useCallback(() => {
+    if (frameGapIndices.length === 0) return;
+    const next = frameGapIndices.find(i => i > clampedFrameIdx) ?? frameGapIndices[0];
+    selectAndCenterFrame(next, 'smooth');
+  }, [frameGapIndices, clampedFrameIdx, selectAndCenterFrame]);
+
   return (
     <div className="bundle-map-workspace" data-testid="bundle-map-inspector-workspace">
       {/* Top Amber-Tinted _map.md Header Banner */}
@@ -464,6 +508,31 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
                 {artifact.offline_overlay_detected ? ' · Offline✔' : ''}
               </span>
             ) : null}
+            <button
+              type="button"
+              className={`bundle-map-meta-tag ${totalGapCount === 0 ? 'tag-gap-zero' : 'tag-gap-alert'}`}
+              data-testid="bundle-map-gap-count-badge"
+              onClick={() => {
+                if (totalGapCount > 0) {
+                  setAuditDrawerOpen(true);
+                  if (frameGapIndices.length > 0) jumpToNextGapFrame();
+                } else {
+                  setAuditDrawerOpen(v => !v);
+                }
+              }}
+              title={
+                totalGapCount === 0
+                  ? `Zero gaps across all captured pages (${repositionCount > 0 ? `${repositionCount} auto-reposition(s), ` : ''}Pre-OCR 0-Gap Gate PASSED)`
+                  : `${totalGapCount} total gap(s) (${totalMissingLines.toLocaleString()} missing line(s)) — Gap count MUST be 0 before OCR parsing! Click to inspect.`
+              }
+            >
+              {totalGapCount === 0 ? <Check size={10} /> : <AlertTriangle size={10} />}
+              <span>
+                {totalGapCount === 0
+                  ? `Gaps: 0${preOcrGatePassed ? ' ✔' : ''}`
+                  : `Gaps: ${totalGapCount}${totalMissingLines > 0 ? ` (${totalMissingLines.toLocaleString()}L)` : ''} ⛔`}
+              </span>
+            </button>
             {audit && (
               <button
                 type="button"
@@ -622,6 +691,26 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
         </div>
       </div>
 
+      {artifact?.ocr_blocked_by_gaps && (
+        <div
+          className="bundle-map-reocr-note"
+          data-testid="bundle-map-ocr-blocked-banner"
+          style={{
+            background: 'rgba(220, 38, 38, 0.16)',
+            borderColor: 'rgba(248, 113, 113, 0.55)',
+            color: '#fecaca',
+          }}
+        >
+          <AlertTriangle size={13} color="#f87171" />
+          <span>
+            <strong>Pre-OCR 0-Gap Gate Blocked OCR Parsing:</strong> {totalGapCount} gap
+            {totalGapCount === 1 ? '' : 's'} ({totalMissingLines.toLocaleString()} missing line
+            {totalMissingLines === 1 ? '' : 's'}) detected across captured images. Gap count must equal 0 before OCR parses{' '}
+            <code>{displayMapName}</code>.
+          </span>
+        </div>
+      )}
+
       {reocrNote && (
         <div className="bundle-map-reocr-note" data-testid="bundle-map-reocr-note">
           <Sparkles size={12} color="#34d399" />
@@ -727,6 +816,28 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
                 <div className="bundle-map-pane-title">
                   <Camera size={13} color="#f59e0b" />
                   <span>1. _map.md Image Captures ({mapFrames.length})</span>
+                  <span
+                    className={`bundle-map-meta-tag ${totalGapCount === 0 ? 'tag-gap-zero' : 'tag-gap-alert'}`}
+                    data-testid="bundle-map-capture-gaps-pill"
+                    title={
+                      totalGapCount === 0
+                        ? 'Pre-OCR 0-Gap Gate PASSED: 0 gaps across all captured pages'
+                        : `Pre-OCR Gate: ${totalGapCount} gap(s) (${totalMissingLines.toLocaleString()} missing lines) — must be 0 before OCR`
+                    }
+                  >
+                    {totalGapCount === 0 ? 'Gaps: 0 · Pre-OCR Gate ✔' : `Gaps: ${totalGapCount} · Gate ⛔`}
+                  </span>
+                  {frameGapIndices.length > 0 && (
+                    <button
+                      type="button"
+                      className="bundle-map-next-gap-btn"
+                      data-testid="bundle-map-next-gap-btn"
+                      onClick={jumpToNextGapFrame}
+                      title={`Jump directly to next gapped capture (${frameGapIndices.length} transition gap${frameGapIndices.length === 1 ? '' : 's'})`}
+                    >
+                      Next Gap →
+                    </button>
+                  )}
                 </div>
                 {mapFrames.length > 0 && (
                   <div className="bundle-map-frame-nav">

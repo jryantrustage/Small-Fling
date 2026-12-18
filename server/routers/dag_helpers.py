@@ -57,6 +57,7 @@ except ImportError:
 NODE_ALIAS_MAP = {
     "node_0": "markdown_file_change", "markdown_file_change": "markdown_file_change", "file_change": "markdown_file_change", "scan_folder": "markdown_file_change", "bundle_detect": "markdown_file_change",
     "node_0b": "part_metadata_scan", "part_metadata_scan": "part_metadata_scan", "part_metadata": "part_metadata_scan", "bundle_part_metadata": "part_metadata_scan", "part_header_capture": "part_metadata_scan",
+    "node_0p": "map_position_verify", "0p": "map_position_verify", "map_position_verify": "map_position_verify", "map_pos_verify": "map_position_verify", "map_zero_gap_gate": "map_position_verify",
     "node_0c": "part_directory_structure", "part_directory_structure": "part_directory_structure", "dir_structure": "part_directory_structure", "directory_structure": "part_directory_structure",
     "node_0d": "part_codescan_index", "part_codescan_index": "part_codescan_index", "codescan_index_stop": "part_codescan_index", "codescan_index": "part_codescan_index",
     "node_1": "init_end", "node_1_end": "init_end", "init_end": "init_end",
@@ -1804,7 +1805,7 @@ async def _execute_dag_group_markdown_file_change_locked(
         "id": "markdown_file_change",
         "title": "Bundle & Map Detect",
         "description": "Discovers folder queue & _map.md (0), captures consolidated _map.md once up to CODESCAN_MAP_END (0b), hydrates all parts' directoryStructure (0c), and hydrates & validates all parts' code_scan_index (0d)",
-        "nodes": ["markdown_file_change", "part_metadata_scan", "part_directory_structure", "part_codescan_index"],
+        "nodes": ["markdown_file_change", "part_metadata_scan", "map_position_verify", "part_directory_structure", "part_codescan_index"],
         "status": "idle",
         "progress": None,
     })
@@ -2112,7 +2113,7 @@ async def _execute_dag_group_markdown_file_change_locked(
                 part_metadata_res = {"status": "error", "error": str(pms_err), "triggered": True}
         else:
             skip_msg = "Bundle Map Capture skipped (connector disabled or inspect_part_contents=False)."
-            for skip_nid in ("part_metadata_scan", "part_directory_structure", "part_codescan_index"):
+            for skip_nid in ("part_metadata_scan", "map_position_verify", "part_directory_structure", "part_codescan_index"):
                 sk_node = state.dag_state.get("nodes", {}).get(skip_nid)
                 if isinstance(sk_node, dict):
                     sk_node.update({

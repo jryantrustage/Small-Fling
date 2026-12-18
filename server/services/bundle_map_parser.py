@@ -1835,6 +1835,30 @@ def resolve_bundle_map_artifact(
         except Exception:
             audit_report = None
 
+    # Compute exact gap metrics (including for legacy snapshots that didn't store top-level `gap_count`)
+    audit_missing_ranges = list((audit_report or {}).get("missing_line_ranges") or []) if isinstance(audit_report, dict) else []
+    eff_gap_ranges = list((snap_data or {}).get("gap_ranges") or audit_missing_ranges)
+    eff_gap_count = int(
+        (snap_data or {}).get("gap_count")
+        if (snap_data or {}).get("gap_count") is not None
+        else ((audit_report or {}).get("gap_count") if isinstance(audit_report, dict) and (audit_report or {}).get("gap_count") is not None else len(eff_gap_ranges))
+    )
+    eff_missing_lines = int(
+        (snap_data or {}).get("missing_lines_count")
+        if (snap_data or {}).get("missing_lines_count") is not None
+        else (int((audit_report or {}).get("missing_lines_count") or 0) if isinstance(audit_report, dict) else sum((b - a + 1) for a, b in eff_gap_ranges))
+    )
+    eff_reposition_count = int((snap_data or {}).get("reposition_count") or 0)
+    eff_surgical_fills = int((snap_data or {}).get("surgical_fills_count") or 0)
+    eff_ocr_blocked = bool((snap_data or {}).get("ocr_blocked_by_gaps", False))
+    eff_gate_passed = bool(
+        (snap_data or {}).get("pre_ocr_gate_passed")
+        if (snap_data or {}).get("pre_ocr_gate_passed") is not None
+        else (eff_gap_count == 0 and not needs_reocr and not eff_ocr_blocked and (len(ocr_map_lines) > 0 or len(parts) > 0))
+    )
+    if isinstance(audit_report, dict) and "gap_count" not in audit_report:
+        audit_report["gap_count"] = eff_gap_count
+
     found = bool(snap_data is not None or len(map_frames) > 0 or len(parts) > 0)
     return {
         "status": "ok",
@@ -1856,6 +1880,14 @@ def resolve_bundle_map_artifact(
         "offline_overlay_detected": bool((snap_data or {}).get("offline_overlay_detected", False)),
         "eof_probe_method": str((snap_data or {}).get("eof_probe_method") or ""),
         "duplicates_skipped": int((snap_data or {}).get("duplicates_skipped") or (snap_data or {}).get("duplicates_removed") or 0),
+        "gap_count": eff_gap_count,
+        "capture_gap_count": int((snap_data or {}).get("capture_gap_count") if (snap_data or {}).get("capture_gap_count") is not None else eff_gap_count),
+        "missing_lines_count": eff_missing_lines,
+        "gap_ranges": eff_gap_ranges[:40],
+        "reposition_count": eff_reposition_count,
+        "surgical_fills_count": eff_surgical_fills,
+        "pre_ocr_gate_passed": eff_gate_passed,
+        "ocr_blocked_by_gaps": eff_ocr_blocked,
         "map_size_bytes": map_size_bytes,
         "map_size_kb": round(map_size_bytes / 1024.0, 1) if map_size_bytes > 0 else 0.0,
         "audit": audit_report,
@@ -2021,6 +2053,13 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             except Exception:
                 map_bytes = 0
 
+        snap_audit = matched_snap.get("audit") if isinstance(matched_snap, dict) and isinstance(matched_snap.get("audit"), dict) else None
+        snap_gap_ranges = list((matched_snap or {}).get("gap_ranges") or (snap_audit or {}).get("missing_line_ranges") or [])
+        snap_gap_cnt = int(
+            (matched_snap or {}).get("gap_count")
+            if (matched_snap or {}).get("gap_count") is not None
+            else ((snap_audit or {}).get("gap_count") if snap_audit and snap_audit.get("gap_count") is not None else len(snap_gap_ranges))
+        )
         summaries[bid] = {
             "bundle_id": bid,
             "bundle_name": str((matched_snap or {}).get("bundle_name") or bname),
@@ -2029,6 +2068,10 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             "map_size_kb": round(map_bytes / 1024.0, 1) if map_bytes > 0 else 0.0,
             "map_frames_captured": frames_cnt,
             "stitched_lines_count": len((matched_snap or {}).get("ocr_map_lines") or []),
+            "gap_count": snap_gap_cnt,
+            "missing_lines_count": int((matched_snap or {}).get("missing_lines_count") or (snap_audit or {}).get("missing_lines_count") or 0),
+            "pre_ocr_gate_passed": bool((matched_snap or {}).get("pre_ocr_gate_passed", snap_gap_cnt == 0 and matched_snap is not None)),
+            "ocr_blocked_by_gaps": bool((matched_snap or {}).get("ocr_blocked_by_gaps", False)),
             "total_parts": max(int((matched_snap or {}).get("total_parts") or 0), bm["total_parts"], bm["parts_count"]),
             "total_project_files": max(int((matched_snap or {}).get("total_project_files") or 0), bm["total_files"]),
             "total_lines": max(int((matched_snap or {}).get("total_lines") or 0), bm["total_lines"]),

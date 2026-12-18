@@ -321,6 +321,17 @@ export const NODES_METADATA: NodeMeta[] = [
     hasConfig: true
   },
   {
+    id: 'map_position_verify',
+    step: '0p',
+    shortName: 'Pos & 0-Gap',
+    fullName: '0p. MAP POSITION VERIFY & PRE-OCR 0-GAP GATE',
+    subhead: 'Gutter Tracking • Immediate Up-Arrow • 0 Gaps Gate',
+    desc: 'Closed-loop gutter position verifier & immediate Up-Arrow repositioner placing each previous page bottom line cleanly on top. Displays exact total gap count and enforces 0 gaps before OCR parsing begins.',
+    group: 'markdown_file_change',
+    accentColor: '#10b981',
+    hasConfig: true
+  },
+  {
     id: 'part_directory_structure',
     step: '0c',
     shortName: 'Map Dir Tree',

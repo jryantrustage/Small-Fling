@@ -1087,7 +1087,7 @@ function AppContent() {
     if (status?.dag) {
       syncAutoExpandFromDag(status.dag);
       const mfcGrpSt = status.dag.groups?.markdown_file_change?.status;
-      const p0NodeActive = ['markdown_file_change', 'part_metadata_scan', 'part_directory_structure', 'part_codescan_index'].some(
+      const p0NodeActive = ['markdown_file_change', 'part_metadata_scan', 'map_position_verify', 'part_directory_structure', 'part_codescan_index'].some(
         id => {
           const n = (status.dag?.nodes as any)?.[id];
           return Boolean(n && (n.is_active || n.status === 'active' || n.status === 'running'));

@@ -18,6 +18,7 @@ from dag_nodes.executor import (
 )
 
 from dag_nodes.markdown_file_change_node import MarkdownFileChangeNode
+from dag_nodes.map_position_verify_node import MapPositionVerifyNode
 from dag_nodes.init_end_node import InitEndNode
 from dag_nodes.reset_home_node import ResetHomeNode
 from dag_nodes.frame_acquire_node import FrameAcquireNode
@@ -50,6 +51,7 @@ __all__ = [
     "graph_executor",
     # Node Classes
     "MarkdownFileChangeNode",
+    "MapPositionVerifyNode",
     "InitEndNode",
     "ResetHomeNode",
     "FrameAcquireNode",

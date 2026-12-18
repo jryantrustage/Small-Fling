@@ -2086,12 +2086,31 @@ async def scan_bundle_map_pages(
     actions: Optional[List[str]] = None,
     on_page_captured_cb: Optional[Any] = None,
     probe_eof_via_ctrl_end: bool = True,
+    require_zero_gaps_before_ocr: bool = True,
 ) -> Dict[str, Any]:
     """
-    Scrolls through an opened `[project name]_map.md` file in Microsoft Teams from Line 1
-    down to `<!-- CODESCAN_MAP_END -->` (Hard Stop Gate), OCRing every distinct viewport,
-    accumulating line-numbered JSON + markdown text, and parsing the consolidated bundle
-    schema via `parse_bundle_map_markdown`.
+    Decoupled Two-Phase Zero-Gap `_map.md` Capture & High-Precision OCR Engine:
+
+    PHASE 1 — ULTRA-FAST ZERO-GAP IMAGE CAPTURE + CLOSED-LOOP POSITIONING (`0b` + `0p`):
+      1. Calibrates exact EOF line upfront via `Ctrl+End` (Offline-icon aware) and rewinds to Line 1 (`Ctrl+Home`).
+      2. Uses `probe_map_gutter_bounds_fast` (~80-150ms vs ~1,200ms full OCR) + 2ms blinking-caret row detector
+         so scrolling never stalls behind full-body OCR.
+      3. Places each page's last FULL unclipped bottom line (`safe_bottom_line`) cleanly ON TOP of the next page
+         using pixel-exact visual-row deltas from `gutter_map` (handling soft-wrapped `"path":` rows accurately).
+      4. Passive settle polling BEFORE any retry/escalation eliminates double-dispatched `+37` jumps completely.
+      5. IMMEDIATE GAP STOP & ARROW-UP REPOSITION: If ANY single gap (`cur_top > frontier_line + 1`) occurs,
+         halts immediately, does NOT record the gapped overshoot frame, and executes closed-loop Up-Arrow
+         proportional repositioning (tracking caret traversal & escalating to `navigate_to_target_top_line`)
+         until `cur_top <= frontier_line + 1` and `cur_safe_bot > frontier_line`.
+      6. HARD PRE-OCR 0-GAP GATE (`map_position_verify`): After reaching EOF, verifies `gap_count == 0` across
+         `1..EOF` (running a surgical `navigate_to_target_top_line` gap-fill sweep if any gap exists).
+         Full-body OCR ONLY proceeds when `gap_count == 0`!
+
+    PHASE 2 — HIGH-PRECISION BATCHED OCR & 100%-ACCURATE `map.json` RECONSTRUCTION:
+      7. Runs `scan_map_frame_fast` across the ordered 0-gap frames, merges overlapping lines with
+         `score_map_ocr_row` (unclipped > clipped, schema-valid > malformed, higher conf), runs
+         `cross_validate_map_lines_before_parse`, parses `map.json`, reconciles headers/paths, and
+         runs the 8-check mathematical self-audit (`validate_bundle_map_integrity`).
 
     IMPORTANT ISOLATION GUARANTEE:
     Map screenshots are stored ONLY as `p0_map_<slug>_pg<N>.png` in `FRAMES_DIR` and are
@@ -2099,6 +2118,7 @@ async def scan_bundle_map_pages(
     """
     from ocr_engine import editor_viewport_changed
     from services import state
+    from services.adb_service import navigate_to_target_top_line
     from services.bundle_map_parser import (
         CODESCAN_MAP_END_RE,
         CODESCAN_MAP_START_RE,
@@ -2107,8 +2127,11 @@ async def scan_bundle_map_pages(
     from services.map_ocr_engine import (
         compute_map_viewport_hash,
         compute_missing_line_ranges,
+        cross_validate_map_lines_before_parse,
+        probe_map_gutter_bounds_fast,
         reconcile_stitched_map_lines_with_schema,
         scan_map_frame_fast,
+        score_map_ocr_row,
         validate_bundle_map_integrity,
     )
 
@@ -2126,6 +2149,14 @@ async def scan_bundle_map_pages(
             "map_lines_by_num": {},
             "map_start_line": 0,
             "map_end_line": 0,
+            "gap_count": 0,
+            "capture_gap_count": 0,
+            "missing_lines_count": 0,
+            "gap_ranges": [],
+            "reposition_count": 0,
+            "surgical_fills_count": 0,
+            "pre_ocr_gate_passed": False,
+            "ocr_blocked_by_gaps": False,
             "stop_gate_triggered": False,
             "stop_gate_reason": "mock_device",
             "pages_scanned": 0,
@@ -2141,12 +2172,42 @@ async def scan_bundle_map_pages(
     if frames_dir is not None:
         try:
             frames_dir.mkdir(parents=True, exist_ok=True)
-            # Purge stale `p0_map_<slug>_pg*.png` from prior runs so old captures never mix into this run!
             for old_f in frames_dir.glob(f"p0_map_{slug}_pg*.png"):
                 try:
                     old_f.unlink()
                 except Exception:
                     pass
+        except Exception:
+            pass
+
+    pos_node = state.dag_state.get("nodes", {}).setdefault("map_position_verify", {})
+    pos_node.update({
+        "status": "active",
+        "is_active": True,
+        "map_file_name": map_file_name,
+        "pages_verified": 0,
+        "eof_line": 0,
+        "current_top_line": 0,
+        "current_bottom_line": 0,
+        "gap_count": 0,
+        "missing_lines_count": 0,
+        "gap_ranges": [],
+        "reposition_count": 0,
+        "surgical_fills_count": 0,
+        "coverage_pct": 0.0,
+        "pre_ocr_gate_passed": False,
+        "error": None,
+        "started_at": datetime.now().strftime("%H:%M:%S"),
+        "telemetry_insight": f"Calibrating EOF & preparing zero-gap capture for '{map_file_name}'...",
+    })
+
+    async def _broadcast_pos_state() -> None:
+        try:
+            await state.ws_manager.broadcast({
+                "type": "dag_updated",
+                "dag": state.dag_state,
+                "node_id": "map_position_verify",
+            })
         except Exception:
             pass
 
@@ -2161,14 +2222,17 @@ async def scan_bundle_map_pages(
             fy = int(round(disp_h * 0.48))
             await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=disp_id, focus_coords=[fx, fy])
             await run_adb_shell(f"input {disp_pfx}tap {fx} {fy}", ser, timeout=2.0)
-            await asyncio.sleep(0.25)
+            await asyncio.sleep(0.22)
         except Exception:
             pass
 
+    # Suppress Android soft IME ONCE upfront instead of on every single scroll step (~300ms saved per page!)
+    try:
+        await run_adb_shell("settings put secure show_ime_with_hard_keyboard 0", ser, timeout=2.0)
+    except Exception:
+        pass
+
     # ── UPFRONT DAG 0 `Ctrl+End` EOF CALIBRATION (Offline-icon aware!) ────────
-    # Determine exact EOF line BEFORE starting Page 1..EOF capture so the loop
-    # knows the exact stopping line even if Teams' `Offline` badge hides the bottom
-    # gutter or `<!-- CODESCAN_MAP_END -->`, and NEVER captures 10x duplicate pages!
     await _focus_editor_body()
     target_map_eof_line = 0
     offline_overlay_detected = False
@@ -2195,245 +2259,462 @@ async def scan_bundle_map_pages(
             pass
         try:
             await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.5)
-            await asyncio.sleep(0.55)
+            await asyncio.sleep(0.45)
         except Exception:
             pass
 
-    map_lines_by_num: Dict[int, str] = {}
-    map_line_conf: Dict[int, float] = {}
-    map_line_frame: Dict[int, str] = {}
-    map_line_page: Dict[int, int] = {}
-    map_frames: List[Dict[str, Any]] = []
+    pos_node["eof_line"] = target_map_eof_line
+
+    async def _capture_and_decode() -> Tuple[Optional[bytes], Optional[np.ndarray]]:
+        raw = await capture_external_screenshot(ser, bypass_lock=True)
+        raw = await _ensure_teams_authenticated_if_needed(ser, disp_id, raw, act_log)
+        if not raw:
+            return None, None
+        img_d = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
+        return raw, img_d
+
+    async def _dispatch_arrows(delta: int) -> None:
+        if delta == 0:
+            return
+        await dispatch_accelerated_viewport_step(
+            delta_lines=int(delta),
+            serial=ser,
+            display_id=valid_disp_id,
+            method="arrow_down",
+            skip_ime_setting=True,
+        )
+
+    async def _wait_for_viewport_settle(
+        prev_img: Optional[np.ndarray],
+        initial_delay: float = 0.28,
+        max_passive_polls: int = 3,
+    ) -> Tuple[Optional[bytes], Optional[np.ndarray], bool]:
+        """
+        Passive settle-polling BEFORE any extra keystroke dispatch!
+        Eliminates the double-dispatch `+37` jump bug when Android/Teams takes >0.38s to render.
+        """
+        delays = [initial_delay, 0.30, 0.45][: max(1, max_passive_polls)]
+        last_raw: Optional[bytes] = None
+        last_im: Optional[np.ndarray] = None
+        for d_s in delays:
+            await asyncio.sleep(d_s)
+            raw, im = await _capture_and_decode()
+            if raw and im is not None:
+                last_raw, last_im = raw, im
+                if prev_img is None:
+                    return raw, im, True
+                changed, _ = editor_viewport_changed(prev_img, im)
+                if changed:
+                    return raw, im, True
+        return last_raw, last_im, False
+
+    def _compute_visual_rows_to_target(probe: Dict[str, Any], target_ln: int, fallback_rows: int) -> int:
+        gmap = probe.get("gutter_map") or []
+        pitch_y = float(probe.get("pitch_y") or 27.0)
+        top_y = float(probe.get("top_row_y") or (gmap[0][0] if gmap else 304.0))
+        if gmap and pitch_y > 8.0:
+            for cy_v, ln_v in gmap:
+                if int(ln_v) == int(target_ln):
+                    return max(1, int(round((float(cy_v) - top_y) / pitch_y)))
+            # Interpolate if exact target is between/near visible gutter rows
+            first_y, first_ln = float(gmap[0][0]), int(gmap[0][1])
+            last_y, last_ln = float(gmap[-1][0]), int(gmap[-1][1])
+            if last_ln > first_ln:
+                rows_per_ln = max(1.0, min(2.5, ((last_y - first_y) / pitch_y) / float(last_ln - first_ln)))
+                return max(1, int(round(abs(target_ln - first_ln) * rows_per_ln)))
+        return max(1, int(fallback_rows))
+
+    # ── PHASE 1: DECOUPLED ULTRA-FAST ZERO-GAP IMAGE CAPTURE ──────────────────
+    captured_pages: List[Dict[str, Any]] = []
+    covered_lines: set[int] = set()
     seen_vp_hashes: set[str] = set()
     seen_line_ranges: set[Tuple[int, int]] = set()
     duplicates_skipped = 0
     consecutive_dup_pages = 0
-    last_recorded_img: Optional[np.ndarray] = None
-    saw_map_start = False
-    saw_map_end = False
-    map_start_line = 0
-    map_end_line = 0
-    stop_gate_reason = ""
-    visible_span = 22
-    caret_at_bottom = False
+    reposition_count = 0
+    surgical_fills_count = 0
     stalls = 0
-    pages_scanned = 0
-    prev_bottom = 0
+    stop_gate_reason = ""
+    saw_map_start_in_capture = False
+    saw_map_end_in_capture = False
+    capture_eof_line = target_map_eof_line
     resolved_title_name = map_file_name
 
-    def _ingest_rows(ext_dict: Dict[str, Any], src_frame_id: str = "", src_page_idx: int = 0) -> Tuple[int, int]:
-        nonlocal saw_map_start, saw_map_end, map_start_line, map_end_line, resolved_title_name
-        tb_nm = str(ext_dict.get("detected_title_bar_file_name") or ext_dict.get("title_bar_file_name") or "").strip()
-        if tb_nm and not resolved_title_name:
-            resolved_title_name = tb_nm
-        if ext_dict.get("has_codescan_map_start"):
-            saw_map_start = True
-            if map_start_line == 0 and int(ext_dict.get("codescan_map_start_line") or 0) > 0:
-                map_start_line = int(ext_dict["codescan_map_start_line"])
-        if ext_dict.get("has_codescan_map_end"):
-            saw_map_end = True
-            if int(ext_dict.get("codescan_map_end_line") or 0) > 0:
-                map_end_line = int(ext_dict["codescan_map_end_line"])
-        rows = [r for r in (ext_dict.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
-        top_ln = int(ext_dict.get("top_line") or (min((int(r["line_number"]) for r in rows), default=0)))
-        bot_ln = int(ext_dict.get("bottom_line") or (max((int(r["line_number"]) for r in rows), default=0)))
-        for row in rows:
-            ln = int(row["line_number"])
-            txt = str(row.get("text") or "")
-            conf = float(row.get("confidence", 0.95) or 0.95)
-            if CODESCAN_MAP_START_RE.match(txt.strip()):
-                saw_map_start = True
-                if map_start_line == 0:
-                    map_start_line = ln
-            if CODESCAN_MAP_END_RE.match(txt.strip()):
-                saw_map_end = True
-                map_end_line = ln
-            prev_txt = map_lines_by_num.get(ln)
-            prev_c = map_line_conf.get(ln, -1.0)
-            if prev_txt is None or (txt.strip() and (not prev_txt.strip() or conf >= prev_c)):
-                map_lines_by_num[ln] = txt
-                map_line_conf[ln] = conf
-                if src_frame_id:
-                    map_line_frame[ln] = src_frame_id
-                if src_page_idx > 0:
-                    map_line_page[ln] = src_page_idx
-        return top_ln, bot_ln
+    frontier_line = 0
+    prev_top = 0
+    prev_probe: Dict[str, Any] = {}
+    last_recorded_img: Optional[np.ndarray] = None
+    visible_visual_rows = 23
+    caret_pos = "top"  # After Ctrl+Home, caret starts pinned at top (Row 0)!
+    probe_call_seq = 0
 
-    def _record_frame(snap_bytes: bytes, ext_dict: Dict[str, Any], top_ln: int, bot_ln: int, f_id: str, f_path: str, pg_num: int) -> Dict[str, Any]:
-        pg_rows = [
-            {
-                "line_number": int(r.get("line_number") or 0),
-                "text": str(r.get("text") or ""),
-                "confidence": round(float(r.get("confidence", 0.95) or 0.95), 3),
-            }
-            for r in (ext_dict.get("logical_rows") or [])
-            if isinstance(r, dict) and int(r.get("line_number") or 0) > 0
-        ]
-        fmeta = {
-            "page_index": pg_num,
-            "frame_id": f_id,
-            "filename": f"{f_id}.png",
-            "file_path": f_path,
-            "file_size": len(snap_bytes) if snap_bytes else 0,
-            "top_line": top_ln,
-            "bottom_line": bot_ln,
-            "lines_count": len(pg_rows),
-            "has_codescan_map_start": bool(ext_dict.get("has_codescan_map_start")),
-            "has_codescan_map_end": bool(ext_dict.get("has_codescan_map_end")),
-            "captured_at": datetime.now().isoformat(),
-        }
-        map_frames.append(fmeta)
-        return fmeta
+    def _save_temp_png(pg_num: int, raw_bytes: bytes) -> Tuple[str, str, Optional[Path]]:
+        fid = f"p0_map_{slug}_pg{pg_num}"
+        fp_str = ""
+        saved_fp: Optional[Path] = None
+        if frames_dir is not None:
+            try:
+                saved_fp = frames_dir / f"{fid}.png"
+                saved_fp.write_bytes(raw_bytes)
+                fp_str = str(saved_fp)
+            except Exception:
+                saved_fp = None
+        return fid, fp_str, saved_fp
+
+    async def _probe_frame(
+        raw_bytes: bytes,
+        img_bgr: np.ndarray,
+        *,
+        fallback_top: int = 0,
+        frame_id_hint: str = "",
+        file_path_hint: str = "",
+        page_idx_hint: int = 0,
+    ) -> Dict[str, Any]:
+        nonlocal probe_call_seq
+        probe_call_seq += 1
+        eff_pg = page_idx_hint if page_idx_hint > 0 else probe_call_seq
+        return await asyncio.to_thread(
+            probe_map_gutter_bounds_fast,
+            file_path_hint or img_bgr,
+            fallback_top,
+            resolved_title_name,
+            frame_id_hint,
+            eff_pg,
+        )
 
     eff_max_pages = max(1, int(max_pages or 500))
     if target_map_eof_line > 0:
-        # Tight ceiling derived from calibrated Ctrl+End EOF line (prevents runaway loops!)
-        eff_max_pages = min(eff_max_pages, max(12, int(target_map_eof_line // 8) + 25))
-    for pg in range(1, eff_max_pages + 1):
-        if pg > 1:
-            # Deterministic 3-line overlap arrow stepping (NEVER permanently flip to kinetic fling swipes!)
-            desired_step = max(8, min(19, visible_span - 3))
-            stride_arrows = desired_step if caret_at_bottom else (visible_span + desired_step - 2)
+        eff_max_pages = min(eff_max_pages, max(12, int(target_map_eof_line // 8) + 30))
+
+    for step_iter in range(1, eff_max_pages + 1):
+        deferred_eof_overshoot: Optional[Dict[str, Any]] = None
+
+        if step_iter == 1:
+            snap, cur_img = await _capture_and_decode()
+            vp_changed = True
+        else:
+            # Target: place previous page's `safe_bottom_line` (`frontier_line`) ON TOP of this page!
+            target_top = max(1, frontier_line)
+            vis_scroll = _compute_visual_rows_to_target(
+                prev_probe,
+                target_top,
+                fallback_rows=max(10, visible_visual_rows - 2),
+            )
+            # Determine exact caret traversal arrows from live blinking-caret detector or tracked state
+            c_idx = prev_probe.get("caret_row_idx")
+            if c_idx is not None:
+                traverse_down = max(0, (visible_visual_rows - 1) - int(c_idx))
+            elif caret_pos == "bottom":
+                traverse_down = 0
+            else:
+                traverse_down = max(0, visible_visual_rows - 1)
+
+            down_arrows = max(1, min(65, vis_scroll + traverse_down))
             try:
-                await dispatch_accelerated_viewport_step(
-                    delta_lines=stride_arrows,
-                    serial=ser,
-                    display_id=valid_disp_id,
-                    method="arrow_down",
-                )
-                await asyncio.sleep(0.38)
+                await _dispatch_arrows(down_arrows)
             except Exception:
                 break
 
-        snap = await capture_external_screenshot(ser, bypass_lock=True)
-        snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, act_log)
-        if not snap:
+            # Passive settle wait BEFORE ever sending another keyevent (eliminates +37 double-jumps!)
+            snap, cur_img, vp_changed = await _wait_for_viewport_settle(
+                last_recorded_img,
+                initial_delay=0.28,
+                max_passive_polls=3,
+            )
+            if snap and cur_img is not None and vp_changed:
+                caret_pos = "bottom"
+
+        if not snap or cur_img is None:
             stalls += 1
             if stalls >= 3:
                 stop_gate_reason = "screenshot_stall"
                 break
             continue
 
-        cur_img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
-        if cur_img is None:
-            stalls += 1
-            if stalls >= 3:
-                stop_gate_reason = "decode_stall"
+        # If genuinely stalled AFTER passive settle polls (not at EOF), refocus gently once and nudge
+        if step_iter > 1 and not vp_changed:
+            if target_map_eof_line > 0 and frontier_line >= target_map_eof_line - 2:
+                stop_gate_reason = "ctrl_end_eof_reached"
                 break
-            continue
-
-        vp_changed = True
-        if pg > 1 and last_recorded_img is not None:
-            vp_changed, _ = editor_viewport_changed(last_recorded_img, cur_img)
-            if not vp_changed:
-                recovered_snap: Optional[bytes] = None
-                recovered_img: Optional[np.ndarray] = None
-                for esc_method in ("arrow_down", "drag", "pagedown"):
-                    try:
-                        if esc_method == "arrow_down":
-                            await _focus_editor_body()
-                            await dispatch_accelerated_viewport_step(
-                                delta_lines=visible_span + 10,
-                                serial=ser,
-                                display_id=valid_disp_id,
-                                method="arrow_down",
-                            )
-                        elif esc_method == "drag":
-                            # Controlled 620ms non-inertial drag (NO kinetic fling!)
-                            await dispatch_accelerated_viewport_step(
-                                delta_lines=max(10, visible_span - 4),
-                                serial=ser,
-                                display_id=valid_disp_id,
-                                method="drag",
-                            )
-                        else:
-                            await dispatch_accelerated_viewport_step(
-                                delta_lines=visible_span,
-                                serial=ser,
-                                display_id=valid_disp_id,
-                                method="pagedown",
-                            )
-                        await asyncio.sleep(0.45)
-                        cand_snap = await capture_external_screenshot(ser, bypass_lock=True)
-                        cand_snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, cand_snap, act_log)
-                        cand_img = cv2.imdecode(np.frombuffer(cand_snap, np.uint8), cv2.IMREAD_COLOR) if cand_snap else None
-                        if cand_snap and cand_img is not None and editor_viewport_changed(last_recorded_img, cand_img)[0]:
-                            recovered_snap = cand_snap
-                            recovered_img = cand_img
-                            if esc_method == "arrow_down":
-                                caret_at_bottom = True
-                            break
-                    except Exception:
-                        continue
-                if recovered_snap is None:
-                    stalls += 1
-                    if stalls >= 2:
-                        stop_gate_reason = "eof_stall"
+            recovered = False
+            for esc_idx, esc_method in enumerate(("refocus_arrow", "pagedown")):
+                try:
+                    if esc_method == "refocus_arrow":
+                        await _focus_editor_body()
+                        # Tapped center (~50% height): caret is at middle -> traverse ~half + desired step
+                        await _dispatch_arrows(max(12, visible_visual_rows + 8))
+                    else:
+                        await dispatch_accelerated_viewport_step(
+                            delta_lines=max(12, visible_visual_rows),
+                            serial=ser,
+                            display_id=valid_disp_id,
+                            method="pagedown",
+                            skip_ime_setting=True,
+                        )
+                    c_snap, c_img, c_moved = await _wait_for_viewport_settle(
+                        last_recorded_img,
+                        initial_delay=0.35,
+                        max_passive_polls=2,
+                    )
+                    if c_snap and c_img is not None and c_moved:
+                        snap, cur_img, vp_changed = c_snap, c_img, True
+                        caret_pos = "bottom"
+                        recovered = True
                         break
+                except Exception:
                     continue
-                snap = recovered_snap
-                cur_img = recovered_img
-                vp_changed = True
-                stalls = 0
-            else:
-                stalls = 0
-                caret_at_bottom = True
+            if not recovered:
+                stalls += 1
+                if stalls >= 2:
+                    stop_gate_reason = (
+                        "ctrl_end_eof_reached"
+                        if (target_map_eof_line > 0 and frontier_line >= target_map_eof_line - 3)
+                        else "eof_stall"
+                    )
+                    break
+                continue
+        else:
+            stalls = 0
 
-        # STRICT ZERO-DUPLICATE VIEWPORT-HASH GUARD (ignores status-bar clock & taskbar)
+        # STRICT ZERO-DUPLICATE VIEWPORT-HASH GUARD
         cur_vp_hash = compute_map_viewport_hash(cur_img)
-        if pg > 1 and cur_vp_hash and cur_vp_hash in seen_vp_hashes:
+        if step_iter > 1 and cur_vp_hash and cur_vp_hash in seen_vp_hashes:
             duplicates_skipped += 1
             consecutive_dup_pages += 1
             if (
-                saw_map_end
-                or (target_map_eof_line > 0 and prev_bottom >= target_map_eof_line - 2)
+                saw_map_end_in_capture
+                or (target_map_eof_line > 0 and frontier_line >= target_map_eof_line - 2)
                 or consecutive_dup_pages >= 2
             ):
                 stop_gate_reason = (
                     "ctrl_end_eof_reached"
-                    if (target_map_eof_line > 0 and prev_bottom >= target_map_eof_line - 2)
+                    if (target_map_eof_line > 0 and frontier_line >= target_map_eof_line - 2)
                     else "duplicate_viewport_eof"
                 )
                 act_log.append(
-                    f"[Bundle Map] Duplicate viewport guard stopped cleanly at Ln {prev_bottom} "
+                    f"[Bundle Map] Duplicate viewport guard stopped cleanly at Ln {frontier_line} "
                     f"(calibrated EOF={target_map_eof_line or '?'}, duplicates_skipped={duplicates_skipped})"
                 )
                 break
             continue
 
-        cand_pg_num = pages_scanned + 1
-        frame_id = f"p0_map_{slug}_pg{cand_pg_num}"
-        frame_path_str = ""
-        saved_fp: Optional[Path] = None
-        if frames_dir is not None:
-            try:
-                saved_fp = frames_dir / f"{frame_id}.png"
-                saved_fp.write_bytes(snap)
-                frame_path_str = str(saved_fp)
-            except Exception:
-                saved_fp = None
+        cand_pg_num = len(captured_pages) + 1
+        frame_id, frame_path_str, saved_fp = _save_temp_png(cand_pg_num, snap)
 
-        ext_pg = await asyncio.to_thread(
-            scan_map_frame_fast,
-            frame_path_str or cur_img,
-            0 if pg > 1 else 1,
-            resolved_title_name,
-            frame_id,
-            cand_pg_num,
+        cur_probe = await _probe_frame(
+            snap,
+            cur_img,
+            fallback_top=(1 if step_iter == 1 else 0),
+            frame_id_hint=frame_id,
+            file_path_hint=frame_path_str,
+            page_idx_hint=cand_pg_num,
         )
-        pg_rows_raw = [r for r in (ext_pg.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
-        cand_top = int(ext_pg.get("top_line") or (min((int(r["line_number"]) for r in pg_rows_raw), default=0)))
-        cand_bot = int(ext_pg.get("bottom_line") or (max((int(r["line_number"]) for r in pg_rows_raw), default=0)))
-        new_lines_in_frame = sum(1 for r in pg_rows_raw if int(r["line_number"]) not in map_lines_by_num)
+        cur_top = int(cur_probe.get("top_line") or 0)
+        cur_safe_bot = int(cur_probe.get("safe_bottom_line") or cur_probe.get("bottom_line") or 0)
+        cur_bot = int(cur_probe.get("bottom_line") or cur_safe_bot)
 
-        # STRICT ZERO-DUPLICATE LINE-RANGE GUARD: if this capture adds 0 new lines AND matches an
-        # already-captured `(top_line, bottom_line)`, unlink temp PNG and DO NOT record a duplicate!
+        # Page 1 must start at Line 1 (if editor opened mid-file, rewind to Line 1 before saving Page 1!)
+        if step_iter == 1 and cur_top > 2 and not cur_probe.get("has_codescan_map_start"):
+            for _rw in range(6):
+                try:
+                    await _focus_editor_body()
+                    await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.0)
+                    await dispatch_accelerated_viewport_step(
+                        delta_lines=-max(40, cur_top),
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        method="drag",
+                        skip_ime_setting=True,
+                    )
+                    rw_snap, rw_img, rw_moved = await _wait_for_viewport_settle(cur_img, initial_delay=0.35, max_passive_polls=2)
+                    if not rw_snap or rw_img is None or not rw_moved:
+                        break
+                    snap, cur_img = rw_snap, rw_img
+                    cur_vp_hash = compute_map_viewport_hash(cur_img)
+                    frame_id, frame_path_str, saved_fp = _save_temp_png(cand_pg_num, snap)
+                    cur_probe = await _probe_frame(
+                        snap, cur_img, fallback_top=1, frame_id_hint=frame_id, file_path_hint=frame_path_str, page_idx_hint=cand_pg_num
+                    )
+                    cur_top = int(cur_probe.get("top_line") or 0)
+                    cur_safe_bot = int(cur_probe.get("safe_bottom_line") or cur_probe.get("bottom_line") or 0)
+                    cur_bot = int(cur_probe.get("bottom_line") or cur_safe_bot)
+                    caret_pos = "top"
+                    if cur_top <= 2 or cur_probe.get("has_codescan_map_start"):
+                        act_log.append(f"[Bundle Map] Rewound '{resolved_title_name or map_file_name}' to Ln {cur_top} before capture")
+                        break
+                except Exception:
+                    break
+
+        # ── IMMEDIATE GAP DETECTOR & CLOSED-LOOP ARROW-UP REPOSITION (`0p Pos`) ──
+        # ZERO-GAP INVARIANT: On every page > 1, `cur_top` MUST be <= `frontier_line + 1`!
+        # If even a SINGLE gap exists (`cur_top > frontier_line + 1`), STOP IMMEDIATELY & ARROW UP!
+        if step_iter > 1 and frontier_line > 0 and cur_top > frontier_line + 1:
+            gap_lo = frontier_line + 1
+            gap_hi = cur_top - 1
+            reposition_count += 1
+            # Remember this overshoot frame ONLY if it already captured EOF (useful after gap-fill!)
+            if cur_probe.get("has_codescan_map_end") or (target_map_eof_line > 0 and cur_bot >= target_map_eof_line):
+                deferred_eof_overshoot = {
+                    "snap": snap,
+                    "img": cur_img,
+                    "vp_hash": cur_vp_hash,
+                    "probe": cur_probe,
+                    "top_line": cur_top,
+                    "safe_bottom_line": cur_safe_bot,
+                    "bottom_line": cur_bot,
+                }
+            # Remove temp PNG of the gapped overshoot frame — NEVER record a gapped jump!
+            if saved_fp is not None:
+                try:
+                    saved_fp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+            act_log.append(
+                f"[0p Map Pos Verify] GAP DETECTED L{gap_lo}..L{gap_hi} (frontier={frontier_line}, landed_top={cur_top}) "
+                f"— stopping immediately & arrowing UP to position Ln {frontier_line} on top!"
+            )
+            pos_node.update({
+                "status": "active",
+                "reposition_count": reposition_count,
+                "gap_count": 1,
+                "missing_lines_count": max(1, gap_hi - gap_lo + 1),
+                "current_top_line": cur_top,
+                "current_bottom_line": cur_bot,
+                "telemetry_insight": (
+                    f"Gap L{gap_lo}..L{gap_hi} detected — immediately arrowing UP to Ln {frontier_line} "
+                    f"(reposition #{reposition_count})..."
+                ),
+            })
+            await _broadcast_pos_state()
+
+            # Closed-loop proportional Up/Down reposition targeting `target_top = frontier_line`
+            rep_caret = cur_probe.get("caret_zone") or caret_pos or "bottom"
+            rep_caret_idx = cur_probe.get("caret_row_idx")
+            rep_top, rep_safe_bot, rep_bot = cur_top, cur_safe_bot, cur_bot
+            rep_snap, rep_img, rep_probe = snap, cur_img, cur_probe
+            repositioned_ok = False
+            rep_target = frontier_line
+
+            for rep_att in range(1, 9):
+                if rep_top > 0 and rep_top <= frontier_line + 1 and (
+                    rep_safe_bot > frontier_line
+                    or (target_map_eof_line > 0 and rep_bot >= target_map_eof_line)
+                    or rep_probe.get("has_codescan_map_end")
+                ):
+                    repositioned_ok = True
+                    break
+
+                if rep_top > frontier_line + 1:
+                    # Overshot downward -> ARROW UP with exact caret traversal!
+                    lines_up = max(1, rep_top - rep_target)
+                    gmap_r = rep_probe.get("gutter_map") or []
+                    avg_rpl = 1.05
+                    if len(gmap_r) >= 2 and int(gmap_r[-1][1]) > int(gmap_r[0][1]):
+                        p_y = max(8.0, float(rep_probe.get("pitch_y") or 27.0))
+                        avg_rpl = max(1.0, min(2.2, ((float(gmap_r[-1][0]) - float(gmap_r[0][0])) / p_y) / float(int(gmap_r[-1][1]) - int(gmap_r[0][1]))))
+                    vis_up = max(1, int(round(lines_up * avg_rpl)))
+                    if rep_caret_idx is not None:
+                        up_trav = int(rep_caret_idx)
+                    elif rep_caret == "bottom":
+                        up_trav = max(0, visible_visual_rows - 1)
+                    elif rep_caret == "middle":
+                        up_trav = max(0, visible_visual_rows // 2)
+                    else:
+                        up_trav = 0
+                    up_steps = max(1, min(70, vis_up + up_trav))
+                    await _dispatch_arrows(-up_steps)
+                    rep_caret = "top"
+                    rep_caret_idx = None
+                else:
+                    # Overshot too far UP (`rep_safe_bot <= frontier_line`) -> trim DOWN cleanly!
+                    lines_dn = max(1, rep_target - max(1, rep_top))
+                    vis_dn = _compute_visual_rows_to_target(rep_probe, rep_target, fallback_rows=lines_dn)
+                    if rep_caret_idx is not None:
+                        dn_trav = max(0, (visible_visual_rows - 1) - int(rep_caret_idx))
+                    elif rep_caret == "top":
+                        dn_trav = max(0, visible_visual_rows - 1)
+                    elif rep_caret == "middle":
+                        dn_trav = max(0, visible_visual_rows // 2)
+                    else:
+                        dn_trav = 0
+                    dn_steps = max(1, min(65, vis_dn + dn_trav))
+                    await _dispatch_arrows(dn_steps)
+                    rep_caret = "bottom"
+                    rep_caret_idx = None
+
+                n_snap, n_img, _ = await _wait_for_viewport_settle(rep_img, initial_delay=0.30, max_passive_polls=2)
+                if not n_snap or n_img is None:
+                    break
+                rep_snap, rep_img = n_snap, n_img
+                _, rep_fp_str, rep_fp_path = _save_temp_png(cand_pg_num, rep_snap)
+                rep_probe = await _probe_frame(
+                    rep_snap,
+                    rep_img,
+                    fallback_top=0,
+                    frame_id_hint=f"p0_map_{slug}_pg{cand_pg_num}",
+                    file_path_hint=rep_fp_str,
+                    page_idx_hint=cand_pg_num + rep_att,
+                )
+                rep_top = int(rep_probe.get("top_line") or 0)
+                rep_safe_bot = int(rep_probe.get("safe_bottom_line") or rep_probe.get("bottom_line") or 0)
+                rep_bot = int(rep_probe.get("bottom_line") or rep_safe_bot)
+                if rep_probe.get("caret_zone"):
+                    rep_caret = str(rep_probe["caret_zone"])
+                rep_caret_idx = rep_probe.get("caret_row_idx")
+
+            # Escalate to P1/P2's proven `navigate_to_target_top_line` if fast arrow loop didn't align yet!
+            if not repositioned_ok:
+                try:
+                    nav_res = await navigate_to_target_top_line(
+                        target_top=rep_target,
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        current_top=rep_top or None,
+                        current_bottom=rep_bot or None,
+                        lines_per_page=visible_visual_rows,
+                        use_page_keys=True,
+                        max_attempts=8,
+                        caller_node="map_position_verify",
+                    )
+                    nav_snap = nav_res.get("snapshot_bytes")
+                    if nav_snap:
+                        nav_img = cv2.imdecode(np.frombuffer(nav_snap, np.uint8), cv2.IMREAD_COLOR)
+                        if nav_img is not None:
+                            rep_snap, rep_img = nav_snap, nav_img
+                            _, rep_fp_str, _ = _save_temp_png(cand_pg_num, rep_snap)
+                            rep_probe = await _probe_frame(
+                                rep_snap, rep_img, fallback_top=0, frame_id_hint=f"p0_map_{slug}_pg{cand_pg_num}", file_path_hint=rep_fp_str, page_idx_hint=cand_pg_num + 9
+                            )
+                            rep_top = int(rep_probe.get("top_line") or 0)
+                            rep_safe_bot = int(rep_probe.get("safe_bottom_line") or rep_probe.get("bottom_line") or 0)
+                            rep_bot = int(rep_probe.get("bottom_line") or rep_safe_bot)
+                            repositioned_ok = bool(rep_top > 0 and rep_top <= frontier_line + 1)
+                except Exception as nav_err:
+                    act_log.append(f"[0p Map Pos Verify] Escalated navigate_to_target_top_line note: {nav_err}")
+
+            snap, cur_img, cur_probe = rep_snap, rep_img, rep_probe
+            cur_top, cur_safe_bot, cur_bot = rep_top, rep_safe_bot, rep_bot
+            cur_vp_hash = compute_map_viewport_hash(cur_img)
+            frame_id, frame_path_str, saved_fp = _save_temp_png(cand_pg_num, snap)
+            caret_pos = rep_caret
+            act_log.append(
+                f"[0p Map Pos Verify] Repositioned to L{cur_top}..L{cur_safe_bot} "
+                f"(target={rep_target}, aligned={repositioned_ok}, caret={caret_pos})"
+            )
+
+        # STRICT ZERO-DUPLICATE LINE-RANGE GUARD (on already-captured ranges adding 0 new lines)
+        new_lines_in_frame = (
+            sum(1 for ln in range(cur_top, cur_bot + 1) if ln not in covered_lines)
+            if (cur_top > 0 and cur_bot >= cur_top)
+            else 0
+        )
         if (
-            pg > 1
-            and cand_top > 0
-            and cand_bot >= cand_top
+            step_iter > 1
+            and cur_top > 0
+            and cur_bot >= cur_top
             and new_lines_in_frame == 0
-            and (cand_top, cand_bot) in seen_line_ranges
+            and (cur_top, cur_bot) in seen_line_ranges
         ):
             duplicates_skipped += 1
             consecutive_dup_pages += 1
@@ -2443,204 +2724,431 @@ async def scan_bundle_map_pages(
                 except Exception:
                     pass
             if (
-                ext_pg.get("has_codescan_map_end")
-                or (target_map_eof_line > 0 and cand_bot >= target_map_eof_line - 2)
+                cur_probe.get("has_codescan_map_end")
+                or (target_map_eof_line > 0 and cur_bot >= target_map_eof_line - 2)
                 or consecutive_dup_pages >= 2
             ):
                 stop_gate_reason = (
                     "ctrl_end_eof_reached"
-                    if (target_map_eof_line > 0 and cand_bot >= target_map_eof_line - 2)
+                    if (target_map_eof_line > 0 and cur_bot >= target_map_eof_line - 2)
                     else "duplicate_line_range_eof"
-                )
-                act_log.append(
-                    f"[Bundle Map] Duplicate line-range L{cand_top}–L{cand_bot} discarded; "
-                    f"stopping cleanly (calibrated EOF={target_map_eof_line or '?'}, duplicates_skipped={duplicates_skipped})"
                 )
                 break
             continue
 
-        pages_scanned = cand_pg_num
+        # Accept verified frame!
         consecutive_dup_pages = 0
         if cur_vp_hash:
             seen_vp_hashes.add(cur_vp_hash)
-        top_ln, bot_ln = _ingest_rows(ext_pg, frame_id, pages_scanned)
-        if top_ln > 0 and bot_ln >= top_ln:
-            seen_line_ranges.add((top_ln, bot_ln))
+        if cur_top > 0 and cur_bot >= cur_top:
+            seen_line_ranges.add((cur_top, cur_bot))
+            covered_lines.update(range(cur_top, cur_bot + 1))
 
-        # If Page 1 opened mid-file, actively rewind back to Line 1 so we capture `CODESCAN_MAP_START` cleanly
-        if pg == 1 and top_ln > 2 and not saw_map_start:
-            rewind_img = cur_img
-            for _rw in range(1, 7):
-                try:
-                    await _focus_editor_body()
-                    await run_adb_shell(f"input {disp_pfx}keycombination 113 122", ser, timeout=2.0)
-                    await dispatch_accelerated_viewport_step(
-                        delta_lines=-max(40, top_ln),
-                        serial=ser,
-                        display_id=valid_disp_id,
-                        method="drag",
-                    )
-                    await asyncio.sleep(0.45)
-                    rw_snap = await capture_external_screenshot(ser, bypass_lock=True)
-                    rw_snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, rw_snap, act_log)
-                    rw_img = cv2.imdecode(np.frombuffer(rw_snap, np.uint8), cv2.IMREAD_COLOR) if rw_snap else None
-                    if rw_snap is None or rw_img is None:
-                        break
-                    rw_moved, _ = editor_viewport_changed(rewind_img, rw_img)
-                    if not rw_moved:
-                        break
-                    rewind_img = rw_img
-                    if frames_dir is not None:
-                        try:
-                            fp = frames_dir / f"{frame_id}.png"
-                            fp.write_bytes(rw_snap)
-                            frame_path_str = str(fp)
-                        except Exception:
-                            pass
-                    ext_rw = await asyncio.to_thread(
-                        scan_map_frame_fast,
-                        frame_path_str or rw_img,
-                        1,
-                        resolved_title_name,
-                        frame_id,
-                        pages_scanned,
-                    )
-                    map_lines_by_num.clear()
-                    map_line_conf.clear()
-                    map_line_frame.clear()
-                    map_line_page.clear()
-                    saw_map_start = False
-                    saw_map_end = False
-                    map_start_line = 0
-                    map_end_line = 0
-                    top_ln, bot_ln = _ingest_rows(ext_rw, frame_id, pages_scanned)
-                    ext_pg = ext_rw
-                    cur_img = rw_img
-                    snap = rw_snap
-                    if top_ln <= 2 or saw_map_start:
-                        act_log.append(f"[Bundle Map] Rewound '{resolved_title_name or map_file_name}' to Ln {top_ln} before scanning")
-                        break
-                except Exception:
-                    break
+        if cur_probe.get("has_codescan_map_start"):
+            saw_map_start_in_capture = True
+        if cur_probe.get("has_codescan_map_end"):
+            saw_map_end_in_capture = True
+            capture_eof_line = max(capture_eof_line, int(cur_probe.get("codescan_map_end_line") or cur_bot))
 
-        frame_meta = _record_frame(snap, ext_pg, top_ln, bot_ln, frame_id, frame_path_str, pages_scanned)
+        page_rec = {
+            "page_index": cand_pg_num,
+            "frame_id": frame_id,
+            "filename": f"{frame_id}.png",
+            "file_path": frame_path_str,
+            "file_size": len(snap) if snap else 0,
+            "top_line": cur_top,
+            "safe_bottom_line": cur_safe_bot,
+            "bottom_line": cur_bot,
+            "lines_count": max(0, cur_bot - cur_top + 1) if (cur_top > 0 and cur_bot >= cur_top) else 0,
+            "has_codescan_map_start": bool(cur_probe.get("has_codescan_map_start")),
+            "has_codescan_map_end": bool(cur_probe.get("has_codescan_map_end")),
+            "captured_at": datetime.now().isoformat(),
+            "_full_ocr_result": cur_probe.get("full_ocr_result"),
+            "_vp_hash": cur_vp_hash,
+        }
+        captured_pages.append(page_rec)
 
-        # ZERO-GAP CONTINUITY BACKTRACK: If viewport jumped past `prev_bottom + 1`, immediately step UP and fill!
-        if pg > 1 and prev_bottom > 0 and top_ln > prev_bottom + 1:
-            gap_target_lo = prev_bottom + 1
-            gap_target_hi = top_ln - 1
-            act_log.append(
-                f"[Bundle Map] Gap detected L{gap_target_lo}..L{gap_target_hi} (prev_bot={prev_bottom}, cur_top={top_ln}) — backtracking UP to achieve 0-gap continuity"
-            )
-            cur_bt_top = top_ln
-            cur_bt_bot = bot_ln
-            for _bt in range(4):
-                missing_in_band = [
-                    ln for ln in range(gap_target_lo, gap_target_hi + 1) if ln not in map_lines_by_num
-                ]
-                if not missing_in_band:
-                    break
-                overshoot_up = max(6, (cur_bt_top - missing_in_band[-1]) + visible_span)
-                try:
-                    await dispatch_accelerated_viewport_step(
-                        delta_lines=-min(overshoot_up, 80),
-                        serial=ser,
-                        display_id=valid_disp_id,
-                        method="arrow_down",
-                    )
-                    await asyncio.sleep(0.42)
-                    bt_snap = await capture_external_screenshot(ser, bypass_lock=True)
-                    bt_snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, bt_snap, act_log)
-                    bt_img = cv2.imdecode(np.frombuffer(bt_snap, np.uint8), cv2.IMREAD_COLOR) if bt_snap else None
-                    if not bt_snap or bt_img is None:
-                        break
-                    pages_scanned += 1
-                    bt_fid = f"p0_map_{slug}_pg{pages_scanned}"
-                    bt_path = ""
-                    if frames_dir is not None:
-                        try:
-                            bfp = frames_dir / f"{bt_fid}.png"
-                            bfp.write_bytes(bt_snap)
-                            bt_path = str(bfp)
-                        except Exception:
-                            pass
-                    ext_bt = await asyncio.to_thread(
-                        scan_map_frame_fast,
-                        bt_path or bt_img,
-                        0,
-                        resolved_title_name,
-                        bt_fid,
-                        pages_scanned,
-                    )
-                    bt_top, bt_bot = _ingest_rows(ext_bt, bt_fid, pages_scanned)
-                    _record_frame(bt_snap, ext_bt, bt_top, bt_bot, bt_fid, bt_path, pages_scanned)
-                    cur_bt_top, cur_bt_bot = bt_top, bt_bot
-                    cur_img = bt_img
-                    caret_at_bottom = False
-                    if bt_top <= gap_target_lo:
-                        break
-                except Exception:
-                    break
-            # After filling upward, step cleanly down to `bot_ln` frontier if we are behind it
-            if cur_bt_bot < bot_ln - 2 and not saw_map_end:
-                try:
-                    await dispatch_accelerated_viewport_step(
-                        delta_lines=min(80, (bot_ln - cur_bt_bot) + 2),
-                        serial=ser,
-                        display_id=valid_disp_id,
-                        method="arrow_down",
-                    )
-                    await asyncio.sleep(0.35)
-                except Exception:
-                    pass
-
-        if bot_ln > top_ln > 0:
-            visible_span = max(16, min(28, bot_ln - top_ln + 1))
-        if bot_ln > prev_bottom:
-            prev_bottom = bot_ln
+        if int(cur_probe.get("visible_visual_rows") or 0) >= 12:
+            visible_visual_rows = max(16, min(28, int(cur_probe["visible_visual_rows"])))
+        if cur_probe.get("caret_zone"):
+            caret_pos = str(cur_probe["caret_zone"])
+        if cur_safe_bot > frontier_line:
+            frontier_line = cur_safe_bot
+        elif cur_bot > frontier_line:
+            frontier_line = cur_bot
+        prev_top = cur_top
+        prev_probe = cur_probe
         last_recorded_img = cur_img
+
+        # If a deferred EOF overshoot frame now seamlessly abuts our new frontier (`ov_top <= frontier_line + 1`), attach it!
+        if deferred_eof_overshoot is not None:
+            ov_top = int(deferred_eof_overshoot["top_line"])
+            ov_bot = int(deferred_eof_overshoot["bottom_line"])
+            ov_sbot = int(deferred_eof_overshoot["safe_bottom_line"])
+            if ov_top <= frontier_line + 1 and ov_bot > frontier_line:
+                ov_pg = len(captured_pages) + 1
+                ov_fid, ov_fp_str, _ = _save_temp_png(ov_pg, deferred_eof_overshoot["snap"])
+                ov_probe = deferred_eof_overshoot["probe"]
+                covered_lines.update(range(ov_top, ov_bot + 1))
+                seen_line_ranges.add((ov_top, ov_bot))
+                if deferred_eof_overshoot["vp_hash"]:
+                    seen_vp_hashes.add(deferred_eof_overshoot["vp_hash"])
+                if ov_probe.get("has_codescan_map_end"):
+                    saw_map_end_in_capture = True
+                    capture_eof_line = max(capture_eof_line, int(ov_probe.get("codescan_map_end_line") or ov_bot))
+                captured_pages.append({
+                    "page_index": ov_pg,
+                    "frame_id": ov_fid,
+                    "filename": f"{ov_fid}.png",
+                    "file_path": ov_fp_str,
+                    "file_size": len(deferred_eof_overshoot["snap"]),
+                    "top_line": ov_top,
+                    "safe_bottom_line": ov_sbot,
+                    "bottom_line": ov_bot,
+                    "lines_count": max(0, ov_bot - ov_top + 1),
+                    "has_codescan_map_start": bool(ov_probe.get("has_codescan_map_start")),
+                    "has_codescan_map_end": bool(ov_probe.get("has_codescan_map_end")),
+                    "captured_at": datetime.now().isoformat(),
+                    "_full_ocr_result": ov_probe.get("full_ocr_result"),
+                    "_vp_hash": deferred_eof_overshoot["vp_hash"],
+                })
+                frontier_line = max(frontier_line, ov_sbot, ov_bot)
+                cur_bot = ov_bot
+                cur_probe = ov_probe
+
+        # Live gap count telemetry update
+        live_gaps = compute_missing_line_ranges(list(covered_lines), start_line=1, end_line=max(frontier_line, cur_bot)) if covered_lines else []
+        live_gap_cnt = len(live_gaps)
+        live_miss_cnt = sum((hi - lo + 1) for lo, hi in live_gaps)
+        pos_node.update({
+            "pages_verified": len(captured_pages),
+            "current_top_line": cur_top,
+            "current_bottom_line": max(frontier_line, cur_bot),
+            "gap_count": live_gap_cnt,
+            "missing_lines_count": live_miss_cnt,
+            "gap_ranges": live_gaps[:20],
+            "reposition_count": reposition_count,
+            "telemetry_insight": (
+                f"Pg {len(captured_pages)}: L{cur_top}–L{cur_bot} • Gaps: {live_gap_cnt}"
+                f"{f' ({reposition_count} repositions)' if reposition_count else ''}"
+            ),
+        })
 
         if on_page_captured_cb is not None:
             try:
-                maybe_c = on_page_captured_cb(frame_meta, len(map_lines_by_num), saw_map_end)
+                maybe_c = on_page_captured_cb(
+                    {k: v for k, v in captured_pages[-1].items() if not k.startswith("_")},
+                    len(covered_lines),
+                    saw_map_end_in_capture,
+                )
                 if asyncio.iscoroutine(maybe_c):
                     await maybe_c
             except Exception:
                 pass
 
-        reached_calibrated_eof = bool(target_map_eof_line > 0 and bot_ln >= target_map_eof_line)
+        reached_calibrated_eof = bool(target_map_eof_line > 0 and cur_bot >= target_map_eof_line)
         reached_offline_eof = bool(
             target_map_eof_line > 0
             and offline_overlay_detected
-            and bot_ln >= target_map_eof_line - 2
+            and cur_bot >= target_map_eof_line - 2
             and not vp_changed
         )
-
-        if saw_map_end or reached_calibrated_eof or reached_offline_eof:
-            # If we hit Ctrl+End calibrated EOF (e.g. Offline icon hid CODESCAN_MAP_END on forward scan),
-            # also merge any missing trailing rows captured cleanly during the upfront Ctrl+End probe.
-            if not saw_map_end and eof_probe_rows:
-                for er in eof_probe_rows:
-                    eln = int(er.get("line_number") or 0)
-                    etxt = str(er.get("text") or "")
-                    if eln > 0 and eln not in map_lines_by_num:
-                        map_lines_by_num[eln] = etxt
-                        map_line_conf[eln] = float(er.get("confidence", 0.92) or 0.92)
-                        map_line_frame[eln] = frame_id
-                        map_line_page[eln] = pages_scanned
-                    if CODESCAN_MAP_END_RE.match(etxt.strip()):
-                        saw_map_end = True
-                        map_end_line = max(map_end_line, eln)
+        if saw_map_end_in_capture or reached_calibrated_eof or reached_offline_eof:
             stop_gate_reason = (
                 "codescan_map_end_reached"
-                if saw_map_end
+                if saw_map_end_in_capture
                 else ("ctrl_end_offline_eof_reached" if reached_offline_eof else "ctrl_end_eof_reached")
             )
+            capture_eof_line = max(capture_eof_line, cur_bot, target_map_eof_line)
             act_log.append(
-                f"[Bundle Map] Reached EOF at Ln {max(bot_ln, map_end_line)} "
-                f"(calibrated={target_map_eof_line or '?'}, reason={stop_gate_reason}, pages={pages_scanned}, dups_skipped={duplicates_skipped})"
+                f"[Bundle Map] Capture reached EOF at Ln {capture_eof_line} "
+                f"(reason={stop_gate_reason}, frames={len(captured_pages)}, repositions={reposition_count}, dups_skipped={duplicates_skipped})"
             )
             break
+
+    # Merge any trailing lines from upfront Ctrl+End probe into EOF coverage if Offline pill occluded final 1-2 lines
+    if eof_probe_rows and (stop_gate_reason.startswith("ctrl_end_") or saw_map_end_in_capture):
+        for er in eof_probe_rows:
+            eln = int(er.get("line_number") or 0)
+            if eln > 0:
+                covered_lines.add(eln)
+                capture_eof_line = max(capture_eof_line, eln)
+
+    # ── HARD PRE-OCR 0-GAP GATE + SURGICAL GAP-FILL SWEEP (`0p Pos`) ──────────
+    eff_capture_eof = max(capture_eof_line, max(covered_lines, default=0))
+    capture_gap_ranges = (
+        compute_missing_line_ranges(list(covered_lines), start_line=1, end_line=eff_capture_eof)
+        if eff_capture_eof > 0
+        else []
+    )
+    capture_gap_count = len(capture_gap_ranges)
+    capture_missing_lines = sum((hi - lo + 1) for lo, hi in capture_gap_ranges)
+
+    # Surgical Gap-Fill Sweep: if ANY gap remains anywhere in 1..EOF, jump directly to each gap via
+    # `navigate_to_target_top_line` and capture the exact missing lines BEFORE OCR is allowed to start!
+    if capture_gap_count > 0 and len(captured_pages) > 0:
+        act_log.append(
+            f"[0p Pre-OCR Gate] {capture_gap_count} gap(s) ({capture_missing_lines} missing line(s)) detected "
+            f"after forward scan: {capture_gap_ranges[:10]} — running surgical gap-fill sweep..."
+        )
+        pos_node.update({
+            "status": "active",
+            "gap_count": capture_gap_count,
+            "missing_lines_count": capture_missing_lines,
+            "gap_ranges": capture_gap_ranges[:40],
+            "telemetry_insight": f"Surgical gap-fill sweep for {capture_gap_count} remaining gap(s) ({capture_missing_lines} lines)...",
+        })
+        await _broadcast_pos_state()
+
+        for g_lo, g_hi in list(capture_gap_ranges)[:25]:
+            fill_target = max(1, g_lo - 1)
+            for _sub in range(3):
+                still_miss = [ln for ln in range(g_lo, g_hi + 1) if ln not in covered_lines]
+                if not still_miss:
+                    break
+                fill_target = max(1, still_miss[0] - 1)
+                try:
+                    nav_f = await navigate_to_target_top_line(
+                        target_top=fill_target,
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        lines_per_page=visible_visual_rows,
+                        use_page_keys=True,
+                        max_attempts=10,
+                        caller_node="map_position_verify",
+                    )
+                    f_snap = nav_f.get("snapshot_bytes")
+                    if not f_snap:
+                        f_snap, f_img = await _capture_and_decode()
+                    else:
+                        f_img = cv2.imdecode(np.frombuffer(f_snap, np.uint8), cv2.IMREAD_COLOR)
+                    if not f_snap or f_img is None:
+                        break
+                    fill_pg = len(captured_pages) + 1
+                    fill_fid, fill_fp_str, _ = _save_temp_png(fill_pg, f_snap)
+                    fill_probe = await _probe_frame(
+                        f_snap, f_img, fallback_top=0, frame_id_hint=fill_fid, file_path_hint=fill_fp_str, page_idx_hint=fill_pg
+                    )
+                    ft = int(fill_probe.get("top_line") or 0)
+                    fsb = int(fill_probe.get("safe_bottom_line") or fill_probe.get("bottom_line") or 0)
+                    fb = int(fill_probe.get("bottom_line") or fsb)
+                    if ft > 0 and fb >= ft:
+                        gained = sum(1 for ln in range(ft, fb + 1) if ln not in covered_lines)
+                        if gained > 0:
+                            covered_lines.update(range(ft, fb + 1))
+                            surgical_fills_count += 1
+                            captured_pages.append({
+                                "page_index": fill_pg,
+                                "frame_id": fill_fid,
+                                "filename": f"{fill_fid}.png",
+                                "file_path": fill_fp_str,
+                                "file_size": len(f_snap),
+                                "top_line": ft,
+                                "safe_bottom_line": fsb,
+                                "bottom_line": fb,
+                                "lines_count": max(0, fb - ft + 1),
+                                "has_codescan_map_start": bool(fill_probe.get("has_codescan_map_start")),
+                                "has_codescan_map_end": bool(fill_probe.get("has_codescan_map_end")),
+                                "captured_at": datetime.now().isoformat(),
+                                "_full_ocr_result": fill_probe.get("full_ocr_result"),
+                                "_vp_hash": compute_map_viewport_hash(f_img),
+                            })
+                        else:
+                            break
+                except Exception as fill_err:
+                    act_log.append(f"[0p Pre-OCR Gate] Surgical fill L{g_lo}..L{g_hi} note: {fill_err}")
+                    break
+
+        capture_gap_ranges = (
+            compute_missing_line_ranges(list(covered_lines), start_line=1, end_line=eff_capture_eof)
+            if eff_capture_eof > 0
+            else []
+        )
+        capture_gap_count = len(capture_gap_ranges)
+        capture_missing_lines = sum((hi - lo + 1) for lo, hi in capture_gap_ranges)
+
+    # Sort captured frames strictly by ascending `top_line` and assign clean display order `1..M`
+    captured_pages.sort(key=lambda f: (int(f.get("top_line") or 999999), int(f.get("bottom_line") or 999999), int(f.get("page_index") or 0)))
+    for clean_idx, pg_item in enumerate(captured_pages, start=1):
+        pg_item["page_index"] = clean_idx
+
+    pre_ocr_gate_passed = bool(eff_capture_eof > 0 and capture_gap_count == 0 and capture_missing_lines == 0)
+    capture_cov_pct = round(100.0 * max(0, eff_capture_eof - capture_missing_lines) / max(1, eff_capture_eof), 2) if eff_capture_eof > 0 else 0.0
+
+    pos_gate_msg = (
+        f"0-Gap Gate PASSED ✔ ({len(captured_pages)} frames cover 1..{eff_capture_eof:,} with 0 gaps"
+        f"{f', {reposition_count} repositions' if reposition_count else ''}"
+        f"{f', {surgical_fills_count} surgical fills' if surgical_fills_count else ''}) — starting 100% OCR..."
+        if pre_ocr_gate_passed
+        else f"0-Gap Gate BLOCKED ⛔ ({capture_gap_count} gap(s), {capture_missing_lines:,} missing line(s) across 1..{eff_capture_eof:,} — OCR halted!)"
+    )
+    pos_node.update({
+        "status": "completed" if pre_ocr_gate_passed else "error",
+        "is_active": False,
+        "pages_verified": len(captured_pages),
+        "eof_line": eff_capture_eof,
+        "gap_count": capture_gap_count,
+        "missing_lines_count": capture_missing_lines,
+        "gap_ranges": capture_gap_ranges[:40],
+        "reposition_count": reposition_count,
+        "surgical_fills_count": surgical_fills_count,
+        "coverage_pct": capture_cov_pct,
+        "pre_ocr_gate_passed": pre_ocr_gate_passed,
+        "telemetry_insight": pos_gate_msg,
+        "error": None if pre_ocr_gate_passed else pos_gate_msg,
+        "finished_at": datetime.now().strftime("%H:%M:%S"),
+    })
+    await _broadcast_pos_state()
+    act_log.append(f"[0p Pre-OCR Gate] {pos_gate_msg}")
+
+    # HARD PRE-OCR 0-GAP GATE: refuse to parse gapped captures into a broken map.json!
+    if require_zero_gaps_before_ocr and not pre_ocr_gate_passed:
+        clean_frames_meta = [{k: v for k, v in pg_item.items() if not k.startswith("_")} for pg_item in captured_pages]
+        blocked_audit = validate_bundle_map_integrity(
+            {},
+            ocr_map_lines=[],
+            map_frames=clean_frames_meta,
+            map_start_line=0,
+            map_end_line=eff_capture_eof,
+            stop_gate_triggered=bool(saw_map_end_in_capture or stop_gate_reason.startswith("ctrl_end_")),
+        )
+        blocked_audit["gap_count"] = capture_gap_count
+        blocked_audit["missing_lines_count"] = capture_missing_lines
+        blocked_audit["missing_line_ranges"] = capture_gap_ranges[:40]
+        blocked_audit["coverage_pct"] = capture_cov_pct
+        return {
+            "success": False,
+            "status": "capture_gaps_unresolved",
+            "parse_mode": "blocked_by_gaps",
+            "ocr_blocked_by_gaps": True,
+            "pre_ocr_gate_passed": False,
+            "gap_count": capture_gap_count,
+            "capture_gap_count": capture_gap_count,
+            "missing_lines_count": capture_missing_lines,
+            "gap_ranges": capture_gap_ranges[:40],
+            "reposition_count": reposition_count,
+            "surgical_fills_count": surgical_fills_count,
+            "map_file_name": resolved_title_name or map_file_name,
+            "tech_stack_folder": tech_stack_folder,
+            "parts": [],
+            "map_frames": clean_frames_meta,
+            "map_frames_captured": len(clean_frames_meta),
+            "frames_deduplicated": True,
+            "duplicates_skipped": duplicates_skipped,
+            "map_eof_total_lines": eff_capture_eof,
+            "offline_overlay_detected": offline_overlay_detected,
+            "eof_probe_method": eof_probe_method,
+            "map_lines_by_num": {},
+            "ocr_map_lines": [],
+            "stitched_markdown": "",
+            "map_start_line": 0,
+            "map_end_line": eff_capture_eof,
+            "stop_gate_triggered": bool(saw_map_end_in_capture or stop_gate_reason.startswith("ctrl_end_")),
+            "stop_gate_reason": "ocr_blocked_by_capture_gaps",
+            "pages_scanned": len(clean_frames_meta),
+            "audit": blocked_audit,
+            "error": pos_gate_msg,
+            "actions": act_log,
+        }
+
+    # ── PHASE 2: HIGH-PRECISION BATCHED OCR ON VERIFIED 0-GAP FRAMES ──────────
+    map_lines_by_num: Dict[int, str] = {}
+    map_line_conf: Dict[int, float] = {}
+    map_line_score: Dict[int, float] = {}
+    map_line_frame: Dict[int, str] = {}
+    map_line_page: Dict[int, int] = {}
+    map_frames: List[Dict[str, Any]] = []
+    saw_map_start = saw_map_start_in_capture
+    saw_map_end = saw_map_end_in_capture
+    map_start_line = 0
+    map_end_line = 0
+
+    for pg_item in captured_pages:
+        fid = str(pg_item["frame_id"])
+        pg_num = int(pg_item["page_index"])
+        fp_str = str(pg_item.get("file_path") or "")
+        ext_pg = pg_item.get("_full_ocr_result")
+        if ext_pg is None:
+            ext_pg = await asyncio.to_thread(
+                scan_map_frame_fast,
+                fp_str,
+                1 if pg_num == 1 else 0,
+                resolved_title_name,
+                fid,
+                pg_num,
+            )
+
+        tb_nm = str(ext_pg.get("detected_title_bar_file_name") or ext_pg.get("title_bar_file_name") or "").strip()
+        if tb_nm and not resolved_title_name:
+            resolved_title_name = tb_nm
+        if ext_pg.get("has_codescan_map_start"):
+            saw_map_start = True
+            if map_start_line == 0 and int(ext_pg.get("codescan_map_start_line") or 0) > 0:
+                map_start_line = int(ext_pg["codescan_map_start_line"])
+        if ext_pg.get("has_codescan_map_end"):
+            saw_map_end = True
+            if int(ext_pg.get("codescan_map_end_line") or 0) > 0:
+                map_end_line = max(map_end_line, int(ext_pg["codescan_map_end_line"]))
+
+        rows = [r for r in (ext_pg.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
+        for row in rows:
+            ln = int(row["line_number"])
+            txt = str(row.get("text") or "")
+            conf = float(row.get("confidence", 0.95) or 0.95)
+            is_clip = bool(row.get("is_bottom_clipped", False))
+            if CODESCAN_MAP_START_RE.match(txt.strip()):
+                saw_map_start = True
+                if map_start_line == 0:
+                    map_start_line = ln
+            if CODESCAN_MAP_END_RE.match(txt.strip()):
+                saw_map_end = True
+                map_end_line = max(map_end_line, ln)
+            row_sc = score_map_ocr_row(txt, conf, is_bottom_clipped=is_clip)
+            prev_txt = map_lines_by_num.get(ln)
+            prev_sc = map_line_score.get(ln, -99.0)
+            if prev_txt is None or (txt.strip() and (not prev_txt.strip() or row_sc >= prev_sc)):
+                map_lines_by_num[ln] = txt
+                map_line_conf[ln] = conf
+                map_line_score[ln] = row_sc
+                map_line_frame[ln] = fid
+                map_line_page[ln] = pg_num
+
+        top_ln = int(ext_pg.get("top_line") or pg_item.get("top_line") or 0)
+        bot_ln = int(ext_pg.get("bottom_line") or pg_item.get("bottom_line") or 0)
+        sbot_ln = int(ext_pg.get("safe_bottom_line") or pg_item.get("safe_bottom_line") or bot_ln)
+        map_frames.append({
+            "page_index": pg_num,
+            "frame_id": fid,
+            "filename": pg_item["filename"],
+            "file_path": fp_str,
+            "file_size": pg_item["file_size"],
+            "top_line": top_ln,
+            "safe_bottom_line": sbot_ln,
+            "bottom_line": bot_ln,
+            "lines_count": len(rows),
+            "has_codescan_map_start": bool(ext_pg.get("has_codescan_map_start")),
+            "has_codescan_map_end": bool(ext_pg.get("has_codescan_map_end")),
+            "captured_at": pg_item["captured_at"],
+        })
+
+    # Merge any missing trailing lines from upfront Ctrl+End probe (e.g. Offline icon hid CODESCAN_MAP_END)
+    if not saw_map_end and eof_probe_rows:
+        last_fid = map_frames[-1]["frame_id"] if map_frames else ""
+        last_pg = int(map_frames[-1]["page_index"]) if map_frames else 0
+        for er in eof_probe_rows:
+            eln = int(er.get("line_number") or 0)
+            etxt = str(er.get("text") or "")
+            if eln > 0 and eln not in map_lines_by_num:
+                map_lines_by_num[eln] = etxt
+                map_line_conf[eln] = float(er.get("confidence", 0.92) or 0.92)
+                map_line_frame[eln] = last_fid
+                map_line_page[eln] = last_pg
+            if CODESCAN_MAP_END_RE.match(etxt.strip()):
+                saw_map_end = True
+                map_end_line = max(map_end_line, eln)
+
+    # Structural cross-validation BEFORE JSON parsing (`code_scan_index.path` vs `<projectName>/<dir.path>/<file.name>`)
+    map_lines_by_num = cross_validate_map_lines_before_parse(map_lines_by_num)
 
     parsed = parse_bundle_map_markdown(
         map_lines_by_num,
@@ -2666,7 +3174,11 @@ async def scan_bundle_map_pages(
         for ln in sorted(map_lines_by_num.keys())
     ]
     stitched_markdown = "\n".join(map_lines_by_num[ln] for ln in sorted(map_lines_by_num.keys()))
-    eff_end_ln = max(map_end_line, int(parsed.get("map_end_line") or 0), target_map_eof_line if stop_gate_reason.startswith("ctrl_end_") else 0)
+    eff_end_ln = max(
+        map_end_line,
+        int(parsed.get("map_end_line") or 0),
+        target_map_eof_line if stop_gate_reason.startswith("ctrl_end_") else 0,
+    )
     eff_stop_triggered = bool(saw_map_end or parsed.get("has_map_end") or stop_gate_reason.startswith("ctrl_end_"))
     audit_report = validate_bundle_map_integrity(
         parsed_schema_dict,
@@ -2676,12 +3188,15 @@ async def scan_bundle_map_pages(
         map_end_line=eff_end_ln,
         stop_gate_triggered=eff_stop_triggered,
     )
+    final_gap_count = int(audit_report.get("gap_count") or 0)
+    final_missing_lines = int(audit_report.get("missing_lines_count") or 0)
     act_log.append(
-        f"[Bundle Map] Scanned '{resolved_title_name or map_file_name}': {len(map_frames)} unique frame(s) "
-        f"(dups_skipped={duplicates_skipped}), {len(map_lines_by_num)} line(s) / EOF {target_map_eof_line or eff_end_ln}, "
+        f"[Bundle Map] Scanned '{resolved_title_name or map_file_name}': {len(map_frames)} clean 0-gap frame(s) "
+        f"(repositions={reposition_count}, surgical_fills={surgical_fills_count}, dups_skipped={duplicates_skipped}), "
+        f"{len(map_lines_by_num)} line(s) / EOF {target_map_eof_line or eff_end_ln}, "
         f"{len(parsed.get('parts') or [])} part(s) parsed, "
         f"audit={audit_report['integrity_pct']}% ({audit_report['checks_passed']}/{audit_report['checks_total']}, "
-        f"missing={audit_report['missing_lines_count']} ln, stop_gate={stop_gate_reason or 'completed'})"
+        f"gaps={final_gap_count}, missing={final_missing_lines} ln, stop_gate={stop_gate_reason or 'completed'})"
     )
     return {
         **parsed,
@@ -2689,6 +3204,14 @@ async def scan_bundle_map_pages(
         "map_frames_captured": len(map_frames),
         "frames_deduplicated": True,
         "duplicates_skipped": duplicates_skipped,
+        "gap_count": final_gap_count,
+        "capture_gap_count": capture_gap_count,
+        "missing_lines_count": final_missing_lines,
+        "gap_ranges": list(audit_report.get("missing_line_ranges") or []),
+        "reposition_count": reposition_count,
+        "surgical_fills_count": surgical_fills_count,
+        "pre_ocr_gate_passed": pre_ocr_gate_passed,
+        "ocr_blocked_by_gaps": False,
         "map_eof_total_lines": target_map_eof_line or eff_end_ln,
         "offline_overlay_detected": offline_overlay_detected,
         "eof_probe_method": eof_probe_method,
@@ -2699,7 +3222,7 @@ async def scan_bundle_map_pages(
         "map_end_line": eff_end_ln,
         "stop_gate_triggered": eff_stop_triggered,
         "stop_gate_reason": stop_gate_reason or ("codescan_map_end_reached" if parsed.get("has_map_end") else "eof"),
-        "pages_scanned": pages_scanned,
+        "pages_scanned": len(map_frames),
         "audit": audit_report,
         "actions": act_log,
     }

@@ -2221,8 +2221,8 @@ dag_state: Dict[str, Any] = {
         "markdown_file_change": {
             "id": "markdown_file_change",
             "title": "Bundle Detect & Map Capture",
-            "description": "Discovers bundle parts and consolidated [project]_map.md (0), captures _map.md JSON schema & part headers in one pass (0b), extracts nested per-part directoryStructure ranges (0c), and populates nested code_scan_index & 4-tier validation for every part (0d)",
-            "nodes": ["markdown_file_change", "part_metadata_scan", "part_directory_structure", "part_codescan_index"],
+            "description": "Discovers bundle parts and consolidated [project]_map.md (0), captures _map.md with closed-loop gutter positioning & immediate Up-Arrow 0-gap verification before OCR (0b + 0p), extracts nested per-part directoryStructure ranges (0c), and populates nested code_scan_index & 4-tier validation for every part (0d)",
+            "nodes": ["markdown_file_change", "part_metadata_scan", "map_position_verify", "part_directory_structure", "part_codescan_index"],
             "status": "idle",
             "progress": None
         },
@@ -2361,6 +2361,40 @@ dag_state: Dict[str, Any] = {
                 "reopen_target_part": True,
                 "force_rescan_verified": False,
                 "persist_map_frames": True
+            }
+        },
+        "map_position_verify": {
+            "id": "map_position_verify",
+            "group": "markdown_file_change",
+            "title": "0p. Map Position Verify & 0-Gap Gate",
+            "description": "Closed-loop gutter position verifier & immediate Up-Arrow repositioner for `_map.md` captures. Computes exact gap_count across 1..EOF and enforces a hard 0-gap gate before OCR proceeds.",
+            "status": "idle",
+            "map_file_name": "",
+            "pages_verified": 0,
+            "eof_line": 0,
+            "current_top_line": 0,
+            "current_bottom_line": 0,
+            "gap_count": 0,
+            "missing_lines_count": 0,
+            "gap_ranges": [],
+            "reposition_count": 0,
+            "surgical_fills_count": 0,
+            "coverage_pct": 0.0,
+            "pre_ocr_gate_passed": False,
+            "evaluator": None,
+            "healing_step": None,
+            "telemetry_insight": None,
+            "timings": None,
+            "dag_context": None,
+            "trace_insights": None,
+            "started_at": None,
+            "finished_at": None,
+            "duration_ms": None,
+            "is_active": False,
+            "config": {
+                "require_zero_gaps_before_ocr": True,
+                "max_reposition_attempts": 10,
+                "surgical_gap_fill_enabled": True
             }
         },
         "part_directory_structure": {
@@ -2865,6 +2899,8 @@ dag_state: Dict[str, Any] = {
     },
     "edges": [
         {"id": "markdown_file_change->part_metadata_scan", "from": "markdown_file_change", "to": "part_metadata_scan", "enabled": True, "condition": "ON_BUNDLE_MAP"},
+        {"id": "part_metadata_scan->map_position_verify", "from": "part_metadata_scan", "to": "map_position_verify", "enabled": True, "condition": "ON_MAP_CAPTURED"},
+        {"id": "map_position_verify->part_directory_structure", "from": "map_position_verify", "to": "part_directory_structure", "enabled": True, "condition": "ON_ZERO_GAPS_VERIFIED"},
         {"id": "part_metadata_scan->part_directory_structure", "from": "part_metadata_scan", "to": "part_directory_structure", "enabled": True, "condition": "ON_MAP_HEADERS_PARSED"},
         {"id": "part_directory_structure->part_codescan_index", "from": "part_directory_structure", "to": "part_codescan_index", "enabled": True, "condition": "ON_MAP_DIR_TREE_PARSED"},
         {"id": "part_codescan_index->init_end", "from": "part_codescan_index", "to": "init_end", "enabled": True},
@@ -2898,6 +2934,8 @@ dag_state: Dict[str, Any] = {
 
 DEFAULT_DAG_EDGES = [
     {"id": "markdown_file_change->part_metadata_scan", "from": "markdown_file_change", "to": "part_metadata_scan", "enabled": True, "condition": "ON_BUNDLE_MAP", "label": "Bundle & _map.md Detected -> Capture Consolidated Map"},
+    {"id": "part_metadata_scan->map_position_verify", "from": "part_metadata_scan", "to": "map_position_verify", "enabled": True, "condition": "ON_MAP_CAPTURED", "label": "Verify Zero Gaps & Reposition Before OCR"},
+    {"id": "map_position_verify->part_directory_structure", "from": "map_position_verify", "to": "part_directory_structure", "enabled": True, "condition": "ON_ZERO_GAPS_VERIFIED", "label": "0 Gaps Verified -> Parse OCR & Directory Structure"},
     {"id": "part_metadata_scan->part_directory_structure", "from": "part_metadata_scan", "to": "part_directory_structure", "enabled": True, "condition": "ON_MAP_HEADERS_PARSED", "label": "Map Part Headers Parsed -> Extract Nested Directory Structures"},
     {"id": "part_directory_structure->part_codescan_index", "from": "part_directory_structure", "to": "part_codescan_index", "enabled": True, "condition": "ON_MAP_DIR_TREE_PARSED", "label": "Map Dir Ranges Extracted -> Populate Nested code_scan_index"},
     {"id": "part_codescan_index->init_end", "from": "part_codescan_index", "to": "init_end", "enabled": True, "label": "All Parts Hydrated from _map.md -> Phase I Init"},

@@ -201,6 +201,7 @@ export interface FrameData {
   frame_id: string;
   filename: string;
   top_line: number;
+  safe_bottom_line?: number;
   bottom_line: number;
   page_index: number;
   file_size: number;
@@ -363,6 +364,7 @@ export interface BundleMapAuditReport {
   coverage_pct: number;
   total_expected_lines: number;
   captured_unique_lines: number;
+  gap_count?: number;
   missing_lines_count: number;
   missing_line_ranges: Array<[number, number]>;
   discrepancies: string[];
@@ -386,6 +388,14 @@ export interface BundleMapSummary {
   offline_overlay_detected?: boolean;
   eof_probe_method?: string;
   duplicates_skipped?: number;
+  gap_count?: number;
+  capture_gap_count?: number;
+  missing_lines_count?: number;
+  gap_ranges?: Array<[number, number]>;
+  reposition_count?: number;
+  surgical_fills_count?: number;
+  pre_ocr_gate_passed?: boolean;
+  ocr_blocked_by_gaps?: boolean;
   stop_gate_triggered?: boolean;
   stop_gate_reason?: string;
   parse_mode?: string;
@@ -418,6 +428,7 @@ export interface BundleMapFrame {
   image_url: string;
   thumbnail_url: string;
   top_line: number;
+  safe_bottom_line?: number;
   bottom_line: number;
   lines_count: number;
   has_codescan_map_start?: boolean;
@@ -454,6 +465,14 @@ export interface BundleMapArtifact {
   offline_overlay_detected?: boolean;
   eof_probe_method?: string;
   duplicates_skipped?: number;
+  gap_count?: number;
+  capture_gap_count?: number;
+  missing_lines_count?: number;
+  gap_ranges?: Array<[number, number]>;
+  reposition_count?: number;
+  surgical_fills_count?: number;
+  pre_ocr_gate_passed?: boolean;
+  ocr_blocked_by_gaps?: boolean;
   map_size_bytes?: number;
   map_size_kb?: number;
   audit?: BundleMapAuditReport | null;

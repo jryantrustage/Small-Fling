@@ -75,10 +75,11 @@ interface RibbonStepConfig {
 }
 
 const RIBBON_STEPS: RibbonStepConfig[] = [
-  // Phase 0 — Bundle & Map Detect (0 -> 0b _map.md Capture -> 0c Map Dir Tree -> 0d Map Index)
+  // Phase 0 — Bundle & Map Detect (0 -> 0b _map.md Capture -> 0p Pos & 0-Gap Gate -> 0c Map Dir Tree -> 0d Map Index)
   { id: 'markdown_file_change', stepNum: 0, stepBadge: '0', label: '0. Bundle & Map', compactLabel: 'Bundle', phase: 0 },
-  { id: 'part_metadata_scan', stepNum: 0.3, stepBadge: '0b', label: '0b. Map Capture', compactLabel: 'Map', phase: 0 },
-  { id: 'part_directory_structure', stepNum: 0.6, stepBadge: '0c', label: '0c. Map Dir Tree', compactLabel: 'DirTree', phase: 0 },
+  { id: 'part_metadata_scan', stepNum: 0.25, stepBadge: '0b', label: '0b. Map Capture', compactLabel: 'Map', phase: 0 },
+  { id: 'map_position_verify', stepNum: 0.5, stepBadge: '0p', label: '0p. Pos & 0-Gap', compactLabel: '0-Gap', phase: 0 },
+  { id: 'part_directory_structure', stepNum: 0.75, stepBadge: '0c', label: '0c. Map Dir Tree', compactLabel: 'DirTree', phase: 0 },
   { id: 'part_codescan_index', stepNum: 0.9, stepBadge: '0d', label: '0d. Map Index', compactLabel: 'Index', phase: 0 },
   // Phase I — Initialize
   { id: 'init_end', stepNum: 1, label: '1. EOF Total Lines', compactLabel: 'EOF', phase: 1 },
@@ -607,7 +608,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     ['init_end', 'reset_home'].some((id) => getStepStatus(id).isRunning || getStepStatus(id).isActive);
   const isPhase0Active =
     runningPhase === 0 ||
-    ['markdown_file_change', 'part_metadata_scan', 'part_directory_structure', 'part_codescan_index'].some(
+    ['markdown_file_change', 'part_metadata_scan', 'map_position_verify', 'part_directory_structure', 'part_codescan_index'].some(
       (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
     );
 
@@ -617,6 +618,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const liveActiveFileMarker = fileMarkerNodeState.active_file_marker || dagStatus?.active_file_marker || null;
   const mfcNodeState = dagStatus?.dag?.nodes?.markdown_file_change || {};
   const partMetadataNodeState = dagStatus?.dag?.nodes?.part_metadata_scan || {};
+  const mapPosVerifyNodeState = dagStatus?.dag?.nodes?.map_position_verify || {};
   const partDirStructNodeState = dagStatus?.dag?.nodes?.part_directory_structure || {};
   const partCodescanIdxNodeState = dagStatus?.dag?.nodes?.part_codescan_index || {};
   const mfcGroupState = dagStatus?.dag?.groups?.markdown_file_change || {};
@@ -1281,6 +1283,23 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             p0CompletedParts.reduce((a: number, p: any) => a + Number(p.part_size_kb || 0), 0)
         );
         const sumAudit = p0BundleMapSummary?.audit || partMetadataNodeState.audit || null;
+        const sumGapCount = Number(
+          p0BundleMapSummary?.gap_count ??
+            mapPosVerifyNodeState.gap_count ??
+            sumAudit?.gap_count ??
+            (Array.isArray(sumAudit?.missing_line_ranges) ? sumAudit.missing_line_ranges.length : 0)
+        );
+        const sumMissingLines = Number(
+          p0BundleMapSummary?.missing_lines_count ??
+            mapPosVerifyNodeState.missing_lines_count ??
+            sumAudit?.missing_lines_count ??
+            0
+        );
+        const sumRepositions = Number(
+          p0BundleMapSummary?.reposition_count ??
+            mapPosVerifyNodeState.reposition_count ??
+            0
+        );
         const sumTotalSizeLabel =
           sumTotalSizeKb >= 1024
             ? `${(sumTotalSizeKb / 1024).toFixed(2)} MB`
@@ -1299,6 +1318,21 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               <span className="p0-map-stat-pill pill-amber">
                 <Camera size={10} />
                 <span>{sumMapFrames} Capture{sumMapFrames === 1 ? '' : 's'}</span>
+              </span>
+              <span
+                className={`p0-map-stat-pill ${sumGapCount === 0 ? 'pill-emerald' : 'pill-crimson'}`}
+                data-testid="p0-map-gap-count-pill"
+                title={
+                  sumGapCount === 0
+                    ? `0 capture gaps verified before OCR${sumRepositions > 0 ? ` (${sumRepositions} auto-reposition${sumRepositions === 1 ? '' : 's'})` : ''}`
+                    : `${sumGapCount} gap(s) totaling ${sumMissingLines.toLocaleString()} missing line(s) — gap count must be 0 before OCR!`
+                }
+              >
+                <span>
+                  {sumGapCount === 0
+                    ? `Gaps: 0 ✔${sumRepositions > 0 ? ` (${sumRepositions} fix)` : ''}`
+                    : `Gaps: ${sumGapCount} (${sumMissingLines.toLocaleString()}L) ⛔`}
+                </span>
               </span>
               {sumStitchedLines > 0 && (
                 <span className="p0-map-stat-pill pill-cyan">

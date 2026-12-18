@@ -556,7 +556,15 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
     await expect(mapWorkspace.getByTestId('bundle-map-inspector-title')).toHaveText('InsuranceApp_impact_map.md');
     await expect(mapWorkspace.getByTestId('bundle-map-parse-mode')).toContainText('strict_json');
 
-    // Verify Integrity Audit Badge & expandable 8-check checklist drawer + Re-OCR Captures flow
+    // Verify Integrity Audit Badge, Total Gap Count Badge (0 Gaps ✔), and Pre-OCR Gate pill
+    const gapBadge = mapWorkspace.getByTestId('bundle-map-gap-count-badge');
+    await expect(gapBadge).toBeVisible();
+    await expect(gapBadge).toContainText('Gaps: 0');
+    const captureGapPill = mapWorkspace.getByTestId('bundle-map-capture-gaps-pill');
+    await expect(captureGapPill).toBeVisible();
+    await expect(captureGapPill).toContainText('Gaps: 0');
+    await expect(captureGapPill).toContainText('Pre-OCR Gate');
+
     const auditBadge = mapWorkspace.getByTestId('bundle-map-audit-badge');
     await expect(auditBadge).toBeVisible();
     await expect(auditBadge).toContainText('100% AUDIT PASS (8/8)');
@@ -996,6 +1004,7 @@ test.describe('Redesigned Left Sidebar, Project _map Inspector, and Consolidated
     await expect(p0Panel).toContainText('Map: 143.1 KB');
     await expect(p0Panel).toContainText('map.json (strict_json)');
     await expect(p0Panel).toContainText('CODESCAN_MAP_END L18');
+    await expect(p0Panel.getByTestId('p0-map-gap-count-pill')).toContainText('Gaps: 0');
     await expect(p0Panel.getByTestId('p0-map-audit-pill')).toContainText('100% VALID (8/8)');
     await expect(p0Panel.getByTestId('p0-map-totals-bar')).toContainText('98,696 TLC');
     await expect(p0Panel.getByTestId('p0-map-totals-bar')).toContainText('376');

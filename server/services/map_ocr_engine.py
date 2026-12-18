@@ -66,12 +66,15 @@ CANONICAL_MAP_JSON_KEYS: Dict[str, str] = {
     "parttotalchars": "partTotalChars",
     "directorystructure": "directoryStructure",
     "path": "path",
+    "nath": "path",
+    "patth": "path",
     "files": "files",
     "name": "name",
     "startline": "startLine",
     "endline": "endLine",
     "code_scan_index": "code_scan_index",
     "codescanindex": "code_scan_index",
+    "codescanindev": "code_scan_index",
     "#": "#",
     "lines": "lines",
     "bytes": "bytes",
@@ -178,9 +181,22 @@ _UNAMBIGUOUS_XHEIGHT_LETTERS = set("aemnry")
 
 _RE_MAP_MD_FILENAME = re.compile(r"([A-Za-z0-9][A-Za-z0-9._\-\s]*?\.md)\b", re.IGNORECASE)
 _RE_ISO_TS_BAD_Z = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,6})2\b")
-_RE_JSON_KV = re.compile(r'^"([^"]+)"\s*[:;]\s*(.*)$')
+_RE_JSON_KV = re.compile(r'^[+\-|•]?\s*"([^"]*)"\s*[:;.]\s*(.*)$')
 _RE_JSON_FENCE_OPEN = re.compile(r'^[`"\',.;:~^、\s]{0,5}jsonc?\s*[`"\'.,]{0,2}\s*$', re.IGNORECASE)
 _RE_GUTTER_DIGITS = re.compile(r"^\d{1,6}$")
+_RE_FILE_EXT_SPACE_OCR = re.compile(
+    r'([A-Za-z0-9_\-])\s+(tsx|ts|jsx|js|json|yml|yaml|css|scss|less|html|htm|md|sql|xml|config|txt|svg|png|jpg|snap|cjs|mjs)(")',
+    re.IGNORECASE,
+)
+_RE_JSON_EXT_TYPO = re.compile(r'\.(?:ison|j5on|js0n|jso[nm])(")', re.IGNORECASE)
+_RE_VALID_MAP_SCHEMA_LINE = re.compile(
+    r'^(?:\{|\[|\},?|\],?|```(?:json)?|<!--\s*CODESCAN_MAP_(?:START|END)\s*-->|#\s+\S|>\s+\S|'
+    r'"(?:schemaVersion|projectName|generatedBy|generatedAt|totalParts|totalProjectFiles|totalSize|'
+    r'totalSizeBytes|totalPartFileBytes|totalLines|totalChars|parts|fileName|part|partIndex|'
+    r'filesInPart|partSize|partSizeBytes|partFileBytes|partTotalLines|partTotalChars|'
+    r'directoryStructure|path|files|name|startLine|endLine|code_scan_index|#|lines|bytes|'
+    r'folderSlug|techStack|techStackFolder)"\s*:\s*.+)$'
+)
 
 # Bounded memoization cache for fast map frame scans keyed by (filename, sha256)
 _MAP_FRAME_CACHE_LOCK = threading.Lock()
@@ -324,6 +340,149 @@ def _restore_monospace_underscores(text: str, row_diff: np.ndarray, char_pitch_x
             out.append(text[last:])
             return "".join(out)
     return text
+
+
+def detect_editor_caret_row(
+    img_bgr: np.ndarray,
+    *,
+    x_code_start: int,
+    x_code_end: int,
+    body_y1: int,
+    body_y2: int,
+    band_cys: List[float],
+    scale_y: float = 1.0,
+) -> Dict[str, Any]:
+    """
+    Locates Teams' pure-monochrome blinking cursor caret (`|`, 1-2px wide, >=16px tall,
+    R==G==B >= 140) in <2ms so closed-loop scroll positioning knows the EXACT visual row
+    of the caret (`top`, `middle`, or `bottom`) without guessing traversal arrows!
+    """
+    if img_bgr is None or img_bgr.size == 0 or not band_cys:
+        return {"detected": False, "caret_row_idx": None, "caret_zone": None, "caret_y": None}
+    sub = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
+    if sub.size == 0:
+        return {"detected": False, "caret_row_idx": None, "caret_zone": None, "caret_y": None}
+
+    min_h = max(15, int(round(19 * scale_y)))
+    sat = sub.max(axis=2).astype(np.int16) - sub.min(axis=2).astype(np.int16)
+    lum = sub.mean(axis=2)
+    caret_mask = (sat <= 4) & (lum >= 135)
+    col_counts = caret_mask.sum(axis=0)
+    cand_cols = np.where(col_counts >= min_h)[0]
+    if len(cand_cols) == 0:
+        return {"detected": False, "caret_row_idx": None, "caret_zone": None, "caret_y": None}
+
+    groups: List[Tuple[int, int]] = []
+    g0 = int(cand_cols[0])
+    prev = g0
+    for c in cand_cols[1:]:
+        ci = int(c)
+        if ci == prev + 1:
+            prev = ci
+        else:
+            groups.append((g0, prev))
+            g0 = prev = ci
+    groups.append((g0, prev))
+
+    for c1, c2 in groups:
+        if (c2 - c1 + 1) > 2:
+            continue
+        col_mask = caret_mask[:, c1 : c2 + 1].any(axis=1)
+        ys = np.where(col_mask)[0]
+        if len(ys) < min_h:
+            continue
+        run_s = run_e = best_s = best_e = int(ys[0])
+        for y in ys[1:]:
+            yi = int(y)
+            if yi == run_e + 1:
+                run_e = yi
+            else:
+                if (run_e - run_s) > (best_e - best_s):
+                    best_s, best_e = run_s, run_e
+                run_s = run_e = yi
+        if (run_e - run_s) > (best_e - best_s):
+            best_s, best_e = run_s, run_e
+        if (best_e - best_s + 1) >= min_h:
+            bar_lums = lum[best_s : best_e + 1, c1 : c2 + 1]
+            if float(np.std(bar_lums)) < 7.5:
+                abs_cy = body_y1 + 0.5 * (best_s + best_e)
+                nearest_idx = min(range(len(band_cys)), key=lambda i: abs(band_cys[i] - abs_cy))
+                n_rows = len(band_cys)
+                if nearest_idx <= 1:
+                    zone = "top"
+                elif nearest_idx >= max(2, n_rows - 2):
+                    zone = "bottom"
+                else:
+                    zone = "middle"
+                return {
+                    "detected": True,
+                    "caret_row_idx": int(nearest_idx),
+                    "caret_zone": zone,
+                    "caret_y": round(abs_cy, 1),
+                    "caret_x": int(x_code_start + c1),
+                }
+
+    return {"detected": False, "caret_row_idx": None, "caret_zone": None, "caret_y": None}
+
+
+def _detect_monochrome_wide_offline_pill(
+    img_bgr: np.ndarray,
+    *,
+    offline_badge_y: int,
+    x_code_start: int,
+    offline_badge_x_end: int,
+    bg_bgr: np.ndarray,
+    scale_y: float = 1.0,
+) -> bool:
+    """
+    Accurately detects whether the wide bottom-left Teams `Offline` text pill actually
+    overlaps into the code column (`x_code_start .. offline_badge_x_end`), strictly requiring
+    MONOCHROME neutral gray pill border/fill pixels (`sat <= 12`) so saturated orange JSON
+    strings like `"DIXUI/src/..."` on wrapped `"path":` rows are NEVER misclassified and erased!
+    """
+    try:
+        h = img_bgr.shape[0]
+        y2 = min(h, h - int(round(98 * scale_y)))
+        x2 = max(x_code_start + 4, offline_badge_x_end)
+        pill_roi = img_bgr[offline_badge_y:y2, x_code_start:x2]
+        if pill_roi.size == 0:
+            return False
+        sat = pill_roi.max(axis=2).astype(np.int16) - pill_roi.min(axis=2).astype(np.int16)
+        diff = np.max(
+            np.abs(pill_roi.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)),
+            axis=2,
+        )
+        # Orange/green/blue JSON syntax text has sat >= 35; neutral dark-gray Offline pill has sat <= 12
+        neutral_fg = (sat <= 12) & (diff >= 16)
+        colored_fg = (sat >= 24) & (diff >= 22)
+        neutral_cnt = int(np.count_nonzero(neutral_fg))
+        colored_cnt = int(np.count_nonzero(colored_fg))
+        if colored_cnt >= 35:
+            # Saturated JSON text is clearly visible right in this region — NOT occluded by a solid Offline pill!
+            return False
+        # Wide Offline pill draws a solid neutral gray rounded-rect & gray "Offline" text (>140 neutral px spanning >24 cols)
+        neutral_cols = int(np.count_nonzero(neutral_fg.any(axis=0)))
+        return bool(neutral_cnt >= 140 and neutral_cols >= 24)
+    except Exception:
+        return False
+
+
+def score_map_ocr_row(text: str, confidence: float, is_bottom_clipped: bool = False) -> float:
+    """
+    Consensus quality score for choosing the best OCR copy of line `L` across overlapping captures:
+      - Unclipped rows strongly beat bottom-edge-clipped rows (+2.0)
+      - Valid closed-schema JSON/markdown syntax strongly beats garbled text (+1.5)
+      - Higher OCR confidence breaks ties (+conf)
+    """
+    s = str(text or "").strip()
+    if not s:
+        return -1.0
+    score = float(confidence or 0.0)
+    if not is_bottom_clipped:
+        score += 2.0
+    if _RE_VALID_MAP_SCHEMA_LINE.match(s):
+        score += 1.5
+    return round(score, 4)
 
 
 def _erase_blinking_caret_inplace(body_bgr: np.ndarray, bg_bgr: np.ndarray, scale_y: float = 1.0) -> int:
@@ -534,18 +693,22 @@ def canonicalize_map_line(
     if s in ("{", "}", "},", "[", "]", "],"):
         return indent_prefix + s
 
-    # JSON key: value lines
+    # JSON key: value lines (tolerates OCR separator `.` / `;` and dropped `#` inside `"": 5,`)
     m_kv = _RE_JSON_KV.match(s)
     if m_kv:
         raw_k = m_kv.group(1).strip()
         raw_v = m_kv.group(2).strip()
         k_lookup = re.sub(r"[^a-z0-9_#]", "", raw_k.lower())
-        k_norm = CANONICAL_MAP_JSON_KEYS.get(k_lookup)
-        if k_norm is None and len(k_lookup) >= 3:
-            close = difflib.get_close_matches(k_lookup, CANONICAL_MAP_JSON_KEYS.keys(), n=1, cutoff=0.72)
-            k_norm = CANONICAL_MAP_JSON_KEYS[close[0]] if close else raw_k
-        elif k_norm is None:
-            k_norm = raw_k
+        if not k_lookup and re.match(r"^\d+[,.;]?$", raw_v):
+            # PP-OCRv3 occasionally drops `#` in short `"#": 5,` lines -> `"":5.`
+            k_norm = "#"
+        else:
+            k_norm = CANONICAL_MAP_JSON_KEYS.get(k_lookup)
+            if k_norm is None and len(k_lookup) >= 3:
+                close = difflib.get_close_matches(k_lookup, CANONICAL_MAP_JSON_KEYS.keys(), n=1, cutoff=0.72)
+                k_norm = CANONICAL_MAP_JSON_KEYS[close[0]] if close else raw_k
+            elif k_norm is None:
+                k_norm = raw_k
 
         if k_norm == "schemaVersion":
             raw_v = re.sub(r'"1\.[oO]"', '"1.0"', raw_v)
@@ -560,7 +723,7 @@ def canonicalize_map_line(
             elif raw_v.endswith('"'):
                 raw_v = raw_v + ","
         elif k_norm in ("parts", "directoryStructure", "files"):
-            if raw_v in ("[", "［", "l", "I"):
+            if raw_v in ("[", "［", "l", "I", "-"):
                 raw_v = "["
             elif raw_v in ("[]", "[],"):
                 raw_v = raw_v
@@ -588,6 +751,13 @@ def canonicalize_map_line(
             elif raw_v.startswith('"') and not raw_v.endswith((",", '"')):
                 # Repair truncated closing quote on string line
                 raw_v = raw_v + ('",' if k_norm in NON_FINAL_OBJECT_KEYS else '"')
+            if k_norm in ("path", "name", "fileName"):
+                raw_v = _RE_JSON_EXT_TYPO.sub(r'.json\1', raw_v)
+                raw_v = _RE_FILE_EXT_SPACE_OCR.sub(r'\1.\2\3', raw_v)
+            if k_norm == "path":
+                raw_v = re.sub(r"\s*/\s*", "/", raw_v)
+                raw_v = re.sub(r"/_test\s+_/", "/__test__/", raw_v)
+                raw_v = re.sub(r"/_TEST\s+_/", "/__TEST__/", raw_v)
 
         rebuilt = f'"{k_norm}": {raw_v}'
         if row_diff is not None and row_diff.size > 0:
@@ -600,6 +770,11 @@ def canonicalize_map_line(
     if s.startswith('"') and (s.endswith('"') or s.endswith('",') or s.endswith('".')):
         if s.endswith('".'):
             s = s[:-1] + ","
+        s = _RE_JSON_EXT_TYPO.sub(r'.json\1', s)
+        s = _RE_FILE_EXT_SPACE_OCR.sub(r'\1.\2\3', s)
+        s = re.sub(r"\s*/\s*", "/", s)
+        s = re.sub(r"/_test\s+_/", "/__test__/", s)
+        s = re.sub(r"/_TEST\s+_/", "/__TEST__/", s)
         if row_diff is not None and row_diff.size > 0:
             s = _restore_monospace_underscores(s, row_diff, char_pitch_x)
             s = _verify_monospace_letter_case(s, row_diff, char_pitch_x)
@@ -720,21 +895,21 @@ def scan_map_frame_fast(
     offline_gutter_y = h - int(round(138 * scale_y))
     offline_badge_y = h - int(round(130 * scale_y))
     offline_badge_x_end = int(round(146 * scale_x))
-    # Detect whether the wide "Offline" badge is actually painted into the code column (rounded border box)
-    has_wide_offline_pill = False
-    try:
-        pill_roi = img_bgr[offline_badge_y : min(h, h - int(round(98 * scale_y))), x_code_start : max(x_code_start + 4, offline_badge_x_end)]
-        if pill_roi.size > 0:
-            pill_gray = cv2.cvtColor(pill_roi, cv2.COLOR_BGR2GRAY)
-            # Wide Offline pill has bright horizontal border lines spanning >28px at top/bottom of pill
-            has_wide_offline_pill = bool(np.count_nonzero(np.abs(pill_gray.astype(np.int16) - float(geom["bg_gray"])) > 22) > 90)
-    except Exception:
-        has_wide_offline_pill = False
+    # Detect whether the wide "Offline" badge is actually painted into the code column
+    # (strictly checks monochrome neutral gray pill pixels so orange JSON strings like `"DIX` are NEVER erased!)
+    body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
+    bg_bgr = np.median(body_slice.reshape(-1, 3), axis=0)
+    has_wide_offline_pill = _detect_monochrome_wide_offline_pill(
+        img_bgr,
+        offline_badge_y=offline_badge_y,
+        x_code_start=x_code_start,
+        offline_badge_x_end=offline_badge_x_end,
+        bg_bgr=bg_bgr,
+        scale_y=scale_y,
+    )
     char_pitch_x = 11.51 * scale_x
 
     # Erase any pure-monochrome blinking Teams text cursor caret (`|`) from the code body BEFORE ink projection/OCR
-    body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
-    bg_bgr = np.median(body_slice.reshape(-1, 3), axis=0)
     _erase_blinking_caret_inplace(img_bgr[body_y1 : min(h, h - int(round(86 * scale_y))), x_code_start:x_code_end], bg_bgr, scale_y=scale_y)
     body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
 
@@ -1027,8 +1202,11 @@ def scan_map_frame_fast(
 
     for rm_idx, rm in enumerate(row_meta):
         cy = float(rm["cy"])
-        # Drop bottom-clipped partial last row (< 65% visible height above taskbar) UNLESS it contains CODESCAN_MAP_END
-        is_bottom_edge_clipped = bool(cy > (h - int(round(101 * scale_y))))
+        # Flag bottom-edge rows clipped by the taskbar divider bar (~h - 96) so clean top-of-next-page captures always override them
+        is_bottom_edge_clipped = bool(
+            cy > (h - int(round(109 * scale_y)))
+            or int(rm.get("y_bottom") or 0) >= (h - int(round(95 * scale_y)))
+        )
 
         if rm["is_blank"]:
             final_txt = ""
@@ -1091,7 +1269,7 @@ def scan_map_frame_fast(
         is_map_start_row = "codescan_map_start" in low_ns
 
         # Skip garbled partial row clipped right at the Android taskbar unless it is a valid marker/JSON line
-        if is_bottom_edge_clipped and not is_map_end_row and not is_map_start_row and conf < 0.85:
+        if is_bottom_edge_clipped and not is_map_end_row and not is_map_start_row and not _RE_VALID_MAP_SCHEMA_LINE.match(final_txt.strip()):
             continue
 
         if is_map_start_row:
@@ -1107,6 +1285,7 @@ def scan_map_frame_fast(
             "line_number": ln_est,
             "text": final_txt,
             "is_wrapped": False,
+            "is_bottom_clipped": bool(is_bottom_edge_clipped and not is_map_end_row),
             "confidence": conf,
             "y_top": rm["y_top"],
             "y_bottom": rm["y_bottom"],
@@ -1115,6 +1294,8 @@ def scan_map_frame_fast(
     logical_rows.sort(key=lambda r: int(r["line_number"]))
     top_line = int(logical_rows[0]["line_number"]) if logical_rows else int(fallback_top_line or 0)
     bottom_line = int(logical_rows[-1]["line_number"]) if logical_rows else int(fallback_top_line or 0)
+    unclipped_rows = [r for r in logical_rows if not r.get("is_bottom_clipped")]
+    safe_bottom_line = int(unclipped_rows[-1]["line_number"]) if unclipped_rows else bottom_line
 
     result = {
         "is_map_file": True,
@@ -1131,6 +1312,7 @@ def scan_map_frame_fast(
         "logical_rows": logical_rows,
         "top_line": top_line,
         "bottom_line": bottom_line,
+        "safe_bottom_line": safe_bottom_line,
         "logical_rows_count": len(logical_rows),
         "scan_mode": "map_fast_batched",
         "pitch_y": round(pitch_y, 2),
@@ -1143,6 +1325,378 @@ def scan_map_frame_fast(
             _MAP_FRAME_CACHE[cache_key] = json.loads(json.dumps(result))
 
     return result
+
+
+def probe_map_gutter_bounds_fast(
+    image_input: Any,
+    fallback_top_line: int = 0,
+    fallback_file_name: str = "",
+    frame_id: str = "",
+    page_index: int = 0,
+) -> Dict[str, Any]:
+    """
+    Ultra-fast (~80–150ms, ~10x faster than full-frame OCR) gutter-only line tracker
+    and caret-row detector designed for the decoupled P0 `_map.md` Image Capture Phase:
+      - Reads ONLY up to 6 anchor gutter digits (top 2, mid 2, bottom 2) in one tiny batch
+      - Tracks soft-wrapped continuation rows (0 gutter ink above Cloud/Offline pill)
+      - Detects the exact blinking Teams text caret visual row (`caret_row_idx`, `caret_zone`)
+      - Distinguishes `safe_bottom_line` (last FULL unclipped row) from `bottom_line`
+      - Returns exact `(y_center, line_number)` `gutter_map` for pixel-exact visual-row scrolling!
+    """
+    from collections import Counter
+    from ocr_engine import correct_gutter_sequence, detect_editor_gutter_geometry, get_rapid_ocr
+
+    img_path: Optional[Path] = None
+    img_bgr: Optional[np.ndarray] = None
+    if isinstance(image_input, (str, Path)):
+        p_cand = Path(str(image_input))
+        if p_cand.exists() and p_cand.is_file():
+            img_path = p_cand
+            img_bgr = cv2.imread(str(p_cand))
+    elif isinstance(image_input, (bytes, bytearray)) and len(image_input) > 64:
+        img_bgr = cv2.imdecode(np.frombuffer(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
+    elif isinstance(image_input, np.ndarray):
+        img_bgr = image_input
+
+    if img_bgr is None or img_bgr.size == 0:
+        return {
+            "ok": False,
+            "top_line": int(fallback_top_line or 0),
+            "safe_bottom_line": int(fallback_top_line or 0),
+            "bottom_line": int(fallback_top_line or 0),
+            "visible_visual_rows": 23,
+            "wrapped_rows_count": 0,
+            "gutter_map": [],
+            "pitch_y": 27.0,
+            "top_row_y": 304.0,
+            "caret_row_idx": None,
+            "caret_zone": None,
+            "has_offline_icon": False,
+            "viewport_hash": "",
+        }
+
+    h, w = img_bgr.shape[:2]
+    dpi_scale = (h / 1080.0) if h < 720 else 1.0
+    scale_x = dpi_scale
+    scale_y = dpi_scale
+    vp_hash = compute_map_viewport_hash(img_bgr)
+
+    geom = detect_editor_gutter_geometry(img_bgr, scale_x, scale_y)
+    is_dark_editor = bool(geom.get("bg_gray", 255) < 68 and geom.get("has_gutter_column") and h >= 500)
+    ocr = get_rapid_ocr()
+    rec_fn = getattr(ocr, "text_recognizer", None) if ocr is not None else None
+
+    if not is_dark_editor or rec_fn is None:
+        # Synthetic/light-mode fallback (keeps mock/unit tests 100% compatible)
+        full = scan_map_frame_fast(
+            str(img_path) if img_path is not None else img_bgr,
+            fallback_top_line=fallback_top_line,
+            fallback_file_name=fallback_file_name,
+            frame_id=frame_id,
+            page_index=page_index,
+        )
+        rows = [r for r in (full.get("logical_rows") or []) if int(r.get("line_number") or 0) > 0]
+        tl = int(full.get("top_line") or (rows[0]["line_number"] if rows else fallback_top_line or 0))
+        bl = int(full.get("bottom_line") or (rows[-1]["line_number"] if rows else tl))
+        sbl = int(full.get("safe_bottom_line") or bl)
+        gmap = [(float(r.get("y_top") or (304 + i * 27)), int(r["line_number"])) for i, r in enumerate(rows)]
+        return {
+            "ok": bool(tl > 0),
+            "top_line": tl,
+            "safe_bottom_line": sbl,
+            "bottom_line": bl,
+            "visible_visual_rows": max(1, len(rows)),
+            "wrapped_rows_count": sum(1 for r in rows if r.get("is_wrapped")),
+            "gutter_map": gmap,
+            "pitch_y": float(full.get("pitch_y") or 27.0),
+            "top_row_y": gmap[0][0] if gmap else 304.0,
+            "caret_row_idx": None,
+            "caret_zone": None,
+            "has_offline_icon": False,
+            "viewport_hash": vp_hash,
+            "has_codescan_map_start": bool(full.get("has_codescan_map_start")),
+            "has_codescan_map_end": bool(full.get("has_codescan_map_end")),
+            "codescan_map_end_line": int(full.get("codescan_map_end_line") or 0),
+            "full_ocr_result": full,
+        }
+
+    x_code_start = int(geom["x_code_start"])
+    x_code_end = max(x_code_start + 16, w - int(round(20 * scale_x)))
+    body_y1 = max(0, int(round(294 * scale_y)))
+    body_y2 = min(h, h - int(round(94 * scale_y)))
+    offline_gutter_y = h - int(round(138 * scale_y))
+    offline_badge_y = h - int(round(130 * scale_y))
+    offline_badge_x_end = int(round(146 * scale_x))
+    gutter_x_end = max(12, x_code_start - int(round(4 * scale_x)))
+
+    body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
+    bg_bgr = np.median(body_slice.reshape(-1, 3), axis=0)
+    has_wide_offline = _detect_monochrome_wide_offline_pill(
+        img_bgr,
+        offline_badge_y=offline_badge_y,
+        x_code_start=x_code_start,
+        offline_badge_x_end=offline_badge_x_end,
+        bg_bgr=bg_bgr,
+        scale_y=scale_y,
+    )
+
+    diff_body = np.max(np.abs(body_slice.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
+    badge_rel_y = max(0, offline_badge_y - body_y1)
+    gutter_badge_rel_y = max(0, offline_gutter_y - body_y1)
+    if has_wide_offline and badge_rel_y < diff_body.shape[0]:
+        diff_body[badge_rel_y:, : max(0, offline_badge_x_end - x_code_start)] = 0
+
+    gutter_slice = img_bgr[body_y1:body_y2, 0:gutter_x_end]
+    diff_gut = np.max(np.abs(gutter_slice.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
+    if gutter_badge_rel_y < diff_gut.shape[0]:
+        diff_gut[gutter_badge_rel_y:, :] = 0
+
+    row_has_ink = (np.count_nonzero(diff_body > 22, axis=1) >= 2) | (np.count_nonzero(diff_gut > 22, axis=1) >= 2)
+    raw_bands: List[Tuple[int, int]] = []
+    in_b = False
+    y0 = 0
+    for y_i in range(len(row_has_ink)):
+        if row_has_ink[y_i] and not in_b:
+            in_b = True
+            y0 = y_i
+        elif not row_has_ink[y_i] and in_b:
+            in_b = False
+            if y_i - y0 >= 4:
+                raw_bands.append((y0, y_i))
+    if in_b and (len(row_has_ink) - y0) >= 4:
+        raw_bands.append((y0, len(row_has_ink)))
+
+    bands: List[Tuple[int, int]] = []
+    for by1, by2 in raw_bands:
+        if bands and (by1 - bands[-1][1]) <= 6 and (by2 - bands[-1][0]) <= int(round(23 * scale_y)):
+            bands[-1] = (bands[-1][0], by2)
+        else:
+            bands.append((by1, by2))
+
+    if not bands:
+        return {
+            "ok": False,
+            "top_line": int(fallback_top_line or 0),
+            "safe_bottom_line": int(fallback_top_line or 0),
+            "bottom_line": int(fallback_top_line or 0),
+            "visible_visual_rows": 23,
+            "wrapped_rows_count": 0,
+            "gutter_map": [],
+            "pitch_y": 27.0 * scale_y,
+            "top_row_y": 304.0 * scale_y,
+            "caret_row_idx": None,
+            "caret_zone": None,
+            "has_offline_icon": has_wide_offline,
+            "viewport_hash": vp_hash,
+        }
+
+    default_pitch_y = 27.0 * scale_y
+    band_cys = [body_y1 + 0.5 * (b1 + b2) for b1, b2 in bands]
+    diffs_y = [
+        band_cys[i + 1] - band_cys[i]
+        for i in range(len(band_cys) - 1)
+        if 20.0 * scale_y <= (band_cys[i + 1] - band_cys[i]) <= 34.0 * scale_y
+    ]
+    pitch_y = float(np.median(diffs_y)) if diffs_y else default_pitch_y
+    half_h = int(round(0.49 * pitch_y))
+
+    # Locate blinking cursor caret visual row in <2ms (extend down to h-86 so bottom-row carets are caught too!)
+    caret_info = detect_editor_caret_row(
+        img_bgr,
+        x_code_start=x_code_start,
+        x_code_end=x_code_end,
+        body_y1=body_y1,
+        body_y2=min(h, h - int(round(86 * scale_y))),
+        band_cys=band_cys,
+        scale_y=scale_y,
+    )
+
+    # Identify logical slot index for each visual band & collect gutter-anchored band indices
+    row_slots: List[Optional[int]] = []
+    anchored_bands: List[Tuple[int, int, int, int, int]] = []  # (rm_idx, sy1, sy2, gx1, gx2)
+    wrapped_rows = 0
+    next_slot = 0
+    # Check whether a row below `offline_gutter_y` is a left-flushed wrapped string continuation (indent < 3 chars while previous row was indented >= 8 chars)
+    code_col0_x = float(geom["code_left_x"])
+    prev_indent_px = 0.0
+    for idx_b, cy in enumerate(band_cys):
+        sy1 = max(body_y1 - 4, int(round(cy - half_h)))
+        sy2 = min(h - int(round(88 * scale_y)), int(round(cy + half_h + 1)))
+        c_row_diff = diff_body[max(0, sy1 - body_y1) : max(0, sy2 - body_y1), :]
+        c_xs = np.where((c_row_diff > 22).any(axis=0))[0] if c_row_diff.size > 0 else np.array([], dtype=np.int64)
+        cur_indent_px = float(x_code_start + int(c_xs.min()) - code_col0_x) if len(c_xs) > 0 else prev_indent_px
+        if cy < offline_gutter_y:
+            g_bgr = img_bgr[sy1:sy2, 0:gutter_x_end]
+            g_diff = np.max(np.abs(g_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
+            gxs = np.where(g_diff.max(axis=0) > 22)[0]
+            if len(gxs) >= 2 and int(np.count_nonzero(g_diff > 22)) >= 12:
+                row_slots.append(next_slot)
+                anchored_bands.append((idx_b, sy1, sy2, max(0, int(gxs.min()) - 4), min(g_bgr.shape[1], int(gxs.max()) + 5)))
+                next_slot += 1
+            else:
+                row_slots.append(None)
+                wrapped_rows += 1
+        else:
+            # Below offline_gutter_y: detect wrapped `"DIXUI/..."` continuation flushed near col 0 after deeply indented `"path":`
+            if prev_indent_px >= 90.0 * scale_x and cur_indent_px <= 28.0 * scale_x and len(c_xs) > 60:
+                row_slots.append(None)
+                wrapped_rows += 1
+            else:
+                row_slots.append(next_slot)
+                next_slot += 1
+        if len(c_xs) > 0:
+            prev_indent_px = cur_indent_px
+
+    # Select at most 6 evenly spread anchor gutter digits (top 2, mid 2, bottom 2) for ~45ms batched recognition!
+    if len(anchored_bands) <= 6:
+        sample_anchors = anchored_bands
+    else:
+        mid = len(anchored_bands) // 2
+        sample_idxs = sorted({0, 1, max(0, mid - 1), mid, len(anchored_bands) - 2, len(anchored_bands) - 1})
+        sample_anchors = [anchored_bands[i] for i in sample_idxs]
+
+    gut_crops = [
+        _preprocess_dark_row_for_rec(img_bgr[sy1:sy2, gx1:gx2], bg_bgr, target_h=32)
+        for (_, sy1, sy2, gx1, gx2) in sample_anchors
+    ]
+    raw_pairs: List[Tuple[int, int]] = []
+    base_candidates: List[int] = []
+    if gut_crops:
+        raw_g, _ = rec_fn(gut_crops)
+        for (rm_i, _, _, _, _), g_item in zip(sample_anchors, raw_g or []):
+            cleaned = _clean_gutter_digits(str(g_item[0] or ""))
+            if _RE_GUTTER_DIGITS.match(cleaned):
+                g_num = int(cleaned)
+                slot = row_slots[rm_i]
+                if 0 < g_num < 500000 and slot is not None:
+                    base_candidates.append(g_num - slot)
+                    raw_pairs.append((int(round(band_cys[rm_i])), g_num))
+
+    base_ln: Optional[int] = None
+    if base_candidates:
+        counts = Counter(base_candidates)
+        best_base, best_cnt = counts.most_common(1)[0]
+        if best_cnt >= 2 or len(base_candidates) == 1:
+            base_ln = int(best_base)
+        else:
+            corr = correct_gutter_sequence(raw_pairs, min_content_y=body_y1)
+            if corr:
+                cy_to_c = {int(p[0]): int(p[1]) for p in corr}
+                cb = [
+                    cy_to_c[int(round(band_cys[rm_i]))] - int(row_slots[rm_i])
+                    for (rm_i, _, _, _, _) in sample_anchors
+                    if row_slots[rm_i] is not None and int(round(band_cys[rm_i])) in cy_to_c
+                ]
+                if cb:
+                    base_ln = int(Counter(cb).most_common(1)[0][0])
+            if base_ln is None:
+                base_ln = int(np.median(base_candidates))
+    elif fallback_top_line > 0:
+        base_ln = int(fallback_top_line)
+
+    gutter_map: List[Tuple[float, int]] = []
+    safe_bot = 0
+    full_bot = 0
+    top_ln = 0
+    clip_y_limit = h - int(round(109 * scale_y))
+    if base_ln is not None:
+        for idx_b, cy in enumerate(band_cys):
+            slot = row_slots[idx_b]
+            if slot is None:
+                continue
+            ln = int(base_ln + slot)
+            if ln <= 0:
+                continue
+            if top_ln == 0:
+                top_ln = ln
+            full_bot = max(full_bot, ln)
+            if cy <= clip_y_limit:
+                safe_bot = max(safe_bot, ln)
+            gutter_map.append((round(cy, 1), ln))
+
+    if safe_bot <= 0:
+        safe_bot = full_bot
+
+    return {
+        "ok": bool(top_ln > 0 and full_bot >= top_ln),
+        "top_line": top_ln,
+        "safe_bottom_line": safe_bot,
+        "bottom_line": full_bot,
+        "visible_visual_rows": len(band_cys),
+        "wrapped_rows_count": wrapped_rows,
+        "gutter_map": gutter_map,
+        "pitch_y": round(pitch_y, 2),
+        "top_row_y": round(band_cys[0], 1),
+        "caret_row_idx": caret_info.get("caret_row_idx"),
+        "caret_zone": caret_info.get("caret_zone"),
+        "has_offline_icon": has_wide_offline,
+        "viewport_hash": vp_hash,
+    }
+
+
+def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> Dict[int, str]:
+    """
+    Deterministic closed-schema structural cross-validator run BEFORE `parse_bundle_map_markdown`:
+      - Tracks `projectName`, current `directoryStructure[].path`, and current `files[].name`.
+      - Verifies every `code_scan_index.path` against `<projectName>/<dir.path>/<file.name>`
+        (or `<projectName>/<file.name>` when `dir.path` is root `.` / empty).
+      - When an OCR'd `code_scan_index.path` differs from the exact `<projectName>/<dir.path>/<file.name>`
+        only by single-char OCR noise (case, `_test_` vs `__test__`, `.ison` vs `.json`, missing `"DIX` prefix,
+        similarity >= 0.78), deterministically repairs it to the exact verified path!
+      - Repairs standalone orphaned `"path"` line followed by a wrapped value line if split across two keys.
+    """
+    if not map_lines_by_num:
+        return {}
+    out = dict(map_lines_by_num)
+    ordered_lns = sorted(out.keys())
+
+    proj_name = ""
+    cur_dir_path = ""
+    cur_file_name = ""
+    in_csi = False
+
+    re_proj = re.compile(r'^\s*"projectName"\s*:\s*"([^"]+)"')
+    re_path = re.compile(r'^(\s*)"path"\s*:\s*"([^"]*)"(,?)\s*$')
+    re_name = re.compile(r'^\s*"name"\s*:\s*"([^"]+)"')
+    re_csi = re.compile(r'^\s*"code_scan_index"\s*:\s*\{')
+
+    for ln in ordered_lns:
+        txt = str(out.get(ln) or "")
+        s = txt.strip()
+        if not s:
+            continue
+        m_p = re_proj.match(txt)
+        if m_p:
+            proj_name = m_p.group(1).strip()
+            continue
+        if re_csi.match(txt):
+            in_csi = True
+            continue
+        if s in ("}", "},"):
+            if in_csi:
+                in_csi = False
+            continue
+        m_n = re_name.match(txt)
+        if m_n and not in_csi:
+            cur_file_name = m_n.group(1).strip()
+            continue
+        m_path = re_path.match(txt)
+        if m_path:
+            indent, val, comma = m_path.group(1), m_path.group(2), m_path.group(3)
+            if not in_csi:
+                cur_dir_path = val.strip().strip("/")
+            elif proj_name and cur_file_name:
+                expected_rel = (
+                    f"{cur_dir_path}/{cur_file_name}"
+                    if (cur_dir_path and cur_dir_path != ".")
+                    else cur_file_name
+                )
+                expected_full = f"{proj_name}/{expected_rel}".replace("//", "/")
+                if val != expected_full:
+                    sim = difflib.SequenceMatcher(None, val.lower(), expected_full.lower()).ratio()
+                    if sim >= 0.72 or expected_rel.lower().endswith(val.lower().lstrip("/")):
+                        out[ln] = f'{indent}"path": "{expected_full}"{comma or ","}'
+    return out
 
 
 def compute_map_viewport_hash(img_or_path: Any) -> str:
@@ -1549,6 +2103,7 @@ def validate_bundle_map_integrity(
         "coverage_pct": coverage_pct,
         "total_expected_lines": eff_end,
         "captured_unique_lines": len(set(line_nums)),
+        "gap_count": len(missing_ranges),
         "missing_lines_count": missing_count,
         "missing_line_ranges": missing_ranges[:40],
         "discrepancies": discrepancies,
@@ -1615,6 +2170,7 @@ def reocr_bundle_map_from_captured_frames(
 
     map_lines_by_num: Dict[int, str] = {}
     map_line_conf: Dict[int, float] = {}
+    map_line_score: Dict[int, float] = {}
     map_line_frame: Dict[int, str] = {}
     map_line_page: Dict[int, int] = {}
     map_line_mtime: Dict[int, float] = {}
@@ -1664,19 +2220,22 @@ def reocr_bundle_map_from_captured_frames(
             ln = int(r["line_number"])
             txt = str(r.get("text") or "")
             conf = float(r.get("confidence", 0.95) or 0.95)
+            is_clip = bool(r.get("is_bottom_clipped", False))
+            row_score = score_map_ocr_row(txt, conf, is_bottom_clipped=is_clip)
             prev_txt = map_lines_by_num.get(ln)
-            prev_conf = map_line_conf.get(ln, -1.0)
+            prev_score = map_line_score.get(ln, -99.0)
             prev_mt = map_line_mtime.get(ln, -1.0)
-            # Prefer non-blank text over blank, newer runs over stale runs (unless old conf is much higher), else higher conf
+            # Prefer unclipped + schema-valid lines over clipped/malformed lines, then newer runs, then higher score
             should_take = (
                 prev_txt is None
                 or (txt.strip() and not prev_txt.strip())
-                or (mt > prev_mt + 60.0 and txt.strip() and conf >= 0.80)
-                or (abs(mt - prev_mt) <= 60.0 and conf >= prev_conf)
+                or (mt > prev_mt + 60.0 and not is_clip and txt.strip() and conf >= 0.80)
+                or (abs(mt - prev_mt) <= 60.0 and row_score >= prev_score)
             )
             if should_take:
                 map_lines_by_num[ln] = txt
                 map_line_conf[ln] = conf
+                map_line_score[ln] = row_score
                 map_line_frame[ln] = fid
                 map_line_page[ln] = pg_idx
                 map_line_mtime[ln] = mt
@@ -1685,11 +2244,15 @@ def reocr_bundle_map_from_captured_frames(
             **f_info,
             "top_line": int(ext.get("top_line") or 0),
             "bottom_line": int(ext.get("bottom_line") or 0),
+            "safe_bottom_line": int(ext.get("safe_bottom_line") or ext.get("bottom_line") or 0),
             "lines_count": len(rows),
             "has_codescan_map_start": bool(ext.get("has_codescan_map_start")),
             "has_codescan_map_end": bool(ext.get("has_codescan_map_end")),
             "scan_mode": str(ext.get("scan_mode") or "map_fast_batched"),
         }
+
+    # Structural pre-parse path cross-validation (`code_scan_index.path` vs `<projectName>/<dir.path>/<file.name>`)
+    map_lines_by_num = cross_validate_map_lines_before_parse(map_lines_by_num)
 
     # Parse stitched OCR lines into canonical map.json
     parsed = parse_bundle_map_markdown(
@@ -1808,6 +2371,11 @@ def reocr_bundle_map_from_captured_frames(
             "map_frames_captured": len(ordered_frames),
             "frames_deduplicated": True,
             "duplicates_removed": duplicates_removed,
+            "gap_count": int(audit.get("gap_count") or 0),
+            "capture_gap_count": int(audit.get("gap_count") or 0),
+            "missing_lines_count": int(audit.get("missing_lines_count") or 0),
+            "gap_ranges": list(audit.get("missing_line_ranges") or []),
+            "pre_ocr_gate_passed": bool(int(audit.get("gap_count") or 0) == 0),
             "map_eof_total_lines": max(map_end_line, max(reconciled_lines.keys(), default=0)),
             "map_start_line": map_start_line or int(parsed.get("map_start_line") or 0),
             "map_end_line": map_end_line or int(parsed.get("map_end_line") or 0),

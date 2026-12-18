@@ -4752,7 +4752,8 @@ async def dispatch_accelerated_viewport_step(
     serial: Optional[str] = None,
     display_id: Optional[int] = None,
     method: str = "auto",
-    details: Optional[Dict[str, Any]] = None
+    details: Optional[Dict[str, Any]] = None,
+    skip_ime_setting: bool = False,
 ) -> Dict[str, Any]:
     """
     Accelerated Viewport Stepping Engine:
@@ -4798,7 +4799,7 @@ async def dispatch_accelerated_viewport_step(
     if chosen_method in ("auto", "arrow_down", "batched"):
         chosen_method = "arrow_down"
 
-    shell_cmds = [
+    shell_cmds = [] if skip_ime_setting else [
         "settings put secure show_ime_with_hard_keyboard 0"
     ]
 

@@ -107,6 +107,7 @@ class PartMetadataScanNode(BaseDagNode):
         current_part = int(payload.get("current_part") or mp_state.get("current_part") or 1)
 
         pms_node = state.dag_state.get("nodes", {}).setdefault(self.id, {})
+        pos_node_state = state.dag_state.get("nodes", {}).setdefault("map_position_verify", {})
         ds_node_state = state.dag_state.get("nodes", {}).setdefault("part_directory_structure", {})
         idx_node_state = state.dag_state.get("nodes", {}).setdefault("part_codescan_index", {})
         mfc_grp = state.dag_state.get("groups", {}).get("markdown_file_change")
@@ -195,6 +196,13 @@ class PartMetadataScanNode(BaseDagNode):
         offline_overlay_detected = False
         eof_probe_method = ""
         duplicates_skipped = 0
+        capture_gap_count = 0
+        capture_missing_lines = 0
+        capture_gap_ranges: List[List[int]] = []
+        reposition_count = 0
+        surgical_fills_count = 0
+        pre_ocr_gate_passed = True
+        ocr_blocked_by_gaps = False
         stop_gate_triggered = False
         stop_gate_reason = ""
         parsed_maps: List[Dict[str, Any]] = []
@@ -596,6 +604,17 @@ class PartMetadataScanNode(BaseDagNode):
                     if map_scan_res.get("eof_probe_method"):
                         eof_probe_method = str(map_scan_res["eof_probe_method"])
                     duplicates_skipped += int(map_scan_res.get("duplicates_skipped") or 0)
+                    capture_gap_count += int(map_scan_res.get("capture_gap_count", map_scan_res.get("gap_count", 0)) or 0)
+                    capture_missing_lines += int(map_scan_res.get("missing_lines_count") or 0)
+                    if isinstance(map_scan_res.get("gap_ranges"), list):
+                        capture_gap_ranges.extend(map_scan_res["gap_ranges"])
+                    reposition_count += int(map_scan_res.get("reposition_count") or 0)
+                    surgical_fills_count += int(map_scan_res.get("surgical_fills_count") or 0)
+                    if map_scan_res.get("ocr_blocked_by_gaps"):
+                        ocr_blocked_by_gaps = True
+                        pre_ocr_gate_passed = False
+                    elif "pre_ocr_gate_passed" in map_scan_res and not bool(map_scan_res.get("pre_ocr_gate_passed")):
+                        pre_ocr_gate_passed = False
                     if map_scan_res.get("parts"):
                         parsed_maps.append(map_scan_res)
 
@@ -665,6 +684,14 @@ class PartMetadataScanNode(BaseDagNode):
                                         "parse_mode": resolved_parse_mode or "partial_capture_error",
                                         "ocr_lines_source": ocr_lines_source if ocr_lines_source != "none" else "captured_ocr",
                                         "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                                        "gap_count": max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0)),
+                                        "capture_gap_count": max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0)),
+                                        "missing_lines_count": max(capture_missing_lines, int((partial_audit or {}).get("missing_lines_count") or 0)),
+                                        "gap_ranges": capture_gap_ranges[:40] or list((partial_audit or {}).get("missing_line_ranges") or []),
+                                        "reposition_count": reposition_count,
+                                        "surgical_fills_count": surgical_fills_count,
+                                        "pre_ocr_gate_passed": bool(pre_ocr_gate_passed and not ocr_blocked_by_gaps),
+                                        "ocr_blocked_by_gaps": bool(ocr_blocked_by_gaps),
                                         "map_size_bytes": len(partial_stitched.encode("utf-8")) if partial_stitched else 0,
                                         "map_start_line": map_start_line,
                                         "map_end_line": map_end_line,
@@ -691,9 +718,16 @@ class PartMetadataScanNode(BaseDagNode):
                         pass
 
                 dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
+                eff_gap_cnt = max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0))
+                eff_miss_cnt = max(capture_missing_lines, int((partial_audit or {}).get("missing_lines_count") or 0))
                 err_msg = (
-                    f"Could not parse consolidated bundle map '{primary_map_file_name}' "
-                    f"(0 parts extracted; verify [project name]_map.md exists and contains <!-- CODESCAN_MAP_START/END -->)"
+                    f"Pre-OCR 0-Gap Gate BLOCKED OCR for '{primary_map_file_name}': "
+                    f"{eff_gap_cnt} gap(s) ({eff_miss_cnt:,} missing line(s)) detected — gap count must be 0 before OCR parsing."
+                    if ocr_blocked_by_gaps
+                    else (
+                        f"Could not parse consolidated bundle map '{primary_map_file_name}' "
+                        f"(0 parts extracted; verify [project name]_map.md exists and contains <!-- CODESCAN_MAP_START/END -->)"
+                    )
                 )
                 pms_node.update({
                     "status": "error",
@@ -810,6 +844,14 @@ class PartMetadataScanNode(BaseDagNode):
                     "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
                     "frames_deduplicated": True,
                     "duplicates_skipped": duplicates_skipped,
+                    "gap_count": int((audit_report or {}).get("gap_count") or capture_gap_count),
+                    "capture_gap_count": capture_gap_count,
+                    "missing_lines_count": int((audit_report or {}).get("missing_lines_count") or capture_missing_lines),
+                    "gap_ranges": list((audit_report or {}).get("missing_line_ranges") or capture_gap_ranges)[:40],
+                    "reposition_count": reposition_count,
+                    "surgical_fills_count": surgical_fills_count,
+                    "pre_ocr_gate_passed": bool(pre_ocr_gate_passed and int((audit_report or {}).get("gap_count") or capture_gap_count) == 0),
+                    "ocr_blocked_by_gaps": False,
                     "map_eof_total_lines": map_eof_total_lines or map_end_line,
                     "offline_overlay_detected": offline_overlay_detected,
                     "eof_probe_method": eof_probe_method,
@@ -1106,6 +1148,34 @@ class PartMetadataScanNode(BaseDagNode):
             verified_cnt = sum(1 for p in hydrated_parts if p.get("header_verified"))
             failed_cnt = max(0, total_parts - verified_cnt)
 
+            final_gap_cnt = int((audit_report or {}).get("gap_count") or capture_gap_count)
+            final_miss_cnt = int((audit_report or {}).get("missing_lines_count") or capture_missing_lines)
+            final_gap_ranges = list((audit_report or {}).get("missing_line_ranges") or capture_gap_ranges)[:40]
+            final_gate_passed = bool(pre_ocr_gate_passed and final_gap_cnt == 0)
+
+            pos_node_state.update({
+                "status": "completed" if final_gate_passed else "warning",
+                "is_active": False,
+                "map_file_name": primary_map_file_name,
+                "pages_verified": max(total_map_frames_captured, len(all_map_frames)),
+                "eof_line": map_eof_total_lines or map_end_line,
+                "gap_count": final_gap_cnt,
+                "missing_lines_count": final_miss_cnt,
+                "gap_ranges": final_gap_ranges,
+                "reposition_count": reposition_count,
+                "surgical_fills_count": surgical_fills_count,
+                "coverage_pct": float((audit_report or {}).get("coverage_pct") or (100.0 if final_gate_passed else 0.0)),
+                "pre_ocr_gate_passed": final_gate_passed,
+                "error": None if final_gate_passed else f"{final_gap_cnt} gap(s) ({final_miss_cnt} missing lines)",
+                "telemetry_insight": (
+                    f"0-Gap Gate PASSED ✔ ({max(total_map_frames_captured, len(all_map_frames))} frames, 0 gaps"
+                    f"{f', {reposition_count} repositions' if reposition_count else ''})"
+                    if final_gate_passed
+                    else f"{final_gap_cnt} gap(s) ({final_miss_cnt} missing lines)"
+                ),
+                "finished_at": datetime.now().strftime("%H:%M:%S"),
+            })
+
             bundle_map_summary = {
                 "bundle_id": bundle_id,
                 "bundle_name": bundle_name,
@@ -1122,6 +1192,14 @@ class PartMetadataScanNode(BaseDagNode):
                 "offline_overlay_detected": offline_overlay_detected,
                 "eof_probe_method": eof_probe_method,
                 "duplicates_skipped": duplicates_skipped,
+                "gap_count": final_gap_cnt,
+                "capture_gap_count": capture_gap_count,
+                "missing_lines_count": final_miss_cnt,
+                "gap_ranges": final_gap_ranges,
+                "reposition_count": reposition_count,
+                "surgical_fills_count": surgical_fills_count,
+                "pre_ocr_gate_passed": final_gate_passed,
+                "ocr_blocked_by_gaps": False,
                 "stop_gate_triggered": stop_gate_triggered,
                 "stop_gate_reason": stop_gate_reason,
                 "parse_mode": eff_parse_mode,
