@@ -5656,3 +5656,25 @@ expect(app.externalApp.contentAuthoring.productName).toBe('Trustage Simplified I
 						{
 							"coverage": 29000,
 							"premium": 73.07
+						},
+						{
+							"coverage": 30000,
+							"premium": 75.48
+						},
+						{
+							"coverage": 31000,
+							"premium": 77.89
+						},
+						{
+							"coverage": 32000,
+							"premium": 80.3
+						},
+						{
+							"coverage": 33000,
+							"premium": 82.71
+						},
+						{
+							"coverage": 34000,
+							"premium": 85.13
+						},
+						{
