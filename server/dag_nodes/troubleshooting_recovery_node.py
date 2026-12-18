@@ -108,8 +108,14 @@ def evaluate_tracking_health_sync(image_bytes: Optional[bytes], dpi_factor: floa
     mean_lum = float(np.mean(body)) if body.size > 0 else float(np.mean(gray))
     body_std = float(np.std(body)) if body.size > 0 else float(np.std(gray))
 
-    from ocr_engine import find_gutter_numbers_cluster, detect_line_wrap_state
+    from ocr_engine import (
+        find_gutter_numbers_cluster,
+        detect_line_wrap_state,
+        detect_editor_outer_focus_ring_cv,
+    )
 
+    focus_ring = detect_editor_outer_focus_ring_cv(img)
+    has_outer_focus_ring = bool(focus_ring.get("detected", False))
     gutter = find_gutter_numbers_cluster(img, dpi_factor=dpi_factor)
     gutter_count = len(gutter)
     top_line = int(gutter[0][1]) if gutter else 0
@@ -170,6 +176,7 @@ def evaluate_tracking_health_sync(image_bytes: Optional[bytes], dpi_factor: floa
         "tracking_in_effect": tracking_in_effect,
         "line_tracking_active": line_tracking_active,
         "content_tracking_active": content_tracking_active,
+        "has_outer_focus_ring": has_outer_focus_ring,
         "gutter_count": gutter_count,
         "top_line": top_line,
         "bottom_line": bottom_line,
@@ -709,29 +716,77 @@ class TroubleshootingRecoveryNode(BaseDagNode):
         _set_step("reacquire_line_or_content_tracking", "running", f"Re-verifying tracking & aligning to Ln {expected_top}...")
         await _publish_progress("reacquire_line_or_content_tracking", f"Step 5/5: Re-verifying tracking & aligning to Ln {expected_top}...")
 
+        trig_low = str(trigger_reason or "").lower()
+        is_dup_or_stall = any(
+            kw in trig_low
+            for kw in ("duplicate", "unchanged capture", "stalled", "did not scroll", "redundant frame")
+        )
         final_snap = await capture_external_screenshot(serial, max_cache_age_s=0.0, bypass_lock=True)
+        ref_before_snap = desk_snap if (desk_snap and len(desk_snap) >= 1500) else final_snap
         tracking_after = await evaluate_tracking_health(final_snap, dpi_factor=dpi_factor)
-        aligned_top = tracking_after.get("top_line", 0)
-        aligned_bot = tracking_after.get("bottom_line", 0)
+        aligned_top = int(tracking_after.get("top_line", 0) or 0)
+        aligned_bot = int(tracking_after.get("bottom_line", 0) or 0)
         align_note = ""
+        nav_reached = False
+        nav_eof_reached = False
 
-        if (
+        already_aligned_to_frontier = bool(
+            aligned_top > 0
+            and max(1, expected_top - 6) <= aligned_top <= expected_top + 2
+            and (aligned_bot == 0 or aligned_bot >= expected_top)
+        )
+        needs_frontier_nav = bool(
             tracking_after["tracking_in_effect"]
             and cfg.get("align_to_frontier_line", True)
             and expected_top > 1
-            and aligned_top > 0
-            and not (max(1, expected_top - 6) <= aligned_top <= expected_top + 2 and (aligned_bot == 0 or aligned_bot >= expected_top))
-        ):
+            and (
+                is_dup_or_stall
+                or (aligned_top > 0 and not already_aligned_to_frontier)
+                or (aligned_top == 0 and tracking_after.get("content_tracking_active"))
+            )
+        )
+
+        if needs_frontier_nav:
+            # Clear Teams' outer container focus ring (or stale scroll focus) by tapping safely
+            # inside the center code body before dispatching navigation keys.
+            if is_dup_or_stall or tracking_after.get("has_outer_focus_ring"):
+                try:
+                    from services.adb_service import sanitize_input_display_id
+                    vd_t5 = sanitize_input_display_id(disp_id)
+                    dpfx_t5 = f"-d {vd_t5} " if vd_t5 else ""
+                    tap_w, tap_h = 1280, 1024
+                    if final_snap and len(final_snap) >= 1500:
+                        _im_t5 = cv2.imdecode(np.frombuffer(final_snap, np.uint8), cv2.IMREAD_COLOR)
+                        if _im_t5 is not None:
+                            tap_h, tap_w = _im_t5.shape[:2]
+                    await run_adb_shell(
+                        f"input {dpfx_t5}tap {int(tap_w * 0.45)} {int(tap_h * 0.50)} >/dev/null 2>&1",
+                        serial,
+                    )
+                    await asyncio.sleep(0.08)
+                    await dismiss_keyboard(serial, vd_t5)
+                    actions_taken.append(
+                        f"Tapped inner editor code body ({int(tap_w * 0.45)}, {int(tap_h * 0.50)}) to clear focus ring before frontier scroll"
+                    )
+                except Exception:
+                    pass
+
+            use_char_nav = bool(aligned_top == 0 and tracking_after.get("content_tracking_active"))
             nav_res = await navigate_to_target_top_line(
                 target_top=expected_top,
                 serial=serial,
                 display_id=disp_id,
-                current_top=aligned_top,
-                current_bottom=aligned_bot if aligned_bot >= aligned_top else None,
-                use_page_keys=True,
+                current_top=aligned_top if aligned_top > 0 else None,
+                current_bottom=aligned_bot if (aligned_top > 0 and aligned_bot >= aligned_top) else None,
+                use_page_keys=not use_char_nav,
                 max_attempts=12,
                 caller_node=self.node_id,
+                character_tracking_mode=True if use_char_nav else None,
+                pre_scroll_image_bytes=ref_before_snap if is_dup_or_stall else None,
+                require_forward_progress=is_dup_or_stall,
             )
+            nav_reached = bool(nav_res.get("reached", False))
+            nav_eof_reached = bool(nav_res.get("eof_reached", False))
             if nav_res.get("snapshot_bytes"):
                 final_snap = nav_res["snapshot_bytes"]
                 tracking_after = await evaluate_tracking_health(final_snap, dpi_factor=dpi_factor)
@@ -741,6 +796,34 @@ class TroubleshootingRecoveryNode(BaseDagNode):
 
         dur5 = int((time.perf_counter() - t5) * 1000)
         recovered = bool(tracking_after["tracking_in_effect"])
+        stall_fail_detail = ""
+
+        # HARD FORWARD-PROGRESS GUARD FOR DUPLICATE/STALL TRIGGERS:
+        # Never claim recovered=True after a duplicate/stalled capture trigger if the viewport did not
+        # actually advance from the pre-recovery frame (prevents infinite 400+ retry loops!).
+        if recovered and is_dup_or_stall and expected_top > 1 and not nav_eof_reached:
+            viewport_advanced = False
+            try:
+                if ref_before_snap and final_snap and len(ref_before_snap) >= 1500 and len(final_snap) >= 1500:
+                    from ocr_engine import editor_viewport_changed
+                    im_before = cv2.imdecode(np.frombuffer(ref_before_snap, np.uint8), cv2.IMREAD_COLOR)
+                    im_after = cv2.imdecode(np.frombuffer(final_snap, np.uint8), cv2.IMREAD_COLOR)
+                    if im_before is not None and im_after is not None:
+                        viewport_advanced, _ = editor_viewport_changed(im_before, im_after)
+            except Exception:
+                viewport_advanced = False
+            now_aligned = bool(
+                nav_reached
+                and aligned_top > 0
+                and max(1, expected_top - 6) <= aligned_top <= expected_top + 2
+                and (aligned_bot == 0 or aligned_bot >= expected_top)
+            )
+            if not viewport_advanced and not now_aligned:
+                recovered = False
+                stall_fail_detail = (
+                    f"Duplicate/stalled viewport did not advance toward Ln {expected_top} "
+                    f"(still stuck at Ln {aligned_top}..{aligned_bot}; {tracking_after['reason']})"
+                )
 
         if recovered:
             if final_snap:
@@ -790,7 +873,7 @@ class TroubleshootingRecoveryNode(BaseDagNode):
                 },
             )
 
-        fail_msg = f"Tracking still not in effect after troubleshooting: {tracking_after['reason']}"
+        fail_msg = stall_fail_detail or f"Tracking still not in effect after troubleshooting: {tracking_after['reason']}"
         _set_step("reacquire_line_or_content_tracking", "failed", fail_msg, dur5)
         await _publish_progress(
             None,

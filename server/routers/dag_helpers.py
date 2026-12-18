@@ -3407,7 +3407,9 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                                     reason=f"Troubleshooting Node (T) recovered tracking after {failed_node}: {tr_res.get('message')}",
                                     recovery_action="Phone/Desktop auth checked, editor restored & frontier realigned",
                                 )
-                                consecutive_recovery_attempts = 0
+                                # Do NOT reset consecutive_recovery_attempts here!
+                                # Only a genuinely succeeding P2 capture cycle (below) resets it to 0,
+                                # ensuring dup_limit strictly bounds repeated duplicate/stall loops.
                                 await asyncio.sleep(0.25)
                                 continue
 
@@ -3584,9 +3586,30 @@ async def run_continuous_capture_loop_worker(serial: Optional[str] = None, resum
                                     continue
                         else:
                             expected_top = state.get_next_expected_top_line()
+                            rec_char_mode_fb = bool(
+                                state.orchestration_state.get("character_tracking_mode")
+                                or state.dag_state.get("nodes", {}).get("frame_ocr", {}).get("character_tracking_mode")
+                            )
+                            if is_dup_block:
+                                try:
+                                    from services.adb_service import sanitize_input_display_id, run_adb_shell
+                                    vd_fb = sanitize_input_display_id(disp_id)
+                                    dpfx_fb = f"-d {vd_fb} " if vd_fb else ""
+                                    await run_adb_shell(f"input {dpfx_fb}tap 576 512 >/dev/null 2>&1", active_serial)
+                                    await asyncio.sleep(0.08)
+                                    await dismiss_keyboard(active_serial, vd_fb)
+                                except Exception:
+                                    pass
                             nav_rec = await navigate_to_target_top_line(
-                                target_top=int(expected_top), serial=active_serial, display_id=disp_id,
-                                use_page_keys=True, max_attempts=12, caller_node="loop_auto_recovery",
+                                target_top=int(expected_top),
+                                serial=active_serial,
+                                display_id=disp_id,
+                                use_page_keys=not rec_char_mode_fb,
+                                max_attempts=12,
+                                caller_node="loop_auto_recovery",
+                                character_tracking_mode=rec_char_mode_fb,
+                                pre_scroll_image_bytes=live_rec_snap if is_dup_block else None,
+                                require_forward_progress=bool(is_dup_block),
                             )
                             if nav_rec.get("eof_reached"):
                                 rec_bot_eof = int(nav_rec.get("actual_bottom") or max(state.document_lines.keys(), default=0))

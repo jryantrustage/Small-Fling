@@ -631,6 +631,98 @@ def is_eof_reached_with_offline_awareness(
     return False, ""
 
 
+def _detect_outer_focus_ring_in_probe(
+    probe_strip: np.ndarray,
+    fg_all: np.ndarray,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> Dict[str, Any]:
+    """
+    Detects Teams/Android WebView's saturated outer editor focus border ring (e.g. 2px orange outline
+    at x=33..34 and y=297..298 on 1280x1024) inside the editor gutter probe strip.
+    Returns exact column/row indices to mask before achromatic gutter geometry checks, plus `detected`
+    so navigation/recovery knows keyboard focus is stuck on the outer container instead of CodeMirror.
+    """
+    if probe_strip is None or probe_strip.size == 0 or probe_strip.ndim != 3:
+        return {"detected": False, "border_cols": [], "border_rows": []}
+    strip_h, strip_w = probe_strip.shape[:2]
+    if strip_h < 40 or strip_w < 40:
+        return {"detected": False, "border_cols": [], "border_rows": []}
+
+    chroma = probe_strip.max(axis=2).astype(np.int16) - probe_strip.min(axis=2).astype(np.int16)
+    colored = fg_all & (chroma > 35)
+
+    # Vertical focus-ring border: continuous saturated line on the outer left frame (x < 62 * scale_x)
+    max_border_x = min(strip_w, max(24, int(round(62 * scale_x))))
+    col_colored = colored[:, :max_border_x].sum(axis=0)
+    min_v_px = max(30, int(round(0.55 * strip_h)))
+    core_cols = [int(x) for x in range(max_border_x) if int(col_colored[x]) >= min_v_px]
+    border_cols_set = set(core_cols)
+    min_fringe_px = max(18, int(round(0.30 * strip_h)))
+    for c in core_cols:
+        for nb in (c - 1, c + 1):
+            if 0 <= nb < max_border_x and int(col_colored[nb]) >= min_fringe_px:
+                border_cols_set.add(int(nb))
+    border_cols = sorted(border_cols_set)
+
+    # Horizontal focus-ring border: continuous saturated top/bottom edge in top/bottom 14 rows of probe
+    row_colored = colored.sum(axis=1)
+    min_h_px = max(24, int(round(0.50 * strip_w)))
+    edge_band = min(strip_h // 4, max(8, int(round(14 * scale_y))))
+    edge_rows = list(range(0, edge_band)) + list(range(max(edge_band, strip_h - edge_band), strip_h))
+    core_rows = [int(r) for r in edge_rows if int(row_colored[r]) >= min_h_px]
+    border_rows_set = set(core_rows)
+    min_h_fringe = max(16, int(round(0.30 * strip_w)))
+    for r in core_rows:
+        for nb in (r - 1, r + 1):
+            if 0 <= nb < strip_h and int(row_colored[nb]) >= min_h_fringe:
+                border_rows_set.add(int(nb))
+    border_rows = sorted(border_rows_set)
+
+    detected = bool(
+        (border_cols and border_rows)
+        or any(int(col_colored[c]) >= int(round(0.75 * strip_h)) for c in core_cols)
+    )
+    return {
+        "detected": detected,
+        "border_cols": border_cols,
+        "border_rows": border_rows,
+    }
+
+
+def detect_editor_outer_focus_ring_cv(
+    img: np.ndarray,
+    scale_x: Optional[float] = None,
+    scale_y: Optional[float] = None,
+) -> Dict[str, Any]:
+    """
+    Fast (<1ms) CV detector for Teams/WebView's outer container focus border ring (orange/colored frame
+    around the Markdown editor that steals arrow/PageDown focus away from CodeMirror's text area).
+    """
+    if img is None or img.size == 0 or img.ndim != 3:
+        return {"detected": False, "border_cols": [], "border_rows": []}
+    h, w = img.shape[:2]
+    dpi_scale = (h / 1080.0) if h < 720 else 1.0
+    sx = dpi_scale if scale_x is None else float(scale_x)
+    sy = dpi_scale if scale_y is None else float(scale_y)
+    ed_top = max(0, int(round(295 * sy)))
+    ed_bot = min(h, int(round(943 * sy)), h - int(round(135 * sy)))
+    if ed_bot <= ed_top + 20:
+        ed_top = max(0, int(h * 0.28))
+        ed_bot = min(h, int(h * 0.86))
+    sep_probe_w = min(w, int(round(155 * sx)))
+    probe_strip = img[ed_top:ed_bot, 0:sep_probe_w]
+    if probe_strip.size == 0:
+        return {"detected": False, "border_cols": [], "border_rows": []}
+    try:
+        probe_gray = cv2.cvtColor(probe_strip, cv2.COLOR_BGR2GRAY)
+        bg_gray = int(np.median(probe_gray))
+        fg_all = np.abs(probe_gray.astype(np.int16) - bg_gray) > 20
+        return _detect_outer_focus_ring_in_probe(probe_strip, fg_all, sx, sy)
+    except Exception:
+        return {"detected": False, "border_cols": [], "border_rows": []}
+
+
 def detect_editor_gutter_geometry(
     img: np.ndarray,
     scale_x: float = 1.0,
@@ -648,9 +740,13 @@ def detect_editor_gutter_geometry(
          `code_left_x` is measured directly from the first code ink column (e.g. x=88 on 1280x1024),
          `x_code_start` is placed safely to the left of `code_left_x` (never clipping col-0 chars),
          and `gutter_right`/`gx_ink_x2` stay strictly left of `code_left_x` (never bleeding into code).
+      4. Saturated outer focus-ring borders (e.g. Teams' 2px orange container outline) are masked out
+         before evaluating gutter achromatic ratio and separator emptiness, and surfaced via
+         `has_outer_focus_ring`.
     """
     default_geom = {
         "has_gutter_column": False,
+        "has_outer_focus_ring": False,
         "gutter_left": max(14, int(round(30 * scale_x))),
         "gutter_right": max(48, int(round(78 * scale_x))),
         "code_left_x": max(76, int(round(94 * scale_x))),
@@ -681,12 +777,24 @@ def detect_editor_gutter_geometry(
         probe_gray = cv2.cvtColor(probe_strip, cv2.COLOR_BGR2GRAY) if probe_strip.ndim == 3 else probe_strip
         bg_gray = int(np.median(probe_gray))
         fg_all = np.abs(probe_gray.astype(np.int16) - bg_gray) > 20
+        focus_ring = {"detected": False, "border_cols": [], "border_rows": []}
         if probe_strip.ndim == 3:
             chroma = probe_strip.max(axis=2).astype(np.int16) - probe_strip.min(axis=2).astype(np.int16)
             fg_achrom = fg_all & (chroma <= 24)
+            focus_ring = _detect_outer_focus_ring_in_probe(probe_strip, fg_all, scale_x, scale_y)
+            if focus_ring["border_cols"] or focus_ring["border_rows"]:
+                fg_all = fg_all.copy()
+                fg_achrom = fg_achrom.copy()
+                for c_idx in focus_ring["border_cols"]:
+                    fg_all[:, c_idx] = False
+                    fg_achrom[:, c_idx] = False
+                for r_idx in focus_ring["border_rows"]:
+                    fg_all[r_idx, :] = False
+                    fg_achrom[r_idx, :] = False
         else:
             fg_achrom = fg_all
 
+        has_outer_focus_ring = bool(focus_ring.get("detected", False))
         col_all = fg_all.sum(axis=0)
         col_achrom = fg_achrom.sum(axis=0)
 
@@ -738,6 +846,7 @@ def detect_editor_gutter_geometry(
             gx_ink_x2 = max(gx_ink_x1 + 4, gx_ink_x2)
             return {
                 "has_gutter_column": True,
+                "has_outer_focus_ring": has_outer_focus_ring,
                 "gutter_left": int(gutter_left),
                 "gutter_right": int(found_gr),
                 "code_left_x": int(code_left_x),
@@ -770,6 +879,7 @@ def detect_editor_gutter_geometry(
         gx_ink_x2 = max(gx_ink_x1 + 4, gutter_right)
         return {
             "has_gutter_column": False,
+            "has_outer_focus_ring": has_outer_focus_ring,
             "gutter_left": int(gx_ink_x1),
             "gutter_right": int(gutter_right),
             "code_left_x": int(code_left_x),
@@ -1094,6 +1204,80 @@ def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> Lis
         elif valid and str(valid[-1][1])[:-2] + str(num) == str(valid[-1][1] + 1):
             valid.append((y_pos, valid[-1][1] + 1))
     final_gutter = valid if valid else best_gutter
+
+    # Recover leading single-digit gutter numbers (e.g. 1..9 on Page 1) skipped by PP-OCRv3 DBNet:
+    # Single narrow gray digits (~7px wide) at the top of a dark-mode gutter occasionally fall below
+    # DBNet's detection threshold while 2-digit numbers (10..20) below them are detected cleanly.
+    # Scan actual achromatic ink bands inside [valid_min_y .. first_y - margin, gx_ink_x1 .. gx_ink_x2]
+    # so wrapped lines (which widen vertical spacing between digits) preserve exact Y positions.
+    if (
+        final_gutter
+        and geom.get("has_gutter_column")
+        and 2 <= final_gutter[0][1] <= 15
+    ):
+        first_y, first_num = final_gutter[0]
+        pitches_top = [
+            (final_gutter[i + 1][0] - final_gutter[i][0]) / max(1, final_gutter[i + 1][1] - final_gutter[i][1])
+            for i in range(len(final_gutter) - 1)
+            if 0 < (final_gutter[i + 1][1] - final_gutter[i][1]) <= 4
+            and 16.0 * dpi_scale <= (final_gutter[i + 1][0] - final_gutter[i][0]) / max(1, final_gutter[i + 1][1] - final_gutter[i][1]) <= 34.0 * dpi_scale
+        ]
+        row_pitch_top = float(np.median(pitches_top)) if pitches_top else (27.0 * dpi_scale)
+        scan_y1 = valid_min_y
+        scan_y2 = int(first_y - max(6, int(round(0.28 * row_pitch_top))))
+        gx1 = max(0, int(geom.get("gx_ink_x1", 24)))
+        gx2 = min(w, int(geom.get("gx_ink_x2", 96)))
+        if scan_y2 - scan_y1 >= int(round(0.65 * row_pitch_top)) and gx2 > gx1 + 3:
+            top_strip = img[scan_y1:scan_y2, gx1:gx2]
+            if top_strip.size > 0:
+                ts_gray = cv2.cvtColor(top_strip, cv2.COLOR_BGR2GRAY) if top_strip.ndim == 3 else top_strip
+                ts_bg = int(geom.get("bg_gray", 31))
+                ts_fg = np.abs(ts_gray.astype(np.int16) - ts_bg) > 20
+                if top_strip.ndim == 3:
+                    ts_chr = top_strip.max(axis=2).astype(np.int16) - top_strip.min(axis=2).astype(np.int16)
+                    ts_fg = ts_fg & (ts_chr <= 24)
+                row_ink = ts_fg.sum(axis=1)
+                raw_bands: List[Tuple[int, int, int]] = []
+                in_b = False
+                b_start = 0
+                b_px = 0
+                for ry in range(len(row_ink)):
+                    cnt = int(row_ink[ry])
+                    if cnt >= 1:
+                        if not in_b:
+                            in_b = True
+                            b_start = ry
+                            b_px = cnt
+                        else:
+                            b_px += cnt
+                    elif in_b:
+                        raw_bands.append((b_start, ry - 1, b_px))
+                        in_b = False
+                        b_px = 0
+                if in_b:
+                    raw_bands.append((b_start, len(row_ink) - 1, b_px))
+                merged_bands: List[Tuple[int, int, int]] = []
+                for b0, b1, bpx in raw_bands:
+                    if merged_bands and (b0 - merged_bands[-1][1]) <= 2:
+                        p0, p1, ppx = merged_bands[-1]
+                        merged_bands[-1] = (p0, b1, ppx + bpx)
+                    else:
+                        merged_bands.append((b0, b1, bpx))
+                min_dh = max(5, int(round(7 * scale_y)))
+                max_dh = max(16, int(round(22 * scale_y)))
+                min_gap = max(14, int(round(0.68 * row_pitch_top)))
+                digit_ys: List[int] = []
+                for b0, b1, bpx in merged_bands:
+                    bh = b1 - b0 + 1
+                    if min_dh <= bh <= max_dh and bpx >= 8:
+                        abs_y = scan_y1 + b0
+                        if not digit_ys or (abs_y - digit_ys[-1]) >= min_gap:
+                            digit_ys.append(abs_y)
+                if digit_ys and (first_y - digit_ys[-1]) >= min_gap and len(digit_ys) <= (first_num - 1):
+                    start_ln = first_num - len(digit_ys)
+                    recovered_top = [(dy, start_ln + idx) for idx, dy in enumerate(digit_ys)]
+                    final_gutter = recovered_top + final_gutter
+
     last_vis = final_gutter[-1][1] if final_gutter else 0
     cv_chk = detect_offline_editor_overlay(img, use_ocr=False)
 

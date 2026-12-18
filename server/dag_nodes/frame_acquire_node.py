@@ -8,11 +8,12 @@ import hashlib
 import time
 import struct
 from datetime import datetime
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services.adb_service import (
     get_active_adb_serial, detect_external_display_id, capture_external_screenshot,
     fetch_current_display_dpi_factor, navigate_to_target_top_line, resolve_and_dismiss_mini_modals,
+    dismiss_keyboard, run_adb_shell, sanitize_input_display_id,
     DEVICE_PROFILES, current_device_model
 )
 from services import state
@@ -402,8 +403,20 @@ class FrameAcquireNode(BaseDagNode):
                     state.dag_state["nodes"]["frame_ocr"]["character_tracking_mode"] = False
 
         # Ensure exact `last_line + 1` alignment on top of the next image capture & OCR when auto-resuming,
-        # OR whenever the viewport jumped outside the contiguous window [expected_top - 6, expected_top + 2].
+        # OR whenever the viewport jumped outside the contiguous window [expected_top - 6, expected_top + 2],
+        # OR when an outer container focus ring is active while expected_top > 1.
         is_mock = bool(serial and "mock" in str(serial).lower())
+        _has_outer_focus_ring = False
+        if not is_mock and snap and len(snap) >= 1500:
+            try:
+                import cv2 as _cv2_fr
+                import numpy as _np_fr
+                from ocr_engine import detect_editor_outer_focus_ring_cv as _fr_fn
+                _fr_im = _cv2_fr.imdecode(_np_fr.frombuffer(snap, _np_fr.uint8), _cv2_fr.IMREAD_COLOR)
+                if _fr_im is not None:
+                    _has_outer_focus_ring = bool(_fr_fn(_fr_im).get("detected", False))
+            except Exception:
+                _has_outer_focus_ring = False
         is_exact_match = (t_det == expected_top) or (char_track_mode and t_det == 0)
         is_contiguous_window = (
             t_det > 0
@@ -419,6 +432,7 @@ class FrameAcquireNode(BaseDagNode):
             and (
                 (is_auto_resume and not is_exact_match)
                 or (t_det > 0 and not is_contiguous_window)
+                or (t_det <= 0 and _has_outer_focus_ring)
             )
         )
         nav_is_wrap_cont = False
@@ -594,9 +608,6 @@ class FrameAcquireNode(BaseDagNode):
             or (blackboard.payload and blackboard.payload.get("force_recapture"))
         )
         if not allow_dup and len(existing_frames) >= 1 and _cur_body_std > 4.0:
-            dup_fid = None
-            dup_reason = ""
-            dup_mad: Optional[float] = None
             # Check recent frames (last 6 frames + Page 1) from DB and in-memory captured_frames
             candidates_to_check: List[Dict[str, Any]] = []
             seen_fids = set()
@@ -613,57 +624,198 @@ class FrameAcquireNode(BaseDagNode):
                 merged_pf = {**pf, **{k: v for k, v in mem_pf.items() if v}}
                 candidates_to_check.append(merged_pf)
 
-            for idx_cand, cand in enumerate(candidates_to_check):
-                cfid = str(cand.get("frame_id") or "")
-                c_vhash = str(cand.get("viewport_hash") or "")
-                c_chash = str(cand.get("content_hash") or "")
+            def _find_duplicate_match(cur_chash: str, cur_vhash: str, cur_im: Any, cur_bgray: Any):
+                m_fid = None
+                m_reason = ""
+                m_mad: Optional[float] = None
+                for idx_cand, cand in enumerate(candidates_to_check):
+                    cfid = str(cand.get("frame_id") or "")
+                    c_vhash = str(cand.get("viewport_hash") or "")
+                    c_chash = str(cand.get("content_hash") or "")
 
-                if content_hash and c_chash and content_hash == c_chash:
-                    dup_fid = cfid
-                    dup_reason = f"exact content_hash match ({content_hash[:10]})"
-                    dup_mad = 0.0
-                    break
-                if viewport_hash and c_vhash and viewport_hash == c_vhash:
-                    dup_fid = cfid
-                    dup_reason = f"exact viewport_hash match ({viewport_hash[:10]})"
-                    dup_mad = 0.0
-                    break
+                    if cur_chash and c_chash and cur_chash == c_chash:
+                        return cfid, f"exact content_hash match ({cur_chash[:10]})", 0.0
+                    if cur_vhash and c_vhash and cur_vhash == c_vhash:
+                        return cfid, f"exact viewport_hash match ({cur_vhash[:10]})", 0.0
 
-                # For the 2 most recent frames (or Page 1 when DB legacy rows lack viewport_hash),
-                # compare body crop directly on disk so restarts NEVER lose duplicate detection!
-                if (idx_cand < 2 or not c_vhash) and _cur_body_gray is not None:
-                    c_fn = str(cand.get("filename") or f"{cfid}.png")
-                    c_path = state.FRAMES_DIR / c_fn
-                    if c_path.exists() and c_path.stat().st_size >= 2000:
-                        try:
-                            import cv2 as _cv2_d
-                            import numpy as _np_d
-                            from ocr_engine import compute_editor_viewport_hash as _vh_fn_d
-                            _prev_im = _cv2_d.imread(str(c_path), _cv2_d.IMREAD_COLOR)
-                            if _prev_im is not None:
-                                _prev_vh = _vh_fn_d(_prev_im)
-                                if cfid in state.captured_frames and not state.captured_frames[cfid].get("viewport_hash"):
-                                    state.captured_frames[cfid]["viewport_hash"] = _prev_vh
-                                if viewport_hash and _prev_vh and viewport_hash == _prev_vh:
-                                    dup_fid = cfid
-                                    dup_reason = f"disk-verified viewport_hash match ({viewport_hash[:10]})"
-                                    dup_mad = 0.0
-                                    break
-                                if idx_cand == 0 and _prev_im.shape[:2] == _im_vh.shape[:2]:
-                                    _ph, _pw = _prev_im.shape[:2]
-                                    _prev_body = _cv2_d.cvtColor(
-                                        _prev_im[int(_ph * 0.18):int(_ph * 0.88), int(_pw * 0.06):int(_pw * 0.94)],
-                                        _cv2_d.COLOR_BGR2GRAY,
-                                    )
-                                    if _prev_body.shape == _cur_body_gray.shape:
-                                        _mad = float(_np_d.mean(_np_d.abs(_cur_body_gray.astype(_np_d.float32) - _prev_body.astype(_np_d.float32))))
-                                        if _mad < 2.2:
-                                            dup_fid = cfid
-                                            dup_reason = f"near-identical editor body (MAD={_mad:.2f} < 2.2)"
-                                            dup_mad = _mad
-                                            break
-                        except Exception:
-                            pass
+                    # For the 2 most recent frames (or Page 1 when DB legacy rows lack viewport_hash),
+                    # compare body crop directly on disk so restarts NEVER lose duplicate detection!
+                    if (idx_cand < 2 or not c_vhash) and cur_bgray is not None and cur_im is not None:
+                        c_fn = str(cand.get("filename") or f"{cfid}.png")
+                        c_path = state.FRAMES_DIR / c_fn
+                        if c_path.exists() and c_path.stat().st_size >= 2000:
+                            try:
+                                import cv2 as _cv2_d
+                                import numpy as _np_d
+                                from ocr_engine import compute_editor_viewport_hash as _vh_fn_d
+                                _prev_im = _cv2_d.imread(str(c_path), _cv2_d.IMREAD_COLOR)
+                                if _prev_im is not None:
+                                    _prev_vh = _vh_fn_d(_prev_im)
+                                    if cfid in state.captured_frames and not state.captured_frames[cfid].get("viewport_hash"):
+                                        state.captured_frames[cfid]["viewport_hash"] = _prev_vh
+                                    if cur_vhash and _prev_vh and cur_vhash == _prev_vh:
+                                        return cfid, f"disk-verified viewport_hash match ({cur_vhash[:10]})", 0.0
+                                    if idx_cand == 0 and _prev_im.shape[:2] == cur_im.shape[:2]:
+                                        _ph, _pw = _prev_im.shape[:2]
+                                        _prev_body = _cv2_d.cvtColor(
+                                            _prev_im[int(_ph * 0.18):int(_ph * 0.88), int(_pw * 0.06):int(_pw * 0.94)],
+                                            _cv2_d.COLOR_BGR2GRAY,
+                                        )
+                                        if _prev_body.shape == cur_bgray.shape:
+                                            _mad = float(_np_d.mean(_np_d.abs(cur_bgray.astype(_np_d.float32) - _prev_body.astype(_np_d.float32))))
+                                            if _mad < 2.2:
+                                                return cfid, f"near-identical editor body (MAD={_mad:.2f} < 2.2)", _mad
+                            except Exception:
+                                pass
+                return m_fid, m_reason, m_mad
+
+            dup_fid, dup_reason, dup_mad = _find_duplicate_match(content_hash, viewport_hash, _im_vh, _cur_body_gray)
+
+            # Inline Duplicate-Unblock Recovery: if Node 3 captured an unchanged frame (e.g. outer focus
+            # ring stole scroll focus or previous page didn't scroll), perform ONE fast inner-editor tap
+            # + forward-progress scroll toward expected_top before aborting as a duplicate error.
+            if (
+                dup_fid
+                and not is_mock_dev
+                and expected_top
+                and expected_top > 1
+                and cfg.get("recover_gutter_range", True)
+            ):
+                try:
+                    valid_d_rec = sanitize_input_display_id(disp_id)
+                    dpfx_rec = f"-d {valid_d_rec} " if valid_d_rec else ""
+                    if _im_vh is not None:
+                        _rh, _rw = _im_vh.shape[:2]
+                    else:
+                        _rw, _rh = max(640, int(w_px or 1280)), max(480, int(h_px or 1024))
+                    await run_adb_shell(
+                        f"input {dpfx_rec}tap {int(_rw * 0.45)} {int(_rh * 0.50)} >/dev/null 2>&1",
+                        serial,
+                    )
+                    await asyncio.sleep(0.08)
+                    await dismiss_keyboard(serial, valid_d_rec)
+                    nav_unblock = await navigate_to_target_top_line(
+                        target_top=int(expected_top),
+                        serial=serial,
+                        display_id=disp_id,
+                        current_top=t_det if t_det > 0 else None,
+                        current_bottom=b_det if (t_det > 0 and b_det >= t_det) else None,
+                        lines_per_page=lpp,
+                        use_page_keys=not char_track_mode,
+                        max_attempts=8,
+                        caller_node="frame_acquire",
+                        character_tracking_mode=char_track_mode,
+                        pre_scroll_image_bytes=snap,
+                        require_forward_progress=True,
+                    )
+                    if nav_unblock.get("eof_reached"):
+                        eof_bot = int(nav_unblock.get("actual_bottom") or b_det or expected_top - 1)
+                        reconciled = state.reconcile_eof_total_lines_and_complete_project(
+                            actual_eof_line=eof_bot,
+                            project_id=pid,
+                            eof_reason=nav_unblock.get("eof_reason") or f"Physical EOF verified at Line {eof_bot:,}",
+                        )
+                        corr_tot = int(reconciled.get("target_total_lines") or eof_bot)
+                        eof_top = int(nav_unblock.get("actual_top") or t_det or 1)
+                        blackboard.is_complete = True
+                        blackboard.total_lines = corr_tot
+                        blackboard.top_line = eof_top
+                        blackboard.bottom_line = corr_tot
+                        msg_eof = f"EOF verified at Ln {corr_tot:,} — capture complete"
+                        state.dag_state.setdefault("nodes", {}).setdefault("frame_acquire", {}).update({
+                            "status": "completed",
+                            "is_active": False,
+                            "top_line": eof_top,
+                            "bottom_line": corr_tot,
+                            "evaluator": "EOF Verification Evaluator",
+                            "telemetry_insight": msg_eof,
+                            "error": None,
+                        })
+                        return NodeExecutionResult(
+                            status="success",
+                            node_id=self.node_id,
+                            message=msg_eof,
+                            top_line=eof_top,
+                            bottom_line=corr_tot,
+                            total_lines=corr_tot,
+                            is_complete=True,
+                            data={
+                                "eof_already_captured": True,
+                                "eof_reached": True,
+                                "top_line": eof_top,
+                                "bottom_line": corr_tot,
+                                "total_lines": corr_tot,
+                            },
+                        )
+
+                    new_snap = nav_unblock.get("snapshot_bytes")
+                    if new_snap and len(new_snap) >= 1500:
+                        import cv2 as _cv2_u
+                        import numpy as _np_u
+                        from ocr_engine import compute_editor_viewport_hash as _vh_fn_u
+                        _new_im = _cv2_u.imdecode(_np_u.frombuffer(new_snap, _np_u.uint8), _cv2_u.IMREAD_COLOR)
+                        if _new_im is not None:
+                            _new_vh = _vh_fn_u(_new_im)
+                            _new_ch = hashlib.sha256(new_snap).hexdigest()
+                            _nh, _nw = _new_im.shape[:2]
+                            _new_bgray = _cv2_u.cvtColor(
+                                _new_im[int(_nh * 0.18):int(_nh * 0.88), int(_nw * 0.06):int(_nw * 0.94)],
+                                _cv2_u.COLOR_BGR2GRAY,
+                            )
+                            _recheck_fid, _recheck_reason, _recheck_mad = _find_duplicate_match(
+                                _new_ch, _new_vh, _new_im, _new_bgray
+                            )
+                            if _recheck_fid is None:
+                                snap = new_snap
+                                with open(temp_calib, "wb") as f:
+                                    f.write(snap)
+                                w_px, h_px = _nw, _nh
+                                content_hash = _new_ch
+                                viewport_hash = _new_vh
+                                _im_vh = _new_im
+                                _cur_body_gray = _new_bgray
+                                _cur_body_std = float(_np_u.std(_new_bgray)) if _new_bgray.size > 0 else 0.0
+                                blackboard.latest_frame_bgr = _new_im
+                                if nav_unblock.get("character_tracking_mode") or nav_unblock.get("is_wrapped_continuation"):
+                                    char_track_mode = True
+                                    nav_is_wrap_cont = bool(nav_unblock.get("is_wrapped_continuation"))
+                                    state.orchestration_state["character_tracking_mode"] = True
+                                    if nav_unblock.get("actual_top"):
+                                        tracked_ln = int(nav_unblock["actual_top"])
+                                        state.orchestration_state["character_tracking_line"] = tracked_ln
+                                t_det = int(nav_unblock.get("actual_top") or 0)
+                                b_det = int(nav_unblock.get("actual_bottom") or 0)
+                                if (t_det <= 0 or b_det <= 0) and not nav_is_wrap_cont:
+                                    t_det, b_det = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
+                                if char_track_mode and t_det <= 0:
+                                    top_ln = tracked_ln
+                                    bot_ln = tracked_ln
+                                elif t_det > 0:
+                                    top_ln = t_det
+                                    bot_ln = b_det if (b_det >= top_ln and (b_det - top_ln) <= 75) else (top_ln + lpp - 1)
+                                else:
+                                    top_ln = int(expected_top)
+                                    bot_ln = b_det if (b_det >= top_ln and (b_det - top_ln) <= 75) else (top_ln + lpp - 1)
+                                trace_dag_event(
+                                    "CAPTURE_DUPLICATE_UNBLOCKED",
+                                    node_id=self.node_id,
+                                    level="INFO",
+                                    message=(
+                                        f"Inline duplicate-unblock scrolled past {dup_fid} -> "
+                                        f"Ln {top_ln}..{bot_ln} (target Ln {expected_top})"
+                                    ),
+                                    previous_duplicate_of=dup_fid,
+                                    top_line=top_ln,
+                                    bottom_line=bot_ln,
+                                    target_top=int(expected_top),
+                                )
+                                dup_fid = None
+                                dup_reason = ""
+                                dup_mad = None
+                            else:
+                                dup_fid, dup_reason, dup_mad = _recheck_fid, _recheck_reason, _recheck_mad
+                except Exception as _dup_rec_err:
+                    print(f"[FrameAcquireNode] Inline duplicate-unblock note: {_dup_rec_err}")
 
             if dup_fid:
                 dup_cnt = int(state.orchestration_state.get("consecutive_duplicate_captures", 0) or 0) + 1

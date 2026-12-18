@@ -4952,6 +4952,7 @@ async def navigate_to_target_top_line(
         locate_character_anchor_row,
         detect_line_wrap_state,
         editor_viewport_changed,
+        detect_editor_outer_focus_ring_cv,
     )
 
     target_top = max(1, int(target_top))
@@ -5121,6 +5122,22 @@ async def navigate_to_target_top_line(
         else:
             char_stall_count = 0
 
+        focus_ring_info = detect_editor_outer_focus_ring_cv(img)
+        has_outer_focus_ring = bool(focus_ring_info.get("detected", False))
+        focus_refocused_this_attempt = False
+
+        async def _refocus_inner_editor(reason_msg: str, dir_hint: str = "down") -> None:
+            nonlocal focus_refocused_this_attempt, caret_pos
+            tap_x = max(int(w_img * 0.35), min(int(w_img * 0.55), int(w_img * 0.45)))
+            tap_y = int(top_row_y + max(18, int(row_pitch))) if dir_hint == "up" else int(h_img * 0.50)
+            tap_y = max(int(h_img * 0.34), min(int(h_img * 0.72), tap_y))
+            await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
+            await asyncio.sleep(0.08)
+            await dismiss_keyboard(ser, valid_d)
+            caret_pos = "top" if dir_hint == "down" else "bottom"
+            focus_refocused_this_attempt = True
+            actions_taken.append(f"Refocused inner editor code body at ({tap_x}, {tap_y}) [{reason_msg}]")
+
         is_exact_or_wrapped_top = (
             (bool(gutter) and first_g == target_top and first_y <= max_top_row_y)
             or (not gutter and det_top == target_top and not char_mode)
@@ -5138,6 +5155,18 @@ async def navigate_to_target_top_line(
             and (current_top is None or cur_t > current_top or target_top <= 2)
             and (not require_forward_progress or scrolled_from_start)
         )
+
+        # Proactively clear Teams' outer container focus ring (orange border around editor wrapper)
+        # BEFORE dispatching any navigation keys — otherwise DPAD_DOWN / PageDown do not scroll CodeMirror!
+        if (
+            has_outer_focus_ring
+            and attempt <= max_attempts
+            and not (is_exact_or_wrapped_top or is_contiguous_overlap)
+        ):
+            await _refocus_inner_editor(
+                f"Attempt {attempt}: cleared Teams outer focus ring",
+                dir_hint="down" if (not cur_t or target_top >= cur_t) else "up",
+            )
 
         # Auto-activate Character Tracking Mode if called in Gutter Mode while the current viewport's bottom line
         # wraps off the bottom of the screen (trailing blank gutter rows below last_g) and target_top > last_g.
@@ -5294,13 +5323,8 @@ async def navigate_to_target_top_line(
                 # If viewport has not scrolled at all yet and repetitive text falsely matched k_row <= 0,
                 # force downward progression instead of oscillating Up or returning early.
                 if require_forward_progress and not scrolled_from_start and k_row <= 0:
-                    if char_stall_count >= 2:
-                        tap_x = int(350 * (w_img / 1920.0))
-                        tap_y = min(int(820 * scale_y), max(int(420 * scale_y), int(top_row_y + 12 * row_pitch)))
-                        await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
-                        await asyncio.sleep(0.06)
-                        await dismiss_keyboard(ser, valid_d)
-                        actions_taken.append(f"Refocused editor at ({tap_x}, {tap_y}) during wrapped CharTrack stall #{char_stall_count}")
+                    if char_stall_count >= 1 and not focus_refocused_this_attempt:
+                        await _refocus_inner_editor(f"wrapped CharTrack stall #{char_stall_count}", dir_hint="down")
                     if char_stall_count == 4:
                         total_page_keys += 1
                         await run_adb_shell(f"input {disp_pfx}keyevent 93 >/dev/null 2>&1", ser)
@@ -5334,13 +5358,8 @@ async def navigate_to_target_top_line(
                     or (cur_dir == "down" and caret_pos == "top")
                     or (prev_attempt_img is not None and not attempt_visual_moved)
                 )
-                if char_stall_count >= 2:
-                    tap_x = int(350 * (w_img / 1920.0))
-                    tap_y = min(int(820 * scale_y), max(int(420 * scale_y), int(top_row_y + 12 * row_pitch)))
-                    await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
-                    await asyncio.sleep(0.06)
-                    await dismiss_keyboard(ser, valid_d)
-                    actions_taken.append(f"Refocused editor at ({tap_x}, {tap_y}) during CharTrack trim stall #{char_stall_count}")
+                if char_stall_count >= 1 and not focus_refocused_this_attempt:
+                    await _refocus_inner_editor(f"CharTrack trim stall #{char_stall_count}", dir_hint=cur_dir)
                 if k_row >= 21 and not needs_traverse:
                     step_cnt = 20
                 else:
@@ -5410,13 +5429,8 @@ async def navigate_to_target_top_line(
                     if require_forward_progress and not scrolled_from_start:
                         if attempt > max_attempts:
                             break
-                        if char_stall_count >= 2:
-                            tap_x = int(350 * (w_img / 1920.0))
-                            tap_y = min(int(820 * scale_y), max(int(420 * scale_y), int(top_row_y + 12 * row_pitch)))
-                            await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
-                            await asyncio.sleep(0.06)
-                            await dismiss_keyboard(ser, valid_d)
-                            actions_taken.append(f"Refocused editor at ({tap_x}, {tap_y}) on 0-gutter CharTrack stall #{char_stall_count}")
+                        if char_stall_count >= 1 and not focus_refocused_this_attempt:
+                            await _refocus_inner_editor(f"0-gutter CharTrack stall #{char_stall_count}", dir_hint="down")
                         if char_stall_count == 4:
                             total_page_keys += 1
                             await run_adb_shell(f"input {disp_pfx}keyevent 93 >/dev/null 2>&1", ser)
@@ -5582,13 +5596,8 @@ async def navigate_to_target_top_line(
                     })
                     if attempt > max_attempts or char_stall_count >= 5:
                         break
-                    if char_stall_count >= 2:
-                        tap_x = int(350 * (w_img / 1920.0))
-                        tap_y = min(int(820 * scale_y), max(int(420 * scale_y), int(top_row_y + 12 * row_pitch)))
-                        await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
-                        await asyncio.sleep(0.06)
-                        await dismiss_keyboard(ser, valid_d)
-                        actions_taken.append(f"Refocused editor at ({tap_x}, {tap_y}) on 0-gutter auto-enter stall #{char_stall_count}")
+                    if char_stall_count >= 1 and not focus_refocused_this_attempt:
+                        await _refocus_inner_editor(f"0-gutter auto-enter stall #{char_stall_count}", dir_hint="down")
                     if char_stall_count == 4:
                         total_page_keys += 1
                         await run_adb_shell(f"input {disp_pfx}keyevent 93 >/dev/null 2>&1", ser)
@@ -5828,15 +5837,10 @@ async def navigate_to_target_top_line(
             else:
                 visual_rows_diff = max(lines_above, int(round(lines_above * avg_rows_per_line)))
 
-        # If stalled twice, tap inside the safe code area (never x=80 y=305 which can hit Undo/Redo if toolbar shifted)
-        if stall_count >= 2:
-            tap_x = int(350 * (w_img / 1920.0))
-            tap_y = int(top_row_y + 10) if cur_dir == "up" else min(int(930 * scale_y), max(int(868 * scale_y), int(last_y)))
-            await run_adb_shell(f"input {disp_pfx}tap {tap_x} {tap_y} >/dev/null 2>&1", ser)
-            await asyncio.sleep(0.06)
-            await dismiss_keyboard(ser, valid_d)
-            caret_pos = "top" if cur_dir == "up" else "bottom"
-            actions_taken.append(f"Refocused editor code area at ({tap_x}, {tap_y}) [{caret_pos}] after stall on Ln {cur_t}")
+        # If stalled even once (or outer focus ring wasn't cleared yet), tap cleanly inside the center
+        # code body (never toolbar, never bottom dock/Offline badge) to restore inner CodeMirror caret focus.
+        if stall_count >= 1 and not focus_refocused_this_attempt:
+            await _refocus_inner_editor(f"stall #{stall_count} on Ln {cur_t}", dir_hint=cur_dir)
 
         # Decide between coarse PageUp/PageDown (92/93) and fine Arrow Up/Down (19/20)
         if use_page_keys and visual_rows_diff >= 36 and abs(diff) >= page_span and stall_count == 0 and not target_in_gutter:
@@ -5869,6 +5873,7 @@ async def navigate_to_target_top_line(
                 (cur_dir == "up" and caret_pos == "bottom")
                 or (cur_dir == "down" and caret_pos == "top")
                 or stall_count == 1
+                or focus_refocused_this_attempt
             )
             if stall_count >= 2 and use_page_keys and visual_rows_diff >= 12:
                 pkey = "93" if cur_dir == "down" else "92"
