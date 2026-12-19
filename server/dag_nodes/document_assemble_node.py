@@ -4,6 +4,7 @@ Stitches verified master lines into markdown, computes completion percentage aga
 Node 1 EOF calibration, and routes loopback to Node 3 or finishes document.
 """
 
+import asyncio
 import time
 from pathlib import Path
 from typing import Dict, Any
@@ -97,24 +98,30 @@ class DocumentAssembleNode(BaseDagNode):
                 auto_rescan_mismatched_files_with_steering_guide,
                 _build_frame_range_index,
             )
-            frame_ranges = _build_frame_range_index(blackboard.project_id)
-            cs_res = verify_codescan_file_markers_and_metrics(
+            frame_ranges = await asyncio.to_thread(_build_frame_range_index, blackboard.project_id)
+            cs_res = await asyncio.to_thread(
+                verify_codescan_file_markers_and_metrics,
                 doc_lines,
                 project_id=blackboard.project_id,
                 self_heal=bool(is_complete),
-                recover_wrapped_from_png=bool(is_complete),
+                recover_wrapped_from_png=bool(is_complete and not cfg.get("skip_attribute_reconciliation", False)),
                 preloaded_frame_ranges=frame_ranges,
                 is_part_complete=bool(is_complete),
             )
-            # If any closed file block or part attribute has a mismatch, run iterative source-image
-            # reconciliation across ALL mismatched files when part is complete (or bounded 2-file pass mid-loop)
-            rescan_info = auto_rescan_mismatched_files_with_steering_guide(
-                cs_res,
-                project_id=blackboard.project_id,
-                max_files_per_pass=None if is_complete else 2,
-                max_iterations=int(cfg.get("max_attribute_reconciliation_passes", 5) or 5) if is_complete else 1,
-                use_vision_ai=bool(cfg.get("escalate_mismatches_to_vision_ai", True)) if is_complete else False,
-            )
+            # Run source-image reconciliation strictly in a worker thread (NEVER blocking the
+            # FastAPI asyncio event loop!) and allow G4 orchestration to run a single consolidated
+            # bounded pass in G4.5b instead of running reconciliation twice back-to-back.
+            if cfg.get("skip_attribute_reconciliation", False):
+                rescan_info = {"rescanned_lines": 0, "repairs": []}
+            else:
+                rescan_info = await asyncio.to_thread(
+                    auto_rescan_mismatched_files_with_steering_guide,
+                    cs_res,
+                    project_id=blackboard.project_id,
+                    max_files_per_pass=None if is_complete else 2,
+                    max_iterations=int(cfg.get("max_attribute_reconciliation_passes", 3) or 3) if is_complete else 1,
+                    use_vision_ai=bool(cfg.get("escalate_mismatches_to_vision_ai", True)) if is_complete else False,
+                )
             if rescan_info.get("rescanned_lines", 0) > 0:
                 max_k = max(state.document_lines.keys()) if state.document_lines else max_k
                 doc_lines = []
@@ -122,7 +129,8 @@ class DocumentAssembleNode(BaseDagNode):
                     val_i = state.document_lines.get(ln_i, "")
                     doc_lines.append(val_i.get("text", "") if isinstance(val_i, dict) else (val_i.text if hasattr(val_i, "text") else str(val_i)))
                 full_markdown = "\n".join(doc_lines)
-                cs_res = verify_codescan_file_markers_and_metrics(
+                cs_res = await asyncio.to_thread(
+                    verify_codescan_file_markers_and_metrics,
                     doc_lines,
                     project_id=blackboard.project_id,
                     self_heal=bool(is_complete),
@@ -161,7 +169,7 @@ class DocumentAssembleNode(BaseDagNode):
                     pass
 
             # Sync per-file content marker accuracy & CODESCAN_FILE_START driver state to project_diagnostics_trace.json
-            state.sync_codescan_verification_to_trace(cs_res, persist=True)
+            await asyncio.to_thread(state.sync_codescan_verification_to_trace, cs_res, True)
 
             # Reconcile target_total_lines with exact headerless markdown EOF (`expected_markdown_lines`
             # from `_map.md`), falling back to `declared_lines` only when `expected_markdown_lines <= 0`.

@@ -1413,8 +1413,8 @@ async def run_decoupled_part_ocr_reproduction_group(
 
     # Ensure target part project is loaded into active in-memory state before running batch OCR & stitching
     if pid and state.get_current_project_id() != pid:
-        db.activate_project(pid)
-        state.load_persisted_state()
+        await asyncio.to_thread(db.activate_project, pid)
+        await asyncio.to_thread(state.load_persisted_state)
 
     proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
 
@@ -1438,11 +1438,39 @@ async def run_decoupled_part_ocr_reproduction_group(
         state.dag_state["current_active_node"] = None
         return {"status": "cancelled", "group": "part_ocr_reproduction", "project_id": pid, "message": "G4 halted because project was deleted"}
 
-    ocr_res = await sequential_rescan_all_frames_task(
-        project_id=pid,
-        frame_ids=frame_ids,
-        clear_existing=eff_clear,
-    )
+    # Resume fast-path: if 0-gap OCR lines across `1..target_total_lines` are ALREADY persisted in SQLite
+    # (e.g. resuming after a server restart mid-bundle), reuse them directly instead of re-running RapidOCR!
+    reused_persisted_ocr = False
+    ocr_res: Dict[str, Any] = {}
+    if not eff_clear and not force_reocr and not frame_ids and state.document_lines:
+        existing_frames_pre = (await asyncio.to_thread(db.get_frames, pid)) if pid else list(state.captured_frames.values())
+        pre_lines_ta = await asyncio.to_thread(
+            verify_part_target_assurance,
+            project=proj,
+            frames=existing_frames_pre,
+            document_lines=state.document_lines,
+            offline_overlay_detected=bool(state.orchestration_state.get("offline_overlay_detected", False)),
+            require_exact_attributes=False,
+        )
+        if pre_lines_ta.get("effective_target_lines", 0) > 0 and pre_lines_ta.get("target_lines_assured"):
+            reused_persisted_ocr = True
+            ocr_res = {
+                "status": "success",
+                "reused_persisted_ocr": True,
+                "frames_processed": len(existing_frames_pre),
+                "total_document_lines": len(state.document_lines),
+                "message": (
+                    f"Reused persisted 0-gap OCR ({len(state.document_lines):,} lines across "
+                    f"{len(existing_frames_pre)} frames — skipped redundant rescan)"
+                ),
+            }
+
+    if not reused_persisted_ocr:
+        ocr_res = await sequential_rescan_all_frames_task(
+            project_id=pid,
+            frame_ids=frame_ids,
+            clear_existing=eff_clear,
+        )
     if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
         _set_node_state("batch_frames_ocr", {"status": "idle", "is_active": False})
         _set_group_status("part_ocr_reproduction", "idle", None)
@@ -1550,14 +1578,15 @@ async def run_decoupled_part_ocr_reproduction_group(
 
     file_type_stitch_report: Dict[str, Any] = {}
     if file_type_stitch_enabled and state.document_lines:
-        proj_fresh = (db.get_project(pid) if pid else None) or proj
-        file_type_stitch_report = stitch_and_normalize_lines_by_file_type(
+        proj_fresh = (await asyncio.to_thread(db.get_project, pid) if pid else None) or proj
+        file_type_stitch_report = await asyncio.to_thread(
+            stitch_and_normalize_lines_by_file_type,
             state.document_lines,
             project=proj_fresh,
         )
         if file_type_stitch_report.get("lines_modified", 0) > 0:
             try:
-                state.save_persisted_state()
+                await asyncio.to_thread(state.save_persisted_state)
             except Exception:
                 pass
 
@@ -1576,19 +1605,32 @@ async def run_decoupled_part_ocr_reproduction_group(
         config={
             **da_cfg,
             "auto_save_markdown": bool(auto_export_markdown and da_cfg.get("auto_save_markdown", True)),
+            # Defer attribute reconciliation to the single bounded non-blocking G4.5b pass below
+            # so G4 NEVER runs multi-pass reconciliation twice back-to-back!
+            "skip_attribute_reconciliation": True,
             "max_attribute_reconciliation_passes": max_attr_passes if attr_reconcile_enabled else 1,
             "escalate_mismatches_to_vision_ai": escalate_vision_ai,
         },
     )
     da_res = await da_node.execute_core(da_bb)
 
+    # Export initial reproduced markdown immediately so a complete stitched `.md` is already on disk
+    # before running bounded source-image attribute reconciliation!
+    export_rec: Dict[str, Any] = {}
+    if auto_export_markdown and (da_res.is_complete or da_cfg.get("auto_save_markdown", True)):
+        try:
+            export_rec = (await asyncio.to_thread(state.export_project_markdown_to_disk)) or {}
+        except Exception as exp_e:
+            print(f"[G4 Stitch/Reproduce] pre-reconcile export note: {exp_e}")
+
     # Target & Exact Attribute Assurance Gate: verify 1..target_total_lines 0-gap completeness AND
-    # 100% part/file attribute precision. If any part or file attribute still does not precisely match,
-    # run the closed-loop iterative source-image reconciliation engine until 100% matched or converged.
-    proj_after_da = (db.get_project(pid) if pid else None) or proj
+    # 100% part/file attribute precision. Run the single bounded, non-blocking source-image
+    # reconciliation pass in a worker thread when any part or file attribute does not match.
+    proj_after_da = (await asyncio.to_thread(db.get_project, pid) if pid else None) or proj
     offline_flag_g4 = bool(state.orchestration_state.get("offline_overlay_detected", False))
-    all_frames_g4 = db.get_frames(pid) if pid else list(state.captured_frames.values())
-    target_assurance = verify_part_target_assurance(
+    all_frames_g4 = (await asyncio.to_thread(db.get_frames, pid)) if pid else list(state.captured_frames.values())
+    target_assurance = await asyncio.to_thread(
+        verify_part_target_assurance,
         project=proj_after_da,
         frames=all_frames_g4,
         document_lines=state.document_lines,
@@ -1598,6 +1640,8 @@ async def run_decoupled_part_ocr_reproduction_group(
     )
 
     attr_reconciliation_report: Dict[str, Any] = dict(da_bb.metadata.get("attribute_reconciliation") or {})
+    max_attr_wall_s = float(grp_cfg.get("max_attribute_reconciliation_seconds", 90.0) or 90.0)
+    max_attr_vision_calls = int(grp_cfg.get("max_attribute_reconciliation_vision_calls", 12) or 12)
     if (
         attr_reconcile_enabled
         and target_assurance.get("has_declared_attributes")
@@ -1609,7 +1653,7 @@ async def run_decoupled_part_ocr_reproduction_group(
             "percent": 92,
             "stage": (
                 f"G4.5b · Reconciling {target_assurance.get('mismatched_files_count', 0)} mismatched file(s) "
-                f"from source PNGs until 100% part & file attributes match..."
+                f"from source PNGs (bounded {max_attr_wall_s:.0f}s budget)..."
             ),
             "status": "running",
         })
@@ -1621,6 +1665,8 @@ async def run_decoupled_part_ocr_reproduction_group(
             max_iterations=max_attr_passes,
             use_vision_ai=escalate_vision_ai,
             expand_to_all_file_lines_on_stubborn=True,
+            max_wall_seconds=max_attr_wall_s,
+            max_vision_calls=max_attr_vision_calls,
             offline_overlay_detected=offline_flag_g4,
         )
         if int(attr_reconciliation_report.get("total_lines_updated") or 0) > 0:
@@ -1633,14 +1679,14 @@ async def run_decoupled_part_ocr_reproduction_group(
                 config={
                     **da_cfg,
                     "auto_save_markdown": bool(auto_export_markdown and da_cfg.get("auto_save_markdown", True)),
-                    "max_attribute_reconciliation_passes": 1,
-                    "escalate_mismatches_to_vision_ai": False,
+                    "skip_attribute_reconciliation": True,
                 },
             )
             da_res = await da_node.execute_core(da_bb_refresh)
             da_bb = da_bb_refresh
-            proj_after_da = (db.get_project(pid) if pid else None) or proj_after_da
-            target_assurance = verify_part_target_assurance(
+            proj_after_da = (await asyncio.to_thread(db.get_project, pid) if pid else None) or proj_after_da
+            target_assurance = await asyncio.to_thread(
+                verify_part_target_assurance,
                 project=proj_after_da,
                 frames=all_frames_g4,
                 document_lines=state.document_lines,
@@ -1664,15 +1710,19 @@ async def run_decoupled_part_ocr_reproduction_group(
 
     if pid:
         try:
-            state.save_persisted_state()
-            db.update_project_status(pid, "completed" if part_completed_ok else "active")
+            await asyncio.to_thread(state.save_persisted_state)
+            await asyncio.to_thread(db.update_project_status, pid, "completed" if part_completed_ok else "active")
         except Exception:
             pass
 
-    export_rec: Dict[str, Any] = {}
-    if auto_export_markdown and (part_completed_ok or da_res.is_complete or da_cfg.get("auto_save_markdown", True)):
+    if auto_export_markdown and (
+        not export_rec
+        or int(attr_reconciliation_report.get("total_lines_updated") or 0) > 0
+        or part_completed_ok
+        or da_res.is_complete
+    ):
         try:
-            export_rec = state.export_project_markdown_to_disk() or {}
+            export_rec = (await asyncio.to_thread(state.export_project_markdown_to_disk)) or export_rec
         except Exception as exp_e:
             print(f"[G4 Stitch/Reproduce] export note: {exp_e}")
 

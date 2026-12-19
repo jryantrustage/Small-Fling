@@ -31,11 +31,28 @@ function logThrottledRefused(bucket: string, level: string, message: string, emi
   }
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
 function readFastApiSupervisorStatus(): string | null {
   try {
     if (!fs.existsSync(FASTAPI_STATE_FILE)) return null
     const raw = JSON.parse(fs.readFileSync(FASTAPI_STATE_FILE, 'utf8'))
     const status = typeof raw?.status === 'string' ? raw.status : null
+    if (!status) return null
+    // Verify the recorded supervisor or child PID is actually alive before reporting "healthy"!
+    const supPid = Number(raw?.supervisor_pid || 0)
+    const childPid = Number(raw?.child_pid || 0)
+    if ((supPid > 0 || childPid > 0) && !isPidAlive(supPid) && !isPidAlive(childPid)) {
+      return 'stale'
+    }
     return status
   } catch {
     return null
@@ -427,7 +444,11 @@ function sendBackendUnavailableJson(res: http.ServerResponse, url: string, code 
       message:
         supervisorStatus === 'restarting' || supervisorStatus === 'starting'
           ? 'FastAPI backend starting — reconnecting...'
-          : 'FastAPI backend starting or reconnecting...',
+          : supervisorStatus === 'unresponsive'
+            ? 'FastAPI backend unresponsive (event loop frozen) — auto-restarting...'
+            : supervisorStatus === 'stale'
+              ? 'FastAPI backend unreachable (external/unsupervised process not answering on port 8000)...'
+              : 'FastAPI backend starting or reconnecting...',
       detail: detail || `${code}: connect ECONNREFUSED 127.0.0.1:${BACKEND_PORT}`,
     })
   )

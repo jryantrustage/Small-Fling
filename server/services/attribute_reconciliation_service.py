@@ -43,7 +43,9 @@ converge, persisting every verified repair to `state.document_lines` and SQLite.
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import difflib
+import gc
 import json
 import re
 import time
@@ -138,6 +140,14 @@ def _resolve_covering_frames_for_line(
             return
         seen_paths.add(key)
         meta_obj = dict(finfo or state.captured_frames.get(fid) or {})
+        # Reuse freshly scanned `lines` / `bounding_boxes` from in-memory `state.captured_frames`
+        # when `finfo` came from SQLite `db.get_frames()` (avoids redundantly re-scanning 493+ PNGs!).
+        cf_mem = state.captured_frames.get(fid)
+        if isinstance(cf_mem, dict):
+            if not meta_obj.get("lines") and cf_mem.get("lines"):
+                meta_obj["lines"] = cf_mem["lines"]
+            if not meta_obj.get("bounding_boxes") and cf_mem.get("bounding_boxes"):
+                meta_obj["bounding_boxes"] = cf_mem["bounding_boxes"]
         results.append((fid, img_p, meta_obj))
 
     if line_meta_fid:
@@ -623,25 +633,70 @@ def evaluate_part_and_files_attributes(
     }
 
 
+MAX_CACHED_FRAME_IMAGES = 16
+
+
+def _evict_decoded_frame_images(
+    frame_scan_cache: Dict[str, Dict[str, Any]],
+    *,
+    max_images: int = MAX_CACHED_FRAME_IMAGES,
+    keep_key: Optional[str] = None,
+) -> None:
+    """
+    Bounds live decoded BGR numpy arrays inside `frame_scan_cache` to `max_images` (~64 MB max)
+    while retaining lightweight row geometry metadata (`lines_by_ln`, `bboxes`, `char_pitch_x`),
+    preventing multi-gigabyte RAM spikes on 500–1,200 frame parts.
+    """
+    live_keys = [
+        k for k, v in frame_scan_cache.items()
+        if isinstance(v, dict) and v.get("img") is not None and k != keep_key
+    ]
+    excess = len(live_keys) - max(0, max_images - (1 if keep_key else 0))
+    if excess > 0:
+        for k in live_keys[:excess]:
+            frame_scan_cache[k]["img"] = None
+
+
 def _load_or_scan_frame_geometry(
     img_path: Path,
     finfo: Dict[str, Any],
     frame_scan_cache: Dict[str, Dict[str, Any]],
 ) -> Dict[str, Any]:
     """
-    Loads the source PNG once and ensures exact per-line row geometry (`y_top`, `y_bottom`,
-    `is_wrapped`, `wrapped_line_count`, `x_code_start`, `code_col0_x`, `char_pitch_x`) is cached.
+    Loads the source PNG with LRU-bounded decoded-image memory (`<= 16` live BGR images)
+    and ensures exact per-line row geometry (`y_top`, `y_bottom`, `is_wrapped`,
+    `wrapped_line_count`, `x_code_start`, `code_col0_x`, `char_pitch_x`) is cached.
     """
     key = str(img_path.resolve())
     cached = frame_scan_cache.get(key)
     if cached is not None:
+        if cached.get("img") is None and not cached.get("_missing_file"):
+            reloaded = cv2.imread(str(img_path))
+            if reloaded is not None:
+                _evict_decoded_frame_images(frame_scan_cache, keep_key=key)
+                cached["img"] = reloaded
+            else:
+                cached["_missing_file"] = True
         return cached
 
     img = cv2.imread(str(img_path))
     if img is None:
-        empty = {"img": None, "lines_by_ln": {}, "bboxes": {}, "char_pitch_x": 11.4, "code_col0_x": 110.0, "x_code_start": 94, "x_code_end": 1896, "scale_x": 1.0, "scale_y": 1.0}
+        empty = {
+            "img": None,
+            "_missing_file": True,
+            "lines_by_ln": {},
+            "bboxes": {},
+            "char_pitch_x": 11.4,
+            "code_col0_x": 110.0,
+            "x_code_start": 94,
+            "x_code_end": 1896,
+            "scale_x": 1.0,
+            "scale_y": 1.0,
+        }
         frame_scan_cache[key] = empty
         return empty
+
+    _evict_decoded_frame_images(frame_scan_cache, keep_key=key)
 
     h, w = img.shape[:2]
     dpi_scale = (h / 1080.0) if h < 720 else 1.0
@@ -1047,16 +1102,30 @@ def _vision_retranscribe_suspect_line_from_crop(
     *,
     current_text: str = "",
     file_context: Optional[Dict[str, Any]] = None,
+    vision_budget: Optional[Dict[str, Any]] = None,
 ) -> List[Tuple[str, str]]:
     """
-    Escalates a stubborn suspect line crop to local Ollama Vision (MiniCPM-V, with fast 1s probe)
-    and/or Gemini Vision API (if GEMINI_API_KEY is configured), returning `[(text, method)]`.
+    Escalates a stubborn suspect line crop to local Ollama Vision (MiniCPM-V, with cached single
+    reachability probe + 2-failure circuit breaker) and/or Gemini Vision API (strictly bounded by
+    per-call timeout & circuit breaker so network stalls can NEVER hang or deadlock reconciliation).
     """
     from services.ocr_service import sanitize_line_text
 
     out: List[Tuple[str, str]] = []
     if crop_bgr is None or crop_bgr.size == 0:
         return out
+
+    budget = vision_budget if isinstance(vision_budget, dict) else None
+    if budget is not None:
+        rem = int(budget.get("remaining_calls", 0) or 0)
+        if rem <= 0:
+            return out
+        ollama_dead = bool(budget.get("ollama_checked") and not budget.get("ollama_ok"))
+        gemini_dead = bool((not config.GEMINI_API_KEY) or int(budget.get("gemini_failures", 0) or 0) >= 2)
+        if ollama_dead and gemini_dead:
+            return out
+        budget["remaining_calls"] = rem - 1
+        budget["calls_made"] = int(budget.get("calls_made", 0) or 0) + 1
 
     ctx = file_context or {}
     fp = str(ctx.get("path") or "")
@@ -1085,63 +1154,100 @@ def _vision_retranscribe_suspect_line_from_crop(
         "Output ONLY the raw exact line text with NO markdown fences and NO explanation."
     )
 
-    # 1. Try local Ollama Vision (MiniCPM-V) with fast 0.8s reachability check
-    try:
-        import urllib.request
+    # 1. Try local Ollama Vision (MiniCPM-V) with cached single reachability check + circuit breaker
+    can_try_ollama = True
+    if budget is not None:
+        if budget.get("ollama_checked"):
+            can_try_ollama = bool(budget.get("ollama_ok")) and int(budget.get("ollama_failures", 0) or 0) < 2
+        else:
+            budget["ollama_checked"] = True
+            try:
+                import urllib.request
 
-        tags_url = f"{config.OLLAMA_URL.rstrip('/')}/api/tags"
-        with urllib.request.urlopen(urllib.request.Request(tags_url), timeout=0.8) as _:
-            pass
+                tags_url = f"{config.OLLAMA_URL.rstrip('/')}/api/tags"
+                with urllib.request.urlopen(urllib.request.Request(tags_url), timeout=0.6) as _:
+                    budget["ollama_ok"] = True
+            except Exception:
+                budget["ollama_ok"] = False
+                can_try_ollama = False
 
-        b64_img = base64.b64encode(png_bytes).decode("ascii")
-        req_body = json.dumps({
-            "model": config.OLLAMA_VISION_MODEL,
-            "prompt": prompt,
-            "images": [b64_img],
-            "stream": False,
-            "options": {"temperature": 0.0, "num_predict": 240},
-        }).encode("utf-8")
-        req = urllib.request.Request(
-            f"{config.OLLAMA_URL.rstrip('/')}/api/generate",
-            data=req_body,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        with urllib.request.urlopen(req, timeout=6.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-            raw_resp = (data.get("response") or "").strip("\r\n")
-            if raw_resp:
-                first_ln = sanitize_line_text(line_number, raw_resp.splitlines()[0])
-                if first_ln:
-                    out.append((first_ln, "vision_minicpm"))
-    except Exception:
-        pass
+    if can_try_ollama:
+        try:
+            import urllib.request
 
-    # 2. Try Gemini Vision if API key is configured
-    if config.GEMINI_API_KEY:
+            if budget is None:
+                tags_url = f"{config.OLLAMA_URL.rstrip('/')}/api/tags"
+                with urllib.request.urlopen(urllib.request.Request(tags_url), timeout=0.6) as _:
+                    pass
+
+            b64_img = base64.b64encode(png_bytes).decode("ascii")
+            req_body = json.dumps({
+                "model": config.OLLAMA_VISION_MODEL,
+                "prompt": prompt,
+                "images": [b64_img],
+                "stream": False,
+                "options": {"temperature": 0.0, "num_predict": 240},
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{config.OLLAMA_URL.rstrip('/')}/api/generate",
+                data=req_body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                raw_resp = (data.get("response") or "").strip("\r\n")
+                if raw_resp:
+                    first_ln = sanitize_line_text(line_number, raw_resp.splitlines()[0])
+                    if first_ln:
+                        out.append((first_ln, "vision_minicpm"))
+        except Exception:
+            if budget is not None:
+                budget["ollama_failures"] = int(budget.get("ollama_failures", 0) or 0) + 1
+                if budget["ollama_failures"] >= 2:
+                    budget["ollama_ok"] = False
+
+    # 2. Try Gemini Vision if API key is configured, with strict 8s wall-clock timeout & circuit breaker
+    can_try_gemini = bool(config.GEMINI_API_KEY) and (
+        budget is None or int(budget.get("gemini_failures", 0) or 0) < 2
+    )
+    if can_try_gemini:
         try:
             import io
             from PIL import Image
             from google import genai
+            from google.genai import types as genai_types
 
-            client = genai.Client(api_key=config.GEMINI_API_KEY)
+            try:
+                client = genai.Client(
+                    api_key=config.GEMINI_API_KEY,
+                    http_options=genai_types.HttpOptions(timeout=8000),
+                )
+            except Exception:
+                client = genai.Client(api_key=config.GEMINI_API_KEY)
             pil_crop = Image.open(io.BytesIO(png_bytes))
-            for m_name in config.get_candidate_models()[:2]:
+            got_gemini = False
+            for m_name in config.get_candidate_models()[:1]:
+                pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+                fut = pool.submit(client.models.generate_content, model=m_name, contents=[pil_crop, prompt])
                 try:
-                    resp = client.models.generate_content(
-                        model=m_name,
-                        contents=[pil_crop, prompt],
-                    )
-                    if resp and resp.text:
+                    resp = fut.result(timeout=9.0)
+                    if resp and getattr(resp, "text", None):
                         cleaned = re.sub(r"^\s*```[a-zA-Z0-9_]*\s*\n|\n\s*```\s*$", "", resp.text.strip("\r\n"))
                         first_ln = sanitize_line_text(line_number, cleaned.splitlines()[0] if cleaned else "")
                         if first_ln:
                             out.append((first_ln, f"vision_gemini:{m_name}"))
+                            got_gemini = True
                             break
                 except Exception:
                     continue
+                finally:
+                    pool.shutdown(wait=False, cancel_futures=True)
+            if not got_gemini and budget is not None:
+                budget["gemini_failures"] = int(budget.get("gemini_failures", 0) or 0) + 1
         except Exception:
-            pass
+            if budget is not None:
+                budget["gemini_failures"] = int(budget.get("gemini_failures", 0) or 0) + 1
 
     return out
 
@@ -1159,6 +1265,7 @@ def extract_source_image_line_candidates(
     use_vision_ai: bool = False,
     file_context: Optional[Dict[str, Any]] = None,
     frame_scan_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+    vision_budget: Optional[Dict[str, Any]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Reads the exact line strip from ALL covering source PNG frames using an escalating
@@ -1329,7 +1436,7 @@ def extract_source_image_line_candidates(
                 except Exception:
                     pass
 
-        # Variant 5: Optional Multimodal Vision AI Escalation on cropped strip
+        # Variant 5: Optional Multimodal Vision AI Escalation on cropped strip (strictly budgeted)
         if use_vision_ai:
             vis_strip = img[max(0, y1 - 2) : min(h, y2 + 2), max(0, x_code_start - 4) : x_code_end]
             for v_txt, v_method in _vision_retranscribe_suspect_line_from_crop(
@@ -1337,6 +1444,7 @@ def extract_source_image_line_candidates(
                 line_number,
                 current_text=current_text,
                 file_context=file_context,
+                vision_budget=vision_budget,
             ):
                 raw_candidates.append((v_txt, v_method, fid))
 
@@ -1662,6 +1770,8 @@ def reconcile_part_attributes_from_source_images(
     use_vision_ai: bool = True,
     expand_to_all_file_lines_on_stubborn: bool = True,
     max_lines_per_file_per_pass: int = 40,
+    max_wall_seconds: float = 90.0,
+    max_vision_calls: int = 12,
     offline_overlay_detected: bool = False,
     custom_line_reocr_fn: Optional[Callable[[int, str, Dict[str, Any], int], List[Dict[str, Any]]]] = None,
     progress_cb: Optional[Callable[[Dict[str, Any]], None]] = None,
@@ -1757,11 +1867,33 @@ def reconcile_part_attributes_from_source_images(
 
     cur_eval = initial_eval
     eff_max_iters = max(1, int(max_iterations or 5))
+    eff_max_wall_s = float(max_wall_seconds) if (max_wall_seconds is not None and float(max_wall_seconds) > 0) else 0.0
+    vision_budget: Dict[str, Any] = {
+        "remaining_calls": max(0, int(max_vision_calls or 0)) if use_vision_ai else 0,
+        "calls_made": 0,
+        "ollama_checked": False,
+        "ollama_ok": False,
+        "ollama_failures": 0,
+        "gemini_failures": 0,
+    }
+    budget_exhausted = False
     vision_tried = False
     full_file_tried = False
     iterations_run = 0
 
-    for it in range(1, eff_max_iters + 1):
+    def _is_budget_or_cancelled() -> bool:
+        nonlocal budget_exhausted
+        if eff_pid and state.is_project_id_deleted(eff_pid):
+            return True
+        if eff_max_wall_s > 0 and (time.perf_counter() - t0) >= eff_max_wall_s:
+            budget_exhausted = True
+            return True
+        return False
+
+    try:
+      for it in range(1, eff_max_iters + 1):
+        if _is_budget_or_cancelled():
+            break
         iterations_run = it
         mismatched = list(cur_eval.get("mismatched_files") or [])
         if not mismatched and cur_eval["exact_100pct_match"]:
@@ -1770,7 +1902,7 @@ def reconcile_part_attributes_from_source_images(
         # Escalation schedule across iterations:
         #   Iter 1: Targeted high-priority suspects + multi-variant RapidOCR + pixel-indent + file-type norm
         #   Iter 2: Broader suspects + full-file scan if small or still mismatched
-        #   Iter 3+: Full-file scan + Vision AI escalation (if enabled)
+        #   Iter 3+: Full-file scan + bounded Vision AI escalation (if enabled)
         include_all_for_pass = bool(expand_to_all_file_lines_on_stubborn and (it >= 2 or full_file_tried))
         enable_vision_for_pass = bool(use_vision_ai and (it >= 3 or (it >= 2 and full_file_tried)))
         if include_all_for_pass:
@@ -1783,6 +1915,8 @@ def reconcile_part_attributes_from_source_images(
         iter_files_touched = 0
 
         for fa in mismatched:
+            if _is_budget_or_cancelled():
+                break
             fp_label = str(fa.get("normalized_path") or fa.get("path") or "")
             suspects = diagnose_file_suspect_lines_from_source_images(
                 fa,
@@ -1819,6 +1953,8 @@ def reconcile_part_attributes_from_source_images(
             suspect_cands: List[Tuple[int, str, bool, List[Dict[str, Any]]]] = []
 
             for susp in suspects[:cap_limit]:
+                if _is_budget_or_cancelled():
+                    break
                 ln = int(susp["line_number"])
                 cur_txt = str(susp.get("current_text") or "")
                 is_bound = bool(susp.get("is_boundary"))
@@ -1849,6 +1985,7 @@ def reconcile_part_attributes_from_source_images(
                             "lines_delta": fa.get("lines_delta", 0),
                         },
                         frame_scan_cache=frame_scan_cache,
+                        vision_budget=vision_budget,
                     )
                 if cands:
                     suspect_cands.append((ln, cur_txt, is_bound, cands))
@@ -1920,6 +2057,8 @@ def reconcile_part_attributes_from_source_images(
             "files_touched": iter_files_touched,
             "used_full_file_scan": include_all_for_pass,
             "used_vision_ai": enable_vision_for_pass,
+            "vision_calls_made": int(vision_budget.get("calls_made", 0)),
+            "budget_exhausted": budget_exhausted,
             "matched_files_count": cur_eval["matched_files_count"],
             "total_expected_files": cur_eval["total_expected_files"],
             "mismatched_files_count": cur_eval["mismatched_files_count"],
@@ -1933,14 +2072,14 @@ def reconcile_part_attributes_from_source_images(
             except Exception:
                 pass
 
-        if cur_eval["exact_100pct_match"]:
+        if cur_eval["exact_100pct_match"] or budget_exhausted:
             break
 
         # Early convergence stop if no updates were possible even after escalating to all strategies
         if iter_updates == 0:
             can_escalate_more = (
                 (expand_to_all_file_lines_on_stubborn and not full_file_tried)
-                or (use_vision_ai and not vision_tried)
+                or (use_vision_ai and not vision_tried and int(vision_budget.get("remaining_calls", 0)) > 0)
             )
             if not can_escalate_more:
                 break
@@ -1949,8 +2088,8 @@ def reconcile_part_attributes_from_source_images(
             elif not vision_tried and use_vision_ai:
                 vision_tried = True
 
-    # Persist all reconciled lines to disk & SQLite
-    if dirty_line_nums:
+      # Persist all reconciled lines to disk & SQLite
+      if dirty_line_nums:
         try:
             state.save_persisted_state()
         except Exception:
@@ -1982,9 +2121,13 @@ def reconcile_part_attributes_from_source_images(
             except Exception:
                 pass
 
-    # For any still-unresolved files, attach pinpointed suspect line numbers & frame IDs for actionable inspection
-    unresolved_files: List[Dict[str, Any]] = []
-    for u_fa in (cur_eval.get("mismatched_files") or []):
+      # For any still-unresolved files, attach pinpointed suspect line numbers (skip expensive
+      # post-loop PNG re-reads when time budget is already exhausted so bundle reproduction never stalls!)
+      unresolved_files: List[Dict[str, Any]] = []
+      for u_fa in (cur_eval.get("mismatched_files") or []):
+        if budget_exhausted or (eff_max_wall_s > 0 and (time.perf_counter() - t0) >= eff_max_wall_s):
+            unresolved_files.append({**u_fa, "pinpointed_suspect_lines": []})
+            continue
         u_susp = diagnose_file_suspect_lines_from_source_images(
             u_fa,
             state.document_lines,
@@ -2005,9 +2148,14 @@ def reconcile_part_attributes_from_source_images(
                 for s in u_susp[:12]
             ],
         })
+    finally:
+      # Immediately release all decoded PNG numpy arrays from RAM before returning!
+      frame_scan_cache.clear()
+      gc.collect()
 
     dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
     exact_ok = bool(cur_eval["exact_100pct_match"])
+    budget_note = f" [wall-clock budget {eff_max_wall_s:.0f}s reached — proceeding to export]" if budget_exhausted else ""
     msg = (
         f"100% Part & File Attributes Reconciled ✔ ({cur_eval['matched_files_count']}/{cur_eval['total_expected_files']} files exact, "
         f"{len(all_repairs)} line(s) updated from source images in {iterations_run} pass(es) · {round(dur_ms / 1000.0, 2)}s)"
@@ -2015,7 +2163,7 @@ def reconcile_part_attributes_from_source_images(
         else (
             f"Attribute reconciliation converged with {len(unresolved_files)} unresolved file(s) & "
             f"{len(cur_eval['part_discrepancies'])} part discrepancy(ies) after {iterations_run} pass(es) "
-            f"({len(all_repairs)} line(s) repaired)"
+            f"({len(all_repairs)} line(s) repaired · {round(dur_ms / 1000.0, 2)}s){budget_note}"
         )
     )
 
@@ -2026,6 +2174,8 @@ def reconcile_part_attributes_from_source_images(
         "all_part_attributes_match": bool(cur_eval["all_part_attributes_match"]),
         "all_file_attributes_match": bool(cur_eval["all_file_attributes_match"]),
         "iterations_run": iterations_run,
+        "budget_exhausted": budget_exhausted,
+        "vision_calls_made": int(vision_budget.get("calls_made", 0)),
         "total_lines_updated": len(all_repairs),
         "total_files_reconciled": len(reconciled_file_paths),
         "repairs": all_repairs[:150],

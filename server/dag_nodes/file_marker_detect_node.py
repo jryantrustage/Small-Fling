@@ -17,6 +17,7 @@ Inspects the verified OCR lines of each captured page during the DAG 2 loop:
    `chars`) throughout the entire DAG 2 capture loop.
 """
 
+import asyncio
 import time
 from datetime import datetime
 from pathlib import Path
@@ -513,7 +514,8 @@ class FileMarkerDetectNode(BaseDagNode):
                 for ln_i in range(1, max_doc_ln + 1):
                     v_i = state.document_lines.get(ln_i, "")
                     doc_arr.append(v_i.get("text", "") if isinstance(v_i, dict) else (v_i.text if hasattr(v_i, "text") else str(v_i)))
-                cs_verify = verify_codescan_file_markers_and_metrics(
+                cs_verify = await asyncio.to_thread(
+                    verify_codescan_file_markers_and_metrics,
                     doc_arr,
                     project_id=pid or None,
                     self_heal=False,

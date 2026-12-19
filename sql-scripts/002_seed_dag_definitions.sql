@@ -517,6 +517,12 @@ INSERT INTO dag_config_descriptors (
 ('grp_g4_attr_require', 'group', 'part_ocr_reproduction', 'steering_repair', 'require_exact_attribute_match_before_complete',
  'Require 100% Exact Part & File Attributes', 'Requires exact part and file attribute parity (filesInPart, lines, size, chars, startLine, endLine, markers) alongside 0-gap line coverage before certifying a part complete.',
  'boolean', 'toggle', 'true', NULL, NULL, NULL, '', '[]', 0, 0, 80),
+('grp_g4_attr_budget_s', 'group', 'part_ocr_reproduction', 'steering_repair', 'max_attribute_reconciliation_seconds',
+ 'Max Reconciliation Wall-Clock Budget per Part', 'Hard wall-clock time cap per part for source-image attribute reconciliation so large multi-part bundles always finish end-to-end markdown reproduction without stalling.',
+ 'number', 'number_input', '90', 5, 600, 5, 'sec', '[]', 0, 1, 85),
+('grp_g4_attr_vision_cap', 'group', 'part_ocr_reproduction', 'steering_repair', 'max_attribute_reconciliation_vision_calls',
+ 'Max Vision AI Calls per Part', 'Hard upper bound on slow Vision AI (Ollama / Gemini) crop escalations per part during attribute reconciliation.',
+ 'integer', 'number_input', '12', 0, 100, 1, 'calls', '[]', 0, 1, 90),
 
 -- Group G5 (post_capture_analyzer) dynamic settings
 ('grp_g5_auto_run', 'group', 'post_capture_analyzer', 'vfs_parse', 'auto_run_on_part_complete',

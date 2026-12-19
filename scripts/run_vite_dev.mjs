@@ -94,6 +94,10 @@ const BACKEND_WATCHDOG_COOLDOWN_MS = Math.max(
   2_000,
   Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_COOLDOWN_MS || 30_000)
 )
+const BACKEND_WATCHDOG_HUNG_THRESHOLD = Math.max(
+  BACKEND_WATCHDOG_THRESHOLD + 2,
+  Number(process.env.SMALL_FLING_BACKEND_WATCHDOG_HUNG_THRESHOLD || 18)
+)
 const PYTHON_EXECUTABLE = process.env.SMALL_FLING_PYTHON || 'python'
 
 function canBindPort(port, host) {
@@ -213,7 +217,7 @@ function probeBackendTcp(port) {
   })
 }
 
-function hasActiveExternalBackendProcess() {
+function inspectActiveExternalBackendProcess() {
   // 1. Check FastAPI supervisor state file (matching the monitored port)
   const statePath =
     BACKEND_PORT === 8000
@@ -223,8 +227,15 @@ function hasActiveExternalBackendProcess() {
     if (fs.existsSync(statePath)) {
       const state = JSON.parse(fs.readFileSync(statePath, 'utf8'))
       if (Number(state?.port) === BACKEND_PORT) {
-        if (isPidAlive(Number(state?.supervisor_pid)) || isPidAlive(Number(state?.child_pid))) {
-          return true
+        const supPid = Number(state?.supervisor_pid || 0)
+        const childPid = Number(state?.child_pid || 0)
+        if (isPidAlive(supPid) || isPidAlive(childPid)) {
+          return {
+            active: true,
+            pid: isPidAlive(childPid) ? childPid : supPid,
+            isDebugpy: false,
+            isSupervised: true,
+          }
         }
       }
     }
@@ -248,23 +259,36 @@ function hasActiveExternalBackendProcess() {
       const psScript = [
         `$pat = '${escapedExpr}'`,
         "$procs = Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%' OR Name LIKE 'powershell%'\" -ErrorAction SilentlyContinue",
-        '$hit = $procs | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine -match $pat) } | Select-Object -First 1 -ExpandProperty ProcessId',
-        'if ($hit) { Write-Output $hit }',
+        '$hit = $procs | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine -match $pat) } | Select-Object -First 1',
+        'if ($hit) { $dbg = if ($hit.CommandLine -match "debugpy") { "1" } else { "0" }; Write-Output "$($hit.ProcessId)|$dbg" }',
       ].join('; ')
       const encoded = Buffer.from(psScript, 'utf16le').toString('base64')
       const res = spawnSync('powershell.exe', ['-NoProfile', '-EncodedCommand', encoded], {
         encoding: 'utf8',
         timeout: 5000,
       })
-      const foundPid = Number((res.stdout || '').trim())
-      if (Number.isInteger(foundPid) && foundPid > 0) {
-        return true
+      const rawLine = (res.stdout || '').trim()
+      if (rawLine) {
+        const [pidTok, dbgTok] = rawLine.split('|')
+        const foundPid = Number(pidTok)
+        if (Number.isInteger(foundPid) && foundPid > 0) {
+          return {
+            active: true,
+            pid: foundPid,
+            isDebugpy: dbgTok === '1',
+            isSupervised: false,
+          }
+        }
       }
     } catch {
       // ignore probe failure
     }
   }
-  return false
+  return { active: false, pid: 0, isDebugpy: false, isSupervised: false }
+}
+
+function hasActiveExternalBackendProcess() {
+  return inspectActiveExternalBackendProcess().active
 }
 
 function launchManagedBackend(reason) {
@@ -352,11 +376,42 @@ async function runBackendWatchdogTick() {
       return
     }
 
-    if (hasActiveExternalBackendProcess()) {
+    const extBackend = inspectActiveExternalBackendProcess()
+    if (extBackend.active) {
+      if (consecutiveBackendRefused >= BACKEND_WATCHDOG_HUNG_THRESHOLD) {
+        const allowRecoverDebugpy = process.env.SMALL_FLING_AUTO_RECOVER_HUNG_DEBUGPY === '1'
+        if (!extBackend.isDebugpy && !extBackend.isSupervised) {
+          const hungMsg = `Unresponsive orphaned FastAPI process pid=${extBackend.pid} refused port ${BACKEND_PORT} ${consecutiveBackendRefused}x — reclaiming and auto-launching supervised FastAPI backend.`
+          appendLog(VITE_LOG_FILE, 'WARN', hungMsg)
+          console.warn(`[Vite Supervisor] ${hungMsg}`)
+          forceKillChildTree(extBackend.pid)
+          launchManagedBackend(`HUNG_EXTERNAL_PID_${extBackend.pid}_x${consecutiveBackendRefused}`)
+          consecutiveBackendRefused = 0
+          return
+        }
+        if (extBackend.isDebugpy && allowRecoverDebugpy) {
+          const dbgRecoverMsg = `Hung debugpy FastAPI pid=${extBackend.pid} refused port ${BACKEND_PORT} ${consecutiveBackendRefused}x — recycling per SMALL_FLING_AUTO_RECOVER_HUNG_DEBUGPY=1.`
+          appendLog(VITE_LOG_FILE, 'WARN', dbgRecoverMsg)
+          forceKillChildTree(extBackend.pid)
+          launchManagedBackend(`HUNG_DEBUGPY_PID_${extBackend.pid}_x${consecutiveBackendRefused}`)
+          consecutiveBackendRefused = 0
+          return
+        }
+        // Throttle hung-debugger warnings to once every 12 ticks (~60s) instead of spamming every 5s
+        if (
+          consecutiveBackendRefused === BACKEND_WATCHDOG_HUNG_THRESHOLD ||
+          consecutiveBackendRefused % 12 === 0
+        ) {
+          const warnMsg = `Port ${BACKEND_PORT} refused (${consecutiveBackendRefused}x): existing ${extBackend.isDebugpy ? 'debugpy' : 'FastAPI'} pid=${extBackend.pid} appears HUNG/frozen (not accepting TCP connections). Restart the backend debugger or terminate pid=${extBackend.pid} to allow automatic recovery.`
+          appendLog(VITE_LOG_FILE, 'ERROR', warnMsg)
+          console.error(`[Vite Supervisor] ${warnMsg}`)
+        }
+        return
+      }
       appendLog(
         VITE_LOG_FILE,
         'INFO',
-        `Port ${BACKEND_PORT} refused (${consecutiveBackendRefused}x) but an existing FastAPI/debugpy process is active — waiting for startup.`
+        `Port ${BACKEND_PORT} refused (${consecutiveBackendRefused}x) but an existing FastAPI/debugpy process (pid=${extBackend.pid}) is active — waiting for startup.`
       )
       return
     }

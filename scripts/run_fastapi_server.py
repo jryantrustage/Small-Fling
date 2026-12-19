@@ -238,12 +238,19 @@ def force_kill_child_tree(pid: int) -> None:
             pass
 
 
-def _probe_health_async(port: int, child_pid: int, stop_event: threading.Event, attempt: int) -> None:
+def _probe_health_async(
+    port: int,
+    child_pid: int,
+    stop_event: threading.Event,
+    attempt: int,
+    enable_hang_watchdog: bool = False,
+) -> None:
     if not port or port <= 0:
         return
     url = f"http://127.0.0.1:{port}/api/health"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     deadline = time.monotonic() + 60.0
+    became_healthy = False
     while not stop_event.is_set() and time.monotonic() < deadline:
         try:
             with opener.open(url, timeout=1.5) as resp:
@@ -264,10 +271,73 @@ def _probe_health_async(port: int, child_pid: int, stop_event: threading.Event, 
                         },
                         port=port,
                     )
-                    return
+                    became_healthy = True
+                    break
         except (urllib.error.URLError, OSError, ValueError):
             pass
         stop_event.wait(0.5)
+
+    if not enable_hang_watchdog or not became_healthy:
+        return
+
+    # Continuous runtime liveness watchdog: if FastAPI stops answering `/api/health`
+    # for `hang_threshold` consecutive probes (default 6 x 10s = 60s), mark state
+    # `unresponsive` and recycle the frozen child tree so the supervisor auto-restarts it!
+    probe_interval_s = max(1.0, float(os.environ.get("SMALL_FLING_SUPERVISOR_HEALTH_INTERVAL_S", "10.0")))
+    probe_timeout_s = max(1.0, float(os.environ.get("SMALL_FLING_SUPERVISOR_HEALTH_TIMEOUT_S", "4.0")))
+    hang_threshold = max(2, int(os.environ.get("SMALL_FLING_SUPERVISOR_HANG_THRESHOLD_PROBES", "6")))
+    consecutive_fails = 0
+
+    while not stop_event.is_set():
+        if stop_event.wait(probe_interval_s):
+            return
+        try:
+            with opener.open(url, timeout=probe_timeout_s) as resp:
+                if 200 <= resp.status < 300:
+                    if consecutive_fails > 0:
+                        append_log(
+                            SUPERVISOR_LOG_FILE,
+                            "INFO",
+                            f"FastAPI health recovered (pid={child_pid}, port={port}) after {consecutive_fails} missed probe(s).",
+                        )
+                        write_state(
+                            {
+                                "supervisor_pid": os.getpid(),
+                                "child_pid": child_pid,
+                                "port": port,
+                                "status": "healthy",
+                                "attempt": attempt,
+                                "updated_at": _utc_iso(),
+                            },
+                            port=port,
+                        )
+                    consecutive_fails = 0
+                    continue
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
+
+        consecutive_fails += 1
+        if consecutive_fails >= hang_threshold:
+            hang_msg = (
+                f"FastAPI child pid={child_pid} on port {port} unresponsive to /api/health "
+                f"for {consecutive_fails} consecutive probes (~{int(consecutive_fails * probe_interval_s)}s) — "
+                "recycling frozen process for automatic restart."
+            )
+            append_log(CRASH_LOG_FILE, "UNRESPONSIVE_HANG", hang_msg)
+            append_log(SUPERVISOR_LOG_FILE, "ERROR", hang_msg)
+            write_state(
+                {
+                    "supervisor_pid": os.getpid(),
+                    "child_pid": child_pid,
+                    "port": port,
+                    "status": "unresponsive",
+                    "attempt": attempt,
+                    "updated_at": _utc_iso(),
+                },
+                port=port,
+            )
+            force_kill_child_tree(child_pid)
+            return
 
 
 def main() -> int:
@@ -382,10 +452,14 @@ def main() -> int:
             )
 
             probe_stop = threading.Event()
+            enable_hang_wd = (
+                os.environ.get("SMALL_FLING_SUPERVISOR_HANG_WATCHDOG", "1") != "0"
+                and (not custom_target or os.environ.get("SMALL_FLING_SUPERVISOR_HANG_WATCHDOG") == "1")
+            )
             if target_port > 0:
                 probe_t = threading.Thread(
                     target=_probe_health_async,
-                    args=(target_port, proc.pid, probe_stop, attempt),
+                    args=(target_port, proc.pid, probe_stop, attempt, enable_hang_wd),
                     name="FastApiHealthProbe",
                     daemon=True,
                 )

@@ -1634,14 +1634,20 @@ async def _sequential_rescan_all_frames_task_impl(
 
                     try:
                         from ocr_engine import verify_and_repair_ocr_line_positions
-                        updated_lines, rescanned = rescan_lines_on_image_sync(
+                        updated_lines, rescanned = await asyncio.to_thread(
+                            rescan_lines_on_image_sync,
                             ipath,
                             line_numbers,
                             lines,
                             bboxes,
-                            reuse_verified_slices=True,
+                            True,
                         )
-                        ver_report = verify_and_repair_ocr_line_positions(updated_lines, lines, bboxes)
+                        ver_report = await asyncio.to_thread(
+                            verify_and_repair_ocr_line_positions,
+                            updated_lines,
+                            lines,
+                            bboxes,
+                        )
                         updated_lines = ver_report.get("lines", updated_lines)
                         bboxes = ver_report.get("bounding_boxes", bboxes)
                     except Exception as e:
@@ -1726,6 +1732,12 @@ async def _sequential_rescan_all_frames_task_impl(
                 file_mtime = ipath.stat().st_mtime if ipath.exists() else 0
                 cache_key = f"{str(ipath.resolve())}_{file_mtime}"
                 updated_text = "\n".join(f"{l.get('line_number', 0):>3}: {l.get('text', '')}" for l in updated_lines)
+                # Bound `_ocr_inspect_cache` so multi-part 6,000+ frame batch OCR never leaks GBs of RAM
+                while len(_ocr_inspect_cache) >= 64:
+                    try:
+                        _ocr_inspect_cache.pop(next(iter(_ocr_inspect_cache)))
+                    except Exception:
+                        break
                 _ocr_inspect_cache[cache_key] = {
                     "lines": updated_lines,
                     "bboxes": bboxes,
@@ -1809,8 +1821,8 @@ async def _sequential_rescan_all_frames_task_impl(
                 except Exception:
                     pass
         else:
-            state.save_persisted_state()
-            state.assemble_and_save_reconstructed_markdown()
+            await asyncio.to_thread(state.save_persisted_state)
+            await asyncio.to_thread(state.assemble_and_save_reconstructed_markdown)
 
             summary = state.complete_headless_telemetry_session(
                 status="CANCELLED" if was_cancelled else "COMPLETED",

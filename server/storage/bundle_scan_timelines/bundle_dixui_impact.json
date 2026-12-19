@@ -7,8 +7,8 @@
   "bundle_started_at_iso": "2026-12-14T20:08:51.873",
   "bundle_ended_at_ms": null,
   "bundle_ended_at_iso": null,
-  "updated_at_ms": 1797694250182,
-  "updated_at_iso": "2026-12-19T07:30:50.182",
+  "updated_at_ms": 1797704335506,
+  "updated_at_iso": "2026-12-19T10:18:55.506",
   "parts": {
     "1": {
       "part_number": 1,
@@ -1848,19 +1848,19 @@
     "6": {
       "part_number": 6,
       "file_name": "DIXUI_impact_part6.md",
-      "project_id": "",
+      "project_id": "proj_1797659777632_4121",
       "status": "pending",
       "part_started_at_ms": null,
       "part_started_at_iso": null,
       "part_ended_at_ms": null,
       "part_ended_at_iso": null,
       "total_active_ms": 0,
-      "total_delay_ms": 765744,
+      "total_delay_ms": 828046,
       "loop_count": 0,
       "successful_loops": 0,
       "failed_loops": 0,
       "slow_loops": 0,
-      "issue_count": 5,
+      "issue_count": 6,
       "last_line": 0,
       "target_lines": 0,
       "sessions": [],
@@ -1968,6 +1968,27 @@
           "details": {
             "attempts": 1,
             "codescan_index_count": 12
+          }
+        },
+        {
+          "process_name": "PART_TRANSITION_OPEN_NEXT",
+          "part_number": 6,
+          "file_name": "DIXUI_impact_part6.md",
+          "project_id": "proj_1797659777632_4121",
+          "started_at_ms": 1797700908276,
+          "started_at_iso": "2026-12-19T09:21:48.276",
+          "ended_at_ms": 1797700985581,
+          "ended_at_iso": "2026-12-19T09:23:05.581",
+          "duration_ms": 77302,
+          "duration_formatted": "1m 17.3s",
+          "expected_ms": 15000,
+          "delay_ms": 62302,
+          "exceeded_expected": true,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "next_part_number": 7,
+            "opened_file_name": "DIXUI_impact_part7.md"
           }
         }
       ]
@@ -2123,19 +2144,19 @@
     "7": {
       "part_number": 7,
       "file_name": "DIXUI_impact_part7.md",
-      "project_id": "proj_1797578157989_4882",
+      "project_id": "proj_1797659777683_6636",
       "status": "paused",
       "part_started_at_ms": 1797582976843,
       "part_started_at_iso": "2026-12-18T00:36:16.843",
       "part_ended_at_ms": 1797583225182,
       "part_ended_at_iso": "2026-12-18T00:40:25.182",
       "total_active_ms": 248339,
-      "total_delay_ms": 2094201,
+      "total_delay_ms": 2151694,
       "loop_count": 0,
       "successful_loops": 0,
       "failed_loops": 0,
       "slow_loops": 0,
-      "issue_count": 5,
+      "issue_count": 6,
       "last_line": 0,
       "target_lines": 17517,
       "sessions": [
@@ -2255,6 +2276,27 @@
           "status": "error",
           "error_reason": "DAG Node 'init_end' failed: EOF Navigation Failed: Editor still displays Line 1 at top (bottom line: 0). Ctrl+End did not navigate to the end of the file.",
           "details": {}
+        },
+        {
+          "process_name": "PART_TRANSITION_OPEN_NEXT",
+          "part_number": 7,
+          "file_name": "DIXUI_impact_part7.md",
+          "project_id": "proj_1797659777683_6636",
+          "started_at_ms": 1797704263012,
+          "started_at_iso": "2026-12-19T10:17:43.012",
+          "ended_at_ms": 1797704335506,
+          "ended_at_iso": "2026-12-19T10:18:55.506",
+          "duration_ms": 72493,
+          "duration_formatted": "1m 12.5s",
+          "expected_ms": 15000,
+          "delay_ms": 57493,
+          "exceeded_expected": true,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "next_part_number": 8,
+            "opened_file_name": "DIXUI_impact_part8.md"
+          }
         }
       ]
     },
@@ -120079,44 +120121,6 @@
   ],
   "delay_and_issue_events": [
     {
-      "timestamp_ms": 1797566202294,
-      "timestamp_iso": "2026-12-17T19:56:42.294",
-      "bundle_id": "bundle_dixui_impact",
-      "part_number": 1,
-      "file_name": "DIXUI_impact_part1.md",
-      "project_id": "proj_1797549146160_9864",
-      "loop_index": 451,
-      "process_name": "DAG_LOOP",
-      "node_id": "frame_ocr",
-      "category": "slow_dag_node",
-      "severity": "warning",
-      "actual_ms": 3269,
-      "expected_ms": 1500,
-      "delay_ms": 1769,
-      "delay_formatted": "1.77s",
-      "issue_summary": "Node frame_ocr exceeded budget in Loop #451: 3269ms vs 1500ms (+1769ms delay)",
-      "optimization_hint": "Check gutter OCR cluster fallback or wrap-continuation stitching overhead."
-    },
-    {
-      "timestamp_ms": 1797566216575,
-      "timestamp_iso": "2026-12-17T19:56:56.575",
-      "bundle_id": "bundle_dixui_impact",
-      "part_number": 1,
-      "file_name": "DIXUI_impact_part1.md",
-      "project_id": "proj_1797549146160_9864",
-      "loop_index": 451,
-      "process_name": "DAG_LOOP",
-      "node_id": "arrow_down",
-      "category": "slow_dag_node",
-      "severity": "warning",
-      "actual_ms": 13843,
-      "expected_ms": 3500,
-      "delay_ms": 10343,
-      "delay_formatted": "10.34s",
-      "issue_summary": "Node arrow_down exceeded budget in Loop #451: 13843ms vs 3500ms (+10343ms delay)",
-      "optimization_hint": "Check multi-page wrap scroll retries, character-anchor alignment iterations, or HID key repeat pacing."
-    },
-    {
       "timestamp_ms": 1797566220028,
       "timestamp_iso": "2026-12-17T19:57:00.028",
       "bundle_id": "bundle_dixui_impact",
@@ -167576,6 +167580,44 @@
       "delay_ms": 50151,
       "delay_formatted": "50.15s",
       "issue_summary": "PART_TRANSITION_OPEN_NEXT took 65151ms (expected <= 15000ms, +50151ms delay)",
+      "optimization_hint": "Check Teams Back-arrow folder detection, OneDrive scroll lookup, or file load delay."
+    },
+    {
+      "timestamp_ms": 1797700985581,
+      "timestamp_iso": "2026-12-19T09:23:05.581",
+      "bundle_id": "bundle_dixui_impact",
+      "part_number": 6,
+      "file_name": "DIXUI_impact_part6.md",
+      "project_id": "proj_1797659777632_4121",
+      "loop_index": null,
+      "process_name": "PART_TRANSITION_OPEN_NEXT",
+      "node_id": null,
+      "category": "slow_process",
+      "severity": "warning",
+      "actual_ms": 77302,
+      "expected_ms": 15000,
+      "delay_ms": 62302,
+      "delay_formatted": "1m 2.3s",
+      "issue_summary": "PART_TRANSITION_OPEN_NEXT took 77302ms (expected <= 15000ms, +62302ms delay)",
+      "optimization_hint": "Check Teams Back-arrow folder detection, OneDrive scroll lookup, or file load delay."
+    },
+    {
+      "timestamp_ms": 1797704335506,
+      "timestamp_iso": "2026-12-19T10:18:55.506",
+      "bundle_id": "bundle_dixui_impact",
+      "part_number": 7,
+      "file_name": "DIXUI_impact_part7.md",
+      "project_id": "proj_1797659777683_6636",
+      "loop_index": null,
+      "process_name": "PART_TRANSITION_OPEN_NEXT",
+      "node_id": null,
+      "category": "slow_process",
+      "severity": "warning",
+      "actual_ms": 72493,
+      "expected_ms": 15000,
+      "delay_ms": 57493,
+      "delay_formatted": "57.49s",
+      "issue_summary": "PART_TRANSITION_OPEN_NEXT took 72493ms (expected <= 15000ms, +57493ms delay)",
       "optimization_hint": "Check Teams Back-arrow folder detection, OneDrive scroll lookup, or file load delay."
     }
   ]
