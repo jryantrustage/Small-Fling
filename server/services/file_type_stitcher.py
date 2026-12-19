@@ -468,7 +468,8 @@ def stitch_and_normalize_line_for_file_type(
         t_fix = cur.translate(_FULLWIDTH_BASIC_TRANS)
         t_fix = t_fix.replace("\u2192", "-->").replace("\u2014>", "-->").replace("\u2013>", "-->")
         t_fix = re.sub(r"\bpatth\s*=", "path=", t_fix, flags=re.IGNORECASE)
-        t_fix = re.sub(r"(<!--\s*CODESCAN_(?:FILE|MAP)_(?:START|END)\b[^>]*?)-\s*>", r"\1-->", t_fix)
+        if re.search(r"CODESCAN_(?:FILE|MAP)_(?:START|END)", t_fix, flags=re.IGNORECASE):
+            t_fix = re.sub(r"\s*-+\s*>\s*$", " -->", t_fix)
         _rec("WRAPPER_CODESCAN_NORMALIZE", t_fix, "Normalized CODESCAN markdown wrapper tag")
         return cur, fixes
 
