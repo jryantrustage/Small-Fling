@@ -421,6 +421,24 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
     global _current_running_node_task, _current_running_node_id
     curr_task = asyncio.current_task()
     allow_concurrent = bool(payload.get("allow_concurrent") or payload.get("pipelined") or payload.get("fast_loop"))
+    if (
+        not allow_concurrent
+        and not payload.get("force_preempt")
+        and _current_running_node_task
+        and _current_running_node_task is not curr_task
+        and not _current_running_node_task.done()
+        and _current_running_node_id == "part_metadata_scan"
+        and target_key in ("init_end", "reset_home", "frame_acquire")
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": (
+                    f"Cannot run '{target_key}' while G1 'part_metadata_scan' (_map.md capture/OCR) is still active. "
+                    "Wait for G1 hydration to finish or explicitly abort G1 first."
+                )
+            },
+        )
     if not allow_concurrent and _current_running_node_task and _current_running_node_task is not curr_task and not _current_running_node_task.done():
         await abort_running_node(reason=f"Operation aborted: Preempted by Node {target_key}")
     if not allow_concurrent:
@@ -451,7 +469,9 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
         except asyncio.CancelledError:
             was_cancelled = True
             state.dag_state["last_cancelled_node"] = target_key
-            node.update({"status": "aborted", "error": f"DAG Node '{target_key}' cancelled/timed out", "is_active": False})
+            existing_err = str(node.get("error") or "").strip()
+            cancel_err = existing_err if existing_err else f"DAG Node '{target_key}' cancelled"
+            node.update({"status": "aborted", "error": cancel_err, "is_active": False})
             raise
         except HTTPException:
             raise

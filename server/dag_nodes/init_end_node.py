@@ -140,10 +140,34 @@ class InitEndNode(BaseDagNode):
                     if t_fix > 0:
                         top_line = t_fix
 
-        # Resolve authoritative expected markdown EOF line from `_map.md` driver (`expected_markdown_lines`
-        # = max(file.endLine) + 2 for headerless split parts), falling back to `declared_lines` if absent.
+        # Guard: if calibrating a split `_part#.md` project, reject EOF readings accidentally taken from `*_map.md`
         pid = blackboard.project_id or state.get_current_project_id()
         proj_rec = db.get_project(pid) if pid else (db.get_active_project() or {})
+        is_mock_dev = not serial or "mock" in str(serial).lower()
+        proj_fn_chk = str((proj_rec or {}).get("part_file_name") or (proj_rec or {}).get("name") or "").strip()
+        if not is_mock_dev and proj_fn_chk and (snap_fixed or blackboard.current_image_bytes):
+            try:
+                import cv2 as _cv2_ie
+                import numpy as _np_ie
+                from alignment_engine import detect_teams_markdown_alignment, is_markdown_map_filename
+                if not is_markdown_map_filename(proj_fn_chk):
+                    _raw_ie = snap_fixed or blackboard.current_image_bytes
+                    _im_ie = _cv2_ie.imdecode(_np_ie.frombuffer(_raw_ie, _np_ie.uint8), _cv2_ie.IMREAD_COLOR)
+                    if _im_ie is not None:
+                        _al_ie = detect_teams_markdown_alignment(_im_ie)
+                        _open_fn_ie = str(_al_ie.get("file_name") or "").strip()
+                        if _open_fn_ie and is_markdown_map_filename(_open_fn_ie):
+                            raise RuntimeError(
+                                f"EOF Calibration aborted: consolidated map '{_open_fn_ie}' is open on screen instead of "
+                                f"target part '{proj_fn_chk}'. Open '{proj_fn_chk}' before calibrating."
+                            )
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
+
+        # Resolve authoritative expected markdown EOF line from `_map.md` driver (`expected_markdown_lines`
+        # = max(file.endLine) + 2 for headerless split parts), falling back to `declared_lines` if absent.
         part_drv = (state.project_diagnostics_trace or {}).get("part_metadata_driver") or {}
         proj_hdr = (proj_rec or {}).get("part_header") if isinstance((proj_rec or {}).get("part_header"), dict) else {}
         expected_md_lines = int(

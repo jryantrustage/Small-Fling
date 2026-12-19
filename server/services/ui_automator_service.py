@@ -2077,6 +2077,384 @@ async def calibrate_map_eof_via_ctrl_end(
     return best_probe
 
 
+async def ocr_and_parse_captured_map_frames(
+    captured_pages: List[Dict[str, Any]],
+    *,
+    map_file_name: str = "",
+    tech_stack_folder: str = "",
+    target_map_eof_line: int = 0,
+    offline_overlay_detected: bool = False,
+    eof_probe_method: str = "",
+    eof_probe_rows: Optional[List[Dict[str, Any]]] = None,
+    saw_map_start_in_capture: bool = False,
+    saw_map_end_in_capture: bool = False,
+    stop_gate_reason: str = "",
+    duplicates_skipped: int = 0,
+    capture_gap_count: int = 0,
+    reposition_count: int = 0,
+    surgical_fills_count: int = 0,
+    pre_ocr_gate_passed: bool = True,
+    actions: Optional[List[str]] = None,
+    on_ocr_progress_cb: Optional[Any] = None,
+    ocr_concurrency: Optional[int] = None,
+    ocr_batch_size: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Phase 2 of `_map.md` processing: runs bounded parallel RapidOCR (`scan_map_frame_fast`)
+    across verified 0-gap captured frames, merges rows in strict ascending page order
+    (bit-identical to sequential merging, ~6x faster), emits live progress updates per batch,
+    cross-validates paths, parses `map.json`, reconciles lines, and runs mathematical audit.
+    """
+    from services.bundle_map_parser import (
+        CODESCAN_MAP_END_RE,
+        CODESCAN_MAP_START_RE,
+        parse_bundle_map_markdown,
+    )
+    from services.map_ocr_engine import (
+        cross_validate_map_lines_before_parse,
+        reconcile_stitched_map_lines_with_schema,
+        scan_map_frame_fast,
+        score_map_ocr_row,
+        validate_bundle_map_integrity,
+    )
+
+    act_log = actions if actions is not None else []
+    resolved_title_name = str(map_file_name or "")
+
+    eff_workers = int(ocr_concurrency or 0)
+    eff_batch = int(ocr_batch_size or 0)
+    if eff_workers <= 0 or eff_batch <= 0:
+        try:
+            from services.dag_catalog_service import get_scope_config
+            g4_cfg = get_scope_config("group", "part_ocr_reproduction") or {}
+            bfo_cfg = get_scope_config("node", "batch_frames_ocr") or {}
+            if eff_workers <= 0:
+                eff_workers = int(bfo_cfg.get("max_concurrency") or g4_cfg.get("ocr_concurrency_workers") or 4)
+            if eff_batch <= 0:
+                eff_batch = int(bfo_cfg.get("batch_size") or g4_cfg.get("ocr_batch_size") or 16)
+        except Exception:
+            pass
+    eff_workers = max(1, min(8, eff_workers or 4))
+    eff_batch = max(1, min(32, eff_batch or 16))
+
+    map_lines_by_num: Dict[int, str] = {}
+    map_line_conf: Dict[int, float] = {}
+    map_line_score: Dict[int, float] = {}
+    map_line_frame: Dict[int, str] = {}
+    map_line_page: Dict[int, int] = {}
+    map_frames: List[Dict[str, Any]] = []
+    saw_map_start = bool(saw_map_start_in_capture)
+    saw_map_end = bool(saw_map_end_in_capture)
+    map_start_line = 0
+    map_end_line = 0
+    total_pages = len(captured_pages)
+    processed_pages = 0
+
+    scan_sem = asyncio.Semaphore(eff_workers)
+
+    async def _scan_one_page(pg_item: Dict[str, Any]) -> Dict[str, Any]:
+        cached_ext = pg_item.get("_full_ocr_result")
+        if isinstance(cached_ext, dict):
+            return cached_ext
+        fid = str(pg_item.get("frame_id") or "")
+        pg_num = int(pg_item.get("page_index") or 1)
+        fp_str = str(pg_item.get("file_path") or "")
+        async with scan_sem:
+            return await asyncio.to_thread(
+                scan_map_frame_fast,
+                fp_str,
+                1 if pg_num == 1 else 0,
+                resolved_title_name,
+                fid,
+                pg_num,
+            )
+
+    if on_ocr_progress_cb is not None and total_pages > 0:
+        try:
+            maybe_p0 = on_ocr_progress_cb(0, total_pages, 0, saw_map_end)
+            if asyncio.iscoroutine(maybe_p0):
+                await maybe_p0
+        except Exception:
+            pass
+
+    for b_start in range(0, total_pages, eff_batch):
+        b_slice = captured_pages[b_start : b_start + eff_batch]
+        b_results = await asyncio.gather(*(_scan_one_page(pg_it) for pg_it in b_slice))
+
+        for pg_item, ext_pg in zip(b_slice, b_results):
+            fid = str(pg_item.get("frame_id") or "")
+            pg_num = int(pg_item.get("page_index") or (processed_pages + 1))
+            fp_str = str(pg_item.get("file_path") or "")
+            ext_pg = ext_pg if isinstance(ext_pg, dict) else {}
+
+            tb_nm = str(ext_pg.get("detected_title_bar_file_name") or ext_pg.get("title_bar_file_name") or "").strip()
+            if tb_nm and not resolved_title_name:
+                resolved_title_name = tb_nm
+            if ext_pg.get("has_codescan_map_start"):
+                saw_map_start = True
+                if map_start_line == 0 and int(ext_pg.get("codescan_map_start_line") or 0) > 0:
+                    map_start_line = int(ext_pg["codescan_map_start_line"])
+            if ext_pg.get("has_codescan_map_end"):
+                saw_map_end = True
+                if int(ext_pg.get("codescan_map_end_line") or 0) > 0:
+                    map_end_line = max(map_end_line, int(ext_pg["codescan_map_end_line"]))
+
+            rows = [r for r in (ext_pg.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
+            for row in rows:
+                ln = int(row["line_number"])
+                txt = str(row.get("text") or "")
+                conf = float(row.get("confidence", 0.95) or 0.95)
+                is_clip = bool(row.get("is_bottom_clipped", False))
+                if CODESCAN_MAP_START_RE.match(txt.strip()):
+                    saw_map_start = True
+                    if map_start_line == 0:
+                        map_start_line = ln
+                if CODESCAN_MAP_END_RE.match(txt.strip()):
+                    saw_map_end = True
+                    map_end_line = max(map_end_line, ln)
+                row_sc = score_map_ocr_row(txt, conf, is_bottom_clipped=is_clip)
+                prev_txt = map_lines_by_num.get(ln)
+                prev_sc = map_line_score.get(ln, -99.0)
+                if prev_txt is None or (txt.strip() and (not prev_txt.strip() or row_sc >= prev_sc)):
+                    map_lines_by_num[ln] = txt
+                    map_line_conf[ln] = conf
+                    map_line_score[ln] = row_sc
+                    map_line_frame[ln] = fid
+                    map_line_page[ln] = pg_num
+
+            top_ln = int(ext_pg.get("top_line") or pg_item.get("top_line") or 0)
+            bot_ln = int(ext_pg.get("bottom_line") or pg_item.get("bottom_line") or 0)
+            sbot_ln = int(ext_pg.get("safe_bottom_line") or pg_item.get("safe_bottom_line") or bot_ln)
+            map_frames.append({
+                "page_index": pg_num,
+                "frame_id": fid,
+                "filename": pg_item.get("filename") or f"{fid}.png",
+                "file_path": fp_str,
+                "file_size": int(pg_item.get("file_size") or 0),
+                "top_line": top_ln,
+                "safe_bottom_line": sbot_ln,
+                "bottom_line": bot_ln,
+                "lines_count": len(rows),
+                "has_codescan_map_start": bool(ext_pg.get("has_codescan_map_start")),
+                "has_codescan_map_end": bool(ext_pg.get("has_codescan_map_end")),
+                "captured_at": pg_item.get("captured_at") or datetime.now().isoformat(),
+            })
+            processed_pages += 1
+
+        if on_ocr_progress_cb is not None and total_pages > 0:
+            try:
+                maybe_p = on_ocr_progress_cb(processed_pages, total_pages, len(map_lines_by_num), saw_map_end)
+                if asyncio.iscoroutine(maybe_p):
+                    await maybe_p
+            except Exception:
+                pass
+
+    # Merge any missing trailing lines from upfront Ctrl+End probe (e.g. Offline icon hid CODESCAN_MAP_END)
+    if not saw_map_end and eof_probe_rows:
+        last_fid = map_frames[-1]["frame_id"] if map_frames else ""
+        last_pg = int(map_frames[-1]["page_index"]) if map_frames else 0
+        for er in eof_probe_rows:
+            eln = int(er.get("line_number") or 0)
+            etxt = str(er.get("text") or "")
+            if eln > 0 and eln not in map_lines_by_num:
+                map_lines_by_num[eln] = etxt
+                map_line_conf[eln] = float(er.get("confidence", 0.92) or 0.92)
+                map_line_frame[eln] = last_fid
+                map_line_page[eln] = last_pg
+            if CODESCAN_MAP_END_RE.match(etxt.strip()):
+                saw_map_end = True
+                map_end_line = max(map_end_line, eln)
+
+    # Structural cross-validation BEFORE JSON parsing (`code_scan_index.path` vs `<projectName>/<dir.path>/<file.name>`)
+    map_lines_by_num = cross_validate_map_lines_before_parse(map_lines_by_num)
+
+    parsed = parse_bundle_map_markdown(
+        map_lines_by_num,
+        map_file_name=resolved_title_name or map_file_name,
+        tech_stack_folder=tech_stack_folder,
+    )
+    parsed_schema_dict = parsed.get("schema") or parsed.get("raw_schema")
+    if not isinstance(parsed_schema_dict, dict):
+        parsed_schema_dict = {}
+    reconciled_lines = reconcile_stitched_map_lines_with_schema(
+        map_lines_by_num,
+        parsed_schema_dict,
+    )
+    map_lines_by_num = reconciled_lines
+    ocr_map_lines = [
+        {
+            "line_number": ln,
+            "text": map_lines_by_num[ln],
+            "confidence": round(float(map_line_conf.get(ln, 0.95) or 0.95), 3),
+            "frame_id": map_line_frame.get(ln, ""),
+            "page_index": int(map_line_page.get(ln, 0) or 0),
+        }
+        for ln in sorted(map_lines_by_num.keys())
+    ]
+    stitched_markdown = "\n".join(map_lines_by_num[ln] for ln in sorted(map_lines_by_num.keys()))
+    eff_end_ln = max(
+        map_end_line,
+        int(parsed.get("map_end_line") or 0),
+        target_map_eof_line if stop_gate_reason.startswith("ctrl_end_") else 0,
+    )
+    eff_stop_triggered = bool(saw_map_end or parsed.get("has_map_end") or stop_gate_reason.startswith("ctrl_end_"))
+    audit_report = validate_bundle_map_integrity(
+        parsed_schema_dict,
+        ocr_map_lines=ocr_map_lines,
+        map_frames=map_frames,
+        map_start_line=map_start_line or int(parsed.get("map_start_line") or 0),
+        map_end_line=eff_end_ln,
+        stop_gate_triggered=eff_stop_triggered,
+    )
+    final_gap_count = int(audit_report.get("gap_count") or 0)
+    final_missing_lines = int(audit_report.get("missing_lines_count") or 0)
+    act_log.append(
+        f"[Bundle Map] Scanned '{resolved_title_name or map_file_name}': {len(map_frames)} clean 0-gap frame(s) "
+        f"(workers={eff_workers}, repositions={reposition_count}, surgical_fills={surgical_fills_count}, dups_skipped={duplicates_skipped}), "
+        f"{len(map_lines_by_num)} line(s) / EOF {target_map_eof_line or eff_end_ln}, "
+        f"{len(parsed.get('parts') or [])} part(s) parsed, "
+        f"audit={audit_report['integrity_pct']}% ({audit_report['checks_passed']}/{audit_report['checks_total']}, "
+        f"gaps={final_gap_count}, missing={final_missing_lines} ln, stop_gate={stop_gate_reason or 'completed'})"
+    )
+    return {
+        **parsed,
+        "map_frames": map_frames,
+        "map_frames_captured": len(map_frames),
+        "frames_deduplicated": True,
+        "duplicates_skipped": duplicates_skipped,
+        "gap_count": final_gap_count,
+        "capture_gap_count": capture_gap_count,
+        "missing_lines_count": final_missing_lines,
+        "gap_ranges": list(audit_report.get("missing_line_ranges") or []),
+        "reposition_count": reposition_count,
+        "surgical_fills_count": surgical_fills_count,
+        "pre_ocr_gate_passed": pre_ocr_gate_passed,
+        "ocr_blocked_by_gaps": False,
+        "map_eof_total_lines": target_map_eof_line or eff_end_ln,
+        "offline_overlay_detected": offline_overlay_detected,
+        "eof_probe_method": eof_probe_method,
+        "map_lines_by_num": map_lines_by_num,
+        "ocr_map_lines": ocr_map_lines,
+        "stitched_markdown": stitched_markdown,
+        "map_start_line": map_start_line or int(parsed.get("map_start_line") or 0),
+        "map_end_line": eff_end_ln,
+        "stop_gate_triggered": eff_stop_triggered,
+        "stop_gate_reason": stop_gate_reason or ("codescan_map_end_reached" if parsed.get("has_map_end") else "eof"),
+        "pages_scanned": len(map_frames),
+        "audit": audit_report,
+        "actions": act_log,
+    }
+
+
+async def scan_existing_map_frames_from_disk(
+    map_file_name: str,
+    *,
+    tech_stack_folder: str = "",
+    frames_dir: Optional[Path] = None,
+    checkpoint_frames: Optional[List[Dict[str, Any]]] = None,
+    actions: Optional[List[str]] = None,
+    on_ocr_progress_cb: Optional[Any] = None,
+    ocr_concurrency: Optional[int] = None,
+    ocr_batch_size: Optional[int] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Checks whether a complete, verified set of `p0_map_<slug>_pg*.png` frames for `map_file_name`
+    already exists on disk (e.g. after an interrupted Phase 2 OCR pass) and, if Line 1 and
+    `CODESCAN_MAP_END` are verified intact, runs parallel Phase 2 OCR & hydration directly
+    without re-scrolling the Android device.
+    """
+    from services import state
+    from services.map_ocr_engine import probe_map_gutter_bounds_fast, scan_map_frame_fast
+
+    act_log = actions if actions is not None else []
+    fdir = frames_dir or getattr(state, "FRAMES_DIR", None)
+    if fdir is None or not Path(fdir).exists():
+        return None
+    fdir = Path(fdir)
+
+    slug = re.sub(r"[^a-z0-9]+", "_", str(map_file_name or "").lower()).strip("_")
+    if not slug:
+        return None
+
+    candidate_pages: List[Dict[str, Any]] = []
+    if isinstance(checkpoint_frames, list) and checkpoint_frames:
+        for idx_c, cf in enumerate(checkpoint_frames, start=1):
+            if not isinstance(cf, dict):
+                continue
+            fp_c = Path(str(cf.get("file_path") or "")) if cf.get("file_path") else (fdir / str(cf.get("filename") or ""))
+            if fp_c.exists() and fp_c.is_file():
+                rec_c = dict(cf)
+                rec_c["file_path"] = str(fp_c)
+                rec_c["filename"] = fp_c.name
+                rec_c["frame_id"] = str(cf.get("frame_id") or fp_c.stem)
+                rec_c["page_index"] = int(cf.get("page_index") or idx_c)
+                rec_c["file_size"] = int(cf.get("file_size") or fp_c.stat().st_size)
+                candidate_pages.append(rec_c)
+
+    if not candidate_pages:
+        pg_re = re.compile(rf"^p0_map_{re.escape(slug)}_pg(\d+)\.png$", re.IGNORECASE)
+        matched_files: List[Tuple[int, Path]] = []
+        for p_f in fdir.glob(f"p0_map_{slug}_pg*.png"):
+            m_pg = pg_re.match(p_f.name)
+            if m_pg and p_f.is_file() and p_f.stat().st_size > 1500:
+                matched_files.append((int(m_pg.group(1)), p_f))
+        matched_files.sort(key=lambda item: item[0])
+        if not matched_files:
+            return None
+        for idx_m, (pg_i, p_f) in enumerate(matched_files, start=1):
+            candidate_pages.append({
+                "page_index": idx_m,
+                "frame_id": p_f.stem,
+                "filename": p_f.name,
+                "file_path": str(p_f),
+                "file_size": p_f.stat().st_size,
+                "top_line": 0,
+                "safe_bottom_line": 0,
+                "bottom_line": 0,
+                "captured_at": datetime.fromtimestamp(p_f.stat().st_mtime).isoformat(),
+            })
+
+    if not candidate_pages:
+        return None
+
+    # Fast boundary verification on first and last on-disk frames before trusting the cache
+    first_fp = candidate_pages[0]["file_path"]
+    last_fp = candidate_pages[-1]["file_path"]
+    first_probe = await asyncio.to_thread(probe_map_gutter_bounds_fast, first_fp, 1, map_file_name, candidate_pages[0]["frame_id"], 1)
+    last_scan = await asyncio.to_thread(scan_map_frame_fast, last_fp, 0, map_file_name, candidate_pages[-1]["frame_id"], len(candidate_pages))
+    first_top = int(first_probe.get("top_line") or 0)
+    last_bot = int(last_scan.get("bottom_line") or 0)
+    saw_end_disk = bool(last_scan.get("has_codescan_map_end"))
+    if first_top <= 0 or first_top > 3 or not saw_end_disk or last_bot <= 0:
+        return None
+
+    candidate_pages[-1]["_full_ocr_result"] = last_scan
+    act_log.append(
+        f"[Bundle Map] Reusing {len(candidate_pages)} verified on-disk frame(s) for '{map_file_name}' "
+        f"(L{first_top}..L{last_bot}, CODESCAN_MAP_END ✔) — running parallel Phase 2 OCR directly!"
+    )
+
+    res = await ocr_and_parse_captured_map_frames(
+        candidate_pages,
+        map_file_name=map_file_name,
+        tech_stack_folder=tech_stack_folder,
+        target_map_eof_line=last_bot,
+        saw_map_start_in_capture=(first_top == 1),
+        saw_map_end_in_capture=True,
+        stop_gate_reason="codescan_map_end_reached_from_disk_frames",
+        pre_ocr_gate_passed=True,
+        actions=act_log,
+        on_ocr_progress_cb=on_ocr_progress_cb,
+        ocr_concurrency=ocr_concurrency,
+        ocr_batch_size=ocr_batch_size,
+    )
+    if res.get("parts") and int(res.get("gap_count") or 0) == 0:
+        res["reused_disk_frames"] = True
+        res["attempts"] = 1
+        return res
+    return None
+
+
 async def scan_bundle_map_pages(
     serial: Optional[str] = None,
     display_id: Optional[int] = None,
@@ -2085,8 +2463,12 @@ async def scan_bundle_map_pages(
     max_pages: int = 500,
     actions: Optional[List[str]] = None,
     on_page_captured_cb: Optional[Any] = None,
+    on_capture_complete_cb: Optional[Any] = None,
+    on_ocr_progress_cb: Optional[Any] = None,
     probe_eof_via_ctrl_end: bool = True,
     require_zero_gaps_before_ocr: bool = True,
+    ocr_concurrency: Optional[int] = None,
+    ocr_batch_size: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Decoupled Two-Phase Zero-Gap `_map.md` Capture & High-Precision OCR Engine:
@@ -3051,181 +3433,37 @@ async def scan_bundle_map_pages(
             "actions": act_log,
         }
 
-    # ── PHASE 2: HIGH-PRECISION BATCHED OCR ON VERIFIED 0-GAP FRAMES ──────────
-    map_lines_by_num: Dict[int, str] = {}
-    map_line_conf: Dict[int, float] = {}
-    map_line_score: Dict[int, float] = {}
-    map_line_frame: Dict[int, str] = {}
-    map_line_page: Dict[int, int] = {}
-    map_frames: List[Dict[str, Any]] = []
-    saw_map_start = saw_map_start_in_capture
-    saw_map_end = saw_map_end_in_capture
-    map_start_line = 0
-    map_end_line = 0
+    # ── PHASE 2: PARALLEL BATCHED OCR ON VERIFIED 0-GAP FRAMES ────────────────
+    if on_capture_complete_cb is not None and captured_pages:
+        try:
+            clean_cp_frames = [{k: v for k, v in pg_item.items() if not k.startswith("_")} for pg_item in captured_pages]
+            maybe_cc = on_capture_complete_cb(clean_cp_frames, eff_capture_eof, pre_ocr_gate_passed)
+            if asyncio.iscoroutine(maybe_cc):
+                await maybe_cc
+        except Exception:
+            pass
 
-    for pg_item in captured_pages:
-        fid = str(pg_item["frame_id"])
-        pg_num = int(pg_item["page_index"])
-        fp_str = str(pg_item.get("file_path") or "")
-        ext_pg = pg_item.get("_full_ocr_result")
-        if ext_pg is None:
-            ext_pg = await asyncio.to_thread(
-                scan_map_frame_fast,
-                fp_str,
-                1 if pg_num == 1 else 0,
-                resolved_title_name,
-                fid,
-                pg_num,
-            )
-
-        tb_nm = str(ext_pg.get("detected_title_bar_file_name") or ext_pg.get("title_bar_file_name") or "").strip()
-        if tb_nm and not resolved_title_name:
-            resolved_title_name = tb_nm
-        if ext_pg.get("has_codescan_map_start"):
-            saw_map_start = True
-            if map_start_line == 0 and int(ext_pg.get("codescan_map_start_line") or 0) > 0:
-                map_start_line = int(ext_pg["codescan_map_start_line"])
-        if ext_pg.get("has_codescan_map_end"):
-            saw_map_end = True
-            if int(ext_pg.get("codescan_map_end_line") or 0) > 0:
-                map_end_line = max(map_end_line, int(ext_pg["codescan_map_end_line"]))
-
-        rows = [r for r in (ext_pg.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
-        for row in rows:
-            ln = int(row["line_number"])
-            txt = str(row.get("text") or "")
-            conf = float(row.get("confidence", 0.95) or 0.95)
-            is_clip = bool(row.get("is_bottom_clipped", False))
-            if CODESCAN_MAP_START_RE.match(txt.strip()):
-                saw_map_start = True
-                if map_start_line == 0:
-                    map_start_line = ln
-            if CODESCAN_MAP_END_RE.match(txt.strip()):
-                saw_map_end = True
-                map_end_line = max(map_end_line, ln)
-            row_sc = score_map_ocr_row(txt, conf, is_bottom_clipped=is_clip)
-            prev_txt = map_lines_by_num.get(ln)
-            prev_sc = map_line_score.get(ln, -99.0)
-            if prev_txt is None or (txt.strip() and (not prev_txt.strip() or row_sc >= prev_sc)):
-                map_lines_by_num[ln] = txt
-                map_line_conf[ln] = conf
-                map_line_score[ln] = row_sc
-                map_line_frame[ln] = fid
-                map_line_page[ln] = pg_num
-
-        top_ln = int(ext_pg.get("top_line") or pg_item.get("top_line") or 0)
-        bot_ln = int(ext_pg.get("bottom_line") or pg_item.get("bottom_line") or 0)
-        sbot_ln = int(ext_pg.get("safe_bottom_line") or pg_item.get("safe_bottom_line") or bot_ln)
-        map_frames.append({
-            "page_index": pg_num,
-            "frame_id": fid,
-            "filename": pg_item["filename"],
-            "file_path": fp_str,
-            "file_size": pg_item["file_size"],
-            "top_line": top_ln,
-            "safe_bottom_line": sbot_ln,
-            "bottom_line": bot_ln,
-            "lines_count": len(rows),
-            "has_codescan_map_start": bool(ext_pg.get("has_codescan_map_start")),
-            "has_codescan_map_end": bool(ext_pg.get("has_codescan_map_end")),
-            "captured_at": pg_item["captured_at"],
-        })
-
-    # Merge any missing trailing lines from upfront Ctrl+End probe (e.g. Offline icon hid CODESCAN_MAP_END)
-    if not saw_map_end and eof_probe_rows:
-        last_fid = map_frames[-1]["frame_id"] if map_frames else ""
-        last_pg = int(map_frames[-1]["page_index"]) if map_frames else 0
-        for er in eof_probe_rows:
-            eln = int(er.get("line_number") or 0)
-            etxt = str(er.get("text") or "")
-            if eln > 0 and eln not in map_lines_by_num:
-                map_lines_by_num[eln] = etxt
-                map_line_conf[eln] = float(er.get("confidence", 0.92) or 0.92)
-                map_line_frame[eln] = last_fid
-                map_line_page[eln] = last_pg
-            if CODESCAN_MAP_END_RE.match(etxt.strip()):
-                saw_map_end = True
-                map_end_line = max(map_end_line, eln)
-
-    # Structural cross-validation BEFORE JSON parsing (`code_scan_index.path` vs `<projectName>/<dir.path>/<file.name>`)
-    map_lines_by_num = cross_validate_map_lines_before_parse(map_lines_by_num)
-
-    parsed = parse_bundle_map_markdown(
-        map_lines_by_num,
+    return await ocr_and_parse_captured_map_frames(
+        captured_pages,
         map_file_name=resolved_title_name or map_file_name,
         tech_stack_folder=tech_stack_folder,
+        target_map_eof_line=target_map_eof_line or eff_capture_eof,
+        offline_overlay_detected=offline_overlay_detected,
+        eof_probe_method=eof_probe_method,
+        eof_probe_rows=eof_probe_rows,
+        saw_map_start_in_capture=saw_map_start_in_capture,
+        saw_map_end_in_capture=saw_map_end_in_capture,
+        stop_gate_reason=stop_gate_reason,
+        duplicates_skipped=duplicates_skipped,
+        capture_gap_count=capture_gap_count,
+        reposition_count=reposition_count,
+        surgical_fills_count=surgical_fills_count,
+        pre_ocr_gate_passed=pre_ocr_gate_passed,
+        actions=act_log,
+        on_ocr_progress_cb=on_ocr_progress_cb,
+        ocr_concurrency=ocr_concurrency,
+        ocr_batch_size=ocr_batch_size,
     )
-    parsed_schema_dict = parsed.get("schema") or parsed.get("raw_schema")
-    if not isinstance(parsed_schema_dict, dict):
-        parsed_schema_dict = {}
-    reconciled_lines = reconcile_stitched_map_lines_with_schema(
-        map_lines_by_num,
-        parsed_schema_dict,
-    )
-    map_lines_by_num = reconciled_lines
-    ocr_map_lines = [
-        {
-            "line_number": ln,
-            "text": map_lines_by_num[ln],
-            "confidence": round(float(map_line_conf.get(ln, 0.95) or 0.95), 3),
-            "frame_id": map_line_frame.get(ln, ""),
-            "page_index": int(map_line_page.get(ln, 0) or 0),
-        }
-        for ln in sorted(map_lines_by_num.keys())
-    ]
-    stitched_markdown = "\n".join(map_lines_by_num[ln] for ln in sorted(map_lines_by_num.keys()))
-    eff_end_ln = max(
-        map_end_line,
-        int(parsed.get("map_end_line") or 0),
-        target_map_eof_line if stop_gate_reason.startswith("ctrl_end_") else 0,
-    )
-    eff_stop_triggered = bool(saw_map_end or parsed.get("has_map_end") or stop_gate_reason.startswith("ctrl_end_"))
-    audit_report = validate_bundle_map_integrity(
-        parsed_schema_dict,
-        ocr_map_lines=ocr_map_lines,
-        map_frames=map_frames,
-        map_start_line=map_start_line or int(parsed.get("map_start_line") or 0),
-        map_end_line=eff_end_ln,
-        stop_gate_triggered=eff_stop_triggered,
-    )
-    final_gap_count = int(audit_report.get("gap_count") or 0)
-    final_missing_lines = int(audit_report.get("missing_lines_count") or 0)
-    act_log.append(
-        f"[Bundle Map] Scanned '{resolved_title_name or map_file_name}': {len(map_frames)} clean 0-gap frame(s) "
-        f"(repositions={reposition_count}, surgical_fills={surgical_fills_count}, dups_skipped={duplicates_skipped}), "
-        f"{len(map_lines_by_num)} line(s) / EOF {target_map_eof_line or eff_end_ln}, "
-        f"{len(parsed.get('parts') or [])} part(s) parsed, "
-        f"audit={audit_report['integrity_pct']}% ({audit_report['checks_passed']}/{audit_report['checks_total']}, "
-        f"gaps={final_gap_count}, missing={final_missing_lines} ln, stop_gate={stop_gate_reason or 'completed'})"
-    )
-    return {
-        **parsed,
-        "map_frames": map_frames,
-        "map_frames_captured": len(map_frames),
-        "frames_deduplicated": True,
-        "duplicates_skipped": duplicates_skipped,
-        "gap_count": final_gap_count,
-        "capture_gap_count": capture_gap_count,
-        "missing_lines_count": final_missing_lines,
-        "gap_ranges": list(audit_report.get("missing_line_ranges") or []),
-        "reposition_count": reposition_count,
-        "surgical_fills_count": surgical_fills_count,
-        "pre_ocr_gate_passed": pre_ocr_gate_passed,
-        "ocr_blocked_by_gaps": False,
-        "map_eof_total_lines": target_map_eof_line or eff_end_ln,
-        "offline_overlay_detected": offline_overlay_detected,
-        "eof_probe_method": eof_probe_method,
-        "map_lines_by_num": map_lines_by_num,
-        "ocr_map_lines": ocr_map_lines,
-        "stitched_markdown": stitched_markdown,
-        "map_start_line": map_start_line or int(parsed.get("map_start_line") or 0),
-        "map_end_line": eff_end_ln,
-        "stop_gate_triggered": eff_stop_triggered,
-        "stop_gate_reason": stop_gate_reason or ("codescan_map_end_reached" if parsed.get("has_map_end") else "eof"),
-        "pages_scanned": len(map_frames),
-        "audit": audit_report,
-        "actions": act_log,
-    }
 
 
 async def inspect_bundle_map_with_retry(
@@ -3240,7 +3478,11 @@ async def inspect_bundle_map_with_retry(
     actions: Optional[List[str]] = None,
     on_attempt_cb: Optional[Any] = None,
     on_page_captured_cb: Optional[Any] = None,
+    on_capture_complete_cb: Optional[Any] = None,
+    on_ocr_progress_cb: Optional[Any] = None,
     probe_eof_via_ctrl_end: bool = True,
+    ocr_concurrency: Optional[int] = None,
+    ocr_batch_size: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
     Captures and parses an opened `[project name]_map.md` file with smart retry guard:
@@ -3277,7 +3519,11 @@ async def inspect_bundle_map_with_retry(
             max_pages=max_pages,
             actions=act_log,
             on_page_captured_cb=on_page_captured_cb,
+            on_capture_complete_cb=on_capture_complete_cb,
+            on_ocr_progress_cb=on_ocr_progress_cb,
             probe_eof_via_ctrl_end=probe_eof_via_ctrl_end,
+            ocr_concurrency=ocr_concurrency,
+            ocr_batch_size=ocr_batch_size,
         )
         parts = list(res.get("parts") or [])
         declared_parts = int(res.get("total_parts") or 0)

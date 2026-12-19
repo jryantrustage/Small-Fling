@@ -70,6 +70,7 @@ class PartMetadataScanNode(BaseDagNode):
             inspect_bundle_map_with_retry,
             open_bundle_map_file_in_teams,
             open_specific_bundle_part_in_teams,
+            scan_existing_map_frames_from_disk,
         )
 
         t_start = time.perf_counter()
@@ -497,55 +498,28 @@ class PartMetadataScanNode(BaseDagNode):
                     except Exception:
                         pass
 
-                    open_map_res = await open_bundle_map_file_in_teams(
-                        serial=serial,
-                        display_id=disp_id,
-                        target_map_file_name=t_map_fn,
-                        base_prefix=bundle_name,
-                        tech_stack_folder=t_map_stack or None,
-                        ensure_editor_ready=True,
-                        actions=actions_log,
-                    )
-                    if not open_map_res.get("success"):
-                        actions_log.append(
-                            f"[Bundle Map] Could not open '{t_map_fn}': {open_map_res.get('message') or open_map_res.get('status')}"
-                        )
-                        continue
+                    force_rescan_map = bool(payload.get("force_rescan_verified", cfg.get("force_rescan_verified", False)))
+                    reuse_disk_map = bool(payload.get("reuse_captured_map_frames", cfg.get("reuse_captured_map_frames", True)))
 
-                    opened_map_fn = str(open_map_res.get("opened_file_name") or t_map_fn)
-
-                    async def _on_map_attempt(att: int, max_att: int, _mfn: str = opened_map_fn) -> None:
-                        pms_node.update({
-                            "current_attempt": att,
-                            "max_retries_per_part": max_att,
-                            "map_file_name": _mfn,
-                            "telemetry_insight": f"Capturing '{_mfn}' (attempt {att}/{max_att})...",
-                        })
-                        try:
-                            await state.ws_manager.broadcast({
-                                "type": "dag_updated",
-                                "dag": state.dag_state,
-                                "node_id": self.id,
-                            })
-                        except Exception:
-                            pass
-
-                    async def _on_map_page(frame_meta: Dict[str, Any], line_cnt: int, saw_end: bool, _mfn: str = opened_map_fn) -> None:
-                        pg_i = int(frame_meta.get("page_index") or 1)
+                    async def _on_map_ocr_progress(done_pgs: int, total_pgs: int, lines_cnt: int, saw_end: bool, _mfn: str = t_map_fn) -> None:
+                        pct_ocr = round((done_pgs / max(1, total_pgs)) * 100.0, 1)
                         pms_node.update({
                             "map_file_name": _mfn,
-                            "map_frames_captured": total_map_frames_captured + pg_i,
+                            "map_frames_captured": max(total_map_frames_captured, total_pgs),
+                            "ocr_frames_processed": done_pgs,
+                            "ocr_frames_total": total_pgs,
+                            "ocr_progress_pct": pct_ocr,
                             "telemetry_insight": (
-                                f"Capturing '{_mfn}': Page {pg_i} ({line_cnt} lines"
-                                f"{' · CODESCAN_MAP_END ✔' if saw_end else ''})"
+                                f"Parallel OCR '{_mfn}': {done_pgs}/{total_pgs} frames ({pct_ocr:.0f}%) • {lines_cnt:,} lines"
+                                f"{' · CODESCAN_MAP_END ✔' if saw_end else ''}"
                             ),
                         })
                         if isinstance(mfc_grp, dict):
                             mfc_grp["progress"] = {
-                                "percent": min(75, 25 + pg_i * 4),
-                                "stage": f"[0b Map Capture] Scanning '{_mfn}' Pg {pg_i} ({line_cnt} lines)...",
-                                "current": pg_i,
-                                "total": max(pg_i, 1),
+                                "percent": min(95, int(70 + (done_pgs / max(1, total_pgs)) * 25)),
+                                "stage": f"[0b Map OCR] Scanning '{_mfn}' {done_pgs}/{total_pgs} ({pct_ocr:.0f}%) • {lines_cnt:,} lines...",
+                                "current": done_pgs,
+                                "total": max(1, total_pgs),
                                 "status": "running",
                             }
                         try:
@@ -557,19 +531,146 @@ class PartMetadataScanNode(BaseDagNode):
                         except Exception:
                             pass
 
-                    map_scan_res = await inspect_bundle_map_with_retry(
-                        serial=serial,
-                        display_id=disp_id,
-                        map_file_name=opened_map_fn,
-                        tech_stack_folder=t_map_stack,
-                        ensure_editor_ready=True,
-                        max_retries=max_retries,
-                        base_wait_s=base_wait_s,
-                        max_pages=max_map_pages,
-                        actions=actions_log,
-                        on_attempt_cb=_on_map_attempt,
-                        on_page_captured_cb=_on_map_page,
-                    )
+                    async def _on_map_capture_complete(cp_frames: List[Dict[str, Any]], cp_eof: int, cp_gate_ok: bool, _mfn: str = t_map_fn) -> None:
+                        """Persist pre-OCR checkpoint immediately after Phase 1 capture so frames are never lost."""
+                        try:
+                            db_path_cp = getattr(db, "DB_PATH", None)
+                            if db_path_cp:
+                                cp_dir = Path(db_path_cp).parent / "bundle_maps"
+                                cp_dir.mkdir(parents=True, exist_ok=True)
+                                cp_file = cp_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                                cp_payload = {
+                                    "bundle_id": bundle_id,
+                                    "bundle_name": bundle_name,
+                                    "map_file_name": _mfn,
+                                    "map_files": [_mfn],
+                                    "captured_at": datetime.now().isoformat(),
+                                    "parse_mode": "captured_pending_ocr",
+                                    "ocr_lines_source": "pending_ocr",
+                                    "map_frames_captured": len(cp_frames),
+                                    "pre_ocr_gate_passed": bool(cp_gate_ok),
+                                    "map_eof_total_lines": int(cp_eof or 0),
+                                    "total_parts": initial_total_parts,
+                                    "map_frames": cp_frames,
+                                    "parts": [],
+                                }
+                                cp_file.write_text(json.dumps(cp_payload, indent=2), encoding="utf-8")
+                                from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                                invalidate_bundle_map_summaries_cache()
+                        except Exception:
+                            pass
+
+                    # Fast Recovery Path: if a complete 0-gap set of `p0_map_<slug>_pg*.png` frames
+                    # (or a pre-OCR checkpoint) already exists on disk from a prior interrupted OCR pass,
+                    # run parallel Phase 2 OCR directly without re-scrolling hundreds of pages on the phone!
+                    map_scan_res: Optional[Dict[str, Any]] = None
+                    if reuse_disk_map and not force_rescan_map:
+                        cp_frames_hint: Optional[List[Dict[str, Any]]] = None
+                        try:
+                            db_path_chk = getattr(db, "DB_PATH", None)
+                            if db_path_chk:
+                                cp_f_chk = Path(db_path_chk).parent / "bundle_maps" / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                                if cp_f_chk.exists():
+                                    cp_obj = json.loads(cp_f_chk.read_text(encoding="utf-8"))
+                                    if (
+                                        isinstance(cp_obj, dict)
+                                        and str(cp_obj.get("map_file_name") or "").strip().lower() == t_map_fn.strip().lower()
+                                        and isinstance(cp_obj.get("map_frames"), list)
+                                        and cp_obj["map_frames"]
+                                    ):
+                                        cp_frames_hint = cp_obj["map_frames"]
+                        except Exception:
+                            cp_frames_hint = None
+
+                        try:
+                            disk_res = await scan_existing_map_frames_from_disk(
+                                map_file_name=t_map_fn,
+                                tech_stack_folder=t_map_stack,
+                                checkpoint_frames=cp_frames_hint,
+                                actions=actions_log,
+                                on_ocr_progress_cb=_on_map_ocr_progress,
+                            )
+                            if isinstance(disk_res, dict) and disk_res.get("parts"):
+                                map_scan_res = disk_res
+                        except Exception as disk_err:
+                            actions_log.append(f"[Bundle Map] On-disk map frame reuse check note: {disk_err}")
+
+                    if map_scan_res is None:
+                        open_map_res = await open_bundle_map_file_in_teams(
+                            serial=serial,
+                            display_id=disp_id,
+                            target_map_file_name=t_map_fn,
+                            base_prefix=bundle_name,
+                            tech_stack_folder=t_map_stack or None,
+                            ensure_editor_ready=True,
+                            actions=actions_log,
+                        )
+                        if not open_map_res.get("success"):
+                            actions_log.append(
+                                f"[Bundle Map] Could not open '{t_map_fn}': {open_map_res.get('message') or open_map_res.get('status')}"
+                            )
+                            continue
+
+                        opened_map_fn = str(open_map_res.get("opened_file_name") or t_map_fn)
+
+                        async def _on_map_attempt(att: int, max_att: int, _mfn: str = opened_map_fn) -> None:
+                            pms_node.update({
+                                "current_attempt": att,
+                                "max_retries_per_part": max_att,
+                                "map_file_name": _mfn,
+                                "telemetry_insight": f"Capturing '{_mfn}' (attempt {att}/{max_att})...",
+                            })
+                            try:
+                                await state.ws_manager.broadcast({
+                                    "type": "dag_updated",
+                                    "dag": state.dag_state,
+                                    "node_id": self.id,
+                                })
+                            except Exception:
+                                pass
+
+                        async def _on_map_page(frame_meta: Dict[str, Any], line_cnt: int, saw_end: bool, _mfn: str = opened_map_fn) -> None:
+                            pg_i = int(frame_meta.get("page_index") or 1)
+                            pms_node.update({
+                                "map_file_name": _mfn,
+                                "map_frames_captured": total_map_frames_captured + pg_i,
+                                "telemetry_insight": (
+                                    f"Capturing '{_mfn}': Page {pg_i} ({line_cnt} lines"
+                                    f"{' · CODESCAN_MAP_END ✔' if saw_end else ''})"
+                                ),
+                            })
+                            if isinstance(mfc_grp, dict):
+                                mfc_grp["progress"] = {
+                                    "percent": min(70, 20 + int(pg_i * 0.25)),
+                                    "stage": f"[0b Map Capture] Capturing '{_mfn}' Pg {pg_i} ({line_cnt} lines)...",
+                                    "current": pg_i,
+                                    "total": max(pg_i, 1),
+                                    "status": "running",
+                                }
+                            try:
+                                await state.ws_manager.broadcast({
+                                    "type": "dag_updated",
+                                    "dag": state.dag_state,
+                                    "node_id": self.id,
+                                })
+                            except Exception:
+                                pass
+
+                        map_scan_res = await inspect_bundle_map_with_retry(
+                            serial=serial,
+                            display_id=disp_id,
+                            map_file_name=opened_map_fn,
+                            tech_stack_folder=t_map_stack,
+                            ensure_editor_ready=True,
+                            max_retries=max_retries,
+                            base_wait_s=base_wait_s,
+                            max_pages=max_map_pages,
+                            actions=actions_log,
+                            on_attempt_cb=_on_map_attempt,
+                            on_page_captured_cb=_on_map_page,
+                            on_capture_complete_cb=_on_map_capture_complete,
+                            on_ocr_progress_cb=_on_map_ocr_progress,
+                        )
                     total_retries += max(0, int(map_scan_res.get("attempts") or 1) - 1)
                     total_map_frames_captured += int(map_scan_res.get("map_frames_captured") or 0)
                     if isinstance(map_scan_res.get("map_frames"), list):

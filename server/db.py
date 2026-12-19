@@ -622,6 +622,8 @@ def get_projects() -> List[Dict[str, Any]]:
     sql = """
     SELECT p.*,
         (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id) as frame_count,
+        (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id AND f.status = 'processed') as processed_frame_count,
+        (SELECT MAX(f.bottom_line) FROM frames f WHERE f.project_id = p.id) as captured_frame_max_line,
         (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id) as line_count,
         (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id AND l.is_verified = 1) as verified_line_count,
         (SELECT MIN(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as min_line,
@@ -635,6 +637,8 @@ def get_project(project_id: str) -> Optional[Dict[str, Any]]:
     sql = """
     SELECT p.*,
         (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id) as frame_count,
+        (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id AND f.status = 'processed') as processed_frame_count,
+        (SELECT MAX(f.bottom_line) FROM frames f WHERE f.project_id = p.id) as captured_frame_max_line,
         (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id) as line_count,
         (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id AND l.is_verified = 1) as verified_line_count,
         (SELECT MIN(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as min_line,

@@ -2861,20 +2861,66 @@ def verify_codescan_file_markers_and_metrics(
             2,
         )
 
+    actual_code_lines_sum = sum(int(f.get("actual_lines") or 0) for f in vfs_files)
+    actual_code_size_bytes_sum = sum(int(f.get("actual_size") or 0) for f in vfs_files)
+    actual_code_chars_sum = sum(int(f.get("actual_chars") or 0) for f in vfs_files)
+    decl_part_size_bytes = int(part_header.get("part_size_bytes") or 0)
+
+    part_code_lines_matches = bool(
+        decl_lines <= 0
+        or (total_files > 0 and actual_code_lines_sum == decl_lines)
+        or (total_files == 0 and actual_part_lines == decl_lines)
+    )
+    part_code_size_matches = bool(
+        decl_part_size_bytes <= 0
+        or (total_files > 0 and actual_code_size_bytes_sum == decl_part_size_bytes)
+        or (total_files == 0 and actual_part_size_bytes == decl_part_size_bytes)
+    )
+    part_code_chars_matches = bool(
+        decl_chars <= 0
+        or (total_files > 0 and actual_code_chars_sum == decl_chars)
+        or (total_files == 0 and actual_part_chars == decl_chars)
+    )
+    all_files_metrics_match = bool(
+        total_files > 0
+        and fully_verified_count == total_files
+        and len(unclosed_start_markers) == 0
+        and len(orphan_end_markers) == 0
+    ) if (total_files > 0 or decl_files > 0) else True
+    part_attributes_all_match = bool(
+        (decl_files <= 0 or total_files == decl_files)
+        and (effective_target_lines <= 0 or actual_part_lines == effective_target_lines)
+        and part_code_lines_matches
+        and part_code_size_matches
+        and part_code_chars_matches
+        and all_files_metrics_match
+    )
+
     part_header_verification = {
         **part_header,
         "actual_files_in_part": total_files,
         "files_in_part_matches": bool(decl_files > 0 and total_files == decl_files),
         "actual_part_size_kb": actual_part_size_kb,
         "actual_part_size_bytes": actual_part_size_bytes,
+        "actual_code_size_bytes_sum": actual_code_size_bytes_sum,
+        "part_code_size_delta": (actual_code_size_bytes_sum - decl_part_size_bytes) if decl_part_size_bytes > 0 else 0,
+        "part_code_size_matches": part_code_size_matches,
         "part_size_delta_kb": round(actual_part_size_kb - decl_size_kb, 2) if decl_size_kb > 0 else 0.0,
         "actual_lines": actual_part_lines,
+        "actual_code_lines_sum": actual_code_lines_sum,
+        "part_code_lines_delta": (actual_code_lines_sum - decl_lines) if decl_lines > 0 else 0,
+        "part_code_lines_matches": part_code_lines_matches,
         "expected_markdown_lines": expected_md_lines,
         "lines_delta": (actual_part_lines - effective_target_lines) if effective_target_lines > 0 else 0,
         "lines_matches": bool(effective_target_lines > 0 and actual_part_lines == effective_target_lines),
-        "actual_chars": actual_part_chars,
-        "chars_delta": (actual_part_chars - decl_chars) if decl_chars > 0 else 0,
-        "chars_matches": bool(decl_chars > 0 and abs(actual_part_chars - decl_chars) <= max(2, actual_part_lines)),
+        "actual_chars": actual_code_chars_sum if total_files > 0 else actual_part_chars,
+        "actual_markdown_chars": actual_part_chars,
+        "actual_code_chars_sum": actual_code_chars_sum,
+        "chars_delta": ((actual_code_chars_sum if total_files > 0 else actual_part_chars) - decl_chars) if decl_chars > 0 else 0,
+        "chars_matches": bool(decl_chars > 0 and part_code_chars_matches),
+        "part_code_chars_matches": part_code_chars_matches,
+        "all_files_attributes_match": all_files_metrics_match,
+        "part_attributes_all_match": part_attributes_all_match,
         "overall_ocr_accuracy_pct": overall_files_accuracy_pct,
         "process_accuracy": part_process_accuracy,
     }
@@ -3093,18 +3139,50 @@ def verify_codescan_file_markers_and_metrics(
 def auto_rescan_mismatched_files_with_steering_guide(
     verify_result: Dict[str, Any],
     project_id: Optional[str] = None,
-    max_files_per_pass: int = 2,
+    max_files_per_pass: Optional[int] = 2,
     max_lines_per_file: int = 12,
+    max_iterations: int = 1,
+    use_vision_ai: bool = False,
 ) -> Dict[str, Any]:
     """
     Uses the instance-data `ocr_steering_guide` and frame-to-OCR correlation to perform targeted
-    row-slice re-scans on closed `CODESCAN_FILE_START`..`CODESCAN_FILE_END` blocks whose `size`, `lines`,
-    or `chars` attributes do not match the OCR output.
+    source-image re-scans on `CODESCAN_FILE_START`..`CODESCAN_FILE_END` blocks (and part-level
+    attribute mismatches) whose `size`, `lines`, `chars`, `startLine`, `endLine`, `path`, or
+    `type` attributes do not precisely match the OCR output.
+
+    When `max_iterations >= 2` or `max_files_per_pass is None` (full part completion reconciliation),
+    delegates to the full closed-loop iterative source-image convergence engine
+    (`reconcile_part_attributes_from_source_images`) until 100% of part and file attributes match.
     """
+    if not hasattr(state, "document_lines") or not state.document_lines:
+        return {"rescanned_files": 0, "rescanned_lines": 0, "repairs": [], "exact_100pct_match": True}
+
+    if max_files_per_pass is None or int(max_iterations or 1) >= 2:
+        from services.attribute_reconciliation_service import reconcile_part_attributes_from_source_images
+
+        rec_res = reconcile_part_attributes_from_source_images(
+            project_id=project_id,
+            max_iterations=max(2, int(max_iterations or 5)),
+            use_vision_ai=bool(use_vision_ai),
+            expand_to_all_file_lines_on_stubborn=True,
+            max_lines_per_file_per_pass=max(40, int(max_lines_per_file or 40)),
+        )
+        return {
+            "rescanned_files": int(rec_res.get("total_files_reconciled") or 0),
+            "rescanned_lines": int(rec_res.get("total_lines_updated") or 0),
+            "repairs": list(rec_res.get("repairs") or []),
+            "exact_100pct_match": bool(rec_res.get("exact_100pct_match")),
+            "iterations_run": int(rec_res.get("iterations_run") or 0),
+            "part_attributes": rec_res.get("part_attributes") or {},
+            "part_discrepancies": rec_res.get("part_discrepancies") or [],
+            "unresolved_files": rec_res.get("unresolved_files") or [],
+            "reconciliation_report": rec_res,
+        }
+
     guide = verify_result.get("ocr_steering_guide") or {}
     targets = guide.get("rescan_targets") or []
-    if not targets or not hasattr(state, "document_lines") or not state.document_lines:
-        return {"rescanned_files": 0, "rescanned_lines": 0, "repairs": []}
+    if not targets:
+        return {"rescanned_files": 0, "rescanned_lines": 0, "repairs": [], "exact_100pct_match": True}
 
     healed_tracker: set = state.orchestration_state.setdefault("_steering_rescanned_file_spans", set())
     repairs: List[Dict[str, Any]] = []
@@ -3112,7 +3190,7 @@ def auto_rescan_mismatched_files_with_steering_guide(
     lines_done = 0
 
     for tgt in targets:
-        if files_done >= max_files_per_pass:
+        if max_files_per_pass is not None and files_done >= max_files_per_pass:
             break
         span_range = tgt.get("md_line_range") or [0, 0]
         start_ln, end_ln = int(span_range[0] or 0), int(span_range[1] or 0)
@@ -3129,13 +3207,12 @@ def auto_rescan_mismatched_files_with_steering_guide(
             entry = state.document_lines.get(ln)
             meta = getattr(entry, "meta", {}) if (entry and hasattr(entry, "meta")) else (entry if isinstance(entry, dict) else {})
             conf = float(meta.get("confidence", 1.0) or 1.0)
-            if ln in (start_ln, start_ln + 1, end_ln - 1, end_ln) or conf < 0.96 or meta.get("shift_detected"):
+            if ln in (start_ln, start_ln + 1, end_ln - 1, end_ln) or conf < 0.985 or meta.get("shift_detected") or meta.get("is_wrapped"):
                 cand_lns.append(ln)
         if not cand_lns:
             cand_lns = [start_ln, min(end_ln, start_ln + 1), max(start_ln, end_ln - 1), end_ln]
         cand_lns = sorted(set(cand_lns))[:max_lines_per_file]
 
-        file_repairs = 0
         for ln in cand_lns:
             entry = state.document_lines.get(ln)
             old_txt = str(entry.get("text", "") if isinstance(entry, dict) else (entry or ""))
@@ -3153,18 +3230,21 @@ def auto_rescan_mismatched_files_with_steering_guide(
                 "gutter_bbox": (finfo.get("bounding_boxes", {}).get("gutter_boxes", {}) or {}).get(ln),
             }
             try:
+                # Pass ref_txt="" so _re_ocr_strip_with_upscale NEVER biases back to the erroneous old_txt!
                 cropped_txt, blank_locked, _ = _re_ocr_strip_with_upscale(
                     image_path=img_path,
                     line_item=line_item,
                     ln=ln,
-                    ref_txt=old_txt,
+                    ref_txt="",
                 )
                 new_txt = "" if blank_locked else _normalize_codescan_tags(cropped_txt.rstrip("\r\n"))
-                if new_txt and new_txt != old_txt:
+                if new_txt != old_txt and (blank_locked or new_txt):
                     new_meta = dict(meta)
                     new_meta.update({
                         "line_number": ln,
                         "gutter_number": ln,
+                        "is_blank": True if blank_locked else not bool(new_txt.strip()),
+                        "blank_locked": bool(blank_locked),
                         "status": "verified",
                         "confidence": 0.99,
                         "rescanned_by_steering_guide": True,
@@ -3172,7 +3252,6 @@ def auto_rescan_mismatched_files_with_steering_guide(
                         "updated_at": datetime.now().isoformat(),
                     })
                     state.document_lines[ln] = state.MasterLine(new_txt, **new_meta)
-                    file_repairs += 1
                     lines_done += 1
                     repairs.append({
                         "file_path": tgt.get("path"),

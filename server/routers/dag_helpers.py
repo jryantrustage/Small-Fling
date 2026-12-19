@@ -2872,6 +2872,19 @@ async def _execute_dag_group_initialize_impl(
             return True
         return False
 
+    curr_t_init = asyncio.current_task()
+    p0_other_task_running = bool(
+        is_p0_group_running()
+        and _P0_ACTIVE_TASK is not curr_t_init
+        and _P0_RUNNING_TASK is not curr_t_init
+    )
+    if not force_reset and p0_other_task_running:
+        busy_msg = (
+            "G1 Bundle & Map Acquisition (_map.md capture/OCR) is currently running — "
+            "waiting for G1 hydration to finish before running G2 Initialize."
+        )
+        return {"status": "busy", "group": "initialize", "running": True, "error": busy_msg, "message": busy_msg}
+
     state.dag_state.setdefault("groups", {})
     init_group = state.dag_state["groups"].setdefault("initialize", {
         "id": "initialize", "title": "Initialize", "description": "Auto-calibrates total lines via EOF Ctrl+End and verifies return to Line 1",
@@ -2896,6 +2909,49 @@ async def _execute_dag_group_initialize_impl(
             project_id = switched_res["project"]["id"]
     except Exception as sw_err:
         print(f"[execute_dag_group_initialize] auto_switch_project_if_open_part_changed note: {sw_err}")
+
+    # Safeguard: Never wipe or re-initialize a part that has ALREADY completed capture/reproduction (complete once!)
+    if not force_reset:
+        try:
+            from services.part_decoupled_capture_service import assess_part_completion_state
+            chk_pid_init = project_id or state.get_current_project_id()
+            if chk_pid_init:
+                comp_init = assess_part_completion_state(chk_pid_init)
+                if comp_init.get("capture_complete") or comp_init.get("ocr_reproduction_complete"):
+                    eff_tot = int(comp_init.get("effective_target_lines") or 0)
+                    done_stage = (
+                        f"Part '{comp_init.get('part_file_name') or chk_pid_init}' already completed "
+                        f"({comp_init['frame_count']} frames covering 1..{eff_tot:,}) — preserving captured state ✔"
+                    )
+                    init_group["status"] = "completed"
+                    init_group["progress"] = {
+                        "percent": 100,
+                        "stage": done_stage,
+                        "status": "completed",
+                        "total_lines": eff_tot,
+                        "verified": True,
+                    }
+                    await state.ws_manager.broadcast({
+                        "type": "project_init_progress",
+                        "stage": done_stage,
+                        "percent": 100,
+                        "status": "completed",
+                        "total_lines": eff_tot,
+                        "verified": True,
+                        "dag": state.dag_state,
+                        "telemetry": state.latest_telemetry,
+                    })
+                    return {
+                        "status": "success",
+                        "group": "initialize",
+                        "already_completed": True,
+                        "already_captured": bool(comp_init.get("capture_complete")),
+                        "total_lines": eff_tot,
+                        "first_line": 1,
+                        "verified": True,
+                    }
+        except Exception:
+            pass
 
     # Safeguard: Never wipe an in-progress project or reset to Line 1 unless force_reset=True
     resume_info = state.sync_resume_frontier_state()
@@ -2991,6 +3047,64 @@ async def _execute_dag_group_initialize_impl(
                     "type": "project_init_progress", "stage": "Maximizing Markdown Editor & enforcing Edit + Dark Mode...", "percent": 12, "status": "running", "dag": state.dag_state
                 })
                 await prepare_markdown_editor_window(active_serial, disp_id)
+
+            # Guard: NEVER calibrate a split `_part#.md` project against an open `*_map.md` file!
+            if active_serial and "mock" not in str(active_serial).lower():
+                from alignment_engine import detect_teams_markdown_alignment, is_markdown_map_filename
+                from services.ui_automator_service import open_specific_bundle_part_in_teams
+                cur_proj_chk = (db.get_project(project_id) if project_id else None) or db.get_active_project() or {}
+                target_part_fn = str(cur_proj_chk.get("part_file_name") or cur_proj_chk.get("name") or "").strip()
+                if target_part_fn and not is_markdown_map_filename(target_part_fn):
+                    screen_fn = str(state.latest_alignment_status.get("file_name") or "").strip()
+                    if init_snap:
+                        try:
+                            import cv2 as _cv2_init
+                            import numpy as _np_init
+                            _im_init = _cv2_init.imdecode(_np_init.frombuffer(init_snap, _np_init.uint8), _cv2_init.IMREAD_COLOR)
+                            if _im_init is not None:
+                                _al_init = detect_teams_markdown_alignment(_im_init)
+                                if _al_init.get("file_name"):
+                                    screen_fn = str(_al_init["file_name"]).strip()
+                        except Exception:
+                            pass
+                    if screen_fn and is_markdown_map_filename(screen_fn):
+                        pno_open = int(cur_proj_chk.get("part_number") or 1)
+                        bname_open = str(cur_proj_chk.get("bundle_name") or "").strip() or None
+                        stack_open = str(cur_proj_chk.get("tech_stack_folder") or "").strip() or None
+                        spno_open = int(cur_proj_chk.get("stack_part_number") or 0) or None
+                        init_group["progress"] = {
+                            "percent": 18,
+                            "stage": f"Closing '{screen_fn}' and opening target part '{target_part_fn}' before EOF calibration...",
+                            "status": "running",
+                        }
+                        await state.ws_manager.broadcast({
+                            "type": "project_init_progress",
+                            "stage": init_group["progress"]["stage"],
+                            "percent": 18,
+                            "status": "running",
+                            "dag": state.dag_state,
+                        })
+                        sw_part_res = await open_specific_bundle_part_in_teams(
+                            serial=active_serial,
+                            display_id=disp_id,
+                            target_part_number=pno_open,
+                            target_file_name=target_part_fn,
+                            base_prefix=bname_open,
+                            ensure_editor_ready=True,
+                            tech_stack_folder=stack_open,
+                            stack_part_number=spno_open,
+                        )
+                        if sw_part_res.get("status") not in ("success", "mock"):
+                            err_map = (
+                                f"Cannot calibrate '{target_part_fn}': consolidated map '{screen_fn}' is still open on screen "
+                                f"and switching to '{target_part_fn}' failed ({sw_part_res.get('message') or sw_part_res.get('status')})."
+                            )
+                            init_group["status"] = "error"
+                            init_group["progress"] = {"percent": 20, "stage": err_map, "status": "error", "error": err_map}
+                            await state.ws_manager.broadcast({
+                                "type": "project_init_progress", "stage": err_map, "percent": 20, "status": "error", "error": err_map, "dag": state.dag_state
+                            })
+                            return {"status": "error", "group": "initialize", "error": err_map}
         except Exception as prep_ex:
             print(f"[execute_dag_group_initialize] prepare_markdown_editor_window note: {prep_ex}")
 
@@ -3078,6 +3192,7 @@ async def _execute_dag_group_initialize_impl(
         state.latest_telemetry["status_message"] = f"DAG Group 'Initialize' complete: {total_lines:,} total lines ready for capture ✔"
 
         active_pid = project_id or state.get_current_project_id()
+        init_group["initialized_project_id"] = active_pid
         active_proj_cur = (db.get_project(active_pid) if active_pid else None) or db.get_active_project() or {}
         detected_fn = str(
             active_proj_cur.get("part_file_name")
@@ -3553,6 +3668,7 @@ async def execute_dag_group_capture_alignment(
             resume_from_line=resume_from_line,
             max_pages=int(payload.get("max_pages") or 2000),
             config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
+            force_recapture=bool(payload.get("force_recapture", False)),
         )
         eff_pid = res.get("project_id") or project_id or target_pid
         if eff_pid and (state.is_project_id_deleted(eff_pid) or db.get_project(eff_pid) is None):
@@ -3592,19 +3708,35 @@ async def execute_dag_group_ocr_reproduction(
 ) -> Dict[str, Any]:
     """
     Executes Group G4 (`part_ocr_reproduction`): Decoupled parallel batch OCR scan,
-    1:1 row position verify, file type / CODESCAN attribute verification, and
-    markdown stitching / reproduction.
+    1:1 row position verify, file type / CODESCAN attribute verification, file-type-specific
+    line stitching, and target-assured markdown reproduction.
+    Supports `all_bundle_parts=True` to process all captured parts of a bundle in order.
     """
-    from services.part_decoupled_capture_service import run_decoupled_part_ocr_reproduction_group
+    from services.part_decoupled_capture_service import (
+        run_bundle_all_parts_ocr_and_stitch,
+        run_decoupled_part_ocr_reproduction_group,
+    )
 
     payload = dict(payload or {})
     eff_pid = project_id or payload.get("project_id") or state.get_current_project_id() or ""
-    with state.track_project_task("dag_ocr_reproduction", project_id=eff_pid or None):
+    bundle_id_arg = payload.get("bundle_id")
+    all_parts_flag = bool(payload.get("all_bundle_parts", False))
+    with state.track_project_task("dag_ocr_reproduction", project_id=eff_pid or None, bundle_id=bundle_id_arg):
+        if all_parts_flag or (bundle_id_arg and not project_id and not payload.get("project_id")):
+            return await run_bundle_all_parts_ocr_and_stitch(
+                bundle_id=str(bundle_id_arg) if bundle_id_arg else None,
+                project_ids=payload.get("project_ids"),
+                clear_existing=bool(payload.get("clear_existing", False)),
+                auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+                force_reocr=bool(payload.get("force_reocr", False)),
+                config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
+            )
         return await run_decoupled_part_ocr_reproduction_group(
             project_id=project_id or payload.get("project_id"),
             frame_ids=payload.get("frame_ids"),
             clear_existing=bool(payload.get("clear_existing", False)),
             auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+            force_reocr=bool(payload.get("force_reocr", False)),
             config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
         )
 
@@ -3616,12 +3748,32 @@ async def run_decoupled_continuous_part_worker(
     payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
-    High-speed decoupled continuous part capture worker:
-      1. Runs G2 Initialize Part if uncalibrated.
-      2. Runs G3 Fast Decoupled Capture & Alignment (0-Gap Gate).
-      3. Runs G4 Decoupled Parallel OCR Scan, Verify File Type & Stitch/Reproduce.
-      4. Chains across remaining multipart bundle parts via G1 -> G2 -> G3 -> G4, then G5 Analyzer.
+    High-speed decoupled continuous part capture & reproduction worker:
+      - In multi-part bundles with `capture_all_parts_before_ocr=True` (default):
+          Stage A: Captures ALL pending bundle parts (`Part 1 .. Part N`) via G2 -> G3
+                   (0-Gap Gate & Target Line Assurance), skipping any already-captured/completed
+                   part so each part is completed once.
+          Stage B: After ALL parts finish image capture, executes G4 Parallel OCR Scan +
+                   File-Type-Specific Line Stitching + Target Assurance across every captured
+                   part (`Part 1 .. Part N`) in order.
+          Stage C: Chains once into G5 Post-Capture Analyzer & Sandbox IDE.
+      - In single-part projects (or when `capture_all_parts_before_ocr=False`):
+          Runs G2 -> G3 -> G4 -> G5 directly on the active part (still enforcing complete-once,
+          file-type-specific line stitching, and target assurance).
     """
+    from services.dag_catalog_service import get_scope_config
+    from services.part_decoupled_capture_service import (
+        assess_part_completion_state,
+        run_bundle_all_parts_ocr_and_stitch,
+    )
+
+    payload = dict(payload or {})
+    g3_cfg = get_scope_config("group", "part_capture_alignment")
+    capture_all_before_ocr = bool(
+        payload.get("capture_all_parts_before_ocr", g3_cfg.get("capture_all_parts_before_ocr", True))
+    ) and not bool(payload.get("per_part_ocr", False))
+    skip_completed = bool(payload.get("skip_completed_parts", g3_cfg.get("skip_completed_parts", True)))
+
     bound_pid = project_id or state.get_current_project_id() or ""
     active_serial = await get_active_adb_serial(serial)
     state.capture_loop_running = True
@@ -3633,69 +3785,300 @@ async def run_decoupled_continuous_part_worker(
 
     with state.track_project_task("decoupled_capture_loop", project_id=bound_pid or None):
         try:
-            while state.capture_loop_running:
-                cur_pid_chk = project_id or state.get_current_project_id() or ""
-                if cur_pid_chk and (state.is_project_id_deleted(cur_pid_chk) or db.get_project(cur_pid_chk) is None):
-                    last_result = {"status": "cancelled", "message": "Capture loop stopped because project was deleted."}
-                    break
-                state.prune_regressed_frames()
-                resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
-                target_lines_pre = int(
-                    resume_info.get("target_total_lines", 0)
-                    or state.latest_telemetry.get("target_total_lines", 0)
-                    or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines", 0)
-                    or 0
+            mp_init = state.sync_multipart_state_from_alignment(prefer_active_project=True)
+            active_proj_init = (db.get_project(bound_pid) if bound_pid else None) or db.get_active_project() or {}
+            eff_bundle_id = str(active_proj_init.get("bundle_id") or mp_init.get("bundle_id") or "").strip()
+            bundle_projs_init = db.get_bundle_projects(eff_bundle_id) if eff_bundle_id else []
+            pred_parts_init = list(mp_init.get("predetermined_parts") or [])
+            declared_total_parts = max(
+                int(mp_init.get("total_parts") or 0),
+                int(active_proj_init.get("total_parts") or 0),
+                len(bundle_projs_init),
+                len(pred_parts_init),
+                1,
+            )
+            is_multipart_bundle = bool(
+                (mp_init.get("is_multipart") or declared_total_parts > 1 or len(bundle_projs_init) > 1)
+                and declared_total_parts > 1
+                and mp_init.get("auto_chain_enabled", True)
+            )
+
+            # ── MODE A: CAPTURE ALL PARTS FIRST -> THEN FILE-TYPE-AWARE BATCH OCR & STITCH ──
+            if is_multipart_bundle and capture_all_before_ocr:
+                ordered_part_nums: List[int] = sorted(
+                    {
+                        *[int(p.get("part_number") or 0) for p in pred_parts_init if int(p.get("part_number") or 0) > 0],
+                        *[int(bp.get("part_number") or 0) for bp in bundle_projs_init if int(bp.get("part_number") or 0) > 0],
+                        *range(1, declared_total_parts + 1),
+                    }
                 )
-                if target_lines_pre <= 0:
-                    init_res = await execute_dag_group_initialize(
-                        serial=active_serial,
-                        project_id=project_id or state.get_current_project_id(),
-                        force_reset=False,
-                    )
-                    if init_res.get("status") in ("error", "failed", "cancelled") or not state.capture_loop_running:
-                        last_result = init_res
+                capture_stage_results: List[Dict[str, Any]] = []
+                capture_stage_failed = False
+                visited_capture_parts: set[int] = set()
+                disp_id = await detect_external_display_id(active_serial)
+
+                await emit_dag_telemetry_event(
+                    category="SYSTEM",
+                    message=(
+                        f"📸 All-Parts Capture Mode ON: Capturing all {len(ordered_part_nums)} bundle parts "
+                        f"(G2->G3 0-Gap) before running G4 File-Type-Specific OCR & Stitching..."
+                    ),
+                    dag="part_capture_alignment",
+                    serial=active_serial,
+                )
+
+                for pno in ordered_part_nums:
+                    if not state.capture_loop_running:
+                        break
+                    if pno in visited_capture_parts:
+                        continue
+                    visited_capture_parts.add(pno)
+
+                    # Resolve existing project for `pno` if hydrated in SQLite
+                    bundle_projs_now = db.get_bundle_projects(eff_bundle_id) if eff_bundle_id else []
+                    part_proj = next((bp for bp in bundle_projs_now if int(bp.get("part_number") or 0) == pno), None)
+                    cur_active = db.get_active_project() or {}
+                    if part_proj is None and int(cur_active.get("part_number") or 0) == pno:
+                        part_proj = cur_active
+
+                    part_pid = str((part_proj or {}).get("id") or "")
+                    if part_pid and (state.is_project_id_deleted(part_pid) or db.get_project(part_pid) is None):
+                        last_result = {"status": "cancelled", "message": "Capture loop stopped because project was deleted."}
+                        capture_stage_failed = True
                         break
 
-                disp_id = await detect_external_display_id(active_serial)
-                if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
-                    await align_viewport_for_auto_resume(
+                    # Complete each part once: skip parts already capture-complete or fully completed!
+                    if part_pid and skip_completed:
+                        comp_chk = assess_part_completion_state(part_pid)
+                        if comp_chk.get("capture_complete") or comp_chk.get("ocr_reproduction_complete"):
+                            capture_stage_results.append({
+                                "part_number": pno,
+                                "project_id": part_pid,
+                                "status": "success",
+                                "already_captured": True,
+                                "already_completed": bool(comp_chk.get("ocr_reproduction_complete")),
+                                "total_frames": comp_chk["frame_count"],
+                            })
+                            continue
+
+                    # Switch Teams & active project to `pno` if not already active
+                    active_now = db.get_active_project() or {}
+                    active_pno = int(active_now.get("part_number") or 0)
+                    if active_pno != pno or (part_pid and str(active_now.get("id") or "") != part_pid):
+                        mfc_sw = await execute_dag_group_markdown_file_change(
+                            serial=active_serial,
+                            display_id=disp_id,
+                            mode="switch_next",
+                            handoff_to_init=False,
+                            handoff_to_phase3=False,
+                            payload={"next_part_number": pno},
+                        )
+                        if mfc_sw.get("status") != "success" or not state.capture_loop_running:
+                            last_result = mfc_sw
+                            capture_stage_failed = True
+                            if mfc_sw.get("status") not in ("cancelled", "stopped"):
+                                state.orchestration_state["manual_attention_required"] = True
+                                state.orchestration_state["halt_reason"] = mfc_sw.get("error") or mfc_sw.get("message")
+                            break
+                        active_now = db.get_active_project() or {}
+                        part_pid = str(active_now.get("id") or "")
+                        state.update_project_task_context(project_id=part_pid or None, bundle_id=eff_bundle_id or None)
+                    elif part_pid:
+                        state.update_project_task_context(project_id=part_pid, bundle_id=eff_bundle_id or None)
+
+                    state.prune_regressed_frames()
+                    resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
+                    target_lines_pre = int(
+                        resume_info.get("target_total_lines", 0)
+                        or (active_now.get("target_total_lines") or 0)
+                        or state.latest_telemetry.get("target_total_lines", 0)
+                        or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines", 0)
+                        or 0
+                    )
+                    cur_init_pid = str(
+                        (state.dag_state.get("groups", {}).get("initialize") or {}).get("initialized_project_id") or ""
+                    )
+                    eff_part_pid = part_pid or state.get_current_project_id() or ""
+                    part_frame_cnt_pre = int((db.get_project(eff_part_pid) or active_now).get("frame_count") or 0) if eff_part_pid else 0
+                    needs_g2_init = bool(
+                        target_lines_pre <= 0
+                        or (
+                            part_frame_cnt_pre == 0
+                            and not resume_info.get("has_existing_progress")
+                            and eff_part_pid
+                            and cur_init_pid != eff_part_pid
+                        )
+                    )
+                    if needs_g2_init:
+                        init_res = await execute_dag_group_initialize(
+                            serial=active_serial,
+                            project_id=eff_part_pid or state.get_current_project_id(),
+                            force_reset=False,
+                        )
+                        if init_res.get("status") in ("error", "failed", "cancelled", "busy") or not state.capture_loop_running:
+                            last_result = init_res
+                            capture_stage_failed = True
+                            break
+
+                    if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
+                        await align_viewport_for_auto_resume(
+                            serial=active_serial,
+                            disp_id=disp_id,
+                            override_resume_top_line=resume_from_line,
+                        )
+                        resume_from_line = None
+
+                    # Run G3 Capture ONLY (defer G4 OCR until all parts 1..N are captured!)
+                    cap_only_payload = {
+                        **payload,
+                        "capture_only": True,
+                        "auto_handoff_to_ocr_group": False,
+                    }
+                    part_cap_res = await execute_dag_group_capture_alignment(
                         serial=active_serial,
-                        disp_id=disp_id,
-                        override_resume_top_line=resume_from_line,
+                        project_id=part_pid or state.get_current_project_id(),
+                        display_id=disp_id,
+                        resume_from_line=resume_from_line,
+                        payload=cap_only_payload,
+                    )
+                    resume_from_line = None
+                    capture_stage_results.append({
+                        "part_number": pno,
+                        "project_id": part_cap_res.get("project_id") or part_pid,
+                        **part_cap_res,
+                    })
+                    last_result = part_cap_res
+
+                    if part_cap_res.get("status") != "success" or not state.capture_loop_running:
+                        capture_stage_failed = True
+                        if part_cap_res.get("status") not in ("cancelled", "stopped"):
+                            state.orchestration_state["manual_attention_required"] = True
+                            state.orchestration_state["halt_reason"] = part_cap_res.get("error") or part_cap_res.get("message")
+                        break
+
+                # Stage B: After ALL parts complete G3 capture -> Run G4 OCR Scan & File-Type-Specific Stitching across Parts 1..N!
+                if (
+                    not capture_stage_failed
+                    and state.capture_loop_running
+                    and state.is_edge_connected("verification_trigger", "batch_frames_ocr")
+                ):
+                    await emit_dag_telemetry_event(
+                        category="SYSTEM",
+                        message=(
+                            f"✅ All {len(ordered_part_nums)} bundle parts captured (0-gap verified) — "
+                            f"launching G4 Parallel OCR & File-Type-Specific Stitching across all parts..."
+                        ),
+                        dag="part_ocr_reproduction",
+                        level="success",
+                        serial=active_serial,
+                    )
+                    bundle_ocr_res = await run_bundle_all_parts_ocr_and_stitch(
+                        bundle_id=eff_bundle_id or None,
+                        clear_existing=bool(payload.get("clear_existing", False)),
+                        auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+                        force_reocr=bool(payload.get("force_reocr", False)),
+                        config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
+                    )
+                    analyzer_res = None
+                    if (
+                        bundle_ocr_res.get("status") == "success"
+                        and bundle_ocr_res.get("all_targets_assured")
+                        and state.is_edge_connected("document_assemble", "markdown_tag_parser")
+                        and not payload.get("skip_analyzer")
+                    ):
+                        try:
+                            g5_cfg = get_scope_config("group", "post_capture_analyzer")
+                            if g5_cfg.get("auto_run_on_part_complete", True):
+                                analyzer_res = await execute_dag_group_post_capture_analyzer(
+                                    project_id=state.get_current_project_id()
+                                )
+                        except Exception as g5_err:
+                            print(f"[All-Parts G3->G4->G5] post-capture analyzer note: {g5_err}")
+
+                    last_result = {
+                        "status": bundle_ocr_res.get("status", "success"),
+                        "execution_strategy": "capture_all_parts_then_ocr_and_stitch",
+                        "bundle_id": eff_bundle_id,
+                        "total_parts": len(ordered_part_nums),
+                        "capture_results": capture_stage_results,
+                        "ocr_reproduction_bundle_result": bundle_ocr_res,
+                        "all_targets_assured": bool(bundle_ocr_res.get("all_targets_assured")),
+                        "detected_file_types": bundle_ocr_res.get("detected_file_types") or [],
+                        "analyzer_result": analyzer_res,
+                        "message": bundle_ocr_res.get("message") or "All bundle parts captured, OCR scanned, and stitched by file type.",
+                    }
+            else:
+                # ── MODE B: SINGLE-PART (OR EXPLICIT PER-PART OCR) DECOUPLED LOOP ──
+                visited_parts_b: set[int] = set()
+                while state.capture_loop_running:
+                    cur_pid_chk = project_id or state.get_current_project_id() or ""
+                    if cur_pid_chk and (state.is_project_id_deleted(cur_pid_chk) or db.get_project(cur_pid_chk) is None):
+                        last_result = {"status": "cancelled", "message": "Capture loop stopped because project was deleted."}
+                        break
+                    cur_p_obj = (db.get_project(cur_pid_chk) if cur_pid_chk else None) or db.get_active_project() or {}
+                    cur_pno_b = int(cur_p_obj.get("part_number") or 1)
+                    if cur_pno_b in visited_parts_b:
+                        break
+                    visited_parts_b.add(cur_pno_b)
+
+                    state.prune_regressed_frames()
+                    resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
+                    target_lines_pre = int(
+                        resume_info.get("target_total_lines", 0)
+                        or state.latest_telemetry.get("target_total_lines", 0)
+                        or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines", 0)
+                        or 0
+                    )
+                    if target_lines_pre <= 0:
+                        init_res = await execute_dag_group_initialize(
+                            serial=active_serial,
+                            project_id=project_id or state.get_current_project_id(),
+                            force_reset=False,
+                        )
+                        if init_res.get("status") in ("error", "failed", "cancelled", "busy") or not state.capture_loop_running:
+                            last_result = init_res
+                            break
+
+                    disp_id = await detect_external_display_id(active_serial)
+                    if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
+                        await align_viewport_for_auto_resume(
+                            serial=active_serial,
+                            disp_id=disp_id,
+                            override_resume_top_line=resume_from_line,
+                        )
+                        resume_from_line = None
+
+                    last_result = await execute_dag_group_capture_alignment(
+                        serial=active_serial,
+                        project_id=project_id or state.get_current_project_id(),
+                        display_id=disp_id,
+                        resume_from_line=resume_from_line,
+                        payload=payload,
                     )
                     resume_from_line = None
 
-                last_result = await execute_dag_group_capture_alignment(
-                    serial=active_serial,
-                    project_id=project_id or state.get_current_project_id(),
-                    display_id=disp_id,
-                    resume_from_line=resume_from_line,
-                    payload=payload,
-                )
-                resume_from_line = None
+                    if last_result.get("status") != "success" or not state.capture_loop_running:
+                        if last_result.get("status") not in ("cancelled", "stopped"):
+                            state.orchestration_state["manual_attention_required"] = True
+                            state.orchestration_state["halt_reason"] = last_result.get("error") or last_result.get("message")
+                        break
 
-                if last_result.get("status") != "success" or not state.capture_loop_running:
-                    if last_result.get("status") not in ("cancelled", "stopped"):
-                        state.orchestration_state["manual_attention_required"] = True
-                        state.orchestration_state["halt_reason"] = last_result.get("error") or last_result.get("message")
+                    # Multi-part auto-chain: switch to next part if bundle has more pending parts
+                    mp_state = state.sync_multipart_state_from_alignment()
+                    if mp_state.get("is_multipart") and mp_state.get("auto_chain_enabled", True) and state.capture_loop_running:
+                        mfc_res = await execute_dag_group_markdown_file_change(
+                            serial=active_serial,
+                            display_id=disp_id,
+                            mode="switch_next",
+                            handoff_to_init=False,
+                            handoff_to_phase3=True,
+                        )
+                        if mfc_res.get("status") == "success" and not mfc_res.get("bundle_completed") and state.capture_loop_running:
+                            project_id = state.get_current_project_id()
+                            state.update_project_task_context(project_id=project_id)
+                            await asyncio.sleep(0.35)
+                            continue
                     break
-
-                # Multi-part auto-chain: switch to next part if bundle has more pending parts
-                mp_state = state.sync_multipart_state_from_alignment()
-                if mp_state.get("is_multipart") and mp_state.get("auto_chain_enabled", True) and state.capture_loop_running:
-                    mfc_res = await execute_dag_group_markdown_file_change(
-                        serial=active_serial,
-                        display_id=disp_id,
-                        mode="switch_next",
-                        handoff_to_init=False,
-                        handoff_to_phase3=True,
-                    )
-                    if mfc_res.get("status") == "success" and not mfc_res.get("bundle_completed") and state.capture_loop_running:
-                        project_id = state.get_current_project_id()
-                        state.update_project_task_context(project_id=project_id)
-                        await asyncio.sleep(0.35)
-                        continue
-                break
         except asyncio.CancelledError:
             was_cancelled = True
             last_result = {"status": "cancelled", "message": "Decoupled capture loop cancelled"}
@@ -5311,18 +5694,25 @@ async def transition_to_next_multipart_project(
     canonical_fn = state._extract_canonical_filename_from_project_or_lines(active_proj, state.document_lines)
     cur_file = state.latest_alignment_status.get("file_name") or canonical_fn or active_proj.get("name") or ""
     cur_part = mp_state.get("current_part")
-    if explicit_next_part is not None and explicit_next_part > 1:
-        cur_part = explicit_next_part - 1
+    target_next_part = int(explicit_next_part) if (explicit_next_part is not None and int(explicit_next_part) > 0) else None
+    if target_next_part is not None and target_next_part > 1 and not cur_part:
+        cur_part = target_next_part - 1
     base_prefix = mp_state.get("base_prefix") or active_proj.get("bundle_name") or ""
+    display_target_part = target_next_part or ((cur_part or 1) + 1)
 
     state.multipart_bundle_state["transition_status"] = "transitioning"
-    state.multipart_bundle_state["last_transition_message"] = f"Exiting {cur_file or 'current markdown'} via Back Arrow and opening Part {(cur_part or 1) + 1}..."
+    state.multipart_bundle_state["last_transition_message"] = f"Exiting {cur_file or 'current markdown'} via Back Arrow and opening Part {display_target_part}..."
     await state.ws_manager.broadcast({"type": "multipart_transition_status", "multipart_state": state.multipart_bundle_state})
 
     trans_start_ms = int(time.time() * 1000)
     trans_t0 = time.perf_counter()
     trans_res = await select_and_open_next_markdown_part(
-        serial=ser, display_id=disp_id, current_file_name=cur_file, current_part_number=cur_part, base_prefix=base_prefix
+        serial=ser,
+        display_id=disp_id,
+        current_file_name=cur_file,
+        current_part_number=cur_part,
+        target_part_number=target_next_part,
+        base_prefix=base_prefix,
     )
     trans_dur_ms = max(1, int((time.perf_counter() - trans_t0) * 1000))
 

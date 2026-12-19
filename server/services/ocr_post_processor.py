@@ -2103,23 +2103,20 @@ def build_bundle_attribute_audit(
                 except Exception:
                     pass
 
-        # Account for Windows CRLF (\r\n) vs LF (\n) when comparing CODESCAN_FILE_START size & chars
+        # Account strictly for Windows CRLF (\r\n) vs LF (\n) with zero +/-1 char/byte slack
         crlf_extra = max(0, act_lines - 1)
-        crlf_extra_eof = act_lines
         exact_sz = (exp_size == 0) or (
             act_size == exp_size
-            or abs((act_size + crlf_extra) - exp_size) <= 1
-            or abs((act_size + crlf_extra_eof) - exp_size) <= 1
+            or (act_size + crlf_extra) == exp_size
         )
         exact_ln = (exp_lines == 0) or (act_lines == exp_lines)
         exact_ch = (exp_chars == 0) or (
             act_chars == exp_chars
-            or abs((act_chars + crlf_extra) - exp_chars) <= 1
-            or abs((act_chars + crlf_extra_eof) - exp_chars) <= 1
+            or (act_chars + crlf_extra) == exp_chars
         )
-        sz_ok = exact_sz or (abs(act_size - exp_size) <= max(2, int(exp_size * 0.005)))
+        sz_ok = exact_sz
         ln_ok = exact_ln
-        ch_ok = exact_ch or (abs(act_chars - exp_chars) <= max(2, int(exp_chars * 0.005)))
+        ch_ok = exact_ch
 
         if exact_sz:
             size_matched += 1
@@ -2220,6 +2217,7 @@ def build_bundle_attribute_audit(
         "lines_matched_count": lines_matched,
         "chars_matched_count": chars_matched,
         "all_attributes_matched_count": all_three_matched,
+        "all_attributes_exact_100pct": bool(len(non_gen) > 0 and needs_correction == 0 and all_three_matched == len(non_gen) and max(0, declared_total - len(non_gen)) == 0),
         "files_needing_correction_count": needs_correction,
         "disk_verified_files_count": disk_verified,
         "paired_markers_count": int((markers_summary or {}).get("paired_markers_count") or sum(1 for x in per_file if x["markers_paired"])),

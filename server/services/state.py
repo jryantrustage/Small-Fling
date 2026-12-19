@@ -4870,6 +4870,7 @@ def sync_multipart_state_from_alignment(
             multipart_bundle_state["next_file_name"] = None
 
         completed_part_nums = set()
+        captured_pending_ocr_part_nums = set()
         paused_part_nums = set()
         bundle_proj_by_part: Dict[int, Dict[str, Any]] = {}
         bundle_proj_by_file: Dict[str, Dict[str, Any]] = {}
@@ -4878,8 +4879,10 @@ def sync_multipart_state_from_alignment(
                 for bp in db.get_bundle_projects(str(proj_bundle_id)):
                     bp_num = int(bp.get("part_number") or 0)
                     bp_fn = str(bp.get("part_file_name") or "").strip().lower()
-                    bp_target = int(bp.get("target_total_lines") or 0)
+                    bp_target = int(bp.get("target_total_lines") or bp.get("declared_part_lines") or 0)
                     bp_captured = max(int(bp.get("max_line") or 0), int(bp.get("line_count") or 0))
+                    bp_frame_cnt = int(bp.get("frame_count") or 0)
+                    bp_frame_max = int(bp.get("captured_frame_max_line") or 0)
                     bp_status = str(bp.get("status") or "").lower()
                     if bp_fn:
                         bundle_proj_by_file[bp_fn] = bp
@@ -4889,7 +4892,9 @@ def sync_multipart_state_from_alignment(
                             completed_part_nums.add(bp_num)
                         elif bp_status == "completed" and bp_target <= 0 and bp_captured > 0:
                             completed_part_nums.add(bp_num)
-                        elif bp_captured > 0 or bp_target > 0:
+                        elif bp_frame_cnt > 0 and bp_target > 0 and bp_frame_max >= bp_target - 4:
+                            captured_pending_ocr_part_nums.add(bp_num)
+                        elif bp_captured > 0 or bp_frame_cnt > 0 or bp_target > 0:
                             paused_part_nums.add(bp_num)
                             if bp_status == "completed" and bp.get("id"):
                                 try:
@@ -4926,6 +4931,8 @@ def sync_multipart_state_from_alignment(
                     pt["declared_chars"] = int(bp_row["declared_part_chars"])
                 if bp_row.get("max_line") or bp_row.get("line_count"):
                     pt["captured_lines"] = max(int(bp_row.get("max_line") or 0), int(bp_row.get("line_count") or 0))
+                if bp_row.get("captured_frame_max_line"):
+                    pt["captured_frame_max_line"] = int(bp_row.get("captured_frame_max_line") or 0)
                 if not pt.get("header_verified") and (
                     pt.get("declared_lines") or pt.get("files_in_part") or pt.get("declared_chars")
                 ):
@@ -4952,10 +4959,14 @@ def sync_multipart_state_from_alignment(
             sum_chars += int(pt.get("declared_chars") or 0)
             if pt.get("header_verified"):
                 hdr_verified_cnt += 1
-            if pno == cur_p:
-                pt["status"] = "scanning"
-            elif pno in completed_part_nums:
+            pt["ocr_completed"] = bool(pno in completed_part_nums)
+            pt["capture_completed"] = bool(pno in completed_part_nums or pno in captured_pending_ocr_part_nums)
+            if pno in completed_part_nums:
                 pt["status"] = "completed"
+            elif pno == cur_p:
+                pt["status"] = "captured" if (pno in captured_pending_ocr_part_nums and not capture_loop_running) else "scanning"
+            elif pno in captured_pending_ocr_part_nums:
+                pt["status"] = "captured"
             elif pno in paused_part_nums:
                 pt["status"] = "paused"
             else:

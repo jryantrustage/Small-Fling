@@ -2938,11 +2938,55 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         anchor_lns = [valid_pairs[i][1] for i in range(len(valid_pairs))]
         anchor_ys = [y_v0 + v_offsets[i] * pitch_y for i in range(len(valid_pairs))]
 
+        # Pre-resolve gutter-ink positions for any intermediate anchor gaps containing wrapped lines
+        # (prevents wrapped continuation rows of `ln_a` from being misassigned to an undetected `ln_a + 1`!)
+        gap_resolved_ys: Dict[int, float] = {}
+        for idx_a in range(len(anchor_lns) - 1):
+            ln_a, ln_b = anchor_lns[idx_a], anchor_lns[idx_a + 1]
+            needed = (ln_b - ln_a) - 1
+            if needed <= 0:
+                continue
+            ya, yb = anchor_ys[idx_a], anchor_ys[idx_a + 1]
+            n_vis = int(round((yb - ya) / max(1.0, pitch_y)))
+            if n_vis > (ln_b - ln_a) and has_gutter_column and int(geom["gx_ink_x2"]) > int(geom["gx_ink_x1"]):
+                # Measure achromatic gutter-column foreground ink at each intermediate visual row `1 .. n_vis - 1`
+                gx1_i = int(geom["gx_ink_x1"])
+                gx2_i = min(w, int(geom["gx_ink_x2"]))
+                bg_g_i = float(geom["bg_gray"])
+                row_inks: List[Tuple[int, float, int]] = []
+                for r_step in range(1, n_vis):
+                    yc_r = ya + r_step * pitch_y
+                    gy1 = max(0, int(round(yc_r - 0.38 * pitch_y)))
+                    gy2 = min(h, int(round(yc_r + 0.38 * pitch_y)))
+                    if gy2 <= gy1:
+                        continue
+                    g_strip = img[gy1:gy2, gx1_i:gx2_i]
+                    if g_strip.size == 0:
+                        continue
+                    gg = cv2.cvtColor(g_strip, cv2.COLOR_BGR2GRAY) if g_strip.ndim == 3 else g_strip
+                    g_fg = np.abs(gg.astype(np.int16) - bg_g_i) > 18
+                    if g_strip.ndim == 3:
+                        g_chroma = g_strip.max(axis=2).astype(np.int16) - g_strip.min(axis=2).astype(np.int16)
+                        g_fg = g_fg & (g_chroma <= 24)
+                    g_ink_cnt = int(np.count_nonzero(g_fg))
+                    row_inks.append((r_step, yc_r, g_ink_cnt))
+                inked_rows = [row for row in row_inks if row[2] >= 8]
+                if len(inked_rows) >= needed:
+                    # Pick the `needed` rows with strongest gutter ink, then sort top-to-bottom
+                    chosen_rows = sorted(
+                        sorted(inked_rows, key=lambda r: (-r[2], r[0]))[:needed],
+                        key=lambda r: r[0],
+                    )
+                    for offset_i, (_, yc_match, _) in enumerate(chosen_rows, start=1):
+                        gap_resolved_ys[ln_a + offset_i] = yc_match
+
         for ln in range(top_line, bottom_line + 1):
             if ln <= anchor_lns[0]:
                 y_centers[ln] = anchor_ys[0] + (ln - anchor_lns[0]) * pitch_y
             elif ln >= anchor_lns[-1]:
                 y_centers[ln] = anchor_ys[-1] + (ln - anchor_lns[-1]) * pitch_y
+            elif ln in gap_resolved_ys:
+                y_centers[ln] = gap_resolved_ys[ln]
             else:
                 # Find bounding anchors anchor_lns[k] <= ln <= anchor_lns[k+1]
                 k = 0

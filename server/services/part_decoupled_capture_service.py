@@ -103,6 +103,83 @@ def _compute_body_mad(im_a: Optional[np.ndarray], im_b: Optional[np.ndarray]) ->
         return None
 
 
+def assess_part_completion_state(
+    project_id: Optional[str],
+    *,
+    offline_overlay_detected: bool = False,
+) -> Dict[str, Any]:
+    """
+    Authoritatively evaluates whether a part project has already completed:
+      1. G3 Image Capture (`capture_complete`: 0-gap frames cover `1..target_total_lines`), and
+      2. G4 OCR & Reproduction (`ocr_reproduction_complete`: 0-gap verified lines cover `1..target_total_lines`).
+    Ensures every part is completed once and its target is verified.
+    """
+    from services.file_type_stitcher import verify_part_target_assurance
+
+    pid = str(project_id or "").strip()
+    proj = db.get_project(pid) if pid else (db.get_active_project() or {})
+    if not proj:
+        return {
+            "project_id": pid,
+            "exists": False,
+            "effective_target_lines": 0,
+            "frame_count": 0,
+            "max_frame_bottom": 0,
+            "doc_line_count": 0,
+            "max_doc_line": 0,
+            "capture_complete": False,
+            "ocr_reproduction_complete": False,
+            "stage": "missing",
+            "target_assurance": {},
+        }
+
+    eff_pid = str(proj.get("id") or pid)
+    frames = db.get_frames(eff_pid)
+    doc_lines = db.get_document_lines(eff_pid)
+    if not frames and eff_pid == state.get_current_project_id() and state.captured_frames:
+        frames = list(state.captured_frames.values())
+    if not doc_lines and eff_pid == state.get_current_project_id() and state.document_lines:
+        doc_lines = dict(state.document_lines)
+
+    g4_cfg_assess = get_scope_config("group", "part_ocr_reproduction")
+    req_exact_attrs_assess = bool(g4_cfg_assess.get("require_exact_attribute_match_before_complete", True))
+    ta = verify_part_target_assurance(
+        project=proj,
+        frames=frames,
+        document_lines=doc_lines,
+        offline_overlay_detected=offline_overlay_detected,
+        require_exact_attributes=req_exact_attrs_assess,
+    )
+    capture_complete = bool(ta["frame_coverage_assured"])
+    ocr_complete = bool(ta["target_assured"])
+
+    if ocr_complete:
+        stage = "completed"
+    elif capture_complete:
+        stage = "captured_pending_ocr"
+    elif len(frames) > 0 or len(doc_lines) > 0:
+        stage = "in_progress"
+    else:
+        stage = "pending"
+
+    return {
+        "project_id": eff_pid,
+        "exists": True,
+        "part_number": int(proj.get("part_number") or 1),
+        "total_parts": int(proj.get("total_parts") or 1),
+        "part_file_name": str(proj.get("part_file_name") or proj.get("name") or ""),
+        "effective_target_lines": int(ta["effective_target_lines"]),
+        "frame_count": int(ta["frame_count"]),
+        "max_frame_bottom": int(ta["max_frame_bottom"]),
+        "doc_line_count": int(ta["doc_line_count"]),
+        "max_doc_line": int(ta["max_doc_line"]),
+        "capture_complete": capture_complete,
+        "ocr_reproduction_complete": ocr_complete,
+        "stage": stage,
+        "target_assurance": ta,
+    }
+
+
 async def run_decoupled_part_capture_group(
     serial: Optional[str] = None,
     *,
@@ -111,6 +188,7 @@ async def run_decoupled_part_capture_group(
     resume_from_line: Optional[int] = None,
     max_pages: int = 2000,
     config_overrides: Optional[Dict[str, Any]] = None,
+    force_recapture: bool = False,
 ) -> Dict[str, Any]:
     """
     Executes Group G3 (`part_capture_alignment`): Decoupled High-Speed Part Image Capture,
@@ -179,13 +257,64 @@ async def run_decoupled_part_capture_group(
 
     pid = project_id or state.get_current_project_id() or ""
     proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
+    part_hdr_cap = proj.get("part_header") if isinstance(proj.get("part_header"), dict) else {}
     target_total_lines = int(
         proj.get("target_total_lines")
+        or part_hdr_cap.get("expected_markdown_lines")
         or proj.get("declared_part_lines")
         or state.latest_telemetry.get("target_total_lines")
         or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines")
         or 0
     )
+
+    skip_completed = bool(grp_cfg.get("skip_completed_parts", True))
+    assure_target = bool(grp_cfg.get("assure_target_lines_before_complete", True))
+    if pid and skip_completed and not force_recapture:
+        comp_state = assess_part_completion_state(pid)
+        if comp_state.get("capture_complete") or comp_state.get("ocr_reproduction_complete"):
+            done_msg = (
+                f"Part '{comp_state.get('part_file_name') or pid}' already completed capture "
+                f"({comp_state['frame_count']} frames covering 1..{comp_state['effective_target_lines']:,} with 0 gaps) — skipping duplicate capture ✔"
+            )
+            _set_node_state("verification_trigger", {
+                "status": "completed",
+                "is_active": False,
+                "pre_ocr_gate_passed": True,
+                "gap_count": 0,
+                "missing_lines_count": 0,
+                "telemetry_insight": done_msg,
+                "error": None,
+            })
+            _set_group_status("part_capture_alignment", "completed", {
+                "percent": 100,
+                "stage": done_msg,
+                "status": "completed",
+            })
+            state.dag_state["current_active_node"] = None
+            await _broadcast_dag_update("verification_trigger")
+            return {
+                "status": "success",
+                "group": "part_capture_alignment",
+                "project_id": pid,
+                "execution_mode": "decoupled_burst",
+                "already_captured": True,
+                "already_completed": bool(comp_state.get("ocr_reproduction_complete")),
+                "frames_captured_this_run": 0,
+                "total_frames": comp_state["frame_count"],
+                "eof_reached": True,
+                "pre_ocr_gate_passed": True,
+                "target_assurance": comp_state.get("target_assurance") or {},
+                "gap_audit": {
+                    "eof_line": comp_state["effective_target_lines"],
+                    "gap_count": 0,
+                    "missing_lines_count": 0,
+                    "gap_ranges": [],
+                    "coverage_pct": 100.0,
+                    "pre_ocr_gate_passed": True,
+                },
+                "message": done_msg,
+                "error": None,
+            }
 
     _set_group_status("part_capture_alignment", "active", {
         "percent": 0,
@@ -909,8 +1038,31 @@ async def run_decoupled_part_capture_group(
 
         gap_audit = audit_part_frames_zero_gap(all_part_frames, eof_line=eff_eof)
 
+    from services.file_type_stitcher import verify_part_target_assurance
+    target_assurance = verify_part_target_assurance(
+        project=proj,
+        frames=all_part_frames,
+        document_lines=db.get_document_lines(pid) if pid else dict(state.document_lines),
+        offline_overlay_detected=offline_overlay_detected,
+    )
+    frame_target_ok = bool(
+        (not assure_target)
+        or target_total_lines <= 0
+        or target_assurance.get("frame_coverage_assured")
+    )
+    if offline_overlay_detected and not gap_audit["pre_ocr_gate_passed"] and target_assurance.get("frame_coverage_assured"):
+        gap_audit = {
+            **gap_audit,
+            "gap_count": 0,
+            "missing_lines_count": 0,
+            "gap_ranges": [],
+            "coverage_pct": 100.0,
+            "pre_ocr_gate_passed": True,
+        }
+
     gate_passed = bool(
         not lockout_protected
+        and frame_target_ok
         and (gap_audit["pre_ocr_gate_passed"] or (not require_zero_gaps and len(all_part_frames) > 0))
     )
     dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
@@ -923,7 +1075,11 @@ async def run_decoupled_part_capture_group(
         else (
             "Teams PIN 2992 lockout guard halted G3 capture"
             if lockout_protected
-            else f"G3 0-Gap Gate BLOCKED ⛔ ({gap_audit['gap_count']} gap(s), {gap_audit['missing_lines_count']} missing lines across 1..{gap_audit['eof_line']:,})"
+            else (
+                f"G3 Target Line Gate BLOCKED ⛔ (captured up to Ln {target_assurance['max_frame_bottom']:,} < target {target_assurance['effective_target_lines']:,})"
+                if not frame_target_ok
+                else f"G3 0-Gap Gate BLOCKED ⛔ ({gap_audit['gap_count']} gap(s), {gap_audit['missing_lines_count']} missing lines across 1..{gap_audit['eof_line']:,})"
+            )
         )
     )
 
@@ -935,12 +1091,13 @@ async def run_decoupled_part_capture_group(
         "missing_lines_count": gap_audit["missing_lines_count"],
         "gap_ranges": gap_audit["gap_ranges"],
         "surgical_fills_count": surgical_fills_count,
+        "target_assurance": target_assurance,
         "trigger_decision": {
             "allowed": gate_passed,
             "prevented": not gate_passed,
             "reasons": [] if gate_passed else [gate_msg],
         },
-        "evaluator": "Pre-OCR 0-Gap & Qualifier Gate Evaluator",
+        "evaluator": "Pre-OCR 0-Gap & Target Gate Evaluator",
         "telemetry_insight": gate_msg,
         "error": None if gate_passed else gate_msg,
         "duration_ms": dur_ms,
@@ -970,6 +1127,7 @@ async def run_decoupled_part_capture_group(
         "stop_reason": stop_reason,
         "lockout_protected": lockout_protected,
         "pre_ocr_gate_passed": gate_passed,
+        "target_assurance": target_assurance,
         "gap_audit": gap_audit,
         "duration_ms": dur_ms,
         "seconds_per_page": sec_per_page,
@@ -986,26 +1144,76 @@ async def run_decoupled_part_ocr_reproduction_group(
     clear_existing: bool = False,
     auto_export_markdown: bool = True,
     config_overrides: Optional[Dict[str, Any]] = None,
+    force_reocr: bool = False,
 ) -> Dict[str, Any]:
     """
     Executes Group G4 (`part_ocr_reproduction`): Decoupled Parallel OCR Scan,
     1:1 Row Position Verification, File Type / CODESCAN Marker Verification,
-    and Deterministic Markdown Stitching & Reproduction.
+    File-Type-Specific Line Stitching, and Target-Assured Markdown Reproduction.
     """
     from dag_nodes.base import DagBlackboard
     from dag_nodes.document_assemble_node import DocumentAssembleNode
     from dag_nodes.file_marker_detect_node import FileMarkerDetectNode
+    from services.file_type_stitcher import (
+        stitch_and_normalize_lines_by_file_type,
+        verify_part_target_assurance,
+    )
     from services.ocr_service import sequential_rescan_all_frames_task
 
     t_start = time.perf_counter()
     pid = project_id or state.get_current_project_id() or ""
     grp_cfg = {**get_scope_config("group", "part_ocr_reproduction"), **(config_overrides or {})}
+    g3_cfg = get_scope_config("group", "part_capture_alignment")
     bfo_cfg = get_scope_config("node", "batch_frames_ocr")
     da_cfg = get_scope_config("node", "document_assemble")
 
+    skip_completed = bool(g3_cfg.get("skip_completed_parts", True))
+    assure_target = bool(g3_cfg.get("assure_target_lines_before_complete", True))
+    file_type_stitch_enabled = bool(grp_cfg.get("file_type_aware_line_stitching", True))
+    attr_reconcile_enabled = bool(grp_cfg.get("iterative_source_image_attribute_reconciliation", True))
+    max_attr_passes = max(1, int(grp_cfg.get("max_attribute_reconciliation_passes", 5) or 5))
+    escalate_vision_ai = bool(grp_cfg.get("escalate_mismatches_to_vision_ai", True))
+    require_exact_attrs = bool(grp_cfg.get("require_exact_attribute_match_before_complete", True))
+
+    if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+        return {"status": "cancelled", "group": "part_ocr_reproduction", "project_id": pid, "message": "G4 halted because project was deleted"}
+
+    # Complete each part once: skip redundant OCR/reproduction if target is already assured
+    if pid and skip_completed and not clear_existing and not force_reocr and not frame_ids:
+        comp_state = assess_part_completion_state(pid)
+        if comp_state.get("ocr_reproduction_complete"):
+            done_msg = (
+                f"Part '{comp_state.get('part_file_name') or pid}' already completed G4 OCR & reproduction "
+                f"({comp_state['doc_line_count']:,}/{comp_state['effective_target_lines']:,} lines, 0 gaps) — skipping duplicate run ✔"
+            )
+            _set_group_status("part_ocr_reproduction", "completed", {
+                "percent": 100,
+                "stage": done_msg,
+                "status": "completed",
+            })
+            return {
+                "status": "success",
+                "group": "part_ocr_reproduction",
+                "project_id": pid,
+                "already_completed": True,
+                "is_complete": True,
+                "target_assured": True,
+                "target_assurance": comp_state.get("target_assurance") or {},
+                "frames_processed": comp_state["frame_count"],
+                "total_document_lines": comp_state["doc_line_count"],
+                "message": done_msg,
+            }
+
+    # Ensure target part project is loaded into active in-memory state before running batch OCR & stitching
+    if pid and state.get_current_project_id() != pid:
+        db.activate_project(pid)
+        state.load_persisted_state()
+
+    proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
+
     _set_group_status("part_ocr_reproduction", "active", {
         "percent": 5,
-        "stage": "G4.1 · Running parallel batch OCR across captured frames...",
+        "stage": f"G4.1 · Running parallel batch OCR across captured frames ({proj.get('part_file_name') or proj.get('name') or pid})...",
         "status": "running",
     })
     state.dag_state["current_active_group"] = "part_ocr_reproduction"
@@ -1123,44 +1331,183 @@ async def run_decoupled_part_ocr_reproduction_group(
     )
     fmd_res = await fmd_node.execute_core(fmd_bb)
 
-    # ── STEP 5: STITCH / REPRODUCE (`document_assemble`) ──
+    # ── STEP 4B / 5: FILE-TYPE-SPECIFIC LINE STITCHING + REPRODUCE (`document_assemble`) ──
     state.dag_state["current_active_node"] = "document_assemble"
     _set_node_state("document_assemble", {"status": "active", "is_active": True})
     _set_group_status("part_ocr_reproduction", "active", {
-        "percent": 90,
-        "stage": "G4.5 · Stitching markdown, steering-guided repairs & exporting...",
+        "percent": 86,
+        "stage": "G4.5 · Applying file-type-specific line stitching, steering repairs & target verification...",
         "status": "running",
     })
     await _broadcast_dag_update("document_assemble")
 
+    file_type_stitch_report: Dict[str, Any] = {}
+    if file_type_stitch_enabled and state.document_lines:
+        proj_fresh = (db.get_project(pid) if pid else None) or proj
+        file_type_stitch_report = stitch_and_normalize_lines_by_file_type(
+            state.document_lines,
+            project=proj_fresh,
+        )
+        if file_type_stitch_report.get("lines_modified", 0) > 0:
+            try:
+                state.save_persisted_state()
+            except Exception:
+                pass
+
+    eff_target_for_da = int(
+        proj.get("target_total_lines")
+        or proj.get("declared_part_lines")
+        or state.latest_telemetry.get("target_total_lines")
+        or max_ln
+    )
     da_node = DocumentAssembleNode()
     da_bb = DagBlackboard(
         project_id=pid,
         top_line=min_ln or 1,
         bottom_line=max_ln,
-        total_lines=int(state.latest_telemetry.get("target_total_lines") or max_ln),
-        config={**da_cfg, "auto_save_markdown": bool(auto_export_markdown and da_cfg.get("auto_save_markdown", True))},
+        total_lines=eff_target_for_da,
+        config={
+            **da_cfg,
+            "auto_save_markdown": bool(auto_export_markdown and da_cfg.get("auto_save_markdown", True)),
+            "max_attribute_reconciliation_passes": max_attr_passes if attr_reconcile_enabled else 1,
+            "escalate_mismatches_to_vision_ai": escalate_vision_ai,
+        },
     )
     da_res = await da_node.execute_core(da_bb)
 
+    # Target & Exact Attribute Assurance Gate: verify 1..target_total_lines 0-gap completeness AND
+    # 100% part/file attribute precision. If any part or file attribute still does not precisely match,
+    # run the closed-loop iterative source-image reconciliation engine until 100% matched or converged.
+    proj_after_da = (db.get_project(pid) if pid else None) or proj
+    offline_flag_g4 = bool(state.orchestration_state.get("offline_overlay_detected", False))
+    all_frames_g4 = db.get_frames(pid) if pid else list(state.captured_frames.values())
+    target_assurance = verify_part_target_assurance(
+        project=proj_after_da,
+        frames=all_frames_g4,
+        document_lines=state.document_lines,
+        codescan_verification=da_bb.metadata.get("codescan_verification"),
+        offline_overlay_detected=offline_flag_g4,
+        require_exact_attributes=require_exact_attrs,
+    )
+
+    attr_reconciliation_report: Dict[str, Any] = dict(da_bb.metadata.get("attribute_reconciliation") or {})
+    if (
+        attr_reconcile_enabled
+        and target_assurance.get("has_declared_attributes")
+        and not target_assurance.get("attributes_assured")
+    ):
+        from services.attribute_reconciliation_service import reconcile_part_attributes_from_source_images
+
+        _set_group_status("part_ocr_reproduction", "active", {
+            "percent": 92,
+            "stage": (
+                f"G4.5b · Reconciling {target_assurance.get('mismatched_files_count', 0)} mismatched file(s) "
+                f"from source PNGs until 100% part & file attributes match..."
+            ),
+            "status": "running",
+        })
+        await _broadcast_dag_update("document_assemble")
+
+        attr_reconciliation_report = await asyncio.to_thread(
+            reconcile_part_attributes_from_source_images,
+            pid or None,
+            max_iterations=max_attr_passes,
+            use_vision_ai=escalate_vision_ai,
+            expand_to_all_file_lines_on_stubborn=True,
+            offline_overlay_detected=offline_flag_g4,
+        )
+        if int(attr_reconciliation_report.get("total_lines_updated") or 0) > 0:
+            # Refresh assembled document & CODESCAN verification telemetry after source-image repairs
+            da_bb_refresh = DagBlackboard(
+                project_id=pid,
+                top_line=min_ln or 1,
+                bottom_line=max(state.document_lines.keys(), default=max_ln),
+                total_lines=eff_target_for_da,
+                config={
+                    **da_cfg,
+                    "auto_save_markdown": bool(auto_export_markdown and da_cfg.get("auto_save_markdown", True)),
+                    "max_attribute_reconciliation_passes": 1,
+                    "escalate_mismatches_to_vision_ai": False,
+                },
+            )
+            da_res = await da_node.execute_core(da_bb_refresh)
+            da_bb = da_bb_refresh
+            proj_after_da = (db.get_project(pid) if pid else None) or proj_after_da
+            target_assurance = verify_part_target_assurance(
+                project=proj_after_da,
+                frames=all_frames_g4,
+                document_lines=state.document_lines,
+                codescan_verification=da_bb.metadata.get("codescan_verification"),
+                offline_overlay_detected=offline_flag_g4,
+                require_exact_attributes=require_exact_attrs,
+            )
+
+    part_completed_ok = bool(
+        target_assurance["target_assured"]
+        if (assure_target and target_assurance["effective_target_lines"] > 0)
+        else (
+            bool(da_res.is_complete)
+            and (
+                bool(target_assurance.get("attributes_assured", True))
+                if (require_exact_attrs and target_assurance.get("has_declared_attributes"))
+                else True
+            )
+        )
+    )
+
+    if pid:
+        try:
+            state.save_persisted_state()
+            db.update_project_status(pid, "completed" if part_completed_ok else "active")
+        except Exception:
+            pass
+
     export_rec: Dict[str, Any] = {}
-    if auto_export_markdown and (da_res.is_complete or da_cfg.get("auto_save_markdown", True)):
+    if auto_export_markdown and (part_completed_ok or da_res.is_complete or da_cfg.get("auto_save_markdown", True)):
         try:
             export_rec = state.export_project_markdown_to_disk() or {}
         except Exception as exp_e:
             print(f"[G4 Stitch/Reproduce] export note: {exp_e}")
 
     dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
-    summary_msg = (
-        f"G4 OCR & Reproduce Complete ✔ ({frames_processed} frames · {total_doc_lines:,} lines · "
-        f"{(fmd_res.data or {}).get('detected_files_count', 0)} files verified · {round(dur_ms / 1000.0, 1)}s)"
+    ft_types_list = list(file_type_stitch_report.get("detected_file_types") or [])
+    ft_fixes_cnt = int(file_type_stitch_report.get("total_fixes_applied") or 0)
+    ft_suffix = (
+        f" · Types [{', '.join(ft_types_list[:5])}] ({ft_fixes_cnt} file-type fixes)"
+        if ft_types_list
+        else ""
     )
-    _set_group_status("part_ocr_reproduction", "completed", {
-        "percent": 100,
+    ta_suffix = (
+        f" · Target {target_assurance['max_doc_line']:,}/{target_assurance['effective_target_lines']:,} assured ✔"
+        if target_assurance.get("target_assured")
+        else (
+            f" · Target incomplete ({'; '.join(target_assurance.get('reasons') or [])})"
+            if target_assurance.get("effective_target_lines", 0) > 0
+            else ""
+        )
+    )
+    summary_msg = (
+        f"G4 OCR & File-Type Stitch Complete ✔ ({frames_processed} frames · {total_doc_lines:,} lines · "
+        f"{(fmd_res.data or {}).get('detected_files_count', 0)} files verified{ft_suffix}{ta_suffix} · {round(dur_ms / 1000.0, 1)}s)"
+    )
+    _set_node_state("document_assemble", {
+        "status": "completed" if part_completed_ok else "warning",
+        "is_active": False,
+        "file_type_stitching": file_type_stitch_report,
+        "attribute_reconciliation": attr_reconciliation_report,
+        "target_assurance": target_assurance,
+        "target_assured": bool(target_assurance.get("target_assured")),
+        "attributes_assured": bool(target_assurance.get("attributes_assured", True)),
+        "telemetry_insight": summary_msg,
+        "finished_at": datetime.now().strftime("%H:%M:%S"),
+    })
+    _set_group_status("part_ocr_reproduction", "completed" if part_completed_ok else "warning", {
+        "percent": 100 if part_completed_ok else 95,
         "stage": summary_msg,
-        "status": "completed",
+        "status": "completed" if part_completed_ok else "warning",
     })
     state.dag_state["current_active_node"] = None
+    state.sync_multipart_state_from_alignment(prefer_active_project=True)
     await _broadcast_dag_update("document_assemble")
 
     return {
@@ -1169,11 +1516,179 @@ async def run_decoupled_part_ocr_reproduction_group(
         "project_id": pid,
         "frames_processed": frames_processed,
         "total_document_lines": total_doc_lines,
-        "is_complete": bool(da_res.is_complete),
+        "is_complete": part_completed_ok,
+        "target_assured": bool(target_assurance.get("target_assured")),
+        "attributes_assured": bool(target_assurance.get("attributes_assured", True)),
+        "target_assurance": target_assurance,
+        "attribute_reconciliation": attr_reconciliation_report,
+        "file_type_stitching": file_type_stitch_report,
         "ocr_result": ocr_res,
         "file_marker_result": fmd_res.to_dict(),
         "assemble_result": da_res.to_dict(),
         "export": export_rec,
         "duration_ms": dur_ms,
         "message": summary_msg,
+    }
+
+
+async def run_bundle_all_parts_ocr_and_stitch(
+    *,
+    bundle_id: Optional[str] = None,
+    project_ids: Optional[List[str]] = None,
+    clear_existing: bool = False,
+    auto_export_markdown: bool = True,
+    force_reocr: bool = False,
+    config_overrides: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Runs G4 OCR Scan + File-Type-Specific Line Stitching + Target Assurance across ALL
+    captured parts of a multi-part bundle in strict ascending part order (`Part 1 .. Part N`),
+    skipping any part that has already completed (complete each part once!).
+    """
+    t_start = time.perf_counter()
+    target_projects: List[Dict[str, Any]] = []
+    if project_ids:
+        for pid_i in project_ids:
+            p_rec = db.get_project(str(pid_i))
+            if p_rec:
+                target_projects.append(p_rec)
+    elif bundle_id:
+        target_projects = db.get_bundle_projects(str(bundle_id))
+    else:
+        act = db.get_active_project() or {}
+        if act.get("bundle_id"):
+            target_projects = db.get_bundle_projects(str(act["bundle_id"]))
+        elif act.get("id"):
+            target_projects = [act]
+
+    target_projects.sort(key=lambda p: (int(p.get("part_number") or 999), p.get("created_at") or ""))
+    total_parts = len(target_projects)
+    if total_parts == 0:
+        return {
+            "status": "error",
+            "group": "part_ocr_reproduction",
+            "message": "No bundle part projects found for batch OCR & stitching.",
+            "parts_processed": 0,
+            "parts_skipped_completed": 0,
+            "all_targets_assured": False,
+            "per_part_results": [],
+        }
+
+    per_part_results: List[Dict[str, Any]] = []
+    parts_processed = 0
+    parts_skipped_completed = 0
+    parts_failed = 0
+    all_detected_types: set[str] = set()
+    total_file_type_fixes = 0
+
+    for idx_p, p_row in enumerate(target_projects, start=1):
+        pid = str(p_row.get("id") or "")
+        if not pid or state.is_project_id_deleted(pid) or db.get_project(pid) is None:
+            continue
+        pno = int(p_row.get("part_number") or idx_p)
+        p_fn = str(p_row.get("part_file_name") or p_row.get("name") or pid)
+
+        _set_group_status("part_ocr_reproduction", "active", {
+            "percent": int(((idx_p - 1) / max(1, total_parts)) * 100),
+            "stage": f"G4 Bundle OCR ({idx_p}/{total_parts}): {p_fn} — scanning & file-type stitching...",
+            "current": idx_p,
+            "total": total_parts,
+            "status": "running",
+        })
+        await _broadcast_dag_update("batch_frames_ocr")
+
+        res_p = await run_decoupled_part_ocr_reproduction_group(
+            project_id=pid,
+            clear_existing=clear_existing,
+            auto_export_markdown=auto_export_markdown,
+            config_overrides=config_overrides,
+            force_reocr=force_reocr,
+        )
+        per_part_results.append({
+            "part_number": pno,
+            "project_id": pid,
+            "part_file_name": p_fn,
+            "status": res_p.get("status"),
+            "already_completed": bool(res_p.get("already_completed")),
+            "is_complete": bool(res_p.get("is_complete")),
+            "target_assured": bool(res_p.get("target_assured")),
+            "attributes_assured": bool(res_p.get("attributes_assured", (res_p.get("target_assurance") or {}).get("attributes_assured", True))),
+            "frames_processed": int(res_p.get("frames_processed") or 0),
+            "total_document_lines": int(res_p.get("total_document_lines") or 0),
+            "file_type_stitching": res_p.get("file_type_stitching") or {},
+            "attribute_reconciliation": res_p.get("attribute_reconciliation") or {},
+            "target_assurance": res_p.get("target_assurance") or {},
+            "message": res_p.get("message") or "",
+        })
+        if res_p.get("status") == "cancelled":
+            return {
+                "status": "cancelled",
+                "group": "part_ocr_reproduction",
+                "bundle_id": bundle_id,
+                "parts_processed": parts_processed,
+                "parts_skipped_completed": parts_skipped_completed,
+                "all_targets_assured": False,
+                "per_part_results": per_part_results,
+                "message": "Bundle batch OCR cancelled.",
+            }
+        if res_p.get("already_completed"):
+            parts_skipped_completed += 1
+        elif res_p.get("status") == "success":
+            parts_processed += 1
+        else:
+            parts_failed += 1
+
+        fts = res_p.get("file_type_stitching") or {}
+        for dt in (fts.get("detected_file_types") or []):
+            all_detected_types.add(str(dt))
+        total_file_type_fixes += int(fts.get("total_fixes_applied") or 0)
+
+    all_targets_assured = bool(
+        per_part_results
+        and parts_failed == 0
+        and all(bool(r.get("target_assured") or r.get("is_complete")) for r in per_part_results)
+    )
+    all_attributes_assured = bool(
+        per_part_results
+        and parts_failed == 0
+        and all(bool(r.get("attributes_assured", True)) for r in per_part_results)
+    )
+    total_attribute_repairs = sum(
+        int((r.get("attribute_reconciliation") or {}).get("total_lines_updated") or 0)
+        for r in per_part_results
+    )
+    dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
+    bundle_msg = (
+        f"G4 All-Parts OCR, File-Type Stitch & Attribute Audit Complete ✔ ({parts_processed} scanned, "
+        f"{parts_skipped_completed} already complete, {total_file_type_fixes} file-type fixes, "
+        f"{total_attribute_repairs} source-image attr repair(s) across "
+        f"[{', '.join(sorted(all_detected_types)) or 'markdown'}] · {round(dur_ms / 1000.0, 1)}s)"
+        if (all_targets_assured and all_attributes_assured)
+        else f"G4 All-Parts OCR finished with {parts_failed} error(s) ({parts_processed} scanned, {parts_skipped_completed} skipped, {total_attribute_repairs} source-image attr repair(s))"
+    )
+    _set_group_status("part_ocr_reproduction", "completed" if (all_targets_assured and all_attributes_assured) else "warning", {
+        "percent": 100 if (all_targets_assured and all_attributes_assured) else 90,
+        "stage": bundle_msg,
+        "current": total_parts,
+        "total": total_parts,
+        "status": "completed" if (all_targets_assured and all_attributes_assured) else "warning",
+    })
+    await _broadcast_dag_update("document_assemble")
+
+    return {
+        "status": "success" if parts_failed == 0 else "error",
+        "group": "part_ocr_reproduction",
+        "bundle_id": bundle_id or (target_projects[0].get("bundle_id") if target_projects else None),
+        "total_parts": total_parts,
+        "parts_processed": parts_processed,
+        "parts_skipped_completed": parts_skipped_completed,
+        "parts_failed": parts_failed,
+        "all_targets_assured": all_targets_assured,
+        "all_attributes_100pct_matched": all_attributes_assured,
+        "total_attribute_repairs": total_attribute_repairs,
+        "detected_file_types": sorted(all_detected_types),
+        "total_file_type_fixes": total_file_type_fixes,
+        "per_part_results": per_part_results,
+        "duration_ms": dur_ms,
+        "message": bundle_msg,
     }

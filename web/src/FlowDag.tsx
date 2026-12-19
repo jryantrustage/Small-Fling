@@ -2161,6 +2161,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
                             {Number(partMetadataNodeState.map_frames_captured || 0) > 0
                               ? ` · ${partMetadataNodeState.map_frames_captured}F Map`
                               : ''}
+                            {Number(partMetadataNodeState.ocr_frames_total || 0) > 0
+                              ? ` · OCR ${partMetadataNodeState.ocr_frames_processed || 0}/${partMetadataNodeState.ocr_frames_total}`
+                              : ''}
                             {partMetadataNodeState.total_retries ? ` · ${partMetadataNodeState.total_retries} Retries` : ''}
                           </span>
                         </div>

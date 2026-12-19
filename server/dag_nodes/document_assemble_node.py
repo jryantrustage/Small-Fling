@@ -106,13 +106,17 @@ class DocumentAssembleNode(BaseDagNode):
                 preloaded_frame_ranges=frame_ranges,
                 is_part_complete=bool(is_complete),
             )
-            # If any closed file block has a metric mismatch, run targeted steering-guided rescan from correlated PNG frames
+            # If any closed file block or part attribute has a mismatch, run iterative source-image
+            # reconciliation across ALL mismatched files when part is complete (or bounded 2-file pass mid-loop)
             rescan_info = auto_rescan_mismatched_files_with_steering_guide(
                 cs_res,
                 project_id=blackboard.project_id,
-                max_files_per_pass=2,
+                max_files_per_pass=None if is_complete else 2,
+                max_iterations=int(cfg.get("max_attribute_reconciliation_passes", 5) or 5) if is_complete else 1,
+                use_vision_ai=bool(cfg.get("escalate_mismatches_to_vision_ai", True)) if is_complete else False,
             )
             if rescan_info.get("rescanned_lines", 0) > 0:
+                max_k = max(state.document_lines.keys()) if state.document_lines else max_k
                 doc_lines = []
                 for ln_i in range(1, max_k + 1):
                     val_i = state.document_lines.get(ln_i, "")
@@ -126,6 +130,8 @@ class DocumentAssembleNode(BaseDagNode):
                     preloaded_frame_ranges=frame_ranges,
                     is_part_complete=bool(is_complete),
                 )
+            if isinstance(rescan_info.get("reconciliation_report"), dict):
+                blackboard.metadata["attribute_reconciliation"] = rescan_info["reconciliation_report"]
 
             part_header_metadata = cs_res.get("part_header_metadata", {})
             hierarchical_progress = cs_res.get("hierarchical_progress", {})

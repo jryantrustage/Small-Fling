@@ -1956,11 +1956,24 @@ async def get_codescan_markers_and_metrics_verification(
         True,
         None,
     )
+    from services.attribute_reconciliation_service import evaluate_part_and_files_attributes
+    attr_eval = await asyncio.to_thread(
+        evaluate_part_and_files_attributes,
+        md_lines,
+        project_id=pid,
+        codescan_verification=res,
+    )
     return {
         "status": "ok",
         "project_id": pid,
         "source": source_desc,
         "total_markdown_lines": len(md_lines),
+        "exact_100pct_match": bool(attr_eval.get("exact_100pct_match")),
+        "all_part_attributes_match": bool(attr_eval.get("all_part_attributes_match")),
+        "all_file_attributes_match": bool(attr_eval.get("all_file_attributes_match")),
+        "part_attributes": attr_eval.get("part_attributes") or {},
+        "part_discrepancies": attr_eval.get("part_discrepancies") or [],
+        "missing_indexed_files": attr_eval.get("missing_indexed_files") or [],
         "markers_summary": res["markers_summary"],
         "distinct_metrics_summary": res["distinct_metrics_summary"],
         "repaired_tags_count": len(res["repaired_tags"]),
@@ -1974,6 +1987,49 @@ async def get_codescan_markers_and_metrics_verification(
             for vf in res["vfs_files"]
         ],
     }
+
+
+@router.post("/api/document/reconcile-attributes")
+async def reconcile_part_or_bundle_attributes_endpoint(
+    project_id: Optional[str] = Query(None, description="Optional part project ID"),
+    bundle_id: Optional[str] = Query(None, description="Optional multi-part bundle ID"),
+    all_bundle_parts: bool = Query(False, description="Reconcile every part 1..N in the bundle"),
+    max_iterations: int = Query(5, ge=1, le=12, description="Maximum source-image convergence passes"),
+    use_vision_ai: bool = Query(True, description="Allow escalating stubborn lines to Vision AI (MiniCPM-V / Gemini)"),
+):
+    """
+    Audits EVERY part attribute and EVERY file attribute against `_map.md` and `CODESCAN_FILE_START`,
+    references the original captured source PNG frame(s) whenever any attribute does not precisely match,
+    pinpoints & re-OCRs suspect lines iteratively until 100% matched, and persists all repairs.
+    """
+    from services.attribute_reconciliation_service import (
+        reconcile_bundle_attributes_from_source_images,
+        reconcile_part_attributes_from_source_images,
+    )
+
+    if all_bundle_parts or bundle_id:
+        res = await asyncio.to_thread(
+            reconcile_bundle_attributes_from_source_images,
+            bundle_id=bundle_id,
+            max_iterations=max_iterations,
+            use_vision_ai=use_vision_ai,
+        )
+    else:
+        res = await asyncio.to_thread(
+            reconcile_part_attributes_from_source_images,
+            project_id or state.get_current_project_id(),
+            max_iterations=max_iterations,
+            use_vision_ai=use_vision_ai,
+        )
+
+    try:
+        await state.ws_manager.broadcast({
+            "type": "attribute_reconciliation_completed",
+            "data": {k: v for k, v in res.items() if k != "codescan_verification"},
+        })
+    except Exception:
+        pass
+    return {k: v for k, v in res.items() if k != "codescan_verification"}
 
 
 # ─── GROUND-TRUTH REFERENCE MARKDOWN INGESTION, SCORING & AUTO-HEAL ───────────
