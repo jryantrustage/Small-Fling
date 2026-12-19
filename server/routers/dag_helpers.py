@@ -3773,15 +3773,153 @@ async def run_decoupled_continuous_part_worker(
         payload.get("capture_all_parts_before_ocr", g3_cfg.get("capture_all_parts_before_ocr", True))
     ) and not bool(payload.get("per_part_ocr", False))
     skip_completed = bool(payload.get("skip_completed_parts", g3_cfg.get("skip_completed_parts", True)))
+    max_auto_heal_cycles = max(
+        0,
+        int(payload.get("max_auto_heal_resume_cycles", g3_cfg.get("max_auto_heal_resume_cycles", 3)) or 0),
+    )
 
     bound_pid = project_id or state.get_current_project_id() or ""
     active_serial = await get_active_adb_serial(serial)
+    is_mock_worker = bool(not active_serial or "mock" in str(active_serial).lower())
     state.capture_loop_running = True
     state.orchestration_state["status"] = "RUNNING"
     state.orchestration_state["manual_attention_required"] = False
     state.orchestration_state["halt_reason"] = None
     last_result: Dict[str, Any] = {"status": "idle"}
     was_cancelled = False
+
+    async def _run_part_g3_with_auto_resume(
+        *,
+        target_pid: str,
+        target_disp_id: int,
+        initial_resume_line: Optional[int],
+        cap_payload: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """
+        Runs G3 (`execute_dag_group_capture_alignment`) for a part with bounded automatic
+        Heal & Resume whenever a recoverable mid-part interruption halts capture before EOF
+        (e.g. `G3 Target Line Gate BLOCKED`, `viewport_stall`, `consecutive_duplicate_viewport`).
+        Never bypasses user stop, project deletion, or Teams PIN 2992 lockout protection.
+        """
+        cur_resume_ln = initial_resume_line
+        zero_progress_heals = 0
+        total_heals = 0
+        max_total_heals = max(max_auto_heal_cycles * 3, 6) if max_auto_heal_cycles > 0 else 0
+        non_recoverable_reasons = ("stopped_by_user", "project_deleted", "teams_pin_lockout_protected")
+
+        while True:
+            eff_pid_loop = target_pid or state.get_current_project_id() or ""
+            prev_frames_loop = (
+                db.get_frames(eff_pid_loop) if eff_pid_loop else list(state.captured_frames.values())
+            )
+            prev_frontier_loop = max((int(f.get("bottom_line") or 0) for f in prev_frames_loop), default=0)
+
+            cap_res = await execute_dag_group_capture_alignment(
+                serial=active_serial,
+                project_id=eff_pid_loop or None,
+                display_id=target_disp_id,
+                resume_from_line=cur_resume_ln,
+                payload=cap_payload,
+            )
+            cur_resume_ln = None
+            if total_heals > 0:
+                cap_res["auto_heal_resume_cycles"] = total_heals
+
+            if cap_res.get("status") == "success" or not state.capture_loop_running:
+                return cap_res
+            if (
+                cap_res.get("status") in ("cancelled", "stopped")
+                or cap_res.get("lockout_protected")
+                or cap_res.get("stop_reason") in non_recoverable_reasons
+                or (eff_pid_loop and (state.is_project_id_deleted(eff_pid_loop) or db.get_project(eff_pid_loop) is None))
+            ):
+                return cap_res
+
+            new_frames_loop = (
+                db.get_frames(eff_pid_loop) if eff_pid_loop else list(state.captured_frames.values())
+            )
+            new_frontier_loop = max(
+                int((cap_res.get("target_assurance") or {}).get("max_frame_bottom") or 0),
+                max((int(f.get("bottom_line") or 0) for f in new_frames_loop), default=0),
+            )
+            if new_frontier_loop > prev_frontier_loop:
+                zero_progress_heals = 0
+            else:
+                zero_progress_heals += 1
+
+            if max_auto_heal_cycles <= 0 or zero_progress_heals > max_auto_heal_cycles or total_heals >= max_total_heals:
+                return cap_res
+
+            total_heals += 1
+            halt_diag = cap_res.get("error") or cap_res.get("message") or cap_res.get("stop_reason") or "G3 interrupted before EOF"
+            ahr_msg = (
+                f"🔄 G3 Auto Heal & Resume ({total_heals}/{max_total_heals}) at frontier Ln {new_frontier_loop:,} "
+                f"after recoverable halt: {halt_diag}"
+            )
+            state.latest_telemetry["status_message"] = ahr_msg
+            try:
+                state.record_diagnostics_trace_event(
+                    event_type="LOOP_AUTO_HEAL_AND_RESUME",
+                    node_id="verification_trigger",
+                    target_top_line=max(1, new_frontier_loop + 1),
+                    reason=ahr_msg,
+                    recovery_action="Running automatic viewport heal + frontier realignment and resuming G3 capture to EOF",
+                )
+            except Exception:
+                pass
+            await emit_dag_telemetry_event(
+                category="SYSTEM",
+                message=ahr_msg,
+                dag="part_capture_alignment",
+                node_id="verification_trigger",
+                serial=active_serial,
+            )
+
+            if not is_mock_worker:
+                try:
+                    await auto_fix_viewport(active_serial, target_disp_id)
+                except Exception as af_e:
+                    print(f"[DecoupledWorker] Auto Heal autofix-viewport note: {af_e}")
+                heal_fn = _get_orch_attr("auto_heal_pipeline_environment", auto_heal_pipeline_environment)
+                try:
+                    heal_out = await heal_fn(active_serial, target_disp_id, "verification_trigger")
+                    if isinstance(heal_out, dict) and heal_out.get("lockout_protected"):
+                        return {
+                            **cap_res,
+                            "status": "error",
+                            "lockout_protected": True,
+                            "stop_reason": "teams_pin_lockout_protected",
+                            "error": heal_out.get("message") or "Teams PIN lockout guard halted Auto Heal & Resume",
+                            "auto_heal_resume_cycles": total_heals,
+                        }
+                except Exception as ah_e:
+                    print(f"[DecoupledWorker] Auto Heal env note: {ah_e}")
+
+            try:
+                state.prune_regressed_frames()
+            except Exception:
+                pass
+            try:
+                state.sync_resume_frontier_state()
+            except Exception:
+                pass
+            try:
+                await align_viewport_for_auto_resume(serial=active_serial, disp_id=target_disp_id)
+            except Exception as al_e:
+                print(f"[DecoupledWorker] Auto Heal align note: {al_e}")
+
+            state.orchestration_state["manual_attention_required"] = False
+            state.orchestration_state["halt_reason"] = None
+            await state.ws_manager.broadcast({
+                "type": "capture_loop_status",
+                "running": True,
+                "auto_healed_and_resumed": True,
+                "auto_heal_cycle": total_heals,
+                "dag": state.dag_state,
+                "telemetry": state.latest_telemetry,
+            })
+            if not is_mock_worker:
+                await asyncio.sleep(0.25)
 
     with state.track_project_task("decoupled_capture_loop", project_id=bound_pid or None):
         try:
@@ -3928,18 +4066,17 @@ async def run_decoupled_continuous_part_worker(
                         )
                         resume_from_line = None
 
-                    # Run G3 Capture ONLY (defer G4 OCR until all parts 1..N are captured!)
+                    # Run G3 Capture ONLY (defer G4 OCR until all parts 1..N are captured!), with bounded Auto Heal & Resume
                     cap_only_payload = {
                         **payload,
                         "capture_only": True,
                         "auto_handoff_to_ocr_group": False,
                     }
-                    part_cap_res = await execute_dag_group_capture_alignment(
-                        serial=active_serial,
-                        project_id=part_pid or state.get_current_project_id(),
-                        display_id=disp_id,
-                        resume_from_line=resume_from_line,
-                        payload=cap_only_payload,
+                    part_cap_res = await _run_part_g3_with_auto_resume(
+                        target_pid=part_pid or state.get_current_project_id() or "",
+                        target_disp_id=disp_id,
+                        initial_resume_line=resume_from_line,
+                        cap_payload=cap_only_payload,
                     )
                     resume_from_line = None
                     capture_stage_results.append({
@@ -4048,12 +4185,11 @@ async def run_decoupled_continuous_part_worker(
                         )
                         resume_from_line = None
 
-                    last_result = await execute_dag_group_capture_alignment(
-                        serial=active_serial,
-                        project_id=project_id or state.get_current_project_id(),
-                        display_id=disp_id,
-                        resume_from_line=resume_from_line,
-                        payload=payload,
+                    last_result = await _run_part_g3_with_auto_resume(
+                        target_pid=project_id or state.get_current_project_id() or "",
+                        target_disp_id=disp_id,
+                        initial_resume_line=resume_from_line,
+                        cap_payload=payload,
                     )
                     resume_from_line = None
 

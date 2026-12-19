@@ -163,7 +163,28 @@ class FileMarkerDetectNode(BaseDagNode):
         active_proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
         mp_state = dict(getattr(state, "multipart_bundle_state", {}) or {})
         diag_trace = dict(getattr(state, "project_diagnostics_trace", {}) or {})
-        part_drv = dict(diag_trace.get("part_metadata_driver") or {})
+        raw_part_drv = dict(diag_trace.get("part_metadata_driver") or {})
+        eff_pid_s = str(pid or active_proj.get("id") or "").strip()
+        proj_bid_s = str(active_proj.get("bundle_id") or "").strip()
+        proj_pno_i = int(active_proj.get("part_number") or 0)
+        diag_pid_s = str(diag_trace.get("project_id") or "").strip()
+        drv_bid_s = str(raw_part_drv.get("bundle_id") or "").strip()
+        drv_pno_i = int(raw_part_drv.get("part_number") or 0)
+        part_drv_matches = bool(
+            raw_part_drv
+            and (
+                (not eff_pid_s)
+                or (
+                    ((not diag_pid_s) or diag_pid_s == eff_pid_s)
+                    and ((not drv_bid_s) or (proj_bid_s and drv_bid_s == proj_bid_s))
+                    and ((not proj_pno_i) or drv_pno_i in (0, proj_pno_i))
+                )
+            )
+        )
+        part_drv = raw_part_drv if part_drv_matches else {}
+        mp_bid_s = str(mp_state.get("bundle_id") or "").strip()
+        if eff_pid_s and mp_bid_s and mp_bid_s != proj_bid_s:
+            mp_state = {}
 
         part_number = int(
             payload.get("part_number")

@@ -40,6 +40,7 @@ def analyze_word_wrap_frame(
     bottom_wrapped_extra_rows: int = 0,
     prev_img_bgr: Optional[np.ndarray] = None,
     require_visual_forward_progress: bool = True,
+    frontier_regressed: bool = False,
 ) -> Dict[str, Any]:
     """
     Pure analysis helper classifying whether a frame is:
@@ -58,9 +59,17 @@ def analyze_word_wrap_frame(
     body_lum = float(np.mean(body_crop)) if body_crop.size > 0 else 0.0
     body_std = float(np.std(body_crop)) if body_crop.size > 0 else 0.0
 
+    # If gutter_eval flagged a monotonic frontier regression (e.g. a 0-gutter dark wrapped page
+    # whose fallback probe hallucinated Ln 1..25 while frontier is at Ln 16,734), discard those
+    # untrusted gutter numbers so we NEVER short-circuit the fast path or mislabel the frame!
+    if frontier_regressed:
+        gutter_top = 0
+        gutter_bottom = 0
+
     # Fast path: healthy guttered page with no bottom wrap -> 0ms overhead!
     if (
-        gutter_top > 0
+        not frontier_regressed
+        and gutter_top > 0
         and gutter_bottom >= gutter_top
         and bottom_wrapped_extra_rows <= 0
         and not prev_char_track_mode
@@ -265,6 +274,8 @@ class PartWrapAlignNode(BaseDagNode):
             or max(0, (state.get_next_expected_top_line(exclude_frame_id=blackboard.frame_id) or 1) - 1)
         )
         extra_rows = int(blackboard.metadata.get("bottom_wrapped_extra_rows") or payload.get("bottom_wrapped_extra_rows") or 0)
+        gutter_eval_meta = blackboard.metadata.get("gutter_eval") if isinstance(blackboard.metadata.get("gutter_eval"), dict) else {}
+        frontier_reg = bool(gutter_eval_meta.get("frontier_regressed") or payload.get("frontier_regressed"))
 
         res = await asyncio.to_thread(
             analyze_word_wrap_frame,
@@ -281,6 +292,7 @@ class PartWrapAlignNode(BaseDagNode):
             bottom_wrapped_extra_rows=extra_rows,
             prev_img_bgr=blackboard.metadata.get("prev_frame_bgr"),
             require_visual_forward_progress=bool(cfg.get("require_visual_forward_progress", True)),
+            frontier_regressed=frontier_reg,
         )
 
         dur_ms = max(1, int((time.perf_counter() - t0) * 1000))

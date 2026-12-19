@@ -127,7 +127,12 @@ def evaluate_gutter_continuity(
 
     if cur_top <= 0 or eff_bot < cur_top:
         needs_wrap_check = True
-    elif enforce_monotonic_frontier and has_existing_frames and frontier_line >= 25 and cur_top <= 15:
+    elif (
+        enforce_monotonic_frontier
+        and has_existing_frames
+        and frontier_line >= 25
+        and (cur_top <= 15 or cur_top < frontier_line - 50)
+    ):
         frontier_regressed = True
         needs_wrap_check = True
     elif frontier_line > 0 and cur_top > frontier_line + 1:

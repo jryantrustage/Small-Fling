@@ -234,7 +234,8 @@ async def run_decoupled_part_capture_group(
     )
     surgical_gap_fill = bool(vt_cfg.get("surgical_gap_fill_enabled", True))
     suppress_ime_upfront = bool(grp_cfg.get("suppress_ime_once_upfront", True))
-    dup_mad_thresh = float(fa_cfg.get("duplicate_mad_threshold", 2.2) or 2.2)
+    max_inline_recoveries = max(0, int(grp_cfg.get("max_auto_heal_resume_cycles", 3) or 0))
+    dup_mad_thresh = float(fa_cfg.get("duplicate_mad_threshold", 0.6) or 0.6)
     settle_ms_capture = float(fa_cfg.get("settle_delay_ms", 40) or 40)
     dismiss_modals = bool(fa_cfg.get("dismiss_mini_modals", True))
     max_rep_attempts = max(1, int(pga_cfg.get("max_reposition_attempts", 8) or 8))
@@ -360,6 +361,8 @@ async def run_decoupled_part_capture_group(
     wrapped_pages_captured = 0
     consecutive_dup_pages = 0
     stalls = 0
+    inline_recovery_attempts = 0
+    last_saved_top = 0
     offline_overlay_detected = False
     eof_reached = False
     stop_reason = ""
@@ -368,7 +371,7 @@ async def run_decoupled_part_capture_group(
     char_track_mode = bool(state.orchestration_state.get("character_tracking_mode", False))
     char_track_line = int(state.orchestration_state.get("character_tracking_line") or frontier_line or 0)
     visible_visual_rows = max(16, min(28, int(state.orchestration_state.get("viewport_lines") or 23)))
-    caret_pos = "top" if frontier_line == 0 else "bottom"
+    caret_pos = "top" if frontier_line == 0 else "unknown"
     prev_probe: Dict[str, Any] = {}
     last_recorded_img: Optional[np.ndarray] = None
     last_arrow_count = 0
@@ -473,6 +476,84 @@ async def run_decoupled_part_capture_group(
         except Exception:
             pass
 
+    async def _recover_mid_part_position(reason_tag: str) -> bool:
+        """
+        Bounded inline recovery when a transient stall, focus loss, duplicate viewport,
+        or frontier regression interrupts G3 capture well before `target_total_lines`.
+        Re-focuses the editor, checks Teams auth (respecting 1-attempt PIN 2992 breaker),
+        navigates directly back to the active frontier, and resumes capture seamlessly!
+        """
+        nonlocal inline_recovery_attempts, consecutive_dup_pages, stalls, caret_pos
+        nonlocal prev_probe, last_recorded_img, lockout_protected, char_track_mode, char_track_line
+        if is_mock or lockout_protected or max_inline_recoveries <= 0:
+            return False
+        if inline_recovery_attempts >= max_inline_recoveries:
+            return False
+        if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+            return False
+        if getattr(state, "capture_loop_running", True) is False:
+            return False
+
+        inline_recovery_attempts += 1
+        rec_target = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
+        actions_log.append(
+            f"[G3 Inline Recovery {inline_recovery_attempts}/{max_inline_recoveries}] "
+            f"Recovering from {reason_tag} at frontier Ln {frontier_line:,} -> target Ln {rec_target:,}"
+        )
+        try:
+            await dismiss_keyboard(ser, valid_disp_id)
+        except Exception:
+            pass
+        rec_snap, rec_img, rec_locked = await _capture_clean_frame()
+        if rec_locked:
+            lockout_protected = True
+            return False
+        await _tap_inner_editor(rec_img)
+        try:
+            nav_rec = await navigate_to_target_top_line(
+                target_top=rec_target,
+                serial=ser,
+                display_id=valid_disp_id,
+                lines_per_page=visible_visual_rows,
+                use_page_keys=True,
+                max_attempts=10,
+                caller_node="part_gutter_align",
+            )
+            nav_snap = nav_rec.get("snapshot_bytes")
+            if nav_snap and len(nav_snap) >= 1500:
+                nav_im = cv2.imdecode(np.frombuffer(nav_snap, np.uint8), cv2.IMREAD_COLOR)
+                if nav_im is not None:
+                    temp_probe_path.write_bytes(nav_snap)
+                    rec_probe = await asyncio.to_thread(
+                        probe_map_gutter_bounds_fast,
+                        str(temp_probe_path),
+                        0,
+                        "",
+                        f"g3_rec_{inline_recovery_attempts}",
+                        0,
+                    )
+                    if rec_probe.get("ok"):
+                        prev_probe = rec_probe
+                        last_recorded_img = nav_im
+                        caret_pos = str(rec_probe.get("caret_zone") or "top")
+                        char_track_mode = False
+                        char_track_line = 0
+                        consecutive_dup_pages = 0
+                        stalls = 0
+                        actions_log.append(
+                            f"[G3 Inline Recovery {inline_recovery_attempts}/{max_inline_recoveries}] "
+                            f"Realigned to L{rec_probe.get('top_line')}..L{rec_probe.get('bottom_line')} — continuing capture"
+                        )
+                        return True
+        except Exception as rec_e:
+            actions_log.append(f"[G3 Inline Recovery] Re-align note: {rec_e}")
+        # Even if navigate_to_target_top_line didn't return a probed snapshot, clear transient counters
+        # and try stepping forward once more before giving up.
+        consecutive_dup_pages = 0
+        stalls = 0
+        caret_pos = "middle"
+        return True
+
     eff_max_pages = max(1, int(max_pages or 2000))
     if target_total_lines > 0:
         eff_max_pages = min(eff_max_pages, max(30, int(target_total_lines // 6) + 80))
@@ -514,8 +595,10 @@ async def run_decoupled_part_capture_group(
                 c_idx = prev_probe.get("caret_row_idx")
                 if c_idx is not None:
                     traverse_down = max(0, (visible_visual_rows - 1) - int(c_idx))
-                elif caret_pos == "bottom":
+                elif caret_pos in ("bottom", "unknown"):
                     traverse_down = 0
+                elif caret_pos == "middle":
+                    traverse_down = max(1, visible_visual_rows // 2)
                 else:
                     traverse_down = max(0, visible_visual_rows - 1)
                 down_arrows = max(1, min(65, vis_scroll + traverse_down))
@@ -528,7 +611,7 @@ async def run_decoupled_part_capture_group(
                 stop_reason = "teams_pin_lockout_protected"
                 break
 
-            # Stall recovery: check orange outer focus ring & inner-editor tap before declaring EOF/stall
+            # Stall recovery: check orange outer focus ring & caret traversal before tapping inner editor!
             if not vp_changed and snap and cur_img is not None:
                 if target_total_lines > 0 and not char_track_mode and frontier_line >= target_total_lines - 4:
                     off_chk = detect_offline_editor_overlay(snap, use_ocr=True)
@@ -553,13 +636,34 @@ async def run_decoupled_part_capture_group(
 
                 if not is_mock:
                     fr_chk = detect_editor_outer_focus_ring_cv(cur_img)
-                    if fr_chk.get("detected"):
-                        actions_log.append("[G3 Flip Page] Orange outer focus ring detected — tapping inner editor")
-                    await _tap_inner_editor(cur_img)
-                    await _dispatch_arrows(wrap_stride if char_track_mode else max(12, visible_visual_rows))
-                    snap2, img2, moved2 = await _wait_for_viewport_settle(last_recorded_img)
-                    if snap2 and img2 is not None and moved2:
-                        snap, cur_img, vp_changed = snap2, img2, True
+                    has_outer_ring = bool(fr_chk.get("detected"))
+                    extra_step = wrap_stride if char_track_mode else max(12, visible_visual_rows)
+                    # If no orange outer focus ring and caret position was unknown/unseen, the first
+                    # burst likely walked the caret from top->bottom without scrolling. Send a fast
+                    # extra down-arrow burst BEFORE tapping inner editor (avoids 3-5s IME/tap cycle!).
+                    if not has_outer_ring and prev_probe.get("caret_row_idx") is None:
+                        await _dispatch_arrows(extra_step)
+                        last_arrow_count += extra_step
+                        snap2, img2, moved2 = await _wait_for_viewport_settle(last_recorded_img)
+                        if lockout_protected:
+                            stop_reason = "teams_pin_lockout_protected"
+                            break
+                        if snap2 and img2 is not None and moved2:
+                            snap, cur_img, vp_changed = snap2, img2, True
+
+                    if not vp_changed:
+                        if has_outer_ring:
+                            actions_log.append("[G3 Flip Page] Orange outer focus ring detected — tapping inner editor")
+                        await _tap_inner_editor(cur_img)
+                        caret_pos = "middle"
+                        await _dispatch_arrows(extra_step)
+                        last_arrow_count += extra_step
+                        snap2, img2, moved2 = await _wait_for_viewport_settle(last_recorded_img)
+                        if lockout_protected:
+                            stop_reason = "teams_pin_lockout_protected"
+                            break
+                        if snap2 and img2 is not None and moved2:
+                            snap, cur_img, vp_changed = snap2, img2, True
 
             if not vp_changed:
                 stalls += 1
@@ -567,8 +671,10 @@ async def run_decoupled_part_capture_group(
                     if target_total_lines > 0 and frontier_line >= target_total_lines - 4:
                         eof_reached = True
                         stop_reason = "offline_or_physical_eof_stall"
-                    else:
-                        stop_reason = "viewport_stall"
+                        break
+                    if await _recover_mid_part_position("viewport_stall"):
+                        continue
+                    stop_reason = "viewport_stall"
                     break
                 continue
             else:
@@ -578,46 +684,107 @@ async def run_decoupled_part_capture_group(
             _set_node_state("arrow_down", {
                 "status": "completed",
                 "is_active": False,
-                "arrow_count": down_arrows,
-                "step_count": down_arrows,
+                "arrow_count": last_arrow_count,
+                "step_count": last_arrow_count,
                 "character_tracking_mode": char_track_mode,
                 "reached": True,
                 "advanced": True,
-                "telemetry_insight": f"Flipped page ({down_arrows} arrows · {'CharTrack' if char_track_mode else f'frontier Ln {frontier_line}'})",
+                "telemetry_insight": f"Flipped page ({last_arrow_count} arrows · {'CharTrack' if char_track_mode else f'frontier Ln {frontier_line}'})",
             })
 
         if not snap or cur_img is None:
             stalls += 1
             if stalls >= 3:
+                if target_total_lines > 0 and frontier_line < target_total_lines - 4:
+                    if await _recover_mid_part_position("empty_screenshot_stall"):
+                        continue
                 stop_reason = "empty_screenshot_stall"
                 break
             continue
 
         # ── DUPLICATE HASH / BODY MAD GUARD (Inside Image Capture) ──
+        # Sparse repetitive code/JSON screens (e.g. ~94% dark background US-States arrays) can have
+        # low whole-body MAD (~1.8–2.4) even while 20,000+ pixels across 22 rows actually scrolled!
+        # Therefore:
+        #   1) Never flag a frame as duplicate purely from `body_mad < dup_mad_thresh` when
+        #      `editor_viewport_changed` already verified multi-row visual movement.
+        #   2) Even when `vp_hash` collides (e.g. identical repeated JSON blocks) or `body_mad` is
+        #      near-zero, verify via fast gutter probe whether line numbers actually advanced before
+        #      EVER skipping or halting with `consecutive_duplicate_viewport`!
         content_hash = hashlib.sha256(snap).hexdigest()
         vp_hash = compute_editor_viewport_hash(cur_img)
         body_mad = _compute_body_mad(last_recorded_img, cur_img)
-        is_dup = bool(
-            step_iter > 1
+        vp_diff_changed, vp_diff_meta = (
+            editor_viewport_changed(last_recorded_img, cur_img)
+            if (step_iter > 1 and last_recorded_img is not None)
+            else (True, {"changed": True, "diff_px": 0, "changed_rows": 0})
+        )
+        hash_seen = bool(vp_hash and vp_hash in seen_vp_hashes)
+        mad_static = bool(
+            body_mad is not None
             and (
-                (vp_hash and vp_hash in seen_vp_hashes)
-                or (body_mad is not None and body_mad < dup_mad_thresh)
+                (body_mad < dup_mad_thresh and not vp_diff_changed)
+                or body_mad < 0.35
             )
         )
+        is_dup_candidate = bool(step_iter > 1 and (hash_seen or mad_static))
+        pre_probe_for_step2: Optional[Dict[str, Any]] = None
+        is_dup = False
+        if is_dup_candidate:
+            temp_probe_path.write_bytes(snap)
+            dup_probe = await asyncio.to_thread(
+                probe_map_gutter_bounds_fast,
+                str(temp_probe_path),
+                0,
+                "",
+                f"g3_dupchk_{step_iter}",
+                step_iter,
+            )
+            dp_top = int(dup_probe.get("top_line") or 0)
+            dp_sbot = int(dup_probe.get("safe_bottom_line") or dup_probe.get("bottom_line") or 0)
+            dp_bot = int(dup_probe.get("bottom_line") or dp_sbot)
+            gutter_advanced = bool(
+                (dp_bot > frontier_line and dp_top > 0)
+                or (
+                    dp_top > 0
+                    and dp_bot >= dp_top
+                    and dp_top > last_saved_top
+                    and (dp_top, dp_bot) not in seen_line_ranges
+                )
+            )
+            wrap_dark_moved = bool(
+                dup_probe.get("is_zero_gutter_dark_editor")
+                and vp_diff_changed
+            )
+            if gutter_advanced or wrap_dark_moved:
+                pre_probe_for_step2 = dup_probe
+                is_dup = False
+                actions_log.append(
+                    f"[G3 Dup Guard] Cleared false duplicate candidate "
+                    f"(mad={round(body_mad, 3) if body_mad is not None else None}, hash_seen={hash_seen}, "
+                    f"diff_px={vp_diff_meta.get('diff_px')}) — gutter advanced to L{dp_top}..L{dp_bot}"
+                )
+            else:
+                is_dup = True
+
         if is_dup:
             duplicates_skipped += 1
             consecutive_dup_pages += 1
-            if (target_total_lines > 0 and frontier_line >= target_total_lines - 4) or consecutive_dup_pages >= 2:
-                if target_total_lines > 0 and frontier_line >= target_total_lines - 4:
-                    eof_reached = True
-                    stop_reason = "duplicate_at_eof"
-                else:
-                    stop_reason = "consecutive_duplicate_viewport"
+            if target_total_lines > 0 and frontier_line >= target_total_lines - 4:
+                eof_reached = True
+                stop_reason = "duplicate_at_eof"
+                break
+            if consecutive_dup_pages >= 2:
+                if target_total_lines <= 0 or frontier_line < target_total_lines - 4:
+                    if await _recover_mid_part_position("consecutive_duplicate_viewport"):
+                        continue
+                stop_reason = "consecutive_duplicate_viewport"
                 break
             continue
         consecutive_dup_pages = 0
 
-        temp_probe_path.write_bytes(snap)
+        if pre_probe_for_step2 is None:
+            temp_probe_path.write_bytes(snap)
         _set_node_state("frame_acquire", {
             "status": "completed",
             "is_active": False,
@@ -629,14 +796,17 @@ async def run_decoupled_part_capture_group(
         # ── STEP 2: GUTTER ALIGNMENT (`part_gutter_align`) ──
         state.dag_state["current_active_node"] = "part_gutter_align"
         _set_node_state("part_gutter_align", {"status": "active", "is_active": True})
-        cur_probe = await asyncio.to_thread(
-            probe_map_gutter_bounds_fast,
-            str(temp_probe_path),
-            1 if (step_iter == 1 and frontier_line == 0) else 0,
-            "",
-            f"g3_pg{step_iter}",
-            step_iter,
-        )
+        if pre_probe_for_step2 is not None:
+            cur_probe = pre_probe_for_step2
+        else:
+            cur_probe = await asyncio.to_thread(
+                probe_map_gutter_bounds_fast,
+                str(temp_probe_path),
+                1 if (step_iter == 1 and frontier_line == 0) else 0,
+                "",
+                f"g3_pg{step_iter}",
+                step_iter,
+            )
         cur_top = int(cur_probe.get("top_line") or 0)
         cur_safe_bot = int(cur_probe.get("safe_bottom_line") or cur_probe.get("bottom_line") or 0)
         cur_bot = int(cur_probe.get("bottom_line") or cur_safe_bot)
@@ -740,7 +910,15 @@ async def run_decoupled_part_capture_group(
         # ── STEP 3: WORD-WRAP ALIGNMENT (`part_wrap_align`) ──
         is_wrap_cont = False
         bottom_wrapped_extra = int(cur_probe.get("bottom_wrapped_extra_rows") or 0)
-        if wrap_enabled and (cur_top <= 0 or g_eval["needs_wrap_check"] or char_track_mode or bottom_wrapped_extra > 0):
+        is_zero_gutter_dark = bool(cur_probe.get("is_zero_gutter_dark_editor"))
+        if wrap_enabled and (
+            cur_top <= 0
+            or is_zero_gutter_dark
+            or g_eval["needs_wrap_check"]
+            or g_eval["frontier_regressed"]
+            or char_track_mode
+            or bottom_wrapped_extra > 0
+        ):
             state.dag_state["current_active_node"] = "part_wrap_align"
             _set_node_state("part_wrap_align", {"status": "active", "is_active": True})
             wrap_res = await asyncio.to_thread(
@@ -758,6 +936,7 @@ async def run_decoupled_part_capture_group(
                 bottom_wrapped_extra_rows=bottom_wrapped_extra,
                 prev_img_bgr=last_recorded_img,
                 require_visual_forward_progress=req_wrap_prog,
+                frontier_regressed=bool(g_eval.get("frontier_regressed")),
             )
             if wrap_res.get("bright_non_editor_rejected"):
                 char_track_mode = False
@@ -809,6 +988,21 @@ async def run_decoupled_part_capture_group(
                 "character_tracking_mode": False,
                 "telemetry_insight": f"Normal gutter page L{cur_top}–L{cur_bot}",
             })
+
+        # Monotonic frontier regression guard: NEVER save a bogus low-line frame (e.g. Ln 1..25)
+        # when frontier is already deep in the file and Word-Wrap Alignment did not confirm a wrap continuation!
+        if g_eval.get("frontier_regressed") and not is_wrap_cont:
+            actions_log.append(
+                f"[G3 Frontier Guard] Rejected regressed non-wrap frame L{cur_top}..L{cur_bot} behind frontier Ln {frontier_line}"
+            )
+            if await _recover_mid_part_position("frontier_regression"):
+                continue
+            duplicates_skipped += 1
+            consecutive_dup_pages += 1
+            if consecutive_dup_pages >= 2:
+                stop_reason = "frontier_regression_stall"
+                break
+            continue
 
         # Fallback bounds if probe couldn't read digits on mock/unusual frame
         if cur_top <= 0:
@@ -878,15 +1072,19 @@ async def run_decoupled_part_capture_group(
 
         if vp_hash:
             seen_vp_hashes.add(vp_hash)
+        prev_frontier_before_save = frontier_line
         if not is_wrap_cont and cur_top > 0 and cur_bot >= cur_top:
             seen_line_ranges.add((cur_top, cur_bot))
             covered_lines.update(range(cur_top, cur_bot + 1))
+            last_saved_top = cur_top
             if cur_safe_bot > frontier_line:
                 frontier_line = cur_safe_bot
             elif cur_bot > frontier_line:
                 frontier_line = cur_bot
         elif is_wrap_cont and cur_top > 0:
             covered_lines.add(cur_top)
+        if frontier_line > prev_frontier_before_save:
+            inline_recovery_attempts = 0
 
         if int(cur_probe.get("visible_visual_rows") or 0) >= 12:
             visible_visual_rows = max(16, min(28, int(cur_probe["visible_visual_rows"])))
@@ -965,7 +1163,16 @@ async def run_decoupled_part_capture_group(
         and gap_audit["gap_count"] > 0
         and len(all_part_frames) > 0
     ):
+        max_surgical_span = max(60, visible_visual_rows * 3)
         for g_lo, g_hi in list(gap_audit["gap_ranges"])[:20]:
+            # Skip massive trailing tail gaps (e.g. early halt at 79% leaving 4,000+ lines) —
+            # single-page surgical fill cannot close a multi-thousand-line tail; let auto-resume
+            # loop seamlessly from `frontier_line` to EOF without wasting 12s per futile jump!
+            if (g_hi - g_lo + 1) > max_surgical_span and not eof_reached:
+                actions_log.append(
+                    f"[G3 Verify Gate] Deferring large trailing gap L{g_lo}..L{g_hi} ({g_hi - g_lo + 1} lines) to auto-resume loop"
+                )
+                continue
             fill_target = max(1, g_lo - 1)
             try:
                 nav_f = await navigate_to_target_top_line(

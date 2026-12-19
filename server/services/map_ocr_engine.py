@@ -365,11 +365,12 @@ def detect_editor_caret_row(
         return {"detected": False, "caret_row_idx": None, "caret_zone": None, "caret_y": None}
 
     min_h = max(15, int(round(19 * scale_y)))
+    min_h_bottom_clipped = max(10, int(round(11 * scale_y)))
     sat = sub.max(axis=2).astype(np.int16) - sub.min(axis=2).astype(np.int16)
     lum = sub.mean(axis=2)
     caret_mask = (sat <= 4) & (lum >= 135)
     col_counts = caret_mask.sum(axis=0)
-    cand_cols = np.where(col_counts >= min_h)[0]
+    cand_cols = np.where(col_counts >= min_h_bottom_clipped)[0]
     if len(cand_cols) == 0:
         return {"detected": False, "caret_row_idx": None, "caret_zone": None, "caret_y": None}
 
@@ -385,12 +386,13 @@ def detect_editor_caret_row(
             g0 = prev = ci
     groups.append((g0, prev))
 
+    sub_h = sub.shape[0]
     for c1, c2 in groups:
         if (c2 - c1 + 1) > 2:
             continue
         col_mask = caret_mask[:, c1 : c2 + 1].any(axis=1)
         ys = np.where(col_mask)[0]
-        if len(ys) < min_h:
+        if len(ys) < min_h_bottom_clipped:
             continue
         run_s = run_e = best_s = best_e = int(ys[0])
         for y in ys[1:]:
@@ -403,7 +405,10 @@ def detect_editor_caret_row(
                 run_s = run_e = yi
         if (run_e - run_s) > (best_e - best_s):
             best_s, best_e = run_s, run_e
-        if (best_e - best_s + 1) >= min_h:
+        run_len = best_e - best_s + 1
+        touches_bottom = best_e >= max(0, sub_h - int(round(10 * scale_y)))
+        req_len = min_h_bottom_clipped if touches_bottom else min_h
+        if run_len >= req_len:
             bar_lums = lum[best_s : best_e + 1, c1 : c2 + 1]
             if float(np.std(bar_lums)) < 7.5:
                 abs_cy = body_y1 + 0.5 * (best_s + best_e)
@@ -455,15 +460,37 @@ def _detect_monochrome_wide_offline_pill(
         )
         # Orange/green/blue JSON syntax text has sat >= 35; neutral dark-gray Offline pill has sat <= 12
         neutral_fg = (sat <= 12) & (diff >= 16)
+        neutral_fill = (sat <= 12) & (diff >= 10)
         colored_fg = (sat >= 24) & (diff >= 22)
         neutral_cnt = int(np.count_nonzero(neutral_fg))
+        neutral_cols = int(np.count_nonzero(neutral_fg.any(axis=0)))
+        neutral_fill_cnt = int(np.count_nonzero(neutral_fill))
+        neutral_fill_cols = int(np.count_nonzero(neutral_fill.any(axis=0)))
         colored_cnt = int(np.count_nonzero(colored_fg))
+
+        # High-confidence red-slashed Offline cloud icon check in left pill box (x=24..x_code_start)
+        # Disambiguates genuine Teams Offline pill even when wrapped orange JSON sits right beside it!
+        left_x1 = max(0, int(round(24 * scale_y)))
+        left_y1 = max(0, h - int(round(136 * scale_y)))
+        left_y2 = min(h, h - int(round(94 * scale_y)))
+        left_roi = img_bgr[left_y1:left_y2, left_x1:max(left_x1 + 4, x_code_start)]
+        red_slash_cnt = 0
+        if left_roi.size > 0:
+            r_ch = left_roi[:, :, 2].astype(np.int16)
+            b_ch = left_roi[:, :, 0].astype(np.int16)
+            red_slash_cnt = int(np.count_nonzero(((r_ch - b_ch) > 30) & (r_ch > 100)))
+        if red_slash_cnt >= 40 and neutral_fill_cnt >= 350 and neutral_fill_cols >= 18:
+            return True
+
         if colored_cnt >= 35:
             # Saturated JSON text is clearly visible right in this region — NOT occluded by a solid Offline pill!
             return False
-        # Wide Offline pill draws a solid neutral gray rounded-rect & gray "Offline" text (>140 neutral px spanning >24 cols)
-        neutral_cols = int(np.count_nonzero(neutral_fg.any(axis=0)))
-        return bool(neutral_cnt >= 140 and neutral_cols >= 24)
+        # Wide Offline pill draws a solid neutral gray rounded-rect & gray "Offline" text
+        # (1280x1024 yields neutral_cnt~180, neutral_cols~23, neutral_fill_cnt~1160, neutral_fill_cols~37)
+        return bool(
+            (neutral_cnt >= 130 and neutral_cols >= 18)
+            or (neutral_fill_cnt >= 500 and neutral_fill_cols >= 22)
+        )
     except Exception:
         return False
 
@@ -1708,9 +1735,69 @@ def probe_map_gutter_bounds_fast(
     vp_hash = compute_map_viewport_hash(img_bgr)
 
     geom = detect_editor_gutter_geometry(img_bgr, scale_x, scale_y)
-    is_dark_editor = bool(geom.get("bg_gray", 255) < 68 and geom.get("has_gutter_column") and h >= 500)
+    is_dark_bg = bool(geom.get("bg_gray", 255) < 68 and h >= 500)
+    is_dark_editor = bool(is_dark_bg and geom.get("has_gutter_column"))
+    is_dark_zero_gutter = bool(is_dark_bg and not geom.get("has_gutter_column"))
     ocr = get_rapid_ocr()
     rec_fn = getattr(ocr, "text_recognizer", None) if ocr is not None else None
+
+    # Dark-mode 0-gutter wrapped continuation screen (e.g. long minified JSON/base64 line spanning full viewport):
+    # NEVER fall back to `scan_map_frame_fast` (which fabricates `1..25` via `slot + 1`)!
+    # Return `top_line=0, bottom_line=0, is_zero_gutter_dark_editor=True` so `part_wrap_align`
+    # classifies it as a 0-gutter wrapped continuation of the active `frontier_line`!
+    if is_dark_zero_gutter:
+        x_cs = max(0, int(geom.get("x_code_start") or int(round(105 * scale_x))))
+        x_ce = max(x_cs + 16, w - int(round(20 * scale_x)))
+        by1 = max(0, int(round(294 * scale_y)))
+        by2 = min(h, h - int(round(94 * scale_y)))
+        bslice = img_bgr[by1:by2, x_cs:x_ce]
+        bg_z = np.median(bslice.reshape(-1, 3), axis=0) if bslice.size > 0 else np.array([31, 31, 31], dtype=np.float32)
+        dbz = np.max(np.abs(bslice.astype(np.int16) - bg_z.reshape(1, 1, 3).astype(np.int16)), axis=2) if bslice.size > 0 else np.zeros((0, 0), dtype=np.int16)
+        r_ink = np.count_nonzero(dbz > 22, axis=1) >= 2 if dbz.size > 0 else np.array([], dtype=bool)
+        z_raw: List[Tuple[int, int]] = []
+        in_z, zy0 = False, 0
+        for yi in range(len(r_ink)):
+            if r_ink[yi] and not in_z:
+                in_z, zy0 = True, yi
+            elif not r_ink[yi] and in_z:
+                in_z = False
+                if yi - zy0 >= 4:
+                    z_raw.append((zy0, yi))
+        if in_z and (len(r_ink) - zy0) >= 4:
+            z_raw.append((zy0, len(r_ink)))
+        z_bands: List[Tuple[int, int]] = []
+        for zb1, zb2 in z_raw:
+            if z_bands and (zb1 - z_bands[-1][1]) <= 6 and (zb2 - z_bands[-1][0]) <= int(round(23 * scale_y)):
+                z_bands[-1] = (z_bands[-1][0], zb2)
+            else:
+                z_bands.append((zb1, zb2))
+        z_cys = [by1 + 0.5 * (b1 + b2) for b1, b2 in z_bands]
+        z_caret = detect_editor_caret_row(
+            img_bgr,
+            x_code_start=x_cs,
+            x_code_end=x_ce,
+            body_y1=by1,
+            body_y2=min(h, h - int(round(86 * scale_y))),
+            band_cys=z_cys,
+            scale_y=scale_y,
+        )
+        return {
+            "ok": False,
+            "top_line": 0,
+            "safe_bottom_line": 0,
+            "bottom_line": 0,
+            "visible_visual_rows": len(z_cys) or 23,
+            "wrapped_rows_count": len(z_cys),
+            "bottom_wrapped_extra_rows": len(z_cys),
+            "is_zero_gutter_dark_editor": True,
+            "gutter_map": [],
+            "pitch_y": round(27.0 * scale_y, 2),
+            "top_row_y": round(z_cys[0], 1) if z_cys else round(304.0 * scale_y, 1),
+            "caret_row_idx": z_caret.get("caret_row_idx"),
+            "caret_zone": z_caret.get("caret_zone"),
+            "has_offline_icon": False,
+            "viewport_hash": vp_hash,
+        }
 
     if not is_dark_editor or rec_fn is None:
         # Synthetic/light-mode fallback (keeps mock/unit tests 100% compatible)
@@ -1863,11 +1950,20 @@ def probe_map_gutter_bounds_fast(
                 row_slots.append(None)
                 wrapped_rows += 1
         else:
-            # Below offline_gutter_y: detect wrapped continuation flushed near col 0 after deeply indented `"path":`
-            if prev_indent_px >= 90.0 * scale_x and cur_indent_px <= 28.0 * scale_x and len(c_xs) >= 18:
+            # Below offline_gutter_y:
+            # 1) If the immediately preceding row above offline_gutter_y was ALREADY a 0-gutter wrapped
+            #    continuation (e.g. a long minified JSON string starting on Ln 16734 and spilling past y=886),
+            #    keep attaching rows below offline_gutter_y as wrapped continuations instead of inventing
+            #    phantom line numbers (16735, 16736)!
+            # 2) Also detect wrapped continuation flushed near col 0 after deeply indented `"path":`
+            prev_was_wrapped = bool(row_slots and row_slots[-1] is None)
+            if (
+                (prev_was_wrapped and len(c_xs) >= 18)
+                or (prev_indent_px >= 90.0 * scale_x and cur_indent_px <= 28.0 * scale_x and len(c_xs) >= 18)
+            ):
                 row_slots.append(None)
                 wrapped_rows += 1
-                # Keep `prev_indent_px` from the parent indented line so 3-line wraps (`"path":` -> `"DIXUI/...` -> `es.tsx",`) also attach!
+                # Keep `prev_indent_px` from the parent indented line so multi-line wraps attach cleanly!
                 continue
             else:
                 row_slots.append(next_slot)
@@ -1945,6 +2041,15 @@ def probe_map_gutter_bounds_fast(
     if safe_bot <= 0:
         safe_bot = full_bot
 
+    # Count trailing wrapped continuation rows below the last guttered logical line so `part_wrap_align`
+    # immediately detects bottom-wrapped spillover (e.g. minified JSON starting on Ln 16734).
+    bottom_wrapped_extra_rows = 0
+    for rs_val in reversed(row_slots):
+        if rs_val is None:
+            bottom_wrapped_extra_rows += 1
+        else:
+            break
+
     return {
         "ok": bool(top_ln > 0 and full_bot >= top_ln),
         "top_line": top_ln,
@@ -1952,6 +2057,8 @@ def probe_map_gutter_bounds_fast(
         "bottom_line": full_bot,
         "visible_visual_rows": len(band_cys),
         "wrapped_rows_count": wrapped_rows,
+        "bottom_wrapped_extra_rows": bottom_wrapped_extra_rows,
+        "is_zero_gutter_dark_editor": False,
         "gutter_map": gutter_map,
         "pitch_y": round(pitch_y, 2),
         "top_row_y": round(band_cys[0], 1),

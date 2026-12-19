@@ -65,6 +65,7 @@ def isolated_env(tmp_path):
     """Provides an isolated SQLite DB (bootstrapped from sql-scripts/) and isolated in-memory DAG state."""
     orig_db_path = db.DB_PATH
     orig_frames_dir = state.FRAMES_DIR
+    orig_diag_file = state.DIAGNOSTICS_TRACE_FILE
     orig_captured = copy.deepcopy(state.captured_frames)
     orig_doc = copy.deepcopy(state.document_lines)
     orig_dag = copy.deepcopy(state.dag_state)
@@ -81,12 +82,16 @@ def isolated_env(tmp_path):
     frames_dir = tmp_path / "frames"
     frames_dir.mkdir(parents=True, exist_ok=True)
     state.FRAMES_DIR = frames_dir
+    state.DIAGNOSTICS_TRACE_FILE = tmp_path / "project_diagnostics_trace.json"
 
     db.init_db()
     state.captured_frames.clear()
     state.document_lines.clear()
     state.multipart_bundle_state.clear()
     state.headless_telemetry_session.clear()
+    state.project_diagnostics_trace["project_id"] = None
+    state.project_diagnostics_trace["part_metadata_driver"] = {}
+    state.project_diagnostics_trace["bundle_metadata_driver"] = {}
     state.orchestration_state["character_tracking_mode"] = False
     state.orchestration_state["character_tracking_line"] = 0
     state.orchestration_state["offline_overlay_detected"] = False
@@ -102,6 +107,7 @@ def isolated_env(tmp_path):
         db.close_all_connections()
         db.DB_PATH = orig_db_path
         state.FRAMES_DIR = orig_frames_dir
+        state.DIAGNOSTICS_TRACE_FILE = orig_diag_file
         state.captured_frames.clear()
         state.captured_frames.update(orig_captured)
         state.document_lines.clear()

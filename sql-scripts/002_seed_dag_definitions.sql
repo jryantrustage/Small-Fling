@@ -490,7 +490,7 @@ INSERT INTO dag_config_descriptors (
  'boolean', 'toggle', 'true', NULL, NULL, NULL, '', '[]', 0, 0, 40),
 ('grp_g3_auto_heal_cycles', 'group', 'part_capture_alignment', 'recovery', 'max_auto_heal_resume_cycles',
  'Max Auto Heal & Resume Cycles', 'Bounded automatic Heal & Resume escalations before requiring manual intervention (never bypasses PIN lockout or dup guard).',
- 'integer', 'number_input', '2', 0, 5, 1, 'cycles', '[]', 0, 1, 50),
+ 'integer', 'number_input', '3', 0, 8, 1, 'cycles', '[]', 0, 1, 50),
 
 -- Group G4 (part_ocr_reproduction) dynamic settings
 ('grp_g4_workers', 'group', 'part_ocr_reproduction', 'parallel_ocr_pool', 'ocr_concurrency_workers',
@@ -627,8 +627,8 @@ INSERT INTO dag_config_descriptors (
  'Dismiss Mini-Modal Pop-Ups', 'Detects floating Teams/Android toasts or dialogs and clicks their X control before saving PNG.',
  'boolean', 'toggle', 'true', NULL, NULL, NULL, '', '[]', 0, 0, 40),
 ('nd_fa_mad', 'node', 'frame_acquire', 'duplicate_guard', 'duplicate_mad_threshold',
- 'Duplicate Body MAD Threshold', 'Mean Absolute Difference below which consecutive editor screenshots are treated as unchanged duplicates.',
- 'number', 'number_input', '2.2', 0.2, 15.0, 0.1, 'MAD', '[]', 0, 1, 50),
+ 'Duplicate Body MAD Threshold', 'Mean Absolute Difference below which visually unchanged editor screenshots are treated as duplicates (paired with pixel-diff & gutter verification so sparse JSON never false-halts).',
+ 'number', 'number_input', '0.6', 0.1, 15.0, 0.1, 'MAD', '[]', 0, 1, 50),
 ('nd_fa_save', 'node', 'frame_acquire', 'display_capture', 'save_frame',
  'Persist Lossless PNG Frame', 'Writes captured screenshot to storage/frames and records metadata in SQLite.',
  'boolean', 'toggle', 'true', NULL, NULL, NULL, '', '[]', 0, 1, 60),

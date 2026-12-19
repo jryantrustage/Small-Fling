@@ -1257,6 +1257,41 @@ def _resolve_authoritative_part_and_bundle_drivers(
         except Exception:
             proj_row = None
 
+    eff_pid_str = str(project_id or (proj_row or {}).get("id") or "").strip()
+    proj_bid_str = str((proj_row or {}).get("bundle_id") or "").strip()
+    diag_pid_str = str(diag_trace.get("project_id") or "").strip()
+    part_drv_bid_str = str(trace_part_drv.get("bundle_id") or "").strip()
+    trace_bid_str = str(trace_bundle_drv.get("bundle_id") or "").strip()
+    mp_bid_str = str(mp_state.get("bundle_id") or "").strip()
+
+    # Strictly scope global trace / multipart drivers to the target project/bundle so stale
+    # metadata from a previously scanned bundle never contaminates another project's Part 1!
+    trace_proj_matches = bool(
+        (not eff_pid_str)
+        or (
+            ((not diag_pid_str) or diag_pid_str == eff_pid_str)
+            and ((not part_drv_bid_str) or (proj_bid_str and part_drv_bid_str == proj_bid_str))
+            and ((not trace_bid_str) or (proj_bid_str and trace_bid_str == proj_bid_str))
+            and (diag_pid_str == eff_pid_str or (proj_bid_str and proj_bid_str in (part_drv_bid_str, trace_bid_str)))
+        )
+    )
+    trace_bundle_matches = bool(
+        (not eff_pid_str)
+        or (proj_bid_str and trace_bid_str and proj_bid_str == trace_bid_str)
+        or (not proj_bid_str and not trace_bid_str and trace_proj_matches)
+    )
+    mp_bundle_matches = bool(
+        (not eff_pid_str)
+        or (proj_bid_str and mp_bid_str and proj_bid_str == mp_bid_str)
+        or (not proj_bid_str and not mp_bid_str)
+    )
+    if not trace_proj_matches:
+        trace_part_drv = {}
+    if not trace_bundle_matches:
+        trace_bundle_drv = {}
+    if not mp_bundle_matches:
+        mp_state = {}
+
     # Determine active part_number first so we only hydrate from matching part drivers
     part_num = int(hdr.get("part_number") or 0)
     if part_num <= 0 and proj_row:
@@ -1277,7 +1312,7 @@ def _resolve_authoritative_part_and_bundle_drivers(
             break
 
     proj_hdr = dict((proj_row or {}).get("part_header") or {}) if proj_row else {}
-    trace_matches_part = int(trace_part_drv.get("part_number") or 0) in (0, part_num)
+    trace_matches_part = bool(trace_part_drv) and int(trace_part_drv.get("part_number") or 0) in (0, part_num)
 
     def _pick_int(key: str, *alt_vals: Any) -> int:
         v = int(hdr.get(key) or 0)
