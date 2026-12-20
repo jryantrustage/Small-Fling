@@ -55,14 +55,14 @@ DIR_STRUCTURE_HEADER_RE = re.compile(
 
 # Leading dump artifacts that sometimes slip into the top of an extracted VFS file
 LEAKED_META_TAIL_RE = re.compile(
-    r"""^(?:(?:path|type|size|lines|chars)\s*=\s*"[^"]*"\s*)+-->\s*$""",
+    r"""^(?:(?:path|type|size|lines|chars|startLine|endLine)\s*=\s*"[^"]*"\s*)+-->\s*$""",
     re.IGNORECASE,
 )
 LEAKED_OPEN_FENCE_RE = re.compile(
-    r"""^(?:`{3,}|[.*'‘’"\s]{0,6})(?:typescript|tsx|ts|javascript|jsx|js|css|scss|json|html|env|markdown|md|text|bash|sh|powershell|ps1|yaml|yml|sql)\s*$""",
+    r"""^(?:`{2,6}|[.*'‘’\u2032"~\s]{0,6})(?:typescript|tsx|ts|mts|cts|javascript|jsx|js|mjs|cjs|css|scss|sass|less|jsonc|json|html|htm|xml|svg|env|dotenv|markdown|mdx|md|text|plaintext|txt|bash|sh|zsh|shell|powershell|pwsh|ps1|bat|cmd|yaml|yml|sql|python|py|ini|toml|ignore|gitignore|prettierignore|dockerignore|dockerfile|makefile|vue|svelte|graphql|gql|cs|csharp|java|go|rust|rs|rb|php|c|cpp|csv|tsv)\s*$""",
     re.IGNORECASE,
 )
-BARE_CLOSE_FENCE_RE = re.compile(r"^`{3,}\s*$")
+BARE_CLOSE_FENCE_RE = re.compile(r"^(?:`{2,6}|['‘’\u2032]{3,6}|~{3,6})\s*$")
 
 # Relative import / re-export extraction for filename cross-correlation
 RELATIVE_IMPORT_RE = re.compile(
@@ -74,10 +74,12 @@ DECLARED_SYMBOL_RE = re.compile(
     r"""\b(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function|const|let|var|class|interface|type|enum)\s+([A-Za-z_][A-Za-z0-9_]{3,})\b"""
 )
 
-CODE_EXTS = {".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"}
-TS_EXTS = {".ts", ".tsx"}
-CSS_EXTS = {".css", ".scss"}
-JSON_EXTS = {".json"}
+CODE_EXTS = {".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
+TS_EXTS = {".ts", ".tsx", ".mts", ".cts"}
+CSS_EXTS = {".css", ".scss", ".sass", ".less"}
+JSON_EXTS = {".json", ".jsonc"}
+YAML_EXTS = {".yml", ".yaml"}
+SHELL_EXTS = {".ps1", ".pwsh", ".sh", ".bash", ".zsh", ".bat", ".cmd"}
 
 # Canonical global / React / SQL / HTTP symmetric-letter case restorations
 CANONICAL_CASE_MAP: Dict[str, str] = {
@@ -1095,9 +1097,24 @@ def auto_resolve_ocr_line(
             _apply("NONASCII_FULLWIDTH_COMMA", "non_ascii_leak", cur.replace("\uff0c", ","), "Replaced fullwidth '，' with ','")
         if "\u2032" in cur:  # ′
             _apply("NONASCII_PRIME_TO_BACKTICK", "non_ascii_leak", cur.replace("\u2032", "`"), "Replaced prime '′' with backtick '`'")
+        if "\uff1a" in cur:  # ：
+            _apply("NONASCII_FULLWIDTH_COLON", "non_ascii_leak", cur.replace("\uff1a", ":"), "Replaced fullwidth '：' with ':'")
+        if "\uff1b" in cur:  # ；
+            _apply("NONASCII_FULLWIDTH_SEMI", "non_ascii_leak", cur.replace("\uff1b", ";"), "Replaced fullwidth '；' with ';'")
+        if "\uff08" in cur or "\uff09" in cur:  # （ ）
+            _apply("NONASCII_FULLWIDTH_PARENS", "non_ascii_leak", cur.replace("\uff08", "(").replace("\uff09", ")"), "Replaced fullwidth parentheses with ASCII '()'")
+        if "\uff5b" in cur or "\uff5d" in cur:  # ｛ ｝
+            _apply("NONASCII_FULLWIDTH_BRACES", "non_ascii_leak", cur.replace("\uff5b", "{").replace("\uff5d", "}"), "Replaced fullwidth braces with ASCII '{}'")
+        if "\uff3b" in cur or "\uff3d" in cur:  # ［ ］
+            _apply("NONASCII_FULLWIDTH_BRACKETS", "non_ascii_leak", cur.replace("\uff3b", "[").replace("\uff3d", "]"), "Replaced fullwidth brackets with ASCII '[]'")
+        if "\u201c" in cur or "\u201d" in cur:  # “ ”
+            if ext_l in JSON_EXTS or ext_l in YAML_EXTS or ext_l in SHELL_EXTS or ext_l in CODE_EXTS:
+                _apply("NONASCII_SMART_DQUOTE", "non_ascii_leak", cur.replace("\u201c", '"').replace("\u201d", '"'), "Replaced smart double quotes with ASCII '\"'")
         if "\u2018" in cur and not re.search(r"/[^/]*\u2018[^/]*/", cur):  # ‘ (avoid regex char class)
             repl = "`" if "${" in cur else "'"
             _apply("NONASCII_LQUOTE", "non_ascii_leak", cur.replace("\u2018", repl), f"Replaced smart quote '‘' with {repl!r}")
+        if "\u2019" in cur and ext_l in (JSON_EXTS | YAML_EXTS | SHELL_EXTS | CODE_EXTS) and not re.search(r"/[^/]*\u2019[^/]*/", cur):
+            _apply("NONASCII_RQUOTE", "non_ascii_leak", cur.replace("\u2019", "'"), "Replaced smart right quote '’' with ASCII \"'\"")
         if "\u039b" in cur and "gv" in cur:  # Λgv -> </svg> or <g>
             _apply("NONASCII_LAMBDA_SVG", "comments_jsx", cur.replace("\u039bgv", "</svg>"), "Replaced OCR 'Λgv' with '</svg>'")
 

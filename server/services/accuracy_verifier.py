@@ -1180,7 +1180,7 @@ def _re_ocr_strip_with_upscale(
     """
     import cv2
     import numpy as np
-    from ocr_engine import get_rapid_ocr
+    from ocr_engine import compute_editor_code_x_end, get_rapid_ocr
     from services.ocr_service import sanitize_line_text, rescan_lines_on_image_sync
 
     img = cv2.imread(str(image_path))
@@ -1190,8 +1190,9 @@ def _re_ocr_strip_with_upscale(
     h, w = img.shape[:2]
     scale_x = w / 1920.0
     scale_y = h / 1080.0
+    dpi_sx = (h / 1080.0) if h < 720 else 1.0
     x_code_start = int(round(94 * scale_x))
-    x_code_end = max(x_code_start + 1, w - 24)
+    x_code_end = compute_editor_code_x_end(w, x_code_start, dpi_sx)
     sep_end_col = max(4, int(round(14 * scale_x)))
     bleed_end_col = max(1, int(round(3 * scale_x)))
     char_pitch_x = 8.2 * scale_x

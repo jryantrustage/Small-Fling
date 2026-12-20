@@ -158,10 +158,10 @@ class MemoryVfsVolume {
 function getScriptKindForExt(ext) {
   const cleanExt = String(ext || "").toLowerCase();
   if (cleanExt === ".tsx") return ts.ScriptKind.TSX;
-  if (cleanExt === ".ts") return ts.ScriptKind.TS;
+  if (cleanExt === ".ts" || cleanExt === ".mts" || cleanExt === ".cts") return ts.ScriptKind.TS;
   if (cleanExt === ".jsx") return ts.ScriptKind.JSX;
   if (cleanExt === ".js" || cleanExt === ".mjs" || cleanExt === ".cjs") return ts.ScriptKind.JS;
-  if (cleanExt === ".json") return ts.ScriptKind.JSON;
+  if (cleanExt === ".json" || cleanExt === ".jsonc") return ts.ScriptKind.JSON;
   return ts.ScriptKind.TS;
 }
 
@@ -423,6 +423,265 @@ function validateJsonContent(meta) {
 }
 
 /**
+ * Validates YAML (.yml / .yaml) for illegal tab indentation and unclosed quoted scalars.
+ */
+function validateYamlContent(meta) {
+  const diagnostics = [];
+  const rawStr = String(meta.content ?? "");
+  const lines = rawStr.split(/\r?\n/);
+  let inBlockScalar = false;
+  let blockIndent = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNum = i + 1;
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    const leadMatch = /^([ \t]*)/.exec(line);
+    const lead = leadMatch ? leadMatch[1] : "";
+    const indent = lead.length;
+
+    if (inBlockScalar) {
+      if (indent > blockIndent) continue;
+      inBlockScalar = false;
+      blockIndent = -1;
+    }
+
+    if (lead.includes("\t")) {
+      diagnostics.push(
+        formatDiagnosticEntry({
+          file: meta.normRel,
+          rawPath: meta.rawPath,
+          normRel: meta.normRel,
+          line: lineNum,
+          column: lead.indexOf("\t") + 1,
+          code: "YAML1001",
+          category: "error",
+          message: "Illegal tab character in YAML indentation (YAML requires spaces).",
+          startMdLine: meta.start_md_line,
+          frameIds: meta.frame_ids,
+          content: rawStr,
+          sourceType: "syntactic",
+        })
+      );
+    }
+
+    // Enter multiline block scalar (`|` / `>` / `|-` / `>-`)
+    if (/:\s*[|>][+-]?\d?\s*(?:#.*)?$/.test(trimmed)) {
+      inBlockScalar = true;
+      blockIndent = indent;
+      continue;
+    }
+
+    // Check unclosed single-line quoted mapping value (`key: "unterminated`)
+    const kvValMatch = /^[^:#]+:\s*(['"])(.*)$/.exec(trimmed);
+    if (kvValMatch) {
+      const q = kvValMatch[1];
+      const rest = kvValMatch[2];
+      let closed = false;
+      for (let j = 0; j < rest.length; j++) {
+        if (rest[j] === "\\" && q === '"') {
+          j++;
+          continue;
+        }
+        if (rest[j] === q) {
+          if (q === "'" && rest[j + 1] === "'") {
+            j++;
+            continue;
+          }
+          closed = true;
+          break;
+        }
+      }
+      if (!closed) {
+        diagnostics.push(
+          formatDiagnosticEntry({
+            file: meta.normRel,
+            rawPath: meta.rawPath,
+            normRel: meta.normRel,
+            line: lineNum,
+            column: line.indexOf(q) + 1,
+            code: "YAML1002",
+            category: "error",
+            message: `Unterminated ${q === '"' ? "double" : "single"}-quoted YAML string literal.`,
+            startMdLine: meta.start_md_line,
+            frameIds: meta.frame_ids,
+            content: rawStr,
+            sourceType: "syntactic",
+          })
+        );
+      }
+    }
+  }
+  return diagnostics;
+}
+
+/**
+ * Validates PowerShell (.ps1 / .pwsh) for balanced braces/parens and unclosed block comments.
+ */
+function validatePowerShellContent(meta) {
+  const diagnostics = [];
+  const rawStr = String(meta.content ?? "");
+  const lines = rawStr.split(/\r?\n/);
+  let braceDepth = 0;
+  let lastOpenBraceLine = 1;
+  let lastOpenBraceCol = 1;
+  let inBlockComment = false;
+  let blockCommentLine = 1;
+  let inHereStr = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const lineNum = i + 1;
+    if (inHereStr) {
+      if (line.trim() === `${inHereStr}@`) {
+        inHereStr = null;
+      }
+      continue;
+    }
+    let inSingle = false;
+    let inDouble = false;
+    for (let j = 0; j < line.length; j++) {
+      const ch = line[j];
+      const next = j + 1 < line.length ? line[j + 1] : "";
+      if (inBlockComment) {
+        if (ch === "#" && next === ">") {
+          inBlockComment = false;
+          j++;
+        }
+        continue;
+      }
+      if (!inSingle && !inDouble && ch === "<" && next === "#") {
+        inBlockComment = true;
+        blockCommentLine = lineNum;
+        j++;
+        continue;
+      }
+      if (!inSingle && !inDouble && ch === "#") {
+        break;
+      }
+      if (!inSingle && !inDouble && ch === "@" && (next === '"' || next === "'") && j + 2 === line.trimEnd().length) {
+        inHereStr = next;
+        break;
+      }
+      if (inDouble && ch === "`") {
+        j++;
+        continue;
+      }
+      if (ch === "'" && !inDouble) {
+        if (inSingle && next === "'") {
+          j++;
+          continue;
+        }
+        inSingle = !inSingle;
+        continue;
+      }
+      if (ch === '"' && !inSingle) {
+        inDouble = !inDouble;
+        continue;
+      }
+      if (!inSingle && !inDouble) {
+        if (ch === "{") {
+          if (braceDepth === 0) {
+            lastOpenBraceLine = lineNum;
+            lastOpenBraceCol = j + 1;
+          }
+          braceDepth++;
+        } else if (ch === "}") {
+          braceDepth--;
+          if (braceDepth < 0) {
+            diagnostics.push(
+              formatDiagnosticEntry({
+                file: meta.normRel,
+                rawPath: meta.rawPath,
+                normRel: meta.normRel,
+                line: lineNum,
+                column: j + 1,
+                code: "PS1001",
+                category: "error",
+                message: "Unexpected closing '}' in PowerShell script.",
+                startMdLine: meta.start_md_line,
+                frameIds: meta.frame_ids,
+                content: rawStr,
+                sourceType: "syntactic",
+              })
+            );
+            braceDepth = 0;
+          }
+        }
+      }
+    }
+  }
+  if (inBlockComment) {
+    diagnostics.push(
+      formatDiagnosticEntry({
+        file: meta.normRel,
+        rawPath: meta.rawPath,
+        normRel: meta.normRel,
+        line: blockCommentLine,
+        column: 1,
+        code: "PS1002",
+        category: "error",
+        message: "Unclosed PowerShell block comment '<#'.",
+        startMdLine: meta.start_md_line,
+        frameIds: meta.frame_ids,
+        content: rawStr,
+        sourceType: "syntactic",
+      })
+    );
+  }
+  if (braceDepth > 0) {
+    diagnostics.push(
+      formatDiagnosticEntry({
+        file: meta.normRel,
+        rawPath: meta.rawPath,
+        normRel: meta.normRel,
+        line: lastOpenBraceLine,
+        column: lastOpenBraceCol,
+        code: "PS1003",
+        category: "error",
+        message: `Unclosed PowerShell script block '{' (${braceDepth} missing '}').`,
+        startMdLine: meta.start_md_line,
+        frameIds: meta.frame_ids,
+        content: rawStr,
+        sourceType: "syntactic",
+      })
+    );
+  }
+  return diagnostics;
+}
+
+/**
+ * Validates HTML/XML/SVG markup for unclosed comments.
+ */
+function validateMarkupContent(meta) {
+  const diagnostics = [];
+  const rawStr = String(meta.content ?? "");
+  const openIdx = rawStr.lastIndexOf("<!--");
+  if (openIdx >= 0 && rawStr.indexOf("-->", openIdx + 4) === -1) {
+    const lineNum = rawStr.slice(0, openIdx).split(/\r?\n/).length;
+    diagnostics.push(
+      formatDiagnosticEntry({
+        file: meta.normRel,
+        rawPath: meta.rawPath,
+        normRel: meta.normRel,
+        line: lineNum,
+        column: 1,
+        code: "XML1001",
+        category: "error",
+        message: "Unclosed HTML/XML comment '<!--'.",
+        startMdLine: meta.start_md_line,
+        frameIds: meta.frame_ids,
+        content: rawStr,
+        sourceType: "syntactic",
+      })
+    );
+  }
+  return diagnostics;
+}
+
+/**
  * Normalizes `payload.files` whether passed as:
  *   1. Object map: `{ [path: string]: { content: string, start_md_line: number, frame_ids: string[] } }`
  *   2. Array of VFS file entries: `Array<{ path, normalized_path, ext, content, start_md_line, source_frame_ids }>`
@@ -513,7 +772,7 @@ function validateVfsFiles(payload) {
     jsonVolumeInit[vfsPath] = meta.content;
     fileMetaByVfsPath.set(vfsPath, meta);
 
-    if ([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs"].includes(meta.ext)) {
+    if ([".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"].includes(meta.ext)) {
       tsFileNames.push(vfsPath);
     }
   }
@@ -801,9 +1060,9 @@ function validateVfsFiles(payload) {
     }
   }
 
-  // 2. Validate JSON and CSS files
+  // 2. Validate JSON/JSONC, CSS/SCSS/LESS, YAML, PowerShell, and HTML/XML/SVG files
   for (const [, meta] of fileMetaByVfsPath.entries()) {
-    if (meta.ext === ".json") {
+    if (meta.ext === ".json" || meta.ext === ".jsonc") {
       const jDiags = validateJsonContent(meta);
       syntacticDiagnostics.push(...jDiags);
       allDiagnostics.push(...jDiags);
@@ -823,6 +1082,39 @@ function validateVfsFiles(payload) {
         errors_count: cDiags.length,
         semantic_errors_count: 0,
         diagnostics: cDiags,
+        semantic_diagnostics: [],
+      };
+    } else if (meta.ext === ".yml" || meta.ext === ".yaml") {
+      const yDiags = validateYamlContent(meta);
+      syntacticDiagnostics.push(...yDiags);
+      allDiagnostics.push(...yDiags);
+      fileStatuses[meta.normRel] = {
+        compilable: yDiags.length === 0,
+        errors_count: yDiags.length,
+        semantic_errors_count: 0,
+        diagnostics: yDiags,
+        semantic_diagnostics: [],
+      };
+    } else if (meta.ext === ".ps1" || meta.ext === ".pwsh") {
+      const pDiags = validatePowerShellContent(meta);
+      syntacticDiagnostics.push(...pDiags);
+      allDiagnostics.push(...pDiags);
+      fileStatuses[meta.normRel] = {
+        compilable: pDiags.length === 0,
+        errors_count: pDiags.length,
+        semantic_errors_count: 0,
+        diagnostics: pDiags,
+        semantic_diagnostics: [],
+      };
+    } else if ([".html", ".htm", ".xml", ".svg"].includes(meta.ext)) {
+      const mDiags = validateMarkupContent(meta);
+      syntacticDiagnostics.push(...mDiags);
+      allDiagnostics.push(...mDiags);
+      fileStatuses[meta.normRel] = {
+        compilable: mDiags.length === 0,
+        errors_count: mDiags.length,
+        semantic_errors_count: 0,
+        diagnostics: mDiags,
         semantic_diagnostics: [],
       };
     } else if (!fileStatuses[meta.normRel]) {

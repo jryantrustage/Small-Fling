@@ -87,10 +87,17 @@ _RE_QUOTED_INDEX_PATH = re.compile(
 
 CODE_FENCE_OPEN_RE = re.compile(r"^\s*`{3,}([a-zA-Z0-9_\-+.#]*)\s*$")
 CODE_FENCE_OPEN_RESILIENT_RE = re.compile(
-    r"^\s*(?:`{1,4}|[\s`'*‘’\"\-.,]*)(typescript|tsx|ts|javascript|jsx|js|json|css|scss|less|html|markdown|md|yaml|yml|xml|sql|sh|bash|python|py|text|txt|env|dotenv|powershell|ps1)\s*$|^\s*`{3,}([a-zA-Z0-9_\-+.#]*)\s*$",
+    r"^\s*(?:`{1,4}|[\s`'*‘’\u2032\"\-.,~]{0,5})"
+    r"(typescript|tsx|ts|mts|cts|javascript|jsx|js|mjs|cjs|jsonc|json|css|scss|sass|less|"
+    r"html|htm|markdown|mdx|md|yaml|yml|xml|svg|sql|sh|bash|zsh|shell|python|py|"
+    r"text|plaintext|txt|env|dotenv|powershell|pwsh|ps1|bat|cmd|ini|toml|cfg|conf|properties|"
+    r"ignore|gitignore|prettierignore|dockerignore|dockerfile|makefile|vue|svelte|"
+    r"graphql|gql|prisma|proto|tf|hcl|cs|csharp|java|go|rust|rs|rb|php|c|cpp|csv|tsv)\s*$|"
+    r"^\s*(?:`{2,6}|['‘’\u2032]{3,6}|~{3,6})([a-zA-Z0-9_\-+.#]*)\s*$",
     re.IGNORECASE,
 )
 CODE_FENCE_CLOSE_RE = re.compile(r"^\s*`{3,}\s*$")
+CODE_FENCE_CLOSE_RESILIENT_RE = re.compile(r"^\s*(?:`{2,6}|['‘’\u2032]{3,6}|~{3,6})\s*$")
 _OCR_DIGIT_FIX_TABLE = str.maketrans({"o": "0", "O": "0", "l": "1", "I": "1", "|": "1"})
 _RE_WIN_DRIVE = re.compile(r"^[a-zA-Z]:/+")
 _RE_NON_DIGITS = re.compile(r"[^\d]")
@@ -289,7 +296,11 @@ def parse_codescan_start_attributes(line_text: str, fallback_path: str = "") -> 
             flags=re.IGNORECASE,
         )
     norm_path = normalize_vfs_path(raw_path)
-    ext = attrs.get("type") or Path(norm_path).suffix or ""
+    p_obj = Path(norm_path)
+    ext = attrs.get("type") or p_obj.suffix or ""
+    if not ext and p_obj.name.startswith(".") and len(p_obj.name) > 1:
+        # Preserve dotfile identity (`.prettierignore`, `.gitignore`, `.env`, `.npmrc`, etc.)
+        ext = p_obj.name.lower()
     if ext and not ext.startswith("."):
         ext = "." + ext
 
@@ -1124,10 +1135,12 @@ def extract_capture_image_metadata_markers(
             ) or bool(CODESCAN_END_RESILIENT_RE.match(norm_txt))
             if not cand_ok and int(row.get("y_bottom") or 0) > int(row.get("y_top") or 0):
                 try:
+                    from ocr_engine import compute_editor_code_x_end
                     yt = max(0, int(row["y_top"]) - 14)
                     yb = min(h, int(row["y_bottom"]) + 34)
                     cx1 = min(w - 20, max(0, int(round(w * 0.052))))
-                    band = img_bgr[yt:yb, cx1:]
+                    cx2 = compute_editor_code_x_end(w, cx1, (h / 1080.0) if h < 720 else 1.0)
+                    band = img_bgr[yt:yb, cx1:cx2]
                     if band.size > 0:
                         band_pad = cv2.copyMakeBorder(band, 70, 70, 20, 20, cv2.BORDER_REPLICATE)
                         b_res, _ = get_rapid_ocr()(band_pad)
@@ -1941,8 +1954,11 @@ def _recover_wrapped_start_tag_from_frames(
                 sy1 = max(0, int(round(next_y - 0.42 * py)))
                 sy2 = min(h, int(round(next_y + 0.42 * py)))
                 if sy2 > sy1 + 4:
+                    from ocr_engine import compute_editor_code_x_end
                     ocr = get_rapid_ocr()
-                    sub_txt, _ = _recognize_row_slice_cached(ocr, img[sy1:sy2, int(round(105 * scale_x)) : max(int(round(120 * scale_x)), w - 24)])
+                    rx1_sub = int(round(105 * scale_x))
+                    rx2_sub = compute_editor_code_x_end(w, rx1_sub, (h / 1080.0) if h < 720 else 1.0)
+                    sub_txt, _ = _recognize_row_slice_cached(ocr, img[sy1:sy2, rx1_sub:rx2_sub])
                     if sub_txt:
                         cleaned_sub = re.sub(r"^(?:Offline|Saving|Saved)\s+", "", sub_txt.strip(), flags=re.IGNORECASE)
                         combined_txt = join_wrapped_row_slices([raw_line.rstrip(" ->"), cleaned_sub])
@@ -2204,14 +2220,15 @@ def verify_codescan_file_markers_and_metrics(
             tag_start_ln = ln
             parsed_attrs = parse_codescan_start_attributes(stripped, fallback_path=pending_header_path)
 
-            # Handle unmerged 2-row wrapped CODESCAN_FILE_START in raw line arrays (e.g. row 1 ends at size="...", row 2 has lines="..." chars="..." -->)
-            consumed_wrap_cont = False
-            if (
-                not parsed_attrs["has_all_attributes"]
-                and not stripped.endswith("-->")
-                and (idx + 1) < total_md_lines
+            # Handle unmerged multi-row wrapped CODESCAN_FILE_START in raw line arrays (2-4 visual rows,
+            # e.g. Row 1: `<!-- CODESCAN_FILE_START`, Row 2: `path="..."`, Row 3: `type=".json" size="..." endLine="..." -->`)
+            consumed_wrap_rows = 0
+            while (
+                consumed_wrap_rows < 3
+                and (not parsed_attrs["has_all_attributes"] or not stripped.endswith("-->"))
+                and (idx + 1 + consumed_wrap_rows) < total_md_lines
             ):
-                next_cand = str(md_lines[idx + 1] or "").strip()
+                next_cand = str(md_lines[idx + 1 + consumed_wrap_rows] or "").strip()
                 if (
                     next_cand
                     and not CODE_FENCE_OPEN_RE.match(next_cand)
@@ -2220,11 +2237,18 @@ def verify_codescan_file_markers_and_metrics(
                 ):
                     stitched_cand = f"{stripped} {next_cand}".strip()
                     stitched_attrs = parse_codescan_start_attributes(stitched_cand, fallback_path=pending_header_path)
-                    if len(stitched_attrs["raw_attributes"]) > len(parsed_attrs["raw_attributes"]):
+                    if (
+                        len(stitched_attrs["raw_attributes"]) > len(parsed_attrs["raw_attributes"])
+                        or (not stripped.endswith("-->") and next_cand.endswith("-->"))
+                    ):
                         parsed_attrs = stitched_attrs
                         stripped = stitched_cand
                         raw_line = stitched_cand
-                        consumed_wrap_cont = True
+                        consumed_wrap_rows += 1
+                        if stripped.endswith("-->") and parsed_attrs["has_all_attributes"]:
+                            break
+                        continue
+                break
 
             if not parsed_attrs["has_all_attributes"] and recover_wrapped_from_png:
                 rec_tag, _ = _recover_wrapped_start_tag_from_frames(
@@ -2248,8 +2272,8 @@ def verify_codescan_file_markers_and_metrics(
                                 parsed_attrs = cand_tr
                                 break
 
-            if consumed_wrap_cont:
-                idx += 1
+            if consumed_wrap_rows > 0:
+                idx += consumed_wrap_rows
 
             canonical_start = parsed_attrs["canonical_tag"]
             tag_was_repaired = False
@@ -2282,20 +2306,39 @@ def verify_codescan_file_markers_and_metrics(
                     "frame_id": src_fid or "",
                 })
 
-            # Advance to opening code fence ```<lang> (including OCR-corrupted fences like '   json' or "   'typescript")
+            # Advance to opening code fence ```<lang> (including OCR-corrupted dark-mode fences like '   json',
+            # "'json", "'''", or blank-OCR'd bare ``` when exact startLine/endLine/lines math proves row +1 is a fence!)
             idx += 1
             fence_open_ln = tag_start_ln
             fence_was_repaired = False
+            _exp_lines_for_fence = int(parsed_attrs.get("expected_lines") or 0)
+            _exp_end_for_fence = int(parsed_attrs.get("expected_end_line") or 0)
+            _exp_start_for_fence = int(parsed_attrs.get("expected_start_line") or 0)
+            _exact_fenced_span = bool(
+                _exp_lines_for_fence > 0
+                and _exp_end_for_fence > 0
+                and (_exp_end_for_fence - (_exp_start_for_fence or tag_start_ln)) == (_exp_lines_for_fence + 3)
+            )
             if idx < total_md_lines:
                 fence_cand = md_lines[idx].strip()
                 m_fence_std = CODE_FENCE_OPEN_RE.match(fence_cand)
                 m_fence_res = CODE_FENCE_OPEN_RESILIENT_RE.match(fence_cand) if not m_fence_std else None
+                is_dim_blank_open_fence = bool(
+                    not m_fence_std
+                    and not m_fence_res
+                    and _exact_fenced_span
+                    and (not fence_cand or re.fullmatch(r"[`'‘’\u2032~.,\-]{1,4}", fence_cand))
+                )
                 if m_fence_std:
                     fence_open_ln = idx + 1
                     idx += 1
-                elif m_fence_res:
+                elif m_fence_res or is_dim_blank_open_fence:
                     fence_open_ln = idx + 1
-                    lang_tok = (m_fence_res.group(1) or m_fence_res.group(2) or "").lower()
+                    lang_tok = (
+                        ((m_fence_res.group(1) or m_fence_res.group(2) or "").lower())
+                        if m_fence_res
+                        else (parsed_attrs.get("ext") or "").lstrip(".").lower()
+                    )
                     canonical_fence = f"```{lang_tok}"
                     if self_heal and fence_cand != canonical_fence:
                         md_lines[idx] = canonical_fence
@@ -2372,17 +2415,34 @@ def verify_codescan_file_markers_and_metrics(
                         has_explicit_end_marker = False
                         break
 
-                    # Check if we hit closing code fence ```
-                    if first_ch == "`" and CODE_FENCE_CLOSE_RE.match(cur_strip):
+                    # Check if we hit closing code fence ``` (or OCR-corrupted dark-mode closing fence `'''` / `~~~` / ` `` `)
+                    is_close_fence_std = bool(first_ch == "`" and CODE_FENCE_CLOSE_RE.match(cur_strip))
+                    is_close_fence_res = bool(not is_close_fence_std and CODE_FENCE_CLOSE_RESILIENT_RE.match(cur_strip))
+                    if is_close_fence_std or is_close_fence_res:
                         next_strip = md_lines[idx + 1].strip() if (idx + 1) < total_md_lines else ""
                         if (
-                            not next_strip
-                            or CODESCAN_END_RESILIENT_RE.match(next_strip)
-                            or next_strip == "---"
-                            or HEADER_FILE_RE.match(next_strip)
-                            or CODESCAN_START_RESILIENT_RE.match(next_strip)
+                            CODESCAN_END_RESILIENT_RE.match(next_strip)
+                            or (
+                                is_close_fence_std
+                                and (
+                                    not next_strip
+                                    or next_strip == "---"
+                                    or HEADER_FILE_RE.match(next_strip)
+                                    or CODESCAN_START_RESILIENT_RE.match(next_strip)
+                                )
+                            )
                         ):
                             fence_close_ln = cur_ln
+                            if is_close_fence_res and self_heal:
+                                md_lines[idx] = "```"
+                                fence_was_repaired = True
+                                repaired_tags.append({
+                                    "line_number": cur_ln,
+                                    "tag_type": "CODE_FENCE_CLOSE",
+                                    "original_text": cur_strip,
+                                    "repaired_text": "```",
+                                    "frame_id": "",
+                                })
                             idx += 1
                             if idx < total_md_lines and CODESCAN_END_RESILIENT_RE.match(md_lines[idx].strip()):
                                 tag_end_ln = idx + 1
@@ -2412,6 +2472,25 @@ def verify_codescan_file_markers_and_metrics(
                             else:
                                 tag_end_ln = fence_close_ln
                             break
+                else:
+                    # Blank-OCR'd dim closing ``` immediately before <!-- CODESCAN_FILE_END --> when exact line count already met!
+                    if (
+                        _exp_lines_for_fence > 0
+                        and len(code_lines) == _exp_lines_for_fence
+                        and (idx + 1) < total_md_lines
+                        and CODESCAN_END_RESILIENT_RE.match(md_lines[idx + 1].strip())
+                    ):
+                        fence_close_ln = cur_ln
+                        if self_heal:
+                            md_lines[idx] = "```"
+                            fence_was_repaired = True
+                        idx += 1
+                        tag_end_ln = idx + 1
+                        has_explicit_end_marker = True
+                        end_raw = md_lines[idx]
+                        end_marker_raw_text = end_raw.strip()
+                        idx += 1
+                        break
 
                 code_lines.append(cur_raw)
                 idx += 1
@@ -3543,8 +3622,14 @@ class MarkdownTagParserNode(BaseDagNode):
                 if stitched_lines:
                     return stitched_lines, sources, part_segments
 
-        # Active in-memory state.document_lines
-        if state.document_lines:
+        # Active in-memory state.document_lines (ONLY when it belongs to the requested project_id!)
+        active_db_proj = None
+        try:
+            active_db_proj = db.get_active_project()
+        except Exception:
+            active_db_proj = None
+        active_db_pid = str((active_db_proj or {}).get("id") or "")
+        if state.document_lines and (not project_id or not active_db_pid or project_id == active_db_pid):
             max_k = max(int(k) for k in state.document_lines.keys())
             lines = []
             for ln in range(1, max_k + 1):
@@ -3558,17 +3643,24 @@ class MarkdownTagParserNode(BaseDagNode):
             return lines, [f"state.document_lines (1..{max_k})"], []
 
         # SQLite document_lines for project_id
+        project_exists_in_db = False
         if project_id:
+            try:
+                project_exists_in_db = db.get_project(project_id) is not None
+            except Exception:
+                project_exists_in_db = False
             db_lines = db.get_document_lines(project_id)
             if db_lines:
                 max_k = max(int(k) for k in db_lines.keys())
                 lines = [str((db_lines.get(ln) or {}).get("text", "")) for ln in range(1, max_k + 1)]
                 return lines, [f"db.document_lines[{project_id}] (1..{max_k})"], []
 
-        # Fallback to reproduced_Matrix_main.md on disk
-        fallback_md = Path(__file__).resolve().parents[2] / "storage" / "reproduced_Matrix_main.md"
-        if fallback_md.exists():
-            return fallback_md.read_text(encoding="utf-8-sig", errors="replace").splitlines(), [str(fallback_md)], []
+        # Fallback to reproduced_Matrix_main.md ONLY when no concrete SQLite project was requested
+        # (prevents stale/test markdown from leaking into newly created 0-line SQLite projects!)
+        if not project_exists_in_db:
+            fallback_md = Path(__file__).resolve().parents[2] / "storage" / "reproduced_Matrix_main.md"
+            if fallback_md.exists():
+                return fallback_md.read_text(encoding="utf-8-sig", errors="replace").splitlines(), [str(fallback_md)], []
 
         return [], [], []
 

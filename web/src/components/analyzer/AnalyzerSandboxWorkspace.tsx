@@ -1458,6 +1458,15 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
               <span style={{ color: 'var(--text-main)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 {activeFile.normalized_path || activeFile.path}
               </span>
+              {(activeFile.ext || activeFile.path) && (
+                <span
+                  className="ui-pill"
+                  style={{ fontSize: '9px', padding: '0 5px', textTransform: 'uppercase', opacity: 0.85 }}
+                  title={`File type: ${activeFile.ext || activeFile.path.split('/').pop()}`}
+                >
+                  {(activeFile.ext || '').replace(/^\./, '') || activeFile.path.split('/').pop()}
+                </span>
+              )}
               {activeFile.renamed_from && (
                 <span className="ocr-renamed-pill" title={`Auto-repaired from OCR filename ${activeFile.renamed_from}`}>
                   from {activeFile.renamed_from}
@@ -1802,7 +1811,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                             <div key={dIdx} className="monaco-inline-diagnostic">
                               <AlertTriangle size={11} color="#f85149" />
                               <span>
-                                [TS{d.code}] Ln {d.line}:{d.column} — {d.message}
+                                [{/^[A-Z]+/.test(String(d.code)) ? d.code : `TS${d.code}`}] Ln {d.line}:{d.column} — {d.message}
                               </span>
                             </div>
                           ))}
@@ -1939,9 +1948,9 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
                       }}
-                      title={`${String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} • ${diag.file}:${diag.line}:${diag.column}`}
+                      title={`${/^[A-Z]+/.test(String(diag.code)) ? diag.code : `TS${diag.code}`} • ${diag.file}:${diag.line}:${diag.column}`}
                     >
-                      {String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} &middot; {diag.file.split('/').pop()}:{diag.line}:{diag.column}
+                      {/^[A-Z]+/.test(String(diag.code)) ? diag.code : `TS${diag.code}`} &middot; {diag.file.split('/').pop()}:{diag.line}:{diag.column}
                     </span>
                     {onInspectSourceGutter && diag.global_md_line ? (
                       <span style={{ flexShrink: 0 }}>
@@ -1955,7 +1964,7 @@ export const AnalyzerSandboxWorkspace: React.FC<AnalyzerSandboxWorkspaceProps> =
                             onInspectSourceGutter(
                               diag.frame_id || '',
                               (diag as any).image_gutter_line || diag.global_md_line,
-                              `${String(diag.code).startsWith('TS') ? diag.code : `TS${diag.code}`} ${diag.file}:${diag.line}`
+                              `${/^[A-Z]+/.test(String(diag.code)) ? diag.code : `TS${diag.code}`} ${diag.file}:${diag.line}`
                             );
                           }}
                         />

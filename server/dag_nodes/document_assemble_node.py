@@ -263,7 +263,13 @@ class DocumentAssembleNode(BaseDagNode):
         ):
             _last_markdown_disk_flush_mono = now_mono
             try:
-                out_dir = Path(__file__).resolve().parents[2] / "storage"
+                default_frames_dir = (Path(__file__).resolve().parents[1] / "storage" / "frames").resolve()
+                cur_frames_dir = Path(state.FRAMES_DIR).resolve()
+                if cur_frames_dir != default_frames_dir:
+                    # Isolated workspace (e.g. pytest tmp_path): write strictly inside the isolated root
+                    out_dir = cur_frames_dir.parent
+                else:
+                    out_dir = Path(__file__).resolve().parents[2] / "storage"
                 out_dir.mkdir(parents=True, exist_ok=True)
                 (out_dir / "reproduced_Matrix_main.md").write_text(full_markdown, encoding="utf-8")
                 data_dir = out_dir / "data"

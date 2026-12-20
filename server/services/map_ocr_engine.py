@@ -176,7 +176,8 @@ _DIGIT_OCR_FIX = str.maketrans({
 })
 
 _CASE_AMBIGUOUS_LETTERS = set("copsuvwxzCOPSVWXZU")
-_UNAMBIGUOUS_CAP_LETTERS = set("ABDEFGHJKLMNQRTY")
+_UNAMBIGUOUS_CAP_LETTERS = set("ABDEFGHIJKLMNQRTY")
+_CAP_HEIGHT_FALLBACK_CHARS = set('"0123456789t')
 _UNAMBIGUOUS_XHEIGHT_LETTERS = set("aemnry")
 
 _RE_MAP_MD_FILENAME = re.compile(r"([A-Za-z0-9][A-Za-z0-9._\-\s]*?\.md)\b", re.IGNORECASE)
@@ -682,11 +683,18 @@ def _verify_monospace_letter_case(text: str, row_diff: np.ndarray, char_pitch_x:
 
     cap_ys = [ys_top[i] for i, ch in enumerate(stripped) if ch in _UNAMBIGUOUS_CAP_LETTERS and ys_top[i] is not None]
     xh_ys = [ys_top[i] for i, ch in enumerate(stripped) if ch in _UNAMBIGUOUS_XHEIGHT_LETTERS and ys_top[i] is not None]
-    if not cap_ys or not xh_ys:
+    if not xh_ys:
         return text
-
-    cap_med = float(np.median(cap_ys))
+    if not cap_ys:
+        # Lines like `"name": "VoiceSignatureService.ts",` or `"path": "src/entities/Organization",`
+        # contain ONLY case-ambiguous uppercase letters (`O, S, P, V, C`). In Teams' monospace font,
+        # double quotes `"`, digits `0-9`, and `t` sit at exact cap-height (identical top-y to `O/S/P/V/C`)!
+        cap_ys = [ys_top[i] for i, ch in enumerate(stripped) if ch in _CAP_HEIGHT_FALLBACK_CHARS and ys_top[i] is not None]
     xh_med = float(np.median(xh_ys))
+    if cap_ys:
+        cap_med = float(np.median(cap_ys))
+    else:
+        cap_med = xh_med - (3.0 * scale)
     if (xh_med - cap_med) < 2.0:
         return text
     mid_y = 0.5 * (cap_med + xh_med)
@@ -926,6 +934,7 @@ def scan_map_frame_fast(
     `codescan_map_start_line`, `codescan_map_end_line`, `detected_title_bar_file_name`, `scan_mode`).
     """
     from ocr_engine import (
+        compute_editor_code_x_end,
         correct_gutter_sequence,
         decode_short_code_glyphs,
         detect_editor_gutter_geometry,
@@ -1008,10 +1017,11 @@ def scan_map_frame_fast(
                 fb["codescan_map_end_line"] = int(row.get("line_number") or 0)
         return fb
 
-    # 1. Exact dark-mode editor boundaries (extend down to h - 94 so bottom 2 rows + CODESCAN_MAP_END are NEVER clipped!)
+    # 1. Exact dark-mode editor boundaries (extend down to h - 94 so bottom 2 rows + CODESCAN_MAP_END are NEVER clipped,
+    #    and strictly exclude the right-edge Teams scrollbar track `x >= w - 54` so the traveling thumb dot `•` never merges rows or stretches braces!)
     x_code_start = int(geom["x_code_start"])
     code_col0_x = float(geom["code_left_x"])
-    x_code_end = max(x_code_start + 16, w - int(round(20 * scale_x)))
+    x_code_end = compute_editor_code_x_end(w, x_code_start, scale_x)
     body_y1 = max(0, int(round(294 * scale_y)))
     body_y2 = min(h, h - int(round(94 * scale_y)))
     # The floating bottom-left Cloud/Offline pill sits at y >= h - 136 (gutter) and extends into
@@ -1697,7 +1707,7 @@ def probe_map_gutter_bounds_fast(
       - Returns exact `(y_center, line_number)` `gutter_map` for pixel-exact visual-row scrolling!
     """
     from collections import Counter
-    from ocr_engine import correct_gutter_sequence, detect_editor_gutter_geometry, get_rapid_ocr
+    from ocr_engine import compute_editor_code_x_end, correct_gutter_sequence, detect_editor_gutter_geometry, get_rapid_ocr
 
     img_path: Optional[Path] = None
     img_bgr: Optional[np.ndarray] = None
@@ -1747,7 +1757,7 @@ def probe_map_gutter_bounds_fast(
     # classifies it as a 0-gutter wrapped continuation of the active `frontier_line`!
     if is_dark_zero_gutter:
         x_cs = max(0, int(geom.get("x_code_start") or int(round(105 * scale_x))))
-        x_ce = max(x_cs + 16, w - int(round(20 * scale_x)))
+        x_ce = compute_editor_code_x_end(w, x_cs, scale_x)
         by1 = max(0, int(round(294 * scale_y)))
         by2 = min(h, h - int(round(94 * scale_y)))
         bslice = img_bgr[by1:by2, x_cs:x_ce]
@@ -1834,7 +1844,7 @@ def probe_map_gutter_bounds_fast(
         }
 
     x_code_start = int(geom["x_code_start"])
-    x_code_end = max(x_code_start + 16, w - int(round(20 * scale_x)))
+    x_code_end = compute_editor_code_x_end(w, x_code_start, scale_x)
     body_y1 = max(0, int(round(294 * scale_y)))
     body_y2 = min(h, h - int(round(94 * scale_y)))
     offline_gutter_y = h - int(round(138 * scale_y))
@@ -2101,6 +2111,8 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
 
     proj_name = ""
     cur_dir_path = ""
+    cur_dir_path_ln = 0
+    cur_dir_path_indent = ""
     cur_file_name = ""
     cur_file_name_ln = 0
     cur_file_name_indent = ""
@@ -2196,9 +2208,11 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
                 continue
             m_dp = re_path_strict.match(txt)
             if m_dp:
+                cur_dir_path_indent = m_dp.group(1)
                 cur_dir_path = m_dp.group(2).strip().strip("/")
+                cur_dir_path_ln = ln
                 if m_dp.group(3) in (":", ".", ";") or not m_dp.group(3):
-                    out[ln] = f'{m_dp.group(1)}"path": "{m_dp.group(2).strip()}",'
+                    out[ln] = f'{cur_dir_path_indent}"path": "{m_dp.group(2).strip()}",'
                 continue
         else:
             # Inside `code_scan_index`:
@@ -2221,10 +2235,39 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
 
                 if proj_name and cur_file_name:
                     csi_base = val_clean.rsplit("/", 1)[-1] if "/" in val_clean else val_clean
-                    # Bidirectional check: if `"name"` had a 1-char drop/stutter while `csi_base` is clean, repair `"name"`!
+                    # Bidirectional check 1: if `"name"` had a 1-char drop/stutter while `csi_base` is clean, repair `"name"`!
                     if cur_file_name_ln > 0 and _name_is_single_char_glitch_of(cur_file_name, csi_base, cur_dir_path):
                         cur_file_name = csi_base
                         out[cur_file_name_ln] = f'{cur_file_name_indent}"name": "{cur_file_name}",'
+                    # Bidirectional check 2: if `"name"` and `csi_base` differ ONLY in letter-case and `csi_base`
+                    # has pixel-verified uppercase letters (from `"path"` which includes `proj_name`) that `"name"` missed,
+                    # preserve the cleaner PascalCase/camelCase `csi_base`!
+                    elif (
+                        cur_file_name_ln > 0
+                        and csi_base
+                        and cur_file_name != csi_base
+                        and cur_file_name.lower() == csi_base.lower()
+                        and sum(1 for c in csi_base if c.isupper()) > sum(1 for c in cur_file_name if c.isupper())
+                        and not any(c in _UNAMBIGUOUS_CAP_LETTERS for c in cur_file_name)
+                    ):
+                        cur_file_name = csi_base
+                        out[cur_file_name_ln] = f'{cur_file_name_indent}"name": "{cur_file_name}",'
+
+                    # Bidirectional check 3: repair case-only lowercase drift on `directoryStructure[].path` from `code_scan_index.path`
+                    if cur_dir_path_ln > 0 and cur_dir_path and cur_dir_path != "." and "/" in val_clean:
+                        val_no_proj = val_clean
+                        if val_no_proj.lower().startswith(proj_name.lower() + "/"):
+                            val_no_proj = val_no_proj[len(proj_name) + 1 :]
+                        csi_dir = val_no_proj.rsplit("/", 1)[0] if "/" in val_no_proj else ""
+                        if (
+                            csi_dir
+                            and csi_dir != cur_dir_path
+                            and csi_dir.lower() == cur_dir_path.lower()
+                            and sum(1 for c in csi_dir if c.isupper()) > sum(1 for c in cur_dir_path if c.isupper())
+                            and not any(c in _UNAMBIGUOUS_CAP_LETTERS for c in cur_dir_path)
+                        ):
+                            cur_dir_path = csi_dir
+                            out[cur_dir_path_ln] = f'{cur_dir_path_indent}"path": "{cur_dir_path}",'
 
                     expected_rel = (
                         f"{cur_dir_path}/{cur_file_name}"
@@ -2904,6 +2947,17 @@ def reocr_bundle_map_from_captured_frames(
         stop_gate_triggered=bool(saw_map_end or parsed.get("has_map_end")),
     )
 
+    # Prefer authoritative `_map.md` projectName / fileName over OCR-glitched folder names (e.g. `Mocklnsurance` -> `MockInsurance`)
+    from alignment_engine import normalize_bundle_identifier_ocr
+    auth_proj_name = str(recreated_json.get("projectName") or "").strip()
+    if auth_proj_name and bundle_name:
+        bn_norm = normalize_bundle_identifier_ocr(bundle_name)
+        if re.sub(r"[lI1]", "i", bn_norm.lower()).startswith(re.sub(r"[lI1]", "i", auth_proj_name.lower())):
+            suffix_part = bn_norm[len(auth_proj_name):]
+            bundle_name = auth_proj_name + suffix_part if suffix_part else auth_proj_name
+    elif auth_proj_name and not bundle_name:
+        bundle_name = auth_proj_name
+
     # Persist updated snapshot to `<bundle_maps>/<bundle_id>_map.json`
     try:
         maps_dir = get_bundle_maps_dir()
@@ -2911,7 +2965,7 @@ def reocr_bundle_map_from_captured_frames(
         snap_path = maps_dir / f"{bid}_map.json"
         snap_payload = {
             "bundle_id": bid,
-            "bundle_name": bundle_name or recreated_json.get("projectName") or bid,
+            "bundle_name": bundle_name or auth_proj_name or bid,
             "map_file_name": map_file_name,
             "map_files": [map_file_name],
             "captured_at": datetime.now().isoformat(),
@@ -3016,12 +3070,18 @@ def hydrate_bundle_parts_in_sqlite(
     existing_by_pno = {int(r.get("part_number") or 0): r for r in proj_rows}
     tpl = proj_rows[0] if proj_rows else prev_active
 
-    eff_bname = (
+    # Repair authoritative bundle_name / project name when `_map.md` parsed cleanly
+    from alignment_engine import normalize_bundle_identifier_ocr
+    auth_schema_proj = str((recreated_json or {}).get("projectName") or "").strip()
+    raw_bname = (
         str(bundle_name or "").strip()
         or str((tpl or {}).get("bundle_name") or "").strip()
-        or str((recreated_json or {}).get("projectName") or "").strip()
+        or auth_schema_proj
         or bid
     )
+    eff_bname = normalize_bundle_identifier_ocr(raw_bname)
+    if auth_schema_proj and re.sub(r"[lI1]", "i", eff_bname.lower()).startswith(re.sub(r"[lI1]", "i", auth_schema_proj.lower())):
+        eff_bname = auth_schema_proj + eff_bname[len(auth_schema_proj):]
     eff_total_parts = max(
         int((recreated_json or {}).get("totalParts") or 0),
         len(parts),
@@ -3045,6 +3105,8 @@ def hydrate_bundle_parts_in_sqlite(
         cat_folder = str((tpl or {}).get("category_folder") or "").strip()
 
         target_row = existing_by_pno.get(pno)
+        if not target_row and pno == 1 and len(parts) == 1 and len(proj_rows) == 1:
+            target_row = proj_rows[0]
         if not target_row:
             try:
                 stack_tag = f" [{tech_stack}]" if tech_stack else ""
@@ -3089,6 +3151,15 @@ def hydrate_bundle_parts_in_sqlite(
             continue
 
         try:
+            # Repair OCR-glitched project row name (e.g. `MocklnsuranceProviderAdapter_develop` -> `MockInsuranceProviderAdapter_develop`)
+            existing_name = str((target_row or {}).get("name") or "").strip()
+            if (
+                existing_name
+                and clean_proj_name
+                and existing_name != clean_proj_name
+                and re.sub(r"[lI1]", "i", existing_name.lower()) == re.sub(r"[lI1]", "i", clean_proj_name.lower())
+            ):
+                db.update_project_name(pid, clean_proj_name)
             db.update_project_bundle_metadata(
                 project_id=pid,
                 bundle_id=bid,

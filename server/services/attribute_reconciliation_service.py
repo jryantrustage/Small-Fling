@@ -703,12 +703,12 @@ def _load_or_scan_frame_geometry(
     scale_x = dpi_scale
     scale_y = dpi_scale
 
-    from ocr_engine import detect_editor_gutter_geometry, worker_scan_image
+    from ocr_engine import compute_editor_code_x_end, detect_editor_gutter_geometry, worker_scan_image
 
     geom = detect_editor_gutter_geometry(img, scale_x, scale_y)
     x_code_start = int(geom["x_code_start"])
     code_col0_x = float(geom["code_left_x"])
-    x_code_end = max(x_code_start + 1, w - 24)
+    x_code_end = compute_editor_code_x_end(w, x_code_start, scale_x)
     char_pitch_x = 11.4 * scale_x
 
     existing_lines = [dict(l) for l in (finfo.get("lines") or [])] if finfo.get("lines") else []

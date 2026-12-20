@@ -652,8 +652,17 @@ def get_project(project_id: str) -> Optional[Dict[str, Any]]:
 def get_bundle_projects(bundle_id: str) -> List[Dict[str, Any]]:
     if not bundle_id:
         return []
+    import re
     all_projs = get_projects()
-    matched = [p for p in all_projs if p.get("bundle_id") == bundle_id]
+    target_skel = re.sub(r"[li1]", "i", str(bundle_id).strip().lower())
+    matched = [
+        p for p in all_projs
+        if p.get("bundle_id") == bundle_id
+        or (
+            p.get("bundle_id")
+            and re.sub(r"[li1]", "i", str(p.get("bundle_id")).strip().lower()) == target_skel
+        )
+    ]
     matched.sort(key=lambda p: (int(p.get("part_number") or 999), p.get("created_at") or ""))
     return matched
 
@@ -925,6 +934,15 @@ def update_project_status(project_id: str, status: str) -> bool:
 def update_project_description(project_id: str, description: str) -> bool:
     with get_connection() as conn:
         conn.cursor().execute("UPDATE projects SET description = ?, updated_at = ? WHERE id = ?;", (description.strip(), datetime.now().isoformat(), project_id))
+        conn.commit()
+    return True
+
+def update_project_name(project_id: str, name: str) -> bool:
+    clean_name = (name or "").strip()
+    if not project_id or not clean_name:
+        return False
+    with get_connection() as conn:
+        conn.cursor().execute("UPDATE projects SET name = ?, updated_at = ? WHERE id = ?;", (clean_name, datetime.now().isoformat(), project_id))
         conn.commit()
     return True
 

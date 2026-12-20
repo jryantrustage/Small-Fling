@@ -25,7 +25,17 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _FENCE_OPEN_RE = re.compile(r"^\s*`{3,}\s*([A-Za-z0-9_+#.-]*)\s*$")
 _FENCE_CLOSE_RE = re.compile(r"^\s*`{3,}\s*$")
-_BROKEN_FENCE_RE = re.compile(r"^(\s*)[`'\u2018\u2019\u2032]{3,}(\s*[A-Za-z0-9_+#.-]*\s*)$")
+_BROKEN_FENCE_RE = re.compile(r"^(\s*)[`'\u2018\u2019\u2032~]{2,6}(\s*[A-Za-z0-9_+#.-]*\s*)$")
+_BROKEN_CLOSE_FENCE_RE = re.compile(r"^\s*(?:`{2,6}|['\u2018\u2019\u2032]{3,6}|~{3,6})\s*$")
+_FAINT_OPEN_FENCE_LANG_RE = re.compile(
+    r"^(\s*)(?:`{1,4}|[\s`'*'\u2018\u2019\u2032\"\-.,~]{0,5})"
+    r"(typescript|tsx|ts|mts|cts|javascript|jsx|js|mjs|cjs|jsonc|json|css|scss|sass|less|"
+    r"html|htm|xml|svg|markdown|mdx|md|yaml|yml|sql|sh|bash|zsh|shell|powershell|pwsh|ps1|"
+    r"bat|cmd|python|py|text|plaintext|txt|env|dotenv|ini|toml|cfg|conf|properties|"
+    r"ignore|gitignore|prettierignore|dockerignore|dockerfile|makefile|vue|svelte|"
+    r"graphql|gql|prisma|proto|tf|hcl|cs|csharp|java|go|rust|rs|rb|php|c|cpp|csv|tsv)\s*$",
+    re.IGNORECASE,
+)
 
 _FULLWIDTH_BASIC_TRANS = str.maketrans({
     "\uff1a": ":",
@@ -102,9 +112,78 @@ _EXT_TO_FILE_TYPE: Dict[str, str] = {
     ".bash": "shell",
     ".zsh": "shell",
     ".ps1": "shell",
+    ".pwsh": "shell",
     ".bat": "shell",
+    ".cmd": "shell",
     ".md": "markdown",
     ".markdown": "markdown",
+    ".mdx": "markdown",
+    ".prettierignore": "env_config",
+    ".gitignore": "env_config",
+    ".dockerignore": "env_config",
+    ".eslintignore": "env_config",
+    ".npmrc": "env_config",
+    ".yarnrc": "env_config",
+    ".editorconfig": "env_config",
+    ".prettierrc": "json",
+    ".eslintrc": "json",
+    ".babelrc": "json",
+    ".txt": "text",
+    ".csv": "text",
+    ".tsv": "text",
+}
+
+_DOTFILE_TO_FILE_TYPE: Dict[str, Tuple[str, str]] = {
+    ".prettierignore": ("env_config", ".prettierignore"),
+    ".gitignore": ("env_config", ".gitignore"),
+    ".dockerignore": ("env_config", ".dockerignore"),
+    ".eslintignore": ("env_config", ".eslintignore"),
+    ".npmrc": ("env_config", ".npmrc"),
+    ".yarnrc": ("env_config", ".yarnrc"),
+    ".editorconfig": ("env_config", ".editorconfig"),
+    ".prettierrc": ("json", ".prettierrc"),
+    ".eslintrc": ("json", ".eslintrc"),
+    ".babelrc": ("json", ".babelrc"),
+    "dockerfile": ("shell", ".dockerfile"),
+    "makefile": ("shell", ".makefile"),
+}
+
+_EXT_TO_CANONICAL_FENCE_LANG: Dict[str, str] = {
+    ".ts": "ts",
+    ".mts": "ts",
+    ".cts": "ts",
+    ".tsx": "tsx",
+    ".js": "js",
+    ".mjs": "js",
+    ".cjs": "js",
+    ".jsx": "jsx",
+    ".json": "json",
+    ".jsonc": "jsonc",
+    ".css": "css",
+    ".scss": "scss",
+    ".sass": "sass",
+    ".less": "less",
+    ".py": "python",
+    ".pyi": "python",
+    ".sql": "sql",
+    ".html": "html",
+    ".htm": "html",
+    ".xml": "xml",
+    ".svg": "xml",
+    ".yml": "yaml",
+    ".yaml": "yaml",
+    ".ps1": "powershell",
+    ".pwsh": "powershell",
+    ".sh": "bash",
+    ".bash": "bash",
+    ".zsh": "bash",
+    ".bat": "bat",
+    ".cmd": "bat",
+    ".md": "markdown",
+    ".mdx": "mdx",
+    ".env": "env",
+    ".ini": "ini",
+    ".toml": "toml",
 }
 
 _LANG_TO_FILE_TYPE_AND_EXT: Dict[str, Tuple[str, str]] = {
@@ -166,6 +245,8 @@ def classify_file_type(
     name_low = Path(fp_clean).name.lower() if fp_clean else ""
     if name_low == ".env" or name_low.startswith(".env."):
         return "env_config", ".env"
+    if name_low in _DOTFILE_TO_FILE_TYPE:
+        return _DOTFILE_TO_FILE_TYPE[name_low]
 
     ext = Path(fp_clean).suffix.lower() if fp_clean else ""
     if not ext and declared_type:
@@ -250,14 +331,16 @@ def resolve_line_file_type_map(
     active_file_type = "map_json" if eff_is_map else "markdown"
     active_ext = ".json" if eff_is_map else ".md"
     in_file_block = False
+    just_saw_codescan_start = False
     in_code_fence = False
     fence_file_type = ""
     fence_ext = ""
 
-    for ln in sorted_lns:
+    for ln_idx, ln in enumerate(sorted_lns):
         txt = _line_val_to_text(lines_by_num[ln])
         s = txt.strip()
         low_ns = re.sub(r"\s+", "", s.lower())
+        next_s = _line_val_to_text(lines_by_num[sorted_lns[ln_idx + 1]]).strip() if (ln_idx + 1) < len(sorted_lns) else ""
 
         # Consolidated _map.md markers
         if "codescan_map_start" in low_ns:
@@ -318,6 +401,7 @@ def resolve_line_file_type_map(
                 declared_type=str(attrs.get("type") or ""),
             )
             in_file_block = True
+            just_saw_codescan_start = True
             in_code_fence = False
             pending_heading_path = ""
             line_map[ln] = {
@@ -334,6 +418,7 @@ def resolve_line_file_type_map(
         if CODESCAN_END_RESILIENT_RE.search(s):
             closed_path = active_file_path
             in_file_block = False
+            just_saw_codescan_start = False
             in_code_fence = False
             fence_file_type = ""
             fence_ext = ""
@@ -350,11 +435,31 @@ def resolve_line_file_type_map(
             }
             continue
 
-        # Fenced code block delimiter (```lang or ```)
+        # Fenced code block delimiter (```lang, ```, OR Teams Dark Mode low-contrast opening fence like `'json` / `json` right after CODESCAN_FILE_START,
+        # OR broken closing fence like `'''` / `~~~` right before CODESCAN_FILE_END)
         m_f = _FENCE_OPEN_RE.match(s) or _BROKEN_FENCE_RE.match(s)
-        if m_f:
-            lang_tok = (m_f.group(1) if len(m_f.groups()) == 1 else m_f.group(2)).strip().lower()
-            if not in_code_fence:
+        m_faint_open = (
+            _FAINT_OPEN_FENCE_LANG_RE.match(s)
+            if (not m_f and just_saw_codescan_start and in_file_block and not in_code_fence)
+            else None
+        )
+        is_broken_close_before_end = bool(
+            not m_f
+            and not m_faint_open
+            and in_file_block
+            and in_code_fence
+            and _BROKEN_CLOSE_FENCE_RE.match(s)
+            and CODESCAN_END_RESILIENT_RE.search(next_s)
+        )
+        if m_f or m_faint_open or is_broken_close_before_end:
+            just_saw_codescan_start = False
+            if m_faint_open:
+                lang_tok = (m_faint_open.group(2) or "").strip().lower()
+            elif m_f:
+                lang_tok = (m_f.group(1) if len(m_f.groups()) == 1 else m_f.group(2)).strip().lower()
+            else:
+                lang_tok = ""
+            if not in_code_fence and not is_broken_close_before_end:
                 in_code_fence = True
                 if lang_tok and not active_file_path:
                     fence_file_type, fence_ext = classify_file_type("", "", lang_tok)
@@ -362,19 +467,25 @@ def resolve_line_file_type_map(
                     fence_file_type, fence_ext = classify_file_type(active_file_path, "", lang_tok)
                 else:
                     fence_file_type, fence_ext = active_file_type, active_ext
+                expected_lang = lang_tok or _EXT_TO_CANONICAL_FENCE_LANG.get(active_ext, "")
             else:
                 in_code_fence = False
                 fence_file_type = ""
                 fence_ext = ""
+                expected_lang = ""
             line_map[ln] = {
                 "file_type": "markdown",
                 "ext": ".md",
                 "file_path": active_file_path,
                 "is_wrapper_line": False,
                 "is_fence_line": True,
-                "source": "code_fence",
+                "fence_kind": "close" if (not in_code_fence) else "open",
+                "expected_fence_lang": expected_lang,
+                "source": "code_fence_faint" if (m_faint_open or is_broken_close_before_end) else "code_fence",
             }
             continue
+
+        just_saw_codescan_start = False
 
         # Regular content line
         if in_file_block and active_file_path:
@@ -434,6 +545,8 @@ def stitch_and_normalize_line_for_file_type(
     ext: str = "",
     is_wrapper_line: bool = False,
     is_fence_line: bool = False,
+    fence_kind: str = "",
+    expected_fence_lang: str = "",
 ) -> Tuple[str, List[Dict[str, Any]]]:
     """
     Applies safe, deterministic, file-type-specific OCR line normalization while strictly
@@ -458,9 +571,20 @@ def stitch_and_normalize_line_for_file_type(
             cur = new_val
 
     if is_fence_line:
+        if _FENCE_OPEN_RE.match(cur.strip()):
+            return cur, fixes
         m_bf = _BROKEN_FENCE_RE.match(cur)
-        if m_bf and not _FENCE_OPEN_RE.match(cur.strip()):
-            _rec("FENCE_BACKTICK_REPAIR", f"{m_bf.group(1)}```{m_bf.group(2).rstrip()}", "Normalized OCR code fence backticks")
+        if m_bf:
+            _rec("FENCE_BACKTICK_REPAIR", f"{m_bf.group(1)}```{m_bf.group(2).strip()}", "Normalized OCR code fence backticks")
+            return cur, fixes
+        m_fl = _FAINT_OPEN_FENCE_LANG_RE.match(cur)
+        if m_fl:
+            lang_clean = (m_fl.group(2) or expected_fence_lang or "").strip().lower()
+            _rec("FENCE_FAINT_OPEN_REPAIR", f"```{lang_clean}", f"Restored low-contrast dark-mode opening code fence ```{lang_clean}")
+            return cur, fixes
+        if fence_kind == "close" or _BROKEN_CLOSE_FENCE_RE.match(cur):
+            _rec("FENCE_FAINT_CLOSE_REPAIR", "```", "Restored low-contrast dark-mode closing code fence ```")
+            return cur, fixes
         return cur, fixes
 
     if is_wrapper_line:
@@ -535,7 +659,12 @@ def stitch_and_normalize_line_for_file_type(
             _rec("ENV_FULLWIDTH_CLEAN", cur.translate(_FULLWIDTH_BASIC_TRANS), "Normalized fullwidth punctuation in config/.env line")
         return cur, fixes
 
-    # Markdown / shell / plain text: only strip unambiguous fullwidth CJK leaks
+    if file_type == "shell":
+        if any(ord(ch) > 127 for ch in cur):
+            _rec("SHELL_FULLWIDTH_CLEAN", cur.translate(_FULLWIDTH_BASIC_TRANS), "Normalized fullwidth punctuation in shell/PowerShell line")
+        return cur, fixes
+
+    # Markdown / plain text: only strip unambiguous fullwidth CJK leaks
     if any(ord(ch) > 127 for ch in cur):
         t_clean = cur.replace("\uff0c", ",").replace("\uff1a", ":").replace("\u2032", "`")
         _rec("TEXT_FULLWIDTH_LEAK", t_clean, f"Normalized fullwidth OCR leak in {file_type} line")
@@ -588,6 +717,8 @@ def stitch_and_normalize_lines_by_file_type(
             ext=ext,
             is_wrapper_line=is_wrap,
             is_fence_line=is_fence,
+            fence_kind=str(ctx.get("fence_kind") or ""),
+            expected_fence_lang=str(ctx.get("expected_fence_lang") or ""),
         )
 
         # Preserve MasterLine or dict metadata while tagging resolved file_type & file_path

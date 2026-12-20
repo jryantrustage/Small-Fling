@@ -104,11 +104,21 @@ def build_vfs_hierarchy_tree(
             is_file = idx == len(parts) - 1
             if is_file:
                 file_diags = diagnostics_by_file.get(norm_path, [])
+                raw_ext = str(f.get("ext") or "").strip().lower()
+                if not raw_ext:
+                    p_leaf = Path(norm_path)
+                    raw_ext = p_leaf.suffix.lower() or (p_leaf.name.lower() if p_leaf.name.startswith(".") else "")
+                try:
+                    from services.file_type_stitcher import classify_file_type
+                    f_type, norm_ext = classify_file_type(norm_path, declared_type=raw_ext)
+                except Exception:
+                    f_type, norm_ext = "text", raw_ext
                 cursor[part] = {
                     "name": part,
                     "path": norm_path,
                     "type": "file",
-                    "ext": f.get("ext") or Path(norm_path).suffix.lower(),
+                    "ext": raw_ext or norm_ext,
+                    "file_type": f_type,
                     "size": f.get("size", 0),
                     "expected_size": f.get("expected_size", f.get("size", 0)),
                     "actual_size": f.get("actual_size", 0),

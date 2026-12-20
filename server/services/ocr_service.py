@@ -335,12 +335,12 @@ def render_row_anchored_visual_prompt(
     scale_y = dpi_scale
 
     if ground_truth_lines:
-        from ocr_engine import detect_editor_gutter_geometry
+        from ocr_engine import compute_editor_code_x_end, detect_editor_gutter_geometry
         canvas = rgb.copy()
         geom_p = detect_editor_gutter_geometry(rgb, scale_x, scale_y)
         gutter_x_end = min(w - 2, max(int(round(56 * scale_x)), int(geom_p["gutter_right"]) + int(round(3 * scale_x))))
         code_x_start = int(geom_p["x_code_start"])
-        code_x_end = max(code_x_start + 1, w - 24)
+        code_x_end = compute_editor_code_x_end(w, code_x_start, scale_x)
         font_scale = max(0.35, 0.42 * scale_y)
 
         for gl in ground_truth_lines:
@@ -866,11 +866,11 @@ def rescan_lines_on_image_sync(
     if ocr is None:
         raise RuntimeError("RapidOCR engine is not available")
 
-    from ocr_engine import detect_editor_gutter_geometry
+    from ocr_engine import compute_editor_code_x_end, detect_editor_gutter_geometry
     geom_rs = detect_editor_gutter_geometry(img, scale_x, scale_y)
     x_code_start = int(geom_rs["x_code_start"])
     code_col0_rel = max(0.0, float(geom_rs["code_left_x"]) - float(x_code_start))
-    x_code_end = max(x_code_start + 1, w - 24)
+    x_code_end = compute_editor_code_x_end(w, x_code_start, scale_x)
     char_pitch_x = 11.4 * scale_x
     sep_end_col = max(6, int(round(14 * scale_x)))
     bleed_end_col = max(4, int(round(5 * scale_x)))

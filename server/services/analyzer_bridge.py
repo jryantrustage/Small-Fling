@@ -66,11 +66,13 @@ def _crop_line_strip_from_frame(
     Crops the horizontal code strip `img[y1:y2, x_code_start:x_code_end]` for line `ln`.
     Returns `(code_strip, x_code_start, y1, y2)`.
     """
+    from ocr_engine import compute_editor_code_x_end
     h, w = img.shape[:2]
     scale_x = w / 1920.0
     scale_y = h / 1080.0
+    dpi_sx = (h / 1080.0) if h < 720 else 1.0
     x_code_start = int(round(94 * scale_x))
-    x_code_end = max(x_code_start + 1, w - int(round(24 * scale_x)))
+    x_code_end = compute_editor_code_x_end(w, x_code_start, dpi_sx)
 
     bbox_dict = _normalize_bbox_to_dict(line_item.get("bbox"), scale_y)
     gbox_dict = _normalize_bbox_to_dict(line_item.get("gutter_bbox"), scale_y)
@@ -744,7 +746,7 @@ def verify_line_from_frame_slice_sync(
         "global_md_line": ln,
         "frame_id": fid,
         "image_path": str(img_path),
-        "bbox": [int(x_code_start), int(y1), int(img_w - 24), int(y2)],
+        "bbox": [int(x_code_start), int(y1), int(x_code_start + (code_strip.shape[1] if code_strip is not None and code_strip.size > 0 else max(1, img_w - 54 - x_code_start))), int(y2)],
         "gutter_bbox": gutter_bbox,
         "ink_pixels": int(ink_px),
         "blank_locked": bool(blank_locked),

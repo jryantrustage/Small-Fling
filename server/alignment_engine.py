@@ -35,6 +35,12 @@ def normalize_bundle_identifier_ocr(raw_name: str) -> str:
     s = re.sub(r"\bDIxU[IlL]([_\-])", r"DIXUI\1", s)
     s = re.sub(r"([A-Za-z0-9])[Uu][lL]([_\-])", r"\1UI\2", s)
     s = re.sub(r"CommonUl([_\-])", r"CommonUI\1", s)
+    # Repair sans-serif OCR `l` -> `I` before impossible English `ln...` / `ld...` PascalCase roots (e.g. `Mocklnsurance` -> `MockInsurance`)
+    s = re.sub(
+        r"(^|[A-Za-z0-9_\-\s])l(?=nsurance|nventory|nvoice|ntegrat|nfrastruct|dentity|nterface|nternal)",
+        r"\1I",
+        s,
+    )
     _part_tail = r"(?=[,\.]m|\.md|\.m\b|$|\s)"
     s = re.sub(rf"(?i)(?:^|(?<=[_\-\s]))part[_\-\s]*[lI|]{_part_tail}", "part1", s)
     s = re.sub(rf"(?i)(?:^|(?<=[_\-\s]))part[_\-\s]*[Zz]{_part_tail}", "part2", s)

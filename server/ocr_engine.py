@@ -723,6 +723,24 @@ def detect_editor_outer_focus_ring_cv(
         return {"detected": False, "border_cols": [], "border_rows": []}
 
 
+def compute_editor_code_x_end(img_w: int, x_code_start: int, scale_x: float = 1.0) -> int:
+    """
+    Returns the exact rightmost x-coordinate of code inside the Teams Markdown editor,
+    strictly excluding the right-edge Teams scrollbar track & traveling gray thumb dot `•`
+    (measured at `x = w - 47 .. w - 39` on 1280x1024 while the rightmost wrapped code pixel
+    ends at `x <= w - 63`, leaving a 16px dead zone `w - 62 .. w - 48`).
+    Safely scales down on small synthetic test canvases (`img_w < 640`).
+    """
+    w = int(img_w or 0)
+    if w <= 0:
+        return max(16, int(x_code_start) + 16)
+    if w >= 640:
+        right_margin = max(48, int(round(54 * max(0.5, float(scale_x or 1.0)))))
+    else:
+        right_margin = min(20, max(4, int(round(w * 0.04))))
+    return max(int(x_code_start) + 16, min(w, w - right_margin))
+
+
 def detect_editor_gutter_geometry(
     img: np.ndarray,
     scale_x: float = 1.0,
@@ -851,6 +869,7 @@ def detect_editor_gutter_geometry(
                 "gutter_right": int(found_gr),
                 "code_left_x": int(code_left_x),
                 "x_code_start": int(x_code_start),
+                "x_code_end": int(compute_editor_code_x_end(w, int(x_code_start), scale_x)),
                 "gx_ink_x1": int(gx_ink_x1),
                 "gx_ink_x2": int(gx_ink_x2),
                 "bg_gray": int(bg_gray),
@@ -884,6 +903,7 @@ def detect_editor_gutter_geometry(
             "gutter_right": int(gutter_right),
             "code_left_x": int(code_left_x),
             "x_code_start": int(x_code_start),
+            "x_code_end": int(compute_editor_code_x_end(w, int(x_code_start), scale_x)),
             "gx_ink_x1": int(gx_ink_x1),
             "gx_ink_x2": int(gx_ink_x2),
             "bg_gray": int(bg_gray),
@@ -2581,9 +2601,9 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
     gutter_roi_x_max = gx_max
     x_code_start = int(geom["x_code_start"])
     code_col0_x = float(geom["code_left_x"])
-    x_code_end = max(x_code_start + 1, w - 24)
+    x_code_end = compute_editor_code_x_end(w, x_code_start, scale_x)
     content_min_x = x_code_start
-    content_max_x = max(content_min_x + 1, w - 24)
+    content_max_x = x_code_end
 
     mean_lum = round(float(np.mean(img)), 1)
 
@@ -3265,7 +3285,8 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
 
         matched_words = [
             b for b in content_boxes
-            if content_min_x <= (b["x"] + b["width"]) <= (content_max_x + 30)
+            if b["x"] < content_max_x
+            and content_min_x <= (b["x"] + b["width"]) <= (content_max_x + 8)
             and strip_y1 <= b["center_y"] <= strip_y2
         ]
 

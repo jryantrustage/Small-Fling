@@ -811,6 +811,97 @@ async def run_decoupled_part_capture_group(
         cur_safe_bot = int(cur_probe.get("safe_bottom_line") or cur_probe.get("bottom_line") or 0)
         cur_bot = int(cur_probe.get("bottom_line") or cur_safe_bot)
 
+        # FRESH-PART LINE-1 HOME GUARD:
+        # When starting a brand-new capture (step_iter == 1, 0 existing frames, frontier == 0)
+        # and the viewport is still parked deep in the file (e.g. EOF `L4028..L4050` after
+        # `init_end` when `Ctrl+Home` lost focus), NEVER save `4028..4050` as Page 1 or falsely
+        # declare `target_total_lines_eof_reached`! Force return to Line 1 first.
+        if (
+            step_iter == 1
+            and len(existing_frames) == 0
+            and frontier_line == 0
+            and cur_top > 5
+        ):
+            actions_log.append(
+                f"[G3 Home Guard] Fresh capture opened at Ln {cur_top}..{cur_bot} (> Ln 5) — forcing Ctrl+Home to Line 1 before Page 1!"
+            )
+            if not is_mock:
+                from services.adb_service import send_hid_keycombination
+                for home_att in range(1, 4):
+                    await _tap_inner_editor(cur_img)
+                    try:
+                        await send_hid_keycombination(113, 122, serial=ser, caller_node="part_gutter_align")
+                        await asyncio.sleep(0.55)
+                        await dismiss_keyboard(ser, valid_disp_id)
+                    except Exception:
+                        pass
+                    h_snap, h_img, h_locked = await _capture_clean_frame()
+                    if h_locked:
+                        lockout_protected = True
+                        stop_reason = "teams_pin_lockout_protected"
+                        break
+                    if h_snap and h_img is not None:
+                        temp_probe_path.write_bytes(h_snap)
+                        h_probe = await asyncio.to_thread(
+                            probe_map_gutter_bounds_fast,
+                            str(temp_probe_path),
+                            0,
+                            "",
+                            f"g3_home_guard_{home_att}",
+                            1,
+                        )
+                        ht = int(h_probe.get("top_line") or 0)
+                        if 0 < ht <= 5:
+                            snap, cur_img, cur_probe = h_snap, h_img, h_probe
+                            cur_top = ht
+                            cur_safe_bot = int(h_probe.get("safe_bottom_line") or h_probe.get("bottom_line") or ht)
+                            cur_bot = int(h_probe.get("bottom_line") or cur_safe_bot)
+                            content_hash = hashlib.sha256(snap).hexdigest()
+                            vp_hash = compute_editor_viewport_hash(cur_img)
+                            actions_log.append(f"[G3 Home Guard] Verified return to Line 1 (L{cur_top}..L{cur_bot}) on attempt {home_att}")
+                            break
+                if lockout_protected:
+                    break
+                if cur_top > 5:
+                    nav_home = await navigate_to_target_top_line(
+                        target_top=1,
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        current_top=cur_top,
+                        current_bottom=cur_bot,
+                        lines_per_page=visible_visual_rows,
+                        use_page_keys=True,
+                        max_attempts=8,
+                        caller_node="part_gutter_align",
+                    )
+                    if nav_home.get("snapshot_bytes"):
+                        h_snap = nav_home["snapshot_bytes"]
+                        h_img = cv2.imdecode(np.frombuffer(h_snap, np.uint8), cv2.IMREAD_COLOR)
+                        if h_img is not None:
+                            temp_probe_path.write_bytes(h_snap)
+                            h_probe = await asyncio.to_thread(
+                                probe_map_gutter_bounds_fast,
+                                str(temp_probe_path),
+                                0,
+                                "",
+                                "g3_home_nav_1",
+                                1,
+                            )
+                            ht = int(h_probe.get("top_line") or nav_home.get("actual_top") or 0)
+                            if 0 < ht <= 5:
+                                snap, cur_img, cur_probe = h_snap, h_img, h_probe
+                                cur_top = ht
+                                cur_safe_bot = int(h_probe.get("safe_bottom_line") or h_probe.get("bottom_line") or ht)
+                                cur_bot = int(h_probe.get("bottom_line") or cur_safe_bot)
+                                content_hash = hashlib.sha256(snap).hexdigest()
+                                vp_hash = compute_editor_viewport_hash(cur_img)
+            if cur_top > 5:
+                stop_reason = "not_at_line_1_on_fresh_capture"
+                actions_log.append(
+                    f"[G3 Home Guard] Halting fresh capture: editor remained at Ln {cur_top}..{cur_bot} instead of Line 1"
+                )
+                break
+
         g_eval = evaluate_gutter_continuity(
             cur_top=cur_top,
             cur_safe_bot=cur_safe_bot,
@@ -1110,12 +1201,18 @@ async def run_decoupled_part_capture_group(
         except Exception:
             pass
 
-        # Check EOF reached (exact OR Offline-overlay compensated)
-        if not is_wrap_cont and target_total_lines > 0 and cur_bot >= target_total_lines:
+        # Check EOF reached (exact OR Offline-overlay compensated), refusing false EOF if Line 1 was never covered on a multi-page file!
+        has_valid_start_coverage = bool(
+            target_total_lines <= 50
+            or (1 in covered_lines)
+            or (min(covered_lines, default=999999) <= 5)
+            or len(existing_frames) > 0
+        )
+        if not is_wrap_cont and has_valid_start_coverage and target_total_lines > 0 and cur_bot >= target_total_lines:
             eof_reached = True
             stop_reason = "target_total_lines_eof_reached"
             break
-        if not is_wrap_cont and target_total_lines > 0 and cur_bot >= target_total_lines - 4:
+        if not is_wrap_cont and has_valid_start_coverage and target_total_lines > 0 and cur_bot >= target_total_lines - 4:
             off_chk2 = detect_offline_editor_overlay(snap, use_ocr=False)
             if off_chk2.get("detected"):
                 offline_overlay_detected = True
