@@ -772,7 +772,8 @@ def test_bundle_map_api_endpoints_serve_captures_ocr_and_recreated_map_json(tmp_
         assert res.status == "success"
 
         # 1. Summary list endpoint
-        list_resp = asyncio.run(list_bundle_maps_endpoint())
+        raw_list_resp = asyncio.run(list_bundle_maps_endpoint())
+        list_resp = json.loads(raw_list_resp.body.decode("utf-8")) if hasattr(raw_list_resp, "body") else raw_list_resp
         assert "bundle_maps" in list_resp
         assert "bundle_demo" in list_resp["bundle_maps"]
         s = list_resp["bundle_maps"]["bundle_demo"]
@@ -782,7 +783,8 @@ def test_bundle_map_api_endpoints_serve_captures_ocr_and_recreated_map_json(tmp_
         assert s["total_project_files"] == 3
 
         # 2. Full bundle map inspector endpoint
-        detail_resp = asyncio.run(get_bundle_map_details_endpoint("bundle_demo"))
+        raw_detail_resp = asyncio.run(get_bundle_map_details_endpoint("bundle_demo"))
+        detail_resp = json.loads(raw_detail_resp.body.decode("utf-8")) if hasattr(raw_detail_resp, "body") else raw_detail_resp
         assert detail_resp["found"] is True
         assert detail_resp["map_file_name"] == "Demo_map.md"
         assert len(detail_resp["map_frames"]) == 2

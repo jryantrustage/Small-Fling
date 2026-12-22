@@ -67,6 +67,8 @@ CANONICAL_MAP_JSON_KEYS: Dict[str, str] = {
     "directorystructure": "directoryStructure",
     "path": "path",
     "nath": "path",
+    "rath": "path",
+    "oath": "path",
     "patth": "path",
     "files": "files",
     "name": "name",
@@ -78,6 +80,10 @@ CANONICAL_MAP_JSON_KEYS: Dict[str, str] = {
     "#": "#",
     "lines": "lines",
     "bytes": "bytes",
+    "rvtes": "bytes",
+    "bvtes": "bytes",
+    "hvtes": "bytes",
+    "byts": "bytes",
     "folderslug": "folderSlug",
     "techstack": "techStack",
     "techstackfolder": "techStackFolder",
@@ -182,8 +188,9 @@ _UNAMBIGUOUS_XHEIGHT_LETTERS = set("aemnry")
 
 _RE_MAP_MD_FILENAME = re.compile(r"([A-Za-z0-9][A-Za-z0-9._\-\s]*?\.md)\b", re.IGNORECASE)
 _RE_ISO_TS_BAD_Z = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{1,6})2\b")
-_RE_JSON_KV = re.compile(r'^[+\-|•]?\s*"([^"]*)"\s*[:;.]\s*(.*)$')
-_RE_JSON_KV_NO_COLON = re.compile(r'^[+\-|•]?\s*"([^"]+)"\s+([\-+]?\d+[,.;]?|".*|[\[\{].*)$')
+_RE_JSON_KV = re.compile(r'^[+\-|•·*]+\s*"([^"]*)"\s*[:;.\-]\s*(.*)$|^\s*"([^"]*)"\s*[:;.\-]\s*(.*)$')
+_RE_JSON_KV_NO_COLON = re.compile(r'^[+\-|•·*]?\s*"([^"]+)"\s*(?:\s+|(?=\d|"))([\-+]?\d+[,.;]?|".*|[\[\{].*)$')
+_RE_URL_OCR_ONE = re.compile(r"([A-Za-z]*[Uu]r)1(?=[A-Z.])")
 _RE_JSON_FENCE_OPEN = re.compile(r'^[`"\',.;:~^、\s]{0,5}jsonc?\s*[`"\'.,]{0,2}\s*$', re.IGNORECASE)
 _RE_GUTTER_DIGITS = re.compile(r"^\d{1,6}$")
 _RE_FILE_EXT_SPACE_OCR = re.compile(
@@ -861,12 +868,18 @@ def _row_has_trailing_comma_ink(row_diff: np.ndarray) -> bool:
 def _resolve_canonical_map_key(raw_k: str, raw_v: str = "") -> Optional[str]:
     """Resolves an OCR'd JSON key name to its canonical closed-schema key, or None if unrecognized."""
     k_lookup = re.sub(r"[^a-z0-9_#]", "", str(raw_k or "").strip().lower())
+    v_str = str(raw_v or "").strip()
     if not k_lookup:
-        if re.match(r"^\d+[,.;:]?$", str(raw_v or "").strip()):
+        if re.match(r"^\d+[,.;:]?$", v_str):
             return "#"
         return None
     if k_lookup in CANONICAL_MAP_JSON_KEYS:
         return CANONICAL_MAP_JSON_KEYS[k_lookup]
+    # Cursor-clipped left edges of `"bytes": N` (`"rvtes"`, `"vtes"`, `"utes"`, etc.) and `"path": "..."` (`"rath"`, `"ath"`)
+    if re.match(r"^[a-z]{1,4}tes$", k_lookup) and re.match(r"^\d+[,.;:]?$", v_str):
+        return "bytes"
+    if re.match(r"^[a-z]?ath$", k_lookup) and v_str.startswith('"'):
+        return "path"
     if len(k_lookup) >= 3:
         close = difflib.get_close_matches(k_lookup, CANONICAL_MAP_JSON_KEYS.keys(), n=1, cutoff=0.72)
         if close:
@@ -936,19 +949,30 @@ def canonicalize_map_line(
     if s in ("{", "}", "},", "[", "]", "],"):
         return indent_prefix + s
 
-    # JSON key: value lines (tolerates OCR separator `.` / `;`, dropped `#` in `"": 5,`,
-    # AND dropped colon `:` in closed-schema lines like `"#" 111.` or `"#" 31,`)
+    # Strip stray leading pointer/hover bullets (`·`, `•`, `*`) immediately before a JSON key quote
+    s = re.sub(r'^[·•*]+\s*(?=")', "", s)
+    # Normalize cursor-corrupted empty/quote-only `"#"` key like `""":30,` -> `"": 30,`
+    s = re.sub(r'^"["#]+"\s*([:;.\-])\s*(\d+)', r'"#"\1 \2', s)
+
+    # JSON key: value lines (tolerates OCR separator `.` / `;` / `-`, dropped `#` in `"": 5,`,
+    # AND dropped colon `:` in closed-schema lines like `"#" 111.`, `"partIndex"5,`, `"rath""..."`)
+    raw_k_m: Optional[str] = None
+    raw_v_m: Optional[str] = None
     m_kv = _RE_JSON_KV.match(s)
-    m_kv_no_colon = None
-    if not m_kv:
+    if m_kv:
+        raw_k_m = (m_kv.group(1) if m_kv.group(1) is not None else m_kv.group(3)) or ""
+        raw_v_m = (m_kv.group(2) if m_kv.group(2) is not None else m_kv.group(4)) or ""
+        # Only accept `-` separator when key resolves to a canonical map key (prevents mangling non-KV lines)
+        if re.match(r'^[+\-|•·*]?\s*"[^"]*"\s*-', s) and _resolve_canonical_map_key(raw_k_m, raw_v_m) is None:
+            raw_k_m, raw_v_m = None, None
+    if raw_k_m is None:
         cand_nc = _RE_JSON_KV_NO_COLON.match(s)
         if cand_nc and _resolve_canonical_map_key(cand_nc.group(1), cand_nc.group(2)) is not None:
-            m_kv_no_colon = cand_nc
+            raw_k_m, raw_v_m = cand_nc.group(1), cand_nc.group(2)
 
-    active_m = m_kv or m_kv_no_colon
-    if active_m:
-        raw_k = active_m.group(1).strip()
-        raw_v = active_m.group(2).strip()
+    if raw_k_m is not None:
+        raw_k = raw_k_m.strip()
+        raw_v = (raw_v_m or "").strip()
         k_norm = _resolve_canonical_map_key(raw_k, raw_v) or raw_k
 
         if k_norm == "schemaVersion":
@@ -1003,6 +1027,9 @@ def canonicalize_map_line(
             if k_norm in ("path", "name", "fileName"):
                 raw_v = _RE_JSON_EXT_TYPO.sub(r'.json\1', raw_v)
                 raw_v = _RE_FILE_EXT_SPACE_OCR.sub(r'\1.\2\3', raw_v)
+                raw_v = _RE_URL_OCR_ONE.sub(r'\1l', raw_v)
+                if k_norm == "name":
+                    raw_v = re.sub(r'^",([A-Za-z][A-Za-z0-9._-]*")', r'".\1', raw_v)
             if k_norm == "path":
                 raw_v = re.sub(r"\s*/\s*", "/", raw_v)
                 raw_v = re.sub(r"/_test\s+_/", "/__test__/", raw_v)
@@ -1282,18 +1309,27 @@ def scan_map_frame_fast(
         if sy2 <= sy1 + 6:
             continue
 
-        # Gutter crop (only above the bottom-left Cloud/Offline badge)
+        # Gutter crop (only above the bottom-left Cloud/Offline badge; require tight-band ink >= 12px
+        # so an adjacent row's hover/cursor icon extending 1-4px into cy±half_h never creates a phantom
+        # gutter hit on a soft-wrapped continuation row!)
         has_gutter_ink = False
         if cy < offline_gutter_y:
-            g_bgr = img_bgr[sy1:sy2, 0:gutter_x_end]
-            g_diff = np.max(np.abs(g_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
-            gxs = np.where(g_diff.max(axis=0) > 22)[0]
-            if len(gxs) >= 2 and int(np.count_nonzero(g_diff > 22)) >= 12:
-                has_gutter_ink = True
-                gx1 = max(0, int(gxs.min()) - 4)
-                gx2 = min(g_bgr.shape[1], int(gxs.max()) + 5)
-                gut_crops.append(_preprocess_dark_row_for_rec(g_bgr[:, gx1:gx2], bg_bgr))
-                gut_band_idxs.append(len(row_meta))
+            b1_rel, b2_rel = bands[idx_b]
+            tight_gut_px = int(np.count_nonzero(diff_gut[b1_rel:b2_rel, :] > 22))
+            if tight_gut_px >= 12:
+                gy1 = max(sy1, body_y1 + b1_rel - 1)
+                gy2 = min(sy2, body_y1 + b2_rel + 1)
+                if gy2 <= gy1 + 4:
+                    gy1, gy2 = sy1, sy2
+                g_bgr = img_bgr[gy1:gy2, 0:gutter_x_end]
+                g_diff = np.max(np.abs(g_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
+                gxs = np.where(g_diff.max(axis=0) > 22)[0]
+                if len(gxs) >= 2 and int(np.count_nonzero(g_diff > 22)) >= 12:
+                    has_gutter_ink = True
+                    gx1 = max(0, int(gxs.min()) - 4)
+                    gx2 = min(g_bgr.shape[1], int(gxs.max()) + 5)
+                    gut_crops.append(_preprocess_dark_row_for_rec(g_bgr[:, gx1:gx2], bg_bgr))
+                    gut_band_idxs.append(len(row_meta))
 
         # Code strip crop
         c_bgr = img_bgr[sy1:sy2, x_code_start:x_code_end]
@@ -1544,6 +1580,25 @@ def scan_map_frame_fast(
         xs_local = np.where(fg_local.any(axis=0))[0]
         if len(xs_local) < 10:
             return canon_line, raw_conf
+        # Guard against an isolated cursor/hover bullet speck far to the left of the actual text
+        # (e.g. a 3-8px dot separated by >= 24px of blank space before `"lines": 43,`) inflating
+        # `est_chars` and triggering a false width-mismatch retry!
+        if len(xs_local) >= 2:
+            x_gaps = np.where(np.diff(xs_local) >= int(round(24 * scale_x)))[0]
+            if len(x_gaps) > 0:
+                last_gap_idx = int(x_gaps[-1])
+                left_span = int(xs_local[last_gap_idx] - xs_local[0] + 1)
+                right_start = int(xs_local[last_gap_idx + 1])
+                right_span = int(xs_local[-1] - right_start + 1)
+                if left_span <= int(round(22 * scale_x)) and right_span >= int(round(40 * scale_x)):
+                    r_diff = r_diff[:, right_start:]
+                    r_bgr = r_bgr[:, right_start:]
+                    est_trimmed = _estimate_monospace_char_count(r_diff, c_strip, char_pitch_x=char_pitch_x)
+                    if est_trimmed is None or abs(est_trimmed - len(c_strip)) < 0.55:
+                        return canon_line, raw_conf
+                    xs_local = np.where((r_diff > 22).any(axis=0))[0]
+                    if len(xs_local) < 10:
+                        return canon_line, raw_conf
         ink_x0 = int(xs_local.min())
 
         candidates: List[Tuple[str, float]] = [(canon_line, float(raw_conf))]
@@ -2088,12 +2143,24 @@ def probe_map_gutter_bounds_fast(
         c_xs = np.where((c_row_diff > 22).any(axis=0))[0] if c_row_diff.size > 0 else np.array([], dtype=np.int64)
         cur_indent_px = float(x_code_start + int(c_xs.min()) - code_col0_x) if len(c_xs) > 0 else prev_indent_px
         if cy < offline_gutter_y:
-            g_bgr = img_bgr[sy1:sy2, 0:gutter_x_end]
-            g_diff = np.max(np.abs(g_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
-            gxs = np.where(g_diff.max(axis=0) > 22)[0]
-            if len(gxs) >= 2 and int(np.count_nonzero(g_diff > 22)) >= 12:
+            b1_rel, b2_rel = bands[idx_b]
+            tight_gut_px = int(np.count_nonzero(diff_gut[b1_rel:b2_rel, :] > 22))
+            if tight_gut_px >= 12:
+                gy1 = max(sy1, body_y1 + b1_rel - 1)
+                gy2 = min(sy2, body_y1 + b2_rel + 1)
+                if gy2 <= gy1 + 4:
+                    gy1, gy2 = sy1, sy2
+                g_bgr = img_bgr[gy1:gy2, 0:gutter_x_end]
+                g_diff = np.max(np.abs(g_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
+                gxs = np.where(g_diff.max(axis=0) > 22)[0]
+            else:
+                gy1, gy2 = sy1, sy2
+                g_bgr = img_bgr[sy1:sy2, 0:gutter_x_end]
+                g_diff = np.zeros((0, 0), dtype=np.int16)
+                gxs = np.array([], dtype=np.int64)
+            if tight_gut_px >= 12 and len(gxs) >= 2 and int(np.count_nonzero(g_diff > 22)) >= 12:
                 row_slots.append(next_slot)
-                anchored_bands.append((idx_b, sy1, sy2, max(0, int(gxs.min()) - 4), min(g_bgr.shape[1], int(gxs.max()) + 5)))
+                anchored_bands.append((idx_b, gy1, gy2, max(0, int(gxs.min()) - 4), min(g_bgr.shape[1], int(gxs.max()) + 5)))
                 next_slot += 1
             else:
                 row_slots.append(None)
@@ -2248,6 +2315,94 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
     out = dict(map_lines_by_num)
     ordered_lns = sorted(out.keys())
 
+    # Pass 0: Re-canonicalize any residual cursor-clipped KV lines (`"rvtes": N`, `"files"-[`,
+    # `"rath""..."`, `""":30,`, `"partIndex"5,`, `·"lines": 43,`, `Ur1` -> `Url`) so cached or
+    # partially-occluded lines enter structural recovery cleanly.
+    for ln in ordered_lns:
+        raw_t = str(out.get(ln) or "")
+        s0 = raw_t.strip()
+        if not s0:
+            continue
+        if not _RE_VALID_MAP_SCHEMA_LINE.match(s0) or _RE_URL_OCR_ONE.search(s0):
+            ind0 = raw_t[: len(raw_t) - len(raw_t.lstrip())]
+            cand0 = canonicalize_map_line(s0, indent_prefix=ind0, allow_close_unterminated=True)
+            if cand0 and (
+                _RE_VALID_MAP_SCHEMA_LINE.match(cand0.strip())
+                or (_RE_URL_OCR_ONE.search(s0) and not _RE_URL_OCR_ONE.search(cand0))
+            ):
+                out[ln] = cand0
+
+    # Pass 1: Closed-schema structural delimiter recovery for 1-line and 2-line cursor-occluded runs
+    # inside the JSON `{ ... }` body (e.g., parked Android mouse pointer over monochrome gray braces
+    # leaving `""`, `→`, `←`, `一`, `』`, `,"`, `}"`, `}:"`, `:"`, `。"`, `、"`, `"`, or `)`).
+    json_start_ln = next((ln for ln in ordered_lns if str(out.get(ln) or "").strip() == "{"), 0)
+    json_end_ln = next((ln for ln in reversed(ordered_lns) if str(out.get(ln) or "").strip() == "}"), 0)
+    if json_start_ln > 0 and json_end_ln > json_start_ln:
+        json_lns = [ln for ln in ordered_lns if json_start_ln <= ln <= json_end_ln]
+        re_bytes_line = re.compile(r'^"bytes"\s*:\s*\d+$')
+        re_endline_line = re.compile(r'^"endLine"\s*:\s*\d+,$')
+        re_hash_line = re.compile(r'^"#"\s*:\s*\d+,$')
+        idx_j = 0
+        while idx_j < len(json_lns):
+            s_cur = str(out.get(json_lns[idx_j]) or "").strip()
+            if s_cur and _RE_VALID_MAP_SCHEMA_LINE.match(s_cur):
+                idx_j += 1
+                continue
+            j_end = idx_j
+            while j_end < len(json_lns):
+                sj = str(out.get(json_lns[j_end]) or "").strip()
+                if sj and _RE_VALID_MAP_SCHEMA_LINE.match(sj):
+                    break
+                j_end += 1
+            run = json_lns[idx_j:j_end]
+            # Only repair contiguous 1-line or 2-line runs with adjacent valid anchors
+            if len(run) == 1:
+                r0 = run[0]
+                p1 = str(out.get(r0 - 1) or "").strip()
+                n1 = str(out.get(r0 + 1) or "").strip()
+                if re_bytes_line.match(p1) and n1 in ("}", "},"):
+                    out[r0] = "              }"
+                elif (p1 in ("{", "},", "[", "],") or p1.endswith("[")) and n1.startswith(('"path":', '"name":', '"fileName":')):
+                    if n1.startswith('"name":'):
+                        out[r0] = "            {"
+                    elif n1.startswith('"fileName":'):
+                        out[r0] = "    {"
+                    else:
+                        out[r0] = "        {"
+                elif p1 == "}" and n1.startswith('"path":'):
+                    out[r0] = "        {"
+                elif re_endline_line.match(p1) and re_hash_line.match(n1):
+                    out[r0] = '              "code_scan_index": {'
+            elif len(run) == 2 and run[1] == run[0] + 1:
+                r0, r1 = run
+                p1 = str(out.get(r0 - 1) or "").strip()
+                p2 = str(out.get(r0 - 2) or "").strip()
+                n1 = str(out.get(r1 + 1) or "").strip()
+                n2 = str(out.get(r1 + 2) or "").strip()
+                if re_bytes_line.match(p1):
+                    if n1 == "{":
+                        out[r0] = "              }"
+                        out[r1] = "            },"
+                    elif n1 == "]":
+                        out[r0] = "              }"
+                        out[r1] = "            }"
+                elif p1 == "}" and re_bytes_line.match(p2) and n1.startswith('"name":'):
+                    out[r0] = "            },"
+                    out[r1] = "            {"
+                elif p1 == "]" and n1.startswith('"path":'):
+                    out[r0] = "        },"
+                    out[r1] = "        {"
+                elif p1 == "}" and p2 == "}" and n1 == "{" and n2.startswith('"path":'):
+                    out[r0] = "          ]"
+                    out[r1] = "        },"
+                elif p1 == "}" and p2 == "]" and n1 == "{" and n2.startswith('"fileName":'):
+                    out[r0] = "      ]"
+                    out[r1] = "    },"
+                elif p1 == "]" and p2 == "}" and n1 == "{" and n2.startswith('"fileName":'):
+                    out[r0] = "      ]"
+                    out[r1] = "    },"
+            idx_j = j_end
+
     proj_name = ""
     cur_dir_path = ""
     cur_dir_path_ln = 0
@@ -2358,11 +2513,34 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
             m_fl = re_lines.match(txt)
             if m_fl:
                 flines = int(m_fl.group(1))
-                if cur_start_line > 0 and cur_end_line_ln > 0 and cur_end_line < cur_start_line and flines >= 0:
+                if cur_start_line > 0 and cur_end_line_ln > 0 and flines >= 0:
                     exp_end = cur_start_line + flines + 3
-                    if exp_end >= cur_start_line and _is_digit_subsequence(str(cur_end_line), str(exp_end)):
-                        out[cur_end_line_ln] = f'{cur_end_line_indent}"endLine": {exp_end},'
-                        cur_end_line = exp_end
+                    exp_lines_from_bounds = cur_end_line - cur_start_line - 3
+                    if (
+                        cur_end_line >= cur_start_line + 3
+                        and flines != exp_lines_from_bounds
+                        and abs(flines - exp_lines_from_bounds) > 12
+                        and (
+                            _is_digit_subsequence(str(exp_lines_from_bounds), str(flines))
+                            or _is_digit_subsequence(str(flines), str(exp_lines_from_bounds))
+                        )
+                        and not (
+                            _is_digit_subsequence(str(cur_end_line), str(exp_end))
+                            and cur_end_line < cur_start_line
+                        )
+                    ):
+                        # `startLine` & `endLine` are consistent while `"lines"` suffered a spurious/dropped digit!
+                        ln_ind = txt[: len(txt) - len(txt.lstrip())]
+                        out[ln] = f'{ln_ind}"lines": {exp_lines_from_bounds},'
+                    elif exp_end >= cur_start_line and (
+                        cur_end_line < cur_start_line
+                        or abs(cur_end_line - exp_end) > 12
+                    ):
+                        # Repair BOTH dropped-digit (`999` vs `9999`) AND spurious extra-digit (`10481` vs `1048`)
+                        # endLine OCR glitches whenever the observed digits and expected digits are an exact subsequence
+                        if _is_digit_subsequence(str(cur_end_line), str(exp_end)) or _is_digit_subsequence(str(exp_end), str(cur_end_line)):
+                            out[cur_end_line_ln] = f'{cur_end_line_indent}"endLine": {exp_end},'
+                            cur_end_line = exp_end
                 continue
 
             m_ps = re_path_strict.match(txt)
@@ -2374,11 +2552,28 @@ def cross_validate_map_lines_before_parse(map_lines_by_num: Dict[int, str]) -> D
 
                 if proj_name and cur_file_name:
                     csi_base = val_clean.rsplit("/", 1)[-1] if "/" in val_clean else val_clean
-                    # Bidirectional check 1: if `"name"` had a 1-char drop/stutter while `csi_base` is clean, repair `"name"`!
-                    if cur_file_name_ln > 0 and _name_is_single_char_glitch_of(cur_file_name, csi_base, cur_dir_path):
+                    # Bidirectional check 0: leading comma-for-dot on dotfiles (`,env` vs `.env`)
+                    if cur_file_name_ln > 0 and cur_file_name.startswith(",") and csi_base.startswith(".") and cur_file_name[1:] == csi_base[1:]:
                         cur_file_name = csi_base
                         out[cur_file_name_ln] = f'{cur_file_name_indent}"name": "{cur_file_name}",'
-                    # Bidirectional check 2: if `"name"` and `csi_base` differ ONLY in letter-case and `csi_base`
+                    # Bidirectional check 1: if `"name"` had a 1-char drop/stutter while `csi_base` is clean, repair `"name"`!
+                    elif cur_file_name_ln > 0 and _name_is_single_char_glitch_of(cur_file_name, csi_base, cur_dir_path):
+                        cur_file_name = csi_base
+                        out[cur_file_name_ln] = f'{cur_file_name_indent}"name": "{cur_file_name}",'
+                    # Bidirectional check 2: if `"name"` and `csi_base` differ ONLY in `1` vs `l` and `csi_base`
+                    # has letter `l` where `"name"` has mid-word digit `1` (e.g. `D1xUSPSApiClient.ts` vs `DlxUSPSApiClient.ts`),
+                    # prefer the cleaner `csi_base`!
+                    elif (
+                        cur_file_name_ln > 0
+                        and csi_base
+                        and cur_file_name != csi_base
+                        and len(cur_file_name) == len(csi_base)
+                        and cur_file_name.replace("1", "l").lower() == csi_base.replace("1", "l").lower()
+                        and len(re.findall(r"[A-Za-z]1[A-Za-z]", cur_file_name)) > len(re.findall(r"[A-Za-z]1[A-Za-z]", csi_base))
+                    ):
+                        cur_file_name = csi_base
+                        out[cur_file_name_ln] = f'{cur_file_name_indent}"name": "{cur_file_name}",'
+                    # Bidirectional check 3: if `"name"` and `csi_base` differ ONLY in letter-case and `csi_base`
                     # has pixel-verified uppercase letters (from `"path"` which includes `proj_name`) that `"name"` missed,
                     # preserve the cleaner PascalCase/camelCase `csi_base`!
                     elif (
