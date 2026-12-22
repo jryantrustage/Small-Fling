@@ -596,6 +596,130 @@ def _erase_blinking_caret_inplace(body_bgr: np.ndarray, bg_bgr: np.ndarray, scal
     return erased
 
 
+def _erase_android_mouse_pointer_inplace(
+    body_bgr: np.ndarray,
+    bg_bgr: np.ndarray,
+    *,
+    scale_x: float = 1.0,
+    scale_y: float = 1.0,
+) -> int:
+    """
+    Detects and erases a parked Android Desktop monochrome mouse pointer arrow
+    (compact 12..44px x 14..50px solid near-black core `lum <= 14, sat <= 12` surrounded
+    by a crisp neutral-white outline `lum >= 115, sat <= 18`) in-place before row banding
+    and OCR. Strictly preserves colored syntax text (`sat >= 22`) so adjacent orange JSON
+    strings, green numbers, and blue headings remain intact while preventing the pointer
+    from bridging two adjacent rows into one garbled band!
+    """
+    if body_bgr is None or body_bgr.size == 0:
+        return 0
+    # Only applies to dark-mode editors whose background is dark gray (`bg_lum >= 20`)
+    if float(np.mean(bg_bgr)) < 18.0 or float(np.mean(bg_bgr)) > 85.0:
+        return 0
+    lum = body_bgr.mean(axis=2)
+    sat = body_bgr.max(axis=2).astype(np.int16) - body_bgr.min(axis=2).astype(np.int16)
+    black_core = ((lum <= 14.0) & (sat <= 12)).astype(np.uint8)
+    if int(np.count_nonzero(black_core)) < 20:
+        return 0
+
+    nl, labels, stats, _ = cv2.connectedComponentsWithStats(black_core)
+    if nl <= 1:
+        return 0
+
+    min_area = max(18, int(round(20 * scale_x * scale_y)))
+    max_w = max(24, int(round(44 * scale_x)))
+    max_h = max(26, int(round(50 * scale_y)))
+    bg_u8 = np.clip(np.round(bg_bgr), 0, 255).astype(np.uint8)
+    k_sz = max(7, int(round(9 * max(scale_x, scale_y))) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_sz, k_sz))
+    erased = 0
+
+    for lbl in range(1, nl):
+        _, _, bw, bh, area = stats[lbl]
+        if area < min_area or bw > max_w or bh > max_h:
+            continue
+        comp_mask = (labels == lbl).astype(np.uint8)
+        dil = cv2.dilate(comp_mask, kernel, iterations=1) > 0
+        white_rim = dil & (lum >= 115.0) & (sat <= 18)
+        if int(np.count_nonzero(white_rim)) < 16:
+            continue
+        # Erase black pointer fill + neutral white/gray outline & drop shadow; preserve colored text (`sat > 20`)
+        erase_mask = (comp_mask > 0) | (dil & (sat <= 20) & ((lum >= 70.0) | (lum <= 22.0)))
+        body_bgr[erase_mask] = bg_u8
+        erased += 1
+    return erased
+
+
+def _split_oversized_row_bands(
+    raw_bands: List[Tuple[int, int]],
+    diff_gut: np.ndarray,
+    diff_body: np.ndarray,
+    scale_y: float = 1.0,
+) -> List[Tuple[int, int]]:
+    """
+    Prevents any tall bridged band (`bh >= 34 * scale_y`, e.g. from a lingering cursor,
+    caret, or overlay spanning two adjacent rows) from merging two logical lines into one
+    garbled OCR strip. Splits using cleanly separated left-gutter digit bands first, with
+    a fallback to local minimum body-ink valleys at ~27px pitch.
+    """
+    max_single_h = max(28, int(round(34 * scale_y)))
+    pitch_nom = 27.0 * scale_y
+    out: List[Tuple[int, int]] = []
+
+    for by1, by2 in raw_bands:
+        bh = by2 - by1
+        if bh < max_single_h:
+            out.append((by1, by2))
+            continue
+
+        # 1. Check cleanly separated gutter digit sub-bands inside [by1:by2]
+        g_sub = np.count_nonzero(diff_gut[by1:by2, :] > 22, axis=1) >= 2 if diff_gut.size > 0 else np.array([], dtype=bool)
+        g_bands: List[Tuple[int, int]] = []
+        in_g, gy0 = False, 0
+        for gi in range(len(g_sub)):
+            if g_sub[gi] and not in_g:
+                in_g, gy0 = True, gi
+            elif not g_sub[gi] and in_g:
+                in_g = False
+                if gi - gy0 >= 4:
+                    g_bands.append((by1 + gy0, by1 + gi))
+        if in_g and (len(g_sub) - gy0) >= 4:
+            g_bands.append((by1 + gy0, by2))
+
+        if len(g_bands) >= 2:
+            # Split cleanly at the midpoints between consecutive gutter digit bands
+            cuts = [by1]
+            for gi in range(len(g_bands) - 1):
+                cuts.append(int(round(0.5 * (g_bands[gi][1] + g_bands[gi + 1][0]))))
+            cuts.append(by2)
+            for ci in range(len(cuts) - 1):
+                s1, s2 = cuts[ci], cuts[ci + 1]
+                if s2 - s1 >= 4:
+                    out.append((s1, s2))
+            continue
+
+        # 2. Fallback: split by body-ink local minima near multiples of nominal pitch_y (~27px)
+        k_rows = max(2, int(round(float(bh) / max(12.0, pitch_nom))))
+        b_counts = np.count_nonzero(diff_body[by1:by2, :] > 22, axis=1) if diff_body.size > 0 else np.zeros(bh, dtype=np.int32)
+        cuts = [by1]
+        for seg_i in range(1, k_rows):
+            est = int(round(seg_i * (float(bh) / float(k_rows))))
+            lo = max(4, est - int(round(7 * scale_y)))
+            hi = min(bh - 4, est + int(round(7 * scale_y)))
+            if hi > lo and len(b_counts) >= hi:
+                min_rel = lo + int(np.argmin(b_counts[lo:hi]))
+            else:
+                min_rel = est
+            cuts.append(by1 + min_rel)
+        cuts.append(by2)
+        for ci in range(len(cuts) - 1):
+            s1, s2 = cuts[ci], cuts[ci + 1]
+            if s2 - s1 >= 4:
+                out.append((s1, s2))
+
+    return out
+
+
 def _estimate_monospace_char_count(
     row_diff: Optional[np.ndarray],
     text_hint: str = "",
@@ -962,7 +1086,7 @@ def scan_map_frame_fast(
     elif isinstance(image_input, (bytes, bytearray)) and len(image_input) > 64:
         img_bgr = cv2.imdecode(np.frombuffer(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
     elif isinstance(image_input, np.ndarray):
-        img_bgr = image_input
+        img_bgr = image_input.copy()
 
     if img_bgr is None or img_bgr.size == 0:
         return {
@@ -1043,8 +1167,11 @@ def scan_map_frame_fast(
     )
     char_pitch_x = 11.51 * scale_x
 
-    # Erase any pure-monochrome blinking Teams text cursor caret (`|`) from the code body BEFORE ink projection/OCR
-    _erase_blinking_caret_inplace(img_bgr[body_y1 : min(h, h - int(round(86 * scale_y))), x_code_start:x_code_end], bg_bgr, scale_y=scale_y)
+    # Erase any parked Android mouse pointer arrow AND pure-monochrome blinking Teams cursor caret (`|`)
+    # from the code body BEFORE ink projection/OCR so neither can bridge adjacent rows or corrupt text!
+    body_clean_roi = img_bgr[body_y1 : min(h, h - int(round(86 * scale_y))), x_code_start:x_code_end]
+    _erase_android_mouse_pointer_inplace(body_clean_roi, bg_bgr, scale_x=scale_x, scale_y=scale_y)
+    _erase_blinking_caret_inplace(body_clean_roi, bg_bgr, scale_y=scale_y)
     body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
 
     # 2. Detect Teams title-bar filename cheaply (single tight crop, no full-frame DBNet!)
@@ -1102,6 +1229,9 @@ def scan_map_frame_fast(
                 raw_bands.append((y0, y_i))
     if in_b and (len(row_has_ink) - y0) >= 4:
         raw_bands.append((y0, len(row_has_ink)))
+
+    # Split any oversized band (>= 34px tall) bridged by an overlay/cursor along gutter digit anchors
+    raw_bands = _split_oversized_row_bands(raw_bands, diff_gut, diff_body, scale_y=scale_y)
 
     # Merge micro-split glyph bands (e.g., quotes/backticks/descenders separated by <=6px within a 23px row)
     bands: List[Tuple[int, int]] = []
@@ -1719,7 +1849,7 @@ def probe_map_gutter_bounds_fast(
     elif isinstance(image_input, (bytes, bytearray)) and len(image_input) > 64:
         img_bgr = cv2.imdecode(np.frombuffer(image_input, dtype=np.uint8), cv2.IMREAD_COLOR)
     elif isinstance(image_input, np.ndarray):
-        img_bgr = image_input
+        img_bgr = image_input.copy()
 
     if img_bgr is None or img_bgr.size == 0:
         return {
@@ -1854,6 +1984,13 @@ def probe_map_gutter_bounds_fast(
 
     body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
     bg_bgr = np.median(body_slice.reshape(-1, 3), axis=0)
+    _erase_android_mouse_pointer_inplace(
+        img_bgr[body_y1 : min(h, h - int(round(86 * scale_y))), x_code_start:x_code_end],
+        bg_bgr,
+        scale_x=scale_x,
+        scale_y=scale_y,
+    )
+    body_slice = img_bgr[body_y1:body_y2, x_code_start:x_code_end]
     has_wide_offline = _detect_monochrome_wide_offline_pill(
         img_bgr,
         offline_badge_y=offline_badge_y,
@@ -1888,6 +2025,8 @@ def probe_map_gutter_bounds_fast(
                 raw_bands.append((y0, y_i))
     if in_b and (len(row_has_ink) - y0) >= 4:
         raw_bands.append((y0, len(row_has_ink)))
+
+    raw_bands = _split_oversized_row_bands(raw_bands, diff_gut, diff_body, scale_y=scale_y)
 
     bands: List[Tuple[int, int]] = []
     for by1, by2 in raw_bands:

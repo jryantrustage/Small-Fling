@@ -1136,7 +1136,7 @@ async def _ensure_teams_authenticated_if_needed(
     img = cv2.imdecode(np.frombuffer(snap_bytes, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return snap_bytes
-    auth_check = detect_teams_auth_or_fingerprint_screen_cv(img)
+    auth_check = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, img)
     if auth_check.get("detected") and auth_check.get("auth_type") == "pin":
         if getattr(config, "AUTO_ENTER_PIN", True):
             pin_res = await auto_handle_pin_authentication(
@@ -1177,7 +1177,7 @@ async def exit_markdown_to_folder_list(
     if snap:
         img0 = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
         if img0 is not None:
-            initial_scan = scan_folder_markdown_files_cv(img0)
+            initial_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img0)
             if initial_scan.get("is_folder_view") and len(initial_scan.get("files", [])) >= 2:
                 actions.append("Already on Teams folder files list view")
                 return {
@@ -1208,7 +1208,7 @@ async def exit_markdown_to_folder_list(
         back_y = int(151 * scale_y)
         if img is not None:
             try:
-                align_back = detect_teams_markdown_alignment(img)
+                align_back = await asyncio.to_thread(detect_teams_markdown_alignment, img)
                 b_coords = align_back.get("back_button_coords")
                 if b_coords and len(b_coords) == 2:
                     back_x = int(round(b_coords[0] * coord_sx))
@@ -1247,7 +1247,7 @@ async def exit_markdown_to_folder_list(
     if snap_after:
         img_after = cv2.imdecode(np.frombuffer(snap_after, np.uint8), cv2.IMREAD_COLOR)
         if img_after is not None:
-            folder_scan = scan_folder_markdown_files_cv(img_after)
+            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_after)
 
     if not folder_scan.get("is_folder_view"):
         # Retry with mouse tap on Back Arrow
@@ -1259,7 +1259,7 @@ async def exit_markdown_to_folder_list(
         if snap_retry:
             img_retry = cv2.imdecode(np.frombuffer(snap_retry, np.uint8), cv2.IMREAD_COLOR)
             if img_retry is not None:
-                folder_scan = scan_folder_markdown_files_cv(img_retry)
+                folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_retry)
 
     # Save folder manifest screenshot for diagnostics & bundle tracking
     if folder_scan.get("is_folder_view") and (snap_after or snap):
@@ -1308,7 +1308,7 @@ async def navigate_up_one_teams_folder(
         if img_b is not None:
             hb, wb = img_b.shape[:2]
             back_x, back_y = int(round(wb * 0.038)), int(round(hb * 0.145))
-            prev_scan = scan_folder_markdown_files_cv(img_b)
+            prev_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_b)
             prev_folder_key = normalize_folder_match_key(prev_scan.get("folder_name") or "")
 
     await run_adb_shell(f"input {disp_pfx}tap {back_x} {back_y}", ser, timeout=2.5)
@@ -1321,7 +1321,7 @@ async def navigate_up_one_teams_folder(
     if snap_after:
         img_a = cv2.imdecode(np.frombuffer(snap_after, np.uint8), cv2.IMREAD_COLOR)
         if img_a is not None:
-            folder_scan = scan_folder_markdown_files_cv(img_a)
+            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_a)
 
     new_folder_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
     if prev_folder_key and new_folder_key == prev_folder_key:
@@ -1333,7 +1333,7 @@ async def navigate_up_one_teams_folder(
         if snap_retry:
             img_r = cv2.imdecode(np.frombuffer(snap_retry, np.uint8), cv2.IMREAD_COLOR)
             if img_r is not None:
-                folder_scan = scan_folder_markdown_files_cv(img_r)
+                folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_r)
                 new_folder_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
 
     changed = bool((new_folder_key and new_folder_key != prev_folder_key) or folder_scan.get("is_subfolder_container"))
@@ -1397,7 +1397,7 @@ async def _scan_all_markdown_files_in_current_folder(
         img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             break
-        sc = scan_folder_markdown_files_cv(img)
+        sc = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
         if not sc.get("predetermined_parts") and not sc.get("map_files"):
             break
         for pt in sc.get("predetermined_parts") or []:
@@ -1427,7 +1427,7 @@ async def _scan_all_markdown_files_in_current_folder(
         img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
         if img is None:
             break
-        sc = scan_folder_markdown_files_cv(img)
+        sc = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
         if not sc.get("predetermined_parts") and not sc.get("map_files"):
             break
         added_up = False
@@ -1551,7 +1551,7 @@ async def _collect_multi_stack_bundle_parts(
                 if snap_sf:
                     img_sf = cv2.imdecode(np.frombuffer(snap_sf, np.uint8), cv2.IMREAD_COLOR)
                     if img_sf is not None:
-                        sf_scan = scan_folder_markdown_files_cv(img_sf)
+                        sf_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_sf)
                         if sf_scan.get("predetermined_parts") or sf_scan.get("map_files"):
                             sf_full = await _scan_all_markdown_files_in_current_folder(serial, disp_id, sf_scan, actions=act_log)
                             _record_maps_from_scan(sf_full, sf_name)
@@ -1587,7 +1587,7 @@ async def _collect_multi_stack_bundle_parts(
             if snap_sf:
                 img_sf = cv2.imdecode(np.frombuffer(snap_sf, np.uint8), cv2.IMREAD_COLOR)
                 if img_sf is not None:
-                    sf_scan = scan_folder_markdown_files_cv(img_sf)
+                    sf_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_sf)
                     if sf_scan.get("predetermined_parts") or sf_scan.get("map_files"):
                         sf_full = await _scan_all_markdown_files_in_current_folder(serial, disp_id, sf_scan, actions=act_log)
                         _record_maps_from_scan(sf_full, sf_name)
@@ -3633,9 +3633,9 @@ async def open_specific_bundle_part_in_teams(
     if snap_now:
         img_now = cv2.imdecode(np.frombuffer(snap_now, np.uint8), cv2.IMREAD_COLOR)
         if img_now is not None:
-            f_check = scan_folder_markdown_files_cv(img_now)
+            f_check = await asyncio.to_thread(scan_folder_markdown_files_cv, img_now)
             if not f_check.get("is_folder_view"):
-                align_now = detect_teams_markdown_alignment(img_now)
+                align_now = await asyncio.to_thread(detect_teams_markdown_alignment, img_now)
                 cur_file = str(align_now.get("file_name") or "")
                 mp_now = parse_multipart_markdown_filename(cur_file)
                 cur_part = int(mp_now.get("part_number") or 0)
@@ -4437,7 +4437,7 @@ async def select_and_open_next_markdown_part(
                 if snap_stack:
                     img_stack = cv2.imdecode(np.frombuffer(snap_stack, np.uint8), cv2.IMREAD_COLOR)
                     if img_stack is not None:
-                        folder_scan = scan_folder_markdown_files_cv(img_stack)
+                        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_stack)
 
     scan_prefix = folder_scan.get("parent_bundle_name") or folder_scan.get("base_prefix") or folder_scan.get("folder_name") or prefix
     if scan_prefix:
@@ -4528,7 +4528,7 @@ async def select_and_open_next_markdown_part(
             img_scroll = cv2.imdecode(np.frombuffer(snap_scroll, np.uint8), cv2.IMREAD_COLOR)
             if img_scroll is None:
                 continue
-            scroll_scan = scan_folder_markdown_files_cv(img_scroll)
+            scroll_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_scroll)
             sc_files = list(scroll_scan.get("files") or [])
             if sc_files:
                 cur_sig = tuple(sorted(int(f.get("part_number") or 0) for f in sc_files))
@@ -4637,7 +4637,7 @@ async def select_and_open_next_markdown_part(
     if snap_after_auth and snap_after_auth != snap_post_tap:
         # If PIN auth just unlocked back to the folder view, tap the file once more to open it
         img_post_auth = cv2.imdecode(np.frombuffer(snap_after_auth, np.uint8), cv2.IMREAD_COLOR)
-        if img_post_auth is not None and scan_folder_markdown_files_cv(img_post_auth).get("is_folder_view"):
+        if img_post_auth is not None and (await asyncio.to_thread(scan_folder_markdown_files_cv, img_post_auth)).get("is_folder_view"):
             await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", ser, timeout=2.5)
             actions.append(f"Re-tapped '{target_filename}' at ({tx}, {ty}) after PIN authentication")
             await asyncio.sleep(1.6)
@@ -5048,7 +5048,7 @@ async def _find_and_tap_text_on_desktop(
         if img is None:
             break
         hi, wi = img.shape[:2]
-        rows = _ocr_desktop_rows(img)
+        rows = await asyncio.to_thread(_ocr_desktop_rows, img)
         match = _match_row_for_target(rows, target_label, exclude_header_band=exclude_header_band, img_h=hi)
         if match:
             tx, ty = match["tap_coords"]
@@ -5204,7 +5204,7 @@ async def navigate_teams_onedrive_path_to_markdown(
         return {"status": "error", "success": False, "message": "Could not decode desktop display screenshot", "actions": actions}
 
     # Step 2: Check if already inside Markdown Editor
-    align = detect_teams_markdown_alignment(img)
+    align = await asyncio.to_thread(detect_teams_markdown_alignment, img)
     open_fn = normalize_bundle_identifier_ocr(align.get("file_name") or "")
     open_mp = parse_multipart_markdown_filename(open_fn)
     open_stack_key = normalize_folder_match_key(open_mp.get("tech_stack_folder") or "")
@@ -5239,7 +5239,7 @@ async def navigate_teams_onedrive_path_to_markdown(
         img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR) if snap else img
 
     # Step 3: Check if already inside the target folder (matching tech-stack folder when applicable!)
-    folder_scan = scan_folder_markdown_files_cv(img)
+    folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
     eff_bundle_key = normalize_folder_match_key(eff_bundle)
     cur_f_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
     cur_p_key = normalize_folder_match_key(folder_scan.get("parent_bundle_name") or folder_scan.get("base_prefix") or "")
@@ -5274,7 +5274,7 @@ async def navigate_teams_onedrive_path_to_markdown(
         )
 
     if not already_in_target_folder:
-        rows = _ocr_desktop_rows(img)
+        rows = await asyncio.to_thread(_ocr_desktop_rows, img)
         hi = img.shape[0]
         start_idx = 0
         for idx in range(len(nav_sequence) - 1, -1, -1):
@@ -5363,7 +5363,7 @@ async def navigate_teams_onedrive_path_to_markdown(
                 img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
 
         if img is not None:
-            folder_scan = scan_folder_markdown_files_cv(img)
+            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
 
         # Step 3b: If we landed inside the parent bundle folder (e.g. 'DIXUI_Impact') and it separates
         # markdowns into tech-stack subfolders ('typescript-frontend', 'shared-config') with no direct .md files,
@@ -5393,7 +5393,7 @@ async def navigate_teams_onedrive_path_to_markdown(
                 if snap:
                     img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
                     if img is not None:
-                        folder_scan = scan_folder_markdown_files_cv(img)
+                        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
 
     # Update predetermined_parts in state if bundle folder was scanned
     if folder_scan.get("predetermined_parts"):

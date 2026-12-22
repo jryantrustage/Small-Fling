@@ -1950,19 +1950,76 @@ def resolve_bundle_map_artifact(
 
 
 _SUMMARIES_CACHE: Dict[str, Any] = {"key": None, "ts": 0.0, "data": None}
+# Per-snapshot lightweight metadata cache keyed by `(abs_path, mtime_ns, size)` so multi-MB
+# `*_map.json` files (e.g. 3.3MB DIXUI_impact) are NEVER re-read or re-parsed unless modified!
+_SNAPSHOT_META_CACHE: Dict[Tuple[str, int, int], Dict[str, Any]] = {}
+# Decoupled `p0_map_*.png` directory scan cache so normal `frame_*.png` saves during G3 capture
+# never trigger re-scanning 10,000+ PNG files on every poll!
+_DISK_MAP_SCAN_CACHE: Dict[str, Any] = {"dir": "", "ts": 0.0, "entries": []}
 
 
 def invalidate_bundle_map_summaries_cache() -> None:
     _SUMMARIES_CACHE["key"] = None
     _SUMMARIES_CACHE["ts"] = 0.0
     _SUMMARIES_CACHE["data"] = None
+    _DISK_MAP_SCAN_CACHE["ts"] = 0.0
+
+
+def _extract_lightweight_snapshot_meta(fp: Path) -> Optional[Dict[str, Any]]:
+    try:
+        st = fp.stat()
+        key = (str(fp.resolve()), int(st.st_mtime_ns), int(st.st_size))
+    except Exception:
+        return None
+    cached = _SNAPSHOT_META_CACHE.get(key)
+    if cached is not None:
+        return cached
+    try:
+        data = json.loads(fp.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            return None
+        audit = data.get("audit") if isinstance(data.get("audit"), dict) else None
+        gap_ranges = list(data.get("gap_ranges") or (audit or {}).get("missing_line_ranges") or [])
+        meta = {
+            "bundle_id": str(data.get("bundle_id") or "").strip(),
+            "bundle_name": str(data.get("bundle_name") or "").strip(),
+            "map_file_name": str(data.get("map_file_name") or "").strip(),
+            "map_size_bytes": int(data.get("map_size_bytes") or 0),
+            "file_size_bytes": int(st.st_size),
+            "map_frames_count": len(data.get("map_frames") or []) or int(data.get("map_frames_captured") or 0),
+            "stitched_lines_count": len(data.get("ocr_map_lines") or []),
+            "gap_count": int(
+                data.get("gap_count")
+                if data.get("gap_count") is not None
+                else ((audit or {}).get("gap_count") if audit and audit.get("gap_count") is not None else len(gap_ranges))
+            ),
+            "missing_lines_count": int(data.get("missing_lines_count") or (audit or {}).get("missing_lines_count") or 0),
+            "pre_ocr_gate_passed": data.get("pre_ocr_gate_passed"),
+            "ocr_blocked_by_gaps": bool(data.get("ocr_blocked_by_gaps", False)),
+            "total_parts": int(data.get("total_parts") or len(data.get("parts") or [])),
+            "total_project_files": int(data.get("total_project_files") or 0),
+            "total_lines": int(data.get("total_lines") or 0),
+            "total_chars": int(data.get("total_chars") or 0),
+            "total_size_bytes": int(data.get("total_size_bytes") or 0),
+            "parse_mode": str(data.get("parse_mode") or "snapshot"),
+            "audit": audit,
+            "captured_at": str(data.get("captured_at") or ""),
+        }
+        # Prune older mtime versions for the same file path
+        fp_str = key[0]
+        for old_k in [k for k in _SNAPSHOT_META_CACHE.keys() if k[0] == fp_str and k != key]:
+            _SNAPSHOT_META_CACHE.pop(old_k, None)
+        _SNAPSHOT_META_CACHE[key] = meta
+        return meta
+    except Exception:
+        return None
 
 
 def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
     """
     Returns lightweight `_map.md` metadata summaries for every known bundle (from SQLite projects,
-    `bundle_maps/*_map.json` snapshots, and `p0_map_*.png` captures on disk) with a fast
-    directory-mtime + 2s cache so polling `/api/projects/bundle-maps` responds in < 5ms.
+    `bundle_maps/*_map.json` snapshots, and `p0_map_*.png` captures on disk) with per-file mtime
+    caching and decoupled `p0_map_*.png` scandir caching so `/api/projects/bundle-maps` responds in < 5ms.
     """
     import time as _t
     import config
@@ -1974,36 +2031,47 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
     frames_dir = Path(getattr(state, "FRAMES_DIR", None) or getattr(config, "FRAMES_DIR", "."))
     try:
         maps_mt = maps_dir.stat().st_mtime if maps_dir.exists() else 0.0
-        frames_mt = frames_dir.stat().st_mtime if frames_dir.exists() else 0.0
-        db_mt = Path(db.DB_PATH).stat().st_mtime if Path(db.DB_PATH).exists() else 0.0
+        db_st = Path(db.DB_PATH).stat() if Path(db.DB_PATH).exists() else None
+        db_sig = (db_st.st_mtime_ns, db_st.st_size) if db_st else (0, 0)
     except Exception:
-        maps_mt = frames_mt = db_mt = 0.0
-    cache_key = (str(db.DB_PATH), str(frames_dir), maps_mt, frames_mt, db_mt)
+        maps_mt = 0.0
+        db_sig = (0, 0)
+    cache_key = (str(db.DB_PATH), str(frames_dir), maps_mt, db_sig)
     now_ts = _t.monotonic()
     if (
         _SUMMARIES_CACHE["key"] == cache_key
         and _SUMMARIES_CACHE["data"] is not None
         and (now_ts - float(_SUMMARIES_CACHE["ts"])) < 5.0
     ):
-        return json.loads(json.dumps(_SUMMARIES_CACHE["data"]))
+        return dict(_SUMMARIES_CACHE["data"])
 
-    # Single-pass os.scandir over FRAMES_DIR for `p0_map_*.png` (100x faster than scanning per bundle!)
+    # Cached single-pass os.scandir over FRAMES_DIR for `p0_map_*.png` (8s TTL so non-map frame writes don't thrash!)
     import os as _os
-    _pg_re = re.compile(r"^(p0_map_(.+)_pg(\d+))\.png$", re.IGNORECASE)
-    all_disk_map_entries: List[Tuple[str, int, str]] = []  # (slug_part, pg_num, mtime_iso)
-    if frames_dir.exists():
-        try:
-            with _os.scandir(frames_dir) as it:
-                for ent in it:
-                    nm = ent.name
-                    if not (nm.startswith("p0_map_") and nm.endswith(".png")):
-                        continue
-                    m = _pg_re.match(nm)
-                    if not m:
-                        continue
-                    all_disk_map_entries.append((m.group(2), int(m.group(3)), nm))
-        except Exception:
-            pass
+    frames_dir_str = str(frames_dir)
+    if (
+        _DISK_MAP_SCAN_CACHE["dir"] == frames_dir_str
+        and (now_ts - float(_DISK_MAP_SCAN_CACHE["ts"])) < 8.0
+    ):
+        all_disk_map_entries = list(_DISK_MAP_SCAN_CACHE["entries"])
+    else:
+        _pg_re = re.compile(r"^(p0_map_(.+)_pg(\d+))\.png$", re.IGNORECASE)
+        all_disk_map_entries = []
+        if frames_dir.exists():
+            try:
+                with _os.scandir(frames_dir) as it:
+                    for ent in it:
+                        nm = ent.name
+                        if not (nm.startswith("p0_map_") and nm.endswith(".png")):
+                            continue
+                        m = _pg_re.match(nm)
+                        if not m:
+                            continue
+                        all_disk_map_entries.append((m.group(2), int(m.group(3)), nm))
+            except Exception:
+                pass
+        _DISK_MAP_SCAN_CACHE["dir"] = frames_dir_str
+        _DISK_MAP_SCAN_CACHE["ts"] = now_ts
+        _DISK_MAP_SCAN_CACHE["entries"] = all_disk_map_entries
 
     def _count_disk_frames_fast(cands: Tuple[str, ...]) -> Tuple[int, str]:
         cnt = 0
@@ -2028,12 +2096,9 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
     snapshots: List[Tuple[Path, Dict[str, Any]]] = []
     if maps_dir.exists():
         for fp in sorted(maps_dir.glob("*_map.json")):
-            try:
-                data = json.loads(fp.read_text(encoding="utf-8"))
-                if isinstance(data, dict):
-                    snapshots.append((fp, data))
-            except Exception:
-                continue
+            meta = _extract_lightweight_snapshot_meta(fp)
+            if meta is not None:
+                snapshots.append((fp, meta))
 
     # Collect unique bundle_ids from SQLite projects
     bundle_meta: Dict[str, Dict[str, Any]] = {}
@@ -2083,22 +2148,13 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             or derive_bundle_map_filename(bname)
         )
         disk_cnt, disk_first_ts = _count_disk_frames_fast((bid, bname, mfn))
-        snap_frames_cnt = len((matched_snap or {}).get("map_frames") or []) or int((matched_snap or {}).get("map_frames_captured") or 0)
+        snap_frames_cnt = int((matched_snap or {}).get("map_frames_count") or 0)
         frames_cnt = snap_frames_cnt if (matched_snap is not None and snap_frames_cnt > 0) else max(disk_cnt, snap_frames_cnt)
-        map_bytes = int((matched_snap or {}).get("map_size_bytes") or 0)
-        if map_bytes <= 0 and matched_fp and matched_fp.exists():
-            try:
-                map_bytes = int(matched_fp.stat().st_size)
-            except Exception:
-                map_bytes = 0
+        map_bytes = int((matched_snap or {}).get("map_size_bytes") or (matched_snap or {}).get("file_size_bytes") or 0)
 
         snap_audit = matched_snap.get("audit") if isinstance(matched_snap, dict) and isinstance(matched_snap.get("audit"), dict) else None
-        snap_gap_ranges = list((matched_snap or {}).get("gap_ranges") or (snap_audit or {}).get("missing_line_ranges") or [])
-        snap_gap_cnt = int(
-            (matched_snap or {}).get("gap_count")
-            if (matched_snap or {}).get("gap_count") is not None
-            else ((snap_audit or {}).get("gap_count") if snap_audit and snap_audit.get("gap_count") is not None else len(snap_gap_ranges))
-        )
+        snap_gap_cnt = int((matched_snap or {}).get("gap_count") or 0)
+        pre_gate_val = (matched_snap or {}).get("pre_ocr_gate_passed")
         summaries[bid] = {
             "bundle_id": bid,
             "bundle_name": str((matched_snap or {}).get("bundle_name") or bname),
@@ -2106,10 +2162,10 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             "map_size_bytes": map_bytes,
             "map_size_kb": round(map_bytes / 1024.0, 1) if map_bytes > 0 else 0.0,
             "map_frames_captured": frames_cnt,
-            "stitched_lines_count": len((matched_snap or {}).get("ocr_map_lines") or []),
+            "stitched_lines_count": int((matched_snap or {}).get("stitched_lines_count") or 0),
             "gap_count": snap_gap_cnt,
-            "missing_lines_count": int((matched_snap or {}).get("missing_lines_count") or (snap_audit or {}).get("missing_lines_count") or 0),
-            "pre_ocr_gate_passed": bool((matched_snap or {}).get("pre_ocr_gate_passed", snap_gap_cnt == 0 and matched_snap is not None)),
+            "missing_lines_count": int((matched_snap or {}).get("missing_lines_count") or 0),
+            "pre_ocr_gate_passed": bool(pre_gate_val if pre_gate_val is not None else (snap_gap_cnt == 0 and matched_snap is not None)),
             "ocr_blocked_by_gaps": bool((matched_snap or {}).get("ocr_blocked_by_gaps", False)),
             "total_parts": max(int((matched_snap or {}).get("total_parts") or 0), bm["total_parts"], bm["parts_count"]),
             "total_project_files": max(int((matched_snap or {}).get("total_project_files") or 0), bm["total_files"]),
@@ -2120,7 +2176,7 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             "has_snapshot": matched_snap is not None,
             "has_map_frames": frames_cnt > 0,
             "needs_reocr": bool(matched_snap is None and frames_cnt > 0),
-            "audit": matched_snap.get("audit") if isinstance(matched_snap, dict) else None,
+            "audit": snap_audit,
             "captured_at": str((matched_snap or {}).get("captured_at") or disk_first_ts),
         }
 
@@ -2131,8 +2187,8 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             sbname = str(sdata.get("bundle_name") or sbid)
             smfn = str(sdata.get("map_file_name") or derive_bundle_map_filename(sbname))
             disk_cnt, _ = _count_disk_frames_fast((sbid, sbname, smfn))
-            frames_cnt = max(disk_cnt, len(sdata.get("map_frames") or []), int(sdata.get("map_frames_captured") or 0))
-            map_bytes = int(sdata.get("map_size_bytes") or (fp.stat().st_size if fp.exists() else 0))
+            frames_cnt = max(disk_cnt, int(sdata.get("map_frames_count") or 0))
+            map_bytes = int(sdata.get("map_size_bytes") or sdata.get("file_size_bytes") or 0)
             summaries[sbid] = {
                 "bundle_id": sbid,
                 "bundle_name": sbname,
@@ -2140,8 +2196,8 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
                 "map_size_bytes": map_bytes,
                 "map_size_kb": round(map_bytes / 1024.0, 1) if map_bytes > 0 else 0.0,
                 "map_frames_captured": frames_cnt,
-                "stitched_lines_count": len(sdata.get("ocr_map_lines") or []),
-                "total_parts": int(sdata.get("total_parts") or len(sdata.get("parts") or [])),
+                "stitched_lines_count": int(sdata.get("stitched_lines_count") or 0),
+                "total_parts": int(sdata.get("total_parts") or 0),
                 "total_project_files": int(sdata.get("total_project_files") or 0),
                 "total_lines": int(sdata.get("total_lines") or 0),
                 "total_chars": int(sdata.get("total_chars") or 0),

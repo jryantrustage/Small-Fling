@@ -345,7 +345,7 @@ async def discover_mdns_wireless_adb(force_refresh: bool = False) -> Dict[str, A
     """
     global _mdns_cache, _mdns_cache_ts
     now = time.time()
-    if not force_refresh and _mdns_cache and (now - _mdns_cache_ts < 2.5):
+    if not force_refresh and _mdns_cache and (now - _mdns_cache_ts < 20.0):
         return _mdns_cache
 
     result: Dict[str, Any] = {
@@ -656,6 +656,20 @@ def _get_cached_jpeg(cached: Optional[Dict[str, Any]], quality: int = 75, max_di
             cached["bytes"] = jpg
             return jpg
     return None
+
+async def _get_cached_jpeg_async(cached: Optional[Dict[str, Any]], quality: int = 75, max_dim: int = 1280) -> Optional[bytes]:
+    if not cached:
+        return None
+    if cached.get("bytes"):
+        return cached["bytes"]
+    raw = cached.get("raw_png")
+    if raw:
+        jpg = await asyncio.to_thread(_png_to_jpeg, raw, quality, max_dim)
+        if jpg:
+            cached["bytes"] = jpg
+            return jpg
+    return None
+
 
 async def capture_external_screenshot(serial: Optional[str] = None, max_cache_age_s: float = 0.35, bypass_lock: bool = True) -> Optional[bytes]:
     ser = await get_active_adb_serial(serial)
@@ -1146,7 +1160,7 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
     except asyncio.TimeoutError:
         # If lock is held, return cached frame immediately
         if cached:
-            jpg = _get_cached_jpeg(cached, quality=quality, max_dim=max_dim)
+            jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim)
             if jpg:
                 return jpg
         return _get_or_create_standby_frame(mode)
@@ -1155,7 +1169,7 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
         # Re-check cache inside lock
         cached = _frame_cache.get(cache_key)
         if cached and (time.time() - cached.get("ts", 0.0) < cache_ttl):
-            jpg = _get_cached_jpeg(cached, quality=quality, max_dim=max_dim)
+            jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim)
             if jpg:
                 return jpg
 
@@ -1164,10 +1178,10 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
             if raw_bytes:
                 cached = _frame_cache.get(cache_key)
                 if cached:
-                    jpg = _get_cached_jpeg(cached, quality=quality, max_dim=max_dim)
+                    jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim)
                     if jpg:
                         return jpg
-                jpg = _png_to_jpeg(raw_bytes, quality, max_dim)
+                jpg = await asyncio.to_thread(_png_to_jpeg, raw_bytes, quality, max_dim)
                 if jpg:
                     _frame_cache[cache_key] = {"bytes": jpg, "raw_png": raw_bytes, "ts": time.time()}
                     return jpg
@@ -1176,10 +1190,10 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
             if raw_bytes:
                 cached = _frame_cache.get(cache_key)
                 if cached:
-                    jpg = _get_cached_jpeg(cached, quality=quality, max_dim=max_dim)
+                    jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim)
                     if jpg:
                         return jpg
-                jpg = _png_to_jpeg(raw_bytes, quality, max_dim)
+                jpg = await asyncio.to_thread(_png_to_jpeg, raw_bytes, quality, max_dim)
                 if jpg:
                     _frame_cache[cache_key] = {"bytes": jpg, "raw_png": raw_bytes, "ts": time.time()}
                     return jpg
@@ -1189,7 +1203,7 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
 
     # If capture failed on this frame, return previous cached frame or standby frame
     if cached:
-        jpg = _get_cached_jpeg(cached, quality=quality, max_dim=max_dim)
+        jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim)
         if jpg:
             return jpg
     return _get_or_create_standby_frame(mode)
@@ -4347,7 +4361,9 @@ async def extract_device_hardware_specs(serial: Optional[str] = None) -> Dict[st
 _device_info_cache: Optional[Dict[str, Any]] = None
 _device_info_cache_ts: float = 0.0
 _device_info_lock: Optional[asyncio.Lock] = None
-_DEVICE_INFO_CACHE_TTL_S = 3.0
+_DEVICE_INFO_CACHE_TTL_S = 6.0
+_DEVICE_INFO_STALE_MAX_S = 30.0
+_device_info_bg_task: Optional[asyncio.Task] = None
 
 
 def invalidate_device_info_cache() -> None:
@@ -4356,11 +4372,37 @@ def invalidate_device_info_cache() -> None:
     _device_info_cache_ts = 0.0
 
 
+async def _refresh_device_info_bg() -> None:
+    global _device_info_cache, _device_info_cache_ts, _device_info_lock
+    try:
+        if _device_info_lock is None:
+            _device_info_lock = asyncio.Lock()
+        async with _device_info_lock:
+            now_m = time.monotonic()
+            if _device_info_cache is not None and (now_m - _device_info_cache_ts) < _DEVICE_INFO_CACHE_TTL_S:
+                return
+            info = await _compute_device_info_uncached()
+            _device_info_cache = info
+            _device_info_cache_ts = time.monotonic()
+    except Exception:
+        pass
+
+
 async def get_device_info(force_refresh: bool = False) -> Dict[str, Any]:
-    global current_device_model, _device_info_cache, _device_info_cache_ts, _device_info_lock
+    global current_device_model, _device_info_cache, _device_info_cache_ts, _device_info_lock, _device_info_bg_task
     now_m = time.monotonic()
-    if not force_refresh and _device_info_cache is not None and (now_m - _device_info_cache_ts) < _DEVICE_INFO_CACHE_TTL_S:
-        return dict(_device_info_cache)
+    if not force_refresh and _device_info_cache is not None:
+        age = now_m - _device_info_cache_ts
+        if age < _DEVICE_INFO_CACHE_TTL_S:
+            return dict(_device_info_cache)
+        # Stale-while-revalidate: serve immediately (<1ms) while refreshing in background!
+        if age < _DEVICE_INFO_STALE_MAX_S:
+            if _device_info_bg_task is None or _device_info_bg_task.done():
+                try:
+                    _device_info_bg_task = asyncio.create_task(_refresh_device_info_bg())
+                except Exception:
+                    pass
+            return dict(_device_info_cache)
     if _device_info_lock is None:
         _device_info_lock = asyncio.Lock()
     async with _device_info_lock:

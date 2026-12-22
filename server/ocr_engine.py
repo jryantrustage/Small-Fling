@@ -2605,6 +2605,17 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
     content_min_x = x_code_start
     content_max_x = x_code_end
 
+    # Erase any parked Android Desktop monochrome mouse pointer arrow from dark-mode code canvas before OCR!
+    if geom.get("bg_gray", 255) < 68 and h >= 500 and x_code_end > x_code_start + 32:
+        try:
+            from services.map_ocr_engine import _erase_android_mouse_pointer_inplace
+            body_roi_clean = img[ed_top : min(h, h - int(round(86 * scale_y))), x_code_start:x_code_end]
+            if body_roi_clean.size > 0:
+                bg_est = np.median(body_roi_clean.reshape(-1, 3), axis=0)
+                _erase_android_mouse_pointer_inplace(body_roi_clean, bg_est, scale_x=scale_x, scale_y=scale_y)
+        except Exception:
+            pass
+
     mean_lum = round(float(np.mean(img)), 1)
 
     ocr_boxes: List[Dict[str, Any]] = []

@@ -1191,26 +1191,28 @@ async def purge_all_frames():
 
 @router.get("/api/frames")
 async def get_frames(include_boxes: bool = Query(False, description="Include full bounding_boxes JSON per frame")):
-    pid = state.get_current_project_id()
-    db_frames = db.get_frames(pid, include_boxes=include_boxes) if pid else []
-    if pid:
-        db_ids = {f.get("frame_id") for f in db_frames}
-        # Purge any leaked frames in memory that belong to other projects
-        for fid in list(state.captured_frames.keys()):
-            finfo = state.captured_frames[fid]
-            frame_proj = finfo.get("project_id")
-            if frame_proj and frame_proj != pid:
-                state.captured_frames.pop(fid, None)
-            elif fid not in db_ids and not frame_proj:
-                # Untagged or orphaned frame
-                state.captured_frames.pop(fid, None)
-        return db_frames
-    if not include_boxes:
-        return [
-            {k: v for k, v in f.items() if k not in ("bounding_boxes", "bounding_boxes_json", "token_usage_json")}
-            for f in state.captured_frames.values()
-        ]
-    return list(state.captured_frames.values())
+    def _build_frames_json_sync() -> str:
+        pid = state.get_current_project_id()
+        db_frames = db.get_frames(pid, include_boxes=include_boxes) if pid else []
+        if pid:
+            db_ids = {f.get("frame_id") for f in db_frames}
+            # Purge any leaked frames in memory that belong to other projects
+            for fid in list(state.captured_frames.keys()):
+                finfo = state.captured_frames.get(fid) or {}
+                frame_proj = finfo.get("project_id")
+                if frame_proj and frame_proj != pid:
+                    state.captured_frames.pop(fid, None)
+                elif fid not in db_ids and not frame_proj:
+                    state.captured_frames.pop(fid, None)
+            return state.fast_json_dumps_safe(db_frames)
+        if not include_boxes:
+            return state.fast_json_dumps_safe([
+                {k: v for k, v in f.items() if k not in ("bounding_boxes", "bounding_boxes_json", "token_usage_json")}
+                for f in list(state.captured_frames.values())
+            ])
+        return state.fast_json_dumps_safe(list(state.captured_frames.values()))
+    raw_json = await asyncio.to_thread(_build_frames_json_sync)
+    return Response(content=raw_json, media_type="application/json")
 
 @router.get("/api/frames/{frame_id}/image")
 async def get_frame_image(frame_id: str):
@@ -1392,9 +1394,11 @@ async def reprocess_failed(background_tasks: BackgroundTasks, model_target: Opti
 
 @router.get("/api/document")
 async def get_document(summary_only: bool = Query(False, description="Return document metrics without transmitting full lines array")):
-    if summary_only:
-        return _doc_summary_payload()
-    return _doc_payload()
+    def _build_doc_json_sync() -> str:
+        payload = _doc_summary_payload() if summary_only else _doc_payload()
+        return state.fast_json_dumps_safe(payload)
+    raw_json = await asyncio.to_thread(_build_doc_json_sync)
+    return Response(content=raw_json, media_type="application/json")
 
 @router.get("/api/document/lines")
 async def get_document_lines_endpoint(
@@ -1410,86 +1414,93 @@ async def get_document_lines_endpoint(
     Asynchronously lazy loads a window of verified lines directly from the local DB.
     Optimized for high-performance rendering: transfers only the requested from_line -> to_line slice.
     """
-    pid = state.get_current_project_id()
-    if not getattr(state, "_state_initialized", False):
-        state.load_persisted_state()
+    def _build_doc_lines_json_sync() -> str:
+        _from_ln = from_line
+        _to_ln = to_line
+        _limit = limit
+        pid = state.get_current_project_id()
+        if not getattr(state, "_state_initialized", False):
+            state.load_persisted_state()
 
-    # If follow_current is requested, determine window from active telemetry
-    if follow_current:
-        top_ln = state.latest_telemetry.get("current_top_line", 0)
-        bot_ln = state.latest_telemetry.get("current_bottom_line", 0)
-        if top_ln and top_ln > 0:
-            from_line = max(1, top_ln - 15)
-            to_line = (bot_ln + 15) if (bot_ln and bot_ln >= top_ln) else (from_line + limit - 1)
-        elif state.document_lines:
-            max_ln = max(state.document_lines.keys())
-            from_line = max(1, max_ln - limit + 1)
-            to_line = max_ln
+        # If follow_current is requested, determine window from active telemetry
+        if follow_current:
+            top_ln = state.latest_telemetry.get("current_top_line", 0)
+            bot_ln = state.latest_telemetry.get("current_bottom_line", 0)
+            if top_ln and top_ln > 0:
+                _from_ln = max(1, top_ln - 15)
+                _to_ln = (bot_ln + 15) if (bot_ln and bot_ln >= top_ln) else (_from_ln + _limit - 1)
+            elif state.document_lines:
+                max_ln = max(state.document_lines.keys())
+                _from_ln = max(1, max_ln - _limit + 1)
+                _to_ln = max_ln
 
-    # If around_line is requested, center the window around it
-    if around_line is not None and around_line > 0:
-        half = limit // 2
-        from_line = max(1, around_line - half)
-        to_line = from_line + limit - 1
+        # If around_line is requested, center the window around it
+        if around_line is not None and around_line > 0:
+            half = _limit // 2
+            _from_ln = max(1, around_line - half)
+            _to_ln = _from_ln + _limit - 1
 
-    # Default window if neither specified
-    if from_line is None and to_line is None and not offset:
-        if state.document_lines:
-            min_l = min(state.document_lines.keys())
-            from_line = min_l
-            to_line = min_l + limit - 1
+        # Default window if neither specified
+        if _from_ln is None and _to_ln is None and not offset:
+            if state.document_lines:
+                min_l = min(state.document_lines.keys())
+                _from_ln = min_l
+                _to_ln = min_l + _limit - 1
 
-    if from_line is not None and to_line is not None and to_line >= from_line:
-        limit = max(limit, min(1000, int(to_line) - int(from_line) + 1))
+        if _from_ln is not None and _to_ln is not None and _to_ln >= _from_ln:
+            _limit = max(_limit, min(1000, int(_to_ln) - int(_from_ln) + 1))
 
-    # Query local SQLite database
-    db_res = db.get_document_lines_window(
-        project_id=pid,
-        from_line=from_line,
-        to_line=to_line,
-        limit=limit,
-        offset=offset
-    )
+        # Query local SQLite database
+        db_res = db.get_document_lines_window(
+            project_id=pid,
+            from_line=_from_ln,
+            to_line=_to_ln,
+            limit=_limit,
+            offset=offset
+        )
 
-    # In-memory overlay: if state.document_lines has fresher or uncommitted lines in this range, merge them
-    lines_map = {l["line_number"]: l for l in db_res.get("lines", [])}
-    check_min = from_line or db_res.get("min_line", 0)
-    check_max = to_line or db_res.get("max_line", 0)
+        # In-memory overlay: if state.document_lines has fresher or uncommitted lines in this range, merge them
+        lines_map = {l["line_number"]: l for l in db_res.get("lines", [])}
+        check_min = _from_ln or db_res.get("min_line", 0)
+        check_max = _to_ln or db_res.get("max_line", 0)
 
-    if check_min > 0 and check_max >= check_min:
-        for ln in range(check_min, check_max + 1):
-            if ln in state.document_lines:
-                ml = state.document_lines[ln]
-                txt = str(ml)
-                meta = getattr(ml, "meta", {}) if hasattr(ml, "meta") else (dict(ml) if isinstance(ml, dict) else {})
-                lines_map[ln] = {
-                    "line_number": ln,
-                    "gutter_number": meta.get("gutter_number", ln),
-                    "text": txt,
-                    "confidence": meta.get("confidence", 1.0),
-                    "frame_id": meta.get("frame_id", ""),
-                    "status": meta.get("status", "verified"),
-                    "is_wrapped": meta.get("is_wrapped", False),
-                    "notes": meta.get("notes", ""),
-                    "updated_at": meta.get("updated_at", "")
-                }
+        if check_min > 0 and check_max >= check_min:
+            for ln in range(check_min, check_max + 1):
+                if ln in state.document_lines:
+                    ml = state.document_lines[ln]
+                    txt = str(ml)
+                    meta = getattr(ml, "meta", {}) if hasattr(ml, "meta") else (dict(ml) if isinstance(ml, dict) else {})
+                    lines_map[ln] = {
+                        "line_number": ln,
+                        "gutter_number": meta.get("gutter_number", ln),
+                        "text": txt,
+                        "confidence": meta.get("confidence", 1.0),
+                        "frame_id": meta.get("frame_id", ""),
+                        "status": meta.get("status", "verified"),
+                        "is_wrapped": meta.get("is_wrapped", False),
+                        "notes": meta.get("notes", ""),
+                        "updated_at": meta.get("updated_at", "")
+                    }
 
-    sorted_lines = [lines_map[k] for k in sorted(lines_map.keys())]
+        sorted_lines = [lines_map[k] for k in sorted(lines_map.keys())]
 
-    mem_total = len(state.document_lines)
-    mem_min = min(state.document_lines.keys()) if state.document_lines else 0
-    mem_max = max(state.document_lines.keys()) if state.document_lines else 0
+        mem_total = len(state.document_lines)
+        mem_min = min(state.document_lines.keys()) if state.document_lines else 0
+        mem_max = max(state.document_lines.keys()) if state.document_lines else 0
 
-    return {
-        "status": "success",
-        "total_lines": max(db_res.get("total_lines", 0), mem_total),
-        "min_line": min(db_res.get("min_line", 0), mem_min) if (db_res.get("min_line") and mem_min) else (db_res.get("min_line") or mem_min),
-        "max_line": max(db_res.get("max_line", 0), mem_max),
-        "from_line": from_line if from_line is not None else (sorted_lines[0]["line_number"] if sorted_lines else 0),
-        "to_line": to_line if to_line is not None else (sorted_lines[-1]["line_number"] if sorted_lines else 0),
-        "count": len(sorted_lines),
-        "lines": sorted_lines
-    }
+        return state.fast_json_dumps_safe({
+            "status": "success",
+            "total_lines": max(db_res.get("total_lines", 0), mem_total),
+            "min_line": min(db_res.get("min_line", 0), mem_min) if (db_res.get("min_line") and mem_min) else (db_res.get("min_line") or mem_min),
+            "max_line": max(db_res.get("max_line", 0), mem_max),
+            "from_line": _from_ln if _from_ln is not None else (sorted_lines[0]["line_number"] if sorted_lines else 0),
+            "to_line": _to_ln if _to_ln is not None else (sorted_lines[-1]["line_number"] if sorted_lines else 0),
+            "count": len(sorted_lines),
+            "lines": sorted_lines
+        })
+
+    raw_json = await asyncio.to_thread(_build_doc_lines_json_sync)
+    return Response(content=raw_json, media_type="application/json")
 
 
 @router.post("/api/lines/{line_number}/edit")

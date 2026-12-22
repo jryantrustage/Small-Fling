@@ -3062,7 +3062,7 @@ async def _execute_dag_group_initialize_impl(
                             import numpy as _np_init
                             _im_init = _cv2_init.imdecode(_np_init.frombuffer(init_snap, _np_init.uint8), _cv2_init.IMREAD_COLOR)
                             if _im_init is not None:
-                                _al_init = detect_teams_markdown_alignment(_im_init)
+                                _al_init = await asyncio.to_thread(detect_teams_markdown_alignment, _im_init)
                                 if _al_init.get("file_name"):
                                     screen_fn = str(_al_init["file_name"]).strip()
                         except Exception:

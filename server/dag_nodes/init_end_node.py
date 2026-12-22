@@ -154,7 +154,7 @@ class InitEndNode(BaseDagNode):
                     _raw_ie = snap_fixed or blackboard.current_image_bytes
                     _im_ie = _cv2_ie.imdecode(_np_ie.frombuffer(_raw_ie, _np_ie.uint8), _cv2_ie.IMREAD_COLOR)
                     if _im_ie is not None:
-                        _al_ie = detect_teams_markdown_alignment(_im_ie)
+                        _al_ie = await asyncio.to_thread(detect_teams_markdown_alignment, _im_ie)
                         _open_fn_ie = str(_al_ie.get("file_name") or "").strip()
                         if _open_fn_ie and is_markdown_map_filename(_open_fn_ie):
                             raise RuntimeError(

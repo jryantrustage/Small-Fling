@@ -379,8 +379,10 @@ class FrameAcquireNode(BaseDagNode):
                     import cv2 as _cv2
                     import numpy as _np
                     from ocr_engine import detect_line_wrap_state as _detect_wrap_chk
-                    _chk_im = _cv2.imdecode(_np.frombuffer(snap, _np.uint8), _cv2.IMREAD_COLOR)
-                    _chk_wr = _detect_wrap_chk(_chk_im, dpi_factor=dpi_factor) if _chk_im is not None else {}
+                    def _run_wrap_chk_sync(_raw_snap: bytes, _df: float):
+                        _im = _cv2.imdecode(_np.frombuffer(_raw_snap, _np.uint8), _cv2.IMREAD_COLOR)
+                        return _detect_wrap_chk(_im, dpi_factor=_df) if _im is not None else {}
+                    _chk_wr = await asyncio.to_thread(_run_wrap_chk_sync, snap, dpi_factor)
                     if int(_chk_wr.get("gutter_count", 0) or 0) == 0 and int(_chk_wr.get("content_row_count", 0) or 0) >= 3:
                         t_det, b_det = 0, 0
                         char_track_mode = True
@@ -412,9 +414,10 @@ class FrameAcquireNode(BaseDagNode):
                 import cv2 as _cv2_fr
                 import numpy as _np_fr
                 from ocr_engine import detect_editor_outer_focus_ring_cv as _fr_fn
-                _fr_im = _cv2_fr.imdecode(_np_fr.frombuffer(snap, _np_fr.uint8), _cv2_fr.IMREAD_COLOR)
-                if _fr_im is not None:
-                    _has_outer_focus_ring = bool(_fr_fn(_fr_im).get("detected", False))
+                def _run_focus_ring_sync(_raw_snap: bytes) -> bool:
+                    _im = _cv2_fr.imdecode(_np_fr.frombuffer(_raw_snap, _np_fr.uint8), _cv2_fr.IMREAD_COLOR)
+                    return bool(_fr_fn(_im).get("detected", False)) if _im is not None else False
+                _has_outer_focus_ring = await asyncio.to_thread(_run_focus_ring_sync, snap)
             except Exception:
                 _has_outer_focus_ring = False
         is_exact_match = (t_det == expected_top) or (char_track_mode and t_det == 0)

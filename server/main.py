@@ -38,6 +38,7 @@ from services.adb_service import (
     calibrate_display_dpi,
     alignment_monitor_loop,
     awake_keepalive_loop,
+    get_device_info,
 )
 from services import ocr_service as ocr_svc
 from services.ocr_service import (
@@ -92,6 +93,7 @@ async def lifespan(app: FastAPI):
     try:
         tasks.append(asyncio.create_task(event_loop_watchdog_loop()))
         tasks.append(asyncio.create_task(state.warmup_startup_ocr_and_wrap_state()))
+        tasks.append(asyncio.create_task(get_device_info()))
         tasks.append(asyncio.create_task(ensure_adb_keyboard_closed()))
         tasks.append(asyncio.create_task(calibrate_display_dpi()))
         tasks.append(asyncio.create_task(alignment_monitor_loop()))

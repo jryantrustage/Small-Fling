@@ -9,10 +9,12 @@ orphan purge, Node T recovery step, and loop state transition is permanently aud
 
 from __future__ import annotations
 
+import atexit
 import json
 import logging
-from logging.handlers import RotatingFileHandler
+from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 import os
+import queue
 import threading
 from datetime import datetime
 from pathlib import Path
@@ -24,10 +26,11 @@ DAG_TRACE_LOG_PATH = _LOG_DIR / "dag_trace.log"
 
 _lock = threading.Lock()
 _trace_logger: Optional[logging.Logger] = None
+_trace_listener: Optional[QueueListener] = None
 
 
 def _ensure_logger() -> logging.Logger:
-    global _trace_logger
+    global _trace_logger, _trace_listener
     if _trace_logger is not None:
         return _trace_logger
     with _lock:
@@ -38,14 +41,20 @@ def _ensure_logger() -> logging.Logger:
         lg.setLevel(logging.INFO)
         lg.propagate = False
         if not lg.handlers:
-            handler = RotatingFileHandler(
+            file_handler = RotatingFileHandler(
                 str(DAG_TRACE_LOG_PATH),
                 maxBytes=10 * 1024 * 1024,
                 backupCount=3,
                 encoding="utf-8",
             )
-            handler.setFormatter(logging.Formatter("%(message)s"))
-            lg.addHandler(handler)
+            file_handler.setFormatter(logging.Formatter("%(message)s"))
+            log_q: queue.Queue = queue.Queue(maxsize=4096)
+            q_handler = QueueHandler(log_q)
+            lg.addHandler(q_handler)
+            listener = QueueListener(log_q, file_handler, respect_handler_level=True)
+            listener.start()
+            _trace_listener = listener
+            atexit.register(lambda: listener.stop())
         _trace_logger = lg
         return lg
 

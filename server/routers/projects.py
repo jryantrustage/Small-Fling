@@ -3,6 +3,7 @@ import base64
 import io
 import json
 import re
+import time
 import zipfile
 from datetime import datetime
 from pathlib import Path
@@ -35,19 +36,73 @@ except ImportError:
 
 router = APIRouter(tags=["Projects"])
 
+_PROJECTS_LIST_JSON_CACHE: Dict[str, Any] = {"key": None, "ts": 0.0, "raw": None}
+_PROJECTS_HTTP_DROP_RAW_JSON_KEYS = (
+    "part_header_json",
+    "codescan_index_json",
+    "directory_structure_json",
+    "p0_verification_json",
+)
+_PART_HEADER_HTTP_DROP_REDUNDANT_KEYS = (
+    "correlation",
+    "codescan_index",
+    "directory_structure",
+    "directory_structure_file_ranges",
+)
+
+
+def _slim_project_for_list_api(proj: Dict[str, Any]) -> Dict[str, Any]:
+    """Drops redundant raw *_json duplicate strings and nested duplicate trees from GET /api/projects."""
+    out = {k: v for k, v in proj.items() if k not in _PROJECTS_HTTP_DROP_RAW_JSON_KEYS}
+    ph = out.get("part_header")
+    if isinstance(ph, dict) and any(k in ph for k in _PART_HEADER_HTTP_DROP_REDUNDANT_KEYS):
+        out["part_header"] = {k: v for k, v in ph.items() if k not in _PART_HEADER_HTTP_DROP_REDUNDANT_KEYS}
+    return out
+
+
+def _build_projects_json_cached_sync() -> str:
+    try:
+        db_p = Path(db.DB_PATH)
+        st = db_p.stat() if db_p.exists() else None
+        wal_p = Path(str(db_p) + "-wal")
+        wst = wal_p.stat() if wal_p.exists() else None
+        key = (
+            str(db_p),
+            int(st.st_mtime_ns) if st else 0,
+            int(st.st_size) if st else 0,
+            int(wst.st_mtime_ns) if wst else 0,
+            int(wst.st_size) if wst else 0,
+        )
+    except Exception:
+        key = None
+    now_m = time.monotonic()
+    if (
+        key is not None
+        and _PROJECTS_LIST_JSON_CACHE["key"] == key
+        and _PROJECTS_LIST_JSON_CACHE["raw"] is not None
+        and (now_m - float(_PROJECTS_LIST_JSON_CACHE["ts"])) < 1.5
+    ):
+        return _PROJECTS_LIST_JSON_CACHE["raw"]
+    raw = state.fast_json_dumps_safe([_slim_project_for_list_api(p) for p in db.get_projects()])
+    _PROJECTS_LIST_JSON_CACHE["key"] = key
+    _PROJECTS_LIST_JSON_CACHE["ts"] = now_m
+    _PROJECTS_LIST_JSON_CACHE["raw"] = raw
+    return raw
+
+
 @router.get("/api/projects")
 async def list_projects():
-    def _build_projects_json_sync() -> str:
-        return state.fast_json_dumps_safe(db.get_projects())
-    raw_json = await asyncio.to_thread(_build_projects_json_sync)
+    raw_json = await asyncio.to_thread(_build_projects_json_cached_sync)
     return Response(content=raw_json, media_type="application/json")
 
 @router.get("/api/projects/bundle-maps")
 async def list_bundle_maps_endpoint():
     """Returns lightweight `_map.md` metadata summaries keyed by `bundle_id` for the left sidebar."""
     from services.bundle_map_parser import list_bundle_map_summaries
-    summaries = await asyncio.to_thread(list_bundle_map_summaries)
-    return {"status": "ok", "bundle_maps": summaries}
+    def _build_bm_json_sync() -> str:
+        return state.fast_json_dumps_safe({"status": "ok", "bundle_maps": list_bundle_map_summaries()})
+    raw_json = await asyncio.to_thread(_build_bm_json_sync)
+    return Response(content=raw_json, media_type="application/json")
 
 @router.get("/api/projects/bundle/{bundle_id}/map")
 async def get_bundle_map_details_endpoint(
@@ -63,12 +118,11 @@ async def get_bundle_map_details_endpoint(
       - Hydrated parts (`parts`) & authoritative bundle totals (`totals`)
     """
     from services.bundle_map_parser import resolve_bundle_map_artifact
-    return await asyncio.to_thread(
-        resolve_bundle_map_artifact,
-        bundle_id,
-        bundle_name or "",
-        map_file_name or "",
-    )
+    def _build_map_detail_sync() -> str:
+        art = resolve_bundle_map_artifact(bundle_id, bundle_name or "", map_file_name or "")
+        return state.fast_json_dumps_safe(art)
+    raw_json = await asyncio.to_thread(_build_map_detail_sync)
+    return Response(content=raw_json, media_type="application/json")
 
 
 @router.post("/api/projects/bundle/{bundle_id}/map/reocr")
@@ -120,7 +174,8 @@ async def reocr_bundle_map_endpoint(
 
 @router.get("/api/projects/active")
 async def get_active_project():
-    return await asyncio.to_thread(db.get_active_project)
+    raw_json = await asyncio.to_thread(lambda: state.fast_json_dumps_safe(db.get_active_project()))
+    return Response(content=raw_json, media_type="application/json")
 
 @router.post("/api/projects/active/reconcile-eof")
 async def reconcile_active_project_eof_endpoint(req: Request):
