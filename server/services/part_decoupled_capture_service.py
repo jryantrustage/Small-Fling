@@ -56,7 +56,11 @@ from dag_nodes.part_gutter_align_node import (
     compute_visual_rows_to_target,
     evaluate_gutter_continuity,
 )
-from dag_nodes.part_wrap_align_node import analyze_word_wrap_frame
+from dag_nodes.part_wrap_align_node import (
+    analyze_word_wrap_frame,
+    clamp_tracked_wrap_line,
+    enrich_frames_with_wrap_telemetry,
+)
 from services import state
 from services.dag_catalog_service import get_scope_config
 
@@ -211,10 +215,12 @@ async def run_decoupled_part_capture_group(
         detect_teams_auth_or_fingerprint_screen_cv,
         dismiss_keyboard,
         dispatch_accelerated_viewport_step,
+        dispatch_pagedown_wrap_step,
         fetch_current_display_dpi_factor,
         get_active_adb_serial,
         maximize_floating_markdown_window,
         navigate_to_target_top_line,
+        navigate_to_wrap_position,
         resolve_and_dismiss_mini_modals,
         run_adb_shell,
         sanitize_input_display_id,
@@ -242,6 +248,8 @@ async def run_decoupled_part_capture_group(
     target_overlap = max(0, int(pga_cfg.get("target_overlap_lines", 1) or 0))
     enforce_frontier = bool(pga_cfg.get("enforce_monotonic_frontier", True))
     wrap_enabled = bool(pwa_cfg.get("enable_word_wrap_tracking", True))
+    wrap_step_mode = str(pwa_cfg.get("wrap_step_mode") or "pagedown_safe").strip().lower()
+    wrap_pd_overlap_up = max(0, min(6, int(pwa_cfg.get("wrap_pagedown_overlap_up_arrows", 2) or 2)))
     wrap_stride = max(8, int(pwa_cfg.get("wrap_visual_row_stride", 20) or 20))
     max_dark_lum = float(pwa_cfg.get("max_dark_mode_luminance", 110.0) or 110.0)
     min_wrap_rows = max(1, int(pwa_cfg.get("min_wrapped_content_rows", 3) or 3))
@@ -332,8 +340,16 @@ async def run_decoupled_part_capture_group(
         except Exception:
             pass
 
-    # Seed frontier & covered lines from any existing frames for seamless mid-part auto-resume
+    # Seed frontier & covered lines from any existing frames for seamless mid-part auto-resume.
+    # Strictly clamp to `target_total_lines` so a previous part's frontier (e.g. Part 8 Ln 1078)
+    # can NEVER poison this part's zero-gutter wrap tracking.
     existing_frames: List[Dict[str, Any]] = db.get_frames(pid) if pid else list(state.captured_frames.values())
+    declared_part_chars = int(proj.get("declared_part_chars") or part_hdr_cap.get("declared_chars") or 0)
+    enrich_frames_with_wrap_telemetry(
+        existing_frames,
+        target_total_lines=target_total_lines,
+        declared_part_chars=declared_part_chars,
+    )
     covered_lines: set[int] = set()
     seen_vp_hashes: set[str] = set()
     seen_line_ranges: set[Tuple[int, int]] = set()
@@ -341,6 +357,10 @@ async def run_decoupled_part_capture_group(
     for ef in existing_frames:
         et = int(ef.get("top_line") or 0)
         eb = int(ef.get("bottom_line") or 0)
+        if target_total_lines > 0 and et > target_total_lines:
+            continue
+        if target_total_lines > 0 and eb > target_total_lines:
+            eb = target_total_lines
         if et > 0 and eb >= et:
             covered_lines.update(range(et, eb + 1))
             seen_line_ranges.add((et, eb))
@@ -351,7 +371,10 @@ async def run_decoupled_part_capture_group(
             seen_vp_hashes.add(evh)
 
     if resume_from_line and int(resume_from_line) > 1:
-        frontier_line = max(frontier_line, int(resume_from_line) - 1)
+        cand_resume = int(resume_from_line) - 1
+        if target_total_lines > 0:
+            cand_resume = min(cand_resume, target_total_lines)
+        frontier_line = max(frontier_line, cand_resume)
 
     actions_log: List[str] = []
     captured_records: List[Dict[str, Any]] = []
@@ -368,13 +391,42 @@ async def run_decoupled_part_capture_group(
     stop_reason = ""
     lockout_protected = False
 
-    char_track_mode = bool(state.orchestration_state.get("character_tracking_mode", False))
-    char_track_line = int(state.orchestration_state.get("character_tracking_line") or frontier_line or 0)
+    # Seed wrap state strictly from THIS project's last frame (never stale orchestration_state from another part!)
+    last_ef = existing_frames[-1] if existing_frames else None
+    last_ef_wt = (last_ef.get("wrap_telemetry") if isinstance(last_ef, dict) else None) or {}
+    if last_ef_wt.get("is_zero_gutter"):
+        char_track_mode = True
+        char_track_line = clamp_tracked_wrap_line(
+            int(last_ef_wt.get("parent_line") or frontier_line or 1),
+            target_total_lines=target_total_lines,
+            fallback_line=frontier_line,
+        )
+        wrap_subpage = int(last_ef_wt.get("wrap_subpage") or 0)
+        wrap_pd_from_parent = int(last_ef_wt.get("pd_from_parent") or wrap_subpage)
+        wrap_vrows_from_parent = int(last_ef_wt.get("visual_rows_from_parent") or (wrap_subpage * wrap_stride))
+        last_top_anchor = str(last_ef_wt.get("top_text_anchor") or "")
+        last_bottom_anchor = str(last_ef_wt.get("bottom_text_anchor") or "")
+    else:
+        char_track_mode = False
+        char_track_line = 0
+        wrap_subpage = 0
+        wrap_pd_from_parent = 0
+        wrap_vrows_from_parent = 0
+        last_top_anchor = ""
+        last_bottom_anchor = ""
+
+    cumulative_pd_from_top = int(
+        (last_ef_wt.get("pd_from_top") if last_ef_wt else 0)
+        or max(0, len(existing_frames) - 1)
+    )
+    state.orchestration_state["character_tracking_mode"] = char_track_mode
+    state.orchestration_state["character_tracking_line"] = char_track_line
     visible_visual_rows = max(16, min(28, int(state.orchestration_state.get("viewport_lines") or 23)))
     caret_pos = "top" if frontier_line == 0 else "unknown"
     prev_probe: Dict[str, Any] = {}
     last_recorded_img: Optional[np.ndarray] = None
     last_arrow_count = 0
+    last_step_unit = "ARROWS"
 
     async def _capture_clean_frame() -> Tuple[Optional[bytes], Optional[np.ndarray], bool]:
         """Step 1 (Image Capture): grabs lossless PNG and applies mini-modal, window-maximize, dark-mode & auth guards."""
@@ -485,6 +537,7 @@ async def run_decoupled_part_capture_group(
         """
         nonlocal inline_recovery_attempts, consecutive_dup_pages, stalls, caret_pos
         nonlocal prev_probe, last_recorded_img, lockout_protected, char_track_mode, char_track_line
+        nonlocal wrap_subpage, wrap_pd_from_parent, wrap_vrows_from_parent
         if is_mock or lockout_protected or max_inline_recoveries <= 0:
             return False
         if inline_recovery_attempts >= max_inline_recoveries:
@@ -496,10 +549,9 @@ async def run_decoupled_part_capture_group(
 
         inline_recovery_attempts += 1
         rec_target = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
-        actions_log.append(
-            f"[G3 Inline Recovery {inline_recovery_attempts}/{max_inline_recoveries}] "
-            f"Recovering from {reason_tag} at frontier Ln {frontier_line:,} -> target Ln {rec_target:,}"
-        )
+        if target_total_lines > 0:
+            rec_target = min(rec_target, target_total_lines)
+
         try:
             await dismiss_keyboard(ser, valid_disp_id)
         except Exception:
@@ -509,6 +561,47 @@ async def run_decoupled_part_capture_group(
             lockout_protected = True
             return False
         await _tap_inner_editor(rec_img)
+
+        # Wrap-aware recovery: if stalled deep inside a 0-gutter wrapped line (e.g. L631 +PD48),
+        # return directly to `L<parent> +PD<offset>` + lock onto text anchor instead of losing wrap depth!
+        if char_track_mode and char_track_line > 0 and wrap_pd_from_parent > 0:
+            actions_log.append(
+                f"[G3 Inline Recovery {inline_recovery_attempts}/{max_inline_recoveries}] "
+                f"Wrap-aware recovery from {reason_tag} -> L{char_track_line}+PD{wrap_pd_from_parent}"
+            )
+            try:
+                nav_wrap = await navigate_to_wrap_position(
+                    parent_line=char_track_line,
+                    pd_from_parent=wrap_pd_from_parent,
+                    serial=ser,
+                    display_id=valid_disp_id,
+                    top_text_anchor=last_top_anchor,
+                    bottom_text_anchor=last_bottom_anchor,
+                    overlap_up_arrows=wrap_pd_overlap_up,
+                    target_total_lines=target_total_lines,
+                    caller_node="part_wrap_align",
+                )
+                w_snap = nav_wrap.get("snapshot_bytes")
+                if nav_wrap.get("status") == "ok" and w_snap and len(w_snap) >= 1500:
+                    w_im = cv2.imdecode(np.frombuffer(w_snap, np.uint8), cv2.IMREAD_COLOR)
+                    if w_im is not None:
+                        last_recorded_img = w_im
+                        caret_pos = "bottom"
+                        consecutive_dup_pages = 0
+                        stalls = 0
+                        actions_log.append(
+                            f"[G3 Inline Recovery {inline_recovery_attempts}/{max_inline_recoveries}] "
+                            f"Returned to L{char_track_line}+PD{nav_wrap.get('pd_dispatched')} "
+                            f"(anchor_matched={nav_wrap.get('anchor_matched')}) — continuing wrapped capture"
+                        )
+                        return True
+            except Exception as w_rec_e:
+                actions_log.append(f"[G3 Inline Recovery] Wrap recovery note: {w_rec_e}")
+
+        actions_log.append(
+            f"[G3 Inline Recovery {inline_recovery_attempts}/{max_inline_recoveries}] "
+            f"Recovering from {reason_tag} at frontier Ln {frontier_line:,} -> target Ln {rec_target:,}"
+        )
         try:
             nav_rec = await navigate_to_target_top_line(
                 target_top=rec_target,
@@ -584,8 +677,22 @@ async def run_decoupled_part_capture_group(
             state.dag_state["current_active_node"] = "arrow_down"
             _set_node_state("arrow_down", {"status": "active", "is_active": True})
 
-            if char_track_mode:
+            if char_track_mode and wrap_step_mode == "pagedown_safe":
+                # Unified PageDown-aligned wrap step (1x PageDown + overlap pullback) so human & machine
+                # share the exact same `PD` navigation unit with guaranteed 0-gap visual row overlap.
+                await dispatch_pagedown_wrap_step(
+                    overlap_up_arrows=wrap_pd_overlap_up,
+                    repeat_pages=1,
+                    serial=ser,
+                    display_id=valid_disp_id,
+                    skip_ime_setting=True,
+                )
+                down_arrows = max(1, visible_visual_rows - wrap_pd_overlap_up)
+                last_step_unit = "PD"
+            elif char_track_mode:
                 down_arrows = wrap_stride
+                await _dispatch_arrows(down_arrows)
+                last_step_unit = "ARROWS"
             else:
                 # Align previous page's `safe_bottom_line` (or `bottom_line + 1`) cleanly to top of next page
                 tgt_top = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
@@ -602,8 +709,9 @@ async def run_decoupled_part_capture_group(
                 else:
                     traverse_down = max(0, visible_visual_rows - 1)
                 down_arrows = max(1, min(65, vis_scroll + traverse_down))
+                await _dispatch_arrows(down_arrows)
+                last_step_unit = "ARROWS"
 
-            await _dispatch_arrows(down_arrows)
             last_arrow_count = down_arrows
             state.orchestration_state["last_arrow_count"] = down_arrows
             snap, cur_img, vp_changed = await _wait_for_viewport_settle(last_recorded_img)
@@ -1000,6 +1108,7 @@ async def run_decoupled_part_capture_group(
 
         # ── STEP 3: WORD-WRAP ALIGNMENT (`part_wrap_align`) ──
         is_wrap_cont = False
+        wrap_res: Dict[str, Any] = {}
         bottom_wrapped_extra = int(cur_probe.get("bottom_wrapped_extra_rows") or 0)
         is_zero_gutter_dark = bool(cur_probe.get("is_zero_gutter_dark_editor"))
         if wrap_enabled and (
@@ -1020,6 +1129,7 @@ async def run_decoupled_part_capture_group(
                 prev_char_track_mode=char_track_mode,
                 prev_tracked_line=char_track_line,
                 frontier_line=frontier_line,
+                target_total_lines=target_total_lines,
                 dpi_factor=dpi_factor,
                 max_dark_mode_luminance=max_dark_lum,
                 min_wrapped_content_rows=min_wrap_rows,
@@ -1032,8 +1142,12 @@ async def run_decoupled_part_capture_group(
             if wrap_res.get("bright_non_editor_rejected"):
                 char_track_mode = False
                 char_track_line = 0
+                wrap_subpage = 0
+                wrap_pd_from_parent = 0
+                wrap_vrows_from_parent = 0
                 state.orchestration_state["character_tracking_mode"] = False
                 state.orchestration_state["character_tracking_line"] = 0
+                state.orchestration_state["active_wrap_telemetry"] = None
                 _set_node_state("part_wrap_align", {
                     "status": "error",
                     "is_active": False,
@@ -1043,14 +1157,43 @@ async def run_decoupled_part_capture_group(
                 stop_reason = "bright_non_editor_0gutter_rejected"
                 break
 
+            prev_ct_line = char_track_line
             char_track_mode = bool(wrap_res["character_tracking_mode"])
-            char_track_line = int(wrap_res["character_tracking_line"] or 0)
+            char_track_line = clamp_tracked_wrap_line(
+                int(wrap_res["character_tracking_line"] or 0),
+                target_total_lines=target_total_lines,
+                fallback_line=frontier_line,
+            ) if char_track_mode else 0
             is_wrap_cont = bool(wrap_res["is_wrapped_continuation"])
             if is_wrap_cont and char_track_line > 0:
                 cur_top = char_track_line
                 cur_safe_bot = char_track_line
                 cur_bot = char_track_line
                 wrapped_pages_captured += 1
+                if prev_ct_line != char_track_line:
+                    wrap_subpage = 1
+                    wrap_pd_from_parent = 1
+                    wrap_vrows_from_parent = max(1, last_arrow_count or wrap_stride)
+                else:
+                    wrap_subpage += 1
+                    wrap_pd_from_parent += 1
+                    wrap_vrows_from_parent += max(1, last_arrow_count or wrap_stride)
+                last_top_anchor = str(wrap_res.get("top_text_anchor") or last_top_anchor)
+                last_bottom_anchor = str(wrap_res.get("bottom_text_anchor") or last_bottom_anchor)
+            elif not char_track_mode:
+                wrap_subpage = 0
+                wrap_pd_from_parent = 0
+                wrap_vrows_from_parent = 0
+                last_top_anchor = ""
+                last_bottom_anchor = ""
+            else:
+                # Entering bottom-wrapped anchor line (gutter still visible -> subpage stays 0 until next frame)
+                wrap_subpage = 0
+                wrap_pd_from_parent = 0
+                wrap_vrows_from_parent = 0
+                last_top_anchor = str(wrap_res.get("top_text_anchor") or "")
+                last_bottom_anchor = str(wrap_res.get("bottom_text_anchor") or "")
+
             state.orchestration_state["character_tracking_mode"] = char_track_mode
             state.orchestration_state["character_tracking_line"] = char_track_line
             state.orchestration_state["bottom_text_anchor"] = wrap_res.get("bottom_text_anchor", "")
@@ -1062,17 +1205,28 @@ async def run_decoupled_part_capture_group(
                 "character_tracking_mode": char_track_mode,
                 "character_tracking_line": char_track_line,
                 "is_wrapped_continuation": is_wrap_cont,
+                "wrap_pd_from_parent": wrap_pd_from_parent,
                 "telemetry_insight": (
-                    f"CharTrack Ln {char_track_line} ({'0-gutter cont' if is_wrap_cont else 'bottom-wrap'})"
-                    if char_track_mode
-                    else f"Wrap clean (L{cur_top}–L{cur_bot})"
+                    f"CharTrack L{char_track_line}+PD{wrap_pd_from_parent} (Top PD{cumulative_pd_from_top + (1 if step_iter > 1 else 0)})"
+                    if is_wrap_cont
+                    else (
+                        f"CharTrack Ln {char_track_line} (bottom-wrap anchor)"
+                        if char_track_mode
+                        else f"Wrap clean (L{cur_top}–L{cur_bot})"
+                    )
                 ),
             })
         else:
             char_track_mode = False
             char_track_line = 0
+            wrap_subpage = 0
+            wrap_pd_from_parent = 0
+            wrap_vrows_from_parent = 0
+            last_top_anchor = ""
+            last_bottom_anchor = ""
             state.orchestration_state["character_tracking_mode"] = False
             state.orchestration_state["character_tracking_line"] = 0
+            state.orchestration_state["active_wrap_telemetry"] = None
             _set_node_state("part_wrap_align", {
                 "status": "completed",
                 "is_active": False,
@@ -1108,6 +1262,8 @@ async def run_decoupled_part_capture_group(
 
         # Save verified PNG frame to disk & SQLite (`status='captured'` — OCR deferred to G4!)
         page_idx = len(existing_frames) + len(captured_records) + 1
+        if step_iter > 1 or page_idx > 1:
+            cumulative_pd_from_top = max(cumulative_pd_from_top + (1 if step_iter > 1 else 0), page_idx - 1)
         now_dt = datetime.now()
         now_str = now_dt.strftime("%Y%m%d_%H%M%S_%f")[:19]
         fid = (
@@ -1118,6 +1274,31 @@ async def run_decoupled_part_capture_group(
         fn = f"{fid}.png"
         frame_path = state.FRAMES_DIR / fn
         frame_path.write_bytes(snap)
+
+        wrap_tel: Optional[Dict[str, Any]] = None
+        if is_wrap_cont and char_track_line > 0:
+            eff_pd_par = max(1, wrap_pd_from_parent)
+            eff_pd_top = max(eff_pd_par, cumulative_pd_from_top)
+            wrap_tel = {
+                "is_zero_gutter": True,
+                "parent_line": char_track_line,
+                "raw_top_line": cur_top,
+                "line_clamped_from_leak": False,
+                "wrap_subpage": max(1, wrap_subpage),
+                "pd_from_parent": eff_pd_par,
+                "pd_from_top": eff_pd_top,
+                "visual_rows_from_parent": max(1, wrap_vrows_from_parent),
+                "step_unit": last_step_unit,
+                "overlap_up_arrows": wrap_pd_overlap_up if last_step_unit == "PD" else 0,
+                "top_text_anchor": str(wrap_res.get("top_text_anchor") or last_top_anchor)[:80],
+                "bottom_text_anchor": str(wrap_res.get("bottom_text_anchor") or last_bottom_anchor)[:80],
+                "est_chars_offset": max(1, wrap_subpage) * 1750,
+                "declared_part_chars": declared_part_chars,
+                "gutter_badge": f"L{char_track_line}+PD{eff_pd_par}",
+                "top_pd_badge": f"PD{eff_pd_top}",
+            }
+        state.orchestration_state["active_wrap_telemetry"] = wrap_tel
+        state.latest_alignment_status["wrap_telemetry"] = wrap_tel
 
         frame_rec: Dict[str, Any] = {
             "frame_id": fid,
@@ -1137,6 +1318,7 @@ async def run_decoupled_part_capture_group(
             "arrow_count": last_arrow_count,
             "character_tracking_mode": char_track_mode,
             "is_wrapped_continuation": is_wrap_cont,
+            "wrap_telemetry": wrap_tel,
         }
         state.captured_frames[fid] = frame_rec
         captured_records.append(frame_rec)
@@ -1157,6 +1339,7 @@ async def run_decoupled_part_capture_group(
                     arrow_count=last_arrow_count,
                     viewport_hash=vp_hash,
                     content_hash=content_hash,
+                    wrap_telemetry=wrap_tel,
                 )
             except Exception as db_e:
                 print(f"[G3 Decoupled Capture] db.save_frame note: {db_e}")

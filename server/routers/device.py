@@ -1094,6 +1094,72 @@ async def navigate_onedrive_markdown_endpoint(req: Request):
     return res
 
 
+@router.post("/api/device/jump-to-wrap")
+async def jump_editor_to_wrap_position(req: Request):
+    """
+    Returns the Teams Markdown editor to a specific zero-gutter wrapped frame coordinate
+    (`L<parent_line> +PD<pd_from_parent>` + optional text-anchor lock), using the exact same
+    anchor-relative PageDown navigation routine used by G3 automated recovery.
+    """
+    from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
+
+    data = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+
+    frame_id = str(data.get("frame_id") or "").strip()
+    parent_line = int(data.get("parent_line") or 0)
+    pd_from_parent = int(data.get("pd_from_parent") or 0)
+    top_anchor = str(data.get("top_text_anchor") or "")
+    bottom_anchor = str(data.get("bottom_text_anchor") or "")
+    overlap_up = int(data.get("overlap_up_arrows") if data.get("overlap_up_arrows") is not None else 2)
+
+    pid = state.get_current_project_id()
+    proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
+    tgt_lines = int(proj.get("target_total_lines") or 0)
+    decl_chars = int(proj.get("declared_part_chars") or 0)
+
+    if frame_id:
+        f_list = db.get_frames(pid) if pid else list(state.captured_frames.values())
+        enrich_frames_with_wrap_telemetry(
+            f_list,
+            target_total_lines=tgt_lines,
+            declared_part_chars=decl_chars,
+        )
+        f_match = next((f for f in f_list if f.get("frame_id") == frame_id), None)
+        if f_match:
+            wt = f_match.get("wrap_telemetry") if isinstance(f_match.get("wrap_telemetry"), dict) else {}
+            if parent_line <= 0:
+                parent_line = int(wt.get("parent_line") or f_match.get("top_line") or 1)
+            if pd_from_parent <= 0:
+                pd_from_parent = int(wt.get("pd_from_parent") or 0)
+            if not top_anchor:
+                top_anchor = str(wt.get("top_text_anchor") or "")
+            if not bottom_anchor:
+                bottom_anchor = str(wt.get("bottom_text_anchor") or "")
+            if data.get("overlap_up_arrows") is None and wt.get("overlap_up_arrows") is not None:
+                overlap_up = int(wt["overlap_up_arrows"])
+
+    if parent_line <= 0:
+        return {"status": "error", "message": "Specify a valid frame_id or parent_line >= 1"}
+
+    res = await adb.navigate_to_wrap_position(
+        parent_line=parent_line,
+        pd_from_parent=pd_from_parent,
+        serial=data.get("serial") or None,
+        display_id=data.get("display_id"),
+        top_text_anchor=top_anchor,
+        bottom_text_anchor=bottom_anchor,
+        overlap_up_arrows=overlap_up,
+        target_total_lines=tgt_lines,
+        caller_node="manual_wrap_jump",
+    )
+    res.pop("snapshot_bytes", None)
+    return res
+
+
 @router.get("/api/monitor/status")
 async def get_pipeline_monitor_status(refresh_devices: bool = Query(False)):
     from services import device_monitor_service as dms

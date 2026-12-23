@@ -544,6 +544,9 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
       focusIdx,
       pageNum,
       lineNum,
+      wrapBadge: currentFrame?.wrap_telemetry?.is_zero_gutter
+        ? `${currentFrame.wrap_telemetry.gutter_badge} (${currentFrame.wrap_telemetry.top_pd_badge})`
+        : '',
       totalLinesCount: effectiveTotalLines,
       clockLabel: formatFrameClockTime(frameTimestampsMs[focusIdx] ?? null),
       ratio,
@@ -558,37 +561,63 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     hasPage1InSet,
   ]);
 
-  // Handle direct Page# or Line# (e.g. "100" or "L5000") jump
+  // Handle direct Page#, Line#, or zero-gutter PageDown query (e.g. "100", "L5000", "PD589", "L631+PD48")
   const handleJumpSubmit = useCallback(
     (e?: React.FormEvent) => {
       if (e) e.preventDefault();
       const raw = jumpInput.trim();
       if (!raw || totalCount === 0) return;
 
+      const anchorPdMatch = raw.match(/^l(?:n|ine)?\s*(\d+)\s*[+\s]\s*pd\s*(\d+)/i);
+      const topPdMatch = raw.match(/^pd\s*(\d+)$/i);
       const isLineQuery = /^l(n|ine)?\s*\d+/i.test(raw);
       const numericVal = parseInt(raw.replace(/[^0-9]/g, ''), 10);
-      if (isNaN(numericVal) || numericVal <= 0) return;
 
       let targetIdx = -1;
-      if (isLineQuery) {
-        // Find frame covering this line number
+      if (anchorPdMatch) {
+        const qParent = parseInt(anchorPdMatch[1], 10);
+        const qPd = parseInt(anchorPdMatch[2], 10);
         targetIdx = frames.findIndex(
-          (f) => f.top_line <= numericVal && f.bottom_line >= numericVal
+          (f) =>
+            f.wrap_telemetry?.is_zero_gutter &&
+            f.wrap_telemetry.parent_line === qParent &&
+            f.wrap_telemetry.pd_from_parent >= qPd
         );
         if (targetIdx === -1) {
-          targetIdx = frames.findIndex((f) => f.top_line >= numericVal);
+          targetIdx = frames.findIndex(
+            (f) => f.wrap_telemetry?.is_zero_gutter && f.wrap_telemetry.parent_line === qParent
+          );
+        }
+      } else if (topPdMatch) {
+        const qTopPd = parseInt(topPdMatch[1], 10);
+        targetIdx = frames.findIndex(
+          (f) => f.wrap_telemetry?.is_zero_gutter && f.wrap_telemetry.pd_from_top >= qTopPd
+        );
+        if (targetIdx === -1 && qTopPd > 0 && qTopPd < totalCount) {
+          targetIdx = qTopPd;
         }
       } else {
-        // Try matching by page_index first
-        targetIdx = frames.findIndex((f) => f.page_index === numericVal);
-        if (targetIdx === -1) {
-          if (numericVal <= totalCount) {
-            targetIdx = numericVal - 1;
-          } else {
-            // Fallback: user typed a line number larger than page count
-            targetIdx = frames.findIndex(
-              (f) => f.top_line <= numericVal && f.bottom_line >= numericVal
-            );
+        if (isNaN(numericVal) || numericVal <= 0) return;
+        if (isLineQuery) {
+          // Find frame covering this line number
+          targetIdx = frames.findIndex(
+            (f) => f.top_line <= numericVal && f.bottom_line >= numericVal
+          );
+          if (targetIdx === -1) {
+            targetIdx = frames.findIndex((f) => f.top_line >= numericVal);
+          }
+        } else {
+          // Try matching by page_index first
+          targetIdx = frames.findIndex((f) => f.page_index === numericVal);
+          if (targetIdx === -1) {
+            if (numericVal <= totalCount) {
+              targetIdx = numericVal - 1;
+            } else {
+              // Fallback: user typed a line number larger than page count
+              targetIdx = frames.findIndex(
+                (f) => f.top_line <= numericVal && f.bottom_line >= numericVal
+              );
+            }
           }
         }
       }
@@ -719,18 +748,24 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
               data-testid="frame-strip-position-readout"
               title="Hold Shift+Wheel or Alt+Wheel for 12x turbo scroll"
             >
-              Pg <strong>{indicatorInfo.pageNum}</strong>/{totalCount} • Ln{' '}
-              <strong>{indicatorInfo.lineNum}</strong>
+              Pg <strong>{indicatorInfo.pageNum}</strong>/{totalCount} •{' '}
+              {indicatorInfo.wrapBadge ? (
+                <strong style={{ color: '#f472b6' }}>{indicatorInfo.wrapBadge}</strong>
+              ) : (
+                <>
+                  Ln <strong>{indicatorInfo.lineNum}</strong>
+                </>
+              )}
             </span>
 
             <form className="scrubber-jump-form" onSubmit={handleJumpSubmit}>
               <input
                 type="text"
                 className="scrubber-jump-input"
-                placeholder="Pg# or L#"
+                placeholder="Pg#, L#, PD#"
                 value={jumpInput}
                 onChange={(e) => setJumpInput(e.target.value)}
-                title="Enter a Page number (e.g. 100) or Line number (e.g. L5000) and press Enter"
+                title="Enter Page# (100), Line# (L631), Top PD# (PD589), or Anchor PD (L631+PD48)"
                 data-testid="frame-strip-jump-input"
               />
               <button
@@ -819,7 +854,10 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
               data-testid="selected-frame-status-pill"
             >
               <span style={{ fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                Pg {selectedFrameInfo.pageNum}/{totalCount} &middot; Ln {selectedFrameInfo.frame.top_line}&rarr;{selectedFrameInfo.frame.bottom_line}
+                Pg {selectedFrameInfo.pageNum}/{totalCount} &middot;{' '}
+                {selectedFrameInfo.frame.wrap_telemetry?.is_zero_gutter
+                  ? `${selectedFrameInfo.frame.wrap_telemetry.gutter_badge} (${selectedFrameInfo.frame.wrap_telemetry.top_pd_badge})`
+                  : `Ln ${selectedFrameInfo.frame.top_line}→${selectedFrameInfo.frame.bottom_line}`}
               </span>
               <span
                 style={{

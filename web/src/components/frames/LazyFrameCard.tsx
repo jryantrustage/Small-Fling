@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Coins, ArrowDown, RotateCw, MoveVertical, ListTree, Trash2, Image as ImageIcon, Clock, AlertTriangle } from 'lucide-react';
+import type { WrapTelemetry } from '../../types';
+import { ZeroGutterTelemetryOverlay, formatWrapCharShort } from './ZeroGutterTelemetryOverlay';
 
 export const FRAME_DELAY_WARN_MS = 15_000;
 export const FRAME_DELAY_GAP_MS = 45_000;
@@ -164,6 +166,8 @@ export interface FrameItem {
   model_used?: string;
   arrow_count?: number;
   created_at?: string;
+  is_wrapped_continuation?: boolean;
+  wrap_telemetry?: WrapTelemetry | null;
 }
 
 export interface LazyFrameCardProps {
@@ -217,9 +221,11 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
   const deltaLabel = formatFrameDeltaMs(deltaFromPrevMs);
   const isDelayGap = deltaFromPrevMs !== null && deltaFromPrevMs >= FRAME_DELAY_GAP_MS;
   const isDelayWarn = deltaFromPrevMs !== null && !isDelayGap && deltaFromPrevMs >= FRAME_DELAY_WARN_MS;
+  const wrapTel = frame.wrap_telemetry?.is_zero_gutter ? frame.wrap_telemetry : null;
+  const wrapCharHint = wrapTel ? formatWrapCharShort(wrapTel.est_chars_offset, wrapTel.declared_part_chars) : '';
   const fullTimestampTitle = resolvedTsMs !== null
-    ? `Captured ${new Date(resolvedTsMs).toLocaleString()}${deltaLabel ? ` (${deltaLabel} after previous frame)` : ''}`
-    : 'Capture timestamp unavailable';
+    ? `Captured ${new Date(resolvedTsMs).toLocaleString()}${deltaLabel ? ` (${deltaLabel} after previous frame)` : ''}${wrapTel ? ` • 0-Gutter Wrap ${wrapTel.gutter_badge} (Top ${wrapTel.top_pd_badge}${wrapCharHint ? `, ${wrapCharHint}` : ''})` : ''}`
+    : (wrapTel ? `0-Gutter Wrap ${wrapTel.gutter_badge} (Top ${wrapTel.top_pd_badge})` : 'Capture timestamp unavailable');
 
   const [isVisible, setIsVisible] = useState<boolean>(() => isAlreadyCached || (defaultVisible && !isFastScrolling));
   const [imgError, setImgError] = useState(false);
@@ -320,9 +326,20 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           </span>
           <span
             className="frame-lines-badge"
-            style={{ fontSize: '10px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+            style={{
+              fontSize: '10px',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              color: wrapTel ? '#f472b6' : undefined,
+            }}
+            title={
+              wrapTel
+                ? `0-Gutter Wrap: ${wrapTel.gutter_badge} · Top ${wrapTel.top_pd_badge} (Sub-page W${wrapTel.wrap_subpage})`
+                : undefined
+            }
           >
-            Ln {frame.top_line}→{frame.bottom_line}
+            {wrapTel ? `${wrapTel.gutter_badge} (${wrapTel.top_pd_badge})` : `Ln ${frame.top_line}→${frame.bottom_line}`}
           </span>
           {clockLabel && (
             <span
@@ -471,6 +488,7 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
         >
           {isActive ? `Pg ${displayPageNum}` : `Pg ${displayPageNum}`}
         </span>
+        {wrapTel && <ZeroGutterTelemetryOverlay wrapTelemetry={wrapTel} compact={true} />}
         {frame.token_usage && frame.token_usage.total_tokens ? (
           <span className="frame-token-badge">
             <Coins size={9} /> {frame.token_usage.total_tokens}
@@ -544,8 +562,24 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
 
       <div className="frame-card-info">
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-          <span className="frame-lines-badge">
-            Ln {frame.top_line}&ndash;{frame.bottom_line}
+          <span
+            className="frame-lines-badge"
+            style={
+              wrapTel
+                ? {
+                    color: '#f472b6',
+                    borderColor: 'rgba(244, 114, 182, 0.45)',
+                    background: 'rgba(244, 114, 182, 0.12)',
+                  }
+                : undefined
+            }
+            title={
+              wrapTel
+                ? `Zero-gutter wrap of Line ${wrapTel.parent_line} · +${wrapTel.pd_from_parent} PD past L${wrapTel.parent_line} · Top ${wrapTel.top_pd_badge}${wrapCharHint ? ` · ${wrapCharHint}` : ''}`
+                : undefined
+            }
+          >
+            {wrapTel ? `${wrapTel.gutter_badge} · ${wrapTel.top_pd_badge}` : `Ln ${frame.top_line}–${frame.bottom_line}`}
           </span>
           {displayPageNum > 1 && (
             <span

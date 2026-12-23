@@ -4951,6 +4951,237 @@ async def dispatch_accelerated_viewport_step(
     }
 
 
+async def dispatch_pagedown_wrap_step(
+    overlap_up_arrows: int = 2,
+    *,
+    repeat_pages: int = 1,
+    serial: Optional[str] = None,
+    display_id: Optional[int] = None,
+    skip_ime_setting: bool = True,
+) -> Dict[str, Any]:
+    """
+    Unified PageDown-aligned wrap step (`1x KEYCODE_PAGE_DOWN (93)` + `overlap_up_arrows x KEYCODE_DPAD_UP (19)`).
+    Ensures both automated G3 wrap capture and manual human assistance share the exact same `PD`
+    navigation coordinate while preserving >= `overlap_up_arrows` visual rows of overlap for 0-gap OCR.
+    """
+    t0 = time.perf_counter()
+    ov_up = max(0, min(6, int(overlap_up_arrows or 0)))
+    reps = max(1, min(20, int(repeat_pages or 1)))
+    ser = await get_active_adb_serial(serial)
+    if not ser or "mock" in str(ser).lower():
+        return {
+            "status": "ok",
+            "method": "pagedown_safe",
+            "pd_steps": reps,
+            "overlap_up_arrows": ov_up,
+            "duration_ms": 1,
+            "command": "mock",
+        }
+
+    did = display_id if (display_id is not None and display_id > 0) else await detect_external_display_id(ser)
+    valid_d = sanitize_input_display_id(did)
+    disp_cmd = f"-d {valid_d} " if valid_d else ""
+
+    one_step_keys = ["93"] + (["19"] * ov_up)
+    key_sequence = one_step_keys * reps
+    shell_cmds = [] if skip_ime_setting else ["settings put secure show_ime_with_hard_keyboard 0"]
+    shell_cmds.append(f"input {disp_cmd}keyevent {' '.join(key_sequence)} >/dev/null 2>&1")
+    full_cmd = "; ".join(shell_cmds)
+    res = await run_adb_shell(full_cmd, ser, timeout=10.0)
+    dur_ms = round((time.perf_counter() - t0) * 1000, 2)
+
+    ev_name = f"WrapPD(93{f'+Up19x{ov_up}' if ov_up else ''}) x{reps}"
+    asyncio.create_task(record_dispatched_key_event(
+        key_name=ev_name,
+        keycodes=[int(k) for k in key_sequence],
+        shell_command=full_cmd,
+        display_id=valid_d,
+        duration_ms=dur_ms,
+        serial=ser,
+        caller_node="arrow_down",
+        details={
+            "method": "pagedown_safe",
+            "pd_steps": reps,
+            "overlap_up_arrows": ov_up,
+        },
+        check_window_state=False,
+    ))
+
+    return {
+        "status": "ok" if res.get("status") == "ok" else "error",
+        "method": "pagedown_safe",
+        "pd_steps": reps,
+        "overlap_up_arrows": ov_up,
+        "duration_ms": int(dur_ms),
+        "output": res.get("stdout", ""),
+        "command": full_cmd,
+    }
+
+
+async def navigate_to_wrap_position(
+    parent_line: int,
+    pd_from_parent: int,
+    *,
+    serial: Optional[str] = None,
+    display_id: Optional[int] = None,
+    top_text_anchor: str = "",
+    bottom_text_anchor: str = "",
+    overlap_up_arrows: int = 2,
+    target_total_lines: int = 0,
+    max_batch_pd: int = 6,
+    caller_node: str = "part_wrap_align",
+) -> Dict[str, Any]:
+    """
+    Deterministically returns the Teams Markdown editor to a specific zero-gutter wrapped frame
+    coordinate `L<parent_line> +PD<pd_from_parent>` using a 3-stage anchor-relative strategy:
+      1. Jump to verified gutter `parent_line` via `navigate_to_target_top_line` (eliminates all drift
+         from earlier lines `1..parent_line-1`).
+      2. Replay `pd_from_parent` unified `PageDown (93) + Up (19) x overlap_up_arrows` steps in
+         WebView-safe batches (`<= max_batch_pd` per burst with brief settle so keystrokes aren't dropped).
+      3. If `top_text_anchor` or `bottom_text_anchor` is supplied, locate the exact visual text row
+         via `locate_character_anchor_row` and micro-trim with Up/Down arrows for 0-row drift!
+    """
+    from services import state
+    from ocr_engine import locate_character_anchor_row
+
+    eff_parent = max(1, int(parent_line or 1))
+    if target_total_lines > 0 and eff_parent > target_total_lines:
+        eff_parent = int(target_total_lines)
+    eff_pd = max(0, int(pd_from_parent or 0))
+    ov_up = max(0, min(6, int(overlap_up_arrows or 0)))
+
+    ser = await get_active_adb_serial(serial)
+    did = display_id if (display_id is not None and display_id > 0) else await detect_external_display_id(ser)
+    valid_d = sanitize_input_display_id(did)
+    actions: List[str] = []
+
+    if not ser or "mock" in str(ser).lower():
+        return {
+            "status": "ok",
+            "reached": True,
+            "parent_line": eff_parent,
+            "pd_from_parent": eff_pd,
+            "pd_dispatched": eff_pd,
+            "anchor_matched": bool(top_text_anchor or bottom_text_anchor),
+            "anchor_row_idx": 0,
+            "snapshot_bytes": None,
+            "actions_taken": [f"[mock] Jumped to L{eff_parent}+PD{eff_pd}"],
+            "message": f"Mock navigated to L{eff_parent}+PD{eff_pd}",
+        }
+
+    # Stage 1: Anchor deterministically on verified gutter parent_line
+    nav_parent = await navigate_to_target_top_line(
+        target_top=eff_parent,
+        serial=ser,
+        display_id=valid_d,
+        use_page_keys=True,
+        max_attempts=10,
+        caller_node=caller_node,
+    )
+    actions.append(
+        f"Stage 1 (Anchor L{eff_parent}): reached={bool(nav_parent.get('reached'))}, "
+        f"actual_top={nav_parent.get('actual_top')}"
+    )
+    if not nav_parent.get("reached"):
+        return {
+            "status": "error",
+            "reached": False,
+            "parent_line": eff_parent,
+            "pd_from_parent": eff_pd,
+            "pd_dispatched": 0,
+            "anchor_matched": False,
+            "snapshot_bytes": nav_parent.get("snapshot_bytes"),
+            "actions_taken": actions,
+            "message": f"Could not verify parent gutter Line {eff_parent} before wrap replay",
+        }
+
+    # Stage 2: Replay exact unified PageDown(+Up pullback) steps in WebView-safe batches
+    pd_dispatched = 0
+    batch_sz = max(1, min(10, int(max_batch_pd or 6)))
+    remaining = eff_pd
+    while remaining > 0:
+        chunk = min(batch_sz, remaining)
+        step_res = await dispatch_pagedown_wrap_step(
+            overlap_up_arrows=ov_up,
+            repeat_pages=chunk,
+            serial=ser,
+            display_id=valid_d,
+            skip_ime_setting=True,
+        )
+        if step_res.get("status") != "ok":
+            actions.append(f"Stage 2 warning at PD {pd_dispatched}: {step_res.get('output')}")
+            break
+        pd_dispatched += chunk
+        remaining -= chunk
+        # Brief pause between bursts so Android WebView finishes laying out mega-wrapped text
+        await asyncio.sleep(0.22 if remaining > 0 else 0.35)
+
+    actions.append(f"Stage 2 (Wrap Replay): dispatched {pd_dispatched}/{eff_pd} PD steps (ov_up={ov_up})")
+
+    # Stage 3: Capture settle frame & optionally lock onto top_text_anchor / bottom_text_anchor
+    latest_snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+    anchor_matched = False
+    anchor_row_idx: Optional[int] = None
+    target_anchor = str(top_text_anchor or bottom_text_anchor or "").strip()
+
+    if latest_snap and len(latest_snap) >= 1500 and target_anchor:
+        try:
+            dpi_factor, _ = await fetch_current_display_dpi_factor(ser, valid_d)
+            for trim_try in range(3):
+                im = cv2.imdecode(np.frombuffer(latest_snap, np.uint8), cv2.IMREAD_COLOR)
+                if im is None:
+                    break
+                loc = await asyncio.to_thread(
+                    locate_character_anchor_row,
+                    im,
+                    target_anchor,
+                    dpi_factor=dpi_factor,
+                )
+                if loc and loc.get("found") and loc.get("row_idx") is not None:
+                    anchor_matched = True
+                    anchor_row_idx = int(loc["row_idx"])
+                    if anchor_row_idx <= 1:
+                        actions.append(f"Stage 3 (Anchor Lock): locked '{target_anchor[:24]}' at row {anchor_row_idx}")
+                        break
+                    # Trim down so target anchor sits cleanly at visual row 0
+                    await dispatch_accelerated_viewport_step(
+                        delta_lines=anchor_row_idx,
+                        serial=ser,
+                        display_id=valid_d,
+                        method="arrow_down",
+                        skip_ime_setting=True,
+                    )
+                    await asyncio.sleep(0.28)
+                    fresh = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+                    if fresh and len(fresh) >= 1500:
+                        latest_snap = fresh
+                    actions.append(f"Stage 3 (Trim {trim_try + 1}): shifted +{anchor_row_idx} rows toward anchor")
+                else:
+                    break
+        except Exception as anc_e:
+            actions.append(f"Stage 3 anchor trim note: {anc_e}")
+
+    state.orchestration_state["character_tracking_mode"] = eff_pd > 0
+    state.orchestration_state["character_tracking_line"] = eff_parent
+
+    return {
+        "status": "ok",
+        "reached": pd_dispatched == eff_pd,
+        "parent_line": eff_parent,
+        "pd_from_parent": eff_pd,
+        "pd_dispatched": pd_dispatched,
+        "overlap_up_arrows": ov_up,
+        "anchor_matched": anchor_matched,
+        "anchor_row_idx": anchor_row_idx,
+        "snapshot_bytes": latest_snap,
+        "actions_taken": actions,
+        "message": (
+            f"Positioned at L{eff_parent}+PD{pd_dispatched}"
+            + (" (anchor locked)" if anchor_matched else "")
+        ),
+    }
+
+
 async def navigate_to_target_top_line(
     target_top: int,
     serial: Optional[str] = None,

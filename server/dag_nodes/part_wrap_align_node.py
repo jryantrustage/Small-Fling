@@ -16,13 +16,156 @@ import asyncio
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
 
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services import state
+
+
+def clamp_tracked_wrap_line(
+    candidate_line: int,
+    *,
+    target_total_lines: int = 0,
+    fallback_line: int = 0,
+) -> int:
+    """
+    Prevents cross-part frontier leaks (such as Part 8's Ln 1078 leaking onto Part 7's 909-line file)
+    by strictly clamping any zero-gutter tracked line to `[1, target_total_lines]` when known.
+    """
+    cand = int(candidate_line or 0)
+    fb = int(fallback_line or 0)
+    tgt = int(target_total_lines or 0)
+    if tgt > 0:
+        if 1 <= cand <= tgt:
+            return cand
+        if 1 <= fb <= tgt:
+            return fb
+        return tgt
+    return max(1, cand or fb or 1)
+
+
+def enrich_frames_with_wrap_telemetry(
+    frames: List[Dict[str, Any]],
+    *,
+    target_total_lines: int = 0,
+    declared_part_chars: int = 0,
+    avg_chars_per_wrap_page: int = 1750,
+    default_overlap_up_arrows: int = 2,
+    default_visual_rows_per_pd: int = 20,
+) -> List[Dict[str, Any]]:
+    """
+    Enriches an ordered sequence of captured frames with deterministic zero-gutter wrap telemetry
+    (`parent_line`, `wrap_subpage`, `pd_from_parent`, `pd_from_top`, `gutter_badge`, `top_pd_badge`,
+    estimated character offset, and text anchors) ONLY for frames that have NO visible gutter line
+    numbers (`is_zero_gutter == True`). Normal guttered frames keep `wrap_telemetry = None`.
+
+    Works seamlessly for BOTH newly captured frames (preserving persisted anchors/counts) AND
+    historical wrap frames already stored in SQLite (e.g. Part 7's 579 wrapped Line 631 frames).
+    """
+    if not frames:
+        return frames
+
+    tgt = max(0, int(target_total_lines or 0))
+    decl_chars = max(0, int(declared_part_chars or 0))
+
+    last_gutter_line = 0
+    cumulative_pd = 0
+    cur_wrap_parent = 0
+    cur_wrap_subpage = 0
+    cur_wrap_pd = 0
+    cur_wrap_vrows = 0
+    prev_top_bot: Optional[Tuple[int, int]] = None
+
+    for idx, f in enumerate(frames):
+        if not isinstance(f, dict):
+            continue
+        if idx > 0:
+            cumulative_pd += 1
+
+        fid = str(f.get("frame_id") or "")
+        top_ln = int(f.get("top_line") or 0)
+        bot_ln = int(f.get("bottom_line") or 0)
+        existing_wt = f.get("wrap_telemetry") if isinstance(f.get("wrap_telemetry"), dict) else None
+
+        is_zero_gutter = bool(
+            (existing_wt and existing_wt.get("is_zero_gutter"))
+            or f.get("is_wrapped_continuation")
+            or ("_wrap" in fid.lower())
+            or (
+                top_ln > 0
+                and top_ln == bot_ln
+                and (
+                    (prev_top_bot is not None and prev_top_bot[1] >= top_ln)
+                    or (tgt > 0 and top_ln > tgt)
+                )
+            )
+        )
+
+        if not is_zero_gutter:
+            if bot_ln > 0 and (tgt <= 0 or bot_ln <= tgt):
+                last_gutter_line = bot_ln
+            elif top_ln > 0 and (tgt <= 0 or top_ln <= tgt):
+                last_gutter_line = top_ln
+            cur_wrap_parent = 0
+            cur_wrap_subpage = 0
+            cur_wrap_pd = 0
+            cur_wrap_vrows = 0
+            f["wrap_telemetry"] = None
+            prev_top_bot = (top_ln, bot_ln)
+            continue
+
+        # Zero-gutter wrapped continuation frame
+        raw_parent = int((existing_wt or {}).get("parent_line") or top_ln or last_gutter_line or 1)
+        clamped_parent = clamp_tracked_wrap_line(
+            raw_parent,
+            target_total_lines=tgt,
+            fallback_line=last_gutter_line,
+        )
+        line_was_clamped = bool(tgt > 0 and raw_parent > tgt)
+
+        if cur_wrap_parent != clamped_parent:
+            cur_wrap_parent = clamped_parent
+            cur_wrap_subpage = 1
+            cur_wrap_pd = 1
+            cur_wrap_vrows = default_visual_rows_per_pd
+        else:
+            cur_wrap_subpage += 1
+            cur_wrap_pd += 1
+            cur_wrap_vrows += default_visual_rows_per_pd
+
+        eff_subpage = int((existing_wt or {}).get("wrap_subpage") or cur_wrap_subpage)
+        eff_pd_parent = int((existing_wt or {}).get("pd_from_parent") or cur_wrap_pd)
+        eff_pd_top = int((existing_wt or {}).get("pd_from_top") or cumulative_pd or eff_pd_parent)
+        eff_vrows = int((existing_wt or {}).get("visual_rows_from_parent") or cur_wrap_vrows)
+        eff_step_unit = str((existing_wt or {}).get("step_unit") or "PD")
+        eff_overlap_up = int((existing_wt or {}).get("overlap_up_arrows") if (existing_wt and existing_wt.get("overlap_up_arrows") is not None) else default_overlap_up_arrows)
+        est_chars = int((existing_wt or {}).get("est_chars_offset") or (eff_subpage * avg_chars_per_wrap_page))
+
+        f["is_wrapped_continuation"] = True
+        f["wrap_telemetry"] = {
+            "is_zero_gutter": True,
+            "parent_line": clamped_parent,
+            "raw_top_line": top_ln,
+            "line_clamped_from_leak": line_was_clamped,
+            "wrap_subpage": eff_subpage,
+            "pd_from_parent": eff_pd_parent,
+            "pd_from_top": eff_pd_top,
+            "visual_rows_from_parent": eff_vrows,
+            "step_unit": eff_step_unit,
+            "overlap_up_arrows": eff_overlap_up,
+            "top_text_anchor": str((existing_wt or {}).get("top_text_anchor") or ""),
+            "bottom_text_anchor": str((existing_wt or {}).get("bottom_text_anchor") or ""),
+            "est_chars_offset": est_chars,
+            "declared_part_chars": int((existing_wt or {}).get("declared_part_chars") or decl_chars),
+            "gutter_badge": f"L{clamped_parent}+PD{eff_pd_parent}",
+            "top_pd_badge": f"PD{eff_pd_top}",
+        }
+        prev_top_bot = (top_ln, bot_ln)
+
+    return frames
 
 
 def analyze_word_wrap_frame(
@@ -33,6 +176,7 @@ def analyze_word_wrap_frame(
     prev_char_track_mode: bool = False,
     prev_tracked_line: int = 0,
     frontier_line: int = 0,
+    target_total_lines: int = 0,
     dpi_factor: float = 1.0,
     max_dark_mode_luminance: float = 110.0,
     min_wrapped_content_rows: int = 3,
@@ -130,11 +274,16 @@ def analyze_word_wrap_frame(
     if gutter_top > 0 and gutter_bottom >= gutter_top and w_gutter_cnt >= 2:
         is_wrapped_cont = False
 
-    tracked_ln = int(
+    raw_tracked_ln = int(
         prev_tracked_line
         or (gutter_bottom if gutter_bottom > 0 else 0)
         or frontier_line
         or 1
+    )
+    tracked_ln = clamp_tracked_wrap_line(
+        raw_tracked_ln,
+        target_total_lines=target_total_lines,
+        fallback_line=(gutter_bottom if gutter_bottom > 0 else frontier_line),
     )
 
     if is_wrapped_cont:
@@ -199,6 +348,8 @@ class PartWrapAlignNode(BaseDagNode):
     default_position = {"x": 1700.0, "y": 140.0}
     default_config = {
         "enable_word_wrap_tracking": True,
+        "wrap_step_mode": "pagedown_safe",
+        "wrap_pagedown_overlap_up_arrows": 2,
         "wrap_visual_row_stride": 20,
         "max_dark_mode_luminance": 110.0,
         "min_wrapped_content_rows": 3,
@@ -277,6 +428,13 @@ class PartWrapAlignNode(BaseDagNode):
         gutter_eval_meta = blackboard.metadata.get("gutter_eval") if isinstance(blackboard.metadata.get("gutter_eval"), dict) else {}
         frontier_reg = bool(gutter_eval_meta.get("frontier_regressed") or payload.get("frontier_regressed"))
 
+        active_proj = state.latest_telemetry or {}
+        tgt_lines = int(
+            payload.get("target_total_lines")
+            or active_proj.get("target_total_lines")
+            or 0
+        )
+
         res = await asyncio.to_thread(
             analyze_word_wrap_frame,
             img_bgr,
@@ -285,6 +443,7 @@ class PartWrapAlignNode(BaseDagNode):
             prev_char_track_mode=prev_ct,
             prev_tracked_line=prev_ln,
             frontier_line=frontier,
+            target_total_lines=tgt_lines,
             dpi_factor=float(blackboard.dpi_factor or 1.0),
             max_dark_mode_luminance=float(cfg.get("max_dark_mode_luminance", 110.0)),
             min_wrapped_content_rows=int(cfg.get("min_wrapped_content_rows", 3)),

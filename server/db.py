@@ -254,6 +254,8 @@ def init_db():
             c.execute("ALTER TABLE frames ADD COLUMN viewport_hash TEXT DEFAULT '';")
         if "content_hash" not in frame_cols:
             c.execute("ALTER TABLE frames ADD COLUMN content_hash TEXT DEFAULT '';")
+        if "wrap_telemetry_json" not in frame_cols:
+            c.execute("ALTER TABLE frames ADD COLUMN wrap_telemetry_json TEXT DEFAULT '';")
 
         # Seed default editable templates in device_profiles if none exist
         if c.execute("SELECT COUNT(*) FROM device_profiles;").fetchone()[0] == 0:
@@ -1482,7 +1484,7 @@ def get_frames(project_id: Optional[str], include_boxes: bool = False) -> List[D
         SELECT frame_id, project_id, filename, top_line, bottom_line, page_index,
                file_size, status, extracted_line_count, custom_offset_y,
                token_usage_json, model_used, created_at, arrow_count,
-               viewport_hash, content_hash
+               viewport_hash, content_hash, wrap_telemetry_json
         FROM frames
         WHERE project_id = ?
         ORDER BY page_index ASC, created_at ASC, top_line ASC;
@@ -1495,6 +1497,15 @@ def get_frames(project_id: Optional[str], include_boxes: bool = False) -> List[D
             d["token_usage"] = json.loads(d.pop("token_usage_json", None) or "{}")
         except Exception:
             d["token_usage"] = {}
+        raw_wt = d.pop("wrap_telemetry_json", None)
+        if raw_wt:
+            try:
+                wt_obj = json.loads(raw_wt)
+                d["wrap_telemetry"] = wt_obj if isinstance(wt_obj, dict) and wt_obj else None
+            except Exception:
+                d["wrap_telemetry"] = None
+        else:
+            d["wrap_telemetry"] = None
         if include_boxes:
             try:
                 d["bounding_boxes"] = json.loads(d.pop("bounding_boxes_json", None) or "{}")
@@ -1514,7 +1525,7 @@ def get_frame_by_id(frame_id: str, include_boxes: bool = True) -> Optional[Dict[
         SELECT frame_id, project_id, filename, top_line, bottom_line, page_index,
                file_size, status, extracted_line_count, custom_offset_y,
                token_usage_json, model_used, created_at, arrow_count,
-               viewport_hash, content_hash
+               viewport_hash, content_hash, wrap_telemetry_json
         FROM frames
         WHERE frame_id = ?
         LIMIT 1;
@@ -1527,6 +1538,15 @@ def get_frame_by_id(frame_id: str, include_boxes: bool = True) -> Optional[Dict[
         d["token_usage"] = json.loads(d.pop("token_usage_json", None) or "{}")
     except Exception:
         d["token_usage"] = {}
+    raw_wt = d.pop("wrap_telemetry_json", None)
+    if raw_wt:
+        try:
+            wt_obj = json.loads(raw_wt)
+            d["wrap_telemetry"] = wt_obj if isinstance(wt_obj, dict) and wt_obj else None
+        except Exception:
+            d["wrap_telemetry"] = None
+    else:
+        d["wrap_telemetry"] = None
     if include_boxes:
         try:
             d["bounding_boxes"] = json.loads(d.pop("bounding_boxes_json", None) or "{}")
@@ -1534,10 +1554,11 @@ def get_frame_by_id(frame_id: str, include_boxes: bool = True) -> Optional[Dict[
             d["bounding_boxes"] = {}
     return d
 
-def save_frame(project_id: str, frame_id: str, filename: str, top_line: int, bottom_line: int, page_index: int, file_size: int = 0, status: str = "processed", extracted_line_count: int = 0, custom_offset_y: float = 0.0, token_usage: Dict[str, Any] = None, bounding_boxes: Dict[str, Any] = None, model_used: str = "", created_at: str = None, arrow_count: int = 0, viewport_hash: str = "", content_hash: str = "") -> Dict[str, Any]:
+def save_frame(project_id: str, frame_id: str, filename: str, top_line: int, bottom_line: int, page_index: int, file_size: int = 0, status: str = "processed", extracted_line_count: int = 0, custom_offset_y: float = 0.0, token_usage: Dict[str, Any] = None, bounding_boxes: Dict[str, Any] = None, model_used: str = "", created_at: str = None, arrow_count: int = 0, viewport_hash: str = "", content_hash: str = "", wrap_telemetry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     now = created_at or datetime.now().isoformat()
     vhash = str(viewport_hash or "")
     chash = str(content_hash or "")
+    wt_json = json.dumps(wrap_telemetry) if isinstance(wrap_telemetry, dict) and wrap_telemetry else ""
     with get_connection() as conn:
         c = conn.cursor()
         c.execute("""
@@ -1545,11 +1566,11 @@ def save_frame(project_id: str, frame_id: str, filename: str, top_line: int, bot
                 frame_id, project_id, filename, top_line, bottom_line, page_index,
                 file_size, status, extracted_line_count, custom_offset_y,
                 token_usage_json, bounding_boxes_json, model_used, created_at, arrow_count,
-                viewport_hash, content_hash
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
-        """, (frame_id, project_id, filename, top_line, bottom_line, page_index, file_size, status, extracted_line_count, custom_offset_y, json.dumps(token_usage or {}), json.dumps(bounding_boxes or {}), model_used, now, arrow_count or 0, vhash, chash))
+                viewport_hash, content_hash, wrap_telemetry_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """, (frame_id, project_id, filename, top_line, bottom_line, page_index, file_size, status, extracted_line_count, custom_offset_y, json.dumps(token_usage or {}), json.dumps(bounding_boxes or {}), model_used, now, arrow_count or 0, vhash, chash, wt_json))
         c.execute("UPDATE projects SET updated_at = ? WHERE id = ?;", (now, project_id)); conn.commit()
-    return {"frame_id": frame_id, "project_id": project_id, "filename": filename, "top_line": top_line, "bottom_line": bottom_line, "page_index": page_index, "file_size": file_size, "status": status, "extracted_line_count": extracted_line_count, "custom_offset_y": custom_offset_y, "token_usage": token_usage or {}, "bounding_boxes": bounding_boxes or {}, "model_used": model_used, "created_at": now, "arrow_count": arrow_count or 0, "viewport_hash": vhash, "content_hash": chash}
+    return {"frame_id": frame_id, "project_id": project_id, "filename": filename, "top_line": top_line, "bottom_line": bottom_line, "page_index": page_index, "file_size": file_size, "status": status, "extracted_line_count": extracted_line_count, "custom_offset_y": custom_offset_y, "token_usage": token_usage or {}, "bounding_boxes": bounding_boxes or {}, "model_used": model_used, "created_at": now, "arrow_count": arrow_count or 0, "viewport_hash": vhash, "content_hash": chash, "wrap_telemetry": wrap_telemetry if isinstance(wrap_telemetry, dict) and wrap_telemetry else None}
 
 def update_frame_position(frame_id: str, custom_offset_y: float) -> bool:
     return _execute("UPDATE frames SET custom_offset_y = ? WHERE frame_id = ?;", (custom_offset_y, frame_id)) > 0

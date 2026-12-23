@@ -7,8 +7,8 @@
   "bundle_started_at_iso": "2026-12-22T10:38:46.047",
   "bundle_ended_at_ms": null,
   "bundle_ended_at_iso": null,
-  "updated_at_ms": 1798048475938,
-  "updated_at_iso": "2026-12-23T09:54:35.938",
+  "updated_at_ms": 1798052840303,
+  "updated_at_iso": "2026-12-23T11:07:20.303",
   "parts": {
     "1": {
       "part_number": 1,
@@ -402,12 +402,12 @@
       "part_ended_at_ms": 1798047756003,
       "part_ended_at_iso": "2026-12-23T09:42:36.003",
       "total_active_ms": 39708,
-      "total_delay_ms": 53420,
+      "total_delay_ms": 71075,
       "loop_count": 0,
       "successful_loops": 0,
       "failed_loops": 0,
       "slow_loops": 0,
-      "issue_count": 1,
+      "issue_count": 2,
       "last_line": 242,
       "target_lines": 909,
       "sessions": [
@@ -823,6 +823,24 @@
             "next_part_number": 8,
             "opened_file_name": "InsuranceApp_impact_part8.md"
           }
+        },
+        {
+          "process_name": "PART_SWITCH_DEVICE",
+          "part_number": 7,
+          "file_name": "InsuranceApp_impact_part7.md",
+          "project_id": "proj_1797971514304_2808",
+          "started_at_ms": 1798052810646,
+          "started_at_iso": "2026-12-23T11:06:50.646",
+          "ended_at_ms": 1798052840303,
+          "ended_at_iso": "2026-12-23T11:07:20.303",
+          "duration_ms": 29655,
+          "duration_formatted": "29.66s",
+          "expected_ms": 12000,
+          "delay_ms": 17655,
+          "exceeded_expected": true,
+          "status": "completed",
+          "error_reason": null,
+          "details": {}
         }
       ]
     },
@@ -11305,6 +11323,25 @@
       "delay_formatted": "2m 21.1s",
       "issue_summary": "PART_TRANSITION_OPEN_NEXT took 156054ms (expected <= 15000ms, +141054ms delay)",
       "optimization_hint": "Check Teams Back-arrow folder detection, OneDrive scroll lookup, or file load delay."
+    },
+    {
+      "timestamp_ms": 1798052840303,
+      "timestamp_iso": "2026-12-23T11:07:20.303",
+      "bundle_id": "bundle_insuranceapp_impact",
+      "part_number": 7,
+      "file_name": "InsuranceApp_impact_part7.md",
+      "project_id": "proj_1797971514304_2808",
+      "loop_index": null,
+      "process_name": "PART_SWITCH_DEVICE",
+      "node_id": null,
+      "category": "slow_process",
+      "severity": "warning",
+      "actual_ms": 29655,
+      "expected_ms": 12000,
+      "delay_ms": 17655,
+      "delay_formatted": "17.66s",
+      "issue_summary": "PART_SWITCH_DEVICE took 29655ms (expected <= 12000ms, +17655ms delay)",
+      "optimization_hint": "Check ADB/Teams focus or folder navigation delay during interactive part switch."
     }
   ]
 }

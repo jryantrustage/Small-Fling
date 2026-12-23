@@ -197,6 +197,25 @@ export interface LineData {
   updated_at: string;
 }
 
+export interface WrapTelemetry {
+  is_zero_gutter: boolean;
+  parent_line: number;
+  raw_top_line?: number;
+  line_clamped_from_leak?: boolean;
+  wrap_subpage: number;
+  pd_from_parent: number;
+  pd_from_top: number;
+  visual_rows_from_parent?: number;
+  step_unit?: string;
+  overlap_up_arrows?: number;
+  top_text_anchor?: string;
+  bottom_text_anchor?: string;
+  est_chars_offset?: number;
+  declared_part_chars?: number;
+  gutter_badge: string;
+  top_pd_badge: string;
+}
+
 export interface FrameData {
   frame_id: string;
   filename: string;
@@ -211,6 +230,8 @@ export interface FrameData {
   custom_offset_y?: number;
   model_used?: string;
   arrow_count?: number;
+  is_wrapped_continuation?: boolean;
+  wrap_telemetry?: WrapTelemetry | null;
   detected_part_header?: Record<string, any> | null;
   codescan_starts?: Array<Record<string, any>>;
   codescan_ends?: Array<Record<string, any>>;
@@ -555,6 +576,8 @@ export interface AlignmentData {
   missing?: string[];
   first_line_number?: number;
   last_line_number?: number;
+  character_tracking_mode?: boolean;
+  wrap_telemetry?: WrapTelemetry | null;
   file_name?: string;
   is_multipart?: boolean;
   part_number?: number | null;

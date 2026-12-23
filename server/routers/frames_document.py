@@ -1192,7 +1192,12 @@ async def purge_all_frames():
 @router.get("/api/frames")
 async def get_frames(include_boxes: bool = Query(False, description="Include full bounding_boxes JSON per frame")):
     def _build_frames_json_sync() -> str:
+        from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
+
         pid = state.get_current_project_id()
+        proj = db.get_project(pid) if pid else None
+        tgt_lines = int((proj or {}).get("target_total_lines") or 0)
+        decl_chars = int((proj or {}).get("declared_part_chars") or 0)
         db_frames = db.get_frames(pid, include_boxes=include_boxes) if pid else []
         if pid:
             db_ids = {f.get("frame_id") for f in db_frames}
@@ -1204,13 +1209,26 @@ async def get_frames(include_boxes: bool = Query(False, description="Include ful
                     state.captured_frames.pop(fid, None)
                 elif fid not in db_ids and not frame_proj:
                     state.captured_frames.pop(fid, None)
+            enrich_frames_with_wrap_telemetry(
+                db_frames,
+                target_total_lines=tgt_lines,
+                declared_part_chars=decl_chars,
+            )
             return state.fast_json_dumps_safe(db_frames)
-        if not include_boxes:
-            return state.fast_json_dumps_safe([
+        mem_frames = (
+            [
                 {k: v for k, v in f.items() if k not in ("bounding_boxes", "bounding_boxes_json", "token_usage_json")}
                 for f in list(state.captured_frames.values())
-            ])
-        return state.fast_json_dumps_safe(list(state.captured_frames.values()))
+            ]
+            if not include_boxes
+            else list(state.captured_frames.values())
+        )
+        enrich_frames_with_wrap_telemetry(
+            mem_frames,
+            target_total_lines=tgt_lines,
+            declared_part_chars=decl_chars,
+        )
+        return state.fast_json_dumps_safe(mem_frames)
     raw_json = await asyncio.to_thread(_build_frames_json_sync)
     return Response(content=raw_json, media_type="application/json")
 

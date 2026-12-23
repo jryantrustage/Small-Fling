@@ -32,6 +32,7 @@ import { discernNodePerformance } from './utils/dagDiagnostics';
 import { Dag4OcrFullInspectorModal } from './components/dag/Dag4OcrFullInspectorModal';
 import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
 import { VirtualizedFrameStrip } from './components/VirtualizedFrameStrip';
+import { ZeroGutterTelemetryOverlay, formatWrapCharShort } from './components/frames/ZeroGutterTelemetryOverlay';
 import { DeviceMonitorPill } from './components/DeviceMonitorPill';
 import { VirtualizedLineViewer } from './components/VirtualizedLineViewer';
 import { HeadlessTelemetryModal, type HeadlessTelemetryData } from './components/HeadlessTelemetryModal';
@@ -186,6 +187,8 @@ function AppContent() {
   });
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+  const [jumpingToWrapFrameId, setJumpingToWrapFrameId] = useState<string | null>(null);
+  const [wrapJumpFeedback, setWrapJumpFeedback] = useState<string | null>(null);
   const [selectedLine, setSelectedLine] = useState<LineData | null>(null);
   const [editingLine, setEditingLine] = useState<LineData | null>(null);
   const [editText, setEditText] = useState('');
@@ -6109,13 +6112,31 @@ function AppContent() {
                         headlessMode={headlessMode}
                         onToggleHeadlessMode={handleToggleHeadlessMode}
                         onRefreshStream={() => setStreamKey(Date.now())}
+                        extraOverlay={(() => {
+                          if (liveMode !== 'desktop') return null;
+                          const latestF = sortedFrames.length > 0 ? sortedFrames[sortedFrames.length - 1] : null;
+                          const liveWt =
+                            alignmentData?.wrap_telemetry?.is_zero_gutter
+                              ? alignmentData.wrap_telemetry
+                              : (alignmentData?.character_tracking_mode && latestF?.wrap_telemetry?.is_zero_gutter
+                                ? latestF.wrap_telemetry
+                                : null);
+                          return liveWt ? <ZeroGutterTelemetryOverlay wrapTelemetry={liveWt} /> : null;
+                        })()}
                         topCallout={
                           <div className="gutter-line-callout top">
                             <span className="gutter-callout-icon">▲</span>
                             <span className="gutter-callout-label">{liveMode === 'phone' ? 'PHONE DISPLAY:' : 'TOP GUTTER:'}</span>
                             <span className="gutter-callout-value">
                               {liveMode === 'phone' ? 'Display #0 (Built-in Screen • Click to Tap)' : (() => {
-                                const topLn = alignmentData.first_line_number || telemetry.current_top_line || (sortedFrames.length > 0 ? sortedFrames[sortedFrames.length - 1]?.top_line : 0);
+                                const latestF = sortedFrames.length > 0 ? sortedFrames[sortedFrames.length - 1] : null;
+                                const liveWt = alignmentData?.wrap_telemetry?.is_zero_gutter
+                                  ? alignmentData.wrap_telemetry
+                                  : (alignmentData?.character_tracking_mode && latestF?.wrap_telemetry?.is_zero_gutter ? latestF.wrap_telemetry : null);
+                                if (liveWt) {
+                                  return `0-Gutter Wrap · ${liveWt.gutter_badge} (Top ${liveWt.top_pd_badge})`;
+                                }
+                                const topLn = alignmentData.first_line_number || telemetry.current_top_line || (latestF?.top_line || 0);
                                 return topLn ? `Line #${topLn}` : 'Detecting...';
                               })()}
                             </span>
@@ -6172,15 +6193,87 @@ function AppContent() {
                   </div>
                 ) : activeFrame ? (
                   <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
-                    <div className="gutter-line-callout top" style={{ justifyContent: 'space-between' }}>
+                    <div className="gutter-line-callout top" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                         <span className="gutter-callout-icon">▲</span>
-                        <span className="gutter-callout-label">TOP GUTTER:</span>
-                        <span className="gutter-callout-value">{activeFrame.top_line > 0 ? `Line #${activeFrame.top_line}` : 'Detecting...'}</span>
+                        <span className="gutter-callout-label">
+                          {activeFrame.wrap_telemetry?.is_zero_gutter ? '0-GUTTER WRAP:' : 'TOP GUTTER:'}
+                        </span>
+                        <span
+                          className="gutter-callout-value"
+                          style={activeFrame.wrap_telemetry?.is_zero_gutter ? { color: '#f472b6', fontWeight: 800 } : undefined}
+                        >
+                          {activeFrame.wrap_telemetry?.is_zero_gutter
+                            ? `${activeFrame.wrap_telemetry.gutter_badge} · Top ${activeFrame.wrap_telemetry.top_pd_badge} (W${activeFrame.wrap_telemetry.wrap_subpage})`
+                            : (activeFrame.top_line > 0 ? `Line #${activeFrame.top_line}` : 'Detecting...')}
+                        </span>
+                        {activeFrame.wrap_telemetry?.is_zero_gutter && (
+                          <button
+                            type="button"
+                            data-testid="jump-editor-to-wrap-btn"
+                            disabled={jumpingToWrapFrameId === activeFrame.frame_id}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const wt = activeFrame.wrap_telemetry!;
+                              setJumpingToWrapFrameId(activeFrame.frame_id);
+                              setWrapJumpFeedback(`Jumping editor to ${wt.gutter_badge}...`);
+                              try {
+                                const res = await fetch(`${API_BASE}/api/device/jump-to-wrap`, {
+                                  method: 'POST',
+                                  headers: { 'Content-Type': 'application/json' },
+                                  body: JSON.stringify({
+                                    frame_id: activeFrame.frame_id,
+                                    parent_line: wt.parent_line,
+                                    pd_from_parent: wt.pd_from_parent,
+                                    top_text_anchor: wt.top_text_anchor || '',
+                                    bottom_text_anchor: wt.bottom_text_anchor || '',
+                                    overlap_up_arrows: wt.overlap_up_arrows ?? 2,
+                                    serial: deviceInfo?.active_serial,
+                                  }),
+                                });
+                                const data = await res.json().catch(() => null);
+                                setWrapJumpFeedback(
+                                  data?.status === 'ok'
+                                    ? `✓ ${data.message || `Positioned at ${wt.gutter_badge}`}`
+                                    : `⚠ ${data?.message || 'Jump failed'}`
+                                );
+                                setStreamKey(Date.now());
+                              } catch {
+                                setWrapJumpFeedback('⚠ Failed to reach backend for wrap jump');
+                              } finally {
+                                setJumpingToWrapFrameId(null);
+                              }
+                            }}
+                            style={{
+                              height: '20px',
+                              padding: '0 7px',
+                              borderRadius: '4px',
+                              border: '1px solid rgba(34, 211, 238, 0.5)',
+                              background: 'rgba(34, 211, 238, 0.14)',
+                              color: '#67e8f9',
+                              fontFamily: 'var(--font-mono)',
+                              fontSize: '10px',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                            }}
+                            title={`Navigate Teams Markdown Editor to verified Line #${activeFrame.wrap_telemetry.parent_line} and replay +${activeFrame.wrap_telemetry.pd_from_parent} unified PageDown steps (with text-anchor lock)`}
+                          >
+                            {jumpingToWrapFrameId === activeFrame.frame_id
+                              ? 'Jumping...'
+                              : `Jump Editor → ${activeFrame.wrap_telemetry.gutter_badge}`}
+                          </button>
+                        )}
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px', fontFamily: 'monospace' }}>
+                        {wrapJumpFeedback && activeFrame.wrap_telemetry?.is_zero_gutter && (
+                          <span style={{ color: '#6ee7b7', fontSize: '10px', fontWeight: 600 }}>{wrapJumpFeedback}</span>
+                        )}
                         <span style={{ background: 'rgba(0, 255, 157, 0.16)', border: '1px solid #00ff9d', color: '#00ff9d', borderRadius: '4px', padding: '1px 7px', fontWeight: 800 }}>
-                          ✓ SELECTED: Pg {activeFramePageNum} / {sortedFrames.length} (Ln {activeFrame.top_line} → {activeFrame.bottom_line})
+                          ✓ SELECTED: Pg {activeFramePageNum} / {sortedFrames.length} (
+                          {activeFrame.wrap_telemetry?.is_zero_gutter
+                            ? `${activeFrame.wrap_telemetry.gutter_badge} · ${activeFrame.wrap_telemetry.top_pd_badge}`
+                            : `Ln ${activeFrame.top_line} → ${activeFrame.bottom_line}`}
+                          )
                         </span>
                         <span style={{ color: '#8b949e' }}>{activeFrame.filename || `${activeFrame.frame_id}.png`}</span>
                       </div>
@@ -6191,20 +6284,53 @@ function AppContent() {
                       style={{ cursor: 'pointer' }}
                       title="Double-click frame to open OCR Full Inspector inline"
                     >
-                      <img
-                        key={`frame_img_${activeFrame.frame_id}`}
-                        src={`${API_BASE}/api/frames/${activeFrame.frame_id}/image?t=${encodeURIComponent(activeFrame.created_at || '')}`}
-                        alt={activeFrame.frame_id}
-                      />
-                      {frameBoundingBoxes[activeFrame.frame_id] && (
-                        <svg className="bbox-svg-overlay" viewBox="0 0 1920 1080" preserveAspectRatio="none">
-                          {frameBoundingBoxes[activeFrame.frame_id].first_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].first_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].first_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].first_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].first_line!.height} className="bbox-rect-green" />}
-                          {frameBoundingBoxes[activeFrame.frame_id].last_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].last_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].last_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].last_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].last_line!.height} className="bbox-rect-red" />}
-                          {frameBoundingBoxes[activeFrame.frame_id].wrapped_lines?.map((wb, i) => <rect key={i} x={wb.x} y={wb.y} width={wb.width} height={wb.height} className="bbox-rect-yellow" />)}
-                        </svg>
+                      <div style={{ position: 'relative', display: 'inline-block', lineHeight: 0, maxWidth: '100%', maxHeight: '100%' }}>
+                        <img
+                          key={`frame_img_${activeFrame.frame_id}`}
+                          src={`${API_BASE}/api/frames/${activeFrame.frame_id}/image?t=${encodeURIComponent(activeFrame.created_at || '')}`}
+                          alt={activeFrame.frame_id}
+                        />
+                        {activeFrame.wrap_telemetry?.is_zero_gutter && (
+                          <ZeroGutterTelemetryOverlay wrapTelemetry={activeFrame.wrap_telemetry} />
+                        )}
+                        {frameBoundingBoxes[activeFrame.frame_id] && (
+                          <svg className="bbox-svg-overlay" viewBox="0 0 1920 1080" preserveAspectRatio="none">
+                            {frameBoundingBoxes[activeFrame.frame_id].first_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].first_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].first_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].first_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].first_line!.height} className="bbox-rect-green" />}
+                            {frameBoundingBoxes[activeFrame.frame_id].last_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].last_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].last_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].last_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].last_line!.height} className="bbox-rect-red" />}
+                            {frameBoundingBoxes[activeFrame.frame_id].wrapped_lines?.map((wb, i) => <rect key={i} x={wb.x} y={wb.y} width={wb.width} height={wb.height} className="bbox-rect-yellow" />)}
+                          </svg>
+                        )}
+                      </div>
+                    </div>
+                    <div className="gutter-line-callout bottom" style={{ justifyContent: 'space-between' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                        <span className="gutter-callout-icon">▼</span>
+                        <span className="gutter-callout-label">
+                          {activeFrame.wrap_telemetry?.is_zero_gutter ? 'WRAP NAVIGATION:' : 'BOTTOM GUTTER:'}
+                        </span>
+                        <span className="gutter-callout-value">
+                          {activeFrame.wrap_telemetry?.is_zero_gutter
+                            ? `From Line #${activeFrame.wrap_telemetry.parent_line} → ${activeFrame.wrap_telemetry.pd_from_parent}× PD (${activeFrame.wrap_telemetry.step_unit === 'PD' ? `1×PD + ${activeFrame.wrap_telemetry.overlap_up_arrows ?? 2}×↑` : 'arrows'}) · ${formatWrapCharShort(activeFrame.wrap_telemetry.est_chars_offset, activeFrame.wrap_telemetry.declared_part_chars) || `Sub-page W${activeFrame.wrap_telemetry.wrap_subpage}`}`
+                            : (activeFrame.bottom_line > 0 ? `Line #${activeFrame.bottom_line}` : 'Detecting...')}
+                        </span>
+                      </div>
+                      {activeFrame.wrap_telemetry?.is_zero_gutter && activeFrame.wrap_telemetry.top_text_anchor && (
+                        <span
+                          style={{
+                            fontSize: '10px',
+                            fontFamily: 'var(--font-mono)',
+                            color: '#94a3b8',
+                            maxWidth: '42%',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                          title={`Row-0 text fingerprint: ${activeFrame.wrap_telemetry.top_text_anchor}`}
+                        >
+                          Anchor: &ldquo;{activeFrame.wrap_telemetry.top_text_anchor}&rdquo;
+                        </span>
                       )}
                     </div>
-                    <div className="gutter-line-callout bottom"><span className="gutter-callout-icon">▼</span><span className="gutter-callout-label">BOTTOM GUTTER:</span><span className="gutter-callout-value">{activeFrame.bottom_line > 0 ? `Line #${activeFrame.bottom_line}` : 'Detecting...'}</span></div>
                   </div>
                 ) : (
                   <div className="empty-inspector-state"><Scan size={36} color="#30363d" /><p>No frame selected.</p><button className="btn btn-sm btn-primary" onClick={() => { setInspectorMode('live'); setLiveMode('desktop'); setStreamKey(Date.now()); }}><Monitor size={12} /><span>Switch to Live Desktop</span></button></div>
