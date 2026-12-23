@@ -1638,8 +1638,22 @@ async def run_decoupled_part_ocr_reproduction_group(
     })
 
     # ── STEP 4: VERIFY FILE TYPE (`file_marker_detect`) — Full-part CODESCAN verification ──
+    now_fmd_dt = datetime.now()
     state.dag_state["current_active_node"] = "file_marker_detect"
-    _set_node_state("file_marker_detect", {"status": "active", "is_active": True})
+    _set_node_state("file_marker_detect", {
+        "status": "active",
+        "is_active": True,
+        "started_at": now_fmd_dt.strftime("%H:%M:%S"),
+        "started_at_iso": now_fmd_dt.isoformat(),
+        "finished_at": None,
+        "error": None,
+    })
+    state.orchestration_state["active_cycle_progress"] = {
+        "current_node": "file_marker_detect",
+        "completed_nodes": ["batch_frames_ocr", "local_ai_ocr", "frame_ocr"],
+        "last_progress_mono": time.monotonic(),
+        "cycle_started_mono": time.monotonic(),
+    }
     _set_group_status("part_ocr_reproduction", "active", {
         "percent": 75,
         "stage": "G4.4 · Verifying file headings, types, sizes, lines & chars...",
@@ -1664,8 +1678,22 @@ async def run_decoupled_part_ocr_reproduction_group(
     fmd_res = await fmd_node.execute_core(fmd_bb)
 
     # ── STEP 4B / 5: FILE-TYPE-SPECIFIC LINE STITCHING + REPRODUCE (`document_assemble`) ──
+    now_da_dt = datetime.now()
     state.dag_state["current_active_node"] = "document_assemble"
-    _set_node_state("document_assemble", {"status": "active", "is_active": True})
+    _set_node_state("document_assemble", {
+        "status": "active",
+        "is_active": True,
+        "started_at": now_da_dt.strftime("%H:%M:%S"),
+        "started_at_iso": now_da_dt.isoformat(),
+        "finished_at": None,
+        "error": None,
+    })
+    state.orchestration_state["active_cycle_progress"] = {
+        "current_node": "document_assemble",
+        "completed_nodes": ["batch_frames_ocr", "local_ai_ocr", "frame_ocr", "file_marker_detect"],
+        "last_progress_mono": time.monotonic(),
+        "cycle_started_mono": time.monotonic(),
+    }
     _set_group_status("part_ocr_reproduction", "active", {
         "percent": 86,
         "stage": "G4.5 · Applying file-type-specific line stitching, steering repairs & target verification...",
@@ -1754,6 +1782,12 @@ async def run_decoupled_part_ocr_reproduction_group(
             ),
             "status": "running",
         })
+        state.orchestration_state["active_cycle_progress"] = {
+            "current_node": "document_assemble",
+            "completed_nodes": ["batch_frames_ocr", "local_ai_ocr", "frame_ocr", "file_marker_detect"],
+            "last_progress_mono": time.monotonic(),
+            "cycle_started_mono": time.monotonic(),
+        }
         await _broadcast_dag_update("document_assemble")
 
         attr_reconciliation_report = await asyncio.to_thread(

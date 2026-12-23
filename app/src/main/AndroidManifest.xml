@@ -12,6 +12,7 @@
     <!-- MediaProjection & Foreground Service Requirements (Android 14+ / 15 / 16) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
 
     <!-- Storage / Export Output -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
@@ -61,10 +62,11 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
 
-        <!-- Floating HUD Overlay Service (Display 0 or Display 1 real-time telemetry) -->
+        <!-- Floating HUD Overlay Service (Display 0 phone monitor & red stall flash) -->
         <service
             android:name=".service.FloatingOverlayService"
-            android:exported="false" />
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- Dedicated External Kiosk Mode Presentation Activity -->
         <activity
@@ -97,7 +99,7 @@
             </intent-filter>
         </receiver>
 
-        <!-- Kiosk RPC Command Receiver -->
+        <!-- Kiosk & Pipeline Monitor RPC Command Receiver -->
         <receiver
             android:name=".kiosk.KioskCommandReceiver"
             android:exported="true">
@@ -106,6 +108,9 @@
                 <action android:name="com.matrixcapture.app.action.RELEASE_LOCK" />
                 <action android:name="com.matrixcapture.app.action.QUERY_STATUS" />
                 <action android:name="com.matrixcapture.app.action.AUTO_REFRESH_DISPLAY" />
+                <action android:name="com.matrixcapture.app.action.UPDATE_OVERLAY_STATUS" />
+                <action android:name="com.matrixcapture.app.action.PIPELINE_STALL_ALERT" />
+                <action android:name="com.matrixcapture.app.action.PIPELINE_RECOVERED" />
             </intent-filter>
         </receiver>
 

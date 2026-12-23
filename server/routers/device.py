@@ -1094,6 +1094,70 @@ async def navigate_onedrive_markdown_endpoint(req: Request):
     return res
 
 
+@router.get("/api/monitor/status")
+async def get_pipeline_monitor_status(refresh_devices: bool = Query(False)):
+    from services import device_monitor_service as dms
+    if refresh_devices or not dms.monitor_runtime.get("primary_serial"):
+        await dms.resolve_primary_and_secondary_devices()
+    return dms.get_monitor_status_snapshot()
+
+
+@router.post("/api/monitor/config")
+async def update_pipeline_monitor_config(req: Request):
+    from services import device_monitor_service as dms
+    data = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+    cfg = dms.update_monitor_config(data)
+    await dms.resolve_primary_and_secondary_devices()
+    snap = dms.get_monitor_status_snapshot()
+    await ws_manager.broadcast({"type": "monitor_config_updated", "config": cfg, "monitor": snap})
+    return snap
+
+
+@router.post("/api/monitor/test-alert")
+async def trigger_secondary_test_alert(req: Request):
+    from services import device_monitor_service as dms
+    data = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+    await dms.resolve_primary_and_secondary_devices()
+    ev = dms.evaluate_data_driven_progress()
+    custom_msg = data.get("message")
+    res = await dms.send_stall_alert_to_secondary(
+        ev,
+        secondary_serial=data.get("serial") or None,
+        force=True,
+        custom_message=str(custom_msg) if custom_msg else None,
+    )
+    return {**res, "monitor": dms.get_monitor_status_snapshot()}
+
+
+@router.post("/api/monitor/push-overlay")
+async def push_primary_overlay_now(req: Request):
+    from services import device_monitor_service as dms
+    data = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+    primary_ser, _ = await dms.resolve_primary_and_secondary_devices()
+    ev = dms.evaluate_data_driven_progress()
+    if data.get("flash_red") is not None:
+        ev = {
+            **ev,
+            "stall_detected": bool(data.get("flash_red")),
+            "stall_source": str(data.get("stall_source") or ("image_capture" if data.get("flash_red") else "none")),
+            "stall_reason": str(data.get("stall_reason") or ("Test red stall error on Pixel 8 HUD" if data.get("flash_red") else "")),
+        }
+    res = await dms.push_overlay_status_to_primary(ev, primary_serial=data.get("serial") or primary_ser, force=True)
+    return {**res, "evaluation": ev}
+
+
 
 
 

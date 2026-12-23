@@ -67,10 +67,12 @@ async def update_telemetry(p: TelemetryUpdateRequest):
 @router.get("/api/orchestrate")
 async def get_orchestration_state():
     def _build_orch_json_sync() -> str:
+        from services.device_monitor_service import evaluate_data_driven_progress
         return state.fast_json_dumps_safe({
             "orchestration": state.orchestration_state,
             "telemetry": state.get_fresh_telemetry(),
             "loop_diagnosis": state.get_loop_diagnosis(),
+            "monitor": evaluate_data_driven_progress(),
             "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
         })
     raw_json = await asyncio.to_thread(_build_orch_json_sync)

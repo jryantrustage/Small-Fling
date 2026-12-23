@@ -60,7 +60,19 @@ class FrameUploadClient(var serverHost: String = "192.168.86.83:8000") {
         val statusMessage: String = "",
         val updatedAt: String = "",
         val manualAttentionRequired: Boolean = false,
-        val haltReason: String = ""
+        val haltReason: String = "",
+        val projectName: String = "",
+        val partLabel: String = "",
+        val partFileName: String = "",
+        val activeFileName: String = "",
+        val activeDagNode: String = "",
+        val isPipelineRunning: Boolean = false,
+        val isStalled: Boolean = false,
+        val stallSource: String = "none",
+        val stallReason: String = "",
+        val delaySeconds: Int = 0,
+        val completionPercent: Int = 0,
+        val mapSummary: String = ""
     )
 
     private fun baseUrl(): String {
@@ -73,22 +85,42 @@ class FrameUploadClient(var serverHost: String = "192.168.86.83:8000") {
         val orch = root.optJSONObject("orchestration") ?: JSONObject()
         val telem = root.optJSONObject("telemetry") ?: JSONObject()
         val diag = root.optJSONObject("loop_diagnosis") ?: telem.optJSONObject("loop_diagnosis") ?: JSONObject()
+        val mon = root.optJSONObject("monitor") ?: JSONObject()
+        val isStalledVal = mon.optBoolean("stall_detected", diag.optBoolean("is_stalled", false))
+        val isRunningVal = mon.optBoolean("is_running", root.optBoolean("capture_loop_running", diag.optBoolean("loop_running", false)))
+        val resolvedStatus = when {
+            isStalledVal -> "STALLED"
+            mon.optString("status", "").isNotBlank() -> mon.optString("status")
+            else -> orch.optString("status", "IDLE")
+        }
         return OrchestrationState(
-            status = orch.optString("status", "IDLE"),
+            status = resolvedStatus,
             command = orch.optString("last_command", fallbackCmd),
             source = orch.optString("source", fallbackSrc),
             invokedBy = orch.optString("invoked_by", "System ⚙️"),
             activeStep = orch.optString("active_step", "START_READY"),
             stepLabel = orch.optString("step_label", ""),
-            currentPage = telem.optInt("current_page", orch.optInt("page", 1)),
-            currentTopLine = telem.optInt("current_top_line", orch.optInt("top_line", 0)),
-            currentBottomLine = telem.optInt("current_bottom_line", orch.optInt("bottom_line", 0)),
+            currentPage = mon.optInt("current_page", telem.optInt("current_page", orch.optInt("page", 1))),
+            currentTopLine = mon.optInt("current_top_line", telem.optInt("current_top_line", orch.optInt("top_line", 0))),
+            currentBottomLine = mon.optInt("current_bottom_line", telem.optInt("current_bottom_line", orch.optInt("bottom_line", 0))),
             nextTargetTop = diag.optInt("next_expected_top_line", orch.optInt("next_target_top", 0)),
-            targetTotalLines = telem.optInt("target_total_lines", diag.optInt("target_total_lines", 0)),
+            targetTotalLines = mon.optInt("target_total_lines", telem.optInt("target_total_lines", diag.optInt("target_total_lines", 0))),
             statusMessage = telem.optString("status_message", ""),
             updatedAt = orch.optString("updated_at", ""),
-            manualAttentionRequired = diag.optBoolean("manual_attention_required", false),
-            haltReason = diag.optString("halt_reason", "")
+            manualAttentionRequired = isStalledVal || diag.optBoolean("manual_attention_required", false),
+            haltReason = mon.optString("stall_reason", "").ifBlank { diag.optString("halt_reason", "") },
+            projectName = mon.optString("project_name", ""),
+            partLabel = mon.optString("part_label", ""),
+            partFileName = mon.optString("part_file_name", ""),
+            activeFileName = mon.optString("active_file_name", ""),
+            activeDagNode = mon.optString("active_node_label", ""),
+            isPipelineRunning = isRunningVal,
+            isStalled = isStalledVal,
+            stallSource = mon.optString("stall_source", "none"),
+            stallReason = mon.optString("stall_reason", ""),
+            delaySeconds = mon.optDouble("delay_seconds", diag.optDouble("stall_seconds", 0.0)).toInt(),
+            completionPercent = mon.optDouble("completion_percent", diag.optDouble("completion_percent", 0.0)).toInt(),
+            mapSummary = mon.optString("map_summary", "")
         )
     }
 

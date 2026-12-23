@@ -4423,8 +4423,47 @@ def get_loop_diagnosis() -> Dict[str, Any]:
     stalled_node: Optional[str] = None
     stall_reason: Optional[str] = None
 
-    if is_running and not is_complete and sec_since_last is not None:
-        activity_ages: List[float] = [float(sec_since_last)]
+    active_node_id = dag_state.get("current_active_node")
+    active_node_obj = dag_state.get("nodes", {}).get(active_node_id) if active_node_id else None
+    if not active_node_obj or not (active_node_obj.get("is_active") or active_node_obj.get("status") == "active"):
+        for nid_chk, n_chk in dag_state.get("nodes", {}).items():
+            if isinstance(n_chk, dict) and (n_chk.get("is_active") or n_chk.get("status") == "active"):
+                active_node_id = nid_chk
+                active_node_obj = n_chk
+                break
+    has_active_node_work = bool(active_node_id and active_node_obj and (active_node_obj.get("is_active") or active_node_obj.get("status") == "active"))
+    # Even if the active part reached 100% captured lines (is_complete=True), a still-running
+    # loop with an active post-capture node (e.g. G4.5 document_assemble / reconciliation)
+    # MUST still be monitored for stalls!
+    if is_running and (not is_complete or has_active_node_work):
+        activity_ages: List[float] = []
+        if sec_since_last is not None and not is_complete:
+            activity_ages.append(float(sec_since_last))
+        if has_active_node_work and isinstance(active_node_obj, dict):
+            node_start_ms = _parse_iso_to_ms(active_node_obj.get("started_at_iso"))
+            if node_start_ms:
+                activity_ages.append(max(0.0, (now_ms - int(node_start_ms)) / 1000.0))
+            elif is_complete:
+                # Fallback when an active post-capture node did not populate started_at_iso:
+                # check most recent G4 finished_at timestamp on peer nodes or last frame timestamp
+                peer_recent_ms = 0
+                for peer_id in ("batch_frames_ocr", "local_ai_ocr", "frame_ocr", "file_marker_detect"):
+                    peer_n = dag_state.get("nodes", {}).get(peer_id) or {}
+                    p_ms = _parse_iso_to_ms(peer_n.get("finished_at_iso")) or _parse_iso_to_ms(peer_n.get("started_at_iso"))
+                    if p_ms and p_ms > peer_recent_ms:
+                        peer_recent_ms = int(p_ms)
+                    elif isinstance(peer_n.get("finished_at"), str) and len(peer_n["finished_at"]) == 8:
+                        try:
+                            today_s = datetime.now().strftime("%Y-%m-%d")
+                            parsed_t = _parse_iso_to_ms(f"{today_s}T{peer_n['finished_at']}")
+                            if parsed_t and parsed_t <= now_ms and parsed_t > peer_recent_ms:
+                                peer_recent_ms = int(parsed_t)
+                        except Exception:
+                            pass
+                if peer_recent_ms > 0:
+                    activity_ages.append(max(0.0, (now_ms - peer_recent_ms) / 1000.0))
+                elif sec_since_last is not None:
+                    activity_ages.append(float(sec_since_last))
         if trace_matches_proj:
             for ev in reversed(project_diagnostics_trace.get("stop_and_restart_log", [])):
                 if ev.get("event_type") in ("LOOP_STARTED", "LOOP_RESTARTED", "LOOP_AUTO_RECOVERED"):
@@ -4444,21 +4483,22 @@ def get_loop_diagnosis() -> Dict[str, Any]:
                 mono_age = time.monotonic() - float(last_pm)
                 if mono_age >= 0.0:
                     activity_ages.append(mono_age)
-        effective_stall_s = min(activity_ages)
-        if effective_stall_s > RUNNING_LOOP_STALL_THRESHOLD_S:
-            is_running_stalled = True
-            stall_seconds = round(effective_stall_s, 1)
-            stalled_node = (
-                dag_state.get("current_active_node")
-                or (acp.get("current_node") if isinstance(acp, dict) else None)
-                or None
-            )
-            stall_fmt = _fmt_dur_trace(int(effective_stall_s * 1000))
-            node_suffix = f" on '{stalled_node}'" if stalled_node else ""
-            stall_reason = (
-                f"Capture loop stalled{node_suffix} — no progress for {stall_fmt} "
-                f"(frontier Ln {frontier_line:,})."
-            )
+        if activity_ages:
+            effective_stall_s = min(activity_ages)
+            if effective_stall_s > RUNNING_LOOP_STALL_THRESHOLD_S:
+                is_running_stalled = True
+                stall_seconds = round(effective_stall_s, 1)
+                stalled_node = (
+                    active_node_id
+                    or (acp.get("current_node") if isinstance(acp, dict) else None)
+                    or None
+                )
+                stall_fmt = _fmt_dur_trace(int(effective_stall_s * 1000))
+                node_suffix = f" on '{stalled_node}'" if stalled_node else ""
+                stall_reason = (
+                    f"Capture loop stalled{node_suffix} — no progress for {stall_fmt} "
+                    f"(frontier Ln {frontier_line:,})."
+                )
 
     root_cause_cat = "none"
     recommended_action = f"Project completed (100% verified at Line {frontier_line:,} / {target_lines:,})." if is_complete else "Pipeline is healthy."
@@ -4502,10 +4542,10 @@ def get_loop_diagnosis() -> Dict[str, Any]:
         )
     )
 
-    if is_complete:
-        status_str = "COMPLETED"
-    elif is_running_stalled:
+    if is_running_stalled:
         status_str = "STALLED"
+    elif is_complete:
+        status_str = "COMPLETED"
     elif is_running:
         status_str = "RUNNING"
     elif manual_attention:
@@ -4523,10 +4563,10 @@ def get_loop_diagnosis() -> Dict[str, Any]:
         "is_stalled": is_running_stalled,
         "stall_seconds": stall_seconds,
         "stalled_node": stalled_node,
-        "headless_status": "COMPLETED" if is_complete else ("STALLED" if is_running_stalled else headless_telemetry_session.get("status")),
+        "headless_status": "STALLED" if is_running_stalled else ("COMPLETED" if is_complete else headless_telemetry_session.get("status")),
         "orchestration_status": status_str,
         "manual_attention_required": manual_attention,
-        "can_resume": bool((not is_running or is_running_stalled) and not is_complete),
+        "can_resume": bool(is_running_stalled or (not is_running and not is_complete)),
         "halt_reason": stall_reason if is_running_stalled else (None if is_running else last_stop_reason),
         "root_cause_category": root_cause_cat if (is_running_stalled or not is_running) else "none",
         "recommended_action": recommended_action if (is_running_stalled or not is_running) else f"Actively capturing toward Line {target_lines:,} (currently at Line {frontier_line:,})",

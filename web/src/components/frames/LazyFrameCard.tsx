@@ -1,5 +1,57 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Coins, ArrowDown, RotateCw, MoveVertical, ListTree, Trash2, Image as ImageIcon } from 'lucide-react';
+import { Coins, ArrowDown, RotateCw, MoveVertical, ListTree, Trash2, Image as ImageIcon, Clock, AlertTriangle } from 'lucide-react';
+
+export const FRAME_DELAY_WARN_MS = 15_000;
+export const FRAME_DELAY_GAP_MS = 45_000;
+
+export function parseFrameTimestampMs(frame?: FrameItem | null): number | null {
+  if (!frame) return null;
+  if (frame.created_at) {
+    const parsed = Date.parse(frame.created_at);
+    if (Number.isFinite(parsed) && parsed > 0) return parsed;
+  }
+  const fid = frame.frame_id || frame.filename || '';
+  const m = fid.match(/(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_(\d{1,3}))?/);
+  if (m) {
+    const [, y, mo, d, h, mi, s, msRaw] = m;
+    const ms = msRaw ? parseInt(msRaw.padEnd(3, '0'), 10) : 0;
+    const dt = new Date(
+      parseInt(y, 10),
+      parseInt(mo, 10) - 1,
+      parseInt(d, 10),
+      parseInt(h, 10),
+      parseInt(mi, 10),
+      parseInt(s, 10),
+      ms
+    );
+    const ts = dt.getTime();
+    if (Number.isFinite(ts) && ts > 0) return ts;
+  }
+  return null;
+}
+
+export function formatFrameClockTime(tsMs: number | null): string {
+  if (tsMs === null || !Number.isFinite(tsMs)) return '';
+  const dt = new Date(tsMs);
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  const ss = String(dt.getSeconds()).padStart(2, '0');
+  return `${hh}:${mm}:${ss}`;
+}
+
+export function formatFrameDeltaMs(deltaMs: number | null): string {
+  if (deltaMs === null || !Number.isFinite(deltaMs) || deltaMs < 0) return '';
+  const sec = deltaMs / 1000;
+  if (sec < 10) return `+${sec.toFixed(1)}s`;
+  if (sec < 60) return `+${Math.round(sec)}s`;
+  const totalSec = Math.round(sec);
+  const mins = Math.floor(totalSec / 60);
+  const remSec = totalSec % 60;
+  if (mins < 60) return remSec > 0 ? `+${mins}m ${remSec}s` : `+${mins}m`;
+  const hrs = Math.floor(mins / 60);
+  const remMin = mins % 60;
+  return remMin > 0 ? `+${hrs}h ${remMin}m` : `+${hrs}h`;
+}
 
 // Bounded LRU decoded-image cache so Chromium retains recently viewed WebP thumbnails
 // hot in memory during fast fader scrubbing and endless virtualized scrolling.
@@ -119,6 +171,8 @@ export interface LazyFrameCardProps {
   isSelected: boolean;
   isActive: boolean;
   displayPageNum: number;
+  capturedAtMs?: number | null;
+  deltaFromPrevMs?: number | null;
   apiBase: string;
   reprocessingFrameId: string | null;
   deletingFrameId: string | null;
@@ -139,6 +193,8 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
   isSelected,
   isActive,
   displayPageNum,
+  capturedAtMs,
+  deltaFromPrevMs = null,
   apiBase,
   reprocessingFrameId,
   deletingFrameId,
@@ -156,6 +212,14 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
   // Always use JIT WebP thumbnail endpoint in list views; never transmit full-resolution PNGs
   const thumbUrl = buildFrameThumbnailUrl(apiBase, frame.frame_id);
   const isAlreadyCached = isThumbnailCached(thumbUrl);
+  const resolvedTsMs = capturedAtMs !== undefined ? capturedAtMs : parseFrameTimestampMs(frame);
+  const clockLabel = formatFrameClockTime(resolvedTsMs);
+  const deltaLabel = formatFrameDeltaMs(deltaFromPrevMs);
+  const isDelayGap = deltaFromPrevMs !== null && deltaFromPrevMs >= FRAME_DELAY_GAP_MS;
+  const isDelayWarn = deltaFromPrevMs !== null && !isDelayGap && deltaFromPrevMs >= FRAME_DELAY_WARN_MS;
+  const fullTimestampTitle = resolvedTsMs !== null
+    ? `Captured ${new Date(resolvedTsMs).toLocaleString()}${deltaLabel ? ` (${deltaLabel} after previous frame)` : ''}`
+    : 'Capture timestamp unavailable';
 
   const [isVisible, setIsVisible] = useState<boolean>(() => isAlreadyCached || (defaultVisible && !isFastScrolling));
   const [imgError, setImgError] = useState(false);
@@ -226,10 +290,11 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           gap: '6px',
           height: '48px',
           minHeight: '48px',
+          borderColor: isDelayGap ? 'rgba(248, 81, 73, 0.5)' : isDelayWarn ? 'rgba(245, 158, 11, 0.35)' : undefined,
         }}
-        title="Click to select & view frame • Double-click to inspect in OCR Inspector"
+        title={`${fullTimestampTitle} • Click to select • Double-click to inspect in OCR Inspector`}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: 1 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
           <input
             type="checkbox"
             checked={isSelected}
@@ -255,10 +320,55 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           </span>
           <span
             className="frame-lines-badge"
-            style={{ fontSize: '10.5px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
+            style={{ fontSize: '10px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}
           >
             Ln {frame.top_line}→{frame.bottom_line}
           </span>
+          {clockLabel && (
+            <span
+              data-testid={`frame-timestamp-${frame.frame_id}`}
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '9.5px',
+                color: '#94a3b8',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+              }}
+              title={fullTimestampTitle}
+            >
+              {clockLabel}
+            </span>
+          )}
+          {deltaLabel && (
+            <span
+              data-testid={`frame-delta-${frame.frame_id}`}
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '9px',
+                fontWeight: isDelayGap || isDelayWarn ? 700 : 500,
+                padding: '0 4px',
+                borderRadius: '3px',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
+                color: isDelayGap ? '#fca5a5' : isDelayWarn ? '#fcd34d' : '#8b949e',
+                background: isDelayGap
+                  ? 'rgba(248, 81, 73, 0.2)'
+                  : isDelayWarn
+                  ? 'rgba(245, 158, 11, 0.16)'
+                  : 'rgba(148, 163, 184, 0.1)',
+                border: `1px solid ${
+                  isDelayGap
+                    ? 'rgba(248, 81, 73, 0.48)'
+                    : isDelayWarn
+                    ? 'rgba(245, 158, 11, 0.38)'
+                    : 'rgba(148, 163, 184, 0.18)'
+                }`,
+              }}
+              title={fullTimestampTitle}
+            >
+              {isDelayGap ? `⚠ ${deltaLabel}` : deltaLabel}
+            </span>
+          )}
           <span
             className={`frame-status-dot ${
               frame.status === 'processed' ? 'processed' : frame.status === 'queued' ? 'queued' : 'error'
@@ -302,8 +412,11 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
       className={`frame-card ${isActive ? 'active' : ''}`}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
-      style={{ cursor: 'pointer' }}
-      title="Click to select & view frame in active tab • Double-click to inspect in OCR Inspector"
+      style={{
+        cursor: 'pointer',
+        borderColor: !isActive && isDelayGap ? 'rgba(248, 81, 73, 0.55)' : !isActive && isDelayWarn ? 'rgba(245, 158, 11, 0.4)' : undefined,
+      }}
+      title={`${fullTimestampTitle} • Click to select • Double-click to inspect in OCR Inspector`}
     >
       <div className="frame-card-preview">
         <input
@@ -363,6 +476,70 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
             <Coins size={9} /> {frame.token_usage.total_tokens}
           </span>
         ) : null}
+        {clockLabel && (
+          <span
+            data-testid={`frame-timestamp-${frame.frame_id}`}
+            title={fullTimestampTitle}
+            style={{
+              position: 'absolute',
+              bottom: '5px',
+              left: '6px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '3px',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '9px',
+              fontWeight: 600,
+              padding: '1px 5px',
+              borderRadius: '4px',
+              background: 'rgba(11, 14, 20, 0.86)',
+              color: '#e6edf3',
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              backdropFilter: 'blur(4px)',
+              pointerEvents: 'none',
+            }}
+          >
+            <Clock size={8} color="#94a3b8" />
+            <span>{clockLabel}</span>
+          </span>
+        )}
+        {deltaLabel && (
+          <span
+            data-testid={`frame-delta-${frame.frame_id}`}
+            title={fullTimestampTitle}
+            style={{
+              position: 'absolute',
+              bottom: '5px',
+              right: '6px',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '3px',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '9px',
+              fontWeight: isDelayGap || isDelayWarn ? 700 : 600,
+              padding: '1px 5px',
+              borderRadius: '4px',
+              background: isDelayGap
+                ? 'rgba(185, 28, 28, 0.92)'
+                : isDelayWarn
+                ? 'rgba(146, 64, 14, 0.92)'
+                : 'rgba(11, 14, 20, 0.84)',
+              color: isDelayGap ? '#fee2e2' : isDelayWarn ? '#fef3c7' : '#94a3b8',
+              border: `1px solid ${
+                isDelayGap
+                  ? 'rgba(248, 113, 113, 0.7)'
+                  : isDelayWarn
+                  ? 'rgba(251, 191, 36, 0.55)'
+                  : 'rgba(255, 255, 255, 0.14)'
+              }`,
+              backdropFilter: 'blur(4px)',
+              pointerEvents: 'none',
+            }}
+          >
+            {isDelayGap && <AlertTriangle size={8} color="#fecaca" />}
+            <span>{deltaLabel}</span>
+          </span>
+        )}
       </div>
 
       <div className="frame-card-info">

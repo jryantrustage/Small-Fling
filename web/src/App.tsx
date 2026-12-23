@@ -32,6 +32,7 @@ import { discernNodePerformance } from './utils/dagDiagnostics';
 import { Dag4OcrFullInspectorModal } from './components/dag/Dag4OcrFullInspectorModal';
 import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
 import { VirtualizedFrameStrip } from './components/VirtualizedFrameStrip';
+import { DeviceMonitorPill } from './components/DeviceMonitorPill';
 import { VirtualizedLineViewer } from './components/VirtualizedLineViewer';
 import { HeadlessTelemetryModal, type HeadlessTelemetryData } from './components/HeadlessTelemetryModal';
 import { WindowControls } from './components/common/WindowControls';
@@ -4744,8 +4745,9 @@ function AppContent() {
           </button>
         </div>
 
-        {/* Right: Execution Mode Toggle + Global Progress Pill + Primary CTA */}
+        {/* Right: Execution Mode Toggle + Device Monitor Pill + Global Progress Pill + Primary CTA */}
         <div className="navbar-right">
+          <DeviceMonitorPill apiBase={API_BASE} />
           <div className="exec-mode-toggle" title="Switch between Headless Speed and Live Monitor">
             <button
               type="button"

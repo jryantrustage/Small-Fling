@@ -1,0 +1,343 @@
+"""
+Regression tests for:
+1. `diagnose_file_suspect_lines_from_source_images` honoring `deadline_mono` so G4.5b
+   reconciliation never exceeds its 90s wall-clock budget on multi-hundred-frame files.
+2. `state.get_loop_diagnosis()` detecting a stalled active post-capture node (e.g.
+   `document_assemble` active for > 180s) even when `frontier_line == target_total_lines`
+   (`is_complete == True`).
+3. `device_monitor_service`:
+   - Evaluates `_map.md` data-driven progress (project, part, active file from `codescan_index`,
+     lines, DAG node) and flags stalls ONLY when running and delayed past thresholds.
+   - Never sends alerts to Pixel 10 when idle, healthy, or advancing normally.
+   - Sends Matrix Capture broadcast alert to secondary Pixel 10 device (discovered independently
+     of `adb.disabled_devices`) on capture delay or data-driven DAG step delay, enforces
+     cooldown, and clears alert on recovery.
+   - Pushes live project/part/file/line/flash_red payload to Pixel 8 phone overlay.
+"""
+
+import asyncio
+import sys
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, MagicMock, patch
+
+SERVER_DIR = Path(__file__).resolve().parent.parent
+if str(SERVER_DIR) not in sys.path:
+    sys.path.insert(0, str(SERVER_DIR))
+
+from services import state  # noqa: E402
+from services import adb_service as adb  # noqa: E402
+from services import attribute_reconciliation_service as ars  # noqa: E402
+from services import device_monitor_service as dms  # noqa: E402
+
+
+def test_diagnose_file_suspect_lines_respects_deadline_mono_on_large_frame_sets(tmp_path):
+    """
+    Reproduces the Part 7 641-frame Postman JSON stall where `diagnose_file_suspect_lines_from_source_images`
+    previously scanned every single frame without checking the wall-clock deadline.
+    """
+    frames_list = []
+    doc_lines_map = {}
+    for idx in range(1, 201):
+        img_p = tmp_path / f"frame_{idx:05d}.png"
+        img_p.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 64)
+        top_ln = (idx - 1) * 5 + 1
+        bot_ln = idx * 5
+        fid = f"frame_{top_ln:05d}_{bot_ln:05d}"
+        frames_list.append({
+            "frame_id": fid,
+            "filename": img_p.name,
+            "top_line": top_ln,
+            "bottom_line": bot_ln,
+            "page_index": idx,
+        })
+        for ln in range(top_ln, bot_ln + 1):
+            doc_lines_map[ln] = state.MasterLine(f'  "k{ln}": {ln},', line_number=ln, frame_id=fid)
+
+    scanned_calls = []
+
+    def _fake_inspect(ipath, lns, finfo=None, frame_scan_cache=None):
+        scanned_calls.append(Path(ipath).name)
+        time.sleep(0.015)
+        return {}
+
+    file_audit = {
+        "tag_start_md_line": 1,
+        "expected_start_line": 1,
+        "end_md_line": 1000,
+        "expected_end_line": 1000,
+        "lines_delta": 0,
+        "chars_delta": -50,
+        "size_delta": -50,
+        "markers_paired": True,
+        "has_all_start_attributes": True,
+        "start_line_matches": True,
+        "end_line_matches": True,
+    }
+
+    with patch.object(state, "FRAMES_DIR", tmp_path), \
+         patch.object(ars, "inspect_source_image_line_metrics", side_effect=_fake_inspect):
+        t0 = time.perf_counter()
+        deadline = t0 + 0.08
+        ars.diagnose_file_suspect_lines_from_source_images(
+            file_audit,
+            doc_lines_map,
+            frames_list=frames_list,
+            deadline_mono=deadline,
+        )
+        elapsed = time.perf_counter() - t0
+
+    assert elapsed < 0.5, f"Exceeded deadline_mono: ran for {elapsed:.2f}s"
+    assert 1 <= len(scanned_calls) < 25, f"Expected early stop, scanned {len(scanned_calls)} frames"
+    # Boundary frames (start/end) must be inspected first!
+    assert "frame_00001.png" in scanned_calls[:2]
+    assert "frame_00200.png" in scanned_calls[:2]
+
+
+def test_loop_diagnosis_detects_stalled_post_capture_node_even_when_part_is_100pct_complete():
+    """
+    Reproduces Part 7 stuck in `document_assemble` at 909/909 lines (`is_complete=True`):
+    `get_loop_diagnosis()` must report `STALLED` instead of hiding it as `COMPLETED`.
+    """
+    orig_running = state.capture_loop_running
+    orig_frames = dict(state.captured_frames)
+    orig_doc = dict(state.document_lines)
+    orig_trace = dict(state.project_diagnostics_trace)
+    orig_orch = dict(state.orchestration_state)
+    orig_active = state.dag_state.get("current_active_node")
+    orig_da = dict(state.dag_state["nodes"].get("document_assemble", {}))
+    orig_headless = dict(state.headless_telemetry_session)
+
+    try:
+        stale_ts = (datetime.now() - timedelta(minutes=30)).isoformat()
+        fake_proj = {
+            "id": "proj_part7",
+            "name": "InsuranceApp_impact_part7.md",
+            "status": "active",
+            "target_total_lines": 909,
+        }
+        state.capture_loop_running = True
+        state.dag_state["current_active_node"] = "document_assemble"
+        state.dag_state["nodes"]["document_assemble"].update({
+            "status": "active",
+            "is_active": True,
+            "started_at_iso": stale_ts,
+            "finished_at": None,
+        })
+        state.document_lines.clear()
+        state.document_lines[909] = state.MasterLine("---", line_number=909)
+        state.captured_frames.clear()
+        state.captured_frames["f_641"] = {
+            "frame_id": "f_641",
+            "page_index": 641,
+            "top_line": 887,
+            "bottom_line": 909,
+            "created_at": stale_ts,
+        }
+        state.headless_telemetry_session["is_active"] = False
+        state.orchestration_state["active_cycle_progress"] = {
+            "current_node": "document_assemble",
+            "completed_nodes": ["batch_frames_ocr", "file_marker_detect"],
+            "last_progress_mono": max(0.0, time.monotonic() - 1200.0),
+            "cycle_started_mono": max(0.0, time.monotonic() - 1205.0),
+        }
+        state.project_diagnostics_trace.clear()
+        state.project_diagnostics_trace.update({"project_id": "proj_part7", "stop_and_restart_log": []})
+
+        with patch("db.get_active_project", return_value=fake_proj), \
+             patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()):
+            diag = state.get_loop_diagnosis()
+
+        assert diag["is_complete"] is True
+        assert diag["is_stalled"] is True
+        assert diag["status"] == "STALLED"
+        assert diag["stalled_node"] == "document_assemble"
+        assert diag["manual_attention_required"] is True
+        assert diag["can_resume"] is True
+    finally:
+        state.capture_loop_running = orig_running
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.project_diagnostics_trace.clear()
+        state.project_diagnostics_trace.update(orig_trace)
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+        state.dag_state["current_active_node"] = orig_active
+        state.dag_state["nodes"]["document_assemble"] = orig_da
+        state.headless_telemetry_session.clear()
+        state.headless_telemetry_session.update(orig_headless)
+
+
+def test_device_monitor_data_driven_stall_gating_pixel10_alert_and_pixel8_overlay():
+    async def _run():
+        orig_running = state.capture_loop_running
+        orig_frames = dict(state.captured_frames)
+        orig_doc = dict(state.document_lines)
+        orig_tel = dict(state.latest_telemetry)
+        orig_orch = dict(state.orchestration_state)
+        orig_active = state.dag_state.get("current_active_node")
+        orig_cfg = dict(dms.monitor_config)
+
+        try:
+            dms.reset_monitor_runtime()
+            dms.update_monitor_config({
+                "enabled": True,
+                "secondary_alerts_enabled": True,
+                "secondary_device_model": "pixel_10",
+                "primary_overlay_enabled": True,
+                "capture_delay_threshold_burst_s": 60.0,
+                "dag_step_delay_threshold_s": 120.0,
+                "alert_cooldown_s": 180.0,
+            })
+
+            fake_proj = {
+                "id": "proj_mon_1",
+                "bundle_name": "InsuranceApp_impact",
+                "name": "InsuranceApp_impact_part7.md",
+                "part_file_name": "InsuranceApp_impact_part7.md",
+                "part_number": 7,
+                "total_parts": 8,
+                "target_total_lines": 2000,
+                "status": "active",
+                "codescan_index": [
+                    {
+                        "path": "InsuranceApp/src/InsuranceProviderAdapter.postman_collection.json",
+                        "short_name": "InsuranceProviderAdapter.postman_collection.json",
+                        "start_line": 1,
+                        "end_line": 2000,
+                    }
+                ],
+            }
+
+            state.captured_frames.clear()
+            state.captured_frames["f_10"] = {
+                "frame_id": "f_10",
+                "page_index": 10,
+                "top_line": 201,
+                "bottom_line": 222,
+                "created_at": datetime.now().isoformat(),
+            }
+            state.document_lines.clear()
+            state.document_lines[222] = state.MasterLine("line", line_number=222)
+            state.latest_telemetry["current_page"] = 10
+            state.latest_telemetry["current_top_line"] = 201
+            state.latest_telemetry["current_bottom_line"] = 222
+            state.latest_telemetry["active_file_marker"] = None
+            state.latest_telemetry["active_codescan_file"] = None
+            state.latest_telemetry["codescan_index"] = fake_proj["codescan_index"]
+            state.dag_state["current_active_node"] = "frame_acquire"
+            state.dag_state["nodes"]["frame_acquire"]["is_active"] = True
+            state.dag_state["nodes"]["frame_acquire"]["status"] = "active"
+            state.capture_loop_running = False
+
+            mock_devices = {
+                "devices": [
+                    {"serial": "192.168.86.98:38333", "model": "Pixel_8_Pro", "displayName": "Pixel 8 Pro", "raw": "product:husky"},
+                    {"serial": "adb-63100DLCQ0003B", "model": "Pixel_10_Pro_XL", "displayName": "Pixel 10 Pro XL", "raw": "product:mustang"},
+                ]
+            }
+            shell_calls = []
+
+            async def _fake_adb_shell(cmd, serial=None, timeout=4.0):
+                shell_calls.append((serial, cmd))
+                return {"status": "ok", "stdout": "Broadcast completed: result=0"}
+
+            with patch("db.get_active_project", return_value=fake_proj), \
+                 patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()), \
+                 patch.object(adb, "get_active_adb_serial", new=AsyncMock(return_value="192.168.86.98:38333")), \
+                 patch.object(adb, "list_adb_devices", new=AsyncMock(return_value=mock_devices)), \
+                 patch.object(adb, "run_adb_shell", side_effect=_fake_adb_shell), \
+                 patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+
+                # 1. Idle -> must NOT stall or alert Pixel 10
+                state.dag_state["current_active_node"] = None
+                state.dag_state["nodes"]["frame_acquire"]["is_active"] = False
+                state.dag_state["nodes"]["frame_acquire"]["status"] = "completed"
+                ev_idle = dms.evaluate_data_driven_progress(now_mono=1000.0)
+                assert ev_idle["is_running"] is False
+                assert ev_idle["stall_detected"] is False
+                assert ev_idle["should_alert_secondary"] is False
+                assert ev_idle["active_file_name"] == "InsuranceProviderAdapter.postman_collection.json"
+
+                # 2. Running and advancing normally -> must NOT alert Pixel 10
+                state.capture_loop_running = True
+                state.dag_state["current_active_node"] = "frame_acquire"
+                state.dag_state["nodes"]["frame_acquire"]["is_active"] = True
+                state.dag_state["nodes"]["frame_acquire"]["status"] = "active"
+                ev_start = dms.evaluate_data_driven_progress(now_mono=1010.0)
+                assert ev_start["is_running"] is True
+                assert ev_start["stall_detected"] is False
+                assert ev_start["should_alert_secondary"] is False
+
+                ev_adv = dms.evaluate_data_driven_progress(now_mono=1040.0)
+                assert ev_adv["stall_detected"] is False
+
+                # 3. 75s without capture advancement (exceeds 60s burst threshold) -> alerts Pixel 10 & flashes Pixel 8!
+                ev_stall = dms.evaluate_data_driven_progress(now_mono=1090.0)
+                assert ev_stall["image_capture_stalled"] is True
+                assert ev_stall["stall_detected"] is True
+                assert ev_stall["stall_source"] == "image_capture"
+                assert ev_stall["should_alert_secondary"] is True
+
+                # Secondary device resolves to Pixel 10 even though Pixel 10 is in adb.disabled_devices
+                primary_ser, sec_dev = await dms.resolve_primary_and_secondary_devices()
+                assert primary_ser == "192.168.86.98:38333"
+                assert sec_dev is not None and sec_dev["serial"] == "adb-63100DLCQ0003B"
+
+                # Push overlay to Pixel 8 and alert to Pixel 10
+                ov_res = await dms.push_overlay_status_to_primary(ev_stall, primary_serial=primary_ser, force=True)
+                assert ov_res["status"] == "ok"
+                al_res = await dms.send_stall_alert_to_secondary(ev_stall, secondary_serial=sec_dev["serial"])
+                assert al_res["status"] == "ok"
+
+                # Second alert within cooldown must be skipped
+                al_res2 = await dms.send_stall_alert_to_secondary(ev_stall, secondary_serial=sec_dev["serial"])
+                assert al_res2["status"] == "skipped" and al_res2["reason"] == "cooldown_active"
+
+                # Verify Pixel 8 received UPDATE_OVERLAY_STATUS with flash_red=true + project/part/file/line
+                p8_cmds = [cmd for ser, cmd in shell_calls if ser == "192.168.86.98:38333"]
+                assert any(
+                    dms.ACTION_UPDATE_OVERLAY_STATUS in c
+                    and "--ez flash_red true" in c
+                    and "InsuranceApp_impact" in c
+                    and "InsuranceProviderAdapter.postman_collection.json" in c
+                    for c in p8_cmds
+                )
+
+                # Verify Pixel 10 received PIPELINE_STALL_ALERT
+                p10_cmds = [cmd for ser, cmd in shell_calls if ser == "adb-63100DLCQ0003B"]
+                assert any(dms.ACTION_PIPELINE_STALL_ALERT in c and "InsuranceApp_impact" in c for c in p10_cmds)
+
+                # 4. Recovery when new frame advances -> clears alert on Pixel 10
+                state.captured_frames["f_11"] = {
+                    "frame_id": "f_11",
+                    "page_index": 11,
+                    "top_line": 223,
+                    "bottom_line": 244,
+                    "created_at": datetime.now().isoformat(),
+                }
+                state.document_lines[244] = state.MasterLine("next", line_number=244)
+                ev_rec = dms.evaluate_data_driven_progress(now_mono=1100.0)
+                assert ev_rec["stall_detected"] is False
+                rec_res = await dms.send_recovery_clear_to_secondary(ev_rec, secondary_serial=sec_dev["serial"])
+                assert rec_res["status"] == "ok"
+                assert any(dms.ACTION_PIPELINE_RECOVERED in c for ser, c in shell_calls if ser == "adb-63100DLCQ0003B")
+        finally:
+            state.capture_loop_running = orig_running
+            state.captured_frames.clear()
+            state.captured_frames.update(orig_frames)
+            state.document_lines.clear()
+            state.document_lines.update(orig_doc)
+            state.latest_telemetry.clear()
+            state.latest_telemetry.update(orig_tel)
+            state.orchestration_state.clear()
+            state.orchestration_state.update(orig_orch)
+            state.dag_state["current_active_node"] = orig_active
+            dms.monitor_config.clear()
+            dms.monitor_config.update(orig_cfg)
+            dms.reset_monitor_runtime()
+
+    asyncio.run(_run())

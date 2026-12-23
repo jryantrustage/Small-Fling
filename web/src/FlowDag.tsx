@@ -618,14 +618,13 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   );
   const isLoopStalled = Boolean(
     loopDiag &&
-      !isProjectCompleted &&
       (loopDiag.is_stalled || loopDiag.status === 'STALLED')
   );
   const showAttentionBanner = Boolean(
     loopDiag &&
-      !isProjectCompleted &&
       (isLoopStalled ||
-        (!loopDiag.loop_running &&
+        (!isProjectCompleted &&
+          !loopDiag.loop_running &&
           (loopDiag.manual_attention_required ||
             loopDiag.headless_status === 'STOPPED' ||
             loopDiag.orchestration_status === 'PAUSED')))

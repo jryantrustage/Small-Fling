@@ -98,6 +98,8 @@ async def lifespan(app: FastAPI):
         tasks.append(asyncio.create_task(calibrate_display_dpi()))
         tasks.append(asyncio.create_task(alignment_monitor_loop()))
         tasks.append(asyncio.create_task(awake_keepalive_loop()))
+        from services.device_monitor_service import pipeline_monitor_loop
+        tasks.append(asyncio.create_task(pipeline_monitor_loop()))
     except Exception as e:
         logger.error("Lifespan startup task error: %s", e)
     yield

@@ -1,9 +1,12 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
-import { AlertCircle, ChevronsUp, ChevronsDown, List, LayoutGrid, CornerDownLeft } from 'lucide-react';
+import { AlertCircle, ChevronsUp, ChevronsDown, List, LayoutGrid, CornerDownLeft, Clock } from 'lucide-react';
 import {
   LazyFrameCard,
   buildFrameThumbnailUrl,
   prefetchFrameThumbnails,
+  parseFrameTimestampMs,
+  formatFrameClockTime,
+  FRAME_DELAY_GAP_MS,
   type FrameItem,
 } from './frames/LazyFrameCard';
 
@@ -121,6 +124,24 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
   const activeRowHeight = isCompactMode ? COMPACT_ROW_HEIGHT : rowHeight;
 
   const hasPage1InSet = useMemo(() => frames.some((sf) => sf.page_index === 1), [frames]);
+
+  // Precompute parsed capture timestamps and inter-frame delay indices so scrolling stays O(1)
+  const { frameTimestampsMs, delayFrameIndices } = useMemo(() => {
+    const tsList: (number | null)[] = new Array(frames.length);
+    const delays: number[] = [];
+    for (let i = 0; i < frames.length; i++) {
+      const ts = parseFrameTimestampMs(frames[i]);
+      tsList[i] = ts;
+      if (i > 0 && ts !== null && tsList[i - 1] !== null) {
+        const delta = ts - (tsList[i - 1] as number);
+        if (delta >= FRAME_DELAY_GAP_MS) {
+          delays.push(i);
+        }
+      }
+    }
+    return { frameTimestampsMs: tsList, delayFrameIndices: delays };
+  }, [frames]);
+  const [delayCursor, setDelayCursor] = useState(0);
 
   // Compute virtual height & scaling factor so even 50,000+ frames map 0..100% across a single scrollbar drag
   const rawTotalHeight = totalCount * activeRowHeight;
@@ -524,10 +545,12 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
       pageNum,
       lineNum,
       totalLinesCount: effectiveTotalLines,
+      clockLabel: formatFrameClockTime(frameTimestampsMs[focusIdx] ?? null),
       ratio,
     };
   }, [
     frames,
+    frameTimestampsMs,
     totalCount,
     clampedScrollTop,
     maxVirtualScroll,
@@ -735,6 +758,43 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
             </button>
           </div>
 
+          {delayFrameIndices.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '6px',
+                padding: '2px 7px',
+                borderRadius: '4px',
+                background: 'rgba(248, 81, 73, 0.12)',
+                border: '1px solid rgba(248, 81, 73, 0.35)',
+                fontSize: '9.5px',
+                fontFamily: 'var(--font-mono, monospace)',
+                color: '#fca5a5',
+                cursor: 'pointer',
+              }}
+              data-testid="frame-delay-jumper"
+              title="Click to cycle through frames with >= 45s capture delays/gaps"
+              onClick={() => {
+                const nextPos = delayCursor % delayFrameIndices.length;
+                const targetIdx = delayFrameIndices[nextPos];
+                setDelayCursor((nextPos + 1) % delayFrameIndices.length);
+                scrollToFrameIndex(targetIdx, false, 'center');
+                const fTarget = frames[targetIdx];
+                if (fTarget) onSelectFrame(fTarget);
+              }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700 }}>
+                <Clock size={10} color="#f87171" />
+                <span>{delayFrameIndices.length} Capture Delay{delayFrameIndices.length === 1 ? '' : 's'} (≥45s)</span>
+              </span>
+              <span style={{ fontSize: '9px', color: '#fecaca', fontWeight: 600 }}>
+                Jump →
+              </span>
+            </div>
+          )}
+
           {selectedFrameInfo && (
             <div
               style={{
@@ -818,6 +878,13 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
                   ? 1
                   : f.page_index || idx + 1;
 
+              const curTsMs = frameTimestampsMs[idx] ?? null;
+              const prevTsMs = idx > 0 ? (frameTimestampsMs[idx - 1] ?? null) : null;
+              const deltaFromPrevMs =
+                curTsMs !== null && prevTsMs !== null && curTsMs >= prevTsMs
+                  ? curTsMs - prevTsMs
+                  : null;
+
               const itemTopPx = Math.round(idx * activeRowHeight + sliceAnchorOffsetPx);
 
               return (
@@ -852,6 +919,8 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
                     isSelected={isSelected}
                     isActive={selectedFrameId === f.frame_id}
                     displayPageNum={displayPageNum}
+                    capturedAtMs={curTsMs}
+                    deltaFromPrevMs={deltaFromPrevMs}
                     apiBase={apiBase}
                     reprocessingFrameId={reprocessingFrameId}
                     deletingFrameId={deletingFrameId}
@@ -884,6 +953,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
           <span>
             Page {indicatorInfo.pageNum} / {totalCount} • Line {indicatorInfo.lineNum} /{' '}
             {indicatorInfo.totalLinesCount}
+            {indicatorInfo.clockLabel ? ` • ${indicatorInfo.clockLabel}` : ''}
           </span>
         </div>
       )}

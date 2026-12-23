@@ -930,6 +930,8 @@ def diagnose_file_suspect_lines_from_source_images(
     frames_list: Optional[List[Dict[str, Any]]] = None,
     frame_scan_cache: Optional[Dict[str, Dict[str, Any]]] = None,
     include_all_lines: bool = False,
+    deadline_mono: Optional[float] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Pinpoints WHICH exact markdown lines in a mismatched (or missing) file need to be updated
@@ -988,7 +990,17 @@ def diagnose_file_suspect_lines_from_source_images(
             frame_to_lns[k][2].append(ln)
 
     visual_by_ln: Dict[int, Dict[str, Any]] = {}
-    for _, (ipath, finfo, lns_in_f) in frame_to_lns.items():
+    # Prioritize boundary frames (file start/end tags) first so large multi-hundred-frame files
+    # always inspect their critical structural boundaries before any wall-clock budget cutoff.
+    ordered_frames = sorted(
+        frame_to_lns.values(),
+        key=lambda item: (0 if any(ln_i in boundary_lns for ln_i in item[2]) else 1, min(item[2]) if item[2] else 0),
+    )
+    for ipath, finfo, lns_in_f in ordered_frames:
+        if cancel_check is not None and cancel_check():
+            break
+        if deadline_mono is not None and time.perf_counter() >= deadline_mono:
+            break
         vm = inspect_source_image_line_metrics(ipath, lns_in_f, finfo=finfo, frame_scan_cache=cache)
         for ln_i, m_i in vm.items():
             # Prefer first covering frame unless existing had no bounds
@@ -1266,6 +1278,8 @@ def extract_source_image_line_candidates(
     file_context: Optional[Dict[str, Any]] = None,
     frame_scan_cache: Optional[Dict[str, Dict[str, Any]]] = None,
     vision_budget: Optional[Dict[str, Any]] = None,
+    deadline_mono: Optional[float] = None,
+    cancel_check: Optional[Callable[[], bool]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Reads the exact line strip from ALL covering source PNG frames using an escalating
@@ -1290,6 +1304,10 @@ def extract_source_image_line_candidates(
     ocr = get_rapid_ocr()
 
     for fid, img_path, finfo in frame_entries:
+        if cancel_check is not None and cancel_check():
+            break
+        if deadline_mono is not None and time.perf_counter() >= deadline_mono:
+            break
         f_geom = _load_or_scan_frame_geometry(img_path, finfo, cache)
         img = f_geom.get("img")
         if img is None:
@@ -1868,6 +1886,7 @@ def reconcile_part_attributes_from_source_images(
     cur_eval = initial_eval
     eff_max_iters = max(1, int(max_iterations or 5))
     eff_max_wall_s = float(max_wall_seconds) if (max_wall_seconds is not None and float(max_wall_seconds) > 0) else 0.0
+    deadline_mono = (t0 + eff_max_wall_s) if eff_max_wall_s > 0 else None
     vision_budget: Dict[str, Any] = {
         "remaining_calls": max(0, int(max_vision_calls or 0)) if use_vision_ai else 0,
         "calls_made": 0,
@@ -1925,6 +1944,8 @@ def reconcile_part_attributes_from_source_images(
                 frames_list=frames_list,
                 frame_scan_cache=frame_scan_cache,
                 include_all_lines=include_all_for_pass,
+                deadline_mono=deadline_mono,
+                cancel_check=_is_budget_or_cancelled,
             )
             if not suspects:
                 # Fallback: inspect lines inside the file's expected range directly
@@ -1986,6 +2007,8 @@ def reconcile_part_attributes_from_source_images(
                         },
                         frame_scan_cache=frame_scan_cache,
                         vision_budget=vision_budget,
+                        deadline_mono=deadline_mono,
+                        cancel_check=_is_budget_or_cancelled,
                     )
                 if cands:
                     suspect_cands.append((ln, cur_txt, is_bound, cands))
