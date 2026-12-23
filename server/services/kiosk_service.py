@@ -1,7 +1,6 @@
 import asyncio
 import re
 from typing import Optional, Dict, Any, List
-import subprocess
 
 from services import adb_service as adb
 from services.state import ws_manager

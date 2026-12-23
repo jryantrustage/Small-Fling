@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Response
-from pydantic import BaseModel
 
 import db
 from dag_nodes.sandbox_ide_node import (
@@ -35,63 +34,12 @@ from services.accuracy_verifier import resolve_project_id
 from services.analyzer_bridge import (
     DEFAULT_TSCONFIG,
     analyzer_bridge,
-    build_worker_files_map,
     verify_line_from_frame_slice_sync,
 )
 
 from services.ocr_post_processor import serialize_pre_compile_report_public
 
 router = APIRouter(tags=["Analyzer Sandbox & Monaco VFS"])
-
-
-class SaveVfsFileRequest(BaseModel):
-    path: Optional[str] = None
-    normalized_path: Optional[str] = None
-    content: Optional[str] = None
-    sync_document_lines: bool = True
-    include_semantic: bool = False
-
-
-class VerifyLineFromFrameRequest(BaseModel):
-    global_md_line: int
-    frame_id: Optional[str] = None
-    run_vlm: bool = True
-    apply_patch: bool = False
-
-
-def _build_global_md_line_to_frame_id_map(
-    source_map: Dict[str, Any],
-    project_id: Optional[str] = None,
-) -> Dict[int, str]:
-    """
-    Constructs a direct `{ global_md_line: frame_id }` mapping across all captured document lines
-    and VFS source map entries.
-    """
-    mapping: Dict[int, str] = {}
-
-    for ln, entry in state.document_lines.items():
-        fid = ""
-        if isinstance(entry, dict):
-            fid = str(entry.get("frame_id") or "")
-        elif hasattr(entry, "meta"):
-            fid = str(entry.meta.get("frame_id") or "")
-        if fid:
-            mapping[int(ln)] = fid
-
-    by_md_line = (source_map or {}).get("by_md_line") or {}
-    for md_ln, info in by_md_line.items():
-        if isinstance(info, dict) and info.get("frame_id"):
-            mapping.setdefault(int(md_ln), str(info["frame_id"]))
-
-    if not mapping and project_id:
-        try:
-            for ln, row in db.get_document_lines(project_id).items():
-                if row.get("frame_id"):
-                    mapping[int(ln)] = str(row["frame_id"])
-        except Exception:
-            pass
-
-    return mapping
 
 
 def _compact_vfs_tree(nodes: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

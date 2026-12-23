@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-import os, re, json, base64, hashlib, copy, urllib.request, urllib.error
+import os, re, json, hashlib, copy
 from typing import Optional, List, Dict, Any, Tuple
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor
@@ -152,6 +152,103 @@ def get_rapid_ocr():
                     print(f"[Worker] RapidOCR init error: {e}")
     return _rapid_ocr_instance
 
+_GUTTER_REJECT_PUNCT = frozenset(".,:;-+=()[]{}\"'")
+_GUTTER_CHAR_TRANS = str.maketrans({
+    "B": "8", "S": "5", "O": "0", "o": "0",
+    "I": "1", "l": "1", "/": "7", "|": "1",
+})
+_RE_GUTTER_SPACED_DIGITS = re.compile(r"(\d)\s+(\d)")
+_RE_GUTTER_DIGITS = re.compile(r"^(\d{1,6})$")
+_AUTH_OVERLAY_KEYWORDS = (
+    "enter your pin",
+    "managed by your organization",
+    "forgot your pin",
+    "need to change it",
+)
+
+
+def parse_gutter_line_number(
+    raw_text: str,
+    *,
+    max_val: int = 499999,
+    strict_letters: bool = False,
+) -> Optional[int]:
+    """Parses a single OCR token from the left line-number gutter into a positive integer."""
+    raw_t = (raw_text or "").strip()
+    if not raw_t or any(ch in _GUTTER_REJECT_PUNCT for ch in raw_t):
+        return None
+    if strict_letters:
+        letters = re.findall(r"[a-zA-Z]", raw_t)
+        if len(letters) >= 2 or (len(letters) == 1 and (len(raw_t) > 4 or letters[0] not in "lIOSBo")):
+            return None
+    clean = _RE_GUTTER_SPACED_DIGITS.sub(r"\1\2", raw_t.translate(_GUTTER_CHAR_TRANS)).strip()
+    m = _RE_GUTTER_DIGITS.match(clean)
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if 1 <= val <= max_val else None
+
+
+def estimate_gutter_row_pitch(
+    gutter_items: List[Tuple[Any, ...]],
+    dpi_scale: float = 1.0,
+    *,
+    min_pitch: Optional[float] = None,
+    max_pitch: Optional[float] = None,
+    max_dn: Optional[int] = 4,
+    default_pitch: Optional[float] = None,
+    allow_raw_dy: bool = False,
+    use_mean: bool = False,
+) -> float:
+    """Estimates single visual row pitch (px) from vertical (y, line_number, ...) gutter entries."""
+    lo = (16.0 * dpi_scale) if min_pitch is None else min_pitch
+    hi = (34.0 * dpi_scale) if max_pitch is None else max_pitch
+    fallback = (27.0 * dpi_scale) if default_pitch is None else default_pitch
+    pitches: List[float] = []
+    for i in range(len(gutter_items) - 1):
+        dy = float(gutter_items[i + 1][0]) - float(gutter_items[i][0])
+        dn = int(gutter_items[i + 1][1]) - int(gutter_items[i][1])
+        if dy <= 0:
+            continue
+        if allow_raw_dy and lo <= dy <= hi:
+            pitches.append(dy)
+        elif dn > 0 and (max_dn is None or dn <= max_dn):
+            p = dy / float(dn)
+            if lo <= p <= hi:
+                pitches.append(p)
+    if not pitches:
+        return fallback
+    return (sum(pitches) / len(pitches)) if use_mean else float(np.median(pitches))
+
+
+def _empty_invalid_scan_result(
+    mean_lum: float,
+    viewport_hash: str,
+    pitch_y: float,
+    w: int,
+    h: int,
+) -> Dict[str, Any]:
+    return {
+        "top_line": 0,
+        "bottom_line": 0,
+        "gutter_count": 0,
+        "mean_luminance": mean_lum,
+        "invalid_editor_frame": True,
+        "viewport_hash": viewport_hash,
+        "pitch_y": round(pitch_y, 3),
+        "lines": [],
+        "image_width": w,
+        "image_height": h,
+        "bounding_boxes": {
+            "first_line": {},
+            "last_line": {},
+            "wrapped_lines": [],
+            "line_boxes": {},
+            "gutter_boxes": {},
+        },
+    }
+
+
 def extract_numbers_from_slice(crop: np.ndarray, max_x_min: Optional[int] = None) -> List[int]:
     """Helper to extract clean gutter line numbers from a localized image slice."""
     if crop is None or crop.size == 0: return []
@@ -164,23 +261,16 @@ def extract_numbers_from_slice(crop: np.ndarray, max_x_min: Optional[int] = None
     nums = []
     if not res: return nums
     for bbox, text, score in res:
-        raw_t = text.strip()
-        if any(ch in raw_t for ch in ('.', ',', ':', ';', '-', '+', '=', '(', ')', '[', ']', '{', '}', '"', "'")):
+        n = parse_gutter_line_number(text)
+        if n is None:
             continue
-        clean = raw_t.replace('B', '8').replace('S', '5').replace('O', '0').replace('o', '0').replace('I', '1').replace('l', '1').replace('/', '7').replace('|', '1')
-        clean = re.sub(r'(\d)\s+(\d)', r'\1\2', clean).strip()
-        if m := re.match(r'^(\d{1,6})$', clean):
-            try:
-                n = int(m.group(1))
-                if 0 < n < 500000:
-                    pts = np.array(bbox)
-                    x_min = int(np.min(pts[:, 0])) if pts.ndim == 2 else 0
-                    x_max = int(np.max(pts[:, 0])) if pts.ndim == 2 else 0
-                    if max_x_min is not None and (x_min > max_x_min or x_max > int(max_x_min * 1.16)):
-                        continue
-                    y_min = int(np.min(pts[:, 1])) if pts.ndim == 2 else 0
-                    nums.append((y_min, n))
-            except Exception: pass
+        pts = np.array(bbox)
+        x_min = int(np.min(pts[:, 0])) if pts.ndim == 2 else 0
+        x_max = int(np.max(pts[:, 0])) if pts.ndim == 2 else 0
+        if max_x_min is not None and (x_min > max_x_min or x_max > int(max_x_min * 1.16)):
+            continue
+        y_min = int(np.min(pts[:, 1])) if pts.ndim == 2 else 0
+        nums.append((y_min, n))
     nums.sort(key=lambda x: x[0])
     return [n for _, n in nums]
 
@@ -212,15 +302,9 @@ def correct_gutter_sequence(gutter_items: List[Tuple[int, int]], min_content_y: 
         return sorted_items
 
     # 1. Estimate single visual row pitch (~27px at 1080p)
-    row_pitches = []
-    for i in range(len(sorted_items) - 1):
-        dy = sorted_items[i + 1][0] - sorted_items[i][0]
-        dn = sorted_items[i + 1][1] - sorted_items[i][1]
-        if 18 <= dy <= 34:
-            row_pitches.append(float(dy))
-        elif dn > 0 and 18 <= (dy / dn) <= 32:
-            row_pitches.append(float(dy) / float(dn))
-    row_pitch = float(np.median(row_pitches)) if row_pitches else 27.0
+    row_pitch = estimate_gutter_row_pitch(
+        sorted_items, 1.0, min_pitch=18.0, max_pitch=34.0, max_dn=None, allow_raw_dy=True
+    )
 
     # 2. Find the highest-scoring chain of mutually consistent gutter numbers (handles wrapped lines!)
     n_items = len(sorted_items)
@@ -545,11 +629,9 @@ def detect_offline_editor_overlay(image_or_bytes: Any, use_ocr: bool = True) -> 
                                 matched_conf = float(score)
                                 matched_bbox = [bx_min, by_min, bw_box, bh_box]
                             elif bx_min <= int(105 * sx) and by_min <= h - int(round(135 * sy)):
-                                clean_num = clean.replace("B", "8").replace("O", "0").replace("o", "0").replace("I", "1").replace("l", "1")
-                                if m_n := re.match(r"^(\d+)$", clean_num):
-                                    val_n = int(m_n.group(1))
-                                    if 0 < val_n < 500000 and val_n > last_vis_ln:
-                                        last_vis_ln = val_n
+                                val_n = parse_gutter_line_number(clean)
+                                if val_n is not None and val_n > last_vis_ln:
+                                    last_vis_ln = val_n
                     if not ocr_detected and (cv_pill_detected or cv_icon_detected):
                         pill_roi = img[max(0, h - int(round(150 * sy))):min(h, h - int(round(90 * sy))), max(0, int(round(12 * sx))):min(w, int(round(165 * sx)))]
                         if pill_roi.size > 0:
@@ -1040,13 +1122,6 @@ def editor_viewport_changed(
     }
 
 
-def _detect_dynamic_gutter_right(img: np.ndarray, scale_x: float = 1.0, scale_y: float = 1.0) -> int:
-    """
-    Backwards-compatible wrapper around `detect_editor_gutter_geometry`.
-    """
-    return int(detect_editor_gutter_geometry(img, scale_x, scale_y)["gutter_right"])
-
-
 def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> List[Tuple[int, int]]:
     """
     Finds the vertical gutter column of line numbers in an editor image.
@@ -1113,20 +1188,12 @@ def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> Lis
                 continue
             if max_end_x is not None and x_max > max_end_x:
                 continue
-            # Reject decimal/float coordinates or punctuation (e.g. '205.143', '58.4777', '7,')
-            if any(ch in clean for ch in ('.', ',', ':', ';', '-', '+', '=', '(', ')', '[', ']', '{', '}', '"', "'")):
+            num = parse_gutter_line_number(clean)
+            if num is None:
                 continue
             if validate_achromatic and not _is_valid_achromatic_gutter_box(img, x_min, y_min, x_max, y_max, geom, scale_x):
                 continue
-            clean_num = clean.replace('B', '8').replace('S', '5').replace('O', '0').replace('o', '0').replace('I', '1').replace('l', '1').replace('/', '7').replace('|', '1')
-            clean_num = re.sub(r'(\d)\s+(\d)', r'\1\2', clean_num).strip()
-            if m := re.match(r'^(\d{1,6})$', clean_num):
-                try:
-                    num = int(m.group(1))
-                    if 0 < num < 500000:
-                        cands.append((x_min, y_min, num))
-                except ValueError:
-                    pass
+            cands.append((x_min, y_min, num))
         return cands
 
     # Fast <1ms canonical geometry gate: on dark-mode 0-gutter wrapped continuation pages
@@ -1236,13 +1303,7 @@ def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> Lis
         and 2 <= final_gutter[0][1] <= 15
     ):
         first_y, first_num = final_gutter[0]
-        pitches_top = [
-            (final_gutter[i + 1][0] - final_gutter[i][0]) / max(1, final_gutter[i + 1][1] - final_gutter[i][1])
-            for i in range(len(final_gutter) - 1)
-            if 0 < (final_gutter[i + 1][1] - final_gutter[i][1]) <= 4
-            and 16.0 * dpi_scale <= (final_gutter[i + 1][0] - final_gutter[i][0]) / max(1, final_gutter[i + 1][1] - final_gutter[i][1]) <= 34.0 * dpi_scale
-        ]
-        row_pitch_top = float(np.median(pitches_top)) if pitches_top else (27.0 * dpi_scale)
+        row_pitch_top = estimate_gutter_row_pitch(final_gutter, dpi_scale)
         scan_y1 = valid_min_y
         scan_y2 = int(first_y - max(6, int(round(0.28 * row_pitch_top))))
         gx1 = max(0, int(geom.get("gx_ink_x1", 24)))
@@ -1392,13 +1453,7 @@ def worker_detect_last_line(image_path: str, dpi_factor: float = 1.0) -> int:
         h, w = img.shape[:2]
         dpi_scale = (h / 1080.0) if h < 720 else 1.0
         last_y, last_num = gutter[-1]
-        pitches = [
-            (gutter[i + 1][0] - gutter[i][0]) / max(1, gutter[i + 1][1] - gutter[i][1])
-            for i in range(len(gutter) - 1)
-            if 0 < (gutter[i + 1][1] - gutter[i][1]) <= 4
-            and 16.0 * dpi_scale <= (gutter[i + 1][0] - gutter[i][0]) / max(1, gutter[i + 1][1] - gutter[i][1]) <= 34.0 * dpi_scale
-        ]
-        row_pitch = float(np.median(pitches)) if pitches else (27.0 * dpi_scale)
+        row_pitch = estimate_gutter_row_pitch(gutter, dpi_scale)
         next_y = int(round(last_y + row_pitch))
         # If last_y is right above the bottom-left badge and next_y has visible non-wrapped content at EOF
         if (h - int(round(172 * dpi_scale))) <= last_y <= (h - int(round(142 * dpi_scale))) and next_y <= (h - int(round(118 * dpi_scale))):
@@ -1922,25 +1977,6 @@ def locate_character_anchor_row(
     }
 
 
-def find_text_anchor_offset(img: np.ndarray, anchor_text: str, target_y: int = 309, dpi_factor: float = 1.0) -> Optional[int]:
-    """
-    Searches for anchor_text (or significant substring/token match) in img.
-    If found at row y_found, returns dy = y_found - target_y.
-    Positive dy means anchor is below target_y (viewport needs to advance/move up by dy).
-    Returns None if anchor cannot be found.
-    """
-    if not anchor_text or not anchor_text.strip() or img is None:
-        return None
-    loc = locate_character_anchor_row(img, bottom_anchor="", target_top_anchor=anchor_text.strip(), dpi_factor=dpi_factor)
-    if loc.get("found") and loc.get("target_top_row_idx") is not None:
-        k = int(loc["target_top_row_idx"])
-        v_rows = loc.get("visual_rows") or []
-        for r in v_rows:
-            if r.get("row_idx") == k:
-                return int(r["y"] - target_y)
-        return int(round(k * 27.0))
-    return None
-
 def detect_editor_first_row_y(img: np.ndarray, gutter: Optional[List[Tuple[int, int]]] = None, avg_pitch: float = 27.0) -> Tuple[float, int]:
     """
     Dynamically determines the Y coordinate of the first visible text row in the Markdown editor.
@@ -1991,17 +2027,14 @@ def detect_top_line_from_image(img: np.ndarray, target_top: Optional[int] = None
 
     gutter = correct_gutter_sequence(gutter)
 
-    pitches = []
-    for i in range(len(gutter) - 1):
-        y_curr, n_curr = gutter[i]
-        y_next, n_next = gutter[i+1]
-        line_delta = n_next - n_curr
-        if line_delta == 1 and 10 <= (y_next - y_curr) <= 35:
-            pitches.append(float(y_next - y_curr))
-        elif line_delta > 1 and 10 <= (y_next - y_curr) <= 35 * line_delta:
-            pitches.append(float(y_next - y_curr) / float(line_delta))
-
-    avg_pitch = float(np.median(pitches)) if pitches else max(16.0, 27.0 * (h / 1080.0))
+    avg_pitch = estimate_gutter_row_pitch(
+        gutter,
+        1.0,
+        min_pitch=10.0,
+        max_pitch=35.0,
+        max_dn=None,
+        default_pitch=max(16.0, 27.0 * (h / 1080.0)),
+    )
 
     top_row_y, max_top_row_y = detect_editor_first_row_y(img, gutter=gutter, avg_pitch=avg_pitch)
     doc_top_y = max(260, int(round(top_row_y - 9.0 * (h / 1080.0))))
@@ -2644,10 +2677,6 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         except Exception as e:
             print(f"[worker_scan_image] RapidOCR error: {e}")
 
-    def _clean_gutter_digits(s: str) -> str:
-        c = s.strip().replace('B', '8').replace('S', '5').replace('O', '0').replace('o', '0').replace('I', '1').replace('l', '1').replace('/', '7').replace('|', '1')
-        return re.sub(r'(\d)\s+(\d)', r'\1\2', c)
-
     # 2. Detect all gutter numbers strictly within the validated achromatic left gutter column
     raw_gutter_pairs: List[Tuple[float, int, Dict[str, Any]]] = []
     content_boxes: List[Dict[str, Any]] = []
@@ -2669,13 +2698,12 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
             continue
 
         if has_gutter_column and bx <= gx_max:
-            clean_g = _clean_gutter_digits(txt)
+            g_parsed = parse_gutter_line_number(txt)
             if (
-                clean_g.isdigit()
-                and 0 < int(clean_g) < 500000
+                g_parsed is not None
                 and _is_valid_achromatic_gutter_box(img, bx, by, bx + bw, by + bh, geom, scale_x)
             ):
-                raw_gutter_pairs.append((cy, int(clean_g), b))
+                raw_gutter_pairs.append((cy, g_parsed, b))
             elif (
                 bx < int(geom["gutter_right"])
                 and (m := re.match(r'^(\d{1,6})\s+(.+)$', txt))
@@ -2713,25 +2741,23 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                     if gx1 <= gx_max and ed_top <= gcy <= ed_bot:
                         if not _is_valid_achromatic_gutter_box(img, gx1, gy1, gx2, gy2, geom, scale_x):
                             continue
-                        clean_g = _clean_gutter_digits(text)
-                        if m_g := re.match(r'^(\d{1,6})$', clean_g):
-                            g_num = int(m_g.group(1))
-                            if 0 < g_num < 500000:
-                                if not any(abs(existing_cy - gcy) < 12.0 * scale_y for existing_cy, _, _ in raw_gutter_pairs):
-                                    raw_gutter_pairs.append((
-                                        gcy,
-                                        g_num,
-                                        {
-                                            "text": str(g_num),
-                                            "score": float(score),
-                                            "x": gx1,
-                                            "y": gy1,
-                                            "width": max(16, min(gx2, gx_max) - gx1),
-                                            "height": max(14, gy2 - gy1),
-                                            "center_y": gcy,
-                                            "center_x": (gx1 + gx2) / 2.0,
-                                        },
-                                    ))
+                        g_num = parse_gutter_line_number(text)
+                        if g_num is not None:
+                            if not any(abs(existing_cy - gcy) < 12.0 * scale_y for existing_cy, _, _ in raw_gutter_pairs):
+                                raw_gutter_pairs.append((
+                                    gcy,
+                                    g_num,
+                                    {
+                                        "text": str(g_num),
+                                        "score": float(score),
+                                        "x": gx1,
+                                        "y": gy1,
+                                        "width": max(16, min(gx2, gx_max) - gx1),
+                                        "height": max(14, gy2 - gy1),
+                                        "center_y": gcy,
+                                        "center_x": (gx1 + gx2) / 2.0,
+                                    },
+                                ))
         except Exception as e:
             print(f"[worker_scan_image] Gutter ROI scan note: {e}")
 
@@ -2767,46 +2793,20 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
 
     # 3. Deterministic Gutter Grid Solver:
     # Estimate median single-row pitch (~27.0px at 1080p) and fit RANSAC linear regression
-    default_pitch = 27.0 * scale_y
-    pitch_samples: List[float] = []
-    for i in range(len(valid_pairs) - 1):
-        dy = valid_pairs[i + 1][0] - valid_pairs[i][0]
-        dn = valid_pairs[i + 1][1] - valid_pairs[i][1]
-        if dn == 1 and (18.0 * scale_y) <= dy <= (33.5 * scale_y):
-            pitch_samples.append(float(dy))
-        elif dn > 1 and (18.0 * scale_y) <= (dy / dn) <= (32.5 * scale_y):
-            pitch_samples.append(float(dy) / float(dn))
-
-    pitch_y = float(np.median(pitch_samples)) if pitch_samples else default_pitch
+    pitch_y = estimate_gutter_row_pitch(
+        valid_pairs, scale_y, min_pitch=18.0 * scale_y, max_pitch=33.5 * scale_y, max_dn=None
+    )
 
     gutter_count = len(valid_pairs)
     all_ocr_text_low = " ".join(b.get("text", "").lower() for b in ocr_boxes)
     all_ocr_nospace = _RE_MULTI_SPACE.sub("", all_ocr_text_low)
     has_auth_overlay = any(
         kw in all_ocr_text_low or kw.replace(" ", "") in all_ocr_nospace
-        for kw in ("enter your pin", "managed by your organization", "forgot your pin", "need to change it")
+        for kw in _AUTH_OVERLAY_KEYWORDS
     )
     invalid_editor_frame = bool(gutter_count == 0 and (mean_lum > 85.0 or has_auth_overlay))
     if invalid_editor_frame:
-        return {
-            "top_line": 0,
-            "bottom_line": 0,
-            "gutter_count": 0,
-            "mean_luminance": mean_lum,
-            "invalid_editor_frame": True,
-            "viewport_hash": viewport_hash,
-            "pitch_y": round(pitch_y, 3),
-            "lines": [],
-            "image_width": w,
-            "image_height": h,
-            "bounding_boxes": {
-                "first_line": {},
-                "last_line": {},
-                "wrapped_lines": [],
-                "line_boxes": {},
-                "gutter_boxes": {},
-            },
-        }
+        return _empty_invalid_scan_result(mean_lum, viewport_hash, pitch_y, w, h)
 
     leading_wrapped_continuation: Optional[Dict[str, Any]] = None
     bottom_wrapped_extra_rows: int = 0
@@ -2849,6 +2849,55 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                             r_conf = rec_c
         return g_ink, c_ink, r_txt, r_conf
 
+    def _resolve_wrapped_edges(
+        first_cy: float,
+        first_ln: int,
+        last_cy: float,
+        last_ln: int,
+        stop_on_below_gutter: bool = True,
+    ) -> Tuple[int, int, Optional[Dict[str, Any]], int, int]:
+        """Resolves top_line, bottom_line, and wrapped continuation rows above first_cy / below last_cy."""
+        min_center_y = 300.0 * scale_y
+        max_center_y = min(940.0 * scale_y, float(h) - 140.0 * scale_y)
+        rows_above = max(0, int(np.floor((first_cy - min_center_y) / pitch_y + 0.18)))
+        above_wrapped_texts: List[str] = []
+        above_wrapped_count = 0
+        for step_up in range(rows_above, 0, -1):
+            g_ink_u, c_ink_u, txt_u, _ = _inspect_row_ink(first_cy - step_up * pitch_y)
+            if g_ink_u < 8 and c_ink_u >= 10:
+                above_wrapped_count += 1
+                if txt_u:
+                    above_wrapped_texts.append(txt_u)
+
+        lead_wrap: Optional[Dict[str, Any]] = None
+        if above_wrapped_count > 0 and above_wrapped_count >= rows_above - 1:
+            resolved_top = first_ln
+            if above_wrapped_texts:
+                lead_wrap = {
+                    "line_number": max(1, first_ln - 1),
+                    "text": join_wrapped_row_slices(above_wrapped_texts),
+                    "rows_count": rows_above,
+                    "y_top": max(0, int(round(first_cy - rows_above * pitch_y - 0.42 * pitch_y))),
+                    "y_bottom": max(0, int(round(first_cy - 0.42 * pitch_y))),
+                }
+        else:
+            resolved_top = max(1, first_ln - rows_above)
+
+        rows_below = max(0, int(np.floor((max_center_y - last_cy) / pitch_y + 0.18)))
+        below_wrapped_count = 0
+        for step_dn in range(1, rows_below + 1):
+            g_ink_d, c_ink_d, _, _ = _inspect_row_ink(last_cy + step_dn * pitch_y)
+            if g_ink_d < 8 and c_ink_d >= 10:
+                below_wrapped_count += 1
+            elif stop_on_below_gutter and g_ink_d >= 12:
+                break
+
+        if below_wrapped_count > 0:
+            resolved_bot = max(resolved_top, last_ln + max(0, rows_below - below_wrapped_count))
+        else:
+            resolved_bot = max(resolved_top, last_ln + rows_below)
+        return resolved_top, resolved_bot, lead_wrap, below_wrapped_count, rows_below
+
     if len(valid_pairs) >= 2:
         # Map each detected gutter number to its visual row offset v_i (accounting for multi-row wrapped lines where dy > 1.5 * pitch_y)
         v_offsets = [0]
@@ -2886,59 +2935,17 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         else:
             y_v0 = float(valid_pairs[0][0])
 
-        # Determine top_ln and bot_ln strictly within valid line-center viewport bounds [min_center_y, max_center_y]
-        min_center_y = 300.0 * scale_y
-        max_center_y = min(940.0 * scale_y, float(h) - 140.0 * scale_y)
-
         first_ln = valid_pairs[0][1]
         first_cy = y_v0
-        rows_above = max(0, int(np.floor((first_cy - min_center_y) / pitch_y + 0.18)))
-
-        # Check if rows above first_cy are blank-gutter wrapped continuation rows of (first_ln - 1)
-        above_wrapped_texts: List[str] = []
-        above_wrapped_count = 0
-        if rows_above > 0:
-            for step_up in range(rows_above, 0, -1):
-                yc_up = first_cy - step_up * pitch_y
-                g_ink_u, c_ink_u, txt_u, _ = _inspect_row_ink(yc_up)
-                if g_ink_u < 8 and c_ink_u >= 10:
-                    above_wrapped_count += 1
-                    if txt_u:
-                        above_wrapped_texts.append(txt_u)
-
-        if above_wrapped_count > 0 and above_wrapped_count >= rows_above - 1:
-            top_line = first_ln
-            if above_wrapped_texts:
-                leading_wrapped_continuation = {
-                    "line_number": max(1, first_ln - 1),
-                    "text": join_wrapped_row_slices(above_wrapped_texts),
-                    "rows_count": rows_above,
-                    "y_top": max(0, int(round(first_cy - rows_above * pitch_y - 0.42 * pitch_y))),
-                    "y_bottom": max(0, int(round(first_cy - 0.42 * pitch_y))),
-                }
-        else:
-            top_line = max(1, first_ln - rows_above)
-
         last_ln = valid_pairs[-1][1]
         last_cy = y_v0 + v_offsets[-1] * pitch_y
-        rows_below = max(0, int(np.floor((max_center_y - last_cy) / pitch_y + 0.18)))
-
-        # Check if rows below last_cy are blank-gutter wrapped continuation rows of last_ln
-        below_wrapped_count = 0
-        if rows_below > 0:
-            for step_dn in range(1, rows_below + 1):
-                yc_dn = last_cy + step_dn * pitch_y
-                g_ink_d, c_ink_d, _, _ = _inspect_row_ink(yc_dn)
-                if g_ink_d < 8 and c_ink_d >= 10:
-                    below_wrapped_count += 1
-                elif g_ink_d >= 12:
-                    break
-
-        if below_wrapped_count > 0:
-            bottom_wrapped_extra_rows = below_wrapped_count
-            bottom_line = max(top_line, last_ln + max(0, rows_below - below_wrapped_count))
-        else:
-            bottom_line = max(top_line, last_ln + rows_below)
+        (
+            top_line,
+            bottom_line,
+            leading_wrapped_continuation,
+            bottom_wrapped_extra_rows,
+            rows_below,
+        ) = _resolve_wrapped_edges(first_cy, first_ln, last_cy, last_ln, stop_on_below_gutter=True)
 
         # Check if the final EOF row (e.g. '---' after blank line / CODESCAN_FILE_END) sits at last_cy + pitch_y
         # with its left gutter number occluded by the bottom-left [Cloud-Check] / [Offline] badge
@@ -3036,43 +3043,13 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                     y_centers[ln] = ya + (ln - ln_a) * pitch_y
     elif len(valid_pairs) == 1:
         y0_pt, ln0_pt, _ = valid_pairs[0]
-        min_center_y = 300.0 * scale_y
-        max_center_y = min(940.0 * scale_y, float(h) - 140.0 * scale_y)
-        rows_above = max(0, int(np.floor((y0_pt - min_center_y) / pitch_y + 0.18)))
-        above_wrapped_texts = []
-        above_wrapped_count = 0
-        if rows_above > 0:
-            for step_up in range(rows_above, 0, -1):
-                g_ink_u, c_ink_u, txt_u, _ = _inspect_row_ink(y0_pt - step_up * pitch_y)
-                if g_ink_u < 8 and c_ink_u >= 10:
-                    above_wrapped_count += 1
-                    if txt_u:
-                        above_wrapped_texts.append(txt_u)
-        if above_wrapped_count > 0 and above_wrapped_count >= rows_above - 1:
-            top_line = ln0_pt
-            if above_wrapped_texts:
-                leading_wrapped_continuation = {
-                    "line_number": max(1, ln0_pt - 1),
-                    "text": join_wrapped_row_slices(above_wrapped_texts),
-                    "rows_count": rows_above,
-                    "y_top": max(0, int(round(y0_pt - rows_above * pitch_y - 0.42 * pitch_y))),
-                    "y_bottom": max(0, int(round(y0_pt - 0.42 * pitch_y))),
-                }
-        else:
-            top_line = max(1, ln0_pt - rows_above)
-
-        rows_below = max(0, int(np.floor((max_center_y - y0_pt) / pitch_y + 0.18)))
-        below_wrapped_count = 0
-        if rows_below > 0:
-            for step_dn in range(1, rows_below + 1):
-                g_ink_d, c_ink_d, _, _ = _inspect_row_ink(y0_pt + step_dn * pitch_y)
-                if g_ink_d < 8 and c_ink_d >= 10:
-                    below_wrapped_count += 1
-        if below_wrapped_count > 0:
-            bottom_wrapped_extra_rows = below_wrapped_count
-            bottom_line = max(top_line, ln0_pt + max(0, rows_below - below_wrapped_count))
-        else:
-            bottom_line = max(top_line, ln0_pt + rows_below)
+        (
+            top_line,
+            bottom_line,
+            leading_wrapped_continuation,
+            bottom_wrapped_extra_rows,
+            _,
+        ) = _resolve_wrapped_edges(y0_pt, ln0_pt, y0_pt, ln0_pt, stop_on_below_gutter=False)
         y_0 = y0_pt - (ln0_pt - top_line) * pitch_y
         y_centers = {ln: y_0 + (ln - top_line) * pitch_y for ln in range(top_line, bottom_line + 1)}
     else:
@@ -3088,27 +3065,9 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
             nospace_wrap = _RE_MULTI_SPACE.sub("", low_wrap)
             if any(
                 kw in low_wrap or kw.replace(" ", "") in nospace_wrap
-                for kw in ("enter your pin", "managed by your organization", "forgot your pin", "need to change it")
+                for kw in _AUTH_OVERLAY_KEYWORDS
             ):
-                return {
-                    "top_line": 0,
-                    "bottom_line": 0,
-                    "gutter_count": 0,
-                    "mean_luminance": mean_lum,
-                    "invalid_editor_frame": True,
-                    "viewport_hash": viewport_hash,
-                    "pitch_y": round(pitch_y, 3),
-                    "lines": [],
-                    "image_width": w,
-                    "image_height": h,
-                    "bounding_boxes": {
-                        "first_line": {},
-                        "last_line": {},
-                        "wrapped_lines": [],
-                        "line_boxes": {},
-                        "gutter_boxes": {},
-                    },
-                }
+                return _empty_invalid_scan_result(mean_lum, viewport_hash, pitch_y, w, h)
             character_tracking_mode = True
             is_wrapped_continuation = True
             top_line = active_ln

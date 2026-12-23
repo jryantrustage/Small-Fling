@@ -728,15 +728,6 @@ export interface DeviceInfoData {
   };
 }
 
-export interface DocumentSummary {
-  total_lines: number;
-  min_line: number;
-  max_line: number;
-  total_frames: number;
-  issue_count: number;
-  verified_overlap_lines: number;
-}
-
 export interface ProcessAttributeItem {
   name: string;
   label?: string;

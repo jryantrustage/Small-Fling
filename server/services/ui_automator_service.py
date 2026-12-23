@@ -18,11 +18,12 @@ import numpy as np
 import config
 from services.adb_service import (
     run_adb_shell, get_active_adb_serial, detect_external_display_id,
-    capture_external_screenshot, ensure_adb_keyboard_closed, auto_fix_viewport,
+    capture_external_screenshot,
     dismiss_keyboard, direct_hid_to_display, dispatch_accelerated_viewport_step,
     send_hid_keycombination,
 )
 from ocr_engine import get_rapid_ocr
+from alignment_engine import _is_bright_floating_overlay_cv
 
 
 async def get_display_dimensions(serial: str, display_id: int) -> Tuple[int, int]:
@@ -241,32 +242,30 @@ async def enable_edit_mode(serial: Optional[str] = None, display_id: Optional[in
     actions = []
 
     # 1. Capture current display screenshot to accurately inspect active mode
-    snap = await capture_external_screenshot(ser, bypass_lock=True)
+    snap, img = await _capture_decoded_frame(ser, disp_id, ensure_auth=False)
     target_coords = None
 
-    if snap:
-        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
-        if img is not None:
-            h_i, w_i = img.shape[:2]
-            scale_x = (w_i / 1920.0) if w_i > 0 else 1.0
-            scale_y = (h_i / 1080.0) if h_i > 0 else 1.0
+    if img is not None:
+        h_i, w_i = img.shape[:2]
+        scale_x = (w_i / 1920.0) if w_i > 0 else 1.0
+        scale_y = (h_i / 1080.0) if h_i > 0 else 1.0
 
-            active_button = _detect_active_toolbar_mode_button(img)
-            if active_button == "pencil":
-                actions.append("Pencil icon already active (single-pane Edit Mode verified)")
-                await dismiss_keyboard(ser, disp_id)
-                return {
-                    "success": True,
-                    "actions": actions,
-                    "target_coords": (int(1660 * scale_x), int(246 * scale_y)),
-                    "edit_mode_passed": True,
-                    "message": "Editor is already in single-pane Edit Mode ✔"
-                }
+        active_button = _detect_active_toolbar_mode_button(img)
+        if active_button == "pencil":
+            actions.append("Pencil icon already active (single-pane Edit Mode verified)")
+            await dismiss_keyboard(ser, disp_id)
+            return {
+                "success": True,
+                "actions": actions,
+                "target_coords": (int(1660 * scale_x), int(246 * scale_y)),
+                "edit_mode_passed": True,
+                "message": "Editor is already in single-pane Edit Mode ✔"
+            }
 
-            icons = locate_toolbar_icons_cv(img)
-            target_coords = icons.get("pencil")
-            if target_coords:
-                actions.append(f"Located pencil edit icon at {target_coords} via toolbar vision engine (current mode: {active_button or 'read_only'})")
+        icons = locate_toolbar_icons_cv(img)
+        target_coords = icons.get("pencil")
+        if target_coords:
+            actions.append(f"Located pencil edit icon at {target_coords} via toolbar vision engine (current mode: {active_button or 'read_only'})")
 
     # 2. UIAutomator fallback if CV locator did not find coordinates
     if not target_coords:
@@ -295,24 +294,20 @@ async def enable_edit_mode(serial: Optional[str] = None, display_id: Optional[in
     await dismiss_keyboard(ser, disp_id)
 
     # 5. Verify pencil icon is now active; retry with mouse + touch tap if needed
-    snap_verify = await capture_external_screenshot(ser, bypass_lock=True)
+    _, img_v = await _capture_decoded_frame(ser, disp_id, ensure_auth=False)
     edit_verified = False
-    if snap_verify:
-        img_v = cv2.imdecode(np.frombuffer(snap_verify, np.uint8), cv2.IMREAD_COLOR)
-        if img_v is not None:
-            edit_verified = (_detect_active_toolbar_mode_button(img_v) == "pencil")
-            if not edit_verified:
-                icons_v = locate_toolbar_icons_cv(img_v)
-                rx, ry = icons_v.get("pencil") or (x, y)
-                await run_adb_shell(f"input {disp_pfx}mouse tap {rx} {ry}; sleep 0.1; input {disp_pfx}tap {rx} {ry}", ser)
-                actions.append(f"Retried mouse+touch tap on pencil icon at ({rx}, {ry}) to enforce Edit Mode")
-                await asyncio.sleep(0.45)
-                await dismiss_keyboard(ser, disp_id)
-                snap_v2 = await capture_external_screenshot(ser, bypass_lock=True)
-                if snap_v2:
-                    img_v2 = cv2.imdecode(np.frombuffer(snap_v2, np.uint8), cv2.IMREAD_COLOR)
-                    if img_v2 is not None:
-                        edit_verified = (_detect_active_toolbar_mode_button(img_v2) == "pencil")
+    if img_v is not None:
+        edit_verified = (_detect_active_toolbar_mode_button(img_v) == "pencil")
+        if not edit_verified:
+            icons_v = locate_toolbar_icons_cv(img_v)
+            rx, ry = icons_v.get("pencil") or (x, y)
+            await run_adb_shell(f"input {disp_pfx}mouse tap {rx} {ry}; sleep 0.1; input {disp_pfx}tap {rx} {ry}", ser)
+            actions.append(f"Retried mouse+touch tap on pencil icon at ({rx}, {ry}) to enforce Edit Mode")
+            await asyncio.sleep(0.45)
+            await dismiss_keyboard(ser, disp_id)
+            _, img_v2 = await _capture_decoded_frame(ser, disp_id, ensure_auth=False)
+            if img_v2 is not None:
+                edit_verified = (_detect_active_toolbar_mode_button(img_v2) == "pencil")
 
     # 6. CRITICAL: Suppress soft keyboard if opened upon gaining editor focus
     await dismiss_keyboard(ser, disp_id)
@@ -356,29 +351,25 @@ async def select_dark_mode(serial: Optional[str] = None, display_id: Optional[in
     actions = []
 
     # 1. Grab initial frame and check if already in dark mode
-    snap = await capture_external_screenshot(ser, bypass_lock=True)
-    if snap:
-        img0 = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
-        if img0 is not None:
-            h0, w0 = img0.shape[:2]
-            body_sample = img0[int(h0 * 0.20):int(h0 * 0.80), int(w0 * 0.20):int(w0 * 0.80)]
-            init_lum = float(np.mean(cv2.cvtColor(body_sample, cv2.COLOR_BGR2GRAY)))
-            if init_lum < 65.0:
-                actions.append(f"Editor is already in Dark Mode (luminance {round(init_lum, 1)} < 65.0)")
-                return {"success": True, "actions": actions, "luminance": init_lum, "message": "Dark mode is already active ✔"}
+    _, img0 = await _capture_decoded_frame(ser, disp_id, ensure_auth=False)
+    if img0 is not None:
+        h0, w0 = img0.shape[:2]
+        body_sample = img0[int(h0 * 0.20):int(h0 * 0.80), int(w0 * 0.20):int(w0 * 0.80)]
+        init_lum = float(np.mean(cv2.cvtColor(body_sample, cv2.COLOR_BGR2GRAY)))
+        if init_lum < 65.0:
+            actions.append(f"Editor is already in Dark Mode (luminance {round(init_lum, 1)} < 65.0)")
+            return {"success": True, "actions": actions, "luminance": init_lum, "message": "Dark mode is already active ✔"}
 
     disp_w, disp_h = await get_display_dimensions(ser, disp_id)
     scale_x, scale_y = disp_w / 1920.0, disp_h / 1080.0
 
     # 2. Locate the Theme Pull-Down Anchor button in secondary toolbar
     anchor_coords = None
-    if snap:
-        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
-        if img is not None:
-            icons = locate_toolbar_icons_cv(img)
-            anchor_coords = icons.get("theme_dropdown")
-            if anchor_coords:
-                actions.append(f"Located theme pull-down anchor at {anchor_coords} via toolbar vision engine")
+    if img0 is not None:
+        icons = locate_toolbar_icons_cv(img0)
+        anchor_coords = icons.get("theme_dropdown")
+        if anchor_coords:
+            actions.append(f"Located theme pull-down anchor at {anchor_coords} via toolbar vision engine")
 
     if not anchor_coords:
         anchor_coords = (int(1825 * scale_x), int(230 * scale_y))
@@ -393,33 +384,31 @@ async def select_dark_mode(serial: Optional[str] = None, display_id: Optional[in
     await asyncio.sleep(0.35)
 
     # 5. Capture screenshot with open dropdown menu
-    menu_snap = await capture_external_screenshot(ser, bypass_lock=True)
+    _, menu_img = await _capture_decoded_frame(ser, disp_id, ensure_auth=False)
     dark_mode_coords = None
 
-    if menu_snap:
-        menu_img = cv2.imdecode(np.frombuffer(menu_snap, np.uint8), cv2.IMREAD_COLOR)
-        if menu_img is not None:
-            mh, mw = menu_img.shape[:2]
-            # Crop the dropdown menu area below the anchor button
-            y1_d = max(0, ay - 10)
-            y2_d = min(mh, ay + 200)
-            x1_d = max(0, ax - 300)
-            x2_d = min(mw, ax + 50)
-            menu_crop = menu_img[y1_d:y2_d, x1_d:x2_d]
+    if menu_img is not None:
+        mh, mw = menu_img.shape[:2]
+        # Crop the dropdown menu area below the anchor button
+        y1_d = max(0, ay - 10)
+        y2_d = min(mh, ay + 200)
+        x1_d = max(0, ax - 300)
+        x2_d = min(mw, ax + 50)
+        menu_crop = menu_img[y1_d:y2_d, x1_d:x2_d]
 
-            # Fast OCR on the dropdown crop (offloaded from asyncio event loop)
-            ocr = get_rapid_ocr()
-            if ocr and menu_crop.size > 0:
-                ocr_results, _ = await asyncio.to_thread(ocr, menu_crop)
-                if ocr_results:
-                    for box, txt, score in ocr_results:
-                        t_clean = txt.lower()
-                        if "dark" in t_clean or ("mode" in t_clean and "light" not in t_clean):
-                            cx = int(sum(pt[0] for pt in box) / 4)
-                            cy = int(sum(pt[1] for pt in box) / 4)
-                            dark_mode_coords = (x1_d + cx, y1_d + cy)
-                            actions.append(f"Located 'Dark Mode' item via OCR at {dark_mode_coords} ('{txt}')")
-                            break
+        # Fast OCR on the dropdown crop (offloaded from asyncio event loop)
+        ocr = get_rapid_ocr()
+        if ocr and menu_crop.size > 0:
+            ocr_results, _ = await asyncio.to_thread(ocr, menu_crop)
+            if ocr_results:
+                for box, txt, score in ocr_results:
+                    t_clean = txt.lower()
+                    if "dark" in t_clean or ("mode" in t_clean and "light" not in t_clean):
+                        cx = int(sum(pt[0] for pt in box) / 4)
+                        cy = int(sum(pt[1] for pt in box) / 4)
+                        dark_mode_coords = (x1_d + cx, y1_d + cy)
+                        actions.append(f"Located 'Dark Mode' item via OCR at {dark_mode_coords} ('{txt}')")
+                        break
 
     # 6. Fallback coordinates for Dark Mode menu item if OCR didn't hit (Row 1 of popup menu relative to anchor)
     if not dark_mode_coords:
@@ -435,14 +424,12 @@ async def select_dark_mode(serial: Optional[str] = None, display_id: Optional[in
 
     # 8. Settle and verify screen luminance
     await asyncio.sleep(0.4)
-    final_snap = await capture_external_screenshot(ser, bypass_lock=True)
+    _, final_img = await _capture_decoded_frame(ser, disp_id, ensure_auth=False)
     final_lum = 100.0
-    if final_snap:
-        final_img = cv2.imdecode(np.frombuffer(final_snap, np.uint8), cv2.IMREAD_COLOR)
-        if final_img is not None:
-            fh, fw = final_img.shape[:2]
-            body_sample = final_img[int(fh * 0.20):int(fh * 0.80), int(fw * 0.20):int(fw * 0.80)]
-            final_lum = float(np.mean(cv2.cvtColor(body_sample, cv2.COLOR_BGR2GRAY)))
+    if final_img is not None:
+        fh, fw = final_img.shape[:2]
+        body_sample = final_img[int(fh * 0.20):int(fh * 0.80), int(fw * 0.20):int(fw * 0.80)]
+        final_lum = float(np.mean(cv2.cvtColor(body_sample, cv2.COLOR_BGR2GRAY)))
 
     is_dark = final_lum < 55.0
     actions.append(f"Post-selection editor luminance: {round(final_lum, 1)} (< 55.0 indicates Dark Mode)")
@@ -497,23 +484,21 @@ async def prepare_markdown_editor_window(
 
     # 0b. Guard: NEVER blindly tap toolbar/Pencil/DarkMode icons if Teams is still on a folder list!
     if "mock" not in str(ser).lower():
-        snap_pre = await capture_external_screenshot(ser, bypass_lock=True)
-        if snap_pre:
-            img_pre = cv2.imdecode(np.frombuffer(snap_pre, np.uint8), cv2.IMREAD_COLOR)
-            if img_pre is not None:
-                f_pre = await asyncio.to_thread(scan_folder_markdown_files_cv, img_pre)
-                if f_pre.get("is_folder_view"):
-                    actions.append("[Editor Prep] Aborted — Teams is still on the folder list (not in Markdown Editor)")
-                    return {
-                        "success": False,
-                        "status": "still_on_folder_view",
-                        "maximized": False,
-                        "edit_mode": False,
-                        "dark_mode": False,
-                        "file_name": "",
-                        "actions": actions,
-                        "message": "Teams is still showing the folder list; refusing to tap toolbar icons on folder view.",
-                    }
+        _, img_pre = await _capture_decoded_frame(ser, disp_id, ensure_auth=False)
+        if img_pre is not None:
+            f_pre = await asyncio.to_thread(scan_folder_markdown_files_cv, img_pre)
+            if f_pre.get("is_folder_view"):
+                actions.append("[Editor Prep] Aborted — Teams is still on the folder list (not in Markdown Editor)")
+                return {
+                    "success": False,
+                    "status": "still_on_folder_view",
+                    "maximized": False,
+                    "edit_mode": False,
+                    "dark_mode": False,
+                    "file_name": "",
+                    "actions": actions,
+                    "message": "Teams is still showing the folder list; refusing to tap toolbar icons on folder view.",
+                }
 
     # 1. Maximize floating markdown editor window ONCE if in freeform mode
     max_res = await maximize_floating_markdown_window(serial=ser, display_id=disp_id)
@@ -526,10 +511,7 @@ async def prepare_markdown_editor_window(
     if "mock" not in str(ser).lower():
         ocr_inst = get_rapid_ocr()
         for _wait_idx in range(6):
-            snap_chk = await capture_external_screenshot(ser, bypass_lock=True)
-            if not snap_chk:
-                break
-            img_chk = cv2.imdecode(np.frombuffer(snap_chk, np.uint8), cv2.IMREAD_COLOR)
+            _, img_chk = await _capture_decoded_frame(ser, disp_id, ensure_auth=False)
             if img_chk is None:
                 break
 
@@ -609,6 +591,25 @@ async def prepare_markdown_editor_window(
     }
 
 
+def _empty_folder_scan() -> Dict[str, Any]:
+    return {
+        "is_folder_view": False,
+        "is_subfolder_container": False,
+        "is_tech_stack_subfolder": False,
+        "folder_name": "",
+        "parent_bundle_name": "",
+        "tech_stack_folder": "",
+        "files": [],
+        "map_file": None,
+        "map_files": [],
+        "subfolders": [],
+        "part_files": [],
+        "predetermined_parts": [],
+        "available_parts": [],
+        "total_parts": 0,
+    }
+
+
 def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
     """
     Analyzes a Teams / OneDrive folder files list screenshot and extracts:
@@ -630,22 +631,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
         is_likely_tech_stack_folder_name,
     )
     if img is None or img.size == 0:
-        return {
-            "is_folder_view": False,
-            "is_subfolder_container": False,
-            "is_tech_stack_subfolder": False,
-            "folder_name": "",
-            "parent_bundle_name": "",
-            "tech_stack_folder": "",
-            "files": [],
-            "map_file": None,
-            "map_files": [],
-            "subfolders": [],
-            "part_files": [],
-            "predetermined_parts": [],
-            "available_parts": [],
-            "total_parts": 0,
-        }
+        return _empty_folder_scan()
 
     h, w = img.shape[:2]
     scale_x = w / 1920.0
@@ -654,45 +640,12 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
     # Reject screenshots with a bright floating editor/preview window overlaying the dark Teams folder view
     # (e.g. while Teams briefly opens a file in a floating white window over the folder list).
     # Without this guard, OCR merges background folder rows + floating editor text into duplicate/phantom parts.
-    try:
-        gray_chk = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-        y_m1, y_m2 = int(h * 0.28), int(h * 0.78)
-        left_m = gray_chk[y_m1:y_m2, :max(10, int(w * 0.14))]
-        right_m = gray_chk[y_m1:y_m2, max(0, int(w * 0.86)):]
-        center_m = gray_chk[y_m1:y_m2, int(w * 0.22):int(w * 0.78)]
-        if left_m.size > 0 and right_m.size > 0 and center_m.size > 0:
-            lum_l = float(np.mean(left_m))
-            lum_r = float(np.mean(right_m))
-            lum_c = float(np.mean(center_m))
-            bright_frac = float(np.mean(center_m > 180))
-            if lum_l < 55.0 and lum_r < 55.0 and (lum_c > 125.0 or bright_frac > 0.25):
-                return {
-                    "is_folder_view": False,
-                    "folder_name": "",
-                    "files": [],
-                    "map_file": None,
-                    "map_files": [],
-                    "part_files": [],
-                    "predetermined_parts": [],
-                    "available_parts": [],
-                    "total_parts": 0,
-                }
-    except Exception:
-        pass
+    if _is_bright_floating_overlay_cv(img):
+        return _empty_folder_scan()
 
     ocr = get_rapid_ocr()
     if ocr is None:
-        return {
-            "is_folder_view": False,
-            "folder_name": "",
-            "files": [],
-            "map_file": None,
-            "map_files": [],
-            "part_files": [],
-            "predetermined_parts": [],
-            "available_parts": [],
-            "total_parts": 0,
-        }
+        return _empty_folder_scan()
 
     # Crop folder header + file list region down to y=1025 so bottom row (e.g. Row 9 part1.md) is never clipped
     y1_c = int(95 * scale_y)
@@ -722,22 +675,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                 any(k in t_low for k in ("h1", "</>", "b i s"))
                 or (by1_chk < int(190 * scale_y) and (t_low.endswith(".md") or ".md " in t_low))
             ):
-                return {
-                    "is_folder_view": False,
-                    "is_subfolder_container": False,
-                    "is_tech_stack_subfolder": False,
-                    "folder_name": "",
-                    "parent_bundle_name": "",
-                    "tech_stack_folder": "",
-                    "files": [],
-                    "map_file": None,
-                    "map_files": [],
-                    "subfolders": [],
-                    "part_files": [],
-                    "predetermined_parts": [],
-                    "available_parts": [],
-                    "total_parts": 0,
-                }
+                return _empty_folder_scan()
             if any(
                 k in t_low
                 for k in (
@@ -753,22 +691,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                     "part size:",
                 )
             ):
-                return {
-                    "is_folder_view": False,
-                    "is_subfolder_container": False,
-                    "is_tech_stack_subfolder": False,
-                    "folder_name": "",
-                    "parent_bundle_name": "",
-                    "tech_stack_folder": "",
-                    "files": [],
-                    "map_file": None,
-                    "map_files": [],
-                    "subfolders": [],
-                    "part_files": [],
-                    "predetermined_parts": [],
-                    "available_parts": [],
-                    "total_parts": 0,
-                }
+                return _empty_folder_scan()
 
         tokens = []
         for box, txt, score in res:
@@ -1151,6 +1074,186 @@ async def _ensure_teams_authenticated_if_needed(
     return snap_bytes
 
 
+async def _capture_decoded_frame(
+    serial: str,
+    disp_id: Optional[int] = None,
+    actions: Optional[List[str]] = None,
+    ensure_auth: bool = True,
+) -> Tuple[Optional[bytes], Optional[np.ndarray]]:
+    """Captures an external display screenshot, optionally handles Teams PIN/fingerprint auth, and decodes BGR ndarray."""
+    snap = await capture_external_screenshot(serial, bypass_lock=True)
+    if ensure_auth and snap:
+        snap = await _ensure_teams_authenticated_if_needed(serial, disp_id, snap, actions)
+    if not snap:
+        return None, None
+    img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+    return snap, img
+
+
+def _get_bundle_part_progress_sets(eff_prefix: str, bundle_id: str = "") -> Tuple[set, set]:
+    """Classifies SQLite project rows for a bundle into (completed_part_nums, paused_part_nums)."""
+    import db
+    from services import state
+    completed_nums: set = set()
+    paused_nums: set = set()
+    try:
+        pref8 = (eff_prefix or "")[:8].lower()
+        for p_row in db.get_projects():
+            p_bid = str(p_row.get("bundle_id") or "")
+            p_bname = str(p_row.get("bundle_name") or "")
+            p_num = int(p_row.get("part_number") or 0)
+            p_tot = int(p_row.get("target_total_lines") or 0)
+            p_cnt = max(int(p_row.get("max_line") or 0), int(p_row.get("line_count") or 0))
+            p_st = str(p_row.get("status") or "").lower()
+            if p_num <= 0:
+                continue
+            matches = bool(
+                (bundle_id and p_bid == bundle_id)
+                or state._identifiers_match_same_bundle(eff_prefix, p_bname or p_bid)
+                or (pref8 and p_bname and p_bname[:8].lower() == pref8)
+            )
+            if not matches:
+                continue
+            if (p_tot > 0 and p_cnt >= p_tot - 4) or (p_st == "completed" and p_tot <= 0 and p_cnt > 0):
+                completed_nums.add(p_num)
+            elif p_cnt > 0 or p_tot > 0:
+                paused_nums.add(p_num)
+    except Exception:
+        pass
+    return completed_nums, paused_nums
+
+
+async def _ensure_in_tech_stack_subfolder(
+    serial: str,
+    disp_id: Optional[int],
+    folder_scan: Dict[str, Any],
+    target_stack: str,
+    actions: List[str],
+    *,
+    log_prefix: str = "",
+    allow_fallback_first: bool = False,
+    focus_before_tap: bool = False,
+    bundle_label: str = "",
+) -> Tuple[Dict[str, Any], str]:
+    """
+    Ensures Teams OneDrive is inside `target_stack` subfolder (stepping UP from a sibling
+    tech-stack folder if needed, then tapping the target subfolder and rescanning).
+    Returns `(updated_folder_scan, entered_stack_name)`.
+    """
+    from alignment_engine import normalize_folder_match_key
+
+    target_key = normalize_folder_match_key(target_stack)
+    if not target_key and not allow_fallback_first:
+        return folder_scan, ""
+
+    disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
+    cur_folder_key = normalize_folder_match_key(
+        folder_scan.get("tech_stack_folder") or folder_scan.get("folder_name") or ""
+    )
+    needs_nav = bool(
+        folder_scan.get("is_subfolder_container")
+        or (target_key and cur_folder_key and cur_folder_key != target_key)
+    )
+    if not needs_nav:
+        return folder_scan, target_stack
+
+    if not folder_scan.get("is_subfolder_container") and target_key and cur_folder_key != target_key:
+        up_res = await navigate_up_one_teams_folder(serial=serial, display_id=disp_id, actions=actions)
+        if up_res.get("folder_scan"):
+            folder_scan = up_res["folder_scan"]
+
+    subfolders = list(folder_scan.get("subfolders") or [])
+    sub_match = (
+        next((sf for sf in subfolders if normalize_folder_match_key(sf.get("name")) == target_key), None)
+        if target_key
+        else None
+    )
+    if sub_match is None and allow_fallback_first and subfolders:
+        tech_sfs = [sf for sf in subfolders if sf.get("is_tech_stack")]
+        sub_match = tech_sfs[0] if tech_sfs else subfolders[0]
+
+    chosen_name = str((sub_match or {}).get("name") or target_stack or "").strip()
+    entered_stack = False
+    if sub_match and sub_match.get("tap_coords"):
+        sx, sy = int(sub_match["tap_coords"][0]), int(sub_match["tap_coords"][1])
+        if focus_before_tap:
+            await direct_hid_to_display(serial, target_mode="desktop", ext_display_id=disp_id, focus_coords=[sx, sy])
+        await run_adb_shell(f"input {disp_pfx}tap {sx} {sy}", serial, timeout=2.5)
+        if bundle_label:
+            actions.append(f"{log_prefix}Selected tech-stack subfolder '{chosen_name}' at ({sx}, {sy}) inside '{bundle_label}'")
+        else:
+            actions.append(f"{log_prefix}Entered tech-stack subfolder '{chosen_name}' at ({sx}, {sy})")
+        await asyncio.sleep(1.45)
+        entered_stack = True
+    elif target_stack:
+        tap_sf = await _find_and_tap_text_on_desktop(
+            serial=serial,
+            disp_id=disp_id,
+            target_label=target_stack,
+            actions=actions,
+            exclude_header_band=True,
+            max_scrolls=2,
+        )
+        entered_stack = bool(tap_sf.get("found"))
+
+    if entered_stack:
+        _, img_st = await _capture_decoded_frame(serial, disp_id, actions, ensure_auth=True)
+        if img_st is not None:
+            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_st)
+    return folder_scan, (chosen_name if entered_stack else "")
+
+
+async def _scroll_folder_until_match(
+    serial: str,
+    disp_id: Optional[int],
+    matcher_fn,
+    actions: List[str],
+    max_down: int = 4,
+    max_up: int = 6,
+    *,
+    initial_part_sig: Optional[Tuple[int, ...]] = None,
+    stall_limit: int = 0,
+    on_scan=None,
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]], str]:
+    """Swipes down up to `max_down` times then up up to `max_up` times, rescanning until `matcher_fn(scan)` matches."""
+    disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
+    scroll_plan = (
+        [("down", "600 780 600 300 280")] * max(0, max_down)
+        + [("up", "600 300 600 820 260")] * max(0, max_up)
+    )
+    prev_sig = initial_part_sig
+    same_dir_stalls = 0
+    last_dir = ""
+    for s_dir, coords in scroll_plan:
+        if stall_limit > 0:
+            if s_dir != last_dir:
+                same_dir_stalls = 0
+                last_dir = s_dir
+            elif same_dir_stalls >= stall_limit:
+                continue
+        await run_adb_shell(f"input {disp_pfx}swipe {coords} >/dev/null 2>&1", serial, timeout=2.5)
+        await asyncio.sleep(0.75)
+        _, img_sc = await _capture_decoded_frame(serial, disp_id, actions, ensure_auth=True)
+        if img_sc is None:
+            continue
+        sc_res = await asyncio.to_thread(scan_folder_markdown_files_cv, img_sc)
+        if stall_limit > 0:
+            sc_files = list(sc_res.get("files") or [])
+            if sc_files:
+                cur_sig = tuple(sorted(int(f.get("part_number") or 0) for f in sc_files))
+                if cur_sig == prev_sig:
+                    same_dir_stalls += 1
+                else:
+                    same_dir_stalls = 0
+                    prev_sig = cur_sig
+        if on_scan is not None:
+            on_scan(sc_res)
+        matches = matcher_fn(sc_res)
+        if matches:
+            return matches, sc_res, s_dir
+    return [], None, ""
+
+
 async def exit_markdown_to_folder_list(
     serial: Optional[str] = None,
     display_id: Optional[int] = None
@@ -1172,29 +1275,24 @@ async def exit_markdown_to_folder_list(
     await dismiss_keyboard(ser, disp_id)
     await resolve_and_dismiss_mini_modals(serial=ser, display_id=disp_id, caller_node="exit_markdown_to_folder")
 
-    snap = await capture_external_screenshot(ser, bypass_lock=True)
-    snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, actions)
-    if snap:
-        img0 = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
-        if img0 is not None:
-            initial_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img0)
-            if initial_scan.get("is_folder_view") and len(initial_scan.get("files", [])) >= 2:
-                actions.append("Already on Teams folder files list view")
-                return {
-                    "success": True,
-                    "already_in_folder": True,
-                    "folder_scan": initial_scan,
-                    "actions": actions
-                }
+    snap, img = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
+    if img is not None:
+        initial_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
+        if initial_scan.get("is_folder_view") and len(initial_scan.get("files", [])) >= 2:
+            actions.append("Already on Teams folder files list view")
+            return {
+                "success": True,
+                "already_in_folder": True,
+                "folder_scan": initial_scan,
+                "actions": actions
+            }
 
     # Determine Back Arrow ('<-') coordinates depending on whether editor is fullscreen or floating
-    from services.adb_service import is_editor_full_screen
     from alignment_engine import detect_teams_markdown_alignment
     fs_status = await is_editor_full_screen(ser, disp_id, image_bytes=snap)
     disp_w, disp_h = await get_display_dimensions(ser, disp_id)
     scale_x, scale_y = disp_w / 1920.0, disp_h / 1080.0
 
-    img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR) if snap else None
     img_h, img_w = img.shape[:2] if img is not None else (disp_h, disp_w)
     coord_sx = (disp_w / float(img_w)) if img_w > 0 else 1.0
     coord_sy = (disp_h / float(img_h)) if img_h > 0 else 1.0
@@ -1241,25 +1339,19 @@ async def exit_markdown_to_folder_list(
     actions.append(f"Tapped Back Arrow ('<-') at ({back_x}, {back_y}) on display #{disp_id} to exit markdown view")
     await asyncio.sleep(1.35)
 
-    snap_after = await capture_external_screenshot(ser, bypass_lock=True)
-    snap_after = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_after, actions)
+    snap_after, img_after = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
     folder_scan: Dict[str, Any] = {"is_folder_view": False, "files": []}
-    if snap_after:
-        img_after = cv2.imdecode(np.frombuffer(snap_after, np.uint8), cv2.IMREAD_COLOR)
-        if img_after is not None:
-            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_after)
+    if img_after is not None:
+        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_after)
 
     if not folder_scan.get("is_folder_view"):
         # Retry with mouse tap on Back Arrow
         await run_adb_shell(f"input {disp_pfx}mouse tap {back_x} {back_y}", ser, timeout=2.5)
         actions.append(f"Retried mouse tap on Back Arrow ('<-') at ({back_x}, {back_y})")
         await asyncio.sleep(1.35)
-        snap_retry = await capture_external_screenshot(ser, bypass_lock=True)
-        snap_retry = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_retry, actions)
-        if snap_retry:
-            img_retry = cv2.imdecode(np.frombuffer(snap_retry, np.uint8), cv2.IMREAD_COLOR)
-            if img_retry is not None:
-                folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_retry)
+        _, img_retry = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
+        if img_retry is not None:
+            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_retry)
 
     # Save folder manifest screenshot for diagnostics & bundle tracking
     if folder_scan.get("is_folder_view") and (snap_after or snap):
@@ -1299,42 +1391,33 @@ async def navigate_up_one_teams_folder(
     disp_id = display_id or await detect_external_display_id(ser)
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
 
-    snap_before = await capture_external_screenshot(ser, bypass_lock=True)
-    snap_before = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_before, act_log)
+    _, img_b = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
     prev_folder_key = ""
     back_x, back_y = 48, 148
-    if snap_before:
-        img_b = cv2.imdecode(np.frombuffer(snap_before, np.uint8), cv2.IMREAD_COLOR)
-        if img_b is not None:
-            hb, wb = img_b.shape[:2]
-            back_x, back_y = int(round(wb * 0.038)), int(round(hb * 0.145))
-            prev_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_b)
-            prev_folder_key = normalize_folder_match_key(prev_scan.get("folder_name") or "")
+    if img_b is not None:
+        hb, wb = img_b.shape[:2]
+        back_x, back_y = int(round(wb * 0.038)), int(round(hb * 0.145))
+        prev_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_b)
+        prev_folder_key = normalize_folder_match_key(prev_scan.get("folder_name") or "")
 
     await run_adb_shell(f"input {disp_pfx}tap {back_x} {back_y}", ser, timeout=2.5)
     act_log.append(f"Tapped folder Back Arrow ('<-') at ({back_x}, {back_y}) to navigate UP one folder")
     await asyncio.sleep(1.35)
 
-    snap_after = await capture_external_screenshot(ser, bypass_lock=True)
-    snap_after = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_after, act_log)
+    _, img_a = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
     folder_scan: Dict[str, Any] = {}
-    if snap_after:
-        img_a = cv2.imdecode(np.frombuffer(snap_after, np.uint8), cv2.IMREAD_COLOR)
-        if img_a is not None:
-            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_a)
+    if img_a is not None:
+        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_a)
 
     new_folder_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
     if prev_folder_key and new_folder_key == prev_folder_key:
         await run_adb_shell(f"input {disp_pfx}mouse tap {back_x} {back_y}", ser, timeout=2.5)
         act_log.append(f"Retried mouse tap on folder Back Arrow ('<-') at ({back_x}, {back_y})")
         await asyncio.sleep(1.35)
-        snap_retry = await capture_external_screenshot(ser, bypass_lock=True)
-        snap_retry = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_retry, act_log)
-        if snap_retry:
-            img_r = cv2.imdecode(np.frombuffer(snap_retry, np.uint8), cv2.IMREAD_COLOR)
-            if img_r is not None:
-                folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_r)
-                new_folder_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
+        _, img_r = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
+        if img_r is not None:
+            folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_r)
+            new_folder_key = normalize_folder_match_key(folder_scan.get("folder_name") or "")
 
     changed = bool((new_folder_key and new_folder_key != prev_folder_key) or folder_scan.get("is_subfolder_container"))
     return {
@@ -1390,11 +1473,7 @@ async def _scan_all_markdown_files_in_current_folder(
         await run_adb_shell(f"input {disp_pfx}swipe 600 780 600 300 280 >/dev/null 2>&1", serial, timeout=2.5)
         scrolled_down_steps += 1
         await asyncio.sleep(0.75)
-        snap = await capture_external_screenshot(serial, bypass_lock=True)
-        snap = await _ensure_teams_authenticated_if_needed(serial, disp_id, snap, act_log)
-        if not snap:
-            break
-        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+        _, img = await _capture_decoded_frame(serial, disp_id, act_log, ensure_auth=True)
         if img is None:
             break
         sc = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
@@ -1421,10 +1500,7 @@ async def _scan_all_markdown_files_in_current_folder(
     for _ in range(scrolled_down_steps + 2):
         await run_adb_shell(f"input {disp_pfx}swipe 600 300 600 820 260 >/dev/null 2>&1", serial, timeout=2.5)
         await asyncio.sleep(0.65)
-        snap = await capture_external_screenshot(serial, bypass_lock=True)
-        if not snap:
-            break
-        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+        _, img = await _capture_decoded_frame(serial, disp_id, ensure_auth=False)
         if img is None:
             break
         sc = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
@@ -1514,6 +1590,36 @@ async def _collect_multi_stack_bundle_parts(
                 item["parent_bundle_name"] = parent_bundle_name
             collected_maps_by_key[m_key] = item
 
+    async def _collect_subfolder_parts(
+        subfolders: List[Dict[str, Any]],
+        log_kind: str,
+        override_parent_name: bool = False,
+    ) -> None:
+        nonlocal parent_bundle_name
+        for sf in subfolders:
+            sf_name = str(sf.get("name") or "").strip()
+            sf_key = normalize_folder_match_key(sf_name)
+            if not sf_key or sf_key in stacks_parts:
+                continue
+            tx, ty = int(sf["tap_coords"][0]), int(sf["tap_coords"][1])
+            await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", serial, timeout=2.5)
+            act_log.append(f"[Bundle Detect] Entered {log_kind} '{sf_name}' at ({tx}, {ty})")
+            await asyncio.sleep(1.4)
+            _, img_sf = await _capture_decoded_frame(serial, disp_id, act_log, ensure_auth=True)
+            if img_sf is not None:
+                sf_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_sf)
+                if sf_scan.get("predetermined_parts") or sf_scan.get("map_files"):
+                    sf_full = await _scan_all_markdown_files_in_current_folder(serial, disp_id, sf_scan, actions=act_log)
+                    _record_maps_from_scan(sf_full, sf_name)
+                    for pt in sf_full.get("predetermined_parts", []):
+                        pt["tech_stack_folder"] = pt.get("tech_stack_folder") or sf_name
+                    stacks_parts[sf_key] = list(sf_full.get("predetermined_parts") or [])
+                    stack_order.append(sf_name)
+                    if sf_full.get("parent_bundle_name") and (override_parent_name or not parent_bundle_name):
+                        parent_bundle_name = str(sf_full["parent_bundle_name"])
+            # Return to parent bundle folder before moving to next sibling
+            await navigate_up_one_teams_folder(serial=serial, display_id=disp_id, actions=act_log)
+
     # Case A: Starting inside a tech-stack subfolder (e.g. 'typescript-frontend')
     if scan0.get("is_tech_stack_subfolder") and (scan0.get("predetermined_parts") or scan0.get("map_files")):
         cur_stack = str(scan0.get("tech_stack_folder") or scan0.get("folder_name") or "").strip()
@@ -1537,32 +1643,7 @@ async def _collect_multi_stack_bundle_parts(
                 if sf.get("is_tech_stack") or normalize_folder_match_key(sf.get("name")) == normalize_folder_match_key(cur_stack)
             ]
             # Visit every sibling tech-stack folder not yet scanned (e.g. 'shared-config')
-            for sf in sibling_folders:
-                sf_name = str(sf.get("name") or "").strip()
-                sf_key = normalize_folder_match_key(sf_name)
-                if not sf_key or sf_key in stacks_parts:
-                    continue
-                tx, ty = int(sf["tap_coords"][0]), int(sf["tap_coords"][1])
-                await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", serial, timeout=2.5)
-                act_log.append(f"[Bundle Detect] Entered sibling tech-stack folder '{sf_name}' at ({tx}, {ty})")
-                await asyncio.sleep(1.4)
-                snap_sf = await capture_external_screenshot(serial, bypass_lock=True)
-                snap_sf = await _ensure_teams_authenticated_if_needed(serial, disp_id, snap_sf, act_log)
-                if snap_sf:
-                    img_sf = cv2.imdecode(np.frombuffer(snap_sf, np.uint8), cv2.IMREAD_COLOR)
-                    if img_sf is not None:
-                        sf_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_sf)
-                        if sf_scan.get("predetermined_parts") or sf_scan.get("map_files"):
-                            sf_full = await _scan_all_markdown_files_in_current_folder(serial, disp_id, sf_scan, actions=act_log)
-                            _record_maps_from_scan(sf_full, sf_name)
-                            for pt in sf_full.get("predetermined_parts", []):
-                                pt["tech_stack_folder"] = pt.get("tech_stack_folder") or sf_name
-                            stacks_parts[sf_key] = list(sf_full.get("predetermined_parts") or [])
-                            stack_order.append(sf_name)
-                            if not parent_bundle_name and sf_full.get("parent_bundle_name"):
-                                parent_bundle_name = str(sf_full["parent_bundle_name"])
-                # Return to parent bundle folder before moving to next sibling
-                await navigate_up_one_teams_folder(serial=serial, display_id=disp_id, actions=act_log)
+            await _collect_subfolder_parts(sibling_folders, "sibling tech-stack folder", override_parent_name=False)
         else:
             # No sibling subfolders found or already at flat level -> return full scrolled scan of current folder
             return {"is_multi_stack": False, "folder_scan": full_cur}
@@ -1573,31 +1654,7 @@ async def _collect_multi_stack_bundle_parts(
         if cand_parent_nm:
             parent_bundle_name = parent_bundle_name or cand_parent_nm
         tech_sfs = [sf for sf in scan0["subfolders"] if sf.get("is_tech_stack")] or list(scan0["subfolders"])
-        for sf in tech_sfs:
-            sf_name = str(sf.get("name") or "").strip()
-            sf_key = normalize_folder_match_key(sf_name)
-            if not sf_key or sf_key in stacks_parts:
-                continue
-            tx, ty = int(sf["tap_coords"][0]), int(sf["tap_coords"][1])
-            await run_adb_shell(f"input {disp_pfx}tap {tx} {ty}", serial, timeout=2.5)
-            act_log.append(f"[Bundle Detect] Entered tech-stack subfolder '{sf_name}' at ({tx}, {ty})")
-            await asyncio.sleep(1.4)
-            snap_sf = await capture_external_screenshot(serial, bypass_lock=True)
-            snap_sf = await _ensure_teams_authenticated_if_needed(serial, disp_id, snap_sf, act_log)
-            if snap_sf:
-                img_sf = cv2.imdecode(np.frombuffer(snap_sf, np.uint8), cv2.IMREAD_COLOR)
-                if img_sf is not None:
-                    sf_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_sf)
-                    if sf_scan.get("predetermined_parts") or sf_scan.get("map_files"):
-                        sf_full = await _scan_all_markdown_files_in_current_folder(serial, disp_id, sf_scan, actions=act_log)
-                        _record_maps_from_scan(sf_full, sf_name)
-                        for pt in sf_full.get("predetermined_parts", []):
-                            pt["tech_stack_folder"] = pt.get("tech_stack_folder") or sf_name
-                        stacks_parts[sf_key] = list(sf_full.get("predetermined_parts") or [])
-                        stack_order.append(sf_name)
-                        if sf_full.get("parent_bundle_name"):
-                            parent_bundle_name = str(sf_full["parent_bundle_name"])
-            await navigate_up_one_teams_folder(serial=serial, display_id=disp_id, actions=act_log)
+        await _collect_subfolder_parts(tech_sfs, "tech-stack subfolder", override_parent_name=True)
     else:
         # Standard flat bundle folder: still scroll-scan to catch >8 parts or `_map.md` if needed
         full_flat = await _scan_all_markdown_files_in_current_folder(serial, disp_id, scan0, actions=act_log)
@@ -1711,55 +1768,52 @@ async def open_bundle_map_file_in_teams(
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
 
     # 1. Check whether the target `_map.md` is ALREADY open in Teams editor
-    snap_now = await capture_external_screenshot(ser, bypass_lock=True)
-    snap_now = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_now, act_log)
+    _, img_now = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
     folder_scan: Dict[str, Any] = {}
-    if snap_now:
-        img_now = cv2.imdecode(np.frombuffer(snap_now, np.uint8), cv2.IMREAD_COLOR)
-        if img_now is not None:
-            f_check = await asyncio.to_thread(scan_folder_markdown_files_cv, img_now)
-            if f_check.get("is_folder_view"):
-                folder_scan = f_check
-            else:
-                align_now = await asyncio.to_thread(detect_teams_markdown_alignment, img_now)
-                cur_file = str(align_now.get("file_name") or "").strip()
-                mp_now = parse_multipart_markdown_filename(cur_file)
-                cur_stack = str(mp_now.get("tech_stack_folder") or split_bundle_and_tech_stack(cur_file).get("tech_stack_folder") or "")
-                is_cur_map = bool(align_now.get("is_map_file") or mp_now.get("is_map_file") or is_markdown_map_filename(cur_file))
-                if not is_cur_map:
-                    try:
-                        from dag_nodes.markdown_tag_parser_node import extract_capture_image_metadata_markers
-                        meta_chk = await asyncio.to_thread(
-                            extract_capture_image_metadata_markers, img_now, 1, cur_file, "open_map_check", 0
-                        )
-                        if isinstance(meta_chk, dict):
-                            if not cur_file and meta_chk.get("title_bar_file_name"):
-                                cur_file = str(meta_chk["title_bar_file_name"])
-                                mp_now = parse_multipart_markdown_filename(cur_file)
-                            is_cur_map = bool(meta_chk.get("is_map_file") or is_markdown_map_filename(cur_file))
-                    except Exception:
-                        pass
-                same_stack = not eff_stack_key or (cur_stack and normalize_folder_match_key(cur_stack) == eff_stack_key)
-                same_name = bool(target_map_file_name and cur_file and target_map_file_name.strip().lower() == cur_file.strip().lower())
-                same_bundle = bool(
-                    not base_prefix
-                    or state._identifiers_match_same_bundle(
-                        base_prefix,
-                        mp_now.get("parent_bundle_name") or mp_now.get("base_prefix") or cur_file,
+    if img_now is not None:
+        f_check = await asyncio.to_thread(scan_folder_markdown_files_cv, img_now)
+        if f_check.get("is_folder_view"):
+            folder_scan = f_check
+        else:
+            align_now = await asyncio.to_thread(detect_teams_markdown_alignment, img_now)
+            cur_file = str(align_now.get("file_name") or "").strip()
+            mp_now = parse_multipart_markdown_filename(cur_file)
+            cur_stack = str(mp_now.get("tech_stack_folder") or split_bundle_and_tech_stack(cur_file).get("tech_stack_folder") or "")
+            is_cur_map = bool(align_now.get("is_map_file") or mp_now.get("is_map_file") or is_markdown_map_filename(cur_file))
+            if not is_cur_map:
+                try:
+                    from dag_nodes.markdown_tag_parser_node import extract_capture_image_metadata_markers
+                    meta_chk = await asyncio.to_thread(
+                        extract_capture_image_metadata_markers, img_now, 1, cur_file, "open_map_check", 0
                     )
+                    if isinstance(meta_chk, dict):
+                        if not cur_file and meta_chk.get("title_bar_file_name"):
+                            cur_file = str(meta_chk["title_bar_file_name"])
+                            mp_now = parse_multipart_markdown_filename(cur_file)
+                        is_cur_map = bool(meta_chk.get("is_map_file") or is_markdown_map_filename(cur_file))
+                except Exception:
+                    pass
+            same_stack = not eff_stack_key or (cur_stack and normalize_folder_match_key(cur_stack) == eff_stack_key)
+            same_name = bool(target_map_file_name and cur_file and target_map_file_name.strip().lower() == cur_file.strip().lower())
+            same_bundle = bool(
+                not base_prefix
+                or state._identifiers_match_same_bundle(
+                    base_prefix,
+                    mp_now.get("parent_bundle_name") or mp_now.get("base_prefix") or cur_file,
                 )
-                if is_cur_map and (same_name or (same_stack and same_bundle)):
-                    if ensure_editor_ready:
-                        prep = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
-                        act_log.extend(prep.get("actions", []))
-                    return {
-                        "status": "success",
-                        "success": True,
-                        "already_open": True,
-                        "opened_file_name": cur_file or expected_map_fn,
-                        "tech_stack_folder": eff_stack or cur_stack,
-                        "actions": act_log + [f"Bundle map '{cur_file or expected_map_fn}' is already open in Teams"],
-                    }
+            )
+            if is_cur_map and (same_name or (same_stack and same_bundle)):
+                if ensure_editor_ready:
+                    prep = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
+                    act_log.extend(prep.get("actions", []))
+                return {
+                    "status": "success",
+                    "success": True,
+                    "already_open": True,
+                    "opened_file_name": cur_file or expected_map_fn,
+                    "tech_stack_folder": eff_stack or cur_stack,
+                    "actions": act_log + [f"Bundle map '{cur_file or expected_map_fn}' is already open in Teams"],
+                }
 
     # 2. Exit to folder list if we are not already on a folder view
     if not folder_scan.get("is_folder_view"):
@@ -1769,45 +1823,9 @@ async def open_bundle_map_file_in_teams(
 
     # 3. Navigate into target tech-stack subfolder if needed
     if eff_stack_key:
-        cur_folder_key = normalize_folder_match_key(
-            folder_scan.get("tech_stack_folder") or folder_scan.get("folder_name") or ""
+        folder_scan, _ = await _ensure_in_tech_stack_subfolder(
+            ser, disp_id, folder_scan, eff_stack, act_log, log_prefix="[Bundle Map] "
         )
-        if folder_scan.get("is_subfolder_container") or (cur_folder_key and cur_folder_key != eff_stack_key):
-            if not folder_scan.get("is_subfolder_container") and cur_folder_key != eff_stack_key:
-                up_res = await navigate_up_one_teams_folder(serial=ser, display_id=disp_id, actions=act_log)
-                if up_res.get("folder_scan"):
-                    folder_scan = up_res["folder_scan"]
-            sub_match = next(
-                (
-                    sf for sf in (folder_scan.get("subfolders") or [])
-                    if normalize_folder_match_key(sf.get("name")) == eff_stack_key
-                ),
-                None,
-            )
-            entered_stack = False
-            if sub_match and sub_match.get("tap_coords"):
-                sx, sy = int(sub_match["tap_coords"][0]), int(sub_match["tap_coords"][1])
-                await run_adb_shell(f"input {disp_pfx}tap {sx} {sy}", ser, timeout=2.5)
-                act_log.append(f"[Bundle Map] Entered tech-stack subfolder '{eff_stack}' at ({sx}, {sy})")
-                await asyncio.sleep(1.45)
-                entered_stack = True
-            else:
-                tap_sf = await _find_and_tap_text_on_desktop(
-                    serial=ser,
-                    disp_id=disp_id,
-                    target_label=eff_stack,
-                    actions=act_log,
-                    exclude_header_band=True,
-                    max_scrolls=2,
-                )
-                entered_stack = bool(tap_sf.get("found"))
-            if entered_stack:
-                snap_st = await capture_external_screenshot(ser, bypass_lock=True)
-                snap_st = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_st, act_log)
-                if snap_st:
-                    img_st = cv2.imdecode(np.frombuffer(snap_st, np.uint8), cv2.IMREAD_COLOR)
-                    if img_st is not None:
-                        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_st)
 
     def _matches_target_map(f_entry: Dict[str, Any]) -> bool:
         fn = str(f_entry.get("file_name") or "").strip()
@@ -1834,32 +1852,14 @@ async def open_bundle_map_file_in_teams(
 
     candidates = _find_map_in_scan(folder_scan)
     if not candidates:
-        scroll_plan = [
-            ("down", "600 780 600 300 280"),
-            ("down", "600 780 600 300 280"),
-            ("down", "600 780 600 300 280"),
-            ("up", "600 300 600 820 260"),
-            ("up", "600 300 600 820 260"),
-            ("up", "600 300 600 820 260"),
-            ("up", "600 300 600 820 260"),
-        ]
-        for s_dir, coords in scroll_plan:
-            await run_adb_shell(f"input {disp_pfx}swipe {coords} >/dev/null 2>&1", ser, timeout=2.5)
-            await asyncio.sleep(0.75)
-            snap_sc = await capture_external_screenshot(ser, bypass_lock=True)
-            snap_sc = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_sc, act_log)
-            if not snap_sc:
-                continue
-            img_sc = cv2.imdecode(np.frombuffer(snap_sc, np.uint8), cv2.IMREAD_COLOR)
-            if img_sc is None:
-                continue
-            sc_res = await asyncio.to_thread(scan_folder_markdown_files_cv, img_sc)
-            live_maps = _find_map_in_scan(sc_res)
-            if live_maps:
-                candidates = live_maps
+        live_maps, sc_res, s_dir = await _scroll_folder_until_match(
+            ser, disp_id, _find_map_in_scan, act_log, max_down=3, max_up=4
+        )
+        if live_maps:
+            candidates = live_maps
+            if sc_res:
                 folder_scan = sc_res
-                act_log.append(f"[Bundle Map] Located '{live_maps[0].get('file_name')}' live after scrolling {s_dir}")
-                break
+            act_log.append(f"[Bundle Map] Located '{live_maps[0].get('file_name')}' live after scrolling {s_dir}")
 
     if not candidates:
         nav_bundle = base_prefix or state.multipart_bundle_state.get("base_prefix") or ""
@@ -1900,12 +1900,7 @@ async def open_bundle_map_file_in_teams(
     # `prepare_markdown_editor_window` (never tap toolbar coordinates on top of a folder list!).
     editor_opened = False
     for open_chk_i in range(3):
-        snap_post = await capture_external_screenshot(ser, bypass_lock=True)
-        snap_post = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_post, act_log)
-        if not snap_post:
-            await asyncio.sleep(0.75)
-            continue
-        img_post = cv2.imdecode(np.frombuffer(snap_post, np.uint8), cv2.IMREAD_COLOR)
+        _, img_post = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
         if img_post is None:
             await asyncio.sleep(0.75)
             continue
@@ -2025,11 +2020,7 @@ async def calibrate_map_eof_via_ctrl_end(
     }
     prev_eof = 0
     for probe_i in range(2):
-        snap = await capture_external_screenshot(serial, bypass_lock=True)
-        snap = await _ensure_teams_authenticated_if_needed(serial, display_id, snap, act_log)
-        if not snap:
-            break
-        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+        _, img = await _capture_decoded_frame(serial, display_id, act_log, ensure_auth=True)
         if img is None:
             break
         probe = await asyncio.to_thread(probe_map_eof_line_from_image, img, map_file_name)
@@ -2648,12 +2639,7 @@ async def scan_bundle_map_pages(
     pos_node["eof_line"] = target_map_eof_line
 
     async def _capture_and_decode() -> Tuple[Optional[bytes], Optional[np.ndarray]]:
-        raw = await capture_external_screenshot(ser, bypass_lock=True)
-        raw = await _ensure_teams_authenticated_if_needed(ser, disp_id, raw, act_log)
-        if not raw:
-            return None, None
-        img_d = cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR)
-        return raw, img_d
+        return await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
 
     async def _dispatch_arrows(delta: int) -> None:
         if delta == 0:
@@ -3626,77 +3612,74 @@ async def open_specific_bundle_part_in_teams(
     actions: List[str] = []
 
     # 1. Check whether the requested part file is ALREADY open in Teams editor
-    snap_now = await capture_external_screenshot(ser, bypass_lock=True)
-    snap_now = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_now, actions)
+    _, img_now = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
     cur_file = ""
     cur_part = 0
-    if snap_now:
-        img_now = cv2.imdecode(np.frombuffer(snap_now, np.uint8), cv2.IMREAD_COLOR)
-        if img_now is not None:
-            f_check = await asyncio.to_thread(scan_folder_markdown_files_cv, img_now)
-            if not f_check.get("is_folder_view"):
-                align_now = await asyncio.to_thread(detect_teams_markdown_alignment, img_now)
-                cur_file = str(align_now.get("file_name") or "")
-                mp_now = parse_multipart_markdown_filename(cur_file)
-                cur_part = int(mp_now.get("part_number") or 0)
-                cur_stack = str(mp_now.get("tech_stack_folder") or split_bundle_and_tech_stack(cur_file).get("tech_stack_folder") or "")
-                # If title-bar OCR in alignment check was blank/partial, also verify via metadata extractor
-                # before needlessly closing an already-open target file!
-                if not cur_file or cur_part <= 0:
-                    try:
-                        from dag_nodes.markdown_tag_parser_node import extract_capture_image_metadata_markers
-                        meta_chk = await asyncio.to_thread(
-                            extract_capture_image_metadata_markers,
-                            img_now,
-                            1,
-                            "",
-                            f"open_check_part{target_pno}",
-                            0,
-                        )
-                        det_fn = str((meta_chk or {}).get("detected_title_bar_file_name") or (meta_chk or {}).get("title_bar_file_name") or "")
-                        det_pno = int((meta_chk or {}).get("actual_part_number") or (meta_chk or {}).get("detected_title_bar_part") or 0)
-                        if det_fn and not cur_file:
-                            cur_file = det_fn
-                            mp_now = parse_multipart_markdown_filename(cur_file)
-                        if det_pno > 0 and cur_part <= 0:
-                            cur_part = det_pno
-                        if not cur_stack:
-                            cur_stack = str((meta_chk or {}).get("detected_tech_stack_folder") or mp_now.get("tech_stack_folder") or "")
-                    except Exception:
-                        pass
-                same_stack = (
-                    not eff_stack
-                    or (cur_stack and normalize_folder_match_key(cur_stack) == normalize_folder_match_key(eff_stack))
-                )
-                same_by_name = bool(
-                    not mp_now.get("is_map_file")
-                    and target_file_name
-                    and cur_file
-                    and target_file_name.strip().lower() == cur_file.strip().lower()
-                )
-                same_by_part = bool(
-                    not mp_now.get("is_map_file")
-                    and cur_part == eff_stack_part
-                    and same_stack
-                    and (
-                        not base_prefix
-                        or state._identifiers_match_same_bundle(base_prefix, mp_now.get("parent_bundle_name") or mp_now.get("base_prefix") or cur_file)
+    if img_now is not None:
+        f_check = await asyncio.to_thread(scan_folder_markdown_files_cv, img_now)
+        if not f_check.get("is_folder_view"):
+            align_now = await asyncio.to_thread(detect_teams_markdown_alignment, img_now)
+            cur_file = str(align_now.get("file_name") or "")
+            mp_now = parse_multipart_markdown_filename(cur_file)
+            cur_part = int(mp_now.get("part_number") or 0)
+            cur_stack = str(mp_now.get("tech_stack_folder") or split_bundle_and_tech_stack(cur_file).get("tech_stack_folder") or "")
+            # If title-bar OCR in alignment check was blank/partial, also verify via metadata extractor
+            # before needlessly closing an already-open target file!
+            if not cur_file or cur_part <= 0:
+                try:
+                    from dag_nodes.markdown_tag_parser_node import extract_capture_image_metadata_markers
+                    meta_chk = await asyncio.to_thread(
+                        extract_capture_image_metadata_markers,
+                        img_now,
+                        1,
+                        "",
+                        f"open_check_part{target_pno}",
+                        0,
                     )
+                    det_fn = str((meta_chk or {}).get("detected_title_bar_file_name") or (meta_chk or {}).get("title_bar_file_name") or "")
+                    det_pno = int((meta_chk or {}).get("actual_part_number") or (meta_chk or {}).get("detected_title_bar_part") or 0)
+                    if det_fn and not cur_file:
+                        cur_file = det_fn
+                        mp_now = parse_multipart_markdown_filename(cur_file)
+                    if det_pno > 0 and cur_part <= 0:
+                        cur_part = det_pno
+                    if not cur_stack:
+                        cur_stack = str((meta_chk or {}).get("detected_tech_stack_folder") or mp_now.get("tech_stack_folder") or "")
+                except Exception:
+                    pass
+            same_stack = (
+                not eff_stack
+                or (cur_stack and normalize_folder_match_key(cur_stack) == normalize_folder_match_key(eff_stack))
+            )
+            same_by_name = bool(
+                not mp_now.get("is_map_file")
+                and target_file_name
+                and cur_file
+                and target_file_name.strip().lower() == cur_file.strip().lower()
+            )
+            same_by_part = bool(
+                not mp_now.get("is_map_file")
+                and cur_part == eff_stack_part
+                and same_stack
+                and (
+                    not base_prefix
+                    or state._identifiers_match_same_bundle(base_prefix, mp_now.get("parent_bundle_name") or mp_now.get("base_prefix") or cur_file)
                 )
-                if same_by_name or same_by_part:
-                    if ensure_editor_ready:
-                        prep = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
-                        actions.extend(prep.get("actions", []))
-                    return {
-                        "status": "success",
-                        "success": True,
-                        "already_open": True,
-                        "part_number": target_pno,
-                        "stack_part_number": eff_stack_part,
-                        "tech_stack_folder": eff_stack or cur_stack,
-                        "opened_file_name": cur_file or target_file_name or f"{base_prefix or 'Bundle'}_part{eff_stack_part}.md",
-                        "actions": actions + [f"Part {target_pno} ('{cur_file or target_file_name}') is already open in Teams"],
-                    }
+            )
+            if same_by_name or same_by_part:
+                if ensure_editor_ready:
+                    prep = await prepare_markdown_editor_window(serial=ser, display_id=disp_id)
+                    actions.extend(prep.get("actions", []))
+                return {
+                    "status": "success",
+                    "success": True,
+                    "already_open": True,
+                    "part_number": target_pno,
+                    "stack_part_number": eff_stack_part,
+                    "tech_stack_folder": eff_stack or cur_stack,
+                    "opened_file_name": cur_file or target_file_name or f"{base_prefix or 'Bundle'}_part{eff_stack_part}.md",
+                    "actions": actions + [f"Part {target_pno} ('{cur_file or target_file_name}') is already open in Teams"],
+                }
 
     # 2. Switch via folder list (with cross-tech-stack folder navigation if needed)
     sw_res = await select_and_open_next_markdown_part(
@@ -3786,12 +3769,9 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
     disp_pfx = f"-d {disp_id} " if (disp_id and disp_id > 0) else ""
     actions: List[str] = []
 
-    snap = await capture_external_screenshot(ser, bypass_lock=True)
-    snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, actions)
+    snap, img = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
     if not snap:
         return {"status": "error", "message": "Could not capture external display screenshot", "actions": actions}
-
-    img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
     if img is None:
         return {"status": "error", "message": "Could not decode external display screenshot", "actions": actions}
 
@@ -4029,25 +4009,8 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             )
         ]
         completed_part_nums = {int(ep["part_number"]) for ep in matching_exported_parts}
-        paused_part_nums = set()
-        try:
-            for p_row in db.get_projects():
-                p_bid = str(p_row.get("bundle_id") or "")
-                p_bname = str(p_row.get("bundle_name") or "")
-                p_num = int(p_row.get("part_number") or 0)
-                p_tot = int(p_row.get("target_total_lines") or 0)
-                p_cnt = max(int(p_row.get("max_line") or 0), int(p_row.get("line_count") or 0))
-                p_st = str(p_row.get("status") or "").lower()
-                if p_num > 0 and (
-                    p_bid == bundle_id
-                    or state._identifiers_match_same_bundle(eff_prefix, p_bname or p_bid)
-                ):
-                    if (p_tot > 0 and p_cnt >= p_tot - 4) or (p_st == "completed" and p_tot <= 0 and p_cnt > 0):
-                        completed_part_nums.add(p_num)
-                    elif p_cnt > 0 or p_tot > 0:
-                        paused_part_nums.add(p_num)
-        except Exception:
-            pass
+        db_completed_nums, paused_part_nums = _get_bundle_part_progress_sets(eff_prefix, bundle_id)
+        completed_part_nums |= db_completed_nums
 
         if detected_open_part is not None:
             part_to_open = int(detected_open_part)
@@ -4397,47 +4360,9 @@ async def select_and_open_next_markdown_part(
     # is currently in a DIFFERENT tech-stack subfolder (e.g. 'typescript-frontend') OR in the parent
     # bundle folder ('DIXUI_Impact' showing subfolders), navigate into `target_tech_stack`!
     if target_stack_key and ser and "mock" not in str(ser).lower():
-        cur_folder_key = normalize_folder_match_key(
-            folder_scan.get("tech_stack_folder") or folder_scan.get("folder_name") or ""
+        folder_scan, _ = await _ensure_in_tech_stack_subfolder(
+            ser, disp_id, folder_scan, target_tech_stack, actions
         )
-        if folder_scan.get("is_subfolder_container") or (cur_folder_key and cur_folder_key != target_stack_key):
-            # If currently in a sibling tech-stack folder (has .md files, not parent container), move UP one level first
-            if not folder_scan.get("is_subfolder_container") and cur_folder_key != target_stack_key:
-                up_res = await navigate_up_one_teams_folder(serial=ser, display_id=disp_id, actions=actions)
-                if up_res.get("folder_scan"):
-                    folder_scan = up_res["folder_scan"]
-            # Now locate and tap `target_tech_stack` subfolder inside the parent bundle folder
-            sub_match = next(
-                (
-                    sf for sf in (folder_scan.get("subfolders") or [])
-                    if normalize_folder_match_key(sf.get("name")) == target_stack_key
-                ),
-                None,
-            )
-            entered_stack = False
-            if sub_match and sub_match.get("tap_coords"):
-                sx, sy = int(sub_match["tap_coords"][0]), int(sub_match["tap_coords"][1])
-                await run_adb_shell(f"input {disp_pfx}tap {sx} {sy}", ser, timeout=2.5)
-                actions.append(f"Entered tech-stack subfolder '{target_tech_stack}' at ({sx}, {sy})")
-                await asyncio.sleep(1.45)
-                entered_stack = True
-            else:
-                tap_sf = await _find_and_tap_text_on_desktop(
-                    serial=ser,
-                    disp_id=disp_id,
-                    target_label=target_tech_stack,
-                    actions=actions,
-                    exclude_header_band=True,
-                    max_scrolls=2,
-                )
-                entered_stack = bool(tap_sf.get("found"))
-            if entered_stack:
-                snap_stack = await capture_external_screenshot(ser, bypass_lock=True)
-                snap_stack = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_stack, actions)
-                if snap_stack:
-                    img_stack = cv2.imdecode(np.frombuffer(snap_stack, np.uint8), cv2.IMREAD_COLOR)
-                    if img_stack is not None:
-                        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_stack)
 
     scan_prefix = folder_scan.get("parent_bundle_name") or folder_scan.get("base_prefix") or folder_scan.get("folder_name") or prefix
     if scan_prefix:
@@ -4498,53 +4423,28 @@ async def select_and_open_next_markdown_part(
 
     if not candidates and ser and "mock" not in str(ser).lower():
         # Actively scroll folder list DOWN (up to 4 swipes), then UP (up to 6 swipes) until target part is visible LIVE
-        scroll_plan = [
-            ("down", "600 780 600 300 280"),
-            ("down", "600 780 600 300 280"),
-            ("down", "600 780 600 300 280"),
-            ("down", "600 780 600 300 280"),
-            ("up", "600 300 600 820 260"),
-            ("up", "600 300 600 820 260"),
-            ("up", "600 300 600 820 260"),
-            ("up", "600 300 600 820 260"),
-            ("up", "600 300 600 820 260"),
-            ("up", "600 300 600 820 260"),
-        ]
-        prev_sig = tuple(sorted(int(f.get("part_number") or 0) for f in files))
-        same_dir_stalls = 0
-        last_dir = ""
-        for s_dir, coords in scroll_plan:
-            if s_dir != last_dir:
-                same_dir_stalls = 0
-                last_dir = s_dir
-            elif same_dir_stalls >= 2:
-                continue
-            await run_adb_shell(f"input {disp_pfx}swipe {coords} >/dev/null 2>&1", ser, timeout=2.5)
-            await asyncio.sleep(0.75)
-            snap_scroll = await capture_external_screenshot(ser, bypass_lock=True)
-            snap_scroll = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_scroll, actions)
-            if not snap_scroll:
-                continue
-            img_scroll = cv2.imdecode(np.frombuffer(snap_scroll, np.uint8), cv2.IMREAD_COLOR)
-            if img_scroll is None:
-                continue
-            scroll_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_scroll)
+        def _accumulate_scroll_scan(scroll_scan: Dict[str, Any]) -> None:
+            nonlocal available_parts, total_parts
             sc_files = list(scroll_scan.get("files") or [])
             if sc_files:
-                cur_sig = tuple(sorted(int(f.get("part_number") or 0) for f in sc_files))
-                if cur_sig == prev_sig:
-                    same_dir_stalls += 1
-                else:
-                    same_dir_stalls = 0
-                    prev_sig = cur_sig
                 files.extend(sc_files)
                 available_parts = sorted(set(available_parts) | set(scroll_scan.get("available_parts", [])))
                 total_parts = max(total_parts, scroll_scan.get("total_parts", 0))
-                live_matches = [f for f in sc_files if _matches_target_file(f)]
-                if live_matches:
-                    candidates = live_matches
-                    actions.append(f"Located Part {next_part} (stack part {folder_target_part}) live after scrolling folder {s_dir} ('{live_matches[0].get('file_name')}')")
-                    break
+
+        live_matches, _, s_dir = await _scroll_folder_until_match(
+            ser,
+            disp_id,
+            lambda sc: [f for f in (sc.get("files") or []) if _matches_target_file(f)],
+            actions,
+            max_down=4,
+            max_up=6,
+            initial_part_sig=tuple(sorted(int(f.get("part_number") or 0) for f in files)),
+            stall_limit=2,
+            on_scan=_accumulate_scroll_scan,
+        )
+        if live_matches:
+            candidates = live_matches
+            actions.append(f"Located Part {next_part} (stack part {folder_target_part}) live after scrolling folder {s_dir} ('{live_matches[0].get('file_name')}')")
 
     if not files and not candidates:
         # Fallback: If Teams reset to root or exited OneDrive, navigate Teams -> OneDrive -> Markdowns -> <category> -> <bundle_folder> [-> <tech_stack_folder>]
@@ -5369,51 +5269,24 @@ async def navigate_teams_onedrive_path_to_markdown(
         # markdowns into tech-stack subfolders ('typescript-frontend', 'shared-config') with no direct .md files,
         # automatically enter the target/first tech-stack subfolder!
         if folder_scan.get("is_subfolder_container") and folder_scan.get("subfolders"):
-            chosen_sf = None
-            if eff_stack_key:
-                chosen_sf = next(
-                    (sf for sf in folder_scan["subfolders"] if normalize_folder_match_key(sf.get("name")) == eff_stack_key),
-                    None,
-                )
-            if chosen_sf is None:
-                tech_sfs = [sf for sf in folder_scan["subfolders"] if sf.get("is_tech_stack")]
-                chosen_sf = tech_sfs[0] if tech_sfs else folder_scan["subfolders"][0]
-            if chosen_sf and chosen_sf.get("tap_coords"):
-                sf_nm = str(chosen_sf.get("name") or "")
-                tx_sf, ty_sf = int(chosen_sf["tap_coords"][0]), int(chosen_sf["tap_coords"][1])
-                await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=disp_id, focus_coords=[tx_sf, ty_sf])
-                await run_adb_shell(f"input {disp_pfx}tap {tx_sf} {ty_sf}", ser, timeout=2.5)
-                actions.append(f"Selected tech-stack subfolder '{sf_nm}' at ({tx_sf}, {ty_sf}) inside '{eff_bundle}'")
-                await asyncio.sleep(1.45)
-                if not eff_tech_stack:
-                    eff_tech_stack = sf_nm
-                    nav_sequence.append(sf_nm)
-                snap = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
-                snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, actions)
-                if snap:
-                    img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
-                    if img is not None:
-                        folder_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
+            folder_scan, sf_nm = await _ensure_in_tech_stack_subfolder(
+                ser,
+                disp_id,
+                folder_scan,
+                eff_tech_stack,
+                actions,
+                allow_fallback_first=True,
+                focus_before_tap=True,
+                bundle_label=eff_bundle,
+            )
+            if sf_nm and not eff_tech_stack:
+                eff_tech_stack = sf_nm
+                nav_sequence.append(sf_nm)
 
     # Update predetermined_parts in state if bundle folder was scanned
     if folder_scan.get("predetermined_parts"):
         pred_parts = folder_scan["predetermined_parts"]
-        done_pnums = set()
-        paused_pnums = set()
-        try:
-            for p_row in db.get_projects():
-                p_bname = str(p_row.get("bundle_name") or "")
-                p_num = int(p_row.get("part_number") or 0)
-                p_tot = int(p_row.get("target_total_lines") or 0)
-                p_cnt = max(int(p_row.get("max_line") or 0), int(p_row.get("line_count") or 0))
-                p_st = str(p_row.get("status") or "").lower()
-                if p_num > 0 and p_bname and p_bname[:8].lower() == eff_bundle[:8].lower():
-                    if (p_tot > 0 and p_cnt >= p_tot - 4) or (p_st == "completed" and p_tot <= 0 and p_cnt > 0):
-                        done_pnums.add(p_num)
-                    elif p_cnt > 0 or p_tot > 0:
-                        paused_pnums.add(p_num)
-        except Exception:
-            pass
+        done_pnums, paused_pnums = _get_bundle_part_progress_sets(eff_bundle)
         for pt in pred_parts:
             pno = int(pt.get("part_number") or 0)
             if pno == eff_part:

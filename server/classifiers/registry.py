@@ -15,7 +15,6 @@ from .editor_classifiers import (
     ModalOverlayClassifier,
     MatrixAppOverlayClassifier,
     OcrDegradedClassifier,
-    Line1StuckClassifier,
     TeamsMarkdownVisibleClassifier,
     EditorCursorFocusedClassifier,
     MarkdownFullScreenClassifier,

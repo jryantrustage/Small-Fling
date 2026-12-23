@@ -18,6 +18,7 @@ import type {
   P0PartVerificationData,
   P0VerificationStatus,
 } from '../../types';
+import { formatBytesCompact, normalizeRelPath } from '../../utils/formatters';
 
 export interface PartHeaderStats {
   files_in_part?: number;
@@ -62,14 +63,7 @@ interface PartCodescanFilesListProps {
 }
 
 export function formatBytesUltraCompact(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0B';
-  if (bytes < 1024) return `${Math.round(bytes)}B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) {
-    return kb >= 10 ? `${Math.round(kb)}K` : `${Math.max(1, Math.round(kb))}K`;
-  }
-  const mb = kb / 1024;
-  return `${mb.toFixed(1)}M`;
+  return formatBytesCompact(bytes, { ultra: true });
 }
 
 function formatCompactCount(val: number): string {
@@ -462,71 +456,30 @@ export function buildValidationAttributeChips(
 function extractDisplayDirPath(entry: CodescanIndexEntry): string {
   const explicitDir = String(entry.dir_path || '').trim();
   if (explicitDir && explicitDir !== '.' && explicitDir.toLowerCase() !== 'root') {
-    return explicitDir.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    return normalizeRelPath(explicitDir).replace(/\/+$/, '');
   }
-  const norm = String(entry.normalized_path || entry.path || '')
-    .replace(/\\/g, '/')
-    .replace(/^[a-zA-Z]:\//, '')
-    .replace(/^\/+/, '');
+  const norm = normalizeRelPath(entry.normalized_path || entry.path).replace(/^[a-zA-Z]:\//, '');
   const lastSlash = norm.lastIndexOf('/');
-  if (lastSlash > 0) {
-    return norm.slice(0, lastSlash);
-  }
-  return '';
+  return lastSlash > 0 ? norm.slice(0, lastSlash) : '';
 }
+
+const JSON_EXTS = new Set(['.json', '.jsonc']);
+const DB_EXTS = new Set(['.sql', '.ddl', '.db', '.sqlite', '.prisma']);
+const CONFIG_EXTS = new Set(['.yaml', '.yml', '.xml', '.toml', '.ini', '.env', '.config', '.csproj', '.sln', '.properties', '.gradle']);
+const CODE_EXTS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.py', '.java', '.kt', '.cs', '.go', '.rs', '.css', '.scss', '.html', '.sh', '.ps1']);
+const DOC_EXTS = new Set(['.md', '.txt', '.rst', '.log']);
 
 function renderFileTypeIcon(shortName: string, typeExt?: string) {
   const lowerName = (shortName || '').toLowerCase();
   const ext = (typeExt || (lowerName.includes('.') ? `.${lowerName.split('.').pop()}` : '')).toLowerCase();
 
-  if (ext === '.json' || ext === '.jsonc') {
-    return <Braces size={13} color="#34d399" style={{ flexShrink: 0 }} />;
-  }
-  if (ext === '.sql' || ext === '.ddl' || ext === '.db' || ext === '.sqlite' || ext === '.prisma') {
-    return <Database size={13} color="#eab308" style={{ flexShrink: 0 }} />;
-  }
-  if (
-    ext === '.yaml' ||
-    ext === '.yml' ||
-    ext === '.xml' ||
-    ext === '.toml' ||
-    ext === '.ini' ||
-    ext === '.env' ||
-    ext === '.config' ||
-    ext === '.csproj' ||
-    ext === '.sln' ||
-    ext === '.properties' ||
-    ext === '.gradle' ||
-    lowerName.includes('config') ||
-    lowerName.includes('service') ||
-    lowerName.startsWith('dockerfile')
-  ) {
+  if (JSON_EXTS.has(ext)) return <Braces size={13} color="#34d399" style={{ flexShrink: 0 }} />;
+  if (DB_EXTS.has(ext)) return <Database size={13} color="#eab308" style={{ flexShrink: 0 }} />;
+  if (CONFIG_EXTS.has(ext) || lowerName.includes('config') || lowerName.includes('service') || lowerName.startsWith('dockerfile')) {
     return <Settings size={13} color="#f59e0b" style={{ flexShrink: 0 }} />;
   }
-  if (
-    ext === '.ts' ||
-    ext === '.tsx' ||
-    ext === '.js' ||
-    ext === '.jsx' ||
-    ext === '.mjs' ||
-    ext === '.cjs' ||
-    ext === '.py' ||
-    ext === '.java' ||
-    ext === '.kt' ||
-    ext === '.cs' ||
-    ext === '.go' ||
-    ext === '.rs' ||
-    ext === '.css' ||
-    ext === '.scss' ||
-    ext === '.html' ||
-    ext === '.sh' ||
-    ext === '.ps1'
-  ) {
-    return <FileCode2 size={13} color="#38bdf8" style={{ flexShrink: 0 }} />;
-  }
-  if (ext === '.md' || ext === '.txt' || ext === '.rst' || ext === '.log') {
-    return <FileText size={13} color="#a78bfa" style={{ flexShrink: 0 }} />;
-  }
+  if (CODE_EXTS.has(ext)) return <FileCode2 size={13} color="#38bdf8" style={{ flexShrink: 0 }} />;
+  if (DOC_EXTS.has(ext)) return <FileText size={13} color="#a78bfa" style={{ flexShrink: 0 }} />;
   return <File size={13} color="#94a3b8" style={{ flexShrink: 0 }} />;
 }
 
@@ -607,9 +560,9 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
   };
 
   // Synthesize entries from _map.md directoryStructure file_ranges if codescan_index hasn't populated yet
-  const dirFileRanges = Array.isArray(directoryStructure?.file_ranges) ? directoryStructure!.file_ranges! : [];
   const effectiveEntries: CodescanIndexEntry[] = useMemo(() => {
     if (entries && entries.length > 0) return entries;
+    const dirFileRanges = Array.isArray(directoryStructure?.file_ranges) ? directoryStructure.file_ranges : [];
     return dirFileRanges.map((fr, idx) => ({
       file_number: idx + 1,
       path: fr.path || fr.short_name,
@@ -630,7 +583,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
       dir_end_line: Number(fr.end_line || 0),
       source: 'bundle_map',
     }));
-  }, [entries, dirFileRanges]);
+  }, [entries, directoryStructure]);
 
   const total =
     summary?.total && effectiveEntries.length === entries.length

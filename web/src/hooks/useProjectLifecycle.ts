@@ -1,0 +1,1104 @@
+import { useState, useRef, useCallback, useEffect } from 'react';
+import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
+import type {
+  AlignmentData,
+  BundleMapSummary,
+  CodescanIndexEntry,
+  CodescanIndexSummary,
+  DeviceInfoData,
+  FrameData,
+  LineData,
+  MultipartBundleState,
+  ProjectData,
+  TokenStats,
+} from '../types';
+import type { DagStatusData } from '../types/dag';
+import type { TelemetryData, TelemetryEvent } from '../TelemetryToaster';
+import type { ProjectInitProgressState } from './useBackendPolling';
+import type { ClearActiveWorkspaceOptions } from './useStudioWebSocket';
+import type { SequentialRescanStatus } from '../components/workspace/CaptureWorkspacePanes';
+import type { WorkspaceMode } from '../components/workspace/StudioNavbar';
+import { api, apiJson, getActiveApiBase } from '../utils/apiClient';
+import { triggerFileDownload } from '../utils/formatters';
+import { useLatestRef } from './useLatestRef';
+
+export interface SelectedBundleMapState {
+  bundleId: string;
+  bundleName: string;
+  mapFileName: string;
+}
+
+export interface UseProjectLifecycleParams {
+  projects: ProjectData[];
+  setProjects: Dispatch<SetStateAction<ProjectData[]>>;
+  activeProject: ProjectData | null;
+  setActiveProject: Dispatch<SetStateAction<ProjectData | null>>;
+  activeProjectRef: MutableRefObject<ProjectData | null>;
+  deletedProjectIdsRef: MutableRefObject<Set<string>>;
+  frames: FrameData[];
+  setFrames: Dispatch<SetStateAction<FrameData[]>>;
+  documentData: { total_lines: number; issue_count: number; min_line: number; max_line: number; lines: LineData[] };
+  setDocumentData: Dispatch<SetStateAction<{ total_lines: number; issue_count: number; min_line: number; max_line: number; lines: LineData[] }>>;
+  setTokenStats: Dispatch<SetStateAction<TokenStats>>;
+  telemetry: TelemetryData;
+  setTelemetry: Dispatch<SetStateAction<TelemetryData>>;
+  multipartState: MultipartBundleState;
+  setMultipartState: Dispatch<SetStateAction<MultipartBundleState>>;
+  multipartStateRef: MutableRefObject<MultipartBundleState>;
+  setAlignmentData: Dispatch<SetStateAction<AlignmentData>>;
+  deviceInfo: DeviceInfoData | null;
+  workspaceMode: WorkspaceMode;
+  headlessMode: boolean;
+  setHeadlessMode: Dispatch<SetStateAction<boolean>>;
+  setForceWebUiInHeadless: Dispatch<SetStateAction<boolean>>;
+  isCaptureLoopRunning: boolean;
+  setIsCaptureLoopRunning: Dispatch<SetStateAction<boolean>>;
+  traceFrameId: string | null;
+  setTraceFrameId: Dispatch<SetStateAction<string | null>>;
+  setSelectedFrameId: Dispatch<SetStateAction<string | null>>;
+  setSelectedFrameIds: Dispatch<SetStateAction<Set<string>>>;
+  setSelectedLineNumbers: Dispatch<SetStateAction<Set<number>>>;
+  setInspectorMode: Dispatch<SetStateAction<'live' | 'single' | 'ocr_inspect'>>;
+  setOcrInspectImageId: Dispatch<SetStateAction<string>>;
+  setShowDag: Dispatch<SetStateAction<boolean>>;
+  setSelectedDag: Dispatch<SetStateAction<'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer'>>;
+  setProjectInitProgress: Dispatch<SetStateAction<ProjectInitProgressState | null>>;
+  setSequentialRescanStatus: Dispatch<SetStateAction<SequentialRescanStatus>>;
+  setStreamKey: Dispatch<SetStateAction<number>>;
+  setBundleMapSummaries: Dispatch<SetStateAction<Record<string, BundleMapSummary>>>;
+  lazyWindowSize: number;
+  fetchLazyLines: (from?: number, to?: number, follow?: boolean) => Promise<void>;
+  fetchData: () => Promise<void>;
+  addTelemetryEvent: (category: TelemetryEvent['category'], message: string, data?: any, dag?: TelemetryEvent['dag']) => void;
+  confirm: (opts: { title: string; message: string; variant?: 'info' | 'warning' | 'danger'; confirmText?: string }) => Promise<boolean>;
+  showAlert: (opts: { title: string; message: string; variant?: 'info' | 'warning' | 'danger' }) => Promise<unknown>;
+  projectImportInputRef: MutableRefObject<HTMLInputElement | null>;
+}
+
+const EMPTY_DOC = { total_lines: 0, issue_count: 0, min_line: 0, max_line: 0, lines: [] as LineData[] };
+
+export function useProjectLifecycle(p: UseProjectLifecycleParams) {
+  const [isAutoCreatingProject, setIsAutoCreatingProject] = useState(false);
+  const [isExportingMarkdown, setIsExportingMarkdown] = useState(false);
+  const [isExportingProject, setIsExportingProject] = useState(false);
+  const [isImportingProject, setIsImportingProject] = useState(false);
+  const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
+  const [isPreparingScreen, setIsPreparingScreen] = useState(false);
+  const [isTransitioningNextPart, setIsTransitioningNextPart] = useState(false);
+  const [isScanningFolderBundle, setIsScanningFolderBundle] = useState(false);
+  const [isDagP0Active, setIsDagP0Active] = useState(false);
+  const [expandedBundleIds, setExpandedBundleIds] = useState<Set<string>>(new Set());
+  const [expandedPartKeys, setExpandedPartKeys] = useState<Set<string>>(new Set());
+  const [dagP0PartsByNum, setDagP0PartsByNum] = useState<Record<number, any>>({});
+  const [selectedBundleMap, setSelectedBundleMap] = useState<SelectedBundleMapState | null>(null);
+  const [verifyingCodescanProjectId, setVerifyingCodescanProjectId] = useState<string | null>(null);
+  const [loadingValidationProjectId, setLoadingValidationProjectId] = useState<string | null>(null);
+
+  const isCreatingProjectRef = useRef(false);
+  const activatePartAbortRef = useRef<AbortController | null>(null);
+  const manuallyCollapsedPartKeysRef = useRef<Set<string>>(new Set());
+  const lastP0ActiveRunRef = useRef(false);
+  const lastP0SummaryRefreshKeyRef = useRef('');
+  const validationFetchTsRef = useRef<Record<string, number>>({});
+  const pRef = useLatestRef(p);
+
+  const resetTransientPipelineUiState = useCallback((dagSnapshot?: any) => {
+    isCreatingProjectRef.current = false;
+    setIsAutoCreatingProject(false);
+    setIsScanningFolderBundle(false);
+    setIsDagP0Active(false);
+    pRef.current.setIsCaptureLoopRunning(false);
+    pRef.current.setProjectInitProgress(null);
+    pRef.current.setSequentialRescanStatus((prev) => ({ ...prev, is_running: false }));
+    try {
+      window.dispatchEvent(new CustomEvent('small-fling:dag-state-reset', { detail: { dag: dagSnapshot } }));
+    } catch {}
+  }, [pRef]);
+
+  const clearActiveWorkspaceState = useCallback((opts?: ClearActiveWorkspaceOptions) => {
+    const cur = pRef.current;
+    cur.setFrames([]);
+    cur.setSelectedFrameId(null);
+    cur.setSelectedFrameIds(new Set());
+    cur.setSelectedLineNumbers(new Set());
+    cur.setDocumentData({ ...EMPTY_DOC });
+    cur.setInspectorMode('live');
+    cur.setOcrInspectImageId('');
+    if (opts?.clearAlignment) {
+      cur.setAlignmentData((prev) => ({ ...prev, file_name: '', part_number: undefined, total_parts: undefined, is_multipart: false }));
+    }
+    if (opts?.clearMultipart) {
+      cur.setMultipartState((prev) => ({
+        ...prev,
+        is_multipart: false,
+        folder_name: '',
+        base_prefix: '',
+        current_part: undefined,
+        total_parts: undefined,
+        next_part_number: null,
+        next_file_name: null,
+        available_parts: [],
+        predetermined_parts: [],
+        exported_parts: [],
+        bundle_totals: undefined,
+      }));
+    }
+    if (opts?.clearTelemetry) {
+      cur.setTelemetry((prev) => ({
+        ...prev,
+        codescan_hierarchy: undefined,
+        active_codescan_file: null,
+        part_header_metadata: undefined,
+        ocr_steering_guide: undefined,
+        process_accuracy: undefined,
+      }));
+    }
+  }, [pRef]);
+
+  const exportResource = useCallback(async (opts: {
+    endpoint: string;
+    fallbackFilename: string;
+    errorFallback: string;
+    alertErrorFallback: string;
+    headerName: 'x-markdown-download-count' | 'x-project-download-count';
+    countField: 'markdown_download_count' | 'project_download_count';
+    matchMode: 'project' | 'bundle';
+    matchId?: string;
+    kind: 'markdown' | 'project';
+    successMessage: (filename: string) => string;
+    logLabel: string;
+  }) => {
+    const setBusy = opts.kind === 'markdown' ? setIsExportingMarkdown : setIsExportingProject;
+    setBusy(true);
+    try {
+      const { filename, response: res } = await triggerFileDownload(opts.endpoint, opts.fallbackFilename, {
+        errorFallback: opts.errorFallback,
+      });
+      const headerCount = Number(res.headers.get(opts.headerName));
+      const bump = (curCount?: number) => (Number.isFinite(headerCount) && headerCount > 0 ? headerCount : ((curCount ?? 0) + 1));
+      if (opts.matchId) {
+        pRef.current.setProjects((prev) =>
+          prev.map((proj) => {
+            const matched = opts.matchMode === 'project' ? proj.id === opts.matchId : proj.bundle_id === opts.matchId;
+            return matched ? { ...proj, [opts.countField]: bump(proj[opts.countField]) } : proj;
+          })
+        );
+        if (opts.matchMode === 'project') {
+          pRef.current.setActiveProject((prev) =>
+            prev && prev.id === opts.matchId ? { ...prev, [opts.countField]: bump(prev[opts.countField]) } : prev
+          );
+        }
+      }
+      pRef.current.addTelemetryEvent('SYSTEM', opts.successMessage(filename), undefined, 'system');
+    } catch (e: any) {
+      console.error(`[App] ${opts.logLabel} error:`, e);
+      await pRef.current.showAlert({ title: 'Export Failed', message: e.message || opts.alertErrorFallback, variant: 'danger' });
+    } finally {
+      setBusy(false);
+    }
+  }, [pRef]);
+
+  const handleExportMarkdown = useCallback(async (projectIdOrEvent?: string | React.MouseEvent, projectName?: string) => {
+    const cur = pRef.current;
+    const targetPid = typeof projectIdOrEvent === 'string' && projectIdOrEvent.trim() ? projectIdOrEvent.trim() : cur.activeProject?.id;
+    const targetName = projectName || (targetPid ? cur.projects.find((pr) => pr.id === targetPid)?.name : undefined) || cur.activeProject?.name || 'document';
+    const base = getActiveApiBase();
+    const endpoint = targetPid
+      ? `${base}/api/projects/${encodeURIComponent(targetPid)}/export-markdown`
+      : `${base}/api/document/export-markdown`;
+    await exportResource({
+      endpoint,
+      fallbackFilename: `${targetName}.md`,
+      errorFallback: 'Failed to export markdown file',
+      alertErrorFallback: 'Could not export markdown file.',
+      headerName: 'x-markdown-download-count',
+      countField: 'markdown_download_count',
+      matchMode: 'project',
+      matchId: targetPid,
+      kind: 'markdown',
+      successMessage: (fn) => `Verified lines saved as markdown: ${fn} ✔`,
+      logLabel: 'handleExportMarkdown',
+    });
+  }, [exportResource, pRef]);
+
+  const handleExportProject = useCallback(async (projectId: string, projectName?: string, includeBundle: boolean = true) => {
+    await exportResource({
+      endpoint: `${getActiveApiBase()}/api/projects/${encodeURIComponent(projectId)}/export?include_bundle=${includeBundle}`,
+      fallbackFilename: `${projectName || projectId}.zip`,
+      errorFallback: 'Failed to export project archive',
+      alertErrorFallback: 'Could not export project archive.',
+      headerName: 'x-project-download-count',
+      countField: 'project_download_count',
+      matchMode: 'project',
+      matchId: projectId,
+      kind: 'project',
+      successMessage: (fn) => `Project archive exported: ${fn} ✔`,
+      logLabel: 'handleExportProject',
+    });
+  }, [exportResource]);
+
+  const handleExportBundle = useCallback(async (bundleId: string, bundleName?: string) => {
+    await exportResource({
+      endpoint: `${getActiveApiBase()}/api/projects/bundle/${encodeURIComponent(bundleId)}/export`,
+      fallbackFilename: `${bundleName || bundleId}_bundle.zip`,
+      errorFallback: 'Failed to export project bundle archive',
+      alertErrorFallback: 'Could not export bundle archive.',
+      headerName: 'x-project-download-count',
+      countField: 'project_download_count',
+      matchMode: 'bundle',
+      matchId: bundleId,
+      kind: 'project',
+      successMessage: (fn) => `Bundle archive exported: ${fn} ✔`,
+      logLabel: 'handleExportBundle',
+    });
+  }, [exportResource]);
+
+  const handleExportBundleMarkdown = useCallback(async (bundleId: string, bundleName?: string) => {
+    await exportResource({
+      endpoint: `${getActiveApiBase()}/api/projects/bundle/${encodeURIComponent(bundleId)}/export-markdown`,
+      fallbackFilename: `${bundleName || bundleId}_bundle.md`,
+      errorFallback: 'Failed to export bundle markdown',
+      alertErrorFallback: 'Could not export bundle markdown.',
+      headerName: 'x-markdown-download-count',
+      countField: 'markdown_download_count',
+      matchMode: 'bundle',
+      matchId: bundleId,
+      kind: 'markdown',
+      successMessage: (fn) => `Bundle markdown saved: ${fn} ✔`,
+      logLabel: 'handleExportBundleMarkdown',
+    });
+  }, [exportResource]);
+
+  const handleSwitchProject = useCallback(async (id: string) => {
+    const cur = pRef.current;
+    setSelectedBundleMap(null);
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(id)}/activate`, { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (data?.project) cur.setActiveProject(data.project);
+        if (Array.isArray(data?.projects)) {
+          cur.setProjects(data.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id)));
+        }
+        const nextFrames: FrameData[] = Array.isArray(data?.frames) ? data.frames : [];
+        cur.setFrames(nextFrames);
+        cur.setSelectedFrameIds(new Set());
+        cur.setSelectedLineNumbers(new Set());
+        const sortedNext = [...nextFrames].sort(
+          (a, b) => (a.page_index || 0) - (b.page_index || 0) || (a.created_at || '').localeCompare(b.created_at || '') || (a.top_line || 0) - (b.top_line || 0)
+        );
+        const initialFrame = sortedNext[0] || null;
+        cur.setSelectedFrameId(initialFrame ? initialFrame.frame_id : null);
+        cur.setOcrInspectImageId(initialFrame ? initialFrame.frame_id : 'dag_node3_capture_temp');
+        if (initialFrame) {
+          cur.setInspectorMode((curr) => (curr === 'ocr_inspect' ? 'ocr_inspect' : 'single'));
+          if (cur.traceFrameId) cur.setTraceFrameId(initialFrame.frame_id);
+        } else {
+          cur.setInspectorMode('live');
+          if (cur.traceFrameId) cur.setTraceFrameId(null);
+        }
+        if (data?.document) {
+          cur.setDocumentData({
+            total_lines: data.document.total_lines ?? 0,
+            issue_count: data.document.issue_count ?? 0,
+            min_line: data.document.min_line ?? 0,
+            max_line: data.document.max_line ?? 0,
+            lines: Array.isArray(data.document.lines) ? data.document.lines : [],
+          });
+          if (data.document.token_stats) cur.setTokenStats(data.document.token_stats);
+        }
+        if (data?.telemetry) cur.setTelemetry((prev) => ({ ...prev, ...data.telemetry }));
+        if (data?.token_stats) cur.setTokenStats(data.token_stats);
+        if (data?.multipart_state) cur.setMultipartState((prev) => ({ ...prev, ...data.multipart_state }));
+        void cur.fetchLazyLines(1, Math.max(60, cur.lazyWindowSize), false);
+      }
+    } catch (e) {
+      console.error('[App] handleSwitchProject error:', e);
+    }
+    await cur.fetchData();
+  }, [pRef]);
+
+  const handleActivateBundlePart = useCallback(async (
+    partNumber: number,
+    fileName?: string,
+    bundleId?: string,
+    bundleName?: string,
+    totalParts?: number
+  ) => {
+    const cur = pRef.current;
+    setSelectedBundleMap(null);
+    if (bundleId && partNumber > 0) {
+      const targetPartKey = `bundle_${bundleId}_part_${partNumber}`;
+      manuallyCollapsedPartKeysRef.current.delete(targetPartKey);
+      setExpandedPartKeys((prev) => (prev.has(targetPartKey) ? prev : new Set(prev).add(targetPartKey)));
+    }
+    activatePartAbortRef.current?.abort();
+    const controller = new AbortController();
+    activatePartAbortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 12000);
+    const shouldSwitchDevice = cur.workspaceMode === 'capture_dag' && cur.isCaptureLoopRunning;
+    let hydratedDirectly = false;
+    try {
+      const res = await api('/api/dag/multipart/activate-part', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          part_number: partNumber,
+          file_name: fileName,
+          bundle_id: bundleId,
+          bundle_name: bundleName,
+          total_parts: totalParts,
+          serial: cur.deviceInfo?.active_serial,
+          switch_device_file: shouldSwitchDevice,
+          resume_scan_if_running: cur.isCaptureLoopRunning,
+        }),
+      });
+      if (controller.signal.aborted) return;
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        if (controller.signal.aborted) return;
+        hydratedDirectly = Boolean(data?.project);
+        if (data?.project) cur.setActiveProject(data.project);
+        if (Array.isArray(data?.projects)) {
+          cur.setProjects(data.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id)));
+        }
+        if (Array.isArray(data?.frames)) {
+          const nextFrames: FrameData[] = data.frames;
+          cur.setFrames(nextFrames);
+          cur.setSelectedFrameIds(new Set());
+          cur.setSelectedLineNumbers(new Set());
+          const sortedNext = [...nextFrames].sort(
+            (a, b) => (a.page_index || 0) - (b.page_index || 0) || (a.created_at || '').localeCompare(b.created_at || '') || (a.top_line || 0) - (b.top_line || 0)
+          );
+          const initialFrame = sortedNext[0] || null;
+          cur.setSelectedFrameId(initialFrame ? initialFrame.frame_id : null);
+          cur.setOcrInspectImageId(initialFrame ? initialFrame.frame_id : 'dag_node3_capture_temp');
+          if (!initialFrame) cur.setInspectorMode('live');
+        }
+        if (data?.document) {
+          cur.setDocumentData({
+            total_lines: data.document.total_lines ?? 0,
+            issue_count: data.document.issue_count ?? 0,
+            min_line: data.document.min_line ?? 0,
+            max_line: data.document.max_line ?? 0,
+            lines: Array.isArray(data.document.lines) ? data.document.lines : [],
+          });
+        }
+        if (data?.telemetry) cur.setTelemetry((prev) => ({ ...prev, ...data.telemetry }));
+        if (data?.multipart_state) cur.setMultipartState((prev) => ({ ...prev, ...data.multipart_state }));
+        if (data?.message) cur.addTelemetryEvent('SYSTEM', data.message, null, 'markdown_file_change');
+      }
+    } catch (e: any) {
+      if (e?.name !== 'AbortError') console.error('[App] handleActivateBundlePart error:', e);
+    } finally {
+      window.clearTimeout(timeoutId);
+      if (activatePartAbortRef.current === controller) activatePartAbortRef.current = null;
+    }
+    if (!hydratedDirectly && !controller.signal.aborted) await cur.fetchData();
+  }, [pRef]);
+
+  const handleAutoCreateProjectAndRunFullDag = useCallback(async (options?: { headlessMode?: boolean }) => {
+    const cur = pRef.current;
+    if (isCreatingProjectRef.current || isAutoCreatingProject) return;
+    isCreatingProjectRef.current = true;
+    setIsAutoCreatingProject(true);
+    setSelectedBundleMap(null);
+    cur.setInspectorMode('live');
+    cur.setOcrInspectImageId('');
+    cur.setShowDag(true);
+    cur.setSelectedDag('all');
+    cur.setProjectInitProgress({
+      active: true,
+      percent: 10,
+      stage: 'Auto-detecting bundle name & launching full DAG pipeline (P0 → P1 → P2 → P3)...',
+      status: 'running',
+    });
+    try {
+      const activeSer = cur.deviceInfo?.active_serial || cur.deviceInfo?.target_serial;
+      const effHeadless = typeof options?.headlessMode === 'boolean' ? options.headlessMode : cur.headlessMode;
+      const res = await api('/api/projects/auto-create-and-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ async_run: true, serial: activeSer, headless_mode: effHeadless }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.status === 'already_running' || d.status === 'started') {
+          cur.addTelemetryEvent(
+            'SYSTEM',
+            d.message || (d.status === 'already_running'
+              ? 'Full DAG pipeline is already running — following live progress...'
+              : 'Auto-detecting bundle name, creating project without prompting, and running full DAG pipeline (P0 → P1 → P2 → P3)...'),
+            d,
+            'markdown_file_change'
+          );
+          await cur.fetchData();
+          return;
+        }
+        if (d.status === 'error') {
+          const errMsg = d.error || d.message || 'Failed to auto-detect bundle & start DAG pipeline';
+          cur.addTelemetryEvent('ERROR', `Auto New Project failed: ${errMsg}`, d, 'markdown_file_change');
+          cur.setProjectInitProgress({ active: true, percent: 0, stage: errMsg, status: 'error', error: errMsg });
+          setIsAutoCreatingProject(false);
+          return;
+        }
+        if (d.project) {
+          if (d.project.id) cur.deletedProjectIdsRef.current.delete(d.project.id);
+          cur.setActiveProject(d.project);
+        }
+        if (Array.isArray(d.projects)) {
+          d.projects.forEach((pr: any) => { if (pr?.id) cur.deletedProjectIdsRef.current.delete(pr.id); });
+          cur.setProjects(d.projects);
+        }
+        cur.setProjectInitProgress(null);
+        setIsAutoCreatingProject(false);
+        await cur.fetchData();
+      } else {
+        const errData = await res.json().catch(() => ({ detail: 'Failed to start auto project creation pipeline' }));
+        const errMsg = errData?.detail?.message || errData?.detail || errData?.error || `HTTP ${res.status}`;
+        cur.addTelemetryEvent('ERROR', `Auto New Project failed: ${errMsg}`, errData, 'markdown_file_change');
+        cur.setProjectInitProgress({ active: true, percent: 0, stage: errMsg, status: 'error', error: errMsg });
+        setIsAutoCreatingProject(false);
+      }
+    } catch (e: any) {
+      const errMsg = e?.message || 'Network error starting auto project pipeline';
+      cur.addTelemetryEvent('ERROR', `Auto New Project failed: ${errMsg}`, null, 'markdown_file_change');
+      cur.setProjectInitProgress({ active: true, percent: 0, stage: errMsg, status: 'error', error: errMsg });
+      setIsAutoCreatingProject(false);
+    } finally {
+      isCreatingProjectRef.current = false;
+    }
+  }, [isAutoCreatingProject, pRef]);
+
+  const handleDeleteProject = useCallback(async (id: string, name?: string) => {
+    const cur = pRef.current;
+    const projName = name || cur.projects.find((pr) => pr.id === id)?.name || id;
+    const ok = await cur.confirm({
+      title: 'Delete Project',
+      message: `Permanently delete project "${projName}" and all of its captured frames and ledger data?`,
+      variant: 'danger',
+      confirmText: 'Delete Project',
+    });
+    if (!ok) return;
+
+    const wasActiveBeforeDelete = cur.activeProjectRef.current?.id === id;
+    cur.deletedProjectIdsRef.current.add(id);
+    setDeletingProjectId(id);
+    cur.setProjects((prev) => {
+      const remaining = prev.filter((pr) => pr.id !== id);
+      if (wasActiveBeforeDelete) {
+        cur.setActiveProject(remaining.find((pr) => pr.is_active) || remaining[0] || null);
+      }
+      return remaining;
+    });
+    if (wasActiveBeforeDelete) {
+      resetTransientPipelineUiState();
+      clearActiveWorkspaceState();
+    }
+
+    try {
+      const res = await api(`/api/projects/${id}`, { method: 'DELETE' });
+      if (res.ok || res.status === 404) {
+        const delData = await res.json().catch(() => null);
+        const stoppedBg = Boolean(delData?.stopped_processes?.stopped_any || delData?.stopped_processes?.stopped_global);
+        if (Array.isArray(delData?.projects)) {
+          const filtered = delData.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id));
+          cur.setProjects(filtered);
+          const nextAct = (delData.active_project && !cur.deletedProjectIdsRef.current.has(delData.active_project.id))
+            ? delData.active_project
+            : (filtered.find((pr: any) => pr.is_active) || filtered[0] || null);
+          cur.setActiveProject(nextAct);
+          if (stoppedBg || !nextAct || wasActiveBeforeDelete) resetTransientPipelineUiState(delData?.dag);
+          if (delData?.multipart_state) cur.setMultipartState(delData.multipart_state);
+          if (delData?.telemetry) cur.setTelemetry(delData.telemetry);
+          if (!nextAct) {
+            clearActiveWorkspaceState({
+              clearAlignment: true,
+              clearMultipart: !delData?.multipart_state,
+              clearTelemetry: true,
+            });
+          }
+        } else if (stoppedBg || wasActiveBeforeDelete) {
+          resetTransientPipelineUiState(delData?.dag);
+        }
+        cur.addTelemetryEvent('SYSTEM', `Deleted project "${projName}" (${id})`);
+      } else {
+        cur.deletedProjectIdsRef.current.delete(id);
+        await cur.fetchData();
+        const err = await res.json().catch(() => ({ detail: 'Failed to delete project' }));
+        await cur.showAlert({ title: 'Delete Failed', message: err.detail || 'Failed to delete project.', variant: 'danger' });
+      }
+    } catch (e: any) {
+      cur.deletedProjectIdsRef.current.delete(id);
+      await cur.fetchData();
+      await cur.showAlert({ title: 'Delete Error', message: e.message || 'Network error deleting project.', variant: 'danger' });
+    } finally {
+      setDeletingProjectId(null);
+    }
+  }, [clearActiveWorkspaceState, pRef, resetTransientPipelineUiState]);
+
+  const handleDeleteBundle = useCallback(async (bundleId: string, bundleName?: string, partIds: string[] = []) => {
+    const cur = pRef.current;
+    const label = bundleName || bundleId;
+    const ok = await cur.confirm({
+      title: 'Delete Project Bundle',
+      message: `Permanently delete bundle "${label}" and all of its ${partIds.length || ''} markdown parts and captured frames?`,
+      variant: 'danger',
+      confirmText: 'Delete Bundle',
+    });
+    if (!ok) return;
+
+    partIds.forEach((pid) => cur.deletedProjectIdsRef.current.add(pid));
+    const wasActiveInBundle = Boolean(cur.activeProjectRef.current && partIds.includes(cur.activeProjectRef.current.id));
+    cur.setProjects((prev) => {
+      const remaining = prev.filter((pr) => pr.bundle_id !== bundleId && !partIds.includes(pr.id));
+      if (wasActiveInBundle) cur.setActiveProject(remaining.find((pr) => pr.is_active) || remaining[0] || null);
+      return remaining;
+    });
+    if (wasActiveInBundle) {
+      resetTransientPipelineUiState();
+      clearActiveWorkspaceState();
+    }
+
+    try {
+      const res = await api(`/api/projects/bundle/${encodeURIComponent(bundleId)}`, { method: 'DELETE' });
+      if (res.ok || res.status === 404) {
+        const delData = await res.json().catch(() => null);
+        const stoppedBg = Boolean(delData?.stopped_processes?.stopped_any || delData?.stopped_processes?.stopped_global);
+        if (Array.isArray(delData?.projects)) {
+          const filtered = delData.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id));
+          cur.setProjects(filtered);
+          const nextAct = delData.active_project || filtered.find((pr: any) => pr.is_active) || filtered[0] || null;
+          cur.setActiveProject(nextAct);
+          if (stoppedBg || !nextAct || wasActiveInBundle) resetTransientPipelineUiState(delData?.dag);
+          if (delData?.multipart_state) cur.setMultipartState(delData.multipart_state);
+          if (delData?.telemetry) cur.setTelemetry(delData.telemetry);
+          if (!nextAct || wasActiveInBundle) {
+            clearActiveWorkspaceState({
+              clearAlignment: !nextAct,
+              clearMultipart: !delData?.multipart_state,
+              clearTelemetry: !delData?.telemetry,
+            });
+          }
+        } else if (stoppedBg || wasActiveInBundle) {
+          resetTransientPipelineUiState(delData?.dag);
+        }
+        cur.addTelemetryEvent('SYSTEM', `Deleted project bundle "${label}"`);
+      } else {
+        partIds.forEach((pid) => cur.deletedProjectIdsRef.current.delete(pid));
+        await cur.fetchData();
+      }
+    } catch {
+      partIds.forEach((pid) => cur.deletedProjectIdsRef.current.delete(pid));
+      await cur.fetchData();
+    }
+  }, [clearActiveWorkspaceState, pRef, resetTransientPipelineUiState]);
+
+  const handleImportProject = useCallback(async (file: File) => {
+    const cur = pRef.current;
+    if (!file.name.toLowerCase().endsWith('.zip')) {
+      await cur.showAlert({ title: 'Invalid File', message: 'Please select a .zip project or bundle archive.', variant: 'warning' });
+      return;
+    }
+    setIsImportingProject(true);
+    try {
+      const formData = new FormData();
+      formData.append('file', file);
+      const res = await fetch(`${getActiveApiBase()}/api/projects/import`, { method: 'POST', body: formData });
+      const data = await res.json();
+      if (res.ok) {
+        cur.addTelemetryEvent(
+          'SYSTEM',
+          data.is_bundle
+            ? `Project bundle imported: ${data.bundle_name || data.project?.name} (${data.parts_imported || 1} parts, ${data.frames_imported} frames, ${data.lines_imported} lines) ✔`
+            : `Project imported successfully: ${data.project?.name} (${data.frames_imported} frames, ${data.lines_imported} lines) ✔`,
+          undefined,
+          'system'
+        );
+        if (Array.isArray(data.projects)) {
+          data.projects.forEach((pr: any) => { if (pr?.id) cur.deletedProjectIdsRef.current.delete(pr.id); });
+        }
+        if (data.project?.id) cur.deletedProjectIdsRef.current.delete(data.project.id);
+        if (Array.isArray(data.all_projects)) {
+          cur.setProjects(data.all_projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id)));
+        }
+        if (data.project?.id) await handleSwitchProject(data.project.id);
+        else await cur.fetchData();
+      } else {
+        await cur.showAlert({ title: 'Import Failed', message: data.detail || 'Failed to import project archive.', variant: 'danger' });
+      }
+    } catch (e: any) {
+      await cur.showAlert({ title: 'Import Error', message: e.message || 'Network error importing project.', variant: 'danger' });
+    } finally {
+      setIsImportingProject(false);
+      if (cur.projectImportInputRef.current) cur.projectImportInputRef.current.value = '';
+    }
+  }, [handleSwitchProject, pRef]);
+
+  const handleToggleHeadlessMode = useCallback(async () => {
+    const cur = pRef.current;
+    try {
+      const res = await fetch(`${getActiveApiBase()}/api/dag/config/headless-mode`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ headless_mode: !cur.headlessMode }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d && typeof d.headless_mode === 'boolean') {
+          cur.setHeadlessMode(d.headless_mode);
+          if (d.headless_mode) cur.setForceWebUiInHeadless(false);
+        }
+      }
+    } catch (e) {
+      console.error('Failed to toggle headless mode', e);
+    }
+  }, [pRef]);
+
+  const handlePrepareMarkdownEditor = useCallback(async () => {
+    const cur = pRef.current;
+    setIsPreparingScreen(true);
+    try {
+      const activeSer = cur.deviceInfo?.active_serial || cur.deviceInfo?.target_serial;
+      const res = await api('/api/device/prepare-markdown-editor', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serial: activeSer }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.alignment) cur.setAlignmentData(d.alignment);
+        if (d.multipart_state) cur.setMultipartState(d.multipart_state);
+        cur.setStreamKey(Date.now());
+      }
+    } catch (e) {
+      console.error('Failed to prepare markdown editor', e);
+    } finally {
+      setIsPreparingScreen(false);
+    }
+  }, [pRef]);
+
+  const handleToggleAutoChainMultipart = useCallback(async (enabled: boolean) => {
+    try {
+      const res = await api('/api/dag/multipart/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_chain_enabled: enabled }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.multipart_state) pRef.current.setMultipartState(d.multipart_state);
+      }
+    } catch (e) {
+      console.error('Failed to update multipart config', e);
+    }
+  }, [pRef]);
+
+  const handleTransitionNextPart = useCallback(async (autoStartLoop: boolean = true) => {
+    const cur = pRef.current;
+    setIsTransitioningNextPart(true);
+    try {
+      const activeSer = cur.deviceInfo?.active_serial || cur.deviceInfo?.target_serial;
+      const res = await api('/api/dag/multipart/transition-next', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ serial: activeSer, auto_start_loop: autoStartLoop }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.multipart_state) cur.setMultipartState(d.multipart_state);
+        if (d.project) cur.setActiveProject(d.project);
+        cur.setStreamKey(Date.now());
+      }
+    } catch (e) {
+      console.error('Failed to transition to next markdown part', e);
+    } finally {
+      setIsTransitioningNextPart(false);
+    }
+  }, [pRef]);
+
+  const handlePredetermineFolderBundle = useCallback(async (reopenEditor: boolean = false) => {
+    const cur = pRef.current;
+    setIsScanningFolderBundle(true);
+    try {
+      const activeSer = cur.deviceInfo?.active_serial || cur.deviceInfo?.target_serial;
+      const res = await api('/api/dag/groups/markdown_file_change/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          mode: 'scan_folder',
+          async_run: true,
+          serial: activeSer,
+          project_id: cur.activeProject?.id,
+          reopen_editor: reopenEditor,
+          reopen_target_part: false,
+          force_rescan: true,
+          inspect_part_contents: true,
+        }),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        if (d.status === 'started' || d.status === 'already_running') {
+          cur.addTelemetryEvent(
+            'SYSTEM',
+            d.status === 'already_running'
+              ? 'DAG Group 0 (Bundle & Map Detect) is already running — following live progress...'
+              : 'DAG Group 0 (Bundle & Map Detect) started: opening _map.md in Fullscreen + Edit + Dark Mode...',
+            d,
+            'markdown_file_change'
+          );
+          await cur.fetchData();
+          return;
+        }
+        if (d.multipart_state) cur.setMultipartState(d.multipart_state);
+        if (Array.isArray(d.projects)) {
+          d.projects.forEach((pr: any) => { if (pr?.id) cur.deletedProjectIdsRef.current.delete(pr.id); });
+          cur.setProjects(d.projects);
+        }
+        if (d.project) {
+          if (d.project.id) cur.deletedProjectIdsRef.current.delete(d.project.id);
+          cur.setActiveProject(d.project);
+          const bid = d.project.bundle_id || (
+            (d.base_prefix || d.folder_name || d.project.name)
+              ? `bundle_${String(d.base_prefix || d.folder_name || d.project.name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
+              : ''
+          );
+          if (bid) setExpandedBundleIds((prev) => new Set(prev).add(bid));
+        }
+        const partsCount = d.predetermined_parts?.length || d.multipart_state?.predetermined_parts?.length || 0;
+        const bt = d.bundle_totals || d.multipart_state?.bundle_totals || {};
+        if (partsCount > 0) {
+          const btSuffix = bt.total_project_files
+            ? ` • Total Project Files: ${bt.total_project_files} | Size: ${bt.total_bundle_size_kb ?? 0} KB | Lines: ${(bt.total_bundle_lines ?? 0).toLocaleString()} | Chars: ${(bt.total_bundle_chars ?? 0).toLocaleString()}`
+            : '';
+          cur.addTelemetryEvent('SYSTEM', `DAG Node 0 (Bundle & Map Detect): Hydrated ${partsCount} markdown part(s) (MD 1 / ${partsCount})${btSuffix} ✔`, d, 'markdown_file_change');
+        }
+        cur.setStreamKey(Date.now());
+        await cur.fetchData();
+      } else {
+        const errObj = await res.json().catch(() => ({}));
+        const errMsg = errObj?.detail?.message || errObj?.detail || errObj?.error || `HTTP ${res.status}`;
+        cur.addTelemetryEvent('ERROR', `DAG Node 0 (Bundle Detect) failed: ${errMsg}`, errObj, 'markdown_file_change');
+      }
+    } catch (e) {
+      console.error('Failed to predetermine folder bundle via markdown_file_change DAG group', e);
+    } finally {
+      setIsScanningFolderBundle(false);
+    }
+  }, [pRef]);
+
+  const handleStartStopCaptureLoop = useCallback(async (start: boolean) => {
+    const cur = pRef.current;
+    try {
+      const activeSer = cur.deviceInfo?.active_serial || cur.deviceInfo?.target_serial;
+      if (start) {
+        const maxFrameBot = cur.frames.reduce((m, f) => Math.max(m, f.bottom_line || 0), 0);
+        const lastBot = Math.max(cur.telemetry?.current_bottom_line || 0, cur.documentData.max_line || 0, maxFrameBot);
+        const res = await api('/api/dag/loop/start', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            serial: activeSer,
+            headless_mode: cur.headlessMode,
+            resume_from_line: lastBot > 0 ? lastBot + 1 : undefined,
+          }),
+        });
+        if (res.ok) cur.setIsCaptureLoopRunning(true);
+      } else {
+        const res = await api('/api/dag/loop/stop', { method: 'POST' });
+        if (res.ok) cur.setIsCaptureLoopRunning(false);
+      }
+    } catch (e) {
+      console.error('Failed to toggle capture loop', e);
+    }
+  }, [pRef]);
+
+  // Sidebar expand / codescan index helpers
+  const toggleBundleExpanded = useCallback((bundleId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setExpandedBundleIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(bundleId)) next.delete(bundleId);
+      else next.add(bundleId);
+      return next;
+    });
+  }, []);
+
+  const togglePartExpanded = useCallback((partKey: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    setExpandedPartKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(partKey)) {
+        next.delete(partKey);
+        manuallyCollapsedPartKeysRef.current.add(partKey);
+      } else {
+        next.add(partKey);
+        manuallyCollapsedPartKeysRef.current.delete(partKey);
+      }
+      return next;
+    });
+  }, []);
+
+  const autoExpandPartChevrons = useCallback((target: { bundleId?: string | null; partNumber?: number | null; projectId?: string | null }) => {
+    const cur = pRef.current;
+    const pno = Number(target.partNumber || 0);
+    const resolvedBundleId = String(target.bundleId || cur.activeProjectRef.current?.bundle_id || cur.multipartStateRef.current?.bundle_id || '').trim();
+    const resolvedProjectId = String(target.projectId || '').trim();
+    const candidateKeys: string[] = [];
+    if (resolvedBundleId && pno > 0) candidateKeys.push(`bundle_${resolvedBundleId}_part_${pno}`);
+    if (resolvedProjectId) candidateKeys.push(`single_${resolvedProjectId}`);
+    if (candidateKeys.length === 0) return;
+
+    if (resolvedBundleId) {
+      setExpandedBundleIds((prev) => (prev.has(resolvedBundleId) ? prev : new Set(prev).add(resolvedBundleId)));
+    }
+    setExpandedPartKeys((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const k of candidateKeys) {
+        if (!manuallyCollapsedPartKeysRef.current.has(k) && !next.has(k)) {
+          next.add(k);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [pRef]);
+
+  const fetchBundleMapSummaries = useCallback(async () => {
+    const data = await apiJson<any>('/api/projects/bundle-maps');
+    if (data?.bundle_maps && typeof data.bundle_maps === 'object') {
+      pRef.current.setBundleMapSummaries(data.bundle_maps);
+    }
+  }, [pRef]);
+
+  const syncAutoExpandFromDag = useCallback((dagObj: any) => {
+    if (!dagObj || typeof dagObj !== 'object') return;
+    const mfcStatus = dagObj?.groups?.markdown_file_change?.status;
+    const isP0Active = mfcStatus === 'active' || mfcStatus === 'running';
+    if (isP0Active && !lastP0ActiveRunRef.current) manuallyCollapsedPartKeysRef.current.clear();
+    lastP0ActiveRunRef.current = isP0Active;
+
+    const pmsNode = dagObj?.nodes?.part_metadata_scan || {};
+    const dsNode = dagObj?.nodes?.part_directory_structure || {};
+    const idxNode = dagObj?.nodes?.part_codescan_index || {};
+    const mfcGroup = dagObj?.groups?.markdown_file_change || {};
+
+    const pmsRows: any[] = Array.isArray(mfcGroup.p0_parts_summary) && mfcGroup.p0_parts_summary.length > 0
+      ? mfcGroup.p0_parts_summary
+      : Array.isArray(pmsNode.p0_parts_summary) && pmsNode.p0_parts_summary.length > 0
+        ? pmsNode.p0_parts_summary
+        : Array.isArray(pmsNode.parts_metadata)
+          ? pmsNode.parts_metadata
+          : [];
+    const dsRows: any[] = Array.isArray(dsNode.parts_directory_structure) ? dsNode.parts_directory_structure : [];
+    const idxRows: any[] = Array.isArray(idxNode.parts_index_summary) ? idxNode.parts_index_summary : [];
+
+    if (pmsRows.length > 0 || dsRows.length > 0 || idxRows.length > 0) {
+      setDagP0PartsByNum((prev) => {
+        const merged: Record<number, any> = { ...prev };
+        for (const row of pmsRows) {
+          const pno = Number(row?.part_number || 0);
+          if (pno > 0) merged[pno] = { ...(merged[pno] || {}), ...row };
+        }
+        for (const dsRow of dsRows) {
+          const pno = Number(dsRow?.part_number || 0);
+          if (pno > 0) {
+            merged[pno] = {
+              ...(merged[pno] || {}),
+              directory_structure: {
+                ...(merged[pno]?.directory_structure || {}),
+                has_directory_structure: Boolean(dsRow.has_directory_structure || dsRow.dir_file_count > 0),
+                file_count: Number(dsRow.dir_file_count || dsRow.file_ranges?.length || 0),
+                ranged_file_count: Number(dsRow.ranged_file_count || 0),
+                raw_tree: dsRow.raw_tree || merged[pno]?.directory_structure?.raw_tree || '',
+                file_ranges: Array.isArray(dsRow.file_ranges) && dsRow.file_ranges.length > 0 ? dsRow.file_ranges : merged[pno]?.directory_structure?.file_ranges || [],
+                verification_status: dsRow.verification_status || merged[pno]?.directory_structure?.verification_status,
+                match_pct: dsRow.match_pct ?? merged[pno]?.directory_structure?.match_pct,
+              },
+            };
+          }
+        }
+        for (const idxRow of idxRows) {
+          const pno = Number(idxRow?.part_number || 0);
+          if (pno > 0) {
+            merged[pno] = {
+              ...(merged[pno] || {}),
+              p0_verification: idxRow.p0_verification || merged[pno]?.p0_verification,
+              codescan_index: Array.isArray(idxRow.entries) && idxRow.entries.length > 0 ? idxRow.entries : merged[pno]?.codescan_index,
+              map_frames_captured: Number(idxRow.map_frames_captured ?? merged[pno]?.map_frames_captured ?? 0),
+            };
+          }
+        }
+        return merged;
+      });
+    }
+
+    const bmapSummary = mfcGroup.bundle_map_summary || pmsNode.bundle_map_summary;
+    if (bmapSummary?.bundle_id) {
+      const refreshKey = `${bmapSummary.bundle_id}_${bmapSummary.captured_at || bmapSummary.total_project_files || 0}_${mfcStatus}`;
+      if (lastP0SummaryRefreshKeyRef.current !== refreshKey) {
+        lastP0SummaryRefreshKeyRef.current = refreshKey;
+        void fetchBundleMapSummaries();
+      }
+      setExpandedBundleIds((prev) => (prev.has(bmapSummary.bundle_id) ? prev : new Set(prev).add(bmapSummary.bundle_id)));
+    }
+
+    const cur = pRef.current;
+    const activePno = Number(cur.activeProjectRef.current?.part_number || cur.multipartStateRef.current?.current_part || 1);
+    const selectedDsRow = dsRows.find((r) => Number(r?.part_number || 0) === activePno) || dsRows[0];
+    if (selectedDsRow) {
+      const pno = Number(selectedDsRow?.part_number || 0);
+      const hasFiles = Number(selectedDsRow?.dir_file_count || 0) > 0 || (Array.isArray(selectedDsRow?.file_ranges) && selectedDsRow.file_ranges.length > 0);
+      if (pno > 0 && hasFiles) {
+        autoExpandPartChevrons({ bundleId: selectedDsRow.bundle_id, partNumber: pno, projectId: selectedDsRow.project_id });
+      }
+    }
+  }, [autoExpandPartChevrons, fetchBundleMapSummaries, pRef]);
+
+  const handleDagStatusChange = useCallback((status: DagStatusData) => {
+    if (status?.dag) {
+      syncAutoExpandFromDag(status.dag);
+      const mfcGrpSt = status.dag.groups?.markdown_file_change?.status;
+      const p0NodeActive = ['markdown_file_change', 'part_metadata_scan', 'map_position_verify', 'part_directory_structure', 'part_codescan_index'].some((id) => {
+        const n = (status.dag?.nodes as any)?.[id];
+        return Boolean(n && (n.is_active || n.status === 'active' || n.status === 'running'));
+      });
+      setIsDagP0Active(Boolean(mfcGrpSt === 'active' || mfcGrpSt === 'running' || p0NodeActive || status.p0_running));
+    }
+    if (typeof status?.auto_pipeline_running === 'boolean') {
+      setIsAutoCreatingProject(status.auto_pipeline_running && !status.capture_loop_running);
+    }
+  }, [syncAutoExpandFromDag]);
+
+  const mergePreservingCodescanChecks = useCallback(
+    (prevIdx?: CodescanIndexEntry[] | null, nextIdx?: CodescanIndexEntry[] | null): CodescanIndexEntry[] | undefined => {
+      if (!Array.isArray(nextIdx)) return Array.isArray(prevIdx) ? prevIdx : undefined;
+      if (!Array.isArray(prevIdx) || prevIdx.length === 0) return nextIdx;
+      const prevByKey = new Map<string, CodescanIndexEntry>();
+      for (const item of prevIdx) {
+        const key = String(item?.normalized_path || item?.path || '').toLowerCase();
+        if (key) prevByKey.set(key, item);
+      }
+      return nextIdx.map((item) => {
+        if (item?.attribute_checks && Object.keys(item.attribute_checks).length > 0) return item;
+        const key = String(item?.normalized_path || item?.path || '').toLowerCase();
+        const prevItem = key ? prevByKey.get(key) : undefined;
+        if (prevItem?.attribute_checks && Object.keys(prevItem.attribute_checks).length > 0) {
+          return { ...item, attribute_checks: prevItem.attribute_checks };
+        }
+        return item;
+      });
+    },
+    []
+  );
+
+  const applyCodescanIndexUpdate = useCallback((projectId: string, updatedIdx: CodescanIndexEntry[], updatedSum?: CodescanIndexSummary) => {
+    const cur = pRef.current;
+    cur.setProjects((prev) => prev.map((pr) => (pr.id === projectId ? { ...pr, codescan_index: updatedIdx, codescan_index_summary: updatedSum ?? pr.codescan_index_summary } : pr)));
+    cur.setActiveProject((prev) => (prev && prev.id === projectId ? { ...prev, codescan_index: updatedIdx, codescan_index_summary: updatedSum ?? prev.codescan_index_summary } : prev));
+    cur.setTelemetry((prev) => {
+      const curActiveId = cur.activeProjectRef.current?.id;
+      if (curActiveId && curActiveId !== projectId) return prev;
+      return { ...prev, codescan_index: updatedIdx, codescan_index_summary: updatedSum ?? (prev as any).codescan_index_summary, codescan_index_project_id: projectId };
+    });
+  }, [pRef]);
+
+  const handleVerifyPartCodescanIndex = useCallback(async (projectId: string, e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    if (!projectId) return;
+    setVerifyingCodescanProjectId(projectId);
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(projectId)}/codescan-index/verify`, { method: 'POST' });
+      if (res.ok) {
+        const data = await res.json();
+        applyCodescanIndexUpdate(projectId, Array.isArray(data.codescan_index) ? data.codescan_index : [], data.codescan_index_summary);
+        validationFetchTsRef.current[projectId] = Date.now();
+      }
+    } catch {}
+    setVerifyingCodescanProjectId(null);
+  }, [applyCodescanIndexUpdate]);
+
+  const handleLoadPartFileValidationDetails = useCallback(async (projectId: string, entry: CodescanIndexEntry) => {
+    if (!projectId) return;
+    const hasChecksAlready = Boolean(entry.attribute_checks && Object.keys(entry.attribute_checks).length > 0);
+    if (hasChecksAlready && Date.now() - (validationFetchTsRef.current[projectId] || 0) < 4000) return;
+    setLoadingValidationProjectId(projectId);
+    try {
+      const res = await api(`/api/projects/${encodeURIComponent(projectId)}/codescan-index`);
+      if (res.ok) {
+        const data = await res.json();
+        const freshIdx: CodescanIndexEntry[] = Array.isArray(data.codescan_index) ? data.codescan_index : [];
+        if (freshIdx.length > 0) applyCodescanIndexUpdate(projectId, freshIdx, data.codescan_index_summary);
+        validationFetchTsRef.current[projectId] = Date.now();
+        const targetNorm = (entry.normalized_path || entry.path || '').toLowerCase();
+        const matchedFresh = freshIdx.find((item) => (item.normalized_path || item.path || '').toLowerCase() === targetNorm);
+        const freshHasChecks = Boolean(matchedFresh?.attribute_checks && Object.keys(matchedFresh.attribute_checks).length > 0);
+        const cur = pRef.current;
+        const projObj = cur.projects.find((pr) => pr.id === projectId) || (cur.activeProjectRef.current?.id === projectId ? cur.activeProjectRef.current : null);
+        const hasCapturedContent = Boolean((projObj?.frame_count ?? 0) > 0 || (projObj?.line_count ?? 0) > 0);
+        if (!freshHasChecks && hasCapturedContent && verifyingCodescanProjectId !== projectId) {
+          await handleVerifyPartCodescanIndex(projectId);
+        }
+      }
+    } catch {}
+    setLoadingValidationProjectId((prev) => (prev === projectId ? null : prev));
+  }, [applyCodescanIndexUpdate, handleVerifyPartCodescanIndex, pRef, verifyingCodescanProjectId]);
+
+  useEffect(() => {
+    return () => {
+      activatePartAbortRef.current?.abort();
+    };
+  }, []);
+
+  return {
+    isCreatingProjectRef,
+    isAutoCreatingProject,
+    setIsAutoCreatingProject,
+    isExportingMarkdown,
+    isExportingProject,
+    isImportingProject,
+    deletingProjectId,
+    isPreparingScreen,
+    isTransitioningNextPart,
+    isScanningFolderBundle,
+    isDagP0Active,
+    expandedBundleIds,
+    setExpandedBundleIds,
+    expandedPartKeys,
+    dagP0PartsByNum,
+    setDagP0PartsByNum,
+    selectedBundleMap,
+    setSelectedBundleMap,
+    verifyingCodescanProjectId,
+    loadingValidationProjectId,
+    resetTransientPipelineUiState,
+    clearActiveWorkspaceState,
+    handleExportMarkdown,
+    handleExportProject,
+    handleExportBundle,
+    handleExportBundleMarkdown,
+    handleSwitchProject,
+    handleActivateBundlePart,
+    handleAutoCreateProjectAndRunFullDag,
+    handleDeleteProject,
+    handleDeleteBundle,
+    handleImportProject,
+    handleToggleHeadlessMode,
+    handlePrepareMarkdownEditor,
+    handleToggleAutoChainMultipart,
+    handleTransitionNextPart,
+    handlePredetermineFolderBundle,
+    handleStartStopCaptureLoop,
+    toggleBundleExpanded,
+    togglePartExpanded,
+    autoExpandPartChevrons,
+    fetchBundleMapSummaries,
+    syncAutoExpandFromDag,
+    handleDagStatusChange,
+    mergePreservingCodescanChecks,
+    handleVerifyPartCodescanIndex,
+    handleLoadPartFileValidationDetails,
+  };
+}

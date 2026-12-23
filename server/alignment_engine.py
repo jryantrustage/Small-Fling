@@ -12,12 +12,40 @@ If any area cannot be detected or is misaligned, returns 'teams markdown not ali
 and signals to pause the DAG process.
 """
 
-from typing import Dict, Any, Optional, Tuple, Union
+from typing import Dict, Any, Optional, Union
 from pathlib import Path
 import re
 import cv2
 import numpy as np
-from ocr_engine import get_rapid_ocr
+from ocr_engine import get_rapid_ocr, parse_gutter_line_number, estimate_gutter_row_pitch
+
+
+def _is_bright_floating_overlay_cv(img: Optional[np.ndarray], *, include_asymmetric: bool = False) -> bool:
+    """Detects a bright floating editor/preview overlay window atop a dark Teams background via margin luminance."""
+    if img is None or img.size == 0:
+        return False
+    try:
+        h, w = img.shape[:2]
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+        y_m1, y_m2 = int(h * 0.28), int(h * 0.78)
+        left_m = gray[y_m1:y_m2, :max(10, int(w * 0.14))]
+        right_m = gray[y_m1:y_m2, max(0, int(w * 0.86)):]
+        center_m = gray[y_m1:y_m2, int(w * 0.22):int(w * 0.78)]
+        if left_m.size == 0 or right_m.size == 0 or center_m.size == 0:
+            return False
+        lum_l = float(np.mean(left_m))
+        lum_r = float(np.mean(right_m))
+        lum_c = float(np.mean(center_m))
+        if lum_l < 55.0 and lum_r < 55.0 and (lum_c > 125.0 or float(np.mean(center_m > 180)) > 0.25):
+            return True
+        if include_asymmetric and (
+            (lum_l > 140.0 and lum_r < 65.0 and lum_c > 140.0)
+            or (lum_r > 140.0 and lum_l < 65.0 and lum_c > 140.0)
+        ):
+            return True
+    except Exception:
+        pass
+    return False
 
 def normalize_bundle_identifier_ocr(raw_name: str) -> str:
     """
@@ -379,29 +407,32 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
             "timestamp": None
         }
 
-    # 1. OCR top 28.5% of image for structural header, title, and toolbar (avoids OCRing dense editor code rows!)
-    top_limit_y = int(h * 0.285)
-    top_crop = img[:top_limit_y, :]
-    top_res, _ = ocr(top_crop)
-    top_tokens = []
-    if top_res:
-        for b, t, s in top_res:
+    def to_clean_box(box):
+        return [int(round(float(box[0]))), int(round(float(box[1]))), int(round(float(box[2]))), int(round(float(box[3])))]
+
+    def to_norm(box):
+        return [
+            float(round(float(box[0]) / float(w), 4)),
+            float(round(float(box[1]) / float(h), 4)),
+            float(round(float(box[2]) / float(w), 4)),
+            float(round(float(box[3]) / float(h), 4)),
+        ]
+
+    def _ocr_top_tokens(height_frac: float):
+        res, _ = ocr(img[:int(h * height_frac), :])
+        toks = []
+        for b, t, s in (res or []):
             pts = np.array(b)
             bx1, by1 = int(pts[:, 0].min()), int(pts[:, 1].min())
             bw, bh = int(pts[:, 0].max() - bx1), int(pts[:, 1].max() - by1)
-            top_tokens.append((bx1, by1, bw, bh, t.strip(), float(s)))
+            toks.append((bx1, by1, bw, bh, t.strip(), float(s)))
+        return toks
+
+    # 1. OCR top 28.5% of image for structural header, title, and toolbar (avoids OCRing dense editor code rows!)
+    top_tokens = _ocr_top_tokens(0.285)
     # Fallback to 42% height only if header/toolbar shifted down (e.g. call banner) and no title tokens found
     if len(top_tokens) < 2:
-        top_limit_y = int(h * 0.42)
-        top_crop = img[:top_limit_y, :]
-        top_res, _ = ocr(top_crop)
-        top_tokens = []
-        if top_res:
-            for b, t, s in top_res:
-                pts = np.array(b)
-                bx1, by1 = int(pts[:, 0].min()), int(pts[:, 1].min())
-                bw, bh = int(pts[:, 0].max() - bx1), int(pts[:, 1].max() - by1)
-                top_tokens.append((bx1, by1, bw, bh, t.strip(), float(s)))
+        top_tokens = _ocr_top_tokens(0.42)
 
     # ---------------------------------------------------------
     # 1. BLUE BOX: Teams Logo / Header Dropdown ('Teams')
@@ -459,24 +490,7 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
     except Exception:
         floating_window_info = None
     if not has_floating_window_overlay:
-        try:
-            gray_fw = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-            y_m1, y_m2 = int(h * 0.28), int(h * 0.78)
-            left_m = gray_fw[y_m1:y_m2, :max(10, int(w * 0.14))]
-            right_m = gray_fw[y_m1:y_m2, max(0, int(w * 0.86)):]
-            center_m = gray_fw[y_m1:y_m2, int(w * 0.22):int(w * 0.78)]
-            if left_m.size > 0 and right_m.size > 0 and center_m.size > 0:
-                lum_l = float(np.mean(left_m))
-                lum_r = float(np.mean(right_m))
-                lum_c = float(np.mean(center_m))
-                if (
-                    (lum_l < 55.0 and lum_r < 55.0 and (lum_c > 125.0 or float(np.mean(center_m > 180)) > 0.25))
-                    or (lum_l > 140.0 and lum_r < 65.0 and lum_c > 140.0)
-                    or (lum_r > 140.0 and lum_l < 65.0 and lum_c > 140.0)
-                ):
-                    has_floating_window_overlay = True
-        except Exception:
-            pass
+        has_floating_window_overlay = _is_bright_floating_overlay_cv(img, include_asymmetric=True)
 
     if (has_folder_subtitle or has_folder_hdr_above_md_row) and not has_floating_window_overlay:
         try:
@@ -502,17 +516,6 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
                     break
             back_cx_f = max(25, int(folder_hdr_box[0] - 52 * (w / 1920.0)))
             back_cy_f = int(folder_hdr_box[1] + folder_hdr_box[3] // 2)
-
-            def _clean_b(box):
-                return [int(round(float(box[0]))), int(round(float(box[1]))), int(round(float(box[2]))), int(round(float(box[3])))]
-
-            def _norm_b(box):
-                return [
-                    float(round(float(box[0]) / float(w), 4)),
-                    float(round(float(box[1]) / float(h), 4)),
-                    float(round(float(box[2]) / float(w), 4)),
-                    float(round(float(box[3]) / float(h), 4)),
-                ]
 
             folder_label = f"{folder_nm} ({len(pred_parts)} parts)" if folder_nm else f"Folder ({len(pred_parts)} parts)"
             folder_reason = f"Teams folder view ({len(pred_parts)} markdown part(s) visible) — click Bundle Detect to inspect & open Part 1"
@@ -558,8 +561,8 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
                         "expected": "Header bar containing 'Teams'",
                         "details": f"Found '{teams_text}' in top header" if teams_detected else "Teams header",
                         "text": str(teams_text or "Teams"),
-                        "box_px": _clean_b(teams_box),
-                        "box_norm": _norm_b(teams_box),
+                        "box_px": to_clean_box(teams_box),
+                        "box_norm": to_norm(teams_box),
                     },
                     "file_name": {
                         "name": "Bundle Folder",
@@ -571,8 +574,8 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
                         "expected": "Bundle folder with markdown parts",
                         "details": f"Detected Teams folder '{folder_nm}' with {len(pred_parts)} markdown part(s)",
                         "text": folder_label,
-                        "box_px": _clean_b(folder_hdr_box),
-                        "box_norm": _norm_b(folder_hdr_box),
+                        "box_px": to_clean_box(folder_hdr_box),
+                        "box_norm": to_norm(folder_hdr_box),
                     },
                 },
                 "resolution": {"width": w, "height": h},
@@ -760,15 +763,24 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
         max_allowed_x: int = 9999,
         max_allowed_end_x: int = 9999,
         target_list: list = None,
+        scale: float = 1.0,
     ):
         if crop_img.size == 0:
             return
         out_list = target_list if target_list is not None else gutter_lines
-        res, _ = ocr(crop_img)
+        ocr_img = (
+            cv2.resize(crop_img, (0, 0), fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            if scale != 1.0
+            else crop_img
+        )
+        if ocr_img.size == 0:
+            return
+        res, _ = ocr(ocr_img)
         if not res:
             return
+        dedup_y_only = scale != 1.0
         for b, t, s in res:
-            pts = np.array(b)
+            pts = np.array(b) / scale if scale != 1.0 else np.array(b)
             bx1 = x_offset + int(pts[:, 0].min())
             bx2 = x_offset + int(pts[:, 0].max())
             by1 = y_offset + int(pts[:, 1].min())
@@ -777,8 +789,7 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
 
             # Ignore bottom-left Offline pill or tokens outside vertical editor bounds
             raw_t = t.strip()
-            low_t = raw_t.lower()
-            if by1 >= int(840 * dpi_scale) and any(k in low_t for k in ("offline", "offlin", "ffline")):
+            if by1 >= int(840 * dpi_scale) and any(k in raw_t.lower() for k in ("offline", "offlin", "ffline")):
                 continue
             if by1 < valid_min_y or by1 > valid_max_y:
                 continue
@@ -787,33 +798,18 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
             if bx1 > max_allowed_x or bx2 > max_allowed_end_x:
                 continue
 
-            # Reject decimal/float coordinates or punctuation (e.g. '205.143', '58.4777')
-            if any(ch in raw_t for ch in ('.', ',', ':', ';', '-', '+', '=', '(', ')', '[', ']', '{', '}', '"', "'")):
+            val = parse_gutter_line_number(raw_t, max_val=999999, strict_letters=True)
+            if val is None:
                 continue
-
-            # Linguistic filter: gutter line numbers NEVER contain multiple letters (e.g. 'layout.ts', 'logger', 'exp')
-            letters = re.findall(r'[a-zA-Z]', raw_t)
-            if len(letters) >= 2 or (len(letters) == 1 and (len(raw_t) > 4 or letters[0] not in 'lIOSBo')):
-                continue
-
-            clean = (
-                raw_t.replace('B', '8')
-                .replace('S', '5')
-                .replace('O', '0')
-                .replace('o', '0')
-                .replace('I', '1')
-                .replace('l', '1')
-                .replace('/', '7')
-                .replace('|', '1')
+            is_dup = any(
+                abs(gl[0] - by1) <= 10 and (dedup_y_only or gl[1] == val)
+                for gl in out_list
             )
-            clean = re.sub(r'(\d)\s+(\d)', r'\1\2', clean).strip()
-            if m := re.match(r'^\s*(\d{1,6})\s*$', clean):
-                val = int(m.group(1))
-                if 1 <= val <= 999999 and not any(abs(gl[0] - by1) <= 10 and gl[1] == val for gl in out_list):
-                    digits_str = m.group(1)
-                    char_w = max(16, int(bw * (len(digits_str) / max(1, len(clean)))) + 6, len(digits_str) * int(10 * dpi_scale) + 6)
-                    box = [max(0, bx1 - 3), max(0, by1 - 3), max(bw + 6, char_w), bh + 6]
-                    out_list.append((by1, val, box))
+            if not is_dup:
+                digits_len = len(str(val))
+                char_w = max(16, bw + 6, digits_len * int(10 * dpi_scale) + 6)
+                box = [max(0, bx1 - 3), max(0, by1 - 3), max(bw + 6, char_w), bh + 6]
+                out_list.append((by1, val, box))
 
     # Fast 0.05ms ink check on the unobstructed gutter column (y=295..880, x=24..88):
     # If the left gutter is blank dark background (0 gutter numbers), skip Pass A & Pass B completely!
@@ -841,45 +837,14 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
 
     # 1.5x scaled strip ONLY if between 1 and 2 gutter lines found on native resolution
     if 0 < len(gutter_lines) < 3 and narrow_strip.size > 0:
-        strip_scaled = cv2.resize(narrow_strip, (0, 0), fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC)
-        if strip_scaled.size > 0:
-            res_scaled, _ = ocr(strip_scaled)
-            if res_scaled:
-                for b, t, s in res_scaled:
-                    pts = np.array(b) / 1.5
-                    bx1 = int(pts[:, 0].min())
-                    bx2 = int(pts[:, 0].max())
-                    by1 = tb_y2 + int(pts[:, 1].min())
-                    bw = int(bx2 - bx1)
-                    bh = int(pts[:, 1].max() - pts[:, 1].min())
-                    raw_t = t.strip()
-                    if by1 >= int(840 * dpi_scale) and any(k in raw_t.lower() for k in ("offline", "offlin", "ffline")):
-                        continue
-                    if by1 < valid_min_y or by1 > valid_max_y or bx1 > max_gutter_start_x or bx2 > max_gutter_end_x:
-                        continue
-                    if any(ch in raw_t for ch in ('.', ',', ':', ';', '-', '+', '=', '(', ')', '[', ']', '{', '}', '"', "'")):
-                        continue
-                    letters = re.findall(r'[a-zA-Z]', raw_t)
-                    if len(letters) >= 2 or (len(letters) == 1 and (len(raw_t) > 4 or letters[0] not in 'lIOSBo')):
-                        continue
-                    clean = (
-                        raw_t.replace('B', '8')
-                        .replace('S', '5')
-                        .replace('O', '0')
-                        .replace('o', '0')
-                        .replace('I', '1')
-                        .replace('l', '1')
-                        .replace('/', '7')
-                        .replace('|', '1')
-                    )
-                    clean = re.sub(r'(\d)\s+(\d)', r'\1\2', clean).strip()
-                    if m := re.match(r'^\s*(\d{1,6})\s*$', clean):
-                        val = int(m.group(1))
-                        if 1 <= val <= 999999 and not any(abs(gl[0] - by1) <= 10 for gl in gutter_lines):
-                            digits_str = m.group(1)
-                            char_w = max(16, int(bw * (len(digits_str) / max(1, len(clean)))) + 6, len(digits_str) * int(10 * dpi_scale) + 6)
-                            box = [max(0, bx1 - 3), max(0, by1 - 3), max(bw + 6, char_w), bh + 6]
-                            gutter_lines.append((by1, val, box))
+        _extract_gutter_tokens(
+            narrow_strip,
+            0,
+            tb_y2,
+            max_allowed_x=max_gutter_start_x,
+            max_allowed_end_x=max_gutter_end_x,
+            scale=1.5,
+        )
 
     # Pass B: Fallback wider search ONLY if sidebar is open (gutter_bg_mean >= 48) and window is NOT clipped off-screen left
     # and >= 4 strictly sequential line numbers exist at a consistent X column. Never accept isolated numbers inside wrapped code/SVG!
@@ -931,6 +896,19 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
     last_line_num = 0
     last_line_box = [int(38 * dpi_scale), min(h - int(50 * dpi_scale), int(868 * dpi_scale)), int(48 * dpi_scale), int(22 * dpi_scale)]
 
+    def _extrapolate_top_single_digits(top_y: int, top_val: int, avg_pitch: float, use_round: bool = True):
+        if 1 < top_val <= 5 and top_y >= max(tb_y2 + 24, int(322 * dpi_scale)):
+            cur_val, cur_y = top_val, top_y
+            for cand_val in range(top_val - 1, 0, -1):
+                step_px = int(round((top_val - cand_val) * avg_pitch)) if use_round else int((top_val - cand_val) * avg_pitch)
+                cand_y = top_y - step_px
+                if cand_y >= max(tb_y2 + 6, int(295 * dpi_scale)):
+                    cur_val, cur_y = cand_val, cand_y
+                else:
+                    break
+            return cur_y, cur_val
+        return top_y, top_val
+
     if consensus_cluster:
         gutter_col_x = int(np.median([gl[2][0] for gl in gutter_lines])) if gutter_lines else int(38 * dpi_scale)
         gutter_bh = int(np.median([gl[2][3] for gl in gutter_lines])) if gutter_lines else int(21 * dpi_scale)
@@ -939,25 +917,18 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
         bot_y, bot_val = consensus_cluster[-1]
 
         # Calculate actual pitch per line (delta_y / delta_line_number)
-        pitches = []
-        for i in range(len(consensus_cluster) - 1):
-            d_val = consensus_cluster[i + 1][1] - consensus_cluster[i][1]
-            d_y = consensus_cluster[i + 1][0] - consensus_cluster[i][0]
-            if 0 < d_val <= 6 and d_y > 0:
-                pitch = d_y / float(d_val)
-                if 12.0 <= pitch <= 65.0:
-                    pitches.append(pitch)
-        avg_pitch = (sum(pitches) / len(pitches)) if pitches else max(18.0, 27.0 * dpi_scale)
+        avg_pitch = estimate_gutter_row_pitch(
+            consensus_cluster,
+            dpi_scale,
+            min_pitch=12.0,
+            max_pitch=65.0,
+            max_dn=6,
+            default_pitch=max(18.0, 27.0 * dpi_scale),
+            use_mean=True,
+        )
 
         # Only check for an undetected single-digit Line 1..4 above top_val when near the very top of the file (top_val <= 5)
-        if 1 < top_val <= 5 and top_y >= max(tb_y2 + 24, int(322 * dpi_scale)):
-            for cand_val in range(top_val - 1, 0, -1):
-                cand_y = top_y - int(round((top_val - cand_val) * avg_pitch))
-                if cand_y >= max(tb_y2 + 6, int(295 * dpi_scale)):
-                    top_val = cand_val
-                    top_y = cand_y
-                else:
-                    break
+        top_y, top_val = _extrapolate_top_single_digits(top_y, top_val, avg_pitch, use_round=True)
 
         first_line_num = int(top_val)
         last_line_num = int(max(first_line_num, bot_val))
@@ -986,35 +957,24 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
 
         top_y, top_val, top_box = gutter_lines[0]
 
-        pitches = []
-        for i in range(len(gutter_lines) - 1):
-            d_val = gutter_lines[i+1][1] - gutter_lines[i][1]
-            d_y = gutter_lines[i+1][0] - gutter_lines[i][0]
-            if d_val > 0 and d_y > 0:
-                pitch = d_y / float(d_val)
-                if 8.0 <= pitch <= 80.0:
-                    pitches.append(pitch)
-
-        avg_pitch = (sum(pitches) / len(pitches)) if pitches else max(12.0, 26.0 * scale_h)
+        avg_pitch = estimate_gutter_row_pitch(
+            gutter_lines,
+            dpi_scale,
+            min_pitch=8.0,
+            max_pitch=80.0,
+            max_dn=None,
+            default_pitch=max(12.0, 26.0 * scale_h),
+            use_mean=True,
+        )
 
         first_line_num = top_val
         first_line_box = top_box
 
         # Only extrapolate upward for single-digit lines 1..4 at the very top of the file
-        if 1 < top_val <= 5 and top_y >= max(tb_y2 + 24, int(322 * dpi_scale)):
-            topmost_val = top_val
-            topmost_y = top_y
-            for cand_val in range(top_val - 1, 0, -1):
-                cand_y = top_y - int((top_val - cand_val) * avg_pitch)
-                if cand_y >= max(tb_y2 + 6, int(295 * dpi_scale)):
-                    topmost_val = cand_val
-                    topmost_y = cand_y
-                else:
-                    break
-
-            if topmost_val < top_val:
-                first_line_num = topmost_val
-                first_line_box = [gutter_col_x, max(tb_y2, topmost_y), gutter_bw, gutter_bh]
+        topmost_y, topmost_val = _extrapolate_top_single_digits(top_y, top_val, avg_pitch, use_round=False)
+        if topmost_val < top_val:
+            first_line_num = topmost_val
+            first_line_box = [gutter_col_x, max(tb_y2, topmost_y), gutter_bw, gutter_bh]
 
         valid_descendants = [gl for gl in gutter_lines if gl[1] >= first_line_num and gl[0] >= first_line_box[1] and (gl[1] - first_line_num) <= 75]
         if valid_descendants:
@@ -1084,17 +1044,6 @@ def detect_teams_markdown_alignment(img_input: Union[bytes, str, Path, np.ndarra
     # ---------------------------------------------------------
     # Aggregate Alignment Verdict with Rich Diagnostics
     # ---------------------------------------------------------
-    def to_clean_box(box):
-        return [int(round(float(box[0]))), int(round(float(box[1]))), int(round(float(box[2]))), int(round(float(box[3])))]
-
-    def to_norm(box):
-        return [
-            float(round(float(box[0]) / float(w), 4)),
-            float(round(float(box[1]) / float(h), 4)),
-            float(round(float(box[2]) / float(w), 4)),
-            float(round(float(box[3]) / float(h), 4))
-        ]
-
     boxes = {
         "teams_logo": {
             "name": "Teams Logo / Header",

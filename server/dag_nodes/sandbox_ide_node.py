@@ -16,7 +16,7 @@ import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services import state

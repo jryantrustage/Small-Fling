@@ -44,7 +44,6 @@ import asyncio
 import hashlib
 import time
 from datetime import datetime
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import cv2
@@ -344,6 +343,11 @@ async def run_decoupled_part_capture_group(
     # Strictly clamp to `target_total_lines` so a previous part's frontier (e.g. Part 8 Ln 1078)
     # can NEVER poison this part's zero-gutter wrap tracking.
     existing_frames: List[Dict[str, Any]] = db.get_frames(pid) if pid else list(state.captured_frames.values())
+    max_existing_page_idx = max(
+        (int(ef.get("page_index") or 0) for ef in existing_frames),
+        default=0,
+    )
+    base_page_index = max(len(existing_frames), max_existing_page_idx)
     declared_part_chars = int(proj.get("declared_part_chars") or part_hdr_cap.get("declared_chars") or 0)
     enrich_frames_with_wrap_telemetry(
         existing_frames,
@@ -654,7 +658,170 @@ async def run_decoupled_part_capture_group(
     temp_probe_path = state.FRAMES_DIR / "dag_node3_capture_temp.png"
     state.FRAMES_DIR.mkdir(parents=True, exist_ok=True)
 
+    # ── PRE-LOOP AUTO-RESUME POSITIONING (`PD`+Line Wrap Navigator & Gutter Frontier Aligner) ──
+    # When resuming a part that already has captured frames, navigate automatically to the exact
+    # last capture location (`L<parent>+PD<N>` + text-anchor lock for zero-gutter wraps, or
+    # `frontier_line` for normal guttered frames) BEFORE `step_iter == 1` so the operator NEVER
+    # has to manually page down to resume!
+    resume_navigation_info: Dict[str, Any] = {"method": "fresh_start"}
+    if len(existing_frames) > 0 and not is_mock:
+        if char_track_mode and char_track_line > 0 and wrap_pd_from_parent > 0:
+            # Extract text anchors from last saved wrap frame PNG on disk if missing (historical frames)
+            last_ef_fn = str((last_ef or {}).get("filename") or "")
+            last_ef_fid = str((last_ef or {}).get("frame_id") or "")
+            last_ef_vhash = str((last_ef or {}).get("viewport_hash") or "")
+            last_ef_path = (
+                (state.FRAMES_DIR / last_ef_fn)
+                if last_ef_fn
+                else ((state.FRAMES_DIR / f"{last_ef_fid}.png") if last_ef_fid else None)
+            )
+            last_ef_img = None
+            if last_ef_path and last_ef_path.exists():
+                try:
+                    last_ef_img = cv2.imread(str(last_ef_path), cv2.IMREAD_COLOR)
+                    if last_ef_img is not None:
+                        last_recorded_img = last_ef_img
+                        if not last_top_anchor and not last_bottom_anchor:
+                            from ocr_engine import detect_line_wrap_state
+                            ws_ref = await asyncio.to_thread(detect_line_wrap_state, last_ef_img, dpi_factor=dpi_factor)
+                            last_top_anchor = str(ws_ref.get("top_text_anchor") or "")[:80]
+                            last_bottom_anchor = str(ws_ref.get("bottom_text_anchor") or "")[:80]
+                except Exception:
+                    pass
+
+            pre_snap, pre_img, pre_locked = await _capture_clean_frame()
+            if pre_locked:
+                lockout_protected = True
+                stop_reason = "teams_pin_lockout_protected"
+            elif pre_snap and pre_img is not None:
+                temp_probe_path.write_bytes(pre_snap)
+                pre_probe = await asyncio.to_thread(
+                    probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", "g3_resume_probe", 0
+                )
+                pre_top = int(pre_probe.get("top_line") or 0)
+                pre_is_zero_dark = bool(pre_probe.get("is_zero_gutter_dark_editor"))
+                already_at_last_wrap = False
+                if pre_top == 0 and pre_is_zero_dark:
+                    if last_ef_vhash and compute_editor_viewport_hash(pre_img) == last_ef_vhash:
+                        already_at_last_wrap = True
+                    elif last_ef_img is not None:
+                        pre_mad = _compute_body_mad(last_ef_img, pre_img)
+                        if pre_mad is not None and pre_mad < 1.2:
+                            already_at_last_wrap = True
+                    if not already_at_last_wrap and (last_top_anchor or last_bottom_anchor):
+                        try:
+                            from ocr_engine import locate_character_anchor_row
+                            loc_r = await asyncio.to_thread(
+                                locate_character_anchor_row,
+                                pre_img,
+                                last_top_anchor or last_bottom_anchor,
+                                dpi_factor=dpi_factor,
+                            )
+                            if loc_r and loc_r.get("found"):
+                                already_at_last_wrap = True
+                        except Exception:
+                            pass
+
+                if already_at_last_wrap:
+                    await dispatch_pagedown_wrap_step(
+                        overlap_up_arrows=wrap_pd_overlap_up,
+                        repeat_pages=1,
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        skip_ime_setting=True,
+                    )
+                    await asyncio.sleep(0.30)
+                    caret_pos = "bottom"
+                    last_step_unit = "PD"
+                    resume_navigation_info = {
+                        "method": "pd_wrap_already_here",
+                        "parent_line": char_track_line,
+                        "pd_from_parent": wrap_pd_from_parent,
+                        "advanced_steps": 1,
+                        "anchor_matched": True,
+                    }
+                    actions_log.append(
+                        f"[G3 Auto-Resume] Already at L{char_track_line}+PD{wrap_pd_from_parent} -> advanced +1 PD to resume capture"
+                    )
+                else:
+                    actions_log.append(
+                        f"[G3 Auto-Resume] Navigating editor from Ln {pre_top or '?'} -> L{char_track_line}+PD{wrap_pd_from_parent} "
+                        f"(Top PD{cumulative_pd_from_top}) + 1 PD step"
+                    )
+                    await _tap_inner_editor(pre_img)
+                    nav_wrap = await navigate_to_wrap_position(
+                        parent_line=char_track_line,
+                        pd_from_parent=wrap_pd_from_parent,
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        top_text_anchor=last_top_anchor,
+                        bottom_text_anchor=last_bottom_anchor,
+                        overlap_up_arrows=wrap_pd_overlap_up,
+                        target_total_lines=target_total_lines,
+                        advance_steps_after_lock=1,
+                        caller_node="part_wrap_align",
+                    )
+                    caret_pos = "bottom"
+                    last_step_unit = "PD"
+                    resume_navigation_info = {
+                        "method": "pd_wrap_replay",
+                        "parent_line": char_track_line,
+                        "pd_from_parent": wrap_pd_from_parent,
+                        "pd_dispatched": int(nav_wrap.get("pd_dispatched") or 0),
+                        "advanced_steps": int(nav_wrap.get("advanced_steps") or 0),
+                        "anchor_matched": bool(nav_wrap.get("anchor_matched")),
+                        "status": nav_wrap.get("status"),
+                    }
+                    actions_log.append(
+                        f"[G3 Auto-Resume] {nav_wrap.get('message') or f'Positioned at L{char_track_line}+PD{wrap_pd_from_parent}'}"
+                    )
+        elif frontier_line > 1:
+            # Normal guttered mid-part resume: ensure editor is parked at `frontier_line` (not Line 1!)
+            resume_tgt = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
+            if target_total_lines > 0:
+                resume_tgt = min(resume_tgt, target_total_lines)
+            pre_snap, pre_img, pre_locked = await _capture_clean_frame()
+            if pre_locked:
+                lockout_protected = True
+                stop_reason = "teams_pin_lockout_protected"
+            elif pre_snap and pre_img is not None:
+                temp_probe_path.write_bytes(pre_snap)
+                pre_probe = await asyncio.to_thread(
+                    probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", "g3_resume_gutter_probe", 0
+                )
+                pre_top = int(pre_probe.get("top_line") or 0)
+                pre_bot = int(pre_probe.get("bottom_line") or 0)
+                if pre_top <= 0 or pre_top < resume_tgt - 2 or pre_top > frontier_line + 1:
+                    actions_log.append(
+                        f"[G3 Auto-Resume] Navigating gutter from L{pre_top}..L{pre_bot} -> target L{resume_tgt}"
+                    )
+                    nav_g = await navigate_to_target_top_line(
+                        target_top=resume_tgt,
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        current_top=pre_top or None,
+                        current_bottom=pre_bot or None,
+                        lines_per_page=visible_visual_rows,
+                        use_page_keys=True,
+                        max_attempts=10,
+                        caller_node="part_gutter_align",
+                    )
+                    resume_navigation_info = {
+                        "method": "gutter_target_nav",
+                        "target_top": resume_tgt,
+                        "actual_top": nav_g.get("actual_top"),
+                        "reached": bool(nav_g.get("reached")),
+                    }
+                else:
+                    resume_navigation_info = {
+                        "method": "already_at_frontier",
+                        "target_top": resume_tgt,
+                        "actual_top": pre_top,
+                    }
+
     for step_iter in range(1, eff_max_pages + 1):
+        if lockout_protected:
+            break
         if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
             stop_reason = "project_deleted"
             break
@@ -896,9 +1063,9 @@ async def run_decoupled_part_capture_group(
         _set_node_state("frame_acquire", {
             "status": "completed",
             "is_active": False,
-            "page": len(existing_frames) + len(captured_records) + 1,
+            "page": base_page_index + len(captured_records) + 1,
             "file_size": len(snap),
-            "telemetry_insight": f"Captured Pg {len(existing_frames) + len(captured_records) + 1} ({round(len(snap) / 1024, 1)} KB)",
+            "telemetry_insight": f"Captured Pg {base_page_index + len(captured_records) + 1} ({round(len(snap) / 1024, 1)} KB)",
         })
 
         # ── STEP 2: GUTTER ALIGNMENT (`part_gutter_align`) ──
@@ -1261,7 +1428,7 @@ async def run_decoupled_part_capture_group(
             break
 
         # Save verified PNG frame to disk & SQLite (`status='captured'` — OCR deferred to G4!)
-        page_idx = len(existing_frames) + len(captured_records) + 1
+        page_idx = base_page_index + len(captured_records) + 1
         if step_iter > 1 or page_idx > 1:
             cumulative_pd_from_top = max(cumulative_pd_from_top + (1 if step_iter > 1 else 0), page_idx - 1)
         now_dt = datetime.now()
@@ -1606,6 +1773,7 @@ async def run_decoupled_part_capture_group(
         "frames_captured_this_run": len(captured_records),
         "total_frames": len(all_part_frames),
         "wrapped_pages_captured": wrapped_pages_captured,
+        "resume_navigation": resume_navigation_info,
         "reposition_count": reposition_count,
         "surgical_fills_count": surgical_fills_count,
         "duplicates_skipped": duplicates_skipped,

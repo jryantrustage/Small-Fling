@@ -1,4 +1,4 @@
-import asyncio, json, os, re, subprocess, time, logging
+import asyncio, json, re, subprocess, time, logging
 from datetime import datetime
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
@@ -637,9 +637,6 @@ async def detect_surfaceflinger_displays(serial: Optional[str] = None, force_ref
     _display_map_cache[ser] = displays
     _display_map_cache_ts[ser] = now
     return displays
-
-async def detect_surfaceflinger_display_id(serial: Optional[str] = None) -> Optional[str]:
-    return (await detect_surfaceflinger_displays(serial)).get("desktop")
 
 def _update_frame_cache(serial: str, mode: str, png_bytes: bytes):
     _frame_cache[(serial, mode)] = {"bytes": None, "raw_png": png_bytes, "ts": time.time()}
@@ -5029,6 +5026,7 @@ async def navigate_to_wrap_position(
     overlap_up_arrows: int = 2,
     target_total_lines: int = 0,
     max_batch_pd: int = 6,
+    advance_steps_after_lock: int = 0,
     caller_node: str = "part_wrap_align",
 ) -> Dict[str, Any]:
     """
@@ -5055,6 +5053,7 @@ async def navigate_to_wrap_position(
     valid_d = sanitize_input_display_id(did)
     actions: List[str] = []
 
+    adv_steps = max(0, min(5, int(advance_steps_after_lock or 0)))
     if not ser or "mock" in str(ser).lower():
         return {
             "status": "ok",
@@ -5062,11 +5061,12 @@ async def navigate_to_wrap_position(
             "parent_line": eff_parent,
             "pd_from_parent": eff_pd,
             "pd_dispatched": eff_pd,
+            "advanced_steps": adv_steps,
             "anchor_matched": bool(top_text_anchor or bottom_text_anchor),
             "anchor_row_idx": 0,
             "snapshot_bytes": None,
-            "actions_taken": [f"[mock] Jumped to L{eff_parent}+PD{eff_pd}"],
-            "message": f"Mock navigated to L{eff_parent}+PD{eff_pd}",
+            "actions_taken": [f"[mock] Jumped to L{eff_parent}+PD{eff_pd}" + (f" (+{adv_steps} next step)" if adv_steps else "")],
+            "message": f"Mock navigated to L{eff_parent}+PD{eff_pd + adv_steps}",
         }
 
     # Stage 1: Anchor deterministically on verified gutter parent_line
@@ -5161,7 +5161,27 @@ async def navigate_to_wrap_position(
         except Exception as anc_e:
             actions.append(f"Stage 3 anchor trim note: {anc_e}")
 
-    state.orchestration_state["character_tracking_mode"] = eff_pd > 0
+    # Stage 4 (optional resume advance): after landing on the last captured frame (`L<parent>+PD<N>`)
+    # and locking its text anchor, step forward `advance_steps_after_lock` unified PageDown step(s)
+    # so capture resumes directly on the NEXT unsaved continuation frame (`L<parent>+PD<N+1>`).
+    advanced_done = 0
+    if adv_steps > 0 and pd_dispatched == eff_pd:
+        adv_res = await dispatch_pagedown_wrap_step(
+            overlap_up_arrows=ov_up,
+            repeat_pages=adv_steps,
+            serial=ser,
+            display_id=valid_d,
+            skip_ime_setting=True,
+        )
+        if adv_res.get("status") == "ok":
+            advanced_done = adv_steps
+            await asyncio.sleep(0.32)
+            fresh_adv = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+            if fresh_adv and len(fresh_adv) >= 1500:
+                latest_snap = fresh_adv
+            actions.append(f"Stage 4 (Resume Next Page): advanced +{advanced_done} PD step -> ready for L{eff_parent}+PD{eff_pd + advanced_done}")
+
+    state.orchestration_state["character_tracking_mode"] = (eff_pd + advanced_done) > 0
     state.orchestration_state["character_tracking_line"] = eff_parent
 
     return {
@@ -5170,6 +5190,7 @@ async def navigate_to_wrap_position(
         "parent_line": eff_parent,
         "pd_from_parent": eff_pd,
         "pd_dispatched": pd_dispatched,
+        "advanced_steps": advanced_done,
         "overlap_up_arrows": ov_up,
         "anchor_matched": anchor_matched,
         "anchor_row_idx": anchor_row_idx,
@@ -5178,6 +5199,7 @@ async def navigate_to_wrap_position(
         "message": (
             f"Positioned at L{eff_parent}+PD{pd_dispatched}"
             + (" (anchor locked)" if anchor_matched else "")
+            + (f" → advanced to +PD{pd_dispatched + advanced_done}" if advanced_done else "")
         ),
     }
 

@@ -12,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import config
 import db
-from ocr_engine import LocalGutterOCREngine, worker_scan_image, worker_detect_last_line, worker_verify_first_line, worker_detect_top_line, worker_detect_gutter_bounds
+from ocr_engine import LocalGutterOCREngine, worker_detect_last_line, worker_verify_first_line, worker_detect_top_line, worker_detect_gutter_bounds
 import asyncio
 from contextlib import contextmanager
 from pathlib import Path
@@ -644,16 +644,6 @@ def update_project_task_context(
         meta["bundle_id"] = str(bundle_id).strip()
     if bundle_name:
         meta["bundle_name"] = str(bundle_name).strip()
-
-
-def unregister_project_task(task: Optional[asyncio.Task] = None) -> None:
-    if task is None:
-        try:
-            task = asyncio.current_task()
-        except RuntimeError:
-            return
-    if task is not None:
-        active_project_background_tasks.pop(task, None)
 
 
 @contextmanager
@@ -3522,6 +3512,11 @@ def sync_resume_frontier_state(
         except Exception:
             pass
 
+    proj = db.get_active_project() or {}
+    proj_target = int(proj.get("target_total_lines") or 0)
+    proj_decl_chars = int(proj.get("declared_part_chars") or 0)
+    proj_status_raw = str(proj.get("status") or "").lower()
+
     valid_frames = [
         f for f in captured_frames.values()
         if (not exclude_frame_id or f.get("frame_id") != exclude_frame_id)
@@ -3530,28 +3525,69 @@ def sync_resume_frontier_state(
     processed_frames = [f for f in valid_frames if f.get("status") != "acquired"]
     candidate_frames = processed_frames if processed_frames else valid_frames
 
+    # Enrich sequence in page order with deterministic zero-gutter wrap telemetry (`L###+PD##`)
+    ordered_by_page = sorted(
+        candidate_frames,
+        key=lambda x: ((x.get("page_index", 0) or 0), (x.get("created_at", "") or ""), (x.get("top_line", 0) or 0)),
+    )
+    if ordered_by_page:
+        try:
+            from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
+            enrich_frames_with_wrap_telemetry(
+                ordered_by_page,
+                target_total_lines=proj_target,
+                declared_part_chars=proj_decl_chars,
+            )
+        except Exception:
+            pass
+
+    # Exclude cross-part leaked frames (e.g. Part 8 Ln 1078 on Part 7's 909-line file) when picking frontier
+    in_range_frames = [
+        f for f in ordered_by_page
+        if proj_target <= 0 or int(f.get("top_line") or 0) <= proj_target
+    ]
+    frontier_pool = in_range_frames if in_range_frames else ordered_by_page
+
     last_frame = None
     max_frame_bot = 0
-    if candidate_frames:
-        sorted_cands = sorted(
-            candidate_frames,
-            key=lambda x: ((x.get("bottom_line", 0) or 0), (x.get("page_index", 0) or 0), (x.get("created_at", "") or ""))
+    if frontier_pool:
+        # Prefer highest page_index among valid frames so an active mid-wrap sequence (where bottom_line
+        # stays equal to parent_line across hundreds of pages) always resolves to the latest wrap frame!
+        last_by_page = frontier_pool[-1]
+        max_frame_bot = max(
+            min(int(f.get("bottom_line", 0) or 0), proj_target) if proj_target > 0 else int(f.get("bottom_line", 0) or 0)
+            for f in frontier_pool
         )
-        last_frame = sorted_cands[-1]
-        max_frame_bot = int(last_frame.get("bottom_line", 0) or 0)
+        if (last_by_page.get("wrap_telemetry") or {}).get("is_zero_gutter") and int((last_by_page.get("wrap_telemetry") or {}).get("parent_line") or 0) >= max_frame_bot:
+            last_frame = last_by_page
+        else:
+            sorted_cands = sorted(
+                frontier_pool,
+                key=lambda x: (
+                    min(int(x.get("bottom_line", 0) or 0), proj_target) if proj_target > 0 else int(x.get("bottom_line", 0) or 0),
+                    (x.get("page_index", 0) or 0),
+                    (x.get("created_at", "") or ""),
+                ),
+            )
+            last_frame = sorted_cands[-1]
 
     max_doc_ln = int(max(document_lines.keys(), default=0)) if document_lines else 0
+    if proj_target > 0 and max_doc_ln > proj_target:
+        max_doc_ln = proj_target
     last_bot = max(max_frame_bot, max_doc_ln)
     if override_resume_top_line and int(override_resume_top_line) > 1:
-        last_bot = max(last_bot, int(override_resume_top_line) - 1)
+        cand_ov = int(override_resume_top_line) - 1
+        last_bot = max(last_bot, min(cand_ov, proj_target) if proj_target > 0 else cand_ov)
 
     last_top = int(last_frame.get("top_line") or max(1, last_bot - 23)) if (last_frame and last_bot > 0) else (1 if last_bot > 0 else 0)
-    last_page = int(last_frame.get("page_index") or len(candidate_frames)) if (last_frame and last_bot > 0) else len(candidate_frames)
+    if proj_target > 0 and last_top > proj_target:
+        last_top = min(last_bot, proj_target)
+    last_page = int(last_frame.get("page_index") or len(frontier_pool)) if (last_frame and last_bot > 0) else len(frontier_pool)
     next_top = (last_bot + 1) if last_bot > 0 else 1
 
-    proj = db.get_active_project() or {}
-    proj_target = int(proj.get("target_total_lines") or 0)
-    proj_status_raw = str(proj.get("status") or "").lower()
+    resume_wrap_telemetry: Optional[Dict[str, Any]] = None
+    if last_frame and isinstance(last_frame.get("wrap_telemetry"), dict) and last_frame["wrap_telemetry"].get("is_zero_gutter"):
+        resume_wrap_telemetry = dict(last_frame["wrap_telemetry"])
     if proj_status_raw == "completed" and proj_target > 0 and last_bot < proj_target - 4:
         try:
             if proj.get("id"):
@@ -3768,14 +3804,22 @@ def sync_resume_frontier_state(
             "is_active": False,
         })
         char_track_resume = bool(
-            last_frame
-            and (
-                last_frame.get("character_tracking_mode")
-                or last_frame.get("is_wrapped_continuation")
-                or "_wrap" in str(last_frame.get("frame_id") or "")
+            (resume_wrap_telemetry and resume_wrap_telemetry.get("is_zero_gutter"))
+            or (
+                last_frame
+                and (
+                    last_frame.get("character_tracking_mode")
+                    or last_frame.get("is_wrapped_continuation")
+                    or "_wrap" in str(last_frame.get("frame_id") or "")
+                )
             )
         )
-        char_track_anchor = str((last_frame or {}).get("bottom_text_anchor") or "")
+        char_track_line_eff = int(
+            (resume_wrap_telemetry or {}).get("parent_line")
+            or (last_bot if char_track_resume else 0)
+        )
+        char_track_top_anchor = str((resume_wrap_telemetry or {}).get("top_text_anchor") or (last_frame or {}).get("top_text_anchor") or "")
+        char_track_anchor = str((resume_wrap_telemetry or {}).get("bottom_text_anchor") or (last_frame or {}).get("bottom_text_anchor") or "")
         char_track_target_anchor = str((last_frame or {}).get("target_top_text_anchor") or "")
         char_track_win: List[str] = list((last_frame or {}).get("bottom_anchor_window") or [])
         if (
@@ -3805,17 +3849,26 @@ def sync_resume_frontier_state(
                         ws = detect_line_wrap_state(f_img, 1.0, f_gut)
                         if ws.get("is_bottom_wrapped") or ws.get("is_wrapped_page"):
                             char_track_resume = True
+                            char_track_top_anchor = str(ws.get("top_text_anchor") or char_track_top_anchor)
                             char_track_anchor = str(ws.get("bottom_text_anchor") or "")
                             char_track_target_anchor = str(ws.get("target_top_text_anchor") or "")
                             char_track_win = list(ws.get("bottom_anchor_window") or [])
+                            if resume_wrap_telemetry is not None:
+                                resume_wrap_telemetry["top_text_anchor"] = char_track_top_anchor[:80]
+                                resume_wrap_telemetry["bottom_text_anchor"] = char_track_anchor[:80]
             except Exception as _we:
                 print(f"[sync_resume_frontier_state] wrap check note: {_we}")
 
         orchestration_state["character_tracking_mode"] = char_track_resume
-        orchestration_state["character_tracking_line"] = last_bot if char_track_resume else 0
+        orchestration_state["character_tracking_line"] = char_track_line_eff if char_track_resume else 0
+        orchestration_state["active_wrap_telemetry"] = resume_wrap_telemetry if char_track_resume else None
+        orchestration_state["wrap_pd_from_parent"] = int((resume_wrap_telemetry or {}).get("pd_from_parent") or 0) if char_track_resume else 0
+        orchestration_state["wrap_pd_from_top"] = int((resume_wrap_telemetry or {}).get("pd_from_top") or 0) if char_track_resume else 0
+        orchestration_state["top_text_anchor"] = char_track_top_anchor
         orchestration_state["bottom_text_anchor"] = char_track_anchor
         orchestration_state["target_top_text_anchor"] = char_track_target_anchor
         orchestration_state["bottom_anchor_window"] = char_track_win
+        latest_alignment_status["wrap_telemetry"] = resume_wrap_telemetry if char_track_resume else None
 
         dag_state.get("nodes", {}).get("frame_ocr", {}).update({
             "top_line": last_top,
@@ -3903,6 +3956,9 @@ def sync_resume_frontier_state(
         "next_top_line": next_top,
         "last_page_index": last_page,
         "last_frame_id": last_frame.get("frame_id") if last_frame else None,
+        "last_frame_filename": last_frame.get("filename") if last_frame else None,
+        "last_frame_viewport_hash": last_frame.get("viewport_hash") if last_frame else None,
+        "resume_wrap_telemetry": resume_wrap_telemetry,
         "target_total_lines": target_total,
         "frames_count": len(captured_frames),
         "lines_count": len(document_lines),
@@ -4621,12 +4677,6 @@ def complete_headless_telemetry_session(status: str = "COMPLETED", message: Opti
 
     return headless_telemetry_session
 
-
-def get_outgoing_edge(from_node: str) -> Optional[Dict[str, Any]]:
-    for edge in dag_state.get("edges", []):
-        if edge.get("from") == from_node and edge.get("enabled", True):
-            return edge
-    return None
 
 def is_edge_connected(from_node: str, to_node: Optional[str] = None) -> bool:
     for edge in dag_state.get("edges", []):

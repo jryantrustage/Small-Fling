@@ -10,7 +10,7 @@ import re
 import base64
 import requests
 import time
-from typing import Optional, Dict, Any, Tuple
+from typing import Optional, Tuple
 
 OLLAMA_API = "http://localhost:11434/api/generate"
 MODEL_NAME = "gemma4:e4b"  # or paligemma2

@@ -3,10 +3,6 @@ Standalone DAG Node 7: Verification & Qualifier Trigger (verification_trigger)
 Validates continuity invariant gate T_{k+1} == B_k + 1 and environmental qualifier conditions.
 """
 
-import asyncio
-from datetime import datetime
-from typing import Dict, Any, Optional
-
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services.adb_service import (
     get_active_adb_serial, detect_external_display_id, capture_external_screenshot,

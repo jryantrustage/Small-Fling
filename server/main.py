@@ -17,7 +17,6 @@ from fastapi import FastAPI, WebSocket, HTTPException, Request
 from fastapi.responses import JSONResponse
 from fastapi.encoders import jsonable_encoder
 from fastapi.middleware.cors import CORSMiddleware
-import logging
 
 import config
 import db
@@ -47,7 +46,6 @@ from services.ocr_service import (
     active_model_target,
     active_ocr_engine,
     connection_stats,
-    sync_pipeline_mode_with_keys,
 )
 from routers import (
     device,

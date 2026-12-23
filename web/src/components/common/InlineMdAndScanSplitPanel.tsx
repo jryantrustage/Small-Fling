@@ -3,6 +3,9 @@ import {
   Eye, FileText, ScanLine, ZoomIn, ZoomOut, RotateCw, Sparkles, Maximize2, Minimize2, X, Lock
 } from 'lucide-react';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
+import { ConnectorBeamSvg } from './ConnectorBeamSvg';
+import { centerElementInScroll, useConnectorBeam } from '../../hooks/useConnectorBeam';
+import { createLruCache } from '../../utils/lruCache';
 
 export interface InlineInspectLine {
   line_number: number;
@@ -72,26 +75,7 @@ export interface InlineMdAndScanSplitPanelProps {
   onClose: () => void;
 }
 
-const MAX_INSPECT_CACHE = 40;
-const inspectFrameMemoryCache = new Map<string, InlineInspectFrameData>();
-
-function getCachedFrameInspect(key: string): InlineInspectFrameData | null {
-  const hit = inspectFrameMemoryCache.get(key);
-  if (!hit) return null;
-  inspectFrameMemoryCache.delete(key);
-  inspectFrameMemoryCache.set(key, hit);
-  return hit;
-}
-
-function setCachedFrameInspect(key: string, data: InlineInspectFrameData): void {
-  inspectFrameMemoryCache.delete(key);
-  inspectFrameMemoryCache.set(key, data);
-  while (inspectFrameMemoryCache.size > MAX_INSPECT_CACHE) {
-    const oldest = inspectFrameMemoryCache.keys().next().value;
-    if (!oldest) break;
-    inspectFrameMemoryCache.delete(oldest);
-  }
-}
+const inspectFrameMemoryCache = createLruCache<string, InlineInspectFrameData>(40);
 
 function normalizeBox(
   box: any,
@@ -156,7 +140,7 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
   const cacheKey = effectiveFrameId ? `${apiBase}::${effectiveFrameId}` : '';
 
   const [inspectData, setInspectData] = useState<InlineInspectFrameData | null>(() =>
-    cacheKey ? getCachedFrameInspect(cacheKey) : null
+    cacheKey ? inspectFrameMemoryCache.get(cacheKey) : null
   );
   const [fallbackMdLines, setFallbackMdLines] = useState<InlineInspectLine[]>([]);
   const [isLoadingFrame, setIsLoadingFrame] = useState(false);
@@ -167,15 +151,6 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
   const mdScrollRef = useRef<HTMLDivElement>(null);
   const scanScrollRef = useRef<HTMLDivElement>(null);
 
-  const [beamCoords, setBeamCoords] = useState<{
-    x1: number;
-    y1: number;
-    x2: number;
-    y2: number;
-    width: number;
-    height: number;
-  } | null>(null);
-
   // Fetch /api/ocr/inspect for the active frame (cached in LRU memory so intra-frame clicks are 0ms)
   useEffect(() => {
     if (!isActive) return;
@@ -183,7 +158,7 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
       setInspectData(null);
       return;
     }
-    const cached = getCachedFrameInspect(cacheKey);
+    const cached = inspectFrameMemoryCache.get(cacheKey);
     if (cached) {
       setInspectData(cached);
       setIsLoadingFrame(false);
@@ -211,7 +186,7 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
           lines: Array.isArray(data.lines) ? data.lines : [],
           bounding_boxes: data.bounding_boxes || {},
         };
-        setCachedFrameInspect(cacheKey, parsed);
+        inspectFrameMemoryCache.set(cacheKey, parsed);
         setInspectData(parsed);
       })
       .catch(() => {})
@@ -287,53 +262,31 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
   }, [activeInspectLine, activeLineIndex, imgW, imgH]);
 
   // Compute live SVG connector beam from active Reproduced Markdown row -> active Scanned Line Y-band
-  const recomputeBeam = useCallback(() => {
-    if (!isActive) return;
-    const stage = stageRef.current;
-    const targetLn = activeInspectLine?.line_number ?? gutterLine;
-    if (!stage || !targetLn) {
-      setBeamCoords(null);
-      return;
-    }
-    const mdRow = stage.querySelector(`[data-inline-md-line="${targetLn}"]`) as HTMLElement | null;
-    const scanTarget = (
-      stage.querySelector(`[data-inline-yband-line="${targetLn}"]`) ||
-      stage.querySelector('[data-testid="inline-scanned-crop-strip"]')
-    ) as Element | null;
-    if (!mdRow || !scanTarget) {
-      setBeamCoords(null);
-      return;
-    }
-    const sRect = stage.getBoundingClientRect();
-    const lRect = mdRow.getBoundingClientRect();
-    const rRect = scanTarget.getBoundingClientRect();
-    if (sRect.width <= 0 || lRect.height <= 0 || rRect.height <= 0) {
-      setBeamCoords(null);
-      return;
-    }
-    const lPane = mdScrollRef.current?.getBoundingClientRect();
-    const rPane = scanScrollRef.current?.getBoundingClientRect();
-    if (lPane && (lRect.bottom < lPane.top || lRect.top > lPane.bottom)) {
-      setBeamCoords(null);
-      return;
-    }
-    if (
-      scanTarget.hasAttribute('data-inline-yband-line') &&
-      rPane &&
-      (rRect.bottom < rPane.top || rRect.top > rPane.bottom)
-    ) {
-      setBeamCoords(null);
-      return;
-    }
-    setBeamCoords({
-      x1: lRect.right - sRect.left - 2,
-      y1: lRect.top + lRect.height * 0.5 - sRect.top,
-      x2: rRect.left - sRect.left + 2,
-      y2: rRect.top + rRect.height * 0.5 - sRect.top,
-      width: sRect.width,
-      height: sRect.height,
-    });
-  }, [isActive, activeInspectLine?.line_number, gutterLine]);
+  const resolveBeamEndpoints = useCallback(
+    (stage: HTMLElement) => {
+      const targetLn = activeInspectLine?.line_number ?? gutterLine;
+      if (!targetLn) return null;
+      const leftEl = stage.querySelector(`[data-inline-md-line="${targetLn}"]`);
+      const rightEl =
+        stage.querySelector(`[data-inline-yband-line="${targetLn}"]`) ||
+        stage.querySelector('[data-testid="inline-scanned-crop-strip"]');
+      return {
+        leftEl,
+        rightEl,
+        clipRight: Boolean(rightEl && rightEl.hasAttribute('data-inline-yband-line')),
+      };
+    },
+    [activeInspectLine?.line_number, gutterLine]
+  );
+
+  const { beamCoords, recomputeBeam } = useConnectorBeam({
+    isActive,
+    stageRef,
+    leftScrollRef: mdScrollRef,
+    rightScrollRef: scanScrollRef,
+    resolveEndpoints: resolveBeamEndpoints,
+    recomputeKey: `${activeInspectLine?.line_number ?? gutterLine}:${heightPx}:${scanZoom}:${scanViewMode}:${loupeData?.cropped_data_url ? 1 : 0}`,
+  });
 
   // Center the active Reproduced Markdown row AND the active Scanned Line Y-band whenever selection changes
   useEffect(() => {
@@ -344,42 +297,16 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
     const raf = window.requestAnimationFrame(() => {
       const mdContainer = mdScrollRef.current;
       if (mdContainer) {
-        const mdRow = mdContainer.querySelector(`[data-inline-md-line="${targetLn}"]`) as HTMLElement | null;
-        if (mdRow) {
-          const cRect = mdContainer.getBoundingClientRect();
-          const rRect = mdRow.getBoundingClientRect();
-          const delta = rRect.top - cRect.top - (cRect.height - rRect.height) * 0.42;
-          mdContainer.scrollTop = Math.max(0, mdContainer.scrollTop + delta);
-        }
+        centerElementInScroll(mdContainer, mdContainer.querySelector(`[data-inline-md-line="${targetLn}"]`), 0.42);
       }
-
       const scanContainer = scanScrollRef.current;
       if (scanContainer && activeBox && scanViewMode === 'context') {
-        const yband = scanContainer.querySelector(`[data-inline-yband-line="${targetLn}"]`) as Element | null;
-        if (yband) {
-          const cRect = scanContainer.getBoundingClientRect();
-          const bRect = yband.getBoundingClientRect();
-          if (bRect.height > 0) {
-            const deltaY = bRect.top - cRect.top - (cRect.height - bRect.height) * 0.45;
-            scanContainer.scrollTop = Math.max(0, scanContainer.scrollTop + deltaY);
-          }
-        }
+        centerElementInScroll(scanContainer, scanContainer.querySelector(`[data-inline-yband-line="${targetLn}"]`), 0.45);
       }
       window.requestAnimationFrame(recomputeBeam);
     });
     return () => window.cancelAnimationFrame(raf);
   }, [isActive, activeInspectLine?.line_number, gutterLine, activeBox, scanViewMode, scanZoom, inspectData, recomputeBeam]);
-
-  useEffect(() => {
-    if (!isActive) return;
-    const raf = window.requestAnimationFrame(recomputeBeam);
-    const onResize = () => window.requestAnimationFrame(recomputeBeam);
-    window.addEventListener('resize', onResize);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener('resize', onResize);
-    };
-  }, [isActive, recomputeBeam, heightPx, scanZoom, scanViewMode, loupeData?.cropped_data_url]);
 
   // Top edge vertical resize handle
   const handleResizeMouseDown = (e: React.MouseEvent) => {
@@ -754,25 +681,12 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
         </div>
 
         {/* Clean SVG Overlay Beam connecting Reproduced MD Row <-> Scanned Line Y-Band */}
-        {beamCoords && beamCoords.width > 0 && beamCoords.height > 0 && (
-          <svg
-            className="ocr-overlay-beam-svg"
-            data-testid="inline-md-to-scan-beam"
-            width={beamCoords.width}
-            height={beamCoords.height}
-            viewBox={`0 0 ${beamCoords.width} ${beamCoords.height}`}
-          >
-            <path
-              d={`M ${beamCoords.x1} ${beamCoords.y1} C ${beamCoords.x1 + 22} ${beamCoords.y1}, ${beamCoords.x2 - 22} ${beamCoords.y2}, ${beamCoords.x2} ${beamCoords.y2}`}
-              fill="none"
-              stroke="#34d399"
-              strokeWidth="1.75"
-              strokeOpacity="0.85"
-            />
-            <circle cx={beamCoords.x1} cy={beamCoords.y1} r="3" fill="#0b0e14" stroke="#34d399" strokeWidth="1.75" />
-            <circle cx={beamCoords.x2} cy={beamCoords.y2} r="3" fill="#34d399" stroke="#0b0e14" strokeWidth="1.25" />
-          </svg>
-        )}
+        <ConnectorBeamSvg
+          beam={beamCoords}
+          testId="inline-md-to-scan-beam"
+          curveOffset={22}
+          dotRadius={3}
+        />
       </div>
     </section>
   );

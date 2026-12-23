@@ -99,10 +99,6 @@ export function markThumbnailLoaded(url: string, imgEl?: HTMLImageElement | null
   }
 }
 
-export function getThumbnailCacheSize(): number {
-  return decodedThumbnailCache.size;
-}
-
 function drainPrefetchQueue(): void {
   while (activePrefetches < MAX_CONCURRENT_PREFETCHES && prefetchQueue.length > 0) {
     const nextUrl = prefetchQueue.shift();

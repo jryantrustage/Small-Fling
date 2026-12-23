@@ -63,9 +63,6 @@ OLLAMA_CODER_MODEL: str = os.environ.get("OLLAMA_CODER_MODEL", "qwen2.5-coder").
 OLLAMA_MODEL: str = os.environ.get("OLLAMA_MODEL", OLLAMA_VISION_MODEL).strip()
 OLLAMA_TIMEOUT: int = int(os.environ.get("OLLAMA_TIMEOUT", "180"))
 
-def set_api_key(new_key: str) -> None:
-    update_config(api_key=new_key)
-
 def update_config(
     api_key: Optional[str] = None,
     auto_enter_pin: Optional[bool] = None,

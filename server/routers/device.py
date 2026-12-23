@@ -8,7 +8,7 @@ import time
 import config
 import db
 from models import (
-    DeviceSelectRequest, DeviceFallbackPolicyRequest, AdbCommandRequest, AdbConnectRequest, AdbPairRequest,
+    DeviceSelectRequest, DeviceFallbackPolicyRequest, AdbCommandRequest,
     DeviceProfileRequest, ApplyCharacteristicsRequest
 )
 from services import adb_service as adb

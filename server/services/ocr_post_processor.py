@@ -28,7 +28,6 @@ from __future__ import annotations
 import bisect
 import difflib
 import json
-import os
 import posixpath
 import re
 from collections import Counter, defaultdict

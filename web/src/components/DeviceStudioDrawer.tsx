@@ -14,6 +14,194 @@ import { useAgoTimer } from '../hooks/useAgoTimer';
 import { LiveResponsiveViewport } from './LiveResponsiveViewport';
 import { StructuredLogEntry } from './StructuredLogEntry';
 import { WindowControls } from './common/WindowControls';
+import { WirelessAdbPanel, type WirelessAdbPanelProps } from './device/WirelessAdbPanel';
+import { ProcessTable, GutterAlignmentStats } from './device/ProcessTable';
+
+interface PixelDeviceCardProps {
+  label: string;
+  deviceLabel: string;
+  isSelected: boolean;
+  isAvailable: boolean;
+  isDisabled: boolean;
+  isDedicated: boolean;
+  showReservedBadge?: boolean;
+  livePairAddress: string | null;
+  showPairPortBadge?: boolean;
+  displayIp: string;
+  onSelect: () => void;
+  onQuickConnect: () => void;
+  isConnecting: boolean;
+  isConfigOpen: boolean;
+  onToggleConfig: () => void;
+  showDisableButton: boolean;
+  onToggleDisable: () => void;
+  disableTitle: string;
+  adbPanelProps: WirelessAdbPanelProps;
+}
+
+const PixelDeviceCard: React.FC<PixelDeviceCardProps> = ({
+  label, deviceLabel, isSelected, isAvailable, isDisabled, isDedicated,
+  showReservedBadge = false, livePairAddress, showPairPortBadge = false, displayIp,
+  onSelect, onQuickConnect, isConnecting, isConfigOpen, onToggleConfig,
+  showDisableButton, onToggleDisable, disableTitle, adbPanelProps,
+}) => {
+  const iconColor = isDisabled ? (showReservedBadge ? '#f85149' : '#64748b') : (isAvailable ? '#22c55e' : '#ef4444');
+  const cardDisabledClass = isDisabled ? (showReservedBadge ? 'ds-card-reserved' : 'ds-card-disabled') : '';
+  const disableBtnVariant = isDisabled
+    ? (showReservedBadge ? 'enable-green' : 'enable')
+    : (showReservedBadge ? 'disable-red' : 'disable');
+
+  return (
+    <div
+      className={`device-card ${isSelected ? 'selected' : ''} ${isAvailable && !isDisabled ? 'available' : 'unavailable'} ${cardDisabledClass}`}
+      onClick={() => { if (!isDisabled) onSelect(); }}
+    >
+      <div className="device-card-header" style={{ gap: '8px', alignItems: 'flex-start' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
+          <Smartphone size={15} style={{ flexShrink: 0 }} color={iconColor} />
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div className="ds-card-title-row">
+              <span style={{ whiteSpace: 'nowrap', ...(isDisabled && showReservedBadge ? { textDecoration: 'line-through', color: '#8b949e' } : {}) }}>
+                {label}
+              </span>
+              <span style={{ fontSize: '10px', opacity: 0.8, whiteSpace: 'nowrap' }}>(49L)</span>
+              {showReservedBadge && isDisabled && <span className="ds-card-badge reserved">RESERVED</span>}
+              {isDedicated && <span className={`ds-card-badge ${showReservedBadge ? 'dedicated-green' : 'dedicated'}`}>DEDICATED</span>}
+            </div>
+            <div className="ds-card-ip-row">
+              <span>{displayIp}</span>
+              {showPairPortBadge && livePairAddress && (
+                <span className="ds-card-badge pair-port">Pair Port: {livePairAddress.split(':')[1]}</span>
+              )}
+            </div>
+          </div>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+          {isDisabled && !showReservedBadge ? (
+            <span className="device-status-badge unavailable" style={{ background: 'rgba(239, 68, 68, 0.16)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.4)', whiteSpace: 'nowrap' }}>
+              DISABLED
+            </span>
+          ) : (
+            <span className={`device-status-badge ${isAvailable && !isDisabled ? 'available' : 'unavailable'}`} style={{ whiteSpace: 'nowrap' }}>
+              <span className="status-dot-mini" />
+              {isDisabled ? 'DISABLED' : (isAvailable ? 'ONLINE' : 'NOT AVAILABLE')}
+            </span>
+          )}
+          <div
+            className={`device-select-checkbox ${isSelected && !isDisabled ? 'checked' : ''}`}
+            style={{ flexShrink: 0, ...(isDisabled && showReservedBadge ? { opacity: 0.35, cursor: 'not-allowed' } : {}) }}
+            title={isDisabled ? (showReservedBadge ? `Enable ${deviceLabel} first to select it` : `${deviceLabel} is disabled in Small-Fling`) : (isSelected ? 'Selected / Dedicated Device' : `Click to select ${deviceLabel}`)}
+          >
+            {isSelected && !isDisabled && <Check size={12} strokeWidth={3} />}
+          </div>
+        </div>
+      </div>
+
+      <div className="device-card-actions ds-card-actions" onClick={e => e.stopPropagation()}>
+        {!isDisabled && !isAvailable && displayIp && (
+          <button type="button" className="btn btn-sm ds-btn-connect" onClick={onQuickConnect} disabled={isConnecting}>
+            {isConnecting ? <Loader2 size={10} className="spin" /> : <Zap size={10} />}
+            <span>{isConnecting ? 'Connecting...' : 'Connect'}</span>
+          </button>
+        )}
+        <button type="button" className="btn btn-sm btn-outline ds-btn-compact" onClick={onToggleConfig}>
+          {isConfigOpen ? 'Close' : 'Configure IP'}
+        </button>
+        {showDisableButton && (
+          <button type="button" className={`btn btn-sm ds-btn-disable-toggle ${disableBtnVariant}`} onClick={onToggleDisable} title={disableTitle}>
+            {isDisabled ? `✔ Enable ${deviceLabel}` : '🚫 Disable in App'}
+          </button>
+        )}
+      </div>
+
+      {isConfigOpen && <WirelessAdbPanel {...adbPanelProps} />}
+    </div>
+  );
+};
+
+interface KioskActionModalsProps {
+  showConfirmLock: boolean;
+  onCloseConfirmLock: () => void;
+  onConfirmLock: () => void;
+  isLocking: boolean;
+  targetPackage: string;
+  selectedDisplayId: number;
+  showEmergencyRelease: boolean;
+  onCloseEmergencyRelease: () => void;
+  onConfirmRelease: () => void;
+  isReleasing: boolean;
+  adminPin: string;
+  onAdminPinChange: (pin: string) => void;
+}
+
+const KioskActionModals: React.FC<KioskActionModalsProps> = ({
+  showConfirmLock, onCloseConfirmLock, onConfirmLock, isLocking,
+  targetPackage, selectedDisplayId,
+  showEmergencyRelease, onCloseEmergencyRelease, onConfirmRelease, isReleasing,
+  adminPin, onAdminPinChange,
+}) => (
+  <>
+    {showConfirmLock && (
+      <div className="kiosk-modal-backdrop">
+        <div className="kiosk-modal-content">
+          <div className="kiosk-modal-header">
+            <div className="kiosk-modal-icon-warn"><AlertTriangle size={20} color="#f0883e" /></div>
+            <div><h4>ENGAGE SECURE EXTERNAL KIOSK</h4><p>Hardware Input & Boundary Lockdown Warning</p></div>
+          </div>
+          <div className="kiosk-modal-body">
+            <p>Engaging Kiosk Mode will lock <strong>{targetPackage}</strong> onto external Display <strong>#{selectedDisplayId}</strong>:</p>
+            <ul className="kiosk-modal-bullets">
+              <li>Escape hotkeys (<code>Alt+Tab</code>, <code>Meta/Super</code>, <code>Esc</code>) will be intercepted.</li>
+              <li>The desktop taskbar and window decorations will be hidden/restricted.</li>
+              <li>DisplayPort Alt Mode unplug/replug events will automatically re-bind the sandbox.</li>
+              <li>Lock mode can only be released via this Web UI Remote Control or Emergency PIN.</li>
+            </ul>
+          </div>
+          <div className="kiosk-modal-actions">
+            <button type="button" className="btn btn-outline" onClick={onCloseConfirmLock}>Cancel</button>
+            <button type="button" className="btn btn-primary" onClick={onConfirmLock} disabled={isLocking}>
+              {isLocking ? <Loader2 size={13} className="spin" /> : <Lock size={13} />}
+              <span>Confirm & Lock Display</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+
+    {showEmergencyRelease && (
+      <div className="kiosk-modal-backdrop">
+        <div className="kiosk-modal-content">
+          <div className="kiosk-modal-header">
+            <div className="kiosk-modal-icon-danger"><ShieldAlert size={20} color="#f85149" /></div>
+            <div><h4>EMERGENCY LOCK RELEASE</h4><p>Admin Override to Restore Desktop Freeform Windowing</p></div>
+          </div>
+          <div className="kiosk-modal-body">
+            <p>This will terminate Lock Task Mode on Display #{selectedDisplayId}, restore standard freeform desktop window controls, and re-enable global hotkeys.</p>
+            <div style={{ marginTop: '12px' }}>
+              <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Admin Authorization PIN / Confirmation:</label>
+              <input
+                type="password"
+                className="kiosk-text-input"
+                placeholder="Enter PIN (Default: admin)"
+                value={adminPin}
+                onChange={(e) => onAdminPinChange(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') onConfirmRelease(); }}
+                autoFocus
+              />
+            </div>
+          </div>
+          <div className="kiosk-modal-actions">
+            <button type="button" className="btn btn-outline" onClick={onCloseEmergencyRelease}>Cancel</button>
+            <button type="button" className="btn btn-danger" onClick={onConfirmRelease} disabled={isReleasing}>
+              {isReleasing ? <Loader2 size={13} className="spin" /> : <Unlock size={13} />}
+              <span>Authorize & Release Lock</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )}
+  </>
+);
 
 export interface DeviceStudioDrawerProps {
   isOpen: boolean;
@@ -795,30 +983,16 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                   </button>
                 </summary>
                 <div className="ui-disclosure-body" style={{ padding: '8px 10px' }}>
-                  <div className="live-meta-grid" style={{ gridTemplateColumns: 'repeat(4, 1fr)', gap: '6px' }}>
-                    <div className="live-meta-stat-item gutter-top">
-                      <span className="stat-label">TOP GUTTER</span>
-                      <span className="stat-value gutter-green">Line #{gutterStats.first_line_number || '—'}</span>
-                    </div>
-                    <div className="live-meta-stat-item gutter-bottom">
-                      <span className="stat-label">BOTTOM GUTTER</span>
-                      <span className="stat-value gutter-red">Line #{gutterStats.last_line_number || '—'}</span>
-                    </div>
-                    <div className="live-meta-stat-item">
-                      <span className="stat-label">SPAN</span>
-                      <span className="stat-value">{gutterStats.visible_lines > 0 ? `${gutterStats.visible_lines} lines` : 'Awaiting OCR'}</span>
-                    </div>
-                    <div className="live-meta-stat-item">
-                      <span className="stat-label">DOCUMENT</span>
-                      <span className="stat-value mono-filename" style={{ fontSize: '10.5px' }}>{gutterStats.file_name || 'Markdown'}</span>
-                    </div>
-                  </div>
-                  <div className="live-meta-pills-row" style={{ marginTop: '6px' }}>
-                    <div className={`live-meta-pill ${gutterStats.dark_mode ? 'pill-passed' : 'pill-failed'}`}><span>Dark Mode</span><span className="pill-dot">●</span></div>
-                    <div className={`live-meta-pill ${gutterStats.edit_mode ? 'pill-passed' : 'pill-failed'}`}><span>Edit Mode</span><span className="pill-dot">●</span></div>
-                    <div className={`live-meta-pill ${gutterStats.first_line_number > 0 ? 'pill-passed' : 'pill-pending'}`}><span>Top Gutter</span><span className="pill-dot">●</span></div>
-                    <div className={`live-meta-pill ${gutterStats.last_line_number > 0 ? 'pill-passed' : 'pill-pending'}`}><span>Bottom Gutter</span><span className="pill-dot">●</span></div>
-                  </div>
+                  <GutterAlignmentStats
+                    firstLineNumber={gutterStats.first_line_number}
+                    lastLineNumber={gutterStats.last_line_number}
+                    visibleLines={gutterStats.visible_lines}
+                    isAligned={gutterStats.is_aligned}
+                    fileName={gutterStats.file_name}
+                    darkMode={gutterStats.dark_mode}
+                    editMode={gutterStats.edit_mode}
+                    compact
+                  />
                 </div>
               </details>
             </div>
@@ -1195,45 +1369,74 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                   } catch {}
                 };
 
+                const deviceCardConfigs = ([
+                  {
+                    model: 'pixel_8' as const,
+                    label: 'PIXEL 8',
+                    deviceLabel: 'Pixel 8',
+                    ip: pixel8Ip,
+                    setIp: setPixel8Ip,
+                    isAvailable: isP8Available,
+                    isDisabled: isP8Disabled,
+                    isDedicated: deviceModel === 'pixel_8' && isFallbackDisabled,
+                    liveConnect: mdnsInfo?.pixel_8_connect_address || deviceInfo?.pixel_8_address || pixel8Ip,
+                    livePair: mdnsInfo?.pixel_8_pairing_address || deviceInfo?.pixel_8_pairing_address || null,
+                    showPairPortBadge: true,
+                    showReservedBadge: false,
+                    showDisableButton: true,
+                    onToggleDisable: () => handleDeviceDisableToggle('pixel_8', isP8Disabled),
+                    disableTitle: isP8Disabled ? 'Re-enable Pixel 8 in Small-Fling' : 'Disable Pixel 8 in Small-Fling so it is never used as a fallback',
+                    connectPlaceholder: '192.168.86.85:40575',
+                    pairIpPlaceholder: '192.168.86.85:41143',
+                    pairCodePlaceholder: '608440',
+                    showMdnsConnectLabel: true,
+                    showPairingDetectorStrip: true,
+                    refreshMdnsTitle: 'Query mDNS for live phone Connect & Pairing ports',
+                  },
+                  {
+                    model: 'pixel_10' as const,
+                    label: 'PIXEL 10',
+                    deviceLabel: 'Pixel 10',
+                    ip: pixel10Ip,
+                    setIp: setPixel10Ip,
+                    isAvailable: isP10Available,
+                    isDisabled: isP10Disabled,
+                    isDedicated: !isP10Disabled && deviceModel === 'pixel_10' && Boolean(disableDeviceFallback),
+                    liveConnect: mdnsInfo?.pixel_10_connect_address || deviceInfo?.pixel_10_address || pixel10Ip,
+                    livePair: mdnsInfo?.pixel_10_pairing_address || deviceInfo?.pixel_10_pairing_address || null,
+                    showPairPortBadge: false,
+                    showReservedBadge: true,
+                    showDisableButton: Boolean(onToggleDisableDeviceModel),
+                    onToggleDisable: () => onToggleDisableDeviceModel?.('pixel_10', !isP10Disabled),
+                    disableTitle: isP10Disabled ? 'Re-enable Pixel 10 for Small-Fling' : 'Disable Pixel 10 in Small-Fling so another app on this laptop can use it exclusively without auto-switching',
+                    connectPlaceholder: '192.168.86.81:44587',
+                    pairIpPlaceholder: '192.168.86.81:44587',
+                    pairCodePlaceholder: '6-digit Pairing Code',
+                    showMdnsConnectLabel: false,
+                    showPairingDetectorStrip: false,
+                    refreshMdnsTitle: undefined,
+                  },
+                ]);
+
                 return (
                 <div className="studio-tab-pane">
                   {/* Dedicated Device / Auto-Fallback Control Banner */}
-                  <div style={{
-                    background: isFallbackDisabled ? 'rgba(16, 185, 129, 0.1)' : 'rgba(245, 158, 11, 0.12)',
-                    border: `1px solid ${isFallbackDisabled ? 'rgba(16, 185, 129, 0.4)' : 'rgba(245, 158, 11, 0.45)'}`,
-                    borderRadius: '8px',
-                    padding: '8px 10px',
-                    marginBottom: '8px',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '6px'
-                  }}>
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <div className={`ds-fallback-banner ${isFallbackDisabled ? 'dedicated' : 'auto'}`}>
+                    <div className="ds-fallback-header">
+                      <div className="ds-fallback-title" style={{ color: isFallbackDisabled ? '#00ff9d' : '#fbbf24' }}>
                         {isFallbackDisabled ? <Lock size={13} color="#00ff9d" /> : <Unlock size={13} color="#fbbf24" />}
-                        <span style={{ fontSize: '11px', fontWeight: 800, color: isFallbackDisabled ? '#00ff9d' : '#fbbf24' }}>
-                          {isFallbackDisabled ? 'DEDICATED DEVICE MODE (No Auto-Fallback)' : 'AUTO-FALLBACK ENABLED'}
-                        </span>
+                        <span>{isFallbackDisabled ? 'DEDICATED DEVICE MODE (No Auto-Fallback)' : 'AUTO-FALLBACK ENABLED'}</span>
                       </div>
                       <button
                         type="button"
                         onClick={handleFallbackToggle}
-                        style={{
-                          padding: '3px 9px',
-                          borderRadius: '5px',
-                          fontSize: '10px',
-                          fontWeight: 700,
-                          cursor: 'pointer',
-                          background: isFallbackDisabled ? '#059669' : '#1f2937',
-                          border: `1px solid ${isFallbackDisabled ? '#10b981' : '#4b5563'}`,
-                          color: '#fff'
-                        }}
+                        className={`ds-fallback-btn ${isFallbackDisabled ? 'dedicated' : 'auto'}`}
                         title="When enabled, Small-Fling is strictly dedicated to the selected device and will never switch to the fallback device"
                       >
                         {isFallbackDisabled ? 'Fallback: DISABLED ✔' : 'Disable Auto-Fallback'}
                       </button>
                     </div>
-                    <div style={{ fontSize: '10px', color: '#94a3b8', lineHeight: 1.35 }}>
+                    <div className="ds-fallback-desc">
                       {isFallbackDisabled
                         ? `Small-Fling is strictly locked to ${deviceModel === 'pixel_8' ? 'Pixel 8' : 'Pixel 10'} and will never switch to ${deviceModel === 'pixel_8' ? 'Pixel 10' : 'Pixel 8'} while you develop another app on this laptop.`
                         : 'Small-Fling may fall back to another connected ADB device if the primary device disconnects.'}
@@ -1246,675 +1449,69 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                   </div>
 
                   <div className="device-cards-grid">
-                    {/* Pixel 8 Selection Card */}
-                    {(() => {
-                      const liveP8Connect = mdnsInfo?.pixel_8_connect_address || deviceInfo?.pixel_8_address || pixel8Ip;
-                      const liveP8Pair = mdnsInfo?.pixel_8_pairing_address || deviceInfo?.pixel_8_pairing_address || null;
-                      const displayP8Ip = (liveP8Connect && !liveP8Connect.endsWith(':5555')) ? liveP8Connect : (pixel8Ip || 'No IP configured');
-                      const isPairSuccess = Boolean(pairStatusMsg && pairStatusMsg.trim().startsWith('✔'));
-                      const isPairWarn = Boolean(pairStatusMsg && pairStatusMsg.trim().startsWith('⚠'));
-                      const isConnectSuccess = Boolean(connectStatusMsg && connectStatusMsg.trim().startsWith('✔'));
-                      const isUsingConnectPortForPair = Boolean(
-                        pairIpInput &&
-                        liveP8Connect &&
-                        pairIpInput.trim() === liveP8Connect.trim() &&
-                        (!liveP8Pair || liveP8Pair !== liveP8Connect)
+                    {deviceCardConfigs.map((cfg) => {
+                      const displayIp = (cfg.liveConnect && !cfg.liveConnect.endsWith(':5555')) ? cfg.liveConnect : (cfg.ip || 'No IP configured');
+                      const isUsingConnectPortForPair = cfg.showPairingDetectorStrip && Boolean(
+                        pairIpInput && cfg.liveConnect && pairIpInput.trim() === cfg.liveConnect.trim() && (!cfg.livePair || cfg.livePair !== cfg.liveConnect)
                       );
-
                       return (
-                        <div
-                          className={`device-card ${deviceModel === 'pixel_8' ? 'selected' : ''} ${isP8Available && !isP8Disabled ? 'available' : 'unavailable'}`}
-                          style={isP8Disabled ? { opacity: 0.62, borderStyle: 'dashed' } : undefined}
-                          onClick={() => { if (!isP8Disabled) onSelectDevice('pixel_8'); }}
-                        >
-                          <div className="device-card-header" style={{ gap: '8px', alignItems: 'flex-start' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
-                              <Smartphone size={15} style={{ flexShrink: 0 }} color={isP8Disabled ? '#64748b' : (isP8Available ? '#22c55e' : '#ef4444')} />
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div style={{ fontWeight: 700, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                                  <span style={{ whiteSpace: 'nowrap' }}>PIXEL 8</span>
-                                  <span style={{ fontSize: '10px', opacity: 0.8, whiteSpace: 'nowrap' }}>(49L)</span>
-                                  {deviceModel === 'pixel_8' && isFallbackDisabled && (
-                                    <span style={{ fontSize: '9px', background: 'rgba(0,255,157,0.16)', border: '1px solid rgba(0,255,157,0.45)', color: '#00ff9d', padding: '0px 5px', borderRadius: '3px', fontWeight: 800, whiteSpace: 'nowrap' }}>
-                                      DEDICATED
-                                    </span>
-                                  )}
-                                </div>
-                                <div style={{ fontSize: '10.5px', opacity: 0.9, fontFamily: 'var(--font-mono)', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', marginTop: '2px' }}>
-                                  <span>{displayP8Ip}</span>
-                                  {liveP8Pair && (
-                                    <span style={{ fontSize: '9px', padding: '0px 5px', borderRadius: '3px', background: 'rgba(163, 113, 247, 0.2)', border: '1px solid rgba(163, 113, 247, 0.45)', color: '#d2a8ff', whiteSpace: 'nowrap' }}>
-                                      Pair Port: {liveP8Pair.split(':')[1]}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                              {isP8Disabled ? (
-                                <span className="device-status-badge unavailable" style={{ background: 'rgba(239, 68, 68, 0.16)', color: '#f87171', border: '1px solid rgba(239, 68, 68, 0.4)', whiteSpace: 'nowrap' }}>
-                                  DISABLED
-                                </span>
-                              ) : (
-                                <span className={`device-status-badge ${isP8Available ? 'available' : 'unavailable'}`} style={{ whiteSpace: 'nowrap' }}>
-                                  <span className="status-dot-mini" />
-                                  {isP8Available ? 'ONLINE' : 'NOT AVAILABLE'}
-                                </span>
-                              )}
-                              <div
-                                className={`device-select-checkbox ${deviceModel === 'pixel_8' && !isP8Disabled ? 'checked' : ''}`}
-                                style={{ flexShrink: 0 }}
-                                title={isP8Disabled ? 'Pixel 8 is disabled in Small-Fling' : (deviceModel === 'pixel_8' ? 'Selected / Dedicated Device' : 'Click to select Pixel 8')}
-                              >
-                                {deviceModel === 'pixel_8' && !isP8Disabled && <Check size={12} strokeWidth={3} />}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="device-card-actions" onClick={e => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            {!isP8Disabled && !isP8Available && displayP8Ip && (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                style={{ padding: '2px 8px', fontSize: '10px', background: '#238636', borderColor: '#2ea043', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                onClick={() => onConnectAdbIp(displayP8Ip, 'pixel_8')}
-                                disabled={isConnectingIp}
-                              >
-                                {isConnectingIp ? <Loader2 size={10} className="spin" /> : <Zap size={10} />}
-                                <span>{isConnectingIp ? 'Connecting...' : 'Connect'}</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline"
-                              style={{ padding: '2px 8px', fontSize: '10px' }}
-                              onClick={() => {
-                                const next = activeConfigureDevice === 'pixel_8' ? null : 'pixel_8';
-                                setActiveConfigureDevice(next);
-                                setConnectIpInput(displayP8Ip);
-                                setPairIpInput(liveP8Pair || displayP8Ip);
-                                if (next === 'pixel_8') {
-                                  refreshMdnsPorts('pixel_8');
-                                }
-                              }}
-                            >
-                              {activeConfigureDevice === 'pixel_8' ? 'Close' : 'Configure IP'}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-sm"
-                              style={{
-                                padding: '2px 8px',
-                                fontSize: '10px',
-                                marginLeft: 'auto',
-                                background: isP8Disabled ? 'rgba(16, 185, 129, 0.16)' : 'rgba(239, 68, 68, 0.14)',
-                                border: `1px solid ${isP8Disabled ? 'rgba(16, 185, 129, 0.45)' : 'rgba(239, 68, 68, 0.4)'}`,
-                                color: isP8Disabled ? '#00ff9d' : '#fca5a5',
-                                cursor: 'pointer',
-                                whiteSpace: 'nowrap'
-                              }}
-                              onClick={() => handleDeviceDisableToggle('pixel_8', isP8Disabled)}
-                              title={isP8Disabled ? 'Re-enable Pixel 8 in Small-Fling' : 'Disable Pixel 8 in Small-Fling so it is never used as a fallback'}
-                            >
-                              {isP8Disabled ? '✔ Enable Pixel 8' : '🚫 Disable in App'}
-                            </button>
-                          </div>
-
-                          {activeConfigureDevice === 'pixel_8' && (
-                            <div className="device-configure-inline" onClick={e => e.stopPropagation()} style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                  <span style={{ fontSize: '10px', fontWeight: 800, letterSpacing: '0.04em', color: 'var(--text-muted)' }}>PIXEL 8 WIRELESS ADB</span>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-outline"
-                                    style={{ padding: '1px 6px', fontSize: '9px', height: '19px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
-                                    onClick={() => refreshMdnsPorts('pixel_8')}
-                                    disabled={isScanningMdns}
-                                    title="Query mDNS for live phone Connect & Pairing ports"
-                                  >
-                                    <RefreshCw size={9} className={isScanningMdns ? 'spin' : ''} />
-                                    <span>{isScanningMdns ? 'Scanning...' : 'Auto-Detect Port'}</span>
-                                  </button>
-                                </div>
-                                <div className="adb-mode-tabs">
-                                  <button
-                                    type="button"
-                                    className={`adb-tab-btn ${deviceConfigTab === 'connect' ? 'active' : ''}`}
-                                    onClick={() => {
-                                      setDeviceConfigTab('connect');
-                                      refreshMdnsPorts('pixel_8');
-                                    }}
-                                  >
-                                    Connect
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={`adb-tab-btn pair-tab ${deviceConfigTab === 'pair' ? 'active' : ''}`}
-                                    onClick={() => {
-                                      setDeviceConfigTab('pair');
-                                      refreshMdnsPorts('pixel_8');
-                                    }}
-                                  >
-                                    Pair New
-                                  </button>
-                                </div>
-                              </div>
-
-                              {deviceConfigTab === 'connect' ? (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '9.5px', color: 'var(--text-muted)' }}>
-                                    <span style={{ fontWeight: 700 }}>WIRELESS DEBUGGING IP : PORT</span>
-                                    {liveP8Connect && (
-                                      <span style={{ color: '#00ff9d', fontFamily: 'var(--font-mono)' }}>
-                                        mDNS Live: {liveP8Connect}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="connect-ip-row">
-                                    <input
-                                      type="text"
-                                      className="connect-ip-input"
-                                      placeholder="192.168.86.85:40575"
-                                      value={connectIpInput}
-                                      onChange={e => { setConnectIpInput(e.target.value); setPixel8Ip(e.target.value); }}
-                                      onKeyDown={e => e.key === 'Enter' && onConnectAdbIp(connectIpInput, 'pixel_8')}
-                                    />
-                                    <button
-                                      type="button"
-                                      className="btn btn-primary"
-                                      style={{ padding: '2px 10px', height: '26px', fontSize: '10.5px', fontWeight: 700 }}
-                                      onClick={() => onConnectAdbIp(connectIpInput, 'pixel_8')}
-                                      disabled={isConnectingIp || !connectIpInput.trim()}
-                                    >
-                                      {isConnectingIp ? <Loader2 size={11} className="spin" /> : 'Connect'}
-                                    </button>
-                                  </div>
-
-                                  {connectStatusMsg && (
-                                    <div
-                                      style={{
-                                        marginTop: '2px',
-                                        padding: '7px 9px',
-                                        borderRadius: '6px',
-                                        background: isConnectSuccess ? 'rgba(16, 185, 129, 0.14)' : 'rgba(248, 81, 73, 0.15)',
-                                        border: `1px solid ${isConnectSuccess ? 'rgba(16, 185, 129, 0.5)' : 'rgba(248, 81, 73, 0.55)'}`,
-                                        display: 'flex',
-                                        alignItems: 'flex-start',
-                                        gap: '7px'
-                                      }}
-                                    >
-                                      {isConnectSuccess ? (
-                                        <CheckCircle2 size={13} color="#00ff9d" style={{ flexShrink: 0, marginTop: '1px' }} />
-                                      ) : (
-                                        <AlertTriangle size={13} color="#ff7b72" style={{ flexShrink: 0, marginTop: '1px' }} />
-                                      )}
-                                      <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '10px', fontWeight: 800, color: isConnectSuccess ? '#00ff9d' : '#ff7b72', letterSpacing: '0.02em' }}>
-                                          {isConnectSuccess ? 'CONNECTED & VERIFIED ONLINE' : 'CONNECTION FAILED — DEVICE NOT ONLINE'}
-                                        </div>
-                                        <div style={{ fontSize: '10px', color: isConnectSuccess ? '#d1fae5' : '#ffdcd7', marginTop: '2px', lineHeight: 1.35, wordBreak: 'break-word' }}>
-                                          {connectStatusMsg.replace(/^[✔✕⚠]\s*/, '')}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-                              ) : (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
-                                  {/* Live Phone Pairing Dialog Detector Strip */}
-                                  <div
-                                    style={{
-                                      padding: '6px 8px',
-                                      borderRadius: '5px',
-                                      background: liveP8Pair ? 'rgba(163, 113, 247, 0.14)' : 'rgba(210, 153, 34, 0.12)',
-                                      border: `1px solid ${liveP8Pair ? 'rgba(163, 113, 247, 0.45)' : 'rgba(210, 153, 34, 0.4)'}`,
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'space-between',
-                                      gap: '6px',
-                                      fontSize: '9.5px'
-                                    }}
-                                  >
-                                    {liveP8Pair ? (
-                                      <>
-                                        <span style={{ color: '#e2c5ff', fontWeight: 600 }}>
-                                          🟢 Phone Pairing Popup Detected: <strong style={{ fontFamily: 'var(--font-mono)', color: '#fff' }}>{liveP8Pair}</strong>
-                                        </span>
-                                        {pairIpInput !== liveP8Pair && (
-                                          <button
-                                            type="button"
-                                            className="btn btn-sm"
-                                            style={{ padding: '1px 6px', fontSize: '9px', background: '#8957e5', color: '#fff', border: 'none' }}
-                                            onClick={() => setPairIpInput(liveP8Pair)}
-                                          >
-                                            Use {liveP8Pair.split(':')[1]}
-                                          </button>
-                                        )}
-                                      </>
-                                    ) : (
-                                      <span style={{ color: '#e3b341', lineHeight: 1.3 }}>
-                                        ⚠️ On Pixel 8, open <strong>Wireless debugging → Pair device with pairing code</strong> so its temporary pairing port appears on Wi-Fi.
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {isUsingConnectPortForPair && (
-                                    <div style={{ fontSize: '9.5px', color: '#ff7b72', background: 'rgba(248,81,73,0.12)', border: '1px solid rgba(248,81,73,0.35)', borderRadius: '4px', padding: '4px 7px' }}>
-                                      ⚠️ <strong>{pairIpInput}</strong> is the main Connect port, not the temporary Pairing popup port. Check the port shown inside the phone's pairing popup.
-                                    </div>
-                                  )}
-
-                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                    <label style={{ fontSize: '9px', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.03em' }}>
-                                      1. PAIRING IP : PORT (FROM PHONE POPUP)
-                                    </label>
-                                    <div className="connect-ip-row">
-                                      <input
-                                        type="text"
-                                        className="connect-ip-input"
-                                        placeholder="192.168.86.85:41143"
-                                        value={pairIpInput}
-                                        onChange={e => setPairIpInput(e.target.value)}
-                                      />
-                                    </div>
-                                  </div>
-
-                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                    <label style={{ fontSize: '9px', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.03em' }}>
-                                      2. 6-DIGIT WI-FI PAIRING CODE
-                                    </label>
-                                    <div className="connect-ip-row">
-                                      <input
-                                        type="text"
-                                        className="connect-ip-input"
-                                        style={{ letterSpacing: '0.12em', fontWeight: 700 }}
-                                        placeholder="608440"
-                                        maxLength={10}
-                                        value={pairCodeInput}
-                                        onChange={e => setPairCodeInput(e.target.value.replace(/\s+/g, ''))}
-                                        onKeyDown={e => e.key === 'Enter' && onPairAdb?.(pairIpInput, pairCodeInput, 'pixel_8')}
-                                      />
-                                      <button
-                                        type="button"
-                                        className="btn btn-primary"
-                                        style={{ padding: '2px 10px', height: '26px', fontSize: '10.5px', fontWeight: 700, background: '#a371f7', borderColor: '#8957e5', whiteSpace: 'nowrap' }}
-                                        onClick={() => onPairAdb?.(pairIpInput, pairCodeInput, 'pixel_8')}
-                                        disabled={isPairing || !pairIpInput.trim() || !pairCodeInput.trim()}
-                                      >
-                                        {isPairing ? <Loader2 size={11} className="spin" /> : 'Pair Device'}
-                                      </button>
-                                    </div>
-                                  </div>
-
-                                  {pairStatusMsg && (
-                                    <div
-                                      style={{
-                                        marginTop: '2px',
-                                        padding: '8px 10px',
-                                        borderRadius: '6px',
-                                        background: isPairSuccess
-                                          ? 'rgba(16, 185, 129, 0.14)'
-                                          : isPairWarn
-                                          ? 'rgba(210, 153, 34, 0.15)'
-                                          : 'rgba(248, 81, 73, 0.16)',
-                                        border: `1px solid ${
-                                          isPairSuccess
-                                            ? 'rgba(16, 185, 129, 0.5)'
-                                            : isPairWarn
-                                            ? 'rgba(210, 153, 34, 0.5)'
-                                            : 'rgba(248, 81, 73, 0.6)'
-                                        }`,
-                                        display: 'flex',
-                                        alignItems: 'flex-start',
-                                        gap: '8px'
-                                      }}
-                                    >
-                                      {isPairSuccess ? (
-                                        <CheckCircle2 size={14} color="#00ff9d" style={{ flexShrink: 0, marginTop: '1px' }} />
-                                      ) : (
-                                        <AlertTriangle size={14} color={isPairWarn ? '#e3b341' : '#ff7b72'} style={{ flexShrink: 0, marginTop: '1px' }} />
-                                      )}
-                                      <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div
-                                          style={{
-                                            fontSize: '10px',
-                                            fontWeight: 800,
-                                            letterSpacing: '0.03em',
-                                            color: isPairSuccess ? '#00ff9d' : isPairWarn ? '#e3b341' : '#ff7b72'
-                                          }}
-                                        >
-                                          {isPairSuccess
-                                            ? 'PAIRED & VERIFIED ONLINE'
-                                            : isPairWarn
-                                            ? 'PAIRED — CONNECT VERIFICATION NEEDED'
-                                            : 'PAIRING FAILED — DEVICE NOT PAIRED'}
-                                        </div>
-                                        <div
-                                          style={{
-                                            fontSize: '10px',
-                                            color: isPairSuccess ? '#d1fae5' : isPairWarn ? '#fde68a' : '#ffdcd7',
-                                            marginTop: '2px',
-                                            lineHeight: 1.38,
-                                            wordBreak: 'break-word'
-                                          }}
-                                        >
-                                          {pairStatusMsg.replace(/^[✔✕⚠]\s*/, '')}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-
-                    {/* Pixel 10 Selection Card */}
-                    {(() => {
-                      const liveP10Connect = mdnsInfo?.pixel_10_connect_address || deviceInfo?.pixel_10_address || pixel10Ip;
-                      const liveP10Pair = mdnsInfo?.pixel_10_pairing_address || deviceInfo?.pixel_10_pairing_address || null;
-                      const displayP10Ip = (liveP10Connect && !liveP10Connect.endsWith(':5555')) ? liveP10Connect : (pixel10Ip || 'No IP configured');
-                      const isPairSuccess = Boolean(pairStatusMsg && pairStatusMsg.trim().startsWith('✔'));
-                      const isPairWarn = Boolean(pairStatusMsg && pairStatusMsg.trim().startsWith('⚠'));
-                      const isConnectSuccess = Boolean(connectStatusMsg && connectStatusMsg.trim().startsWith('✔'));
-
-                      return (
-                        <div
-                          className={`device-card ${deviceModel === 'pixel_10' ? 'selected' : ''} ${isP10Available && !isP10Disabled ? 'available' : 'unavailable'}`}
-                          style={isP10Disabled ? { opacity: 0.72, borderStyle: 'dashed', borderColor: 'rgba(248, 81, 73, 0.45)', background: 'rgba(248, 81, 73, 0.04)' } : undefined}
-                          onClick={() => {
-                            if (isP10Disabled) return;
-                            onSelectDevice('pixel_10');
+                        <PixelDeviceCard
+                          key={cfg.model}
+                          label={cfg.label}
+                          deviceLabel={cfg.deviceLabel}
+                          isSelected={deviceModel === cfg.model}
+                          isAvailable={cfg.isAvailable}
+                          isDisabled={cfg.isDisabled}
+                          isDedicated={cfg.isDedicated}
+                          showReservedBadge={cfg.showReservedBadge}
+                          showPairPortBadge={cfg.showPairPortBadge}
+                          livePairAddress={cfg.livePair}
+                          displayIp={displayIp}
+                          onSelect={() => onSelectDevice(cfg.model)}
+                          onQuickConnect={() => onConnectAdbIp(displayIp, cfg.model)}
+                          isConnecting={isConnectingIp}
+                          isConfigOpen={activeConfigureDevice === cfg.model}
+                          onToggleConfig={() => {
+                            const next = activeConfigureDevice === cfg.model ? null : cfg.model;
+                            setActiveConfigureDevice(next);
+                            setConnectIpInput(displayIp);
+                            setPairIpInput(cfg.livePair || displayIp);
+                            if (next === cfg.model) refreshMdnsPorts(cfg.model);
                           }}
-                        >
-                          <div className="device-card-header" style={{ gap: '8px', alignItems: 'flex-start' }}>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0, flex: 1 }}>
-                              <Smartphone size={15} style={{ flexShrink: 0 }} color={isP10Disabled ? '#f85149' : (isP10Available ? '#22c55e' : '#ef4444')} />
-                              <div style={{ minWidth: 0, flex: 1 }}>
-                                <div style={{ fontWeight: 700, fontSize: '12px', display: 'flex', alignItems: 'center', gap: '5px', flexWrap: 'wrap' }}>
-                                  <span style={{ whiteSpace: 'nowrap', ...(isP10Disabled ? { textDecoration: 'line-through', color: '#8b949e' } : {}) }}>PIXEL 10</span>
-                                  <span style={{ fontSize: '10px', opacity: 0.8, whiteSpace: 'nowrap' }}>(49L)</span>
-                                  {isP10Disabled && (
-                                    <span style={{ fontSize: '9px', padding: '0px 5px', borderRadius: '3px', background: 'rgba(248, 81, 73, 0.18)', color: '#ff7b72', border: '1px solid rgba(248, 81, 73, 0.4)', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                                      RESERVED
-                                    </span>
-                                  )}
-                                  {!isP10Disabled && deviceModel === 'pixel_10' && disableDeviceFallback && (
-                                    <span style={{ fontSize: '9px', padding: '0px 5px', borderRadius: '3px', background: 'rgba(63, 185, 80, 0.2)', color: '#3fb950', border: '1px solid rgba(63, 185, 80, 0.4)', fontWeight: 800, whiteSpace: 'nowrap' }}>
-                                      DEDICATED
-                                    </span>
-                                  )}
-                                </div>
-                                <div style={{ fontSize: '10.5px', opacity: 0.9, fontFamily: 'var(--font-mono)', marginTop: '2px' }}>
-                                  {displayP10Ip}
-                                </div>
-                              </div>
-                            </div>
-                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                              <span className={`device-status-badge ${isP10Available && !isP10Disabled ? 'available' : 'unavailable'}`} style={{ whiteSpace: 'nowrap' }}>
-                                <span className="status-dot-mini" />
-                                {isP10Disabled ? 'DISABLED' : (isP10Available ? 'ONLINE' : 'NOT AVAILABLE')}
-                              </span>
-                              <div
-                                className={`device-select-checkbox ${deviceModel === 'pixel_10' && !isP10Disabled ? 'checked' : ''}`}
-                                style={{ flexShrink: 0, ...(isP10Disabled ? { opacity: 0.35, cursor: 'not-allowed' } : {}) }}
-                                title={isP10Disabled ? 'Enable Pixel 10 first to select it' : (deviceModel === 'pixel_10' ? 'Selected / Active Device' : 'Click to select Pixel 10')}
-                              >
-                                {deviceModel === 'pixel_10' && !isP10Disabled && <Check size={12} strokeWidth={3} />}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="device-card-actions" onClick={e => e.stopPropagation()} style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            {!isP10Disabled && !isP10Available && displayP10Ip && (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                style={{ padding: '2px 8px', fontSize: '10px', background: '#238636', borderColor: '#2ea043', color: '#fff', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                onClick={() => onConnectAdbIp(displayP10Ip, 'pixel_10')}
-                                disabled={isConnectingIp}
-                              >
-                                {isConnectingIp ? <Loader2 size={10} className="spin" /> : <Zap size={10} />}
-                                <span>{isConnectingIp ? 'Connecting...' : 'Connect'}</span>
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-outline"
-                              style={{ padding: '2px 8px', fontSize: '10px' }}
-                              onClick={() => {
-                                const next = activeConfigureDevice === 'pixel_10' ? null : 'pixel_10';
-                                setActiveConfigureDevice(next);
-                                setConnectIpInput(displayP10Ip);
-                                setPairIpInput(liveP10Pair || displayP10Ip);
-                                if (next === 'pixel_10') {
-                                  refreshMdnsPorts('pixel_10');
-                                }
-                              }}
-                            >
-                              {activeConfigureDevice === 'pixel_10' ? 'Close' : 'Configure IP'}
-                            </button>
-                            {onToggleDisableDeviceModel && (
-                              <button
-                                type="button"
-                                className="btn btn-sm"
-                                style={{
-                                  padding: '2px 8px',
-                                  fontSize: '10px',
-                                  marginLeft: 'auto',
-                                  background: isP10Disabled ? 'rgba(63, 185, 80, 0.16)' : 'rgba(248, 81, 73, 0.15)',
-                                  border: `1px solid ${isP10Disabled ? 'rgba(63, 185, 80, 0.45)' : 'rgba(248, 81, 73, 0.4)'}`,
-                                  color: isP10Disabled ? '#3fb950' : '#ff7b72',
-                                  fontWeight: 700,
-                                  whiteSpace: 'nowrap'
-                                }}
-                                onClick={() => onToggleDisableDeviceModel('pixel_10', !isP10Disabled)}
-                                title={isP10Disabled ? 'Re-enable Pixel 10 for Small-Fling' : 'Disable Pixel 10 in Small-Fling so another app on this laptop can use it exclusively without auto-switching'}
-                              >
-                                {isP10Disabled ? '✔ Enable Pixel 10' : '🚫 Disable in App'}
-                              </button>
-                            )}
-                          </div>
-
-                          {activeConfigureDevice === 'pixel_10' && (
-                            <div className="device-configure-inline" onClick={e => e.stopPropagation()} style={{ display: 'flex', flexDirection: 'column', gap: '8px', padding: '10px' }}>
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                  <span style={{ fontSize: '10px', fontWeight: 800, letterSpacing: '0.04em', color: 'var(--text-muted)' }}>PIXEL 10 WIRELESS ADB</span>
-                                  <button
-                                    type="button"
-                                    className="btn btn-sm btn-outline"
-                                    style={{ padding: '1px 6px', fontSize: '9px', height: '19px', display: 'inline-flex', alignItems: 'center', gap: '3px' }}
-                                    onClick={() => refreshMdnsPorts('pixel_10')}
-                                    disabled={isScanningMdns}
-                                  >
-                                    <RefreshCw size={9} className={isScanningMdns ? 'spin' : ''} />
-                                    <span>{isScanningMdns ? 'Scanning...' : 'Auto-Detect Port'}</span>
-                                  </button>
-                                </div>
-                                <div className="adb-mode-tabs">
-                                  <button
-                                    type="button"
-                                    className={`adb-tab-btn ${deviceConfigTab === 'connect' ? 'active' : ''}`}
-                                    onClick={() => {
-                                      setDeviceConfigTab('connect');
-                                      refreshMdnsPorts('pixel_10');
-                                    }}
-                                  >
-                                    Connect
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={`adb-tab-btn pair-tab ${deviceConfigTab === 'pair' ? 'active' : ''}`}
-                                    onClick={() => {
-                                      setDeviceConfigTab('pair');
-                                      refreshMdnsPorts('pixel_10');
-                                    }}
-                                  >
-                                    Pair New
-                                  </button>
-                                </div>
-                              </div>
-
-                              {deviceConfigTab === 'connect' ? (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-                                  <div className="connect-ip-row">
-                                    <input
-                                      type="text"
-                                      className="connect-ip-input"
-                                      placeholder="192.168.86.81:44587"
-                                      value={connectIpInput}
-                                      onChange={e => { setConnectIpInput(e.target.value); setPixel10Ip(e.target.value); }}
-                                      onKeyDown={e => e.key === 'Enter' && onConnectAdbIp(connectIpInput, 'pixel_10')}
-                                    />
-                                    <button
-                                      type="button"
-                                      className="btn btn-primary"
-                                      style={{ padding: '2px 10px', height: '26px', fontSize: '10.5px', fontWeight: 700 }}
-                                      onClick={() => onConnectAdbIp(connectIpInput, 'pixel_10')}
-                                      disabled={isConnectingIp || !connectIpInput.trim()}
-                                    >
-                                      {isConnectingIp ? <Loader2 size={11} className="spin" /> : 'Connect'}
-                                    </button>
-                                  </div>
-                                  {connectStatusMsg && (
-                                    <div
-                                      style={{
-                                        marginTop: '2px',
-                                        padding: '7px 9px',
-                                        borderRadius: '6px',
-                                        background: isConnectSuccess ? 'rgba(16, 185, 129, 0.14)' : 'rgba(248, 81, 73, 0.15)',
-                                        border: `1px solid ${isConnectSuccess ? 'rgba(16, 185, 129, 0.5)' : 'rgba(248, 81, 73, 0.55)'}`,
-                                        display: 'flex',
-                                        alignItems: 'flex-start',
-                                        gap: '7px'
-                                      }}
-                                    >
-                                      {isConnectSuccess ? (
-                                        <CheckCircle2 size={13} color="#00ff9d" style={{ flexShrink: 0, marginTop: '1px' }} />
-                                      ) : (
-                                        <AlertTriangle size={13} color="#ff7b72" style={{ flexShrink: 0, marginTop: '1px' }} />
-                                      )}
-                                      <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div style={{ fontSize: '10px', fontWeight: 800, color: isConnectSuccess ? '#00ff9d' : '#ff7b72' }}>
-                                          {isConnectSuccess ? 'CONNECTED & VERIFIED ONLINE' : 'CONNECTION FAILED — DEVICE NOT ONLINE'}
-                                        </div>
-                                        <div style={{ fontSize: '10px', color: isConnectSuccess ? '#d1fae5' : '#ffdcd7', marginTop: '2px', lineHeight: 1.35 }}>
-                                          {connectStatusMsg.replace(/^[✔✕⚠]\s*/, '')}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-                              ) : (
-                                <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
-                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                    <label style={{ fontSize: '9px', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.03em' }}>
-                                      1. PAIRING IP : PORT (FROM PHONE POPUP)
-                                    </label>
-                                    <div className="connect-ip-row">
-                                      <input
-                                        type="text"
-                                        className="connect-ip-input"
-                                        placeholder="192.168.86.81:44587"
-                                        value={pairIpInput}
-                                        onChange={e => setPairIpInput(e.target.value)}
-                                      />
-                                    </div>
-                                  </div>
-                                  <div style={{ display: 'flex', flexDirection: 'column', gap: '3px' }}>
-                                    <label style={{ fontSize: '9px', fontWeight: 700, color: 'var(--text-muted)', letterSpacing: '0.03em' }}>
-                                      2. 6-DIGIT WI-FI PAIRING CODE
-                                    </label>
-                                    <div className="connect-ip-row">
-                                      <input
-                                        type="text"
-                                        className="connect-ip-input"
-                                        style={{ letterSpacing: '0.12em', fontWeight: 700 }}
-                                        placeholder="6-digit Pairing Code"
-                                        maxLength={10}
-                                        value={pairCodeInput}
-                                        onChange={e => setPairCodeInput(e.target.value.replace(/\s+/g, ''))}
-                                        onKeyDown={e => e.key === 'Enter' && onPairAdb?.(pairIpInput, pairCodeInput, 'pixel_10')}
-                                      />
-                                      <button
-                                        type="button"
-                                        className="btn btn-primary"
-                                        style={{ padding: '2px 10px', height: '26px', fontSize: '10.5px', fontWeight: 700, background: '#a371f7', borderColor: '#8957e5', whiteSpace: 'nowrap' }}
-                                        onClick={() => onPairAdb?.(pairIpInput, pairCodeInput, 'pixel_10')}
-                                        disabled={isPairing || !pairIpInput.trim() || !pairCodeInput.trim()}
-                                      >
-                                        {isPairing ? <Loader2 size={11} className="spin" /> : 'Pair Device'}
-                                      </button>
-                                    </div>
-                                  </div>
-                                  {pairStatusMsg && (
-                                    <div
-                                      style={{
-                                        marginTop: '2px',
-                                        padding: '8px 10px',
-                                        borderRadius: '6px',
-                                        background: isPairSuccess
-                                          ? 'rgba(16, 185, 129, 0.14)'
-                                          : isPairWarn
-                                          ? 'rgba(210, 153, 34, 0.15)'
-                                          : 'rgba(248, 81, 73, 0.16)',
-                                        border: `1px solid ${
-                                          isPairSuccess
-                                            ? 'rgba(16, 185, 129, 0.5)'
-                                            : isPairWarn
-                                            ? 'rgba(210, 153, 34, 0.5)'
-                                            : 'rgba(248, 81, 73, 0.6)'
-                                        }`,
-                                        display: 'flex',
-                                        alignItems: 'flex-start',
-                                        gap: '8px'
-                                      }}
-                                    >
-                                      {isPairSuccess ? (
-                                        <CheckCircle2 size={14} color="#00ff9d" style={{ flexShrink: 0, marginTop: '1px' }} />
-                                      ) : (
-                                        <AlertTriangle size={14} color={isPairWarn ? '#e3b341' : '#ff7b72'} style={{ flexShrink: 0, marginTop: '1px' }} />
-                                      )}
-                                      <div style={{ flex: 1, minWidth: 0 }}>
-                                        <div
-                                          style={{
-                                            fontSize: '10px',
-                                            fontWeight: 800,
-                                            letterSpacing: '0.03em',
-                                            color: isPairSuccess ? '#00ff9d' : isPairWarn ? '#e3b341' : '#ff7b72'
-                                          }}
-                                        >
-                                          {isPairSuccess
-                                            ? 'PAIRED & VERIFIED ONLINE'
-                                            : isPairWarn
-                                            ? 'PAIRED — CONNECT VERIFICATION NEEDED'
-                                            : 'PAIRING FAILED — DEVICE NOT PAIRED'}
-                                        </div>
-                                        <div
-                                          style={{
-                                            fontSize: '10px',
-                                            color: isPairSuccess ? '#d1fae5' : isPairWarn ? '#fde68a' : '#ffdcd7',
-                                            marginTop: '2px',
-                                            lineHeight: 1.38,
-                                            wordBreak: 'break-word'
-                                          }}
-                                        >
-                                          {pairStatusMsg.replace(/^[✔✕⚠]\s*/, '')}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-                        </div>
+                          showDisableButton={cfg.showDisableButton}
+                          onToggleDisable={cfg.onToggleDisable}
+                          disableTitle={cfg.disableTitle}
+                          adbPanelProps={{
+                            deviceLabel: cfg.deviceLabel,
+                            mode: deviceConfigTab,
+                            onModeChange: (m) => { setDeviceConfigTab(m); refreshMdnsPorts(cfg.model); },
+                            connectIp: connectIpInput,
+                            onConnectIpChange: (val) => { setConnectIpInput(val); cfg.setIp(val); },
+                            connectPlaceholder: cfg.connectPlaceholder,
+                            onConnect: () => onConnectAdbIp(connectIpInput, cfg.model),
+                            isConnecting: isConnectingIp,
+                            connectStatusMsg,
+                            liveConnectAddress: cfg.liveConnect,
+                            livePairAddress: cfg.livePair,
+                            showMdnsConnectLabel: cfg.showMdnsConnectLabel,
+                            showPairingDetectorStrip: cfg.showPairingDetectorStrip,
+                            isUsingConnectPortForPair,
+                            pairIp: pairIpInput,
+                            onPairIpChange: setPairIpInput,
+                            pairIpPlaceholder: cfg.pairIpPlaceholder,
+                            pairCode: pairCodeInput,
+                            onPairCodeChange: setPairCodeInput,
+                            pairCodePlaceholder: cfg.pairCodePlaceholder,
+                            onPair: () => onPairAdb?.(pairIpInput, pairCodeInput, cfg.model),
+                            isPairing,
+                            pairStatusMsg,
+                            onRefreshMdns: () => refreshMdnsPorts(cfg.model),
+                            isScanningMdns,
+                            refreshMdnsTitle: cfg.refreshMdnsTitle,
+                          }}
+                        />
                       );
-                    })()}
+                    })}
                   </div>
 
                   {/* Connected ADB Devices Selector (if multiple) */}
@@ -2037,48 +1634,26 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                   </div>
 
                   {/* DP Alt Mode Hardware Status Diagnostics Bar */}
-                  <div style={{
-                    marginTop: '8px',
-                    padding: '8px 10px',
-                    borderRadius: '6px',
-                    background: 'rgba(255, 255, 255, 0.03)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    fontSize: '10px'
-                  }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                      <span style={{ color: '#8b949e' }}>Pixel 8 OS Developer Flags:</span>
-                      <span style={{ color: desktopVerification?.os_desktop_mode_ready ? '#3fb950' : '#8b949e', fontWeight: 700 }}>
-                        {desktopVerification?.os_desktop_mode_ready ? 'ARMED (4/4 Ready)' : 'Standby'}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                      <span style={{ color: '#8b949e' }}>USB-C Hub:</span>
-                      <span style={{ color: desktopVerification?.usb_connected ? '#3fb950' : '#8b949e', fontWeight: 700 }}>
-                        {desktopVerification?.usb_connected ? 'Connected (Host)' : 'Disconnected'}
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                      <span style={{ color: '#8b949e' }}>Monitor DP Signal (HPD):</span>
-                      <span style={{
-                        color: desktopVerification?.hot_plug_detect ? '#3fb950' : (desktopVerification?.usb_connected ? '#e3b341' : '#8b949e'),
-                        fontWeight: 700
-                      }}>
-                        {desktopVerification?.hot_plug_detect
+                  <div className="ds-dp-diag-box">
+                    {[
+                      ['Pixel 8 OS Developer Flags:', desktopVerification?.os_desktop_mode_ready ? 'ARMED (4/4 Ready)' : 'Standby', desktopVerification?.os_desktop_mode_ready ? '#3fb950' : '#8b949e'],
+                      ['USB-C Hub:', desktopVerification?.usb_connected ? 'Connected (Host)' : 'Disconnected', desktopVerification?.usb_connected ? '#3fb950' : '#8b949e'],
+                      [
+                        'Monitor DP Signal (HPD):',
+                        desktopVerification?.hot_plug_detect
                           ? `Active (${desktopVerification.resolution || 'DP Alt Mode'})`
-                          : (desktopVerification?.usb_connected ? 'Waiting for Monitor' : 'Standby')}
-                      </span>
-                    </div>
+                          : (desktopVerification?.usb_connected ? 'Waiting for Monitor' : 'Standby'),
+                        desktopVerification?.hot_plug_detect ? '#3fb950' : (desktopVerification?.usb_connected ? '#e3b341' : '#8b949e'),
+                      ],
+                    ].map(([label, value, color]) => (
+                      <div key={label} className="ds-dp-diag-row">
+                        <span style={{ color: '#8b949e' }}>{label}</span>
+                        <span style={{ color, fontWeight: 700 }}>{value}</span>
+                      </div>
+                    ))}
 
                     {desktopModeEnabled && !desktopVerification?.hardware_connected && (
-                      <div style={{
-                        marginTop: '6px',
-                        padding: '6px 8px',
-                        borderRadius: '4px',
-                        background: 'rgba(210, 153, 34, 0.12)',
-                        border: '1px solid rgba(210, 153, 34, 0.3)',
-                        color: '#f0b72f',
-                        lineHeight: '1.4'
-                      }}>
+                      <div className="ds-dp-diag-advice">
                         💡 {desktopVerification?.diagnostic_advice || 'Plug in USB-C DP Alt Mode cable. Verify monitor power, input source, and hub PD charger.'}
                       </div>
                     )}
@@ -2140,68 +1715,17 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
               {/* TAB 3: PROCESS TELEMETRY & ATTRIBUTES */}
               {activeTab === 'processes' && (
                 <div className="studio-tab-pane">
-                  <div className="live-meta-section">
-                    <div className="live-meta-section-header">
-                      <Cpu size={13} color="#bc8cff" />
-                      <span>ATTRIBUTES OF RUNNING PROCESSES</span>
-                    </div>
-
-                    {focusedApp && (
-                      <div className="live-meta-focus-banner">
-                        <Activity size={12} color="#00ff9d" />
-                        <span className="focus-label">FOCUSED WINDOW:</span>
-                        <span className="focus-app" title={focusedApp}>
-                          {focusedApp.replace('mFocusedApp=ActivityRecord{', '').replace('}', '')}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="live-meta-procs-table-wrapper" style={{ maxHeight: '340px' }}>
-                      <table className="live-meta-procs-table">
-                        <thead>
-                          <tr>
-                            <th>Process / Service</th>
-                            <th>PID</th>
-                            <th>UID</th>
-                            <th>RSS Memory</th>
-                            <th>Activity / Component</th>
-                            <th>Focus</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {procs.length > 0 ? procs.map((p) => (
-                            <tr key={p.name} className={p.is_focused ? 'focused-row' : ''}>
-                              <td className="proc-name-cell">
-                                <div className="proc-title">{p.label || p.name}</div>
-                                <div className="proc-pkg">{p.name}</div>
-                              </td>
-                              <td className="proc-mono">{p.pid}</td>
-                              <td className="proc-mono">{p.user}</td>
-                              <td className="proc-mono">{p.rss_mb ? `${p.rss_mb} MB` : `${p.rss_kb || 0} KB`}</td>
-                              <td className="proc-activity"><code>{p.activity || '—'}</code></td>
-                              <td>
-                                <span className={`proc-focus-badge ${p.is_focused ? 'focused' : 'background'}`}>
-                                  {p.is_focused ? 'FOCUSED' : 'BACKGROUND'}
-                                </span>
-                              </td>
-                            </tr>
-                          )) : (
-                            <tr>
-                              <td colSpan={6} style={{ textAlign: 'center', color: '#8b949e', padding: '16px' }}>
-                                No process attributes detected via ADB.
-                              </td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
-
-                    <div className="live-meta-ime-strip" style={{ marginTop: '12px' }}>
-                      <ShieldCheck size={13} color="#00ff9d" />
-                      <span>HARD KEYBOARD SUPPRESSION:</span>
-                      <span className="ime-badge active">ACTIVE (Soft Keyboard suppressed on desktop display)</span>
-                    </div>
-                  </div>
+                  <ProcessTable
+                    processes={procs}
+                    focusedApp={focusedApp}
+                    sectionTitle="ATTRIBUTES OF RUNNING PROCESSES"
+                    focusLabel="FOCUSED WINDOW:"
+                    imeLabel="HARD KEYBOARD SUPPRESSION:"
+                    imeBadgeText="ACTIVE (Soft Keyboard suppressed on desktop display)"
+                    maxHeight="340px"
+                    accentColor="#00ff9d"
+                    iconColor="#bc8cff"
+                  />
                 </div>
               )}
 
@@ -2234,14 +1758,10 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                         </div>
                       </div>
 
-                      <div style={{ width: '100%', height: '8px', background: '#161b22', border: '1px solid #30363d', borderRadius: '4px', overflow: 'hidden', margin: '6px 0 10px 0' }}>
+                      <div className="ds-progress-track" style={{ marginTop: '6px' }}>
                         <div
-                          style={{
-                            height: '100%',
-                            width: `${projectInitProgress.percent}%`,
-                            background: projectInitProgress.status === 'completed' ? 'linear-gradient(90deg, #238636, #00ff9d)' : 'linear-gradient(90deg, #1f6feb, #a371f7, #00ff9d)',
-                            transition: 'width 0.4s ease-out'
-                          }}
+                          className={`ds-progress-fill ${projectInitProgress.status === 'completed' ? 'init-completed' : 'init-running'}`}
+                          style={{ width: `${projectInitProgress.percent}%` }}
                         />
                       </div>
 
@@ -2250,10 +1770,19 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                       </div>
 
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '10px', color: '#8b949e' }}>
-                        <div style={{ color: projectInitProgress.percent >= 10 ? '#00ff9d' : '#8b949e' }}>✔ 1. Database entry & active workspace configured</div>
-                        <div style={{ color: projectInitProgress.percent >= 25 ? '#00ff9d' : '#8b949e' }}>✔ 2. External display verified & editor cursor focused</div>
-                        <div style={{ color: projectInitProgress.percent >= 50 ? '#00ff9d' : '#8b949e' }}>{projectInitProgress.percent >= 50 ? '✔' : '○'} 3. Dispatched HID Ctrl+End & calibrated total lines</div>
-                        <div style={{ color: projectInitProgress.percent >= 100 ? '#00ff9d' : '#8b949e' }}>{projectInitProgress.percent >= 100 ? '✔' : '○'} 4. Dispatched HID Ctrl+Home & verified Line 1 in gutter</div>
+                        {[
+                          [10, '1. Database entry & active workspace configured', true],
+                          [25, '2. External display verified & editor cursor focused', true],
+                          [50, '3. Dispatched HID Ctrl+End & calibrated total lines', false],
+                          [100, '4. Dispatched HID Ctrl+Home & verified Line 1 in gutter', false],
+                        ].map(([minPct, text, alwaysCheck]) => {
+                          const done = projectInitProgress.percent >= (minPct as number);
+                          return (
+                            <div key={text as string} style={{ color: done ? '#00ff9d' : '#8b949e' }}>
+                              {alwaysCheck || done ? '✔' : '○'} {text as string}
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
@@ -2270,44 +1799,26 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
                       </span>
                     </div>
 
-                    <div style={{ width: '100%', height: '8px', background: '#161b22', border: '1px solid #30363d', borderRadius: '4px', overflow: 'hidden', margin: '4px 0 10px 0' }}>
-                      <div
-                        style={{
-                          height: '100%',
-                          width: `${captureProgressPercent}%`,
-                          background: 'linear-gradient(90deg, #1f6feb, #00ff9d)',
-                          transition: 'width 0.3s ease-out'
-                        }}
-                      />
+                    <div className="ds-progress-track">
+                      <div className="ds-progress-fill" style={{ width: `${captureProgressPercent}%` }} />
                     </div>
 
                     <div className="live-meta-grid" style={{ gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
-                      <div className="live-meta-stat-item">
-                        <span className="stat-label">LINES EXTRACTED</span>
-                        <span className="stat-value">{documentSummary.total_lines} / {targetLines || 'EOF'}</span>
-                      </div>
-                      <div className="live-meta-stat-item">
-                        <span className="stat-label">TOTAL FRAMES</span>
-                        <span className="stat-value">{documentSummary.total_frames}</span>
-                      </div>
-                      <div className="live-meta-stat-item">
-                        <span className="stat-label">ESTIMATED SPEND</span>
-                        <span className="stat-value highlight-green">${(tokenStats.estimated_cost_usd || 0).toFixed(4)}</span>
-                      </div>
-                      <div className="live-meta-stat-item">
-                        <span className="stat-label">NETWORK & WS</span>
-                        <span className="stat-value" style={{ color: wsConnected ? '#00ff9d' : '#ff7b72' }}>
-                          {wsConnected ? '● WS Online' : '○ WS Offline'} ({latencyMs}ms)
-                        </span>
-                      </div>
-                      <div className="live-meta-stat-item">
-                        <span className="stat-label">VERIFIED OVERLAPS</span>
-                        <span className="stat-value">{documentSummary.verified_overlap_lines}</span>
-                      </div>
-                      <div className="live-meta-stat-item">
-                        <span className="stat-label">TOTAL TOKENS</span>
-                        <span className="stat-value">{totalTokens.toLocaleString()}</span>
-                      </div>
+                      {[
+                        { label: 'LINES EXTRACTED', value: `${documentSummary.total_lines} / ${targetLines || 'EOF'}` },
+                        { label: 'TOTAL FRAMES', value: String(documentSummary.total_frames) },
+                        { label: 'ESTIMATED SPEND', value: `$${(tokenStats.estimated_cost_usd || 0).toFixed(4)}`, cls: 'highlight-green' },
+                        { label: 'NETWORK & WS', value: `${wsConnected ? '● WS Online' : '○ WS Offline'} (${latencyMs}ms)`, color: wsConnected ? '#00ff9d' : '#ff7b72' },
+                        { label: 'VERIFIED OVERLAPS', value: String(documentSummary.verified_overlap_lines) },
+                        { label: 'TOTAL TOKENS', value: totalTokens.toLocaleString() },
+                      ].map(stat => (
+                        <div key={stat.label} className="live-meta-stat-item">
+                          <span className="stat-label">{stat.label}</span>
+                          <span className={`stat-value ${stat.cls || ''}`} style={stat.color ? { color: stat.color } : undefined}>
+                            {stat.value}
+                          </span>
+                        </div>
+                      ))}
                     </div>
                   </div>
 
@@ -2385,66 +1896,20 @@ export const DeviceStudioDrawer: React.FC<DeviceStudioDrawerProps> = ({
         </div>
       </div>
 
-      {/* Confirmation & Authorization Modals */}
-      {showConfirmLockModal && (
-        <div className="kiosk-modal-backdrop">
-          <div className="kiosk-modal-content">
-            <div className="kiosk-modal-header">
-              <div className="kiosk-modal-icon-warn"><AlertTriangle size={20} color="#f0883e" /></div>
-              <div><h4>ENGAGE SECURE EXTERNAL KIOSK</h4><p>Hardware Input & Boundary Lockdown Warning</p></div>
-            </div>
-            <div className="kiosk-modal-body">
-              <p>Engaging Kiosk Mode will lock <strong>{targetPackage}</strong> onto external Display <strong>#{selectedDisplayId}</strong>:</p>
-              <ul className="kiosk-modal-bullets">
-                <li>Escape hotkeys (<code>Alt+Tab</code>, <code>Meta/Super</code>, <code>Esc</code>) will be intercepted.</li>
-                <li>The desktop taskbar and window decorations will be hidden/restricted.</li>
-                <li>DisplayPort Alt Mode unplug/replug events will automatically re-bind the sandbox.</li>
-                <li>Lock mode can only be released via this Web UI Remote Control or Emergency PIN.</li>
-              </ul>
-            </div>
-            <div className="kiosk-modal-actions">
-              <button type="button" className="btn btn-outline" onClick={() => setShowConfirmLockModal(false)}>Cancel</button>
-              <button type="button" className="btn btn-primary" onClick={handleExecuteLock} disabled={isLocking}>
-                {isLocking ? <Loader2 size={13} className="spin" /> : <Lock size={13} />}
-                <span>Confirm & Lock Display</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {showEmergencyModal && (
-        <div className="kiosk-modal-backdrop">
-          <div className="kiosk-modal-content">
-            <div className="kiosk-modal-header">
-              <div className="kiosk-modal-icon-danger"><ShieldAlert size={20} color="#f85149" /></div>
-              <div><h4>EMERGENCY LOCK RELEASE</h4><p>Admin Override to Restore Desktop Freeform Windowing</p></div>
-            </div>
-            <div className="kiosk-modal-body">
-              <p>This will terminate Lock Task Mode on Display #{selectedDisplayId}, restore standard freeform desktop window controls, and re-enable global hotkeys.</p>
-              <div style={{ marginTop: '12px' }}>
-                <label style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'block', marginBottom: '4px' }}>Admin Authorization PIN / Confirmation:</label>
-                <input
-                  type="password"
-                  className="kiosk-text-input"
-                  placeholder="Enter PIN (Default: admin)"
-                  value={adminPin}
-                  onChange={(e) => setAdminPin(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') handleExecuteRelease(); }}
-                  autoFocus
-                />
-              </div>
-            </div>
-            <div className="kiosk-modal-actions">
-              <button type="button" className="btn btn-outline" onClick={() => setShowEmergencyModal(false)}>Cancel</button>
-              <button type="button" className="btn btn-danger" onClick={handleExecuteRelease} disabled={isReleasing}>
-                {isReleasing ? <Loader2 size={13} className="spin" /> : <Unlock size={13} />}
-                <span>Authorize & Release Lock</span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <KioskActionModals
+        showConfirmLock={showConfirmLockModal}
+        onCloseConfirmLock={() => setShowConfirmLockModal(false)}
+        onConfirmLock={handleExecuteLock}
+        isLocking={isLocking}
+        targetPackage={targetPackage}
+        selectedDisplayId={selectedDisplayId}
+        showEmergencyRelease={showEmergencyModal}
+        onCloseEmergencyRelease={() => setShowEmergencyModal(false)}
+        onConfirmRelease={handleExecuteRelease}
+        isReleasing={isReleasing}
+        adminPin={adminPin}
+        onAdminPinChange={setAdminPin}
+      />
     </>
   );
 };

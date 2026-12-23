@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { Info, RefreshCw, X, Cpu, Activity, Monitor, Smartphone, CheckCircle2, AlertTriangle, Layers, Clock, ShieldCheck } from 'lucide-react';
+import { Info, RefreshCw, X, Monitor, Smartphone, Layers, Clock } from 'lucide-react';
 import type { LiveViewMeta, AlignmentData } from '../types';
 import { useAgoTimer } from '../hooks/useAgoTimer';
+import { ProcessTable, GutterAlignmentStats } from './device/ProcessTable';
 
 interface Props {
   isOpen: boolean;
@@ -97,45 +98,23 @@ export const LiveMetaInfoPopover: React.FC<Props> = ({
 
               <div className="live-meta-section">
                 <div className="live-meta-section-header"><Layers size={12} color="var(--color-primary)" /><span>GUTTER &amp; VIEWPORT ALIGNMENT</span></div>
-                <div className="live-meta-grid">
-                  <div className="live-meta-stat-item gutter-top"><span className="stat-label">TOP GUTTER LINE</span><span className="stat-value gutter-green">Line #{gutterStats.first_line_number || 'Detecting...'}</span></div>
-                  <div className="live-meta-stat-item gutter-bottom"><span className="stat-label">BOTTOM GUTTER LINE</span><span className="stat-value gutter-red">Line #{gutterStats.last_line_number || 'Detecting...'}</span></div>
-                  <div className="live-meta-stat-item"><span className="stat-label">VIEWPORT SPAN</span><span className="stat-value">{gutterStats.visible_lines > 0 ? `${gutterStats.visible_lines} lines visible` : 'Awaiting OCR'}</span></div>
-                  <div className="live-meta-stat-item"><span className="stat-label">ALIGNMENT STATUS</span><span className={`stat-value status-badge-pill ${gutterStats.is_aligned ? 'aligned' : 'unaligned'}`}>{gutterStats.is_aligned ? <CheckCircle2 size={11} /> : <AlertTriangle size={11} />}{gutterStats.is_aligned ? 'ALIGNED' : 'NOT ALIGNED'}</span></div>
-                  <div className="live-meta-stat-item full-width"><span className="stat-label">DOCUMENT</span><span className="stat-value mono-filename">{gutterStats.file_name || 'Matrix_main_26-09-17-8-19am.md'}</span></div>
-                </div>
-                <div className="live-meta-pills-row">
-                  <div className={`live-meta-pill ${gutterStats.dark_mode ? 'pill-passed' : 'pill-failed'}`}><span>Dark Mode</span><span className="pill-dot">●</span></div>
-                  <div className={`live-meta-pill ${gutterStats.edit_mode ? 'pill-passed' : 'pill-failed'}`}><span>Edit Mode</span><span className="pill-dot">●</span></div>
-                  <div className={`live-meta-pill ${gutterStats.first_line_number > 0 ? 'pill-passed' : 'pill-pending'}`}><span>Top Gutter</span><span className="pill-dot">●</span></div>
-                  <div className={`live-meta-pill ${gutterStats.last_line_number > 0 ? 'pill-passed' : 'pill-pending'}`}><span>Bottom Gutter</span><span className="pill-dot">●</span></div>
-                </div>
+                <GutterAlignmentStats
+                  firstLineNumber={gutterStats.first_line_number}
+                  lastLineNumber={gutterStats.last_line_number}
+                  visibleLines={gutterStats.visible_lines}
+                  isAligned={gutterStats.is_aligned}
+                  fileName={gutterStats.file_name}
+                  darkMode={gutterStats.dark_mode}
+                  editMode={gutterStats.edit_mode}
+                  fallbackFileName="Matrix_main_26-09-17-8-19am.md"
+                />
               </div>
             </>
           ) : (
-            <div className="live-meta-section">
-              <div className="live-meta-section-header"><Cpu size={12} color="var(--color-purple)" /><span>RUNNING PROCESSES ({procs.length})</span></div>
-              {meta?.processes?.focused_app && (
-                <div className="live-meta-focus-banner"><Activity size={12} color="var(--color-primary)" /><span className="focus-label">FOCUSED:</span><span className="focus-app" title={meta.processes.focused_app}>{meta.processes.focused_app.replace('mFocusedApp=ActivityRecord{', '').replace('}', '')}</span></div>
-              )}
-              <div className="live-meta-procs-table-wrapper">
-                <table className="live-meta-procs-table">
-                  <thead><tr><th>Process / Service</th><th>PID</th><th>UID</th><th>RSS Memory</th><th>Activity / Component</th><th>Focus</th></tr></thead>
-                  <tbody>
-                    {procs.length > 0 ? procs.map((p) => (
-                      <tr key={p.name} className={p.is_focused ? 'focused-row' : ''}>
-                        <td className="proc-name-cell"><div className="proc-title">{p.label || p.name}</div><div className="proc-pkg">{p.name}</div></td>
-                        <td className="proc-mono">{p.pid}</td><td className="proc-mono">{p.user}</td>
-                        <td className="proc-mono">{p.rss_mb ? `${p.rss_mb} MB` : `${p.rss_kb || 0} KB`}</td>
-                        <td className="proc-activity"><code>{p.activity || '—'}</code></td>
-                        <td><span className={`proc-focus-badge ${p.is_focused ? 'focused' : 'background'}`}>{p.is_focused ? 'FOCUSED' : 'BACKGROUND'}</span></td>
-                      </tr>
-                    )) : <tr><td colSpan={6} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '12px' }}>No process attributes detected via ADB.</td></tr>}
-                  </tbody>
-                </table>
-              </div>
-              <div className="live-meta-ime-strip"><ShieldCheck size={12} color="var(--color-primary)" /><span>SOFT KEYBOARD SUPPRESSION:</span><span className="ime-badge active">ACTIVE</span></div>
-            </div>
+            <ProcessTable
+              processes={procs}
+              focusedApp={meta?.processes?.focused_app}
+            />
           )}
         </div>
 

@@ -4,7 +4,7 @@ FastAPI router for general-purpose classifiers and fixing actions.
 
 import sys
 from pathlib import Path
-from typing import Optional, Dict, Any
+from typing import Optional
 from fastapi import APIRouter
 from pydantic import BaseModel
 

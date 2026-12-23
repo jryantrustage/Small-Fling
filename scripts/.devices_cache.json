@@ -1,7 +1,7 @@
 {
   "last_address": "192.168.86.98:38333",
   "pixel_8_address": "192.168.86.98:38333",
-  "pixel_10_address": "192.168.86.99:41045",
+  "pixel_10_address": "192.168.86.99:33029",
   "selected_device_model": "pixel_8",
   "disable_device_fallback": true,
   "disabled_devices": [

@@ -479,15 +479,6 @@ def get_scope_config(scope_type: str, scope_id: str, conn: Optional[sqlite3.Conn
     return dict((cat["nodes"].get(cid) or {}).get("config") or {})
 
 
-def get_scope_descriptors(scope_type: str, scope_id: str, conn: Optional[sqlite3.Connection] = None) -> List[Dict[str, Any]]:
-    cat = get_dag_catalog(conn=conn)
-    if scope_type == "group":
-        cid = resolve_canonical_group_id(scope_id)
-        return list((cat["groups"].get(cid) or {}).get("config_descriptors") or [])
-    cid = cat["node_aliases"].get(scope_id, scope_id)
-    return list((cat["nodes"].get(cid) or {}).get("config_descriptors") or [])
-
-
 def validate_and_persist_config(
     scope_type: str,
     scope_id: str,

@@ -236,11 +236,47 @@ function formatDiagnosticEntry({
   };
 }
 
+function makeDiagEmitter(meta, contentOverride) {
+  const content = contentOverride !== undefined ? contentOverride : meta.content;
+  return (line, column, code, message, { category = "error", sourceType = "syntactic" } = {}) =>
+    formatDiagnosticEntry({
+      file: meta.normRel,
+      rawPath: meta.rawPath,
+      normRel: meta.normRel,
+      line,
+      column,
+      code,
+      category,
+      message,
+      startMdLine: meta.start_md_line,
+      frameIds: meta.frame_ids,
+      content,
+      sourceType,
+    });
+}
+
+function convertTsDiagnostic(sf, meta, d, sourceType) {
+  const pos = typeof d.start === "number" ? d.start : 0;
+  const lc = sf.getLineAndCharacterOfPosition(pos);
+  const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
+  const category =
+    d.category === ts.DiagnosticCategory.Warning
+      ? "warning"
+      : d.category === ts.DiagnosticCategory.Suggestion
+      ? "suggestion"
+      : "error";
+  return makeDiagEmitter(meta)(lc.line + 1, lc.character + 1, `TS${d.code}`, msg, {
+    category,
+    sourceType,
+  });
+}
+
 /**
  * Validates CSS syntax for balanced curly braces, unclosed block comments, and unclosed quotes.
  */
 function validateCssContent(meta) {
   const diagnostics = [];
+  const emit = makeDiagEmitter(meta);
   const lines = String(meta.content ?? "").split(/\r?\n/);
   let braceDepth = 0;
   let lastOpenBraceLine = 1;
@@ -298,22 +334,7 @@ function validateCssContent(meta) {
         } else if (ch === "}") {
           braceDepth--;
           if (braceDepth < 0) {
-            diagnostics.push(
-              formatDiagnosticEntry({
-                file: meta.normRel,
-                rawPath: meta.rawPath,
-                normRel: meta.normRel,
-                line: lineNum,
-                column: j + 1,
-                code: "CSS1001",
-                category: "error",
-                message: "Unexpected closing '}' in CSS stylesheet.",
-                startMdLine: meta.start_md_line,
-                frameIds: meta.frame_ids,
-                content: meta.content,
-                sourceType: "syntactic",
-              })
-            );
+            diagnostics.push(emit(lineNum, j + 1, "CSS1001", "Unexpected closing '}' in CSS stylesheet."));
             braceDepth = 0;
           }
         }
@@ -321,60 +342,17 @@ function validateCssContent(meta) {
     }
 
     if (inSingleQuote || inDoubleQuote) {
-      diagnostics.push(
-        formatDiagnosticEntry({
-          file: meta.normRel,
-          rawPath: meta.rawPath,
-          normRel: meta.normRel,
-          line: lineNum,
-          column: 1,
-          code: "CSS1002",
-          category: "error",
-          message: "Unclosed string literal on CSS line.",
-          startMdLine: meta.start_md_line,
-          frameIds: meta.frame_ids,
-          content: meta.content,
-          sourceType: "syntactic",
-        })
-      );
+      diagnostics.push(emit(lineNum, 1, "CSS1002", "Unclosed string literal on CSS line."));
     }
   }
 
   if (inComment) {
-    diagnostics.push(
-      formatDiagnosticEntry({
-        file: meta.normRel,
-        rawPath: meta.rawPath,
-        normRel: meta.normRel,
-        line: commentStartLine,
-        column: commentStartCol,
-        code: "CSS1003",
-        category: "error",
-        message: "Unclosed CSS block comment '/*'.",
-        startMdLine: meta.start_md_line,
-        frameIds: meta.frame_ids,
-        content: meta.content,
-        sourceType: "syntactic",
-      })
-    );
+    diagnostics.push(emit(commentStartLine, commentStartCol, "CSS1003", "Unclosed CSS block comment '/*'."));
   }
 
   if (braceDepth > 0) {
     diagnostics.push(
-      formatDiagnosticEntry({
-        file: meta.normRel,
-        rawPath: meta.rawPath,
-        normRel: meta.normRel,
-        line: lastOpenBraceLine,
-        column: lastOpenBraceCol,
-        code: "CSS1004",
-        category: "error",
-        message: `Unclosed CSS rule block '{' (${braceDepth} missing '}').`,
-        startMdLine: meta.start_md_line,
-        frameIds: meta.frame_ids,
-        content: meta.content,
-        sourceType: "syntactic",
-      })
+      emit(lastOpenBraceLine, lastOpenBraceCol, "CSS1004", `Unclosed CSS rule block '{' (${braceDepth} missing '}').`)
     );
   }
 
@@ -394,6 +372,7 @@ function validateJsonContent(meta) {
   } catch {
     // Fall through to TypeScript parseJsonText for precise line/col diagnostics
   }
+  const emit = makeDiagEmitter(meta, rawStr);
   const sf = ts.parseJsonText(meta.normRel || meta.rawPath, rawStr);
   const parseDiags = sf.parseDiagnostics || [];
   const limit = Math.min(parseDiags.length, MAX_DIAGNOSTICS_PER_FILE);
@@ -402,22 +381,7 @@ function validateJsonContent(meta) {
     const pos = typeof d.start === "number" ? d.start : 0;
     const lc = sf.getLineAndCharacterOfPosition(pos);
     const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-    diagnostics.push(
-      formatDiagnosticEntry({
-        file: meta.normRel,
-        rawPath: meta.rawPath,
-        normRel: meta.normRel,
-        line: lc.line + 1,
-        column: lc.character + 1,
-        code: `TS${d.code}`,
-        category: "error",
-        message: msg,
-        startMdLine: meta.start_md_line,
-        frameIds: meta.frame_ids,
-        content: rawStr,
-        sourceType: "syntactic",
-      })
-    );
+    diagnostics.push(emit(lc.line + 1, lc.character + 1, `TS${d.code}`, msg));
   }
   return diagnostics;
 }
@@ -428,6 +392,7 @@ function validateJsonContent(meta) {
 function validateYamlContent(meta) {
   const diagnostics = [];
   const rawStr = String(meta.content ?? "");
+  const emit = makeDiagEmitter(meta, rawStr);
   const lines = rawStr.split(/\r?\n/);
   let inBlockScalar = false;
   let blockIndent = -1;
@@ -450,20 +415,7 @@ function validateYamlContent(meta) {
 
     if (lead.includes("\t")) {
       diagnostics.push(
-        formatDiagnosticEntry({
-          file: meta.normRel,
-          rawPath: meta.rawPath,
-          normRel: meta.normRel,
-          line: lineNum,
-          column: lead.indexOf("\t") + 1,
-          code: "YAML1001",
-          category: "error",
-          message: "Illegal tab character in YAML indentation (YAML requires spaces).",
-          startMdLine: meta.start_md_line,
-          frameIds: meta.frame_ids,
-          content: rawStr,
-          sourceType: "syntactic",
-        })
+        emit(lineNum, lead.indexOf("\t") + 1, "YAML1001", "Illegal tab character in YAML indentation (YAML requires spaces).")
       );
     }
 
@@ -496,20 +448,12 @@ function validateYamlContent(meta) {
       }
       if (!closed) {
         diagnostics.push(
-          formatDiagnosticEntry({
-            file: meta.normRel,
-            rawPath: meta.rawPath,
-            normRel: meta.normRel,
-            line: lineNum,
-            column: line.indexOf(q) + 1,
-            code: "YAML1002",
-            category: "error",
-            message: `Unterminated ${q === '"' ? "double" : "single"}-quoted YAML string literal.`,
-            startMdLine: meta.start_md_line,
-            frameIds: meta.frame_ids,
-            content: rawStr,
-            sourceType: "syntactic",
-          })
+          emit(
+            lineNum,
+            line.indexOf(q) + 1,
+            "YAML1002",
+            `Unterminated ${q === '"' ? "double" : "single"}-quoted YAML string literal.`
+          )
         );
       }
     }
@@ -523,6 +467,7 @@ function validateYamlContent(meta) {
 function validatePowerShellContent(meta) {
   const diagnostics = [];
   const rawStr = String(meta.content ?? "");
+  const emit = makeDiagEmitter(meta, rawStr);
   const lines = rawStr.split(/\r?\n/);
   let braceDepth = 0;
   let lastOpenBraceLine = 1;
@@ -591,22 +536,7 @@ function validatePowerShellContent(meta) {
         } else if (ch === "}") {
           braceDepth--;
           if (braceDepth < 0) {
-            diagnostics.push(
-              formatDiagnosticEntry({
-                file: meta.normRel,
-                rawPath: meta.rawPath,
-                normRel: meta.normRel,
-                line: lineNum,
-                column: j + 1,
-                code: "PS1001",
-                category: "error",
-                message: "Unexpected closing '}' in PowerShell script.",
-                startMdLine: meta.start_md_line,
-                frameIds: meta.frame_ids,
-                content: rawStr,
-                sourceType: "syntactic",
-              })
-            );
+            diagnostics.push(emit(lineNum, j + 1, "PS1001", "Unexpected closing '}' in PowerShell script."));
             braceDepth = 0;
           }
         }
@@ -614,39 +544,11 @@ function validatePowerShellContent(meta) {
     }
   }
   if (inBlockComment) {
-    diagnostics.push(
-      formatDiagnosticEntry({
-        file: meta.normRel,
-        rawPath: meta.rawPath,
-        normRel: meta.normRel,
-        line: blockCommentLine,
-        column: 1,
-        code: "PS1002",
-        category: "error",
-        message: "Unclosed PowerShell block comment '<#'.",
-        startMdLine: meta.start_md_line,
-        frameIds: meta.frame_ids,
-        content: rawStr,
-        sourceType: "syntactic",
-      })
-    );
+    diagnostics.push(emit(blockCommentLine, 1, "PS1002", "Unclosed PowerShell block comment '<#'."));
   }
   if (braceDepth > 0) {
     diagnostics.push(
-      formatDiagnosticEntry({
-        file: meta.normRel,
-        rawPath: meta.rawPath,
-        normRel: meta.normRel,
-        line: lastOpenBraceLine,
-        column: lastOpenBraceCol,
-        code: "PS1003",
-        category: "error",
-        message: `Unclosed PowerShell script block '{' (${braceDepth} missing '}').`,
-        startMdLine: meta.start_md_line,
-        frameIds: meta.frame_ids,
-        content: rawStr,
-        sourceType: "syntactic",
-      })
+      emit(lastOpenBraceLine, lastOpenBraceCol, "PS1003", `Unclosed PowerShell script block '{' (${braceDepth} missing '}').`)
     );
   }
   return diagnostics;
@@ -661,25 +563,26 @@ function validateMarkupContent(meta) {
   const openIdx = rawStr.lastIndexOf("<!--");
   if (openIdx >= 0 && rawStr.indexOf("-->", openIdx + 4) === -1) {
     const lineNum = rawStr.slice(0, openIdx).split(/\r?\n/).length;
-    diagnostics.push(
-      formatDiagnosticEntry({
-        file: meta.normRel,
-        rawPath: meta.rawPath,
-        normRel: meta.normRel,
-        line: lineNum,
-        column: 1,
-        code: "XML1001",
-        category: "error",
-        message: "Unclosed HTML/XML comment '<!--'.",
-        startMdLine: meta.start_md_line,
-        frameIds: meta.frame_ids,
-        content: rawStr,
-        sourceType: "syntactic",
-      })
-    );
+    diagnostics.push(makeDiagEmitter(meta, rawStr)(lineNum, 1, "XML1001", "Unclosed HTML/XML comment '<!--'."));
   }
   return diagnostics;
 }
+
+const NON_TS_VALIDATORS = {
+  ".json": validateJsonContent,
+  ".jsonc": validateJsonContent,
+  ".css": validateCssContent,
+  ".scss": validateCssContent,
+  ".less": validateCssContent,
+  ".yml": validateYamlContent,
+  ".yaml": validateYamlContent,
+  ".ps1": validatePowerShellContent,
+  ".pwsh": validatePowerShellContent,
+  ".html": validateMarkupContent,
+  ".htm": validateMarkupContent,
+  ".xml": validateMarkupContent,
+  ".svg": validateMarkupContent,
+};
 
 /**
  * Normalizes `payload.files` whether passed as:
@@ -882,6 +785,16 @@ function validateVfsFiles(payload) {
     return false;
   }
 
+  function recordFileStatus(normRel, syntDiags = [], semDiags = []) {
+    fileStatuses[normRel] = {
+      compilable: syntDiags.length === 0,
+      errors_count: syntDiags.length,
+      semantic_errors_count: semDiags.length,
+      diagnostics: syntDiags,
+      semantic_diagnostics: semDiags,
+    };
+  }
+
   if (tsFileNames.length > 1) {
     if (syntacticOnly) {
       // Ultra-fast AST syntactic validation without loading lib.*.d.ts / node_modules or building full Program!
@@ -896,42 +809,13 @@ function validateVfsFiles(payload) {
 
         const diagLimit = Math.min(parseDiags.length, MAX_DIAGNOSTICS_PER_FILE);
         for (let di = 0; di < diagLimit; di++) {
-          const d = parseDiags[di];
-          const pos = typeof d.start === "number" ? d.start : 0;
-          const lc = sf.getLineAndCharacterOfPosition(pos);
-          const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-          const cat =
-            d.category === ts.DiagnosticCategory.Warning
-              ? "warning"
-              : d.category === ts.DiagnosticCategory.Suggestion
-              ? "suggestion"
-              : "error";
-          const diagObj = formatDiagnosticEntry({
-            file: meta.normRel,
-            rawPath: meta.rawPath,
-            normRel: meta.normRel,
-            line: lc.line + 1,
-            column: lc.character + 1,
-            code: `TS${d.code}`,
-            category: cat,
-            message: msg,
-            startMdLine: meta.start_md_line,
-            frameIds: meta.frame_ids,
-            content: meta.content,
-            sourceType: "syntactic",
-          });
+          const diagObj = convertTsDiagnostic(sf, meta, parseDiags[di], "syntactic");
           fileSyntacticDiags.push(diagObj);
           syntacticDiagnostics.push(diagObj);
           allDiagnostics.push(diagObj);
         }
 
-        fileStatuses[meta.normRel] = {
-          compilable: fileSyntacticDiags.length === 0,
-          errors_count: fileSyntacticDiags.length,
-          semantic_errors_count: 0,
-          diagnostics: fileSyntacticDiags,
-          semantic_diagnostics: [],
-        };
+        recordFileStatus(meta.normRel, fileSyntacticDiags);
       }
     } else {
       const sourceFileCache = new Map();
@@ -986,145 +870,30 @@ function validateVfsFiles(payload) {
           semDiags = [];
         }
 
-        const fileSyntacticDiags = [];
-        const fileSemanticDiags = [];
-
-        for (const d of syntDiags) {
-          const pos = typeof d.start === "number" ? d.start : 0;
-          const lc = sf.getLineAndCharacterOfPosition(pos);
-          const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-          const cat =
-            d.category === ts.DiagnosticCategory.Warning
-              ? "warning"
-              : d.category === ts.DiagnosticCategory.Suggestion
-              ? "suggestion"
-              : "error";
-          const diagObj = formatDiagnosticEntry({
-            file: meta.normRel,
-            rawPath: meta.rawPath,
-            normRel: meta.normRel,
-            line: lc.line + 1,
-            column: lc.character + 1,
-            code: `TS${d.code}`,
-            category: cat,
-            message: msg,
-            startMdLine: meta.start_md_line,
-            frameIds: meta.frame_ids,
-            content: meta.content,
-            sourceType: "syntactic",
-          });
-          fileSyntacticDiags.push(diagObj);
-          syntacticDiagnostics.push(diagObj);
-          allDiagnostics.push(diagObj);
+        const fileSyntacticDiags = syntDiags.map((d) => convertTsDiagnostic(sf, meta, d, "syntactic"));
+        const fileSemanticDiags = semDiags.map((d) => convertTsDiagnostic(sf, meta, d, "semantic"));
+        syntacticDiagnostics.push(...fileSyntacticDiags);
+        allDiagnostics.push(...fileSyntacticDiags);
+        semanticDiagnostics.push(...fileSemanticDiags);
+        if (payload.include_semantic_in_diagnostics) {
+          allDiagnostics.push(...fileSemanticDiags);
         }
 
-        for (const d of semDiags) {
-          const pos = typeof d.start === "number" ? d.start : 0;
-          const lc = sf.getLineAndCharacterOfPosition(pos);
-          const msg = ts.flattenDiagnosticMessageText(d.messageText, "\n");
-          const cat =
-            d.category === ts.DiagnosticCategory.Warning
-              ? "warning"
-              : d.category === ts.DiagnosticCategory.Suggestion
-              ? "suggestion"
-              : "error";
-          const diagObj = formatDiagnosticEntry({
-            file: meta.normRel,
-            rawPath: meta.rawPath,
-            normRel: meta.normRel,
-            line: lc.line + 1,
-            column: lc.character + 1,
-            code: `TS${d.code}`,
-            category: cat,
-            message: msg,
-            startMdLine: meta.start_md_line,
-            frameIds: meta.frame_ids,
-            content: meta.content,
-            sourceType: "semantic",
-          });
-          fileSemanticDiags.push(diagObj);
-          semanticDiagnostics.push(diagObj);
-          if (payload.include_semantic_in_diagnostics) {
-            allDiagnostics.push(diagObj);
-          }
-        }
-
-        fileStatuses[meta.normRel] = {
-          compilable: fileSyntacticDiags.length === 0,
-          errors_count: fileSyntacticDiags.length,
-          semantic_errors_count: fileSemanticDiags.length,
-          diagnostics: fileSyntacticDiags,
-          semantic_diagnostics: fileSemanticDiags,
-        };
+        recordFileStatus(meta.normRel, fileSyntacticDiags, fileSemanticDiags);
       }
     }
   }
 
   // 2. Validate JSON/JSONC, CSS/SCSS/LESS, YAML, PowerShell, and HTML/XML/SVG files
   for (const [, meta] of fileMetaByVfsPath.entries()) {
-    if (meta.ext === ".json" || meta.ext === ".jsonc") {
-      const jDiags = validateJsonContent(meta);
-      syntacticDiagnostics.push(...jDiags);
-      allDiagnostics.push(...jDiags);
-      fileStatuses[meta.normRel] = {
-        compilable: jDiags.length === 0,
-        errors_count: jDiags.length,
-        semantic_errors_count: 0,
-        diagnostics: jDiags,
-        semantic_diagnostics: [],
-      };
-    } else if (meta.ext === ".css" || meta.ext === ".scss" || meta.ext === ".less") {
-      const cDiags = validateCssContent(meta);
-      syntacticDiagnostics.push(...cDiags);
-      allDiagnostics.push(...cDiags);
-      fileStatuses[meta.normRel] = {
-        compilable: cDiags.length === 0,
-        errors_count: cDiags.length,
-        semantic_errors_count: 0,
-        diagnostics: cDiags,
-        semantic_diagnostics: [],
-      };
-    } else if (meta.ext === ".yml" || meta.ext === ".yaml") {
-      const yDiags = validateYamlContent(meta);
-      syntacticDiagnostics.push(...yDiags);
-      allDiagnostics.push(...yDiags);
-      fileStatuses[meta.normRel] = {
-        compilable: yDiags.length === 0,
-        errors_count: yDiags.length,
-        semantic_errors_count: 0,
-        diagnostics: yDiags,
-        semantic_diagnostics: [],
-      };
-    } else if (meta.ext === ".ps1" || meta.ext === ".pwsh") {
-      const pDiags = validatePowerShellContent(meta);
-      syntacticDiagnostics.push(...pDiags);
-      allDiagnostics.push(...pDiags);
-      fileStatuses[meta.normRel] = {
-        compilable: pDiags.length === 0,
-        errors_count: pDiags.length,
-        semantic_errors_count: 0,
-        diagnostics: pDiags,
-        semantic_diagnostics: [],
-      };
-    } else if ([".html", ".htm", ".xml", ".svg"].includes(meta.ext)) {
-      const mDiags = validateMarkupContent(meta);
-      syntacticDiagnostics.push(...mDiags);
-      allDiagnostics.push(...mDiags);
-      fileStatuses[meta.normRel] = {
-        compilable: mDiags.length === 0,
-        errors_count: mDiags.length,
-        semantic_errors_count: 0,
-        diagnostics: mDiags,
-        semantic_diagnostics: [],
-      };
+    const validator = NON_TS_VALIDATORS[meta.ext];
+    if (validator) {
+      const diags = validator(meta);
+      syntacticDiagnostics.push(...diags);
+      allDiagnostics.push(...diags);
+      recordFileStatus(meta.normRel, diags);
     } else if (!fileStatuses[meta.normRel]) {
-      fileStatuses[meta.normRel] = {
-        compilable: true,
-        errors_count: 0,
-        semantic_errors_count: 0,
-        diagnostics: [],
-        semantic_diagnostics: [],
-      };
+      recordFileStatus(meta.normRel);
     }
   }
 

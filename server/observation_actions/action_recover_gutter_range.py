@@ -7,8 +7,6 @@ to align the target top line number on the very first line of the page and conti
 """
 
 from typing import Dict, Any, Tuple
-import cv2
-import numpy as np
 
 from observation_actions.base_action import (
     ObservationActionPlugin,

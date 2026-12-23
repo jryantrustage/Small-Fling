@@ -25,12 +25,6 @@ from services.accuracy_verifier import (
 from services.bundle_map_parser import (
     CODESCAN_MAP_START_RE,
     CODESCAN_MAP_END_RE,
-    parse_bundle_map_markdown,
-    normalize_map_part_entry,
-    correlate_bundle_map_part_metadata,
-    merge_parsed_bundle_maps,
-    repair_ocr_json_text,
-    render_ascii_tree_from_map_directory_structure,
 )
 
 
@@ -1710,14 +1704,6 @@ def _resolve_authoritative_part_and_bundle_drivers(
         "parts_overview": parts_overview,
     }
     return hdr, bundle_summary
-
-
-def _clean_tree_line_number(raw_val: Optional[str]) -> int:
-    if not raw_val:
-        return 0
-    fixed = str(raw_val).translate(_OCR_DIGIT_FIX_TABLE)
-    digits = _RE_NON_DIGITS.sub("", fixed)
-    return int(digits) if digits else 0
 
 
 def seed_codescan_entries_from_dir_structure(

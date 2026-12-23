@@ -12,7 +12,7 @@ import type {
 } from './types/dag';
 import { NODES_METADATA } from './types/dag';
 import { calculateNodeLiveStatus } from './utils/dagDiagnostics';
-import { UniversalNodeConfigModal } from './components/dag/DagConfigModals';
+import { UniversalNodeConfigModal } from './components/dag/UniversalNodeConfigModal';
 import { SurfaceFlowConnector } from './components/dag/SurfaceFlowConnector';
 
 export interface FlowDagProps {

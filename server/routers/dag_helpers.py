@@ -1226,8 +1226,176 @@ async def align_viewport_for_auto_resume(
                 pass
             cur_top, cur_bot = await state.detect_gutter_bounds_in_process(temp_calib, dpi_factor=dpi_factor)
 
-        resume_char_mode = bool(state.orchestration_state.get("character_tracking_mode", False))
-        resume_char_line = int(state.orchestration_state.get("character_tracking_line") or last_bot or 1)
+        resume_wt = resume_info.get("resume_wrap_telemetry") if isinstance(resume_info.get("resume_wrap_telemetry"), dict) else None
+        resume_char_mode = bool(
+            (resume_wt and resume_wt.get("is_zero_gutter"))
+            or state.orchestration_state.get("character_tracking_mode", False)
+        )
+        resume_char_line = int(
+            (resume_wt or {}).get("parent_line")
+            or state.orchestration_state.get("character_tracking_line")
+            or last_bot
+            or 1
+        )
+        resume_pd_from_parent = int((resume_wt or {}).get("pd_from_parent") or state.orchestration_state.get("wrap_pd_from_parent") or 0)
+        resume_pd_from_top = int((resume_wt or {}).get("pd_from_top") or state.orchestration_state.get("wrap_pd_from_top") or 0)
+        resume_ov_up = int((resume_wt or {}).get("overlap_up_arrows") if (resume_wt and resume_wt.get("overlap_up_arrows") is not None) else 2)
+        resume_top_anc = str((resume_wt or {}).get("top_text_anchor") or state.orchestration_state.get("top_text_anchor") or "")
+        resume_bot_anc = str((resume_wt or {}).get("bottom_text_anchor") or state.orchestration_state.get("bottom_text_anchor") or "")
+        target_total_resume = int(resume_info.get("target_total_lines") or 0)
+
+        # If resuming a zero-gutter wrap frame whose anchors were not persisted yet (e.g. historical Part 7 frames),
+        # extract Row-0 / bottom text anchors directly from the last saved PNG on disk for exact anchor-lock!
+        last_fn = str(resume_info.get("last_frame_filename") or "")
+        last_fid = str(resume_info.get("last_frame_id") or "")
+        last_vhash = str(resume_info.get("last_frame_viewport_hash") or "")
+        last_png_path = (state.FRAMES_DIR / last_fn) if last_fn else ((state.FRAMES_DIR / f"{last_fid}.png") if last_fid else None)
+        last_ref_img = None
+        if resume_char_mode and resume_pd_from_parent > 0 and last_png_path and last_png_path.exists():
+            try:
+                import cv2 as _cv2_ref
+                from ocr_engine import detect_line_wrap_state as _dlws_ref
+                last_ref_img = _cv2_ref.imread(str(last_png_path))
+                if last_ref_img is not None and not resume_top_anc and not resume_bot_anc:
+                    _ws_ref = await asyncio.to_thread(_dlws_ref, last_ref_img, dpi_factor=dpi_factor)
+                    resume_top_anc = str(_ws_ref.get("top_text_anchor") or "")[:80]
+                    resume_bot_anc = str(_ws_ref.get("bottom_text_anchor") or "")[:80]
+            except Exception:
+                pass
+
+        # ZERO-GUTTER PD+LINE AUTO-RESUME PATH:
+        # When the last captured frame was deep inside a mega-wrapped line (`L<parent>+PD<N>`),
+        # verify whether the editor is ALREADY on that exact frame (if so, step +1 PD forward)
+        # or else deterministically navigate via `L<parent>` -> `+PD<N>` -> text-anchor lock -> `+1 PD`
+        # so the user NEVER has to manually page down to resume!
+        if resume_char_mode and resume_pd_from_parent > 0 and resume_char_line > 0:
+            from services.adb_service import dispatch_pagedown_wrap_step, navigate_to_wrap_position
+            already_on_last_wrap = False
+            if cur_top == 0 and resume_body_lum < 110.0 and snap and len(snap) >= 2000:
+                try:
+                    import cv2 as _cv2_chk
+                    import numpy as _np_chk
+                    from ocr_engine import compute_editor_viewport_hash, locate_character_anchor_row
+                    cur_im_chk = _cv2_chk.imdecode(_np_chk.frombuffer(snap, _np_chk.uint8), _cv2_chk.IMREAD_COLOR)
+                    if cur_im_chk is not None:
+                        if last_vhash and compute_editor_viewport_hash(cur_im_chk) == last_vhash:
+                            already_on_last_wrap = True
+                        elif last_ref_img is not None and last_ref_img.shape == cur_im_chk.shape:
+                            h_c, w_c = cur_im_chk.shape[:2]
+                            a_c = _cv2_chk.cvtColor(cur_im_chk[int(h_c * 0.25):int(h_c * 0.85), int(w_c * 0.08):int(w_c * 0.92)], _cv2_chk.COLOR_BGR2GRAY)
+                            b_c = _cv2_chk.cvtColor(last_ref_img[int(h_c * 0.25):int(h_c * 0.85), int(w_c * 0.08):int(w_c * 0.92)], _cv2_chk.COLOR_BGR2GRAY)
+                            if float(_np_chk.mean(_np_chk.abs(a_c.astype(_np_chk.float32) - b_c.astype(_np_chk.float32)))) < 1.2:
+                                already_on_last_wrap = True
+                        if not already_on_last_wrap and (resume_top_anc or resume_bot_anc):
+                            loc_chk = await asyncio.to_thread(
+                                locate_character_anchor_row,
+                                cur_im_chk,
+                                resume_top_anc or resume_bot_anc,
+                                dpi_factor=dpi_factor,
+                            )
+                            if loc_chk and loc_chk.get("found"):
+                                already_on_last_wrap = True
+                except Exception:
+                    pass
+
+            if already_on_last_wrap:
+                await dispatch_pagedown_wrap_step(
+                    overlap_up_arrows=resume_ov_up,
+                    repeat_pages=1,
+                    serial=active_serial,
+                    display_id=disp_id,
+                    skip_ime_setting=True,
+                )
+                await asyncio.sleep(0.30)
+                msg = (
+                    f"🔄 Auto-Resume Verified at L{resume_char_line}+PD{resume_pd_from_parent} "
+                    f"(Top PD{resume_pd_from_top}) → stepped +1 PD to resume capture ✔"
+                )
+                state.latest_telemetry["status_message"] = msg
+                await emit_dag_telemetry_event(
+                    category="PACER", message=msg, dag="position_navigation", node_id="frame_acquire", serial=active_serial
+                )
+                state.orchestration_state["auto_resume_aligned_at_mono"] = time.monotonic()
+                return {
+                    "status": "already_aligned_advanced",
+                    "resume_method": "pd_wrap_step_next",
+                    "expected_top": resume_char_line,
+                    "actual_top": resume_char_line,
+                    "actual_bottom": resume_char_line,
+                    "last_bottom_line": last_bot,
+                    "character_tracking_mode": True,
+                    "wrap_telemetry": resume_wt,
+                }
+
+            align_msg = (
+                f"🔄 Auto-Resuming zero-gutter wrap via L{resume_char_line}+PD{resume_pd_from_parent} "
+                f"(Top PD{resume_pd_from_top}) — navigating from Line {cur_top or '?'} without manual PageDown..."
+            )
+            state.latest_telemetry["status_message"] = align_msg
+            state.dag_state["nodes"]["frame_acquire"].update({
+                "status": "active",
+                "is_active": True,
+                "evaluator": "Auto-Resume PD+Line Wrap Navigator",
+                "telemetry_insight": f"Navigating to L{resume_char_line}+PD{resume_pd_from_parent} (Top PD{resume_pd_from_top})...",
+            })
+            await state.ws_manager.broadcast({
+                "type": "dag_updated",
+                "dag": state.dag_state,
+                "running_node": "frame_acquire",
+                "node_id": "frame_acquire",
+                "is_active": True,
+                "telemetry": state.latest_telemetry,
+            })
+            await emit_dag_telemetry_event(
+                category="PACER", message=align_msg, dag="position_navigation", node_id="frame_acquire", serial=active_serial
+            )
+
+            nav_wrap = await navigate_to_wrap_position(
+                parent_line=resume_char_line,
+                pd_from_parent=resume_pd_from_parent,
+                serial=active_serial,
+                display_id=disp_id,
+                top_text_anchor=resume_top_anc,
+                bottom_text_anchor=resume_bot_anc,
+                overlap_up_arrows=resume_ov_up,
+                target_total_lines=target_total_resume,
+                advance_steps_after_lock=1,
+                caller_node="auto_resume",
+            )
+            if nav_wrap.get("snapshot_bytes") and len(nav_wrap["snapshot_bytes"]) >= 2000:
+                with open(temp_calib, "wb") as f:
+                    f.write(nav_wrap["snapshot_bytes"])
+
+            done_msg = (
+                f"🔄 Auto-Resume Positioned via L{resume_char_line}+PD{nav_wrap.get('pd_dispatched', resume_pd_from_parent)} "
+                f"(anchor_matched={bool(nav_wrap.get('anchor_matched'))}, advanced=+{nav_wrap.get('advanced_steps', 0)} PD) ✔"
+            )
+            state.latest_telemetry["status_message"] = done_msg
+            state.record_diagnostics_trace_event(
+                event_type="LOOP_AUTO_RECOVERED",
+                node_id="frame_acquire",
+                target_top_line=resume_char_line,
+                reason=f"Auto-resumed zero-gutter wrap at L{resume_char_line}+PD{resume_pd_from_parent} (Top PD{resume_pd_from_top})",
+                recovery_action=done_msg,
+            )
+            await emit_dag_telemetry_event(
+                category="PACER", message=done_msg, dag="position_navigation", node_id="frame_acquire", serial=active_serial
+            )
+            state.orchestration_state["auto_resume_aligned_at_mono"] = time.monotonic()
+            return {
+                "status": "aligned" if nav_wrap.get("status") == "ok" else "error",
+                "resume_method": "pd_wrap_replay",
+                "expected_top": resume_char_line,
+                "actual_top": resume_char_line,
+                "actual_bottom": resume_char_line,
+                "last_bottom_line": last_bot,
+                "character_tracking_mode": True,
+                "pd_dispatched": nav_wrap.get("pd_dispatched", 0),
+                "advanced_steps": nav_wrap.get("advanced_steps", 0),
+                "anchor_matched": bool(nav_wrap.get("anchor_matched")),
+                "wrap_telemetry": resume_wt,
+            }
+
         # Never treat a bright/Light-Mode 0-gutter screen as a valid wrapped continuation!
         valid_char_resume = bool(resume_char_mode and cur_top == 0 and resume_body_lum < 110.0)
         if resume_char_mode and cur_top == 0 and resume_body_lum >= 110.0:
@@ -3842,7 +4010,7 @@ async def run_decoupled_continuous_part_worker(
                 int((cap_res.get("target_assurance") or {}).get("max_frame_bottom") or 0),
                 max((int(f.get("bottom_line") or 0) for f in new_frames_loop), default=0),
             )
-            if new_frontier_loop > prev_frontier_loop:
+            if new_frontier_loop > prev_frontier_loop or len(new_frames_loop) > len(prev_frames_loop):
                 zero_progress_heals = 0
             else:
                 zero_progress_heals += 1
@@ -6015,16 +6183,6 @@ async def transition_to_next_multipart_project(
     })
 
     return {"status": "success", "project": new_proj, "transition": trans_res, "multipart_state": state.multipart_bundle_state}
-
-
-async def get_analyzer_workspace(project_id: Optional[str] = None, refresh: bool = False):
-    from routers.analyzer_sandbox import get_analyzer_workspace_endpoint
-    return await get_analyzer_workspace_endpoint(project_id=project_id, refresh=refresh)
-
-
-async def update_analyzer_workspace_file(project_id: str, payload: Dict[str, Any]):
-    from routers.analyzer_sandbox import save_analyzer_workspace_file_endpoint
-    return await save_analyzer_workspace_file_endpoint(project_id=project_id, payload=payload)
 
 
 async def handle_telemetry_update(p: Any) -> Dict[str, Any]:

@@ -124,16 +124,3 @@ export const BoundingBoxesOverlay: React.FC<BoundingBoxesOverlayProps> = ({
     </svg>
   );
 };
-
-export const renderBoundingBoxesOverlay = (
-  data: AlignmentData,
-  options?: { aspectRatio?: number; isPortrait?: boolean }
-) => {
-  return (
-    <BoundingBoxesOverlay
-      data={data}
-      aspectRatio={options?.aspectRatio}
-      isPortrait={options?.isPortrait}
-    />
-  );
-};

@@ -83,22 +83,3 @@ export function tryParseLogPayload(rawStr: string): ParsedErrorData | null {
 
   return null;
 }
-
-export function cleanErrorMessage(rawStr: string): string {
-  if (!rawStr) return '';
-  const parsed = tryParseLogPayload(rawStr);
-  if (parsed?.message) {
-    return parsed.message;
-  }
-  // Fallback regex matching
-  const match = rawStr.match(/['"]message['"]\s*:\s*['"]([^'"]+)['"]/);
-  if (match) {
-    const nested = match[1].match(/['"]message['"]\s*:\s*['"]([^'"]+)['"]/);
-    return nested ? nested[1] : match[1];
-  }
-  if (rawStr.includes('500:')) {
-    const after = rawStr.split('500:').pop()?.trim() || rawStr;
-    return after.replace(/^['"{}\s]+|['"{}\s]+$/g, '');
-  }
-  return rawStr;
-}

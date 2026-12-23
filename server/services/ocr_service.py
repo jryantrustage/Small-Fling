@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import bisect
 import io
 import json
 import re
@@ -11,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Tuple
 from fastapi import HTTPException
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image, ImageEnhance
 from google import genai
 from google.genai import types
 
@@ -103,7 +102,6 @@ def _apply_extracted_lines(frame_id: str, plines: list, top_g: Any, bot_g: Any, 
     return added
 
 import difflib
-from ocr_engine import _normalize_codescan_tags
 
 async def process_frame_with_gemini(frame_id: str, image_path: Path, top_line: int, bottom_line: int):
     if not config.GEMINI_API_KEY:
@@ -686,115 +684,6 @@ async def route_frame_ocr(frame_id: str, image_path: Path, top_line: int = 0, bo
     else:
         await process_frame_with_target(frame_id, image_path, top_line, bottom_line, target)
         return {"top_line": state.captured_frames[frame_id].get("top_line", 0), "bottom_line": state.captured_frames[frame_id].get("bottom_line", 0), "lines": []}
-
-def interpolate_line_boxes(
-    lines: List[Dict[str, Any]],
-    known_boxes: Dict[int, Dict[str, Any]],
-    image_w: int = 1920,
-    image_h: int = 1080,
-    known_gutter_boxes: Optional[Dict[int, Dict[str, Any]]] = None
-) -> Tuple[Dict[int, Dict[str, Any]], Dict[int, Dict[str, Any]]]:
-    boxes = {int(k): dict(v) for k, v in known_boxes.items()}
-    g_boxes = {int(k): dict(v) for k, v in (known_gutter_boxes or {}).items()}
-    if not lines:
-        return boxes, g_boxes
-
-    ed_top = max(285, int(image_h * 0.265))
-    ed_bot = min(int(image_h * 0.908), image_h - 100)
-
-    heights = [b["height"] for b in boxes.values() if b.get("height", 0) > 10]
-    avg_h = int(sum(heights) / len(heights)) if heights else 26
-    widths = [b["width"] for b in boxes.values() if b.get("width", 0) > 50]
-    avg_w = int(sum(widths) / len(widths)) if widths else int(image_w * 0.75)
-    xs = [b["x"] for b in boxes.values() if b.get("x", 0) > 0]
-    avg_x = min(xs) if xs else 92
-
-    avg_gx = int(sum(b["x"] for b in g_boxes.values()) / len(g_boxes)) if g_boxes else 38
-    avg_gw = int(sum(b["width"] for b in g_boxes.values()) / len(g_boxes)) if g_boxes else 28
-
-    sorted_known_lns = sorted(boxes.keys())
-
-    for l in lines:
-        raw_ln = l.get("line_number")
-        if not raw_ln:
-            continue
-        try:
-            ln = int(raw_ln)
-        except Exception:
-            continue
-
-        if ln in boxes:
-            l["bbox"] = boxes[ln]
-        else:
-            idx_pos = bisect.bisect_left(sorted_known_lns, ln)
-            has_prev = idx_pos > 0
-            has_next = idx_pos < len(sorted_known_lns)
-
-            if has_prev and has_next:
-                p_ln, n_ln = sorted_known_lns[idx_pos - 1], sorted_known_lns[idx_pos]
-                p_box, n_box = boxes[p_ln], boxes[n_ln]
-                ratio = (ln - p_ln) / max(1, (n_ln - p_ln))
-                interp_y = int(p_box["y"] + ratio * (n_box["y"] - p_box["y"]))
-                new_box = {
-                    "x": avg_x,
-                    "y": max(ed_top, min(ed_bot - avg_h, interp_y)),
-                    "width": avg_w,
-                    "height": avg_h,
-                    "line_number": ln,
-                    "interpolated": True
-                }
-            elif has_prev:
-                p_ln = sorted_known_lns[idx_pos - 1]
-                p_box = boxes[p_ln]
-                delta = ln - p_ln
-                new_box = {
-                    "x": avg_x,
-                    "y": max(ed_top, min(ed_bot - avg_h, p_box["y"] + delta * avg_h)),
-                    "width": avg_w,
-                    "height": avg_h,
-                    "line_number": ln,
-                    "interpolated": True
-                }
-            elif has_next:
-                n_ln = sorted_known_lns[idx_pos]
-                n_box = boxes[n_ln]
-                delta = n_ln - ln
-                new_box = {
-                    "x": avg_x,
-                    "y": max(ed_top, min(ed_bot - avg_h, n_box["y"] - delta * avg_h)),
-                    "width": avg_w,
-                    "height": avg_h,
-                    "line_number": ln,
-                    "interpolated": True
-                }
-            else:
-                new_box = {
-                    "x": avg_x,
-                    "y": max(ed_top, min(ed_bot - avg_h, ed_top + (ln - 1) * avg_h)),
-                    "width": avg_w,
-                    "height": avg_h,
-                    "line_number": ln,
-                    "interpolated": True
-                }
-            boxes[ln] = new_box
-            l["bbox"] = new_box
-            sorted_known_lns.insert(idx_pos, ln)
-
-        if ln in g_boxes:
-            l["gutter_bbox"] = g_boxes[ln]
-        else:
-            gb = {
-                "x": avg_gx,
-                "y": boxes[ln]["y"],
-                "width": avg_gw,
-                "height": boxes[ln]["height"],
-                "line_number": ln,
-                "interpolated": True
-            }
-            g_boxes[ln] = gb
-            l["gutter_bbox"] = gb
-
-    return boxes, g_boxes
 
 
 def rescan_lines_on_image_sync(

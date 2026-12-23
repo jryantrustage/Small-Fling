@@ -28,7 +28,6 @@ from services.adb_service import (
     auto_handle_pin_authentication,
     capture_display_screenshot,
     capture_external_screenshot,
-    capture_phone_screenshot,
     detect_auth_screen_type,
     detect_external_display_id,
     detect_phone_lockscreen_state,

@@ -146,6 +146,79 @@ def _execute(sql: str, params: tuple = (), commit: bool = True, fetchone: bool =
         if commit: conn.commit()
         return res
 
+
+_PROJECT_WITH_COUNTS_SELECT = """
+    SELECT p.*,
+        (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id) as frame_count,
+        (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id AND f.status = 'processed') as processed_frame_count,
+        (SELECT MAX(f.bottom_line) FROM frames f WHERE f.project_id = p.id) as captured_frame_max_line,
+        (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id) as line_count,
+        (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id AND l.is_verified = 1) as verified_line_count,
+        (SELECT MIN(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as min_line,
+        (SELECT MAX(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as max_line
+    FROM projects p
+"""
+
+_FRAME_COLS_NO_BOXES = (
+    "frame_id, project_id, filename, top_line, bottom_line, page_index, "
+    "file_size, status, extracted_line_count, custom_offset_y, "
+    "token_usage_json, model_used, created_at, arrow_count, "
+    "viewport_hash, content_hash, wrap_telemetry_json"
+)
+
+
+def _safe_json_loads(raw: Any, default: Any):
+    if not raw:
+        return default.copy() if isinstance(default, (dict, list)) else default
+    try:
+        parsed = json.loads(raw)
+    except Exception:
+        return default.copy() if isinstance(default, (dict, list)) else default
+    if isinstance(default, dict) and not isinstance(parsed, dict):
+        return {}
+    if isinstance(default, list) and not isinstance(parsed, list):
+        return []
+    return parsed
+
+
+def _execute_with_schema_retry(conn: sqlite3.Connection, sql: str, params: tuple = ()) -> sqlite3.Cursor:
+    c = conn.cursor()
+    try:
+        c.execute(sql, params)
+    except sqlite3.OperationalError:
+        init_db()
+        c = conn.cursor()
+        c.execute(sql, params)
+    return c
+
+
+def _hydrate_frame_row(row: Any, include_boxes: bool = False) -> Dict[str, Any]:
+    d = dict(row)
+    d["token_usage"] = _safe_json_loads(d.pop("token_usage_json", None), {})
+    wt_obj = _safe_json_loads(d.pop("wrap_telemetry_json", None), {})
+    d["wrap_telemetry"] = wt_obj if wt_obj else None
+    if include_boxes:
+        d["bounding_boxes"] = _safe_json_loads(d.pop("bounding_boxes_json", None), {})
+    return d
+
+
+def _delete_by_line_numbers(
+    cursor: sqlite3.Cursor,
+    project_id: str,
+    line_numbers: List[int],
+    chunk_size: int = 500,
+) -> None:
+    if not project_id or not line_numbers:
+        return
+    nums = [int(ln) for ln in line_numbers]
+    for i in range(0, len(nums), chunk_size):
+        chunk = nums[i:i + chunk_size]
+        placeholders = ",".join("?" * len(chunk))
+        cursor.execute(
+            f"DELETE FROM document_lines WHERE project_id = ? AND line_number IN ({placeholders});",
+            [project_id] + chunk,
+        )
+
 def init_db():
     with get_connection() as conn:
         c = conn.cursor()
@@ -293,28 +366,21 @@ def init_db():
             print(f"[db.init_db] DAG sql-scripts bootstrap note: {_dag_sql_err}")
 
 def get_device_profiles() -> List[Dict[str, Any]]:
-    with get_connection() as conn:
-        c = conn.cursor()
-        c.execute("SELECT * FROM device_profiles ORDER BY is_active DESC, updated_at DESC;")
-        rows = c.fetchall()
-        result = []
-        for r in rows:
-            d = dict(r)
-            try: d["hid_config"] = json.loads(d.get("hid_config_json") or "{}")
-            except Exception: d["hid_config"] = {}
-            result.append(d)
-        return result
+    rows = _execute("SELECT * FROM device_profiles ORDER BY is_active DESC, updated_at DESC;", fetchall=True)
+    result = []
+    for r in rows:
+        d = dict(r)
+        d["hid_config"] = _safe_json_loads(d.get("hid_config_json"), {})
+        result.append(d)
+    return result
 
 def get_device_profile(profile_id: str) -> Optional[Dict[str, Any]]:
-    with get_connection() as conn:
-        c = conn.cursor()
-        c.execute("SELECT * FROM device_profiles WHERE id = ?;", (profile_id,))
-        row = c.fetchone()
-        if not row: return None
-        d = dict(row)
-        try: d["hid_config"] = json.loads(d.get("hid_config_json") or "{}")
-        except Exception: d["hid_config"] = {}
-        return d
+    row = _execute("SELECT * FROM device_profiles WHERE id = ?;", (profile_id,), fetchone=True)
+    if not row:
+        return None
+    d = dict(row)
+    d["hid_config"] = _safe_json_loads(d.get("hid_config_json"), {})
+    return d
 
 def upsert_device_profile(data: Dict[str, Any]) -> Dict[str, Any]:
     prof_id = data.get("id") or f"prof_{int(datetime.now().timestamp())}_{abs(hash(data.get('name', 'dev'))) % 1000}"
@@ -525,30 +591,10 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
     decl_size_kb = round(float(d.get("declared_part_size_kb") or 0.0), 2)
     decl_size_bytes = int(d.get("declared_part_size_bytes") or 0)
     decl_chars = int(d.get("declared_part_chars") or 0)
-    try:
-        part_hdr_obj = json.loads(d.get("part_header_json") or "{}")
-        if not isinstance(part_hdr_obj, dict):
-            part_hdr_obj = {}
-    except Exception:
-        part_hdr_obj = {}
-    try:
-        codescan_idx_list = json.loads(d.get("codescan_index_json") or "[]")
-        if not isinstance(codescan_idx_list, list):
-            codescan_idx_list = []
-    except Exception:
-        codescan_idx_list = []
-    try:
-        dir_struct_obj = json.loads(d.get("directory_structure_json") or "{}")
-        if not isinstance(dir_struct_obj, dict):
-            dir_struct_obj = {}
-    except Exception:
-        dir_struct_obj = {}
-    try:
-        p0_ver_obj = json.loads(d.get("p0_verification_json") or "{}")
-        if not isinstance(p0_ver_obj, dict):
-            p0_ver_obj = {}
-    except Exception:
-        p0_ver_obj = {}
+    part_hdr_obj = _safe_json_loads(d.get("part_header_json"), {})
+    codescan_idx_list = _safe_json_loads(d.get("codescan_index_json"), [])
+    dir_struct_obj = _safe_json_loads(d.get("directory_structure_json"), {})
+    p0_ver_obj = _safe_json_loads(d.get("p0_verification_json"), {})
 
     idx_matched = sum(1 for item in codescan_idx_list if isinstance(item, dict) and item.get("verification_status") == "matched")
     idx_mismatch = sum(1 for item in codescan_idx_list if isinstance(item, dict) and item.get("verification_status") == "mismatch")
@@ -596,23 +642,9 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
 def get_active_project() -> Optional[Dict[str, Any]]:
     with get_connection() as conn:
         c = conn.cursor()
-        for q in [
-            """SELECT p.*,
-                (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id) as frame_count,
-                (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id) as line_count,
-                (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id AND l.is_verified = 1) as verified_line_count,
-                (SELECT MIN(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as min_line,
-                (SELECT MAX(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as max_line
-               FROM projects p WHERE p.is_active = 1 LIMIT 1;""",
-            """SELECT p.*,
-                (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id) as frame_count,
-                (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id) as line_count,
-                (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id AND l.is_verified = 1) as verified_line_count,
-                (SELECT MIN(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as min_line,
-                (SELECT MAX(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as max_line
-               FROM projects p ORDER BY p.created_at DESC LIMIT 1;"""
-        ]:
-            c.execute(q); row = c.fetchone()
+        for clause in ("WHERE p.is_active = 1 LIMIT 1;", "ORDER BY p.created_at DESC LIMIT 1;"):
+            c.execute(f"{_PROJECT_WITH_COUNTS_SELECT} {clause}")
+            row = c.fetchone()
             if row:
                 if not row["is_active"]:
                     c.execute("UPDATE projects SET is_active = 1 WHERE id = ?;", (row["id"],))
@@ -621,33 +653,11 @@ def get_active_project() -> Optional[Dict[str, Any]]:
         return None
 
 def get_projects() -> List[Dict[str, Any]]:
-    sql = """
-    SELECT p.*,
-        (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id) as frame_count,
-        (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id AND f.status = 'processed') as processed_frame_count,
-        (SELECT MAX(f.bottom_line) FROM frames f WHERE f.project_id = p.id) as captured_frame_max_line,
-        (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id) as line_count,
-        (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id AND l.is_verified = 1) as verified_line_count,
-        (SELECT MIN(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as min_line,
-        (SELECT MAX(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as max_line
-    FROM projects p
-    ORDER BY p.created_at DESC;
-    """
+    sql = f"{_PROJECT_WITH_COUNTS_SELECT} ORDER BY p.created_at DESC;"
     return [_normalize_project_row(r) for r in _execute(sql, fetchall=True)]
 
 def get_project(project_id: str) -> Optional[Dict[str, Any]]:
-    sql = """
-    SELECT p.*,
-        (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id) as frame_count,
-        (SELECT COUNT(*) FROM frames f WHERE f.project_id = p.id AND f.status = 'processed') as processed_frame_count,
-        (SELECT MAX(f.bottom_line) FROM frames f WHERE f.project_id = p.id) as captured_frame_max_line,
-        (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id) as line_count,
-        (SELECT COUNT(*) FROM document_lines l WHERE l.project_id = p.id AND l.is_verified = 1) as verified_line_count,
-        (SELECT MIN(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as min_line,
-        (SELECT MAX(l.line_number) FROM document_lines l WHERE l.project_id = p.id) as max_line
-    FROM projects p
-    WHERE p.id = ?;
-    """
+    sql = f"{_PROJECT_WITH_COUNTS_SELECT} WHERE p.id = ?;"
     r = _execute(sql, (project_id,), fetchone=True)
     return _normalize_project_row(r) if r else None
 
@@ -733,16 +743,11 @@ def increment_project_download_count(project_id: str, download_type: str = "proj
     col = "markdown_download_count" if download_type == "markdown" else "project_download_count"
     now = datetime.now().isoformat()
     with get_connection() as conn:
-        c = conn.cursor()
-        try:
-            c.execute(f"UPDATE projects SET {col} = COALESCE({col}, 0) + 1, updated_at = ? WHERE id = ?;", (now, project_id))
-        except sqlite3.OperationalError:
-            for cname in ("project_download_count", "markdown_download_count"):
-                try:
-                    c.execute(f"ALTER TABLE projects ADD COLUMN {cname} INTEGER DEFAULT 0;")
-                except sqlite3.OperationalError:
-                    pass
-            c.execute(f"UPDATE projects SET {col} = COALESCE({col}, 0) + 1, updated_at = ? WHERE id = ?;", (now, project_id))
+        _execute_with_schema_retry(
+            conn,
+            f"UPDATE projects SET {col} = COALESCE({col}, 0) + 1, updated_at = ? WHERE id = ?;",
+            (now, project_id),
+        )
         conn.commit()
     return get_project(project_id)
 
@@ -853,53 +858,25 @@ def update_project_device_settings(
     proj = get_project(project_id)
     if not proj:
         return False
-    updates = []
-    params = []
-    if device_model is not None:
-        updates.append("device_model = ?")
-        params.append(device_model.strip().lower())
-    if device_name is not None:
-        updates.append("device_name = ?")
-        params.append(device_name.strip())
-    if device_serial is not None:
-        updates.append("device_serial = ?")
-        params.append(device_serial.strip())
-    if target_dpi is not None:
-        updates.append("target_dpi = ?")
-        params.append(int(target_dpi))
-    if display_width is not None:
-        updates.append("display_width = ?")
-        params.append(int(display_width))
-    if display_height is not None:
-        updates.append("display_height = ?")
-        params.append(int(display_height))
-    if display_id is not None:
-        updates.append("display_id = ?")
-        params.append(int(display_id))
-    if lines_per_page is not None:
-        updates.append("lines_per_page = ?")
-        params.append(int(lines_per_page))
-    if step_size is not None:
-        updates.append("step_size = ?")
-        params.append(int(step_size))
-    if scroll_padding_lines is not None:
-        updates.append("scroll_padding_lines = ?")
-        params.append(int(scroll_padding_lines))
-    if arrow_count_init is not None:
-        updates.append("arrow_count_init = ?")
-        params.append(int(arrow_count_init))
-    if arrow_count_step is not None:
-        updates.append("arrow_count_step = ?")
-        params.append(int(arrow_count_step))
-    if settle_delay_ms is not None:
-        updates.append("settle_delay_ms = ?")
-        params.append(int(settle_delay_ms))
-    if lock_device is not None:
-        updates.append("lock_device = ?")
-        params.append(1 if lock_device else 0)
-    if hid_config_json is not None:
-        updates.append("hid_config_json = ?")
-        params.append(hid_config_json)
+    field_specs = (
+        ("device_model", device_model, lambda v: v.strip().lower()),
+        ("device_name", device_name, lambda v: v.strip()),
+        ("device_serial", device_serial, lambda v: v.strip()),
+        ("target_dpi", target_dpi, int),
+        ("display_width", display_width, int),
+        ("display_height", display_height, int),
+        ("display_id", display_id, int),
+        ("lines_per_page", lines_per_page, int),
+        ("step_size", step_size, int),
+        ("scroll_padding_lines", scroll_padding_lines, int),
+        ("arrow_count_init", arrow_count_init, int),
+        ("arrow_count_step", arrow_count_step, int),
+        ("settle_delay_ms", settle_delay_ms, int),
+        ("lock_device", lock_device, lambda v: 1 if v else 0),
+        ("hid_config_json", hid_config_json, lambda v: v),
+    )
+    updates = [f"{col} = ?" for col, val, _ in field_specs if val is not None]
+    params = [fn(val) for _, val, fn in field_specs if val is not None]
 
     if not updates:
         return True
@@ -1062,64 +1039,34 @@ def update_project_part_header_details(
 
     now = datetime.now().isoformat()
     with get_connection() as conn:
-        c = conn.cursor()
-        try:
-            c.execute(
-                """
-                UPDATE projects
-                SET declared_files_in_part = ?,
-                    total_project_files = ?,
-                    declared_part_size_kb = ?,
-                    declared_part_size_bytes = ?,
-                    declared_part_lines = ?,
-                    declared_part_chars = ?,
-                    part_header_json = ?,
-                    target_total_lines = ?,
-                    updated_at = ?
-                WHERE id = ?;
-                """,
-                (
-                    files_in_part,
-                    total_proj_files,
-                    part_size_kb,
-                    part_size_bytes,
-                    declared_lines,
-                    declared_chars,
-                    json.dumps(merged_hdr),
-                    new_target,
-                    now,
-                    project_id,
-                ),
-            )
-        except sqlite3.OperationalError:
-            init_db()
-            c.execute(
-                """
-                UPDATE projects
-                SET declared_files_in_part = ?,
-                    total_project_files = ?,
-                    declared_part_size_kb = ?,
-                    declared_part_size_bytes = ?,
-                    declared_part_lines = ?,
-                    declared_part_chars = ?,
-                    part_header_json = ?,
-                    target_total_lines = ?,
-                    updated_at = ?
-                WHERE id = ?;
-                """,
-                (
-                    files_in_part,
-                    total_proj_files,
-                    part_size_kb,
-                    part_size_bytes,
-                    declared_lines,
-                    declared_chars,
-                    json.dumps(merged_hdr),
-                    new_target,
-                    now,
-                    project_id,
-                ),
-            )
+        _execute_with_schema_retry(
+            conn,
+            """
+            UPDATE projects
+            SET declared_files_in_part = ?,
+                total_project_files = ?,
+                declared_part_size_kb = ?,
+                declared_part_size_bytes = ?,
+                declared_part_lines = ?,
+                declared_part_chars = ?,
+                part_header_json = ?,
+                target_total_lines = ?,
+                updated_at = ?
+            WHERE id = ?;
+            """,
+            (
+                files_in_part,
+                total_proj_files,
+                part_size_kb,
+                part_size_bytes,
+                declared_lines,
+                declared_chars,
+                json.dumps(merged_hdr),
+                new_target,
+                now,
+                project_id,
+            ),
+        )
         conn.commit()
 
     if isinstance(header_details.get("codescan_index"), list) and header_details["codescan_index"]:
@@ -1158,11 +1105,6 @@ def update_project_codescan_index(
     proj = get_project(project_id)
     if not proj:
         return None
-
-    def _entry_key(item: Dict[str, Any]) -> Tuple[int, str]:
-        fnum = int(item.get("file_number") or 0)
-        npath = str(item.get("normalized_path") or item.get("path") or "").strip().lower()
-        return (fnum, npath)
 
     if merge:
         existing_list = proj.get("codescan_index") or []
@@ -1231,18 +1173,11 @@ def update_project_codescan_index(
     payload_json = json.dumps(final_entries)
     now = datetime.now().isoformat()
     with get_connection() as conn:
-        c = conn.cursor()
-        try:
-            c.execute(
-                "UPDATE projects SET codescan_index_json = ?, updated_at = ? WHERE id = ?;",
-                (payload_json, now, project_id),
-            )
-        except sqlite3.OperationalError:
-            init_db()
-            c.execute(
-                "UPDATE projects SET codescan_index_json = ?, updated_at = ? WHERE id = ?;",
-                (payload_json, now, project_id),
-            )
+        _execute_with_schema_retry(
+            conn,
+            "UPDATE projects SET codescan_index_json = ?, updated_at = ? WHERE id = ?;",
+            (payload_json, now, project_id),
+        )
         conn.commit()
     return get_project(project_id)
 
@@ -1272,30 +1207,17 @@ def update_project_directory_structure(
     p0_payload = json.dumps(merged_p0)
 
     with get_connection() as conn:
-        c = conn.cursor()
-        try:
-            c.execute(
-                """
-                UPDATE projects
-                SET directory_structure_json = ?,
-                    p0_verification_json = ?,
-                    updated_at = ?
-                WHERE id = ?;
-                """,
-                (ds_payload, p0_payload, now, project_id),
-            )
-        except sqlite3.OperationalError:
-            init_db()
-            c.execute(
-                """
-                UPDATE projects
-                SET directory_structure_json = ?,
-                    p0_verification_json = ?,
-                    updated_at = ?
-                WHERE id = ?;
-                """,
-                (ds_payload, p0_payload, now, project_id),
-            )
+        _execute_with_schema_retry(
+            conn,
+            """
+            UPDATE projects
+            SET directory_structure_json = ?,
+                p0_verification_json = ?,
+                updated_at = ?
+            WHERE id = ?;
+            """,
+            (ds_payload, p0_payload, now, project_id),
+        )
         conn.commit()
     return get_project(project_id)
 
@@ -1317,18 +1239,11 @@ def update_project_p0_verification(
     now = datetime.now().isoformat()
     merged = {**(proj.get("p0_verification") or {}), **p0_verification, "updated_at": now}
     with get_connection() as conn:
-        c = conn.cursor()
-        try:
-            c.execute(
-                "UPDATE projects SET p0_verification_json = ?, updated_at = ? WHERE id = ?;",
-                (json.dumps(merged), now, project_id),
-            )
-        except sqlite3.OperationalError:
-            init_db()
-            c.execute(
-                "UPDATE projects SET p0_verification_json = ?, updated_at = ? WHERE id = ?;",
-                (json.dumps(merged), now, project_id),
-            )
+        _execute_with_schema_retry(
+            conn,
+            "UPDATE projects SET p0_verification_json = ?, updated_at = ? WHERE id = ?;",
+            (json.dumps(merged), now, project_id),
+        )
         conn.commit()
     return get_project(project_id)
 
@@ -1477,82 +1392,19 @@ def clear_project_data(project_id: str) -> bool: return _purge_project_data(proj
 def get_frames(project_id: Optional[str], include_boxes: bool = False) -> List[Dict[str, Any]]:
     if not project_id:
         return []
-    if include_boxes:
-        sql = "SELECT * FROM frames WHERE project_id = ? ORDER BY page_index ASC, created_at ASC, top_line ASC;"
-    else:
-        sql = """
-        SELECT frame_id, project_id, filename, top_line, bottom_line, page_index,
-               file_size, status, extracted_line_count, custom_offset_y,
-               token_usage_json, model_used, created_at, arrow_count,
-               viewport_hash, content_hash, wrap_telemetry_json
-        FROM frames
-        WHERE project_id = ?
-        ORDER BY page_index ASC, created_at ASC, top_line ASC;
-        """
+    cols = "*" if include_boxes else _FRAME_COLS_NO_BOXES
+    sql = f"SELECT {cols} FROM frames WHERE project_id = ? ORDER BY page_index ASC, created_at ASC, top_line ASC;"
     rows = _execute(sql, (project_id,), fetchall=True)
-    res = []
-    for r in rows:
-        d = dict(r)
-        try:
-            d["token_usage"] = json.loads(d.pop("token_usage_json", None) or "{}")
-        except Exception:
-            d["token_usage"] = {}
-        raw_wt = d.pop("wrap_telemetry_json", None)
-        if raw_wt:
-            try:
-                wt_obj = json.loads(raw_wt)
-                d["wrap_telemetry"] = wt_obj if isinstance(wt_obj, dict) and wt_obj else None
-            except Exception:
-                d["wrap_telemetry"] = None
-        else:
-            d["wrap_telemetry"] = None
-        if include_boxes:
-            try:
-                d["bounding_boxes"] = json.loads(d.pop("bounding_boxes_json", None) or "{}")
-            except Exception:
-                d["bounding_boxes"] = {}
-        res.append(d)
-    return res
+    return [_hydrate_frame_row(r, include_boxes=include_boxes) for r in rows]
 
 def get_frame_by_id(frame_id: str, include_boxes: bool = True) -> Optional[Dict[str, Any]]:
     """Lookup a captured frame across ALL projects/bundle parts by its frame_id."""
     if not frame_id:
         return None
-    if include_boxes:
-        sql = "SELECT * FROM frames WHERE frame_id = ? LIMIT 1;"
-    else:
-        sql = """
-        SELECT frame_id, project_id, filename, top_line, bottom_line, page_index,
-               file_size, status, extracted_line_count, custom_offset_y,
-               token_usage_json, model_used, created_at, arrow_count,
-               viewport_hash, content_hash, wrap_telemetry_json
-        FROM frames
-        WHERE frame_id = ?
-        LIMIT 1;
-        """
+    cols = "*" if include_boxes else _FRAME_COLS_NO_BOXES
+    sql = f"SELECT {cols} FROM frames WHERE frame_id = ? LIMIT 1;"
     row = _execute(sql, (frame_id,), fetchone=True)
-    if not row:
-        return None
-    d = dict(row)
-    try:
-        d["token_usage"] = json.loads(d.pop("token_usage_json", None) or "{}")
-    except Exception:
-        d["token_usage"] = {}
-    raw_wt = d.pop("wrap_telemetry_json", None)
-    if raw_wt:
-        try:
-            wt_obj = json.loads(raw_wt)
-            d["wrap_telemetry"] = wt_obj if isinstance(wt_obj, dict) and wt_obj else None
-        except Exception:
-            d["wrap_telemetry"] = None
-    else:
-        d["wrap_telemetry"] = None
-    if include_boxes:
-        try:
-            d["bounding_boxes"] = json.loads(d.pop("bounding_boxes_json", None) or "{}")
-        except Exception:
-            d["bounding_boxes"] = {}
-    return d
+    return _hydrate_frame_row(row, include_boxes=include_boxes) if row else None
 
 def save_frame(project_id: str, frame_id: str, filename: str, top_line: int, bottom_line: int, page_index: int, file_size: int = 0, status: str = "processed", extracted_line_count: int = 0, custom_offset_y: float = 0.0, token_usage: Dict[str, Any] = None, bounding_boxes: Dict[str, Any] = None, model_used: str = "", created_at: str = None, arrow_count: int = 0, viewport_hash: str = "", content_hash: str = "", wrap_telemetry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     now = created_at or datetime.now().isoformat()
@@ -1690,10 +1542,7 @@ def save_document_lines(project_id: str, lines: Dict[int, Dict[str, Any]]):
             existing = [r[0] for r in c.execute("SELECT line_number FROM document_lines WHERE project_id = ?;", (project_id,)).fetchall()]
             to_del = [ln for ln in existing if ln not in lines]
             if to_del:
-                for i in range(0, len(to_del), 500):
-                    chunk = to_del[i:i + 500]
-                    placeholders = ",".join("?" * len(chunk))
-                    c.execute(f"DELETE FROM document_lines WHERE project_id = ? AND line_number IN ({placeholders});", [project_id] + chunk)
+                _delete_by_line_numbers(c, project_id, to_del)
         c.execute("UPDATE projects SET updated_at = ? WHERE id = ?;", (now, project_id))
         conn.commit()
 
@@ -1716,10 +1565,7 @@ def delete_document_lines(project_id: str, line_numbers: List[int]):
         return
     with get_connection() as conn:
         c = conn.cursor()
-        for i in range(0, len(line_numbers), 500):
-            chunk = line_numbers[i:i + 500]
-            placeholders = ",".join("?" * len(chunk))
-            c.execute(f"DELETE FROM document_lines WHERE project_id = ? AND line_number IN ({placeholders});", [project_id] + chunk)
+        _delete_by_line_numbers(c, project_id, line_numbers)
         now = datetime.now().isoformat()
         c.execute("UPDATE projects SET updated_at = ? WHERE id = ?;", (now, project_id))
         conn.commit()
@@ -1738,11 +1584,10 @@ def get_project_telemetry(project_id: Optional[str]) -> Dict[str, Any]:
     if not project_id: return {"telemetry": {}, "token_stats": {}}
     row = _execute("SELECT telemetry_json, token_stats_json FROM project_telemetry WHERE project_id = ?;", (project_id,), fetchone=True)
     if not row: return {"telemetry": {}, "token_stats": {}}
-    try: tel = json.loads(row["telemetry_json"] or "{}")
-    except Exception: tel = {}
-    try: tok = json.loads(row["token_stats_json"] or "{}")
-    except Exception: tok = {}
-    return {"telemetry": tel, "token_stats": tok}
+    return {
+        "telemetry": _safe_json_loads(row["telemetry_json"], {}),
+        "token_stats": _safe_json_loads(row["token_stats_json"], {}),
+    }
 
 def save_project_telemetry(project_id: str, telemetry: Dict[str, Any], token_stats: Dict[str, Any]):
     _execute("INSERT OR REPLACE INTO project_telemetry VALUES (?, ?, ?, ?);", (project_id, json.dumps(telemetry or {}), json.dumps(token_stats or {}), datetime.now().isoformat()))
@@ -2002,17 +1847,6 @@ def get_project_reference_count(project_id: Optional[str]) -> int:
         return int(row[0] or 0) if row else 0
 
 
-def clear_project_reference_lines(project_id: str) -> int:
-    if not project_id:
-        return 0
-    with get_connection() as conn:
-        ensure_reference_lines_table(conn)
-        c = conn.cursor()
-        c.execute("DELETE FROM project_reference_lines WHERE project_id = ?;", (project_id,))
-        conn.commit()
-        return c.rowcount
-
-
 def ensure_vfs_files_table(conn: Optional[sqlite3.Connection] = None):
     sql = """
     CREATE TABLE IF NOT EXISTS vfs_files (
@@ -2107,14 +1941,8 @@ def get_vfs_files(project_id: Optional[str]) -> List[Dict[str, Any]]:
         ).fetchall()
         result: List[Dict[str, Any]] = []
         for idx, r in enumerate(rows, start=1):
-            try:
-                meta = json.loads(r["metadata_json"] or "{}")
-            except Exception:
-                meta = {}
-            try:
-                fids = json.loads(r["source_frame_ids_json"] or "[]")
-            except Exception:
-                fids = []
+            meta = _safe_json_loads(r["metadata_json"], {})
+            fids = _safe_json_loads(r["source_frame_ids_json"], [])
             entry = dict(meta)
             entry.update({
                 "index": entry.get("index", idx),
@@ -2192,14 +2020,7 @@ def save_dirty_state_transaction(
         if clear_all_lines:
             c.execute("DELETE FROM document_lines WHERE project_id = ?;", (project_id,))
         elif deleted_lines:
-            del_list = [int(ln) for ln in deleted_lines]
-            for i in range(0, len(del_list), 500):
-                chunk = del_list[i:i + 500]
-                placeholders = ",".join("?" * len(chunk))
-                c.execute(
-                    f"DELETE FROM document_lines WHERE project_id = ? AND line_number IN ({placeholders});",
-                    [project_id] + chunk
-                )
+            _delete_by_line_numbers(c, project_id, deleted_lines)
 
         if dirty_lines:
             line_rows = [

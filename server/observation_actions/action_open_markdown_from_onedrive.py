@@ -11,7 +11,7 @@ Executes a 5-step compounding recovery state machine:
 """
 
 import asyncio
-from typing import Dict, Any, Tuple, Optional
+from typing import Dict, Any, Tuple
 import cv2
 import numpy as np
 

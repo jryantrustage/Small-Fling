@@ -6,6 +6,15 @@ import {
 import { StructuredLogEntry } from './components/StructuredLogEntry';
 import { WindowControls } from './components/common/WindowControls';
 
+type TelemetryDagKey =
+  | 'all'
+  | 'markdown_file_change'
+  | 'initialize'
+  | 'capture_entire_markdown'
+  | 'position_navigation'
+  | 'verify_assemble'
+  | 'post_capture_analyzer';
+
 export interface TelemetryEvent {
   id: string;
   timestamp: string;
@@ -13,7 +22,7 @@ export interface TelemetryEvent {
   category: 'PACER' | 'FRAME' | 'OCR' | 'WS' | 'SYSTEM' | 'ERROR';
   message: string;
   data?: any;
-  dag?: 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer' | 'system' | 'all';
+  dag?: TelemetryDagKey | 'system';
   device?: string;
   nodeId?: string;
   level?: 'info' | 'warning' | 'error' | 'success';
@@ -45,85 +54,52 @@ export interface CaptureTelemetry {
   error?: string | null;
 }
 
-const isEventForDag = (ev: TelemetryEvent, targetDag: 'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer'): boolean => {
-  if (targetDag === 'all') return true;
-  if (ev.dag) {
-    if (ev.dag === 'all') return true;
-    return ev.dag === targetDag;
-  }
-  const msg = (ev.message || '').toLowerCase();
-  const cat = (ev.category || '').toUpperCase();
-  if (targetDag === 'markdown_file_change') {
-    return msg.includes('markdown_file_change') || msg.includes('file change') || msg.includes('folder') || msg.includes('multi-part') || msg.includes('bundle');
-  }
-  if (targetDag === 'initialize') {
-    return msg.includes('init') || msg.includes('calibrat') || msg.includes('ctrl+end') ||
-           msg.includes('ctrl+home') || msg.includes('gutter bounds') || msg.includes('line 1') ||
-           msg.includes('node 1') || msg.includes('node 2') || msg.includes('workspace');
-  }
-  if (targetDag === 'capture_entire_markdown') {
-    return cat === 'FRAME' || msg.includes('frame_acquire') || msg.includes('local_ai_ocr') ||
-           msg.includes('minicpm') || msg.includes('node 3') || msg.includes('node 4');
-  }
-  if (targetDag === 'position_navigation') {
-    return cat === 'PACER' || msg.includes('position') || msg.includes('gutter ocr') ||
-           msg.includes('arrow') || msg.includes('semaphore') ||
-           msg.includes('node 5') || msg.includes('node 6');
-  }
-  if (targetDag === 'verify_assemble') {
-    return msg.includes('verification') || msg.includes('assemble') || msg.includes('qualifier') ||
-           msg.includes('reconstruct') || msg.includes('node 7') || msg.includes('node 8');
-  }
-  return true;
+interface EventMatchRule {
+  categories?: string[];
+  keywords: string[];
+  categoryGuard?: (msg: string) => boolean;
+}
+
+const DAG_EVENT_RULES: Partial<Record<TelemetryDagKey, EventMatchRule>> = {
+  markdown_file_change: { keywords: ['markdown_file_change', 'file change', 'folder', 'multi-part', 'bundle'] },
+  initialize: { keywords: ['init', 'calibrat', 'ctrl+end', 'ctrl+home', 'gutter bounds', 'line 1', 'node 1', 'node 2', 'workspace'] },
+  capture_entire_markdown: { categories: ['FRAME'], keywords: ['frame_acquire', 'local_ai_ocr', 'minicpm', 'node 3', 'node 4'] },
+  position_navigation: { categories: ['PACER'], keywords: ['position', 'gutter ocr', 'arrow', 'semaphore', 'node 5', 'node 6'] },
+  verify_assemble: { keywords: ['verification', 'assemble', 'qualifier', 'reconstruct', 'node 7', 'node 8'] },
 };
 
-const isEventForNode = (ev: TelemetryEvent, nodeId: string): boolean => {
+const NODE_EVENT_RULES: Record<string, EventMatchRule> = {
+  markdown_file_change: { keywords: ['markdown_file_change', 'file change', 'folder', 'multi-part', 'node 0'] },
+  part_metadata_scan: { keywords: ['part_metadata', 'bundle map', 'map capture', '_map.md', 'codescan_map', '0b'] },
+  part_directory_structure: { keywords: ['directory structure', 'map dir tree', 'dirtree', 'part_directory_structure', '0c'] },
+  part_codescan_index: { keywords: ['codescan_index', 'map index', 'stop gate', 'part_codescan_index', '0d'] },
+  init_end: { keywords: ['init', 'calibrat', 'ctrl+end', 'end', 'eof', 'node 1', 'total_lines'] },
+  reset_home: { keywords: ['home', 'ctrl+home', 'node 2', 'line 1', 'reset_home'] },
+  frame_acquire: { categories: ['FRAME'], keywords: ['frame_acquire', 'capture', 'screenshot', 'grab', 'node 3'] },
+  local_ai_ocr: { keywords: ['local_ai', 'minicpm', 'ollama', 'ai ocr', 'node 4', 'verbatim'] },
+  frame_ocr: { categories: ['OCR'], categoryGuard: (msg) => !msg.includes('local_ai'), keywords: ['frame_ocr', 'gutter', 'line reader', 'node 5'] },
+  arrow_down: { categories: ['PACER'], keywords: ['arrow_down', 'down arrow', 'arrow', 'step', 'pacer', 'node 6'] },
+  verification_trigger: { keywords: ['verification_trigger', 'qualifier', 'trigger', 'decision', 'node 7'] },
+  document_assemble: { keywords: ['document_assemble', 'assemble', 'reconstruct', 'markdown', 'node 8'] },
+  batch_frames_ocr: { keywords: ['batch', 'rescan', 'sequential', 'node 9'] },
+};
+
+const matchesEventRule = (ev: TelemetryEvent, rule?: EventMatchRule): boolean => {
+  if (!rule) return true;
   const msg = (ev.message || '').toLowerCase();
   const cat = (ev.category || '').toUpperCase();
-  switch (nodeId) {
-    case 'markdown_file_change':
-      return msg.includes('markdown_file_change') || msg.includes('file change') ||
-             msg.includes('folder') || msg.includes('multi-part') || msg.includes('node 0');
-    case 'part_metadata_scan':
-      return msg.includes('part_metadata') || msg.includes('bundle map') || msg.includes('map capture') ||
-             msg.includes('_map.md') || msg.includes('codescan_map') || msg.includes('0b');
-    case 'part_directory_structure':
-      return msg.includes('directory structure') || msg.includes('map dir tree') || msg.includes('dirtree') ||
-             msg.includes('part_directory_structure') || msg.includes('0c');
-    case 'part_codescan_index':
-      return msg.includes('codescan_index') || msg.includes('map index') || msg.includes('stop gate') ||
-             msg.includes('part_codescan_index') || msg.includes('0d');
-    case 'init_end':
-      return msg.includes('init') || msg.includes('calibrat') || msg.includes('ctrl+end') ||
-             msg.includes('end') || msg.includes('eof') || msg.includes('node 1') || msg.includes('total_lines');
-    case 'reset_home':
-      return msg.includes('home') || msg.includes('ctrl+home') || msg.includes('node 2') ||
-             msg.includes('line 1') || msg.includes('reset_home');
-    case 'frame_acquire':
-      return msg.includes('frame_acquire') || msg.includes('capture') || msg.includes('screenshot') ||
-             msg.includes('grab') || msg.includes('node 3') || cat === 'FRAME';
-    case 'local_ai_ocr':
-      return msg.includes('local_ai') || msg.includes('minicpm') || msg.includes('ollama') ||
-             msg.includes('ai ocr') || msg.includes('node 4') || msg.includes('verbatim');
-    case 'frame_ocr':
-      return msg.includes('frame_ocr') || msg.includes('gutter') || msg.includes('line reader') ||
-             msg.includes('node 5') || (cat === 'OCR' && !msg.includes('local_ai'));
-    case 'arrow_down':
-      return msg.includes('arrow_down') || msg.includes('down arrow') || msg.includes('arrow') ||
-             msg.includes('step') || msg.includes('pacer') || msg.includes('node 6') || cat === 'PACER';
-    case 'verification_trigger':
-      return msg.includes('verification_trigger') || msg.includes('qualifier') || msg.includes('trigger') ||
-             msg.includes('decision') || msg.includes('node 7');
-    case 'document_assemble':
-      return msg.includes('document_assemble') || msg.includes('assemble') || msg.includes('reconstruct') ||
-             msg.includes('markdown') || msg.includes('node 8');
-    case 'batch_frames_ocr':
-      return msg.includes('batch') || msg.includes('rescan') || msg.includes('sequential') ||
-             msg.includes('node 9');
-    default:
-      return true;
-  }
+  if (rule.categories?.includes(cat) && (!rule.categoryGuard || rule.categoryGuard(msg))) return true;
+  return rule.keywords.some((kw) => msg.includes(kw));
 };
+
+const isEventForDag = (ev: TelemetryEvent, targetDag: TelemetryDagKey): boolean => {
+  if (targetDag === 'all') return true;
+  if (ev.dag) return ev.dag === 'all' || ev.dag === targetDag;
+  return matchesEventRule(ev, DAG_EVENT_RULES[targetDag]);
+};
+
+const isEventForNode = (ev: TelemetryEvent, nodeId: string): boolean =>
+  matchesEventRule(ev, NODE_EVENT_RULES[nodeId]);
 
 const NODE_LABELS: Record<string, { step: string; name: string }> = {
   markdown_file_change: { step: '0', name: 'Bundle & Map' },
@@ -139,6 +115,30 @@ const NODE_LABELS: Record<string, { step: string; name: string }> = {
   verification_trigger: { step: '7', name: 'Verify Trigger' },
   document_assemble: { step: '8', name: 'Document Assemble' },
   batch_frames_ocr: { step: '9', name: 'Batch Rescan' },
+};
+
+const DAG_FILTER_PILLS: Array<{ key: TelemetryDagKey; label: string; activeClass: string; title: string }> = [
+  { key: 'all', label: 'ALL', activeClass: 'active', title: 'Show all telemetry activity' },
+  { key: 'initialize', label: 'DAG 1: INIT', activeClass: 'active-dag1', title: 'Filter to DAG Group 1 (Initialize) activity' },
+  { key: 'capture_entire_markdown', label: 'DAG 2: CAPTURE', activeClass: 'active-dag2', title: 'Filter to DAG Group 2 (Capture & OCR) activity' },
+  { key: 'position_navigation', label: 'DAG 3: NAV', activeClass: 'active-dag3', title: 'Filter to DAG Group 3 (Line Positioning & Navigation) activity' },
+  { key: 'verify_assemble', label: 'DAG 4: ASSEMBLE', activeClass: 'active-dag4', title: 'Filter to DAG Group 4 (Verify & Assemble) activity' },
+];
+
+const DAG_OVERVIEW_LABELS: Partial<Record<TelemetryDagKey, string>> = {
+  initialize: 'DAG 1 Overview',
+  capture_entire_markdown: 'DAG 2 Overview',
+  position_navigation: 'DAG 3 Overview',
+  verify_assemble: 'DAG 4 Overview',
+};
+
+const PHASE_COLORS: Record<string, { bg: string; text: string; border: string }> = {
+  PACING: { bg: 'var(--color-primary-soft)', text: 'var(--color-primary)', border: 'var(--color-primary-border)' },
+  RUNNING: { bg: 'var(--color-primary-soft)', text: 'var(--color-primary)', border: 'var(--color-primary-border)' },
+  STANDBY: { bg: 'var(--color-cyan-soft)', text: 'var(--color-cyan)', border: 'rgba(96, 165, 250, 0.32)' },
+  IDLE: { bg: 'var(--color-cyan-soft)', text: 'var(--color-cyan)', border: 'rgba(96, 165, 250, 0.32)' },
+  PAUSED: { bg: 'var(--color-warning-soft)', text: 'var(--color-warning)', border: 'rgba(234, 179, 8, 0.32)' },
+  COMPLETED: { bg: 'var(--color-purple-soft)', text: 'var(--color-purple)', border: 'rgba(167, 139, 250, 0.32)' },
 };
 
 export interface TelemetryData {
@@ -260,8 +260,8 @@ export interface TelemetryToasterProps {
   isAligned?: boolean;
   onReturnAlignmentOverlay?: () => void;
   onOpenStudio?: () => void;
-  selectedDag?: 'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer';
-  onSelectDag?: (dag: 'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer') => void;
+  selectedDag?: TelemetryDagKey;
+  onSelectDag?: (dag: TelemetryDagKey) => void;
   selectedNodeId?: string | null;
   onSelectNodeId?: (nodeId: string | null) => void;
   apiBase?: string;
@@ -281,9 +281,9 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
   onReturnAlignmentOverlay, onOpenStudio, selectedDag = 'all', onSelectDag,
   selectedNodeId, onSelectNodeId, apiBase, onRefresh, onOpenPromptModal,
   isExpanded: controlledExpanded, isMaximized: controlledMaximized, onMaximizedChange,
-  activeTab: controlledActiveTab, onActiveTabChange, hideMinimizedBar = false
+  activeTab: controlledActiveTab, onActiveTabChange, hideMinimizedBar = false,
 }) => {
-  const [internalSelectedDag, setInternalSelectedDag] = useState<'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer'>(selectedDag);
+  const [internalSelectedDag, setInternalSelectedDag] = useState<TelemetryDagKey>(selectedDag);
   const currentDag = onSelectDag ? selectedDag : internalSelectedDag;
   const [isNodeTracingActive, setIsNodeTracingActive] = useState<boolean>(Boolean(selectedNodeId));
   const [isGrabbingNode3, setIsGrabbingNode3] = useState(false);
@@ -296,7 +296,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
       const res = await fetch(`${apiBase || ''}/api/dag/nodes/frame_acquire/run`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fast_loop: true })
+        body: JSON.stringify({ fast_loop: true }),
       });
       const data = await res.json();
       if (res.ok) {
@@ -316,13 +316,11 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
   useEffect(() => {
     if (selectedDag) {
       setInternalSelectedDag(selectedDag);
-      if (selectedDag !== 'all') {
-        setIsNodeTracingActive(false);
-      }
+      if (selectedDag !== 'all') setIsNodeTracingActive(false);
     }
   }, [selectedDag]);
 
-  const handleSelectDag = (dag: 'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer') => {
+  const handleSelectDag = (dag: TelemetryDagKey) => {
     setIsNodeTracingActive(false);
     if (onSelectDag) onSelectDag(dag);
     else setInternalSelectedDag(dag);
@@ -336,23 +334,13 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
     try { return localStorage.getItem('mc_telemetry_expanded') === 'true'; } catch { return false; }
   });
   const isExpanded = controlledExpanded !== undefined ? controlledExpanded : internalExpanded;
-
-  useEffect(() => {
-    if (controlledExpanded !== undefined) {
-      setInternalExpanded(controlledExpanded);
-    }
-  }, [controlledExpanded]);
+  useEffect(() => { if (controlledExpanded !== undefined) setInternalExpanded(controlledExpanded); }, [controlledExpanded]);
 
   const [internalMaximized, setInternalMaximized] = useState<boolean>(() => {
     try { return localStorage.getItem('mc_telemetry_maximized') === 'true'; } catch { return false; }
   });
   const isMaximized = controlledMaximized !== undefined ? controlledMaximized : internalMaximized;
-
-  useEffect(() => {
-    if (controlledMaximized !== undefined) {
-      setInternalMaximized(controlledMaximized);
-    }
-  }, [controlledMaximized]);
+  useEffect(() => { if (controlledMaximized !== undefined) setInternalMaximized(controlledMaximized); }, [controlledMaximized]);
 
   const toggleMaximized = () => {
     const next = !isMaximized;
@@ -377,8 +365,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
   const handleLogScroll = () => {
     const el = logContainerRef.current;
     if (!el) return;
-    const isNearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 45;
-    setIsUserScrolledUp(!isNearBottom);
+    setIsUserScrolledUp(el.scrollHeight - el.scrollTop - el.clientHeight >= 45);
   };
 
   const scrollToLatest = () => {
@@ -388,8 +375,8 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
 
   const filteredEventsLog = useMemo(() => {
     const raw = (selectedNodeId && isNodeTracingActive)
-      ? eventsLog.filter(ev => isEventForNode(ev, selectedNodeId))
-      : eventsLog.filter(ev => isEventForDag(ev, currentDag));
+      ? eventsLog.filter((ev) => isEventForNode(ev, selectedNodeId))
+      : eventsLog.filter((ev) => isEventForDag(ev, currentDag));
     const seen = new Set<string>();
     return raw.filter((ev, idx) => {
       const k = ev.id || `ev-${ev.timestamp}-${ev.category}-${idx}`;
@@ -412,7 +399,6 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
     return () => clearInterval(t);
   }, []);
 
-  // Only auto-scroll down if user has not scrolled up to inspect earlier logs/errors
   useEffect(() => {
     if (isExpanded && activeTab === 'events' && !isUserScrolledUp) {
       logContainerRef.current?.scrollTo({ top: logContainerRef.current.scrollHeight, behavior: 'smooth' });
@@ -429,6 +415,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
   const currentBottom = telemetry.current_bottom_line || documentSummary.max_line || 0;
   const progressPercent = targetLines > 0 ? Math.min(100, Math.max(0, Math.round((currentBottom / targetLines) * 100))) : 0;
   const totalTokens = tokenStats.total_tokens + (tokenStats.mobile_tokens?.total_tokens || 0);
+  const cap = telemetry.capture_telemetry;
 
   const getHeartbeatAge = () => {
     if (!telemetry.last_heartbeat) return 'None';
@@ -438,19 +425,13 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
     } catch { return 'Unknown'; }
   };
 
-  const phaseColors: Record<string, { bg: string; text: string; border: string }> = {
-    PACING: { bg: 'var(--color-primary-soft)', text: 'var(--color-primary)', border: 'var(--color-primary-border)' },
-    RUNNING: { bg: 'var(--color-primary-soft)', text: 'var(--color-primary)', border: 'var(--color-primary-border)' },
-    STANDBY: { bg: 'var(--color-cyan-soft)', text: 'var(--color-cyan)', border: 'rgba(96, 165, 250, 0.32)' },
-    IDLE: { bg: 'var(--color-cyan-soft)', text: 'var(--color-cyan)', border: 'rgba(96, 165, 250, 0.32)' },
-    PAUSED: { bg: 'var(--color-warning-soft)', text: 'var(--color-warning)', border: 'rgba(234, 179, 8, 0.32)' },
-    COMPLETED: { bg: 'var(--color-purple-soft)', text: 'var(--color-purple)', border: 'rgba(167, 139, 250, 0.32)' },
-  };
-  const phaseStyle = phaseColors[(telemetry.phase || 'STANDBY').toUpperCase()] || { bg: 'var(--bg-subtle)', text: 'var(--text-muted)', border: 'var(--border-color)' };
+  const phaseStyle = PHASE_COLORS[(telemetry.phase || 'STANDBY').toUpperCase()] || { bg: 'var(--bg-subtle)', text: 'var(--text-muted)', border: 'var(--border-color)' };
 
-  if (!isExpanded && hideMinimizedBar) {
-    return null;
-  }
+  if (!isExpanded && hideMinimizedBar) return null;
+
+  const isTracingNode3 = selectedNodeId === 'frame_acquire' && isNodeTracingActive;
+  const capLatency = cap?.last_latency_ms || 0;
+  const capBusy = cap?.status === 'capturing' || isGrabbingNode3;
 
   return (
     <div
@@ -467,12 +448,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
           <div
             className="telemetry-toaster-minimized-bar"
             onClick={toggleExpanded}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                toggleExpanded();
-              }
-            }}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggleExpanded(); } }}
             title="Click to open Telemetry Monitor"
             role="button"
             tabIndex={0}
@@ -504,12 +480,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             <span className="pill-stat">{totalTokens.toLocaleString()} tok</span>
 
             <div className="minimized-bar-actions" style={{ display: 'flex', alignItems: 'center', gap: '3px', marginLeft: '4px' }}>
-              <button
-                type="button"
-                className="minimized-action-btn"
-                onClick={(e) => { e.stopPropagation(); toggleExpanded(); }}
-                title="Restore window"
-              >
+              <button type="button" className="minimized-action-btn" onClick={(e) => { e.stopPropagation(); toggleExpanded(); }} title="Restore window">
                 <ChevronUp size={13} />
               </button>
               <button
@@ -532,7 +503,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
         </div>
       ) : (
         <div className={`telemetry-toaster-card ${isMaximized ? 'maximized' : 'standard'}`}>
-          {/* Header Row: Title, Phase, Status & Window Controls */}
+          {/* Header Row */}
           <div className="toaster-header">
             <div className="toaster-header-title-area">
               <div className="pill-pulse-wrapper"><span className={`pill-pulse-dot ${wsConnected ? 'live' : 'offline'}`} /></div>
@@ -543,13 +514,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             </div>
 
             <div className="toaster-header-actions">
-              <WindowControls
-                windowName="Telemetry Monitor"
-                onMinimize={toggleExpanded}
-                onMaximize={toggleMaximized}
-                isMaximized={isMaximized}
-                onClose={toggleExpanded}
-              >
+              <WindowControls windowName="Telemetry Monitor" onMinimize={toggleExpanded} onMaximize={toggleMaximized} isMaximized={isMaximized} onClose={toggleExpanded}>
                 {onOpenStudio && (
                   <button
                     type="button"
@@ -569,179 +534,136 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
             </div>
           </div>
 
-          {/* Dedicated Filter & Trace Sub-Header Bar (shown only on DAG-scoped tabs) */}
+          {/* Dedicated Filter & Trace Sub-Header Bar */}
           {(activeTab === 'overview' || activeTab === 'events') && (
-          <div className="toaster-filter-bar">
-            <div className="toaster-filter-bar-pills">
-              <button
-                type="button"
-                className={`toaster-filter-pill ${(!isNodeTracingActive && currentDag === 'all') ? 'active' : ''}`}
-                onClick={() => handleSelectDag('all')}
-                title="Show all telemetry activity"
-              >
-                ALL
-              </button>
-              <button
-                type="button"
-                className={`toaster-filter-pill ${(!isNodeTracingActive && currentDag === 'initialize') ? 'active-dag1' : ''}`}
-                onClick={() => handleSelectDag('initialize')}
-                title="Filter to DAG Group 1 (Initialize) activity"
-              >
-                DAG 1: INIT
-              </button>
-              <button
-                type="button"
-                className={`toaster-filter-pill ${(!isNodeTracingActive && currentDag === 'capture_entire_markdown') ? 'active-dag2' : ''}`}
-                onClick={() => handleSelectDag('capture_entire_markdown')}
-                title="Filter to DAG Group 2 (Capture & OCR) activity"
-              >
-                DAG 2: CAPTURE
-              </button>
-              <button
-                type="button"
-                className={`toaster-filter-pill ${(!isNodeTracingActive && currentDag === 'position_navigation') ? 'active-dag3' : ''}`}
-                onClick={() => handleSelectDag('position_navigation')}
-                title="Filter to DAG Group 3 (Line Positioning & Navigation) activity"
-              >
-                DAG 3: NAV
-              </button>
-              <button
-                type="button"
-                className={`toaster-filter-pill ${(!isNodeTracingActive && currentDag === 'verify_assemble') ? 'active-dag4' : ''}`}
-                onClick={() => handleSelectDag('verify_assemble')}
-                title="Filter to DAG Group 4 (Verify & Assemble) activity"
-              >
-                DAG 4: ASSEMBLE
-              </button>
+            <div className="toaster-filter-bar">
+              <div className="toaster-filter-bar-pills">
+                {DAG_FILTER_PILLS.map((pill) => (
+                  <button
+                    key={pill.key}
+                    type="button"
+                    className={`toaster-filter-pill ${!isNodeTracingActive && currentDag === pill.key ? pill.activeClass : ''}`}
+                    onClick={() => handleSelectDag(pill.key)}
+                    title={pill.title}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
 
-              {selectedNodeId && (
-                <button
-                  type="button"
-                  onClick={() => setIsNodeTracingActive(p => !p)}
-                  className={`ui-pill ${isNodeTracingActive ? 'ui-pill-info' : ''}`}
-                  style={{
-                    fontSize: '9px',
-                    cursor: 'pointer',
-                    maxWidth: '240px',
-                    overflow: 'hidden',
-                    textOverflow: 'ellipsis',
-                    whiteSpace: 'nowrap'
-                  }}
-                  title={`Process tracing for Node ${NODE_LABELS[selectedNodeId]?.step || selectedNodeId}: ${NODE_LABELS[selectedNodeId]?.name || selectedNodeId}. Click to toggle filter.`}
-                >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    NODE {NODE_LABELS[selectedNodeId]?.step || ''}: {NODE_LABELS[selectedNodeId]?.name || selectedNodeId}
-                  </span>
-                  {isNodeTracingActive && (
-                    <span
-                      onClick={(e) => { e.stopPropagation(); onSelectNodeId?.(null); setIsNodeTracingActive(false); }}
-                      style={{ marginLeft: '2px', opacity: 0.8, cursor: 'pointer', fontWeight: 800 }}
-                      title="Clear node tracing filter"
-                    >
-                      ×
-                    </span>
-                  )}
-                </button>
-              )}
-            </div>
-
-            {/* Right side of filter bar: events count + clear button if on log tab */}
-            {activeTab === 'events' && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
-                <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
-                  {filteredEventsLog.length} {currentDag !== 'all' ? 'filtered' : 'events'}
-                </span>
-                {onClearEvents && (
+                {selectedNodeId && (
                   <button
                     type="button"
-                    className="events-clear-btn"
-                    onClick={onClearEvents}
-                    title="Clear live events log"
+                    onClick={() => setIsNodeTracingActive((p) => !p)}
+                    className={`ui-pill ${isNodeTracingActive ? 'ui-pill-info' : ''}`}
+                    style={{ fontSize: '9px', cursor: 'pointer', maxWidth: '240px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                    title={`Process tracing for Node ${NODE_LABELS[selectedNodeId]?.step || selectedNodeId}: ${NODE_LABELS[selectedNodeId]?.name || selectedNodeId}. Click to toggle filter.`}
                   >
-                    Clear
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      NODE {NODE_LABELS[selectedNodeId]?.step || ''}: {NODE_LABELS[selectedNodeId]?.name || selectedNodeId}
+                    </span>
+                    {isNodeTracingActive && (
+                      <span
+                        onClick={(e) => { e.stopPropagation(); onSelectNodeId?.(null); setIsNodeTracingActive(false); }}
+                        style={{ marginLeft: '2px', opacity: 0.8, cursor: 'pointer', fontWeight: 800 }}
+                        title="Clear node tracing filter"
+                      >
+                        ×
+                      </span>
+                    )}
                   </button>
                 )}
               </div>
-            )}
-          </div>
+
+              {activeTab === 'events' && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+                  <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', whiteSpace: 'nowrap' }}>
+                    {filteredEventsLog.length} {currentDag !== 'all' ? 'filtered' : 'events'}
+                  </span>
+                  {onClearEvents && (
+                    <button type="button" className="events-clear-btn" onClick={onClearEvents} title="Clear live events log">Clear</button>
+                  )}
+                </div>
+              )}
+            </div>
           )}
 
           <div className="toaster-tabs">
-            {(['overview', 'pacer', 'tokens', 'events'] as const).map(tab => {
-              const icons = { overview: Activity, pacer: Radio, tokens: Coins, events: Terminal };
-              const Icon = icons[tab];
-              const isTracingNode3 = (selectedNodeId === 'frame_acquire' && isNodeTracingActive);
-              const labels = {
-                overview: isTracingNode3
-                  ? 'Node 3 Telemetry'
-                  : (currentDag === 'initialize' ? 'DAG 1 Overview' : (currentDag === 'capture_entire_markdown' ? 'DAG 2 Overview' : (currentDag === 'position_navigation' ? 'DAG 3 Overview' : (currentDag === 'verify_assemble' ? 'DAG 4 Overview' : 'Overview')))),
-                pacer: 'Device',
-                tokens: 'Tokens & Cost',
-                events: filteredEventsLog.length > 0 ? `Log (${filteredEventsLog.length})` : 'Log'
-              };
-              return (
-                <button key={tab} className={`toaster-tab ${activeTab === tab ? 'active' : ''}`} onClick={() => setActiveTab(tab)}>
-                  <Icon size={12} /><span>{labels[tab]}</span>
-                </button>
-              );
-            })}
+            {([
+              ['overview', Activity, isTracingNode3 ? 'Node 3 Telemetry' : (DAG_OVERVIEW_LABELS[currentDag] || 'Overview')],
+              ['pacer', Radio, 'Device'],
+              ['tokens', Coins, 'Tokens & Cost'],
+              ['events', Terminal, filteredEventsLog.length > 0 ? `Log (${filteredEventsLog.length})` : 'Log'],
+            ] as const).map(([tab, Icon, label]) => (
+              <button key={tab} className={`toaster-tab ${activeTab === tab ? 'active' : ''}`} onClick={() => setActiveTab(tab)}>
+                <Icon size={12} /><span>{label}</span>
+              </button>
+            ))}
           </div>
 
           <div className="toaster-body">
             {activeTab === 'overview' && (
               <div className="toaster-tab-content">
-                {(selectedNodeId === 'frame_acquire' && isNodeTracingActive) ? (
+                {isTracingNode3 ? (
                   <div className="telemetry-section-card" style={{ borderColor: 'var(--color-primary-border)', background: 'var(--bg-card)' }}>
                     <div className="section-card-header">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: (telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? 'var(--color-warning)' : 'var(--color-primary)' }} />
+                        <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: capBusy ? 'var(--color-warning)' : 'var(--color-primary)' }} />
                         <span style={{ color: 'var(--color-primary)', fontWeight: 700 }}>NODE 3: SCREEN CAPTURE TELEMETRY</span>
                       </div>
-                      <span className="progress-percent" style={{
-                        color: (telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? 'var(--color-warning)' : (telemetry.capture_telemetry?.status === 'error' ? 'var(--color-danger)' : 'var(--color-primary)'),
-                        fontSize: '10px',
-                        fontWeight: 700
-                      }}>
-                        {(telemetry.capture_telemetry?.status === 'capturing' || isGrabbingNode3) ? 'CAPTURING' : (telemetry.capture_telemetry?.last_latency_ms ? `ACQUIRED (${telemetry.capture_telemetry.last_latency_ms}ms)` : 'READY')}
+                      <span className="progress-percent" style={{ color: capBusy ? 'var(--color-warning)' : (cap?.status === 'error' ? 'var(--color-danger)' : 'var(--color-primary)'), fontSize: '10px', fontWeight: 700 }}>
+                        {capBusy ? 'CAPTURING' : (cap?.last_latency_ms ? `ACQUIRED (${cap.last_latency_ms}ms)` : 'READY')}
                       </span>
                     </div>
 
-                    {/* Primary 4-grid metrics */}
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px', marginTop: '8px' }}>
-                      <div style={{ background: 'var(--bg-main)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
-                        <div style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 700 }}>ACQUISITION RTT (LATENCY)</div>
-                        <div style={{ fontSize: '15px', fontWeight: 700, marginTop: '2px', color: (telemetry.capture_telemetry?.last_latency_ms || 0) < 150 ? 'var(--color-primary)' : ((telemetry.capture_telemetry?.last_latency_ms || 0) < 1500 ? 'var(--color-cyan)' : 'var(--color-warning)') }}>
-                          {telemetry.capture_telemetry?.last_latency_ms ? `${telemetry.capture_telemetry.last_latency_ms}ms` : 'Ready'}
-                          {telemetry.capture_telemetry?.cache_hit && <span style={{ fontSize: '9px', color: 'var(--color-primary)', marginLeft: '5px', fontWeight: 600 }}>Hot Cache</span>}
+                    <div className="tt-metric-grid">
+                      {[
+                        {
+                          label: 'ACQUISITION RTT (LATENCY)',
+                          value: (
+                            <div className="tt-metric-value" style={{ fontSize: '15px', color: capLatency < 150 ? 'var(--color-primary)' : (capLatency < 1500 ? 'var(--color-cyan)' : 'var(--color-warning)') }}>
+                              {cap?.last_latency_ms ? `${cap.last_latency_ms}ms` : 'Ready'}
+                              {cap?.cache_hit && <span style={{ fontSize: '9px', color: 'var(--color-primary)', marginLeft: '5px', fontWeight: 600 }}>Hot Cache</span>}
+                            </div>
+                          ),
+                        },
+                        {
+                          label: 'FRAME PAYLOAD & RES',
+                          value: (
+                            <div className="tt-metric-value">
+                              {cap?.frame_bytes ? `${(cap.frame_bytes / 1024).toFixed(1)} KB` : 'Pending'}
+                              <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', marginLeft: '4px' }}>({cap?.resolution || '1080p'})</span>
+                            </div>
+                          ),
+                        },
+                        {
+                          label: 'TARGET DISPLAY PIPELINE',
+                          value: (
+                            <div className="tt-metric-value" style={{ fontSize: '11px', fontWeight: 600, color: 'var(--color-purple)', marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={cap?.display_id || ''}>
+                              {cap?.display_name || 'MB16AMTR'} <span style={{ color: 'var(--text-faint)', fontSize: '9.5px' }}>#{String(cap?.display_id || '').slice(-6)}</span>
+                            </div>
+                          ),
+                        },
+                        {
+                          label: 'CAPTURE SETTLE & SYNC',
+                          value: (
+                            <div className="tt-metric-value" style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-cyan)', marginTop: '3px' }}>
+                              {cap?.settle_delay_ms ?? 40}ms <span style={{ color: 'var(--text-muted)', fontSize: '9.5px' }}>(Fast Settle)</span>
+                            </div>
+                          ),
+                        },
+                      ].map((m) => (
+                        <div key={m.label} className="tt-metric-card">
+                          <div className="tt-metric-label">{m.label}</div>
+                          {m.value}
                         </div>
-                      </div>
-                      <div style={{ background: 'var(--bg-main)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
-                        <div style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 700 }}>FRAME PAYLOAD & RES</div>
-                        <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--text-main)', marginTop: '2px' }}>
-                          {telemetry.capture_telemetry?.frame_bytes ? `${(telemetry.capture_telemetry.frame_bytes / 1024).toFixed(1)} KB` : 'Pending'}
-                          <span style={{ fontSize: '9.5px', color: 'var(--text-muted)', marginLeft: '4px' }}>({telemetry.capture_telemetry?.resolution || '1080p'})</span>
-                        </div>
-                      </div>
-                      <div style={{ background: 'var(--bg-main)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
-                        <div style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 700 }}>TARGET DISPLAY PIPELINE</div>
-                        <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--color-purple)', marginTop: '3px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={telemetry.capture_telemetry?.display_id || ''}>
-                          {telemetry.capture_telemetry?.display_name || 'MB16AMTR'} <span style={{ color: 'var(--text-faint)', fontSize: '9.5px' }}>#{String(telemetry.capture_telemetry?.display_id || '').slice(-6)}</span>
-                        </div>
-                      </div>
-                      <div style={{ background: 'var(--bg-main)', padding: '6px 8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
-                        <div style={{ fontSize: '9px', color: 'var(--text-muted)', fontWeight: 700 }}>CAPTURE SETTLE & SYNC</div>
-                        <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-cyan)', marginTop: '3px' }}>
-                          {telemetry.capture_telemetry?.settle_delay_ms ?? 40}ms <span style={{ color: 'var(--text-muted)', fontSize: '9.5px' }}>(Fast Settle)</span>
-                        </div>
-                      </div>
+                      ))}
                     </div>
 
-                    {/* Action Controls row */}
                     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: '8px', paddingTop: '6px', borderTop: '1px solid var(--border-color)' }}>
                       <div style={{ fontSize: '9px', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        <span>Frame #{telemetry.capture_telemetry?.page || telemetry.current_page || 1}</span>
+                        <span>Frame #{cap?.page || telemetry.current_page || 1}</span>
                         <span>•</span>
-                        <span>{telemetry.capture_telemetry?.total_captures || 0} grabs</span>
+                        <span>{cap?.total_captures || 0} grabs</span>
                         {node3TriggerFeedback && (
                           <span style={{ color: node3TriggerFeedback.startsWith('Error') || node3TriggerFeedback.startsWith('Failed') ? 'var(--color-danger)' : 'var(--color-primary)', fontWeight: 600, marginLeft: '4px' }}>
                             {node3TriggerFeedback}
@@ -752,19 +674,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                         type="button"
                         onClick={handleTriggerNode3}
                         disabled={isGrabbingNode3}
-                        style={{
-                          background: isGrabbingNode3 ? 'var(--color-warning-soft)' : 'var(--color-primary-soft)',
-                          border: `1px solid ${isGrabbingNode3 ? 'rgba(234, 179, 8, 0.45)' : 'var(--color-primary-border)'}`,
-                          color: isGrabbingNode3 ? 'var(--color-warning)' : 'var(--color-primary)',
-                          padding: '3px 9px',
-                          borderRadius: 'var(--radius-xs)',
-                          fontSize: '9.5px',
-                          fontWeight: 600,
-                          cursor: isGrabbingNode3 ? 'wait' : 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: '4px'
-                        }}
+                        className={`tt-node3-test-btn ${isGrabbingNode3 ? 'grabbing' : ''}`}
                         title="Execute high-speed screen capture on external display and stream telemetry"
                       >
                         <Play size={9} />
@@ -780,16 +690,16 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                         {targetLines > 0 ? 'CALIBRATED' : 'PENDING'}
                       </span>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px', marginTop: '8px' }}>
-                      <div style={{ background: 'var(--bg-main)', padding: '8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                    <div className="tt-metric-grid" style={{ gap: '8px' }}>
+                      <div className="tt-metric-card" style={{ padding: '8px' }}>
                         <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>EOF TOTAL LINES (CTRL+END)</div>
-                        <div style={{ fontSize: '15px', fontWeight: 700, color: targetLines > 0 ? 'var(--color-primary)' : 'var(--text-muted)', marginTop: '2px' }}>
+                        <div className="tt-metric-value" style={{ fontSize: '15px', color: targetLines > 0 ? 'var(--color-primary)' : 'var(--text-muted)' }}>
                           {targetLines > 0 ? `${targetLines.toLocaleString()} Lines` : 'Not Calibrated'}
                         </div>
                       </div>
-                      <div style={{ background: 'var(--bg-main)', padding: '8px', borderRadius: 'var(--radius-sm)', border: '1px solid var(--border-color)' }}>
+                      <div className="tt-metric-card" style={{ padding: '8px' }}>
                         <div style={{ fontSize: '10px', color: 'var(--text-muted)' }}>HOME POSITION (CTRL+HOME)</div>
-                        <div style={{ fontSize: '15px', fontWeight: 700, color: 'var(--color-purple)', marginTop: '2px' }}>
+                        <div className="tt-metric-value" style={{ fontSize: '15px', color: 'var(--color-purple)' }}>
                           Top Gutter Ln {telemetry.current_top_line || documentSummary.min_line || 1}
                         </div>
                       </div>
@@ -804,31 +714,26 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                     <div className="section-card-header"><span>DOCUMENT CAPTURE PROGRESS</span><span className="progress-percent">{targetLines > 0 ? `${progressPercent}%` : '—'}</span></div>
                     <div className="telemetry-progress-bar-bg"><div className="telemetry-progress-bar-fill" style={{ width: targetLines > 0 ? `${progressPercent}%` : '0%' }} /></div>
                     <div className="telemetry-progress-sub"><span>{targetLines > 0 ? `Line ${currentBottom} of ${targetLines} target lines` : 'Awaiting calibration (Ctrl+End)'}</span><span>{documentSummary.total_frames} frames captured</span></div>
-                    
-                    {/* Compact Node 3 telemetry sub-strip in DAG 2 Overview */}
-                    <div style={{ marginTop: '8px', padding: '5px 8px', borderRadius: '5px', background: 'var(--color-primary-soft)', border: '1px solid var(--color-primary-border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '9px' }}>
+
+                    <div className="tt-node3-strip">
                       <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
                         <Camera size={11} color="var(--color-primary)" />
                         <span style={{ fontWeight: 600, color: 'var(--color-primary)' }}>Node 3 Screen Grab:</span>
-                        <span style={{ color: (telemetry.capture_telemetry?.last_latency_ms || 0) < 150 ? 'var(--color-primary)' : 'var(--color-warning)', fontWeight: 700 }}>
-                          {telemetry.capture_telemetry?.last_latency_ms ? `${telemetry.capture_telemetry.last_latency_ms}ms` : 'Ready'}
+                        <span style={{ color: capLatency < 150 ? 'var(--color-primary)' : 'var(--color-warning)', fontWeight: 700 }}>
+                          {cap?.last_latency_ms ? `${cap.last_latency_ms}ms` : 'Ready'}
                         </span>
-                        {telemetry.capture_telemetry?.cache_hit && <span style={{ fontSize: '8.5px', color: 'var(--color-primary)', background: 'var(--color-primary-soft)', padding: '0 4px', borderRadius: '3px' }}>Cache</span>}
-                        {telemetry.capture_telemetry?.frame_bytes ? <span style={{ color: 'var(--text-muted)' }}>• {(telemetry.capture_telemetry.frame_bytes / 1024).toFixed(0)} KB</span> : null}
-                        <span style={{ color: 'var(--text-muted)' }}>• {telemetry.capture_telemetry?.display_name || 'MB16AMTR'}</span>
+                        {cap?.cache_hit && <span style={{ fontSize: '8.5px', color: 'var(--color-primary)', background: 'var(--color-primary-soft)', padding: '0 4px', borderRadius: '3px' }}>Cache</span>}
+                        {cap?.frame_bytes ? <span style={{ color: 'var(--text-muted)' }}>• {(cap.frame_bytes / 1024).toFixed(0)} KB</span> : null}
+                        <span style={{ color: 'var(--text-muted)' }}>• {cap?.display_name || 'MB16AMTR'}</span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={handleTriggerNode3}
-                        disabled={isGrabbingNode3}
-                        style={{ background: 'transparent', border: 'none', color: 'var(--color-primary)', fontWeight: 600, cursor: isGrabbingNode3 ? 'wait' : 'pointer', display: 'flex', alignItems: 'center', gap: '3px', padding: '1px 4px' }}
-                      >
+                      <button type="button" onClick={handleTriggerNode3} disabled={isGrabbingNode3} className="tt-node3-grab-btn" style={{ cursor: isGrabbingNode3 ? 'wait' : 'pointer' }}>
                         <Play size={9} />
                         <span>{isGrabbingNode3 ? 'Grabbing...' : 'Grab'}</span>
                       </button>
                     </div>
                   </div>
                 )}
+
                 <div className="telemetry-tiles-grid">
                   <div className="telemetry-tile"><span className="tile-label">STATUS</span><span className="tile-value" style={{ color: phaseStyle.text, fontSize: '11px' }}>{telemetry.status_message || 'Matrix Capture Studio ready'}</span></div>
                   <div className="telemetry-tile"><span className="tile-label">VERIFIED LINES</span><span className="tile-value text-primary">{documentSummary.total_lines}{documentSummary.issue_count > 0 && <span className="tile-sub text-warning" style={{ marginLeft: '4px' }}>({documentSummary.issue_count} issues)</span>}</span></div>
@@ -879,19 +784,19 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                       <span>Node 3 Screen Capture Subsystem</span>
                     </span>
                     <span style={{ fontSize: '10px', color: 'var(--color-primary)', fontFamily: 'var(--font-mono)' }}>
-                      {telemetry.capture_telemetry?.last_latency_ms || 0}ms &middot; {telemetry.capture_telemetry?.total_captures || 0} grabs
+                      {cap?.last_latency_ms || 0}ms &middot; {cap?.total_captures || 0} grabs
                     </span>
                   </summary>
                   <div className="ui-disclosure-body" style={{ display: 'flex', flexDirection: 'column', gap: '5px' }}>
                     {[
                       ['Capture Engine:', 'Direct SurfaceFlinger / ADB screencap', 'val font-mono'],
-                      ['Last Screen Grab RTT:', `${telemetry.capture_telemetry?.last_latency_ms || 0}ms`, 'val highlight font-mono'],
-                      ['Target Display ID:', String(telemetry.capture_telemetry?.display_id || 'External Desktop'), 'val font-mono'],
-                      ['Display Friendly Name:', telemetry.capture_telemetry?.display_name || 'MB16AMTR', 'val'],
-                      ['Frame Payload Size:', telemetry.capture_telemetry?.frame_bytes ? `${(telemetry.capture_telemetry.frame_bytes / 1024).toFixed(1)} KB` : '0 KB', 'val font-mono'],
-                      ['Frame Resolution:', telemetry.capture_telemetry?.resolution || '1920x1080', 'val font-mono'],
-                      ['Hot Cache Reused:', telemetry.capture_telemetry?.cache_hit ? 'Yes (<60ms)' : 'No (Fresh HW Grab)', 'val font-mono'],
-                      ['Total Node 3 Captures:', String(telemetry.capture_telemetry?.total_captures || 0), 'val font-mono'],
+                      ['Last Screen Grab RTT:', `${cap?.last_latency_ms || 0}ms`, 'val highlight font-mono'],
+                      ['Target Display ID:', String(cap?.display_id || 'External Desktop'), 'val font-mono'],
+                      ['Display Friendly Name:', cap?.display_name || 'MB16AMTR', 'val'],
+                      ['Frame Payload Size:', cap?.frame_bytes ? `${(cap.frame_bytes / 1024).toFixed(1)} KB` : '0 KB', 'val font-mono'],
+                      ['Frame Resolution:', cap?.resolution || '1920x1080', 'val font-mono'],
+                      ['Hot Cache Reused:', cap?.cache_hit ? 'Yes (<60ms)' : 'No (Fresh HW Grab)', 'val font-mono'],
+                      ['Total Node 3 Captures:', String(cap?.total_captures || 0), 'val font-mono'],
                     ].map(([lbl, val, cls]) => (
                       <div key={lbl} className="pacer-detail-row"><span className="lbl">{lbl}</span><span className={cls}>{val}</span></div>
                     ))}
@@ -918,12 +823,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
 
             {activeTab === 'events' && (
               <div className="toaster-tab-content events-tab">
-                <div
-                  className="events-log-container"
-                  ref={logContainerRef}
-                  onScroll={handleLogScroll}
-                  style={{ position: 'relative' }}
-                >
+                <div className="events-log-container" ref={logContainerRef} onScroll={handleLogScroll} style={{ position: 'relative' }}>
                   {filteredEventsLog.length === 0 ? (
                     <div className="events-empty">
                       {currentDag !== 'all' ? `No telemetry events for ${currentDag === 'initialize' ? 'DAG 1 (Initialize)' : 'DAG 2 (Capture)'} yet.` : 'No telemetry events recorded yet.'}
@@ -940,12 +840,7 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
                   <div ref={logEndRef} />
 
                   {isUserScrolledUp && (
-                    <button
-                      type="button"
-                      className="events-scroll-latest-pill"
-                      onClick={scrollToLatest}
-                      title="Jump to latest telemetry events"
-                    >
+                    <button type="button" className="events-scroll-latest-pill" onClick={scrollToLatest} title="Jump to latest telemetry events">
                       <ArrowDownCircle size={12} />
                       <span>Scroll to latest ({filteredEventsLog.length})</span>
                     </button>
@@ -959,4 +854,3 @@ export const TelemetryToaster: React.FC<TelemetryToasterProps> = ({
     </div>
   );
 };
-

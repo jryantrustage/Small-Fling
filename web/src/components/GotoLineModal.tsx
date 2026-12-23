@@ -3,6 +3,7 @@ import { Smartphone, ChevronDown, Check, Loader2, Monitor, Keyboard, ArrowRight,
 import { Modal } from '../ConfirmModal';
 import type { DeviceInfoData, AlignmentData } from '../types';
 import { LiveResponsiveViewport } from './LiveResponsiveViewport';
+import { WirelessAdbPanel } from './device/WirelessAdbPanel';
 
 interface Props {
   isOpen: boolean;
@@ -87,13 +88,14 @@ export const GotoLineModal: React.FC<Props> = ({
               </div>
 
               <div className="dropdown-section-title" style={{ marginTop: '6px' }}>CONNECT ADB BY IP</div>
-              <div className="connect-ip-row">
-                <input type="text" className="connect-ip-input" placeholder="192.168.86.xx:5555" value={ipInput} onChange={(e) => setIpInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') onConnectAdbIp(ipInput); }} />
-                <button type="button" className="btn btn-primary btn-sm" onClick={() => onConnectAdbIp(ipInput)} disabled={isConnectingIp || !ipInput.trim()}>
-                  {isConnectingIp ? <Loader2 size={10} className="spin" /> : 'Connect'}
-                </button>
-              </div>
-              {connectStatusMsg && <div style={{ fontSize: '10px', color: connectStatusMsg.includes('✔') ? 'var(--color-primary)' : 'var(--color-danger)', marginTop: '2px' }}>{connectStatusMsg}</div>}
+              <WirelessAdbPanel
+                variant="compact"
+                connectIp={ipInput}
+                onConnectIpChange={setIpInput}
+                onConnect={() => onConnectAdbIp(ipInput)}
+                isConnecting={isConnectingIp}
+                connectStatusMsg={connectStatusMsg}
+              />
 
               <div className="dropdown-section-title" style={{ marginTop: '6px' }}>PROFILE CALIBRATION</div>
               <div className="profile-pills-row">

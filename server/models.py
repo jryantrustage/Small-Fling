@@ -1,39 +1,7 @@
 from pydantic import BaseModel
 from typing import Optional, Dict, Any, List
 
-class ProjectCreateRequest(BaseModel):
-    name: str
-    description: Optional[str] = ""
-    target_total_lines: Optional[int] = 0
-    device_model: Optional[str] = None
-    device_name: Optional[str] = None
-    device_serial: Optional[str] = None
-    target_dpi: Optional[int] = None
-    display_width: Optional[int] = None
-    display_height: Optional[int] = None
-    display_id: Optional[int] = None
-    lines_per_page: Optional[int] = None
-    step_size: Optional[int] = None
-    scroll_padding_lines: Optional[int] = 4
-    arrow_count_init: Optional[int] = None
-    arrow_count_step: Optional[int] = None
-    settle_delay_ms: Optional[int] = None
-    lock_device: Optional[bool] = False
-    hid_config: Optional[Dict[str, Any]] = None
-    bundle_id: Optional[str] = None
-    bundle_name: Optional[str] = None
-    part_number: Optional[int] = None
-    total_parts: Optional[int] = None
-    part_file_name: Optional[str] = None
-    tech_stack_folder: Optional[str] = None
-    stack_part_number: Optional[int] = None
-    stack_total_parts: Optional[int] = None
-    category_folder: Optional[str] = None
-
-class ProjectDeviceSettingsRequest(BaseModel):
-    device_model: Optional[str] = None
-    device_name: Optional[str] = None
-    device_serial: Optional[str] = None
+class DeviceSettingsBase(BaseModel):
     target_dpi: Optional[int] = None
     display_width: Optional[int] = None
     display_height: Optional[int] = None
@@ -44,10 +12,31 @@ class ProjectDeviceSettingsRequest(BaseModel):
     arrow_count_init: Optional[int] = None
     arrow_count_step: Optional[int] = None
     settle_delay_ms: Optional[int] = None
-    lock_device: Optional[bool] = None
     hid_config: Optional[Dict[str, Any]] = None
 
-class DeviceProfileRequest(BaseModel):
+class ProjectDeviceSettingsRequest(DeviceSettingsBase):
+    device_model: Optional[str] = None
+    device_name: Optional[str] = None
+    device_serial: Optional[str] = None
+    lock_device: Optional[bool] = None
+
+class ProjectCreateRequest(ProjectDeviceSettingsRequest):
+    name: str
+    description: Optional[str] = ""
+    target_total_lines: Optional[int] = 0
+    scroll_padding_lines: Optional[int] = 4
+    lock_device: Optional[bool] = False
+    bundle_id: Optional[str] = None
+    bundle_name: Optional[str] = None
+    part_number: Optional[int] = None
+    total_parts: Optional[int] = None
+    part_file_name: Optional[str] = None
+    tech_stack_folder: Optional[str] = None
+    stack_part_number: Optional[int] = None
+    stack_total_parts: Optional[int] = None
+    category_folder: Optional[str] = None
+
+class DeviceProfileRequest(DeviceSettingsBase):
     id: Optional[str] = None
     name: str
     display_name: Optional[str] = None
@@ -64,23 +53,11 @@ class DeviceProfileRequest(BaseModel):
     arrow_count_init: Optional[int] = 56
     arrow_count_step: Optional[int] = 28
     settle_delay_ms: Optional[int] = 50
-    hid_config: Optional[Dict[str, Any]] = None
     is_active: Optional[bool] = False
 
-class ApplyCharacteristicsRequest(BaseModel):
+class ApplyCharacteristicsRequest(DeviceSettingsBase):
     serial: Optional[str] = None
-    target_dpi: Optional[int] = None
-    display_id: Optional[int] = None
-    display_width: Optional[int] = None
-    display_height: Optional[int] = None
     device_model: Optional[str] = None
-    lines_per_page: Optional[int] = None
-    step_size: Optional[int] = None
-    scroll_padding_lines: Optional[int] = None
-    arrow_count_init: Optional[int] = None
-    arrow_count_step: Optional[int] = None
-    settle_delay_ms: Optional[int] = None
-    hid_config: Optional[Dict[str, Any]] = None
 
 class FramePositionRequest(BaseModel):
     custom_offset_y: float
@@ -151,13 +128,6 @@ class DeviceFallbackPolicyRequest(BaseModel):
 class AdbCommandRequest(BaseModel):
     command: str
     serial: Optional[str] = None
-
-class AdbConnectRequest(BaseModel):
-    address: str
-
-class AdbPairRequest(BaseModel):
-    address: str
-    code: str
 
 class AdvancePageRequest(BaseModel):
     key: Optional[str] = "down"

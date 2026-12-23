@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import base64
 import concurrent.futures
-import difflib
 import gc
 import json
 import os

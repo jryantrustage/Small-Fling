@@ -11,7 +11,6 @@ from typing import List, Dict, Any, Optional
 
 from observation_actions.base_action import (
     ObservationContext,
-    ObservationVerdict,
     WorkaroundResult,
     ObservationActionPlugin,
 )

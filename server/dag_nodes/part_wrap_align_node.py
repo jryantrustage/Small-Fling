@@ -73,10 +73,8 @@ def enrich_frames_with_wrap_telemetry(
 
     last_gutter_line = 0
     cumulative_pd = 0
-    cur_wrap_parent = 0
-    cur_wrap_subpage = 0
-    cur_wrap_pd = 0
-    cur_wrap_vrows = 0
+    per_parent_wrap_count: Dict[int, int] = {}
+    per_parent_vrows: Dict[int, int] = {}
     prev_top_bot: Optional[Tuple[int, int]] = None
 
     for idx, f in enumerate(frames):
@@ -109,10 +107,6 @@ def enrich_frames_with_wrap_telemetry(
                 last_gutter_line = bot_ln
             elif top_ln > 0 and (tgt <= 0 or top_ln <= tgt):
                 last_gutter_line = top_ln
-            cur_wrap_parent = 0
-            cur_wrap_subpage = 0
-            cur_wrap_pd = 0
-            cur_wrap_vrows = 0
             f["wrap_telemetry"] = None
             prev_top_bot = (top_ln, bot_ln)
             continue
@@ -126,20 +120,16 @@ def enrich_frames_with_wrap_telemetry(
         )
         line_was_clamped = bool(tgt > 0 and raw_parent > tgt)
 
-        if cur_wrap_parent != clamped_parent:
-            cur_wrap_parent = clamped_parent
-            cur_wrap_subpage = 1
-            cur_wrap_pd = 1
-            cur_wrap_vrows = default_visual_rows_per_pd
-        else:
-            cur_wrap_subpage += 1
-            cur_wrap_pd += 1
-            cur_wrap_vrows += default_visual_rows_per_pd
-
-        eff_subpage = int((existing_wt or {}).get("wrap_subpage") or cur_wrap_subpage)
-        eff_pd_parent = int((existing_wt or {}).get("pd_from_parent") or cur_wrap_pd)
+        # Track per-parent continuation count monotonically so a 1-frame transient gutter blip
+        # inside a 500+ page wrapped line (like Part 7 Line 631) never resets PD back to 1!
+        next_subpage = per_parent_wrap_count.get(clamped_parent, 0) + 1
+        next_vrows = per_parent_vrows.get(clamped_parent, 0) + default_visual_rows_per_pd
+        eff_subpage = int((existing_wt or {}).get("wrap_subpage") or next_subpage)
+        eff_pd_parent = int((existing_wt or {}).get("pd_from_parent") or eff_subpage)
         eff_pd_top = int((existing_wt or {}).get("pd_from_top") or cumulative_pd or eff_pd_parent)
-        eff_vrows = int((existing_wt or {}).get("visual_rows_from_parent") or cur_wrap_vrows)
+        eff_vrows = int((existing_wt or {}).get("visual_rows_from_parent") or next_vrows)
+        per_parent_wrap_count[clamped_parent] = max(next_subpage, eff_subpage)
+        per_parent_vrows[clamped_parent] = max(next_vrows, eff_vrows)
         eff_step_unit = str((existing_wt or {}).get("step_unit") or "PD")
         eff_overlap_up = int((existing_wt or {}).get("overlap_up_arrows") if (existing_wt and existing_wt.get("overlap_up_arrows") is not None) else default_overlap_up_arrows)
         est_chars = int((existing_wt or {}).get("est_chars_offset") or (eff_subpage * avg_chars_per_wrap_page))

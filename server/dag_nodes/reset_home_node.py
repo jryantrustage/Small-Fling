@@ -4,13 +4,11 @@ Returns to Line 1 via Ctrl+Home, verifies line 1 in gutter, and pins caret to bo
 """
 
 import asyncio
-from typing import Dict, Any, Optional
-from pathlib import Path
 from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
 from services.adb_service import (
     get_active_adb_serial, detect_external_display_id, send_hid_keycombination,
-    capture_external_screenshot, dismiss_keyboard, run_adb_shell,
-    fetch_current_display_dpi_factor, get_display_dimensions, DEVICE_PROFILES,
+    capture_external_screenshot, dismiss_keyboard,
+    fetch_current_display_dpi_factor, DEVICE_PROFILES,
     current_device_model
 )
 from services import state

@@ -9,14 +9,12 @@ import base64
 import hashlib
 import json
 import re
-import subprocess
 import threading
 import time
 import cv2
 import numpy as np
 import requests
-from typing import Dict, Any, Optional, Tuple
-from pathlib import Path
+from typing import Dict, Any, Optional, Tuple, Union
 import config
 from services.adb_service import (
     run_adb_shell, get_active_adb_serial, detect_external_display_id,
@@ -31,6 +29,29 @@ _VQA_CACHE_LOCK = threading.Lock()
 _VQA_VIEWPORT_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
 _VQA_VIEWPORT_CACHE_TTL_S = 30.0
 _OLLAMA_BACKOFF_UNTIL = 0.0
+_MARKDOWN_VIEW_PROMPT = (
+    "Look at this screen capture. Is the markdown document viewer currently open "
+    "and visible, or has it navigated away to a list, blank pane, or directory?\n"
+    'Answer with a single JSON object: {"markdown_open": true|false}'
+)
+
+
+def _parse_vlm_json(raw: str) -> Dict[str, Any]:
+    """Parses a JSON object from a VLM text response, falling back to regex extraction."""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        m = re.search(r"\{.*\}", raw, re.DOTALL)
+        if m:
+            try:
+                parsed = json.loads(m.group(0))
+                return parsed if isinstance(parsed, dict) else {}
+            except Exception:
+                pass
+    return {}
 
 
 def _visual_frame_fingerprint(image_bytes: bytes) -> str:
@@ -48,7 +69,7 @@ def _visual_frame_fingerprint(image_bytes: bytes) -> str:
 
 
 def query_visual_model(
-    image_bytes: bytes,
+    image_bytes: Union[bytes, str],
     prompt: str,
     model: Optional[str] = None,
     max_tokens: int = 50,
@@ -60,7 +81,7 @@ def query_visual_model(
     if time.monotonic() < _OLLAMA_BACKOFF_UNTIL:
         return ""
     model_name = model or config.OLLAMA_VISION_MODEL or "minicpm-v"
-    raw_b64 = base64.b64encode(image_bytes).decode("utf-8")
+    raw_b64 = image_bytes if isinstance(image_bytes, str) else base64.b64encode(image_bytes).decode("utf-8")
     base64_frame = optimize_frame_for_vlm(raw_b64, max_dim=768)
     payload = {
         "model": model_name,
@@ -110,38 +131,24 @@ def is_markdown_view_active(base64_frame: str, model: Optional[str] = None) -> b
     the markdown editor/viewer before issuing scroll keystrokes.
     """
     model_name = model or config.OLLAMA_VISION_MODEL or "minicpm-v:latest"
-    prompt = (
-        "Look at this screen capture. Is the markdown document viewer currently open "
-        "and visible, or has it navigated away to a list, blank pane, or directory?\n"
-        "Answer with a single JSON object: {\"markdown_open\": true|false}"
+    raw_resp = query_visual_model(
+        base64_frame,
+        _MARKDOWN_VIEW_PROMPT,
+        model=model_name,
+        max_tokens=50,
+        format_type="json",
+        timeout_s=20.0,
     )
-    vlm_frame = optimize_frame_for_vlm(base64_frame)
-    payload = {
-        "model": model_name,  # or paligemma2
-        "prompt": prompt,
-        "images": [vlm_frame],
-        "format": "json",
-        "stream": False,
-        "options": {
-            "temperature": 0.0,
-            "num_predict": 50
-        }
-    }
-    try:
-        res = requests.post(OLLAMA_API, json=payload, timeout=20.0).json()
-        raw_resp = res.get("response", "{}").strip()
-        try:
-            data = json.loads(raw_resp)
-            return bool(data.get("markdown_open", data.get("is_viewer_active", False)))
-        except Exception:
-            # PaliGemma direct token response fallback (e.g. "yes", "true")
-            lowered = raw_resp.lower()
-            if "false" in lowered or "no" in lowered:
-                return False
-            return any(w in lowered for w in ("true", "yes", "open", "viewer"))
-    except Exception as e:
-        print(f"[is_markdown_view_active] Query error on {model_name}: {e}")
+    if not raw_resp:
         return False
+    data = _parse_vlm_json(raw_resp)
+    if data:
+        return bool(data.get("markdown_open", data.get("is_viewer_active", False)))
+    # PaliGemma direct token response fallback (e.g. "yes", "true")
+    lowered = raw_resp.lower()
+    if "false" in lowered or "no" in lowered:
+        return False
+    return any(w in lowered for w in ("true", "yes", "open", "viewer"))
 
 
 def classify_editor_viewport(image_bytes: bytes, model: Optional[str] = None) -> Dict[str, Any]:
@@ -157,25 +164,8 @@ def classify_editor_viewport(image_bytes: bytes, model: Optional[str] = None) ->
         if hit and (now_m - hit[0] < _VQA_VIEWPORT_CACHE_TTL_S):
             return dict(hit[1])
 
-    prompt = (
-        "Look at this screen capture. Is the markdown document viewer currently open "
-        "and visible, or has it navigated away to a list, blank pane, or directory?\n"
-        "Answer with a single JSON object: {\"markdown_open\": true|false}"
-    )
-    raw = query_visual_model(image_bytes, prompt, model=model, max_tokens=50, format_type="json", timeout_s=6.0)
-
-    # Parse structured JSON response
-    parsed: Dict[str, Any] = {}
-    if raw:
-        try:
-            parsed = json.loads(raw)
-        except Exception:
-            m = re.search(r"\{.*\}", raw, re.DOTALL)
-            if m:
-                try:
-                    parsed = json.loads(m.group(0))
-                except Exception:
-                    pass
+    raw = query_visual_model(image_bytes, _MARKDOWN_VIEW_PROMPT, model=model, max_tokens=50, format_type="json", timeout_s=6.0)
+    parsed = _parse_vlm_json(raw)
 
     is_viewer = parsed.get("markdown_open", parsed.get("is_viewer_active"))
     state_label = parsed.get("viewport_state", "unknown")
@@ -206,62 +196,6 @@ def classify_editor_viewport(image_bytes: bytes, model: Optional[str] = None) ->
             oldest_k = min(_VQA_VIEWPORT_CACHE.keys(), key=lambda k: _VQA_VIEWPORT_CACHE[k][0])
             _VQA_VIEWPORT_CACHE.pop(oldest_k, None)
     return result
-
-
-def classify_editor_modes_vlm(image_bytes: bytes, model: Optional[str] = None) -> Dict[str, Any]:
-    """
-    Evaluates whether the Teams markdown editor is in:
-    1. Dark Mode (dark background vs light mode / white background).
-    2. Edit Mode (pencil icon selected / single editor pane vs split-screen preview with duplicated text).
-    """
-    prompt = (
-        "Analyze this Microsoft Teams Markdown document screen capture:\n"
-        "1. Is the interface in Dark Mode (dark theme / background) or Light Mode (white / bright background)?\n"
-        "2. Is the editor in Edit Mode (pencil icon active, single pane) or is it in split-screen / preview mode "
-        "where text is duplicated side-by-side in two panes?\n"
-        "Answer with a single JSON object:\n"
-        "{\"dark_mode\": true|false, \"edit_mode\": true|false, \"split_screen_detected\": true|false, \"reason\": \"short description\"}"
-    )
-    raw = query_visual_model(image_bytes, prompt, model=model, max_tokens=100, format_type="json")
-    parsed: Dict[str, Any] = {}
-    if raw:
-        try:
-            parsed = json.loads(raw)
-        except Exception:
-            m = re.search(r"\{.*\}", raw, re.DOTALL)
-            if m:
-                try:
-                    parsed = json.loads(m.group(0))
-                except Exception:
-                    pass
-
-    dark_mode = parsed.get("dark_mode")
-    edit_mode = parsed.get("edit_mode")
-    split_screen = parsed.get("split_screen_detected")
-
-    if dark_mode is None and raw:
-        r_low = raw.lower()
-        if "dark_mode\": true" in r_low or "dark theme" in r_low or "dark mode" in r_low:
-            dark_mode = True
-        elif "light" in r_low:
-            dark_mode = False
-
-    if edit_mode is None and raw:
-        r_low = raw.lower()
-        if "split" in r_low or "duplicate" in r_low:
-            split_screen = True
-            edit_mode = False
-        elif "edit_mode\": true" in r_low or "pencil active" in r_low or "edit active" in r_low:
-            edit_mode = True
-
-    return {
-        "status": "success" if raw else "timeout",
-        "dark_mode": dark_mode,
-        "edit_mode": edit_mode,
-        "split_screen_detected": bool(split_screen),
-        "raw_response": raw,
-        "parsed": parsed
-    }
 
 
 async def verify_viewport_before_keystroke(serial: Optional[str] = None, image_bytes: Optional[bytes] = None) -> Tuple[bool, str, Dict[str, Any]]:

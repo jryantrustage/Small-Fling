@@ -6,8 +6,6 @@ in MarkdownToolbar and suppresses the soft keyboard.
 
 import asyncio
 from typing import Dict, Any, Tuple
-import cv2
-import numpy as np
 
 from observation_actions.base_action import (
     ObservationActionPlugin,

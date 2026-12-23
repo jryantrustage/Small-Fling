@@ -715,48 +715,6 @@ def record_dag_loop_timing(
         return loop_entry
 
 
-def record_timing_issue(
-    bundle_id: str = "",
-    bundle_name: str = "",
-    part_number: int = 1,
-    total_parts: int = 1,
-    file_name: str = "",
-    project_id: str = "",
-    process_name: str = "SYSTEM",
-    issue_summary: str = "",
-    delay_ms: int = 0,
-    actual_ms: int = 0,
-    expected_ms: int = 0,
-    severity: str = "warning",
-    category: str = "issue",
-    loop_index: Optional[int] = None,
-    node_id: Optional[str] = None,
-    optimization_hint: str = "",
-) -> Dict[str, Any]:
-    now_ms = int(time.time() * 1000)
-    with _LOCK:
-        tl = _load_or_init_timeline(bundle_id, bundle_name=bundle_name, total_parts=total_parts, now_ms=now_ms)
-        ev = _log_delay_or_issue(
-            tl=tl,
-            part_number=part_number,
-            process_name=process_name,
-            category=category,
-            severity=severity,
-            actual_ms=actual_ms or delay_ms,
-            expected_ms=expected_ms,
-            delay_ms=delay_ms,
-            issue_summary=issue_summary,
-            timestamp_ms=now_ms,
-            loop_index=loop_index,
-            node_id=node_id,
-            file_name=file_name,
-            project_id=project_id,
-            optimization_hint=optimization_hint,
-        )
-        _persist_timeline(tl)
-        return ev
-
-
 def _build_bottleneck_analysis(tl: Dict[str, Any]) -> List[Dict[str, Any]]:
     buckets: Dict[str, Dict[str, Any]] = {}
     for ev in tl.get("delay_and_issue_events") or []:

@@ -30,6 +30,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { BundleMapArtifact, BundleMapAuditReport, BundleMapFrame, BundleMapOcrLine } from '../../types';
+import { formatBytesCompact } from '../../utils/formatters';
 
 interface BundleMapInspectorWorkspaceProps {
   apiBase: string;
@@ -40,13 +41,7 @@ interface BundleMapInspectorWorkspaceProps {
   onSelectPart?: (partNumber: number, fileName: string, totalParts: number) => void;
 }
 
-function formatBytesHuman(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
-  if (bytes < 1024) return `${bytes} B`;
-  const kb = bytes / 1024;
-  if (kb < 1024) return `${kb.toFixed(1)} KB`;
-  return `${(kb / 1024).toFixed(2)} MB`;
-}
+const formatBytesHuman = formatBytesCompact;
 
 function classifyOcrLineKind(text: string): 'marker' | 'fence' | 'heading' | 'key' | 'brace' | 'plain' {
   const s = (text || '').trim();

@@ -4,6 +4,7 @@ import {
   Layers, ShieldCheck, X,
   TrendingUp, BarChart2, Edit3, Check, Play, Sparkles, AlertTriangle
 } from 'lucide-react';
+import { formatDurationSec, triggerFileDownload } from '../utils/formatters';
 
 export interface HeadlessTelemetryData {
   session_id?: string;
@@ -134,13 +135,7 @@ export const HeadlessTelemetryModal: React.FC<HeadlessTelemetryModalProps> = ({
   const isComplete = Boolean(data.total_lines_reached || data.status === 'COMPLETED' || (data.completion_percent && data.completion_percent >= 100));
   const isStopped = !isRunning && !isComplete && data.status === 'STOPPED';
 
-  const formatDuration = (sec?: number) => {
-    if (!sec || sec < 0) return '0s';
-    const m = Math.floor(sec / 60);
-    const s = Math.floor(sec % 60);
-    if (m > 0) return `${m}m ${s}s`;
-    return `${s}s`;
-  };
+  const formatDuration = formatDurationSec;
 
   const handleSaveTarget = async () => {
     const val = parseInt(customTarget, 10);
@@ -167,18 +162,11 @@ export const HeadlessTelemetryModal: React.FC<HeadlessTelemetryModalProps> = ({
   const handleDownloadMarkdown = async () => {
     setIsDownloading(true);
     try {
-      const res = await fetch(`${apiBase}/api/document/export-markdown`);
-      if (res.ok) {
-        const blob = await res.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `reproduced_Matrix_main_${Date.now()}.md`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        window.URL.revokeObjectURL(url);
-      }
+      await triggerFileDownload(
+        `${apiBase}/api/document/export-markdown`,
+        `reproduced_Matrix_main_${Date.now()}.md`,
+        { preferFallbackFilename: true }
+      );
     } catch (e) {
       console.error('Failed to download markdown', e);
     } finally {
@@ -248,19 +236,7 @@ export const HeadlessTelemetryModal: React.FC<HeadlessTelemetryModalProps> = ({
 
           {/* Status Banner */}
           {data.finish_status_message && (
-            <div
-              style={{
-                padding: '10px 14px',
-                borderRadius: '8px',
-                background: isComplete ? 'var(--color-primary-soft)' : isStopped ? 'var(--color-danger-soft)' : 'var(--color-cyan-soft)',
-                border: `1px solid ${isComplete ? 'var(--color-primary-border)' : isStopped ? 'rgba(248, 113, 113, 0.35)' : 'rgba(96, 165, 250, 0.28)'}`,
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: '12px',
-                flexWrap: 'wrap'
-              }}
-            >
+            <div className={`headless-status-banner ${isComplete ? 'complete' : isStopped ? 'stopped' : 'info'}`}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: '240px' }}>
                 {isComplete ? (
                   <CheckCircle2 size={16} color="var(--color-primary)" style={{ flexShrink: 0 }} />
@@ -364,71 +340,57 @@ export const HeadlessTelemetryModal: React.FC<HeadlessTelemetryModalProps> = ({
           </div>
 
           {/* 6-Card Telemetry Grid */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '10px' }}>
-            <div className="ui-section-card" style={{ padding: '10px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-muted)', fontSize: '10.5px', fontWeight: 600, textTransform: 'uppercase' }}>
-                <TrendingUp size={13} color="var(--color-cyan)" /> Throughput
+          <div className="headless-kpi-grid">
+            {[
+              {
+                label: 'Throughput',
+                icon: <TrendingUp size={13} color="var(--color-cyan)" />,
+                value: <>{data.lines_per_second || 0} <span className="headless-kpi-unit">ln/s</span></>,
+                sub: `${(data.lines_per_second ? Math.round(data.lines_per_second * 60) : 0).toLocaleString()} lines/min`,
+              },
+              {
+                label: 'Runtime & ETA',
+                icon: <Clock size={13} color="var(--color-warning)" />,
+                value: formatDuration(data.elapsed_seconds),
+                sub: isComplete ? 'Finished' : (etaSeconds > 0 ? `ETA ~${etaSeconds}s` : 'Calculating...'),
+              },
+              {
+                label: 'Engine Latency',
+                icon: <Zap size={13} color="var(--color-purple)" />,
+                value: <>{data.avg_ocr_latency_ms || 0} <span className="headless-kpi-unit">ms/frame</span></>,
+                sub: 'RapidOCR (Local)',
+              },
+              {
+                label: 'Frames Processed',
+                icon: <Layers size={13} color="var(--color-primary)" />,
+                value: (
+                  <>
+                    {data.frames_processed || 0}
+                    {data.total_frames_target ? <span className="headless-kpi-unit"> / {data.total_frames_target}</span> : ''}
+                  </>
+                ),
+                sub: 'Sequential alignment',
+              },
+              {
+                label: 'Continuity',
+                icon: <ShieldCheck size={13} color="var(--color-primary)" />,
+                value: <>{data.gaps_detected || 0} <span className="headless-kpi-unit">gaps</span></>,
+                valueColor: (data.gaps_detected || 0) > 0 ? 'var(--color-warning)' : 'var(--color-primary)',
+                sub: 'Sequential verification',
+              },
+              {
+                label: 'Compute Cost',
+                icon: <Cpu size={13} color="var(--color-purple)" />,
+                value: <>$0.00 <span className="headless-kpi-unit">(0 tok)</span></>,
+                sub: 'Local on-device OCR',
+              },
+            ].map((kpi) => (
+              <div key={kpi.label} className="ui-section-card headless-kpi-card">
+                <div className="headless-kpi-label">{kpi.icon} {kpi.label}</div>
+                <div className="headless-kpi-value" style={kpi.valueColor ? { color: kpi.valueColor } : undefined}>{kpi.value}</div>
+                <div className="headless-kpi-sub">{kpi.sub}</div>
               </div>
-              <div style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-main)', marginTop: '5px', fontFamily: 'var(--font-mono)' }}>
-                {data.lines_per_second || 0} <span style={{ fontSize: '11px', fontWeight: 400, color: 'var(--text-muted)' }}>ln/s</span>
-              </div>
-              <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                {(data.lines_per_second ? Math.round(data.lines_per_second * 60) : 0).toLocaleString()} lines/min
-              </div>
-            </div>
-
-            <div className="ui-section-card" style={{ padding: '10px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-muted)', fontSize: '10.5px', fontWeight: 600, textTransform: 'uppercase' }}>
-                <Clock size={13} color="var(--color-warning)" /> Runtime &amp; ETA
-              </div>
-              <div style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-main)', marginTop: '5px', fontFamily: 'var(--font-mono)' }}>
-                {formatDuration(data.elapsed_seconds)}
-              </div>
-              <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>
-                {isComplete ? 'Finished' : (etaSeconds > 0 ? `ETA ~${etaSeconds}s` : 'Calculating...')}
-              </div>
-            </div>
-
-            <div className="ui-section-card" style={{ padding: '10px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-muted)', fontSize: '10.5px', fontWeight: 600, textTransform: 'uppercase' }}>
-                <Zap size={13} color="var(--color-purple)" /> Engine Latency
-              </div>
-              <div style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-main)', marginTop: '5px', fontFamily: 'var(--font-mono)' }}>
-                {data.avg_ocr_latency_ms || 0} <span style={{ fontSize: '11px', fontWeight: 400, color: 'var(--text-muted)' }}>ms/frame</span>
-              </div>
-              <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>RapidOCR (Local)</div>
-            </div>
-
-            <div className="ui-section-card" style={{ padding: '10px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-muted)', fontSize: '10.5px', fontWeight: 600, textTransform: 'uppercase' }}>
-                <Layers size={13} color="var(--color-primary)" /> Frames Processed
-              </div>
-              <div style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-main)', marginTop: '5px', fontFamily: 'var(--font-mono)' }}>
-                {data.frames_processed || 0}
-                {data.total_frames_target ? <span style={{ fontSize: '11px', fontWeight: 400, color: 'var(--text-muted)' }}> / {data.total_frames_target}</span> : ''}
-              </div>
-              <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>Sequential alignment</div>
-            </div>
-
-            <div className="ui-section-card" style={{ padding: '10px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-muted)', fontSize: '10.5px', fontWeight: 600, textTransform: 'uppercase' }}>
-                <ShieldCheck size={13} color="var(--color-primary)" /> Continuity
-              </div>
-              <div style={{ fontSize: '17px', fontWeight: 700, color: (data.gaps_detected || 0) > 0 ? 'var(--color-warning)' : 'var(--color-primary)', marginTop: '5px', fontFamily: 'var(--font-mono)' }}>
-                {data.gaps_detected || 0} <span style={{ fontSize: '11px', fontWeight: 400, color: 'var(--text-muted)' }}>gaps</span>
-              </div>
-              <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>Sequential verification</div>
-            </div>
-
-            <div className="ui-section-card" style={{ padding: '10px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--text-muted)', fontSize: '10.5px', fontWeight: 600, textTransform: 'uppercase' }}>
-                <Cpu size={13} color="var(--color-purple)" /> Compute Cost
-              </div>
-              <div style={{ fontSize: '17px', fontWeight: 700, color: 'var(--text-main)', marginTop: '5px', fontFamily: 'var(--font-mono)' }}>
-                $0.00 <span style={{ fontSize: '11px', fontWeight: 400, color: 'var(--text-muted)' }}>(0 tok)</span>
-              </div>
-              <div style={{ fontSize: '10.5px', color: 'var(--text-muted)', marginTop: '2px' }}>Local on-device OCR</div>
-            </div>
+            ))}
           </div>
 
           {/* Collapsible Bundle/CODESCAN Metadata */}

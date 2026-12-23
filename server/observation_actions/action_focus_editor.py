@@ -6,7 +6,6 @@ the physical keyboard assistant overlay out of the content area into the appbar,
 and taps the editor canvas to re-establish text focus.
 """
 
-import asyncio
 from typing import Dict, Any, Tuple
 from observation_actions.base_action import (
     ObservationActionPlugin,
