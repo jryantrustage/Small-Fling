@@ -111,6 +111,7 @@
                 <action android:name="com.matrixcapture.app.action.UPDATE_OVERLAY_STATUS" />
                 <action android:name="com.matrixcapture.app.action.PIPELINE_STALL_ALERT" />
                 <action android:name="com.matrixcapture.app.action.PIPELINE_RECOVERED" />
+                <action android:name="com.matrixcapture.app.action.PIPELINE_STATUS_UPDATE" />
             </intent-filter>
         </receiver>
 

@@ -1137,6 +1137,39 @@ async def trigger_secondary_test_alert(req: Request):
     return {**res, "monitor": dms.get_monitor_status_snapshot()}
 
 
+@router.post("/api/monitor/send-status")
+async def push_secondary_status_update(req: Request):
+    from services import device_monitor_service as dms
+    data = {}
+    try:
+        data = await req.json()
+    except Exception:
+        pass
+    await dms.resolve_primary_and_secondary_devices()
+    ev = dms.evaluate_data_driven_progress()
+    kind = str(data.get("event_kind") or "status_test")
+    if kind == "recovered":
+        res = await dms.send_recovery_clear_to_secondary(
+            ev,
+            secondary_serial=data.get("serial") or None,
+            resolution_summary=str(data.get("resolution_summary") or "") or None,
+            original_root_cause=str(data.get("original_root_cause") or "") or None,
+        )
+    else:
+        res = await dms.send_status_update_to_secondary(
+            ev,
+            secondary_serial=data.get("serial") or None,
+            event_kind=kind,
+            title=str(data.get("title") or ""),
+            message=str(data.get("message") or ""),
+            issue_detail=str(data.get("issue_detail") or ""),
+            resolution_detail=str(data.get("resolution_detail") or ""),
+            alert_user=bool(data.get("alert_user", True)),
+            force=True,
+        )
+    return {**res, "monitor": dms.get_monitor_status_snapshot()}
+
+
 @router.post("/api/monitor/push-overlay")
 async def push_primary_overlay_now(req: Request):
     from services import device_monitor_service as dms

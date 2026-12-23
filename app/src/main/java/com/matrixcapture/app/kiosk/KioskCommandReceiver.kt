@@ -70,6 +70,7 @@ class KioskCommandReceiver : BroadcastReceiver() {
 
             ACTION_UPDATE_OVERLAY_STATUS -> {
                 val autoStart = intent.getBooleanExtra("auto_start", false)
+                val resBanner = intent.getStringExtra("resolution_banner").orEmpty()
                 val monitorState = FloatingOverlayService.OverlayMonitorState(
                     projectName = intent.getStringExtra("project_name").orEmpty(),
                     partLabel = intent.getStringExtra("part_label").orEmpty(),
@@ -89,6 +90,8 @@ class KioskCommandReceiver : BroadcastReceiver() {
                     flashRed = intent.getBooleanExtra("flash_red", false),
                     stallSource = intent.getStringExtra("stall_source").orEmpty().ifBlank { "none" },
                     stallReason = intent.getStringExtra("stall_reason").orEmpty(),
+                    resolutionBanner = resBanner,
+                    resolutionBannerUntilMs = if (resBanner.isNotBlank()) System.currentTimeMillis() + 20_000L else 0L,
                     delaySeconds = intent.getIntExtra("delay_seconds", 0),
                     mapSummary = intent.getStringExtra("map_summary").orEmpty(),
                     updatedAtMs = System.currentTimeMillis()
@@ -105,6 +108,8 @@ class KioskCommandReceiver : BroadcastReceiver() {
             ACTION_PIPELINE_STALL_ALERT -> {
                 val title = intent.getStringExtra("title").orEmpty().ifBlank { "Small-Fling Pipeline Stalled" }
                 val message = intent.getStringExtra("message").orEmpty().ifBlank { "Capture or DAG process advancement delayed." }
+                val rootCause = intent.getStringExtra("root_cause").orEmpty()
+                val stage = intent.getStringExtra("stage").orEmpty()
                 val project = intent.getStringExtra("project_name").orEmpty()
                 val part = intent.getStringExtra("part_label").orEmpty()
                 val file = intent.getStringExtra("file_name").orEmpty()
@@ -116,6 +121,12 @@ class KioskCommandReceiver : BroadcastReceiver() {
 
                 val details = buildString {
                     append(message)
+                    if (rootCause.isNotBlank() && !message.contains(rootCause, ignoreCase = true)) {
+                        append("\nRoot Cause: ").append(rootCause)
+                    }
+                    if (stage.isNotBlank() && !message.contains(stage, ignoreCase = true)) {
+                        append("\nStage: ").append(stage)
+                    }
                     val metaParts = listOfNotNull(
                         project.takeIf { it.isNotBlank() }?.let { "Project: $it" },
                         part.takeIf { it.isNotBlank() }?.let { "Part: $it" },
@@ -148,9 +159,210 @@ class KioskCommandReceiver : BroadcastReceiver() {
             ACTION_PIPELINE_RECOVERED -> {
                 val nm = context.getSystemService(NotificationManager::class.java)
                 nm?.cancel(MatrixCaptureApp.NOTIFICATION_ID_STALL_ALERT)
-                FloatingOverlayService.clearStallAlert()
+
+                val project = intent.getStringExtra("project_name").orEmpty()
+                val part = intent.getStringExtra("part_label").orEmpty()
+                val file = intent.getStringExtra("file_name").orEmpty()
+                val line = intent.getStringExtra("line_label").orEmpty()
+                val dagNode = intent.getStringExtra("dag_node").orEmpty()
+                val stage = intent.getStringExtra("stage").orEmpty()
+                val status = intent.getStringExtra("status").orEmpty().ifBlank { "RUNNING" }
+                val completionPct = intent.getIntExtra("completion_pct", 0)
+                val isRunning = intent.getBooleanExtra("is_running", status == "RUNNING")
+                val mapSummary = intent.getStringExtra("map_summary").orEmpty()
+                val originalCause = intent.getStringExtra("original_root_cause").orEmpty()
+                val resolutionSummary = intent.getStringExtra("resolution_summary").orEmpty()
+                val downtimeSeconds = intent.getIntExtra("downtime_seconds", 0)
+                val notifyUser = intent.getBooleanExtra("notify_user", true)
+
+                val title = intent.getStringExtra("title").orEmpty().ifBlank {
+                    "Stall Resolved — Resuming${if (part.isNotBlank()) " ($part)" else ""}"
+                }
+                val shortMsg = intent.getStringExtra("message").orEmpty().ifBlank {
+                    resolutionSummary.ifBlank { "Process continuing on ${dagNode.ifBlank { "pipeline" }}" }
+                }
+
+                FloatingOverlayService.clearStallAlert(resolutionBanner = resolutionSummary.ifBlank { shortMsg })
+
+                if (notifyUser) {
+                    val expanded = buildString {
+                        append(shortMsg)
+                        if (originalCause.isNotBlank()) {
+                            append("\nResolved Issue: ").append(originalCause)
+                        }
+                        if (resolutionSummary.isNotBlank() && resolutionSummary != shortMsg) {
+                            append("\nResolution: ").append(resolutionSummary)
+                        }
+                        if (downtimeSeconds > 0) {
+                            append("\nStall Duration: ").append(formatShortDuration(downtimeSeconds))
+                        }
+                        val statusLine = listOfNotNull(
+                            project.takeIf { it.isNotBlank() },
+                            part.takeIf { it.isNotBlank() },
+                            dagNode.takeIf { it.isNotBlank() },
+                            line.takeIf { it.isNotBlank() }?.let { if (completionPct > 0) "$it ($completionPct%)" else it }
+                        ).joinToString(" · ")
+                        if (statusLine.isNotBlank()) {
+                            append("\nNow: ").append(statusLine)
+                        }
+                        if (file.isNotBlank()) {
+                            append("\nFile: ").append(file)
+                        }
+                        if (stage.isNotBlank()) {
+                            append("\nStage: ").append(stage)
+                        }
+                        if (mapSummary.isNotBlank()) {
+                            append("\n").append(mapSummary)
+                        }
+                    }
+                    postStatusResolutionNotification(
+                        context = context,
+                        title = title,
+                        shortMessage = shortMsg,
+                        expandedDetails = expanded,
+                        accentColor = 0xFF10B981.toInt(),
+                        iconRes = android.R.drawable.checkbox_on_background
+                    )
+                }
+
+                postLiveProcessStatusNotification(
+                    context = context,
+                    project = project,
+                    part = part,
+                    file = file,
+                    line = line,
+                    dagNode = dagNode,
+                    stage = stage,
+                    status = status,
+                    completionPct = completionPct,
+                    isRunning = isRunning,
+                    mapSummary = mapSummary,
+                    lastResolution = resolutionSummary.ifBlank { shortMsg }
+                )
+            }
+
+            ACTION_PIPELINE_STATUS_UPDATE -> {
+                val eventKind = intent.getStringExtra("event_kind").orEmpty().ifBlank { "progress" }
+                val alertUser = intent.getBooleanExtra("alert_user", false)
+                val title = intent.getStringExtra("title").orEmpty()
+                val message = intent.getStringExtra("message").orEmpty()
+                val issueDetail = intent.getStringExtra("issue_detail").orEmpty()
+                val resolutionDetail = intent.getStringExtra("resolution_detail").orEmpty()
+                val project = intent.getStringExtra("project_name").orEmpty()
+                val part = intent.getStringExtra("part_label").orEmpty()
+                val file = intent.getStringExtra("file_name").orEmpty()
+                val line = intent.getStringExtra("line_label").orEmpty()
+                val dagNode = intent.getStringExtra("dag_node").orEmpty()
+                val stage = intent.getStringExtra("stage").orEmpty()
+                val status = intent.getStringExtra("status").orEmpty().ifBlank { "RUNNING" }
+                val completionPct = intent.getIntExtra("completion_pct", 0)
+                val isRunning = intent.getBooleanExtra("is_running", status == "RUNNING")
+                val mapSummary = intent.getStringExtra("map_summary").orEmpty()
+                val lastResolution = intent.getStringExtra("last_resolution").orEmpty()
+
+                if (eventKind in setOf("issue_resolved", "resumed", "bundle_complete")) {
+                    val nm = context.getSystemService(NotificationManager::class.java)
+                    nm?.cancel(MatrixCaptureApp.NOTIFICATION_ID_STALL_ALERT)
+                    FloatingOverlayService.clearStallAlert(resolutionBanner = resolutionDetail.ifBlank { message })
+                }
+
+                if (alertUser) {
+                    val accent = when (eventKind) {
+                        "issue_resolved", "bundle_complete" -> 0xFF10B981.toInt() // Emerald
+                        "auto_recovering" -> 0xFFF59E0B.toInt() // Amber
+                        else -> 0xFF3B82F6.toInt() // Sky Blue (milestone / resumed / status_test)
+                    }
+                    val icon = when (eventKind) {
+                        "issue_resolved", "bundle_complete" -> android.R.drawable.checkbox_on_background
+                        "auto_recovering" -> android.R.drawable.ic_popup_sync
+                        else -> android.R.drawable.ic_dialog_info
+                    }
+                    val effTitle = title.ifBlank {
+                        "Small-Fling Status${if (part.isNotBlank()) " ($part)" else ""}"
+                    }
+                    val effShort = message.ifBlank {
+                        listOfNotNull(
+                            dagNode.takeIf { it.isNotBlank() },
+                            file.takeIf { it.isNotBlank() },
+                            line.takeIf { it.isNotBlank() }
+                        ).joinToString(" · ")
+                    }
+                    val expanded = buildString {
+                        append(effShort)
+                        if (issueDetail.isNotBlank() && !effShort.contains(issueDetail, ignoreCase = true)) {
+                            append("\nIssue: ").append(issueDetail)
+                        }
+                        if (resolutionDetail.isNotBlank() && !effShort.contains(resolutionDetail, ignoreCase = true)) {
+                            append("\nAction: ").append(resolutionDetail)
+                        }
+                        val meta = listOfNotNull(
+                            project.takeIf { it.isNotBlank() },
+                            part.takeIf { it.isNotBlank() },
+                            dagNode.takeIf { it.isNotBlank() },
+                            line.takeIf { it.isNotBlank() }?.let { if (completionPct > 0) "$it ($completionPct%)" else it }
+                        ).joinToString(" · ")
+                        if (meta.isNotBlank()) {
+                            append("\nStatus: ").append(meta)
+                        }
+                        if (file.isNotBlank()) {
+                            append("\nFile: ").append(file)
+                        }
+                        if (stage.isNotBlank()) {
+                            append("\nStage: ").append(stage)
+                        }
+                        if (mapSummary.isNotBlank()) {
+                            append("\n").append(mapSummary)
+                        }
+                    }
+                    postStatusResolutionNotification(
+                        context = context,
+                        title = effTitle,
+                        shortMessage = effShort,
+                        expandedDetails = expanded,
+                        accentColor = accent,
+                        iconRes = icon
+                    )
+                }
+
+                postLiveProcessStatusNotification(
+                    context = context,
+                    project = project,
+                    part = part,
+                    file = file,
+                    line = line,
+                    dagNode = dagNode,
+                    stage = stage,
+                    status = status,
+                    completionPct = completionPct,
+                    isRunning = isRunning,
+                    mapSummary = mapSummary,
+                    lastResolution = resolutionDetail.ifBlank { lastResolution }
+                )
             }
         }
+    }
+
+    private fun formatShortDuration(seconds: Int): String {
+        val sec = seconds.coerceAtLeast(0)
+        if (sec < 60) return "${sec}s"
+        val mins = sec / 60
+        val rem = sec % 60
+        if (mins < 60) return if (rem > 0) "${mins}m ${rem}s" else "${mins}m"
+        val hrs = mins / 60
+        val remM = mins % 60
+        return if (remM > 0) "${hrs}h ${remM}m" else "${hrs}h"
+    }
+
+    private fun createMainPendingIntent(context: Context, requestCode: Int): PendingIntent {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        return PendingIntent.getActivity(
+            context,
+            requestCode,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun postStallAlertNotification(
@@ -160,15 +372,7 @@ class KioskCommandReceiver : BroadcastReceiver() {
         expandedDetails: String
     ) {
         val nm = context.getSystemService(NotificationManager::class.java) ?: return
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
-        }
-        val pi = PendingIntent.getActivity(
-            context,
-            MatrixCaptureApp.NOTIFICATION_ID_STALL_ALERT,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val pi = createMainPendingIntent(context, MatrixCaptureApp.NOTIFICATION_ID_STALL_ALERT)
         val notification = NotificationCompat.Builder(context, MatrixCaptureApp.CHANNEL_ID_ALERTS)
             .setSmallIcon(android.R.drawable.stat_sys_warning)
             .setContentTitle(title)
@@ -188,6 +392,102 @@ class KioskCommandReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun postStatusResolutionNotification(
+        context: Context,
+        title: String,
+        shortMessage: String,
+        expandedDetails: String,
+        accentColor: Int,
+        iconRes: Int
+    ) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val pi = createMainPendingIntent(context, MatrixCaptureApp.NOTIFICATION_ID_RESOLUTION)
+        val notification = NotificationCompat.Builder(context, MatrixCaptureApp.CHANNEL_ID_STATUS)
+            .setSmallIcon(iconRes)
+            .setContentTitle(title)
+            .setContentText(shortMessage)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expandedDetails))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setCategory(NotificationCompat.CATEGORY_STATUS)
+            .setColor(accentColor)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        runCatching {
+            nm.notify(MatrixCaptureApp.NOTIFICATION_ID_RESOLUTION, notification)
+        }.onFailure {
+            Log.w(TAG, "Failed to post status/resolution notification: ${it.message}")
+        }
+    }
+
+    private fun postLiveProcessStatusNotification(
+        context: Context,
+        project: String,
+        part: String,
+        file: String,
+        line: String,
+        dagNode: String,
+        stage: String,
+        status: String,
+        completionPct: Int,
+        isRunning: Boolean,
+        mapSummary: String,
+        lastResolution: String
+    ) {
+        val nm = context.getSystemService(NotificationManager::class.java) ?: return
+        val pi = createMainPendingIntent(context, MatrixCaptureApp.NOTIFICATION_ID_PROCESS_STATUS)
+        val pct = completionPct.coerceIn(0, 100)
+        val header = buildString {
+            append(project.ifBlank { "Small-Fling" })
+            if (part.isNotBlank()) append(" · ").append(part)
+            if (status == "COMPLETED") {
+                append(" · Complete")
+            } else if (pct > 0) {
+                append(" · ").append(pct).append("%")
+            }
+        }
+        val summary = listOfNotNull(
+            dagNode.takeIf { it.isNotBlank() },
+            file.takeIf { it.isNotBlank() },
+            line.takeIf { it.isNotBlank() }
+        ).joinToString(" · ").ifBlank { status }
+
+        val expanded = buildString {
+            append("Status: ").append(status)
+            if (dagNode.isNotBlank()) append(" · ").append(dagNode)
+            if (file.isNotBlank()) append("\nFile: ").append(file)
+            if (line.isNotBlank()) append("\nProgress: ").append(line).append(if (pct > 0) " ($pct%)" else "")
+            if (stage.isNotBlank()) append("\nStage: ").append(stage)
+            if (lastResolution.isNotBlank()) append("\nLast Resolved: ").append(lastResolution)
+            if (mapSummary.isNotBlank()) append("\n").append(mapSummary)
+        }
+
+        val builder = NotificationCompat.Builder(context, MatrixCaptureApp.CHANNEL_ID_PROGRESS)
+            .setSmallIcon(if (status == "COMPLETED") android.R.drawable.checkbox_on_background else android.R.drawable.stat_notify_sync)
+            .setContentTitle(header)
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(expanded))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setColor(if (status == "COMPLETED") 0xFF10B981.toInt() else 0xFF22D3EE.toInt())
+            .setOnlyAlertOnce(true)
+            .setOngoing(isRunning)
+            .setAutoCancel(!isRunning)
+            .setContentIntent(pi)
+
+        if (isRunning && pct in 1..100) {
+            builder.setProgress(100, pct, false)
+        } else if (isRunning) {
+            builder.setProgress(0, 0, true)
+        }
+
+        runCatching {
+            nm.notify(MatrixCaptureApp.NOTIFICATION_ID_PROCESS_STATUS, builder.build())
+        }.onFailure {
+            Log.w(TAG, "Failed to update live process notification: ${it.message}")
+        }
+    }
+
     companion object {
         private const val TAG = "KioskCommandReceiver"
 
@@ -198,6 +498,7 @@ class KioskCommandReceiver : BroadcastReceiver() {
         const val ACTION_UPDATE_OVERLAY_STATUS = "com.matrixcapture.app.action.UPDATE_OVERLAY_STATUS"
         const val ACTION_PIPELINE_STALL_ALERT = "com.matrixcapture.app.action.PIPELINE_STALL_ALERT"
         const val ACTION_PIPELINE_RECOVERED = "com.matrixcapture.app.action.PIPELINE_RECOVERED"
+        const val ACTION_PIPELINE_STATUS_UPDATE = "com.matrixcapture.app.action.PIPELINE_STATUS_UPDATE"
 
         const val EXTRA_DISPLAY_ID = "display_id"
         const val EXTRA_PACKAGE_ID = "package_id"

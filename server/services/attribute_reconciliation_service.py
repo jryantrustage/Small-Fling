@@ -47,6 +47,7 @@ import concurrent.futures
 import difflib
 import gc
 import json
+import os
 import re
 import time
 from datetime import datetime
@@ -112,30 +113,46 @@ def _resolve_covering_frames_for_line(
     project_id: Optional[str] = None,
     line_meta_fid: str = "",
     frames_list: Optional[List[Dict[str, Any]]] = None,
+    frame_path_cache: Optional[Dict[str, Optional[Path]]] = None,
 ) -> List[Tuple[str, Path, Dict[str, Any]]]:
     """
     Returns ALL distinct source PNG frames on disk covering `ln` (ordered with the line's
     primary `frame_id` first, followed by overlapping sibling frames for cross-frame consensus).
     """
-    from services.accuracy_verifier import find_frame_image_file
-
     results: List[Tuple[str, Path, Dict[str, Any]]] = []
     seen_paths: Set[str] = set()
+    path_cache = frame_path_cache if frame_path_cache is not None else {}
 
     def _try_add(fid: str, finfo: Optional[Dict[str, Any]] = None) -> None:
         if not fid:
             return
-        img_p = find_frame_image_file(fid)
-        if (not img_p or not img_p.exists()) and isinstance(finfo, dict) and finfo.get("filename"):
-            for base_d in (getattr(state, "FRAMES_DIR", None), getattr(db, "FRAMES_DIR", None)):
-                if base_d:
-                    cand = Path(base_d) / str(finfo["filename"])
-                    if cand.exists():
-                        img_p = cand
-                        break
-        if not img_p or not img_p.exists():
+        cache_key = f"{fid}|{finfo.get('filename', '') if isinstance(finfo, dict) else ''}"
+        if cache_key in path_cache:
+            img_p = path_cache[cache_key]
+        else:
+            img_p = None
+            # Fast O(1) direct check via explicit filename before falling back to directory-scanning find_frame_image_file
+            if isinstance(finfo, dict) and finfo.get("filename"):
+                for base_d in (getattr(state, "FRAMES_DIR", None), getattr(db, "FRAMES_DIR", None)):
+                    if base_d:
+                        cand = Path(base_d) / str(finfo["filename"])
+                        if cand.exists():
+                            img_p = cand
+                            break
+            if img_p is None:
+                direct_d = getattr(state, "FRAMES_DIR", None)
+                if direct_d:
+                    cand_direct = Path(direct_d) / (fid if fid.endswith(".png") else f"{fid}.png")
+                    if cand_direct.exists():
+                        img_p = cand_direct
+            if img_p is None:
+                from services.accuracy_verifier import find_frame_image_file
+                img_p = find_frame_image_file(fid)
+            path_cache[cache_key] = img_p if (img_p and img_p.exists()) else None
+            img_p = path_cache[cache_key]
+        if not img_p:
             return
-        key = str(img_p.resolve())
+        key = os.path.normcase(os.path.abspath(str(img_p)))
         if key in seen_paths:
             return
         seen_paths.add(key)
@@ -150,9 +167,6 @@ def _resolve_covering_frames_for_line(
                 meta_obj["bounding_boxes"] = cf_mem["bounding_boxes"]
         results.append((fid, img_p, meta_obj))
 
-    if line_meta_fid:
-        _try_add(line_meta_fid, state.captured_frames.get(line_meta_fid))
-
     all_frames: List[Dict[str, Any]] = list(frames_list or [])
     if not all_frames:
         if project_id:
@@ -162,6 +176,12 @@ def _resolve_covering_frames_for_line(
                 all_frames = []
         if not all_frames and state.captured_frames:
             all_frames = list(state.captured_frames.values())
+
+    if line_meta_fid:
+        f_primary = state.captured_frames.get(line_meta_fid)
+        if f_primary is None:
+            f_primary = next((f for f in all_frames if str(f.get("frame_id") or "") == line_meta_fid), None)
+        _try_add(line_meta_fid, f_primary)
 
     for f in all_frames:
         tl = int(f.get("top_line") or 0)
@@ -971,23 +991,86 @@ def diagnose_file_suspect_lines_from_source_images(
         if anchor > 0:
             boundary_lns.update({max(1, anchor - 1), anchor, anchor + 1})
 
-    # Group all lines in span by covering source PNGs so each PNG is decoded at most once
-    line_frames_map: Dict[int, List[Tuple[str, Path, Dict[str, Any]]]] = {}
+    # Group all lines in span by covering source PNGs in O(frames + span) instead of O(span * frames)
+    line_frames_map: Dict[int, List[Tuple[str, Path, Dict[str, Any]]]] = {ln: [] for ln in range(span_lo, span_hi + 1)}
     frame_to_lns: Dict[str, Tuple[Path, Dict[str, Any], List[int]]] = {}
+    frame_path_cache: Dict[str, Optional[Path]] = {}
+    resolved_frame_entries: Dict[str, Tuple[str, Path, Dict[str, Any], str]] = {}
+
+    all_frames_src: List[Dict[str, Any]] = list(frames_list or [])
+    if not all_frames_src:
+        if project_id:
+            try:
+                all_frames_src = list(db.get_frames(project_id) or [])
+            except Exception:
+                all_frames_src = []
+        if not all_frames_src and state.captured_frames:
+            all_frames_src = list(state.captured_frames.values())
+
+    def _resolve_frame_entry(fid: str, finfo: Optional[Dict[str, Any]]) -> Optional[Tuple[str, Path, Dict[str, Any], str]]:
+        if not fid:
+            return None
+        if fid in resolved_frame_entries:
+            return resolved_frame_entries[fid]
+        cov = _resolve_covering_frames_for_line(
+            span_lo,
+            project_id=project_id,
+            line_meta_fid=fid,
+            frames_list=[finfo] if isinstance(finfo, dict) else [],
+            frame_path_cache=frame_path_cache,
+        )
+        if not cov:
+            return None
+        r_fid, r_path, r_meta = cov[0]
+        r_key = os.path.normcase(os.path.abspath(str(r_path)))
+        entry = (r_fid, r_path, r_meta, r_key)
+        resolved_frame_entries[fid] = entry
+        return entry
+
+    # 1. Index every frame overlapping [span_lo, span_hi] once
+    frames_by_id_map: Dict[str, Dict[str, Any]] = {}
+    for f in all_frames_src:
+        fid = str(f.get("frame_id") or "")
+        if fid:
+            frames_by_id_map[fid] = f
+        tl = int(f.get("top_line") or 0)
+        bl = int(f.get("bottom_line") or 0)
+        if not fid or tl <= 0 or bl < tl or bl < span_lo or tl > span_hi:
+            continue
+        ent = _resolve_frame_entry(fid, f)
+        if not ent:
+            continue
+        r_fid, r_path, r_meta, r_key = ent
+        if r_key not in frame_to_lns:
+            frame_to_lns[r_key] = (r_path, r_meta, [])
+        lo_ov = max(span_lo, tl)
+        hi_ov = min(span_hi, bl)
+        lns_bucket = frame_to_lns[r_key][2]
+        for ln in range(lo_ov, hi_ov + 1):
+            lns_bucket.append(ln)
+            line_frames_map[ln].append((r_fid, r_path, r_meta))
+
+    # 2. Ensure each line's primary `meta.frame_id` is placed first (if not already present)
     for ln in range(span_lo, span_hi + 1):
         meta = _line_val_to_meta(doc_lines_map.get(ln))
-        covering = _resolve_covering_frames_for_line(
-            ln,
-            project_id=project_id,
-            line_meta_fid=str(meta.get("frame_id") or ""),
-            frames_list=frames_list,
-        )
-        line_frames_map[ln] = covering
-        for fid, ipath, finfo in covering:
-            k = str(ipath.resolve())
-            if k not in frame_to_lns:
-                frame_to_lns[k] = (ipath, finfo, [])
-            frame_to_lns[k][2].append(ln)
+        prim_fid = str(meta.get("frame_id") or "")
+        if not prim_fid:
+            continue
+        existing_list = line_frames_map[ln]
+        if existing_list and existing_list[0][0] == prim_fid:
+            continue
+        idx_match = next((i for i, item in enumerate(existing_list) if item[0] == prim_fid), -1)
+        if idx_match > 0:
+            existing_list.insert(0, existing_list.pop(idx_match))
+            continue
+        ent = _resolve_frame_entry(prim_fid, frames_by_id_map.get(prim_fid) or state.captured_frames.get(prim_fid))
+        if ent:
+            r_fid, r_path, r_meta, r_key = ent
+            existing_list.insert(0, (r_fid, r_path, r_meta))
+            if r_key not in frame_to_lns:
+                frame_to_lns[r_key] = (r_path, r_meta, [])
+            if ln not in frame_to_lns[r_key][2]:
+                frame_to_lns[r_key][2].append(ln)
 
     visual_by_ln: Dict[int, Dict[str, Any]] = {}
     # Prioritize boundary frames (file start/end tags) first so large multi-hundred-frame files

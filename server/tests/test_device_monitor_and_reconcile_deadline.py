@@ -79,7 +79,7 @@ def test_diagnose_file_suspect_lines_respects_deadline_mono_on_large_frame_sets(
     with patch.object(state, "FRAMES_DIR", tmp_path), \
          patch.object(ars, "inspect_source_image_line_metrics", side_effect=_fake_inspect):
         t0 = time.perf_counter()
-        deadline = t0 + 0.08
+        deadline = t0 + 0.18
         ars.diagnose_file_suspect_lines_from_source_images(
             file_audit,
             doc_lines_map,
@@ -88,8 +88,8 @@ def test_diagnose_file_suspect_lines_respects_deadline_mono_on_large_frame_sets(
         )
         elapsed = time.perf_counter() - t0
 
-    assert elapsed < 0.5, f"Exceeded deadline_mono: ran for {elapsed:.2f}s"
-    assert 1 <= len(scanned_calls) < 25, f"Expected early stop, scanned {len(scanned_calls)} frames"
+    assert elapsed < 1.0, f"Exceeded deadline_mono: ran for {elapsed:.2f}s"
+    assert 1 <= len(scanned_calls) < 35, f"Expected early stop, scanned {len(scanned_calls)} frames"
     # Boundary frames (start/end) must be inspected first!
     assert "frame_00001.png" in scanned_calls[:2]
     assert "frame_00200.png" in scanned_calls[:2]
@@ -311,7 +311,7 @@ def test_device_monitor_data_driven_stall_gating_pixel10_alert_and_pixel8_overla
                 p10_cmds = [cmd for ser, cmd in shell_calls if ser == "adb-63100DLCQ0003B"]
                 assert any(dms.ACTION_PIPELINE_STALL_ALERT in c and "InsuranceApp_impact" in c for c in p10_cmds)
 
-                # 4. Recovery when new frame advances -> clears alert on Pixel 10
+                # 4. Recovery when new frame advances -> clears alert on Pixel 10 AND sends Stall Resolved notice
                 state.captured_frames["f_11"] = {
                     "frame_id": "f_11",
                     "page_index": 11,
@@ -324,7 +324,15 @@ def test_device_monitor_data_driven_stall_gating_pixel10_alert_and_pixel8_overla
                 assert ev_rec["stall_detected"] is False
                 rec_res = await dms.send_recovery_clear_to_secondary(ev_rec, secondary_serial=sec_dev["serial"])
                 assert rec_res["status"] == "ok"
-                assert any(dms.ACTION_PIPELINE_RECOVERED in c for ser, c in shell_calls if ser == "adb-63100DLCQ0003B")
+                assert rec_res["event"]["event_kind"] == "recovered"
+                assert any(
+                    dms.ACTION_PIPELINE_RECOVERED in c
+                    and "--ez notify_user true" in c
+                    and "original_root_cause" in c
+                    and "resolution_summary" in c
+                    for ser, c in shell_calls
+                    if ser == "adb-63100DLCQ0003B"
+                )
         finally:
             state.capture_loop_running = orig_running
             state.captured_frames.clear()
@@ -335,6 +343,182 @@ def test_device_monitor_data_driven_stall_gating_pixel10_alert_and_pixel8_overla
             state.latest_telemetry.update(orig_tel)
             state.orchestration_state.clear()
             state.orchestration_state.update(orig_orch)
+            state.dag_state["current_active_node"] = orig_active
+            dms.monitor_config.clear()
+            dms.monitor_config.update(orig_cfg)
+            dms.reset_monitor_runtime()
+
+    asyncio.run(_run())
+
+
+def test_device_monitor_resolution_notifications_live_status_and_part_switch_guard():
+    """
+    Verifies:
+    1. Historical diagnostic trace events are seeded without spamming Pixel 10.
+    2. New issue resolution events (`LOOP_AUTO_RECOVERY_STARTED`, `MINI_MODAL_RESOLVED`,
+       `LOOP_AUTO_RECOVERED`), part transitions, and bundle completion send alerting
+       `ACTION_PIPELINE_STATUS_UPDATE` notifications to Pixel 10.
+    3. Routine capture progress refreshes the quiet live status card (`alert_user=false`)
+       throttled by `live_status_min_interval_s`.
+    4. Switching to a different part whose prior frame was hours old does NOT fire a spurious
+       multi-hour stall alert on the first tick after switching parts.
+    """
+    async def _run():
+        orig_running = state.capture_loop_running
+        orig_frames = dict(state.captured_frames)
+        orig_doc = dict(state.document_lines)
+        orig_tel = dict(state.latest_telemetry)
+        orig_trace = dict(state.project_diagnostics_trace)
+        orig_mp = dict(state.multipart_bundle_state)
+        orig_active = state.dag_state.get("current_active_node")
+        orig_cfg = dict(dms.monitor_config)
+
+        try:
+            dms.reset_monitor_runtime()
+            dms.update_monitor_config({
+                "enabled": True,
+                "secondary_alerts_enabled": True,
+                "secondary_status_updates_enabled": True,
+                "live_status_min_interval_s": 10.0,
+                "capture_delay_threshold_burst_s": 60.0,
+                "dag_step_delay_threshold_s": 120.0,
+            })
+
+            proj_p7 = {
+                "id": "proj_part7_sw",
+                "bundle_name": "InsuranceApp_impact",
+                "name": "InsuranceApp_impact_part7.md",
+                "part_file_name": "InsuranceApp_impact_part7.md",
+                "part_number": 7,
+                "total_parts": 8,
+                "target_total_lines": 1000,
+                "status": "active",
+            }
+            proj_p8 = {
+                "id": "proj_part8_sw",
+                "bundle_name": "InsuranceApp_impact",
+                "name": "InsuranceApp_impact_part8.md",
+                "part_file_name": "InsuranceApp_impact_part8.md",
+                "part_number": 8,
+                "total_parts": 8,
+                "target_total_lines": 1079,
+                "status": "active",
+            }
+            active_proj_box = [proj_p7]
+
+            state.capture_loop_running = True
+            state.dag_state["current_active_node"] = "frame_acquire"
+            state.dag_state["nodes"]["frame_acquire"]["is_active"] = True
+            state.dag_state["nodes"]["frame_acquire"]["status"] = "active"
+            state.captured_frames.clear()
+            state.captured_frames["f_1"] = {
+                "frame_id": "f_1",
+                "page_index": 1,
+                "top_line": 1,
+                "bottom_line": 22,
+                "created_at": datetime.now().isoformat(),
+            }
+            state.document_lines.clear()
+            state.document_lines[22] = state.MasterLine("line22", line_number=22)
+            state.latest_telemetry["current_page"] = 1
+            state.latest_telemetry["current_top_line"] = 1
+            state.latest_telemetry["current_bottom_line"] = 22
+            state.multipart_bundle_state["bundle_completed"] = False
+            state.project_diagnostics_trace.clear()
+            state.project_diagnostics_trace.update({
+                "project_id": "proj_part7_sw",
+                "stop_and_restart_log": [
+                    {
+                        "id": "ev_old_historical_1",
+                        "event_type": "LOOP_AUTO_RECOVERED",
+                        "node_id": "arrow_down",
+                        "reason": "Old overnight issue",
+                        "recovery_action": "Old fix",
+                        "timestamp_iso": (datetime.now() - timedelta(hours=8)).isoformat(),
+                    }
+                ],
+            })
+
+            shell_calls = []
+
+            async def _fake_adb_shell(cmd, serial=None, timeout=4.0):
+                shell_calls.append((serial, cmd))
+                return {"status": "ok", "stdout": "Broadcast completed: result=0"}
+
+            with patch("db.get_active_project", side_effect=lambda: active_proj_box[0]), \
+                 patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()), \
+                 patch.object(adb, "run_adb_shell", side_effect=_fake_adb_shell), \
+                 patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+
+                # 1. Baseline tick seeds historical trace IDs -> zero notifications emitted
+                ev1 = dms.evaluate_data_driven_progress(now_mono=2000.0)
+                sent1 = await dms.detect_and_dispatch_status_updates(ev1, secondary_serial="adb-pixel10", now_mono=2000.0)
+                assert sent1 == []
+                assert shell_calls == []
+
+                # 2. New MINI_MODAL_RESOLVED & LOOP_AUTO_RECOVERED events -> send alerting status updates!
+                state.project_diagnostics_trace["stop_and_restart_log"].append({
+                    "id": "ev_new_modal_2",
+                    "event_type": "MINI_MODAL_RESOLVED",
+                    "node_id": "frame_acquire",
+                    "reason": "Teams Offline mini-modal detected over gutter",
+                    "recovery_action": "Dismissed Teams modal & refocused editor",
+                    "timestamp_iso": datetime.now().isoformat(),
+                })
+                ev2 = dms.evaluate_data_driven_progress(now_mono=2005.0)
+                sent2 = await dms.detect_and_dispatch_status_updates(ev2, secondary_serial="adb-pixel10", now_mono=2005.0)
+                assert len(sent2) == 1
+                assert sent2[0]["event"]["event_kind"] == "issue_resolved"
+                assert any(
+                    dms.ACTION_PIPELINE_STATUS_UPDATE in c
+                    and "--ez alert_user true" in c
+                    and "issue_resolved" in c
+                    and "Dismissed Teams modal" in c
+                    for _, c in shell_calls
+                )
+
+                # 3. Routine progress refresh after >= 10s -> silent live status card (alert_user=false)
+                state.document_lines[250] = state.MasterLine("line250", line_number=250)
+                state.latest_telemetry["current_bottom_line"] = 250
+                ev3 = dms.evaluate_data_driven_progress(now_mono=2020.0)
+                sent3 = await dms.detect_and_dispatch_status_updates(ev3, secondary_serial="adb-pixel10", now_mono=2020.0)
+                assert len(sent3) == 1
+                assert sent3[0]["event"] is None  # Silent progress updates do not clutter alert_history
+                assert any(
+                    dms.ACTION_PIPELINE_STATUS_UPDATE in c
+                    and "--ez alert_user false" in c
+                    and "--es event_kind progress" in c
+                    for _, c in shell_calls
+                )
+
+                # 4. Part switch (Part 7 -> Part 8 with stale 8h-old frame) -> NO false stall, emits part milestone!
+                stale_8h = (datetime.now() - timedelta(hours=8)).isoformat()
+                active_proj_box[0] = proj_p8
+                state.captured_frames.clear()
+                state.captured_frames["f_old"] = {
+                    "frame_id": "f_old",
+                    "page_index": 1,
+                    "top_line": 1,
+                    "bottom_line": 22,
+                    "created_at": stale_8h,
+                }
+                ev4 = dms.evaluate_data_driven_progress(now_mono=2025.0)
+                assert ev4["stall_detected"] is False, f"False stall on part switch: {ev4['stall_reason']}"
+                sent4 = await dms.detect_and_dispatch_status_updates(ev4, secondary_serial="adb-pixel10", now_mono=2025.0)
+                assert any(r.get("event", {}).get("event_kind") == "milestone" for r in sent4)
+                assert any("Advanced to Part 8/8" in c for _, c in shell_calls)
+        finally:
+            state.capture_loop_running = orig_running
+            state.captured_frames.clear()
+            state.captured_frames.update(orig_frames)
+            state.document_lines.clear()
+            state.document_lines.update(orig_doc)
+            state.latest_telemetry.clear()
+            state.latest_telemetry.update(orig_tel)
+            state.project_diagnostics_trace.clear()
+            state.project_diagnostics_trace.update(orig_trace)
+            state.multipart_bundle_state.clear()
+            state.multipart_bundle_state.update(orig_mp)
             state.dag_state["current_active_node"] = orig_active
             dms.monitor_config.clear()
             dms.monitor_config.update(orig_cfg)

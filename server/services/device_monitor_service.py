@@ -28,6 +28,7 @@ MATRIX_CAPTURE_RECEIVER = "com.matrixcapture.app/.kiosk.KioskCommandReceiver"
 ACTION_UPDATE_OVERLAY_STATUS = "com.matrixcapture.app.action.UPDATE_OVERLAY_STATUS"
 ACTION_PIPELINE_STALL_ALERT = "com.matrixcapture.app.action.PIPELINE_STALL_ALERT"
 ACTION_PIPELINE_RECOVERED = "com.matrixcapture.app.action.PIPELINE_RECOVERED"
+ACTION_PIPELINE_STATUS_UPDATE = "com.matrixcapture.app.action.PIPELINE_STATUS_UPDATE"
 
 # FLAG_RECEIVER_INCLUDE_BACKGROUND (0x01000000) | FLAG_INCLUDE_STOPPED_PACKAGES (0x00000020)
 BROADCAST_WAKE_FLAGS = "0x01000020"
@@ -82,6 +83,7 @@ NODE_FRIENDLY_LABELS: Dict[str, str] = {
 monitor_config: Dict[str, Any] = {
     "enabled": True,
     "secondary_alerts_enabled": True,
+    "secondary_status_updates_enabled": True,
     "secondary_device_model": "pixel_10",
     "secondary_device_serial": "",
     "primary_overlay_enabled": True,
@@ -90,12 +92,14 @@ monitor_config: Dict[str, Any] = {
     "capture_delay_threshold_coupled_s": 120.0,
     "dag_step_delay_threshold_s": 120.0,
     "alert_cooldown_s": 180.0,
+    "live_status_min_interval_s": 12.0,
     "poll_interval_s": 3.0,
 }
 
 monitor_runtime: Dict[str, Any] = {
     "was_running": False,
     "run_started_mono": 0.0,
+    "last_project_part_key": None,
     "last_capture_sig": None,
     "last_capture_advance_mono": 0.0,
     "last_process_sig": None,
@@ -103,6 +107,17 @@ monitor_runtime: Dict[str, Any] = {
     "last_alert_sent_mono": 0.0,
     "last_alert_sig": None,
     "alert_active": False,
+    "active_stall_context": None,
+    "last_stall_recovered_mono": 0.0,
+    "last_resolution_summary": "",
+    "last_resolution_at_iso": "",
+    "last_resolution_until_mono": 0.0,
+    "seen_trace_event_ids": set(),
+    "trace_baseline_initialized": False,
+    "last_status_push_sig": None,
+    "last_status_push_mono": 0.0,
+    "last_notified_part_key": None,
+    "last_notified_bundle_complete": False,
     "last_overlay_payload_sig": None,
     "last_overlay_push_mono": 0.0,
     "primary_serial": None,
@@ -119,6 +134,7 @@ def reset_monitor_runtime() -> None:
     monitor_runtime.update({
         "was_running": False,
         "run_started_mono": 0.0,
+        "last_project_part_key": None,
         "last_capture_sig": None,
         "last_capture_advance_mono": 0.0,
         "last_process_sig": None,
@@ -126,6 +142,17 @@ def reset_monitor_runtime() -> None:
         "last_alert_sent_mono": 0.0,
         "last_alert_sig": None,
         "alert_active": False,
+        "active_stall_context": None,
+        "last_stall_recovered_mono": 0.0,
+        "last_resolution_summary": "",
+        "last_resolution_at_iso": "",
+        "last_resolution_until_mono": 0.0,
+        "seen_trace_event_ids": set(),
+        "trace_baseline_initialized": False,
+        "last_status_push_sig": None,
+        "last_status_push_mono": 0.0,
+        "last_notified_part_key": None,
+        "last_notified_bundle_complete": False,
         "last_overlay_payload_sig": None,
         "last_overlay_push_mono": 0.0,
         "last_evaluation": {},
@@ -206,6 +233,58 @@ def _resolve_active_file_from_map(
 
     part_fn = str(proj.get("part_file_name") or proj.get("name") or "").strip()
     return _shorten_file_name(part_fn), part_fn
+
+
+def _extract_root_cause_details(
+    diag: Dict[str, Any],
+    dag_nodes: Dict[str, Any],
+    active_group_stage: str,
+) -> str:
+    """Extracts the most informative live root-cause description shown in the Small-Fling Web UI."""
+    # 1. Active troubleshoot_recovery node reason
+    tr_node = dag_nodes.get("troubleshoot_recovery") or {}
+    if tr_node.get("is_active") or tr_node.get("status") == "active":
+        tr_reason = str(tr_node.get("last_error") or tr_node.get("reason") or tr_node.get("action") or "").strip()
+        if tr_reason:
+            return tr_reason[:160]
+
+    # 2. Loop diagnosis halt_reason or root_cause_category
+    halt_reason = str(diag.get("halt_reason") or "").strip()
+    root_cat = str(diag.get("root_cause_category") or "").strip()
+    if halt_reason and root_cat not in ("", "none"):
+        return halt_reason[:160]
+
+    # 3. Recent diagnostic trace issue event
+    trace = state.project_diagnostics_trace or {}
+    logs = trace.get("stop_and_restart_log") or []
+    if logs:
+        for ev in reversed(logs[-6:]):
+            etype = str(ev.get("event_type") or "")
+            if etype in ("LOOP_AUTO_RECOVERY_STARTED", "MINI_MODAL_DETECTED", "MINI_MODAL_WARNING", "NODE_ERROR", "LOOP_STOPPED"):
+                rsn = str(ev.get("reason") or "").strip()
+                if rsn:
+                    return rsn[:160]
+            if etype in ("LOOP_AUTO_RECOVERED", "MINI_MODAL_RESOLVED", "LOOP_RESTARTED"):
+                break
+
+    # 4. Active group stage (e.g., G4.5b reconciling or G1.1 switching markdown file)
+    if active_group_stage:
+        return active_group_stage[:140]
+
+    return halt_reason[:160] if halt_reason else ""
+
+
+def _latest_trace_resolution_after(since_iso: str = "") -> Optional[Dict[str, Any]]:
+    """Finds the most recent resolution/recovery trace event for enriching stall-cleared notifications."""
+    trace = state.project_diagnostics_trace or {}
+    logs = trace.get("stop_and_restart_log") or []
+    for ev in reversed(logs[-12:]):
+        etype = str(ev.get("event_type") or "")
+        if etype in ("LOOP_AUTO_RECOVERED", "MINI_MODAL_RESOLVED", "LOOP_RESTARTED"):
+            ev_iso = str(ev.get("timestamp_iso") or "")
+            if not since_iso or not ev_iso or ev_iso >= since_iso:
+                return ev
+    return None
 
 
 def _is_pipeline_running_flags() -> Tuple[bool, bool, bool, bool]:
@@ -335,19 +414,31 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         frontier_line,
     )
 
-    if is_running and not monitor_runtime["was_running"]:
-        # Fresh run/resume transition: reset watermarks to now so prior idle time never false-triggers
+    project_part_key = (pid, part_number)
+    part_switched = bool(
+        is_running
+        and monitor_runtime["was_running"]
+        and monitor_runtime.get("last_project_part_key") is not None
+        and monitor_runtime.get("last_project_part_key") != project_part_key
+    )
+
+    if is_running and (not monitor_runtime["was_running"] or part_switched):
+        # Fresh run/resume OR transition to a new part in the bundle: reset watermarks cleanly
+        # so prior idle/overnight timestamps from another part never trigger false stalls.
         monitor_runtime["was_running"] = True
         monitor_runtime["run_started_mono"] = t_mono
+        monitor_runtime["last_project_part_key"] = project_part_key
         monitor_runtime["last_capture_sig"] = capture_sig
         monitor_runtime["last_capture_advance_mono"] = t_mono
         monitor_runtime["last_process_sig"] = process_sig
         monitor_runtime["last_process_advance_mono"] = t_mono
     elif not is_running:
         monitor_runtime["was_running"] = False
+        monitor_runtime["last_project_part_key"] = project_part_key
         monitor_runtime["last_capture_sig"] = capture_sig
         monitor_runtime["last_process_sig"] = process_sig
     else:
+        monitor_runtime["last_project_part_key"] = project_part_key
         if capture_sig != monitor_runtime["last_capture_sig"]:
             monitor_runtime["last_capture_sig"] = capture_sig
             monitor_runtime["last_capture_advance_mono"] = t_mono
@@ -359,9 +450,16 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
     process_idle_s = max(0.0, t_mono - float(monitor_runtime["last_process_advance_mono"] or t_mono)) if is_running else 0.0
     run_elapsed_s = max(0.0, t_mono - float(monitor_runtime["run_started_mono"] or t_mono)) if is_running else 0.0
 
-    # Also incorporate persisted diagnosis stall age when backend was already mid-stall before monitor saw a tick
+    # Also incorporate persisted diagnosis stall age when backend was already mid-stall,
+    # bounded by run_elapsed_s during the initial part-switch/resume grace window so stale
+    # historical timestamps from a prior session never fire spurious multi-hour alerts.
     diag_stalled = bool(diag.get("is_stalled"))
-    diag_stall_s = float(diag.get("stall_seconds") or 0.0)
+    raw_diag_stall_s = float(diag.get("stall_seconds") or 0.0)
+    diag_stall_s = (
+        raw_diag_stall_s
+        if (diag_stalled and run_elapsed_s >= dag_step_threshold_s)
+        else (min(raw_diag_stall_s, run_elapsed_s) if diag_stalled else 0.0)
+    )
 
     # Determine whether image capture is currently expected to be advancing toward `_map.md` line count
     in_post_capture_phase = bool(
@@ -383,7 +481,7 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
     image_capture_stalled = bool(capture_expected_now and eff_capture_delay_s >= capture_threshold_s)
 
     # Effective data-driven DAG process stall check (tracks G1..G5 node/stage advancement vs `_map.md`)
-    eff_process_delay_s = max(process_idle_s, diag_stall_s if diag_stalled else 0.0)
+    eff_process_delay_s = max(process_idle_s, diag_stall_s)
     process_stalled = bool(
         is_running
         and (
@@ -415,6 +513,7 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         + (f" · {map_expected_files} file{'s' if map_expected_files != 1 else ''}" if map_expected_files > 0 else "")
     )
 
+    root_cause = _extract_root_cause_details(diag, dag_nodes, active_group_stage) if stall_detected else ""
     stall_reason = ""
     if stall_detected:
         dur_str = _format_duration_short(delay_seconds)
@@ -434,11 +533,23 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
                 f"Data-driven step stalled ({dur_str}) on {active_node_label}{stage_note} — "
                 f"{project_name} {part_label} Ln {frontier_line:,}/{map_expected_lines:,}"
             )
+        if root_cause and root_cause.lower() not in stall_reason.lower():
+            stall_reason = f"{stall_reason} · Cause: {root_cause[:90]}"
+
+    bundle_completed = bool(
+        mp.get("bundle_completed")
+        or (dag_groups.get("part_ocr_reproduction") or {}).get("bundle_completed")
+    )
+    active_res_banner = (
+        str(monitor_runtime.get("last_resolution_summary") or "")
+        if (not stall_detected and t_mono < float(monitor_runtime.get("last_resolution_until_mono") or 0.0))
+        else ""
+    )
 
     status_str = (
         "STALLED"
         if stall_detected
-        else ("RUNNING" if is_running else ("COMPLETED" if diag.get("is_complete") else str(diag.get("status") or "IDLE")))
+        else ("RUNNING" if is_running else ("COMPLETED" if (diag.get("is_complete") or bundle_completed) else str(diag.get("status") or "IDLE")))
     )
 
     line_label = (
@@ -492,7 +603,12 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         "stall_detected": stall_detected,
         "stall_source": stall_source,
         "delay_seconds": delay_seconds,
+        "root_cause": root_cause,
         "stall_reason": stall_reason,
+        "bundle_completed": bundle_completed,
+        "resolution_banner": active_res_banner,
+        "last_resolution_summary": str(monitor_runtime.get("last_resolution_summary") or ""),
+        "last_resolution_at_iso": str(monitor_runtime.get("last_resolution_at_iso") or ""),
         "should_alert_secondary": stall_detected,
     }
     monitor_runtime["last_evaluation"] = evaluation
@@ -597,6 +713,7 @@ async def push_overlay_status_to_primary(
 
     is_running = bool(evaluation.get("is_running"))
     is_stalled = bool(evaluation.get("stall_detected"))
+    res_banner = str(evaluation.get("resolution_banner") or "")
     payload_sig = (
         ser,
         evaluation.get("project_name"),
@@ -608,17 +725,18 @@ async def push_overlay_status_to_primary(
         evaluation.get("status"),
         is_stalled,
         evaluation.get("stall_source"),
+        res_banner,
         int(evaluation.get("delay_seconds") or 0) // 5,  # Refresh delay counter every 5s when stalled
     )
 
     now_m = time.monotonic()
     last_push = float(monitor_runtime.get("last_overlay_push_mono") or 0.0)
     if not force:
-        if not is_running and not is_stalled and monitor_runtime.get("last_overlay_payload_sig") is None:
+        if not is_running and not is_stalled and not res_banner and monitor_runtime.get("last_overlay_payload_sig") is None:
             return {"status": "skipped", "reason": "idle_no_initial_push"}
         if payload_sig == monitor_runtime.get("last_overlay_payload_sig") and (now_m - last_push) < 12.0:
             return {"status": "skipped", "reason": "unchanged"}
-        if (now_m - last_push) < 1.5 and not is_stalled:
+        if (now_m - last_push) < 1.5 and not is_stalled and not res_banner:
             return {"status": "skipped", "reason": "throttled"}
 
     extras = {
@@ -640,6 +758,8 @@ async def push_overlay_status_to_primary(
         "flash_red": is_stalled,
         "stall_source": str(evaluation.get("stall_source") or "none")[:32],
         "stall_reason": str(evaluation.get("stall_reason") or "")[:180],
+        "root_cause": str(evaluation.get("root_cause") or "")[:160],
+        "resolution_banner": res_banner[:140],
         "delay_seconds": int(round(float(evaluation.get("delay_seconds") or 0.0))),
         "map_summary": str(evaluation.get("map_summary") or "")[:96],
         "auto_start": bool(monitor_config.get("auto_start_primary_overlay", True) and (is_running or is_stalled)),
@@ -708,6 +828,8 @@ async def send_stall_alert_to_secondary(
     extras = {
         "title": title[:96],
         "message": body[:220],
+        "root_cause": str(evaluation.get("root_cause") or "")[:180],
+        "stage": str(evaluation.get("active_group_stage") or "")[:120],
         "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
         "part_label": str(evaluation.get("part_label") or "Part 1")[:32],
         "file_name": str(evaluation.get("active_file_name") or "")[:96],
@@ -715,6 +837,7 @@ async def send_stall_alert_to_secondary(
         "dag_node": str(evaluation.get("active_node_label") or "")[:48],
         "stall_source": stall_src[:32],
         "delay_seconds": delay_s,
+        "completion_pct": int(round(float(evaluation.get("completion_percent") or 0.0))),
         "map_summary": str(evaluation.get("map_summary") or "")[:96],
         "severity": "error",
         "is_test": bool(force),
@@ -725,10 +848,12 @@ async def send_stall_alert_to_secondary(
 
     record = {
         "timestamp_iso": datetime.now().isoformat(),
+        "event_kind": "stall",
         "secondary_serial": ser,
         "secondary_model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
         "title": title,
         "message": body,
+        "root_cause": str(evaluation.get("root_cause") or ""),
         "stall_source": stall_src,
         "delay_seconds": delay_s,
         "is_test": bool(force),
@@ -736,13 +861,26 @@ async def send_stall_alert_to_secondary(
     }
     hist = monitor_runtime.setdefault("alert_history", [])
     hist.append(record)
-    if len(hist) > 30:
-        del hist[:-30]
+    if len(hist) > 40:
+        del hist[:-40]
 
     if ok and not force:
         monitor_runtime["last_alert_sent_mono"] = now_m
         monitor_runtime["last_alert_sig"] = alert_sig
         monitor_runtime["alert_active"] = True
+        if not monitor_runtime.get("active_stall_context"):
+            monitor_runtime["active_stall_context"] = {
+                "started_mono": now_m - float(delay_s),
+                "alerted_mono": now_m,
+                "started_iso": datetime.now().isoformat(),
+                "stall_source": stall_src,
+                "stall_reason": body,
+                "root_cause": str(evaluation.get("root_cause") or body),
+                "stalled_node": str(evaluation.get("active_node_label") or ""),
+                "stalled_part_label": str(evaluation.get("part_label") or ""),
+                "stalled_line": int(evaluation.get("frontier_line") or 0),
+                "stalled_file": str(evaluation.get("active_file_name") or ""),
+            }
         try:
             await state.ws_manager.broadcast({
                 "type": "pipeline_stall_alert",
@@ -758,24 +896,419 @@ async def send_stall_alert_to_secondary(
 async def send_recovery_clear_to_secondary(
     evaluation: Dict[str, Any],
     secondary_serial: Optional[str] = None,
+    *,
+    resolution_summary: Optional[str] = None,
+    original_root_cause: Optional[str] = None,
 ) -> Dict[str, Any]:
+    """
+    Clears the red stall alarm on Pixel 10 AND posts an emerald-green 'Stall Resolved'
+    notification detailing what root cause cleared, how it recovered, downtime duration,
+    and current live pipeline status (plus updates the live progress card).
+    """
     ser = secondary_serial or monitor_runtime.get("secondary_serial")
+    stall_ctx = dict(monitor_runtime.get("active_stall_context") or {})
+    now_m = time.monotonic()
+
     monitor_runtime["alert_active"] = False
     monitor_runtime["last_alert_sig"] = None
+    monitor_runtime["active_stall_context"] = None
+    monitor_runtime["last_stall_recovered_mono"] = now_m
+
+    downtime_s = int(
+        round(max(0.0, now_m - float(stall_ctx.get("started_mono") or now_m)))
+    ) if stall_ctx.get("started_mono") else 0
+    dur_str = _format_duration_short(downtime_s) if downtime_s > 0 else ""
+
+    trace_res = _latest_trace_resolution_after(str(stall_ctx.get("started_iso") or ""))
+    resolved_cause = str(
+        original_root_cause
+        or stall_ctx.get("root_cause")
+        or stall_ctx.get("stall_reason")
+        or (trace_res.get("reason") if isinstance(trace_res, dict) else "")
+        or "Previous advancement stall"
+    ).strip()
+
+    if resolution_summary:
+        res_summary = str(resolution_summary).strip()
+    elif isinstance(trace_res, dict) and (trace_res.get("recovery_action") or trace_res.get("reason")):
+        act = str(trace_res.get("recovery_action") or "").strip()
+        rsn = str(trace_res.get("reason") or "").strip()
+        res_summary = f"{act} ({rsn})" if (act and rsn and act.lower() not in rsn.lower()) else (act or rsn)
+    elif evaluation.get("status") == "COMPLETED":
+        res_summary = f"Completed {evaluation.get('part_label') or 'part'} ({evaluation.get('line_label') or '100%'})"
+    else:
+        res_summary = (
+            f"Process advancing on {evaluation.get('active_node_label') or 'pipeline'} · "
+            f"{evaluation.get('line_label') or ''}".strip(" ·")
+        )
+
+    part_lbl = str(evaluation.get("part_label") or stall_ctx.get("stalled_part_label") or "Active")
+    title = (
+        f"Stall Resolved — Completed ({part_lbl})"
+        if evaluation.get("status") == "COMPLETED"
+        else f"Stall Resolved — Resuming ({part_lbl})"
+    )
+    msg = f"{res_summary}" + (f" (stalled {dur_str})" if dur_str else "")
+
+    monitor_runtime["last_resolution_summary"] = res_summary[:140]
+    monitor_runtime["last_resolution_at_iso"] = datetime.now().isoformat()
+    monitor_runtime["last_resolution_until_mono"] = now_m + 20.0
+
+    notify_user = bool(monitor_config.get("secondary_status_updates_enabled", True))
     if not ser:
-        return {"status": "skipped", "reason": "no_secondary_device"}
+        return {"status": "skipped", "reason": "no_secondary_device", "resolution_summary": res_summary}
+
     extras = {
+        "title": title[:96],
+        "message": msg[:220],
+        "original_root_cause": resolved_cause[:180],
+        "resolution_summary": res_summary[:180],
+        "downtime_seconds": downtime_s,
         "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
-        "part_label": str(evaluation.get("part_label") or "")[:32],
+        "part_label": part_lbl[:32],
+        "file_name": str(evaluation.get("active_file_name") or "")[:96],
         "line_label": str(evaluation.get("line_label") or "")[:48],
+        "dag_node": str(evaluation.get("active_node_label") or "Running")[:48],
+        "stage": str(evaluation.get("active_group_stage") or "")[:120],
+        "status": str(evaluation.get("status") or "RUNNING")[:24],
+        "completion_pct": int(round(float(evaluation.get("completion_percent") or 0.0))),
+        "is_running": bool(evaluation.get("is_running")),
+        "map_summary": str(evaluation.get("map_summary") or "")[:96],
+        "notify_user": notify_user,
     }
     cmd = build_broadcast_command(ACTION_PIPELINE_RECOVERED, extras)
     res = await adb.run_adb_shell(cmd, ser, timeout=4.0)
-    return {"status": "ok" if res.get("status") == "ok" else "error", "serial": ser}
+    ok = res.get("status") == "ok"
+
+    record = {
+        "timestamp_iso": datetime.now().isoformat(),
+        "event_kind": "recovered",
+        "secondary_serial": ser,
+        "secondary_model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
+        "title": title,
+        "message": msg,
+        "root_cause": resolved_cause,
+        "resolution_summary": res_summary,
+        "downtime_seconds": downtime_s,
+        "is_test": False,
+        "delivered": ok,
+    }
+    hist = monitor_runtime.setdefault("alert_history", [])
+    hist.append(record)
+    if len(hist) > 40:
+        del hist[:-40]
+
+    try:
+        await state.ws_manager.broadcast({
+            "type": "pipeline_stall_recovered",
+            "event": record,
+            "evaluation": evaluation,
+        })
+    except Exception:
+        pass
+
+    return {"status": "ok" if ok else "error", "serial": ser, "event": record, "adb_result": res}
+
+
+async def send_status_update_to_secondary(
+    evaluation: Dict[str, Any],
+    secondary_serial: Optional[str] = None,
+    *,
+    event_kind: str = "progress",
+    title: str = "",
+    message: str = "",
+    issue_detail: str = "",
+    resolution_detail: str = "",
+    alert_user: bool = False,
+    force: bool = False,
+) -> Dict[str, Any]:
+    """
+    Sends an issue-resolution, milestone, or live process status update broadcast to Pixel 10.
+    - When `alert_user=True`, Pixel 10 posts a resolution/milestone notification on CHANNEL_ID_STATUS
+      AND refreshes the ongoing progress card.
+    - When `alert_user=False`, Pixel 10 quietly updates only the live progress card (no sound/buzz).
+    """
+    if not force and not monitor_config.get("secondary_status_updates_enabled", True):
+        return {"status": "skipped", "reason": "secondary_status_updates_disabled"}
+
+    ser = secondary_serial or monitor_runtime.get("secondary_serial")
+    if not ser:
+        _, sec_dev = await resolve_primary_and_secondary_devices()
+        ser = sec_dev.get("serial") if sec_dev else None
+    if not ser:
+        return {"status": "skipped", "reason": "secondary_device_not_connected"}
+
+    part_lbl = str(evaluation.get("part_label") or "Part 1")
+    proj_name = str(evaluation.get("project_name") or "Small-Fling")
+    pct = int(round(float(evaluation.get("completion_percent") or 0.0)))
+    dag_node = str(evaluation.get("active_node_label") or "Standby")
+    active_file = str(evaluation.get("active_file_name") or "")
+    line_lbl = str(evaluation.get("line_label") or "")
+
+    eff_title = title or f"{proj_name} · {part_lbl} ({pct}%)"
+    eff_msg = message or f"{dag_node} · {active_file} · {line_lbl}".strip(" ·")
+
+    extras = {
+        "event_kind": str(event_kind or "progress")[:32],
+        "alert_user": bool(alert_user),
+        "title": eff_title[:96],
+        "message": eff_msg[:220],
+        "issue_detail": str(issue_detail or "")[:180],
+        "resolution_detail": str(resolution_detail or "")[:180],
+        "project_name": proj_name[:80],
+        "part_label": part_lbl[:32],
+        "file_name": active_file[:96],
+        "line_label": line_lbl[:48],
+        "dag_node": dag_node[:48],
+        "stage": str(evaluation.get("active_group_stage") or "")[:120],
+        "status": str(evaluation.get("status") or "RUNNING")[:24],
+        "completion_pct": pct,
+        "is_running": bool(evaluation.get("is_running")),
+        "map_summary": str(evaluation.get("map_summary") or "")[:96],
+        "last_resolution": str(evaluation.get("last_resolution_summary") or "")[:140],
+    }
+    cmd = build_broadcast_command(ACTION_PIPELINE_STATUS_UPDATE, extras)
+    res = await adb.run_adb_shell(cmd, ser, timeout=4.0)
+    ok = res.get("status") == "ok"
+
+    record = None
+    if alert_user or force:
+        record = {
+            "timestamp_iso": datetime.now().isoformat(),
+            "event_kind": event_kind,
+            "secondary_serial": ser,
+            "secondary_model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
+            "title": eff_title,
+            "message": eff_msg,
+            "root_cause": issue_detail,
+            "resolution_summary": resolution_detail,
+            "is_test": bool(force and event_kind == "status_test"),
+            "delivered": ok,
+        }
+        hist = monitor_runtime.setdefault("alert_history", [])
+        hist.append(record)
+        if len(hist) > 40:
+            del hist[:-40]
+        try:
+            await state.ws_manager.broadcast({
+                "type": "pipeline_status_notification",
+                "event": record,
+                "evaluation": evaluation,
+            })
+        except Exception:
+            pass
+
+    return {"status": "ok" if ok else "error", "serial": ser, "event": record, "adb_result": res}
+
+
+async def detect_and_dispatch_status_updates(
+    evaluation: Dict[str, Any],
+    secondary_serial: Optional[str] = None,
+    *,
+    now_mono: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Detects specific issue resolutions (auto-recovery, modal dismissal, restart),
+    part/bundle completion milestones, and live process status updates, dispatching
+    appropriately tiered notifications to Pixel 10 without buzzing on routine ticks.
+    """
+    dispatched: List[Dict[str, Any]] = []
+    t_mono = time.monotonic() if now_mono is None else float(now_mono)
+    seen_ids: set = monitor_runtime.setdefault("seen_trace_event_ids", set())
+    trace = state.project_diagnostics_trace or {}
+    logs = list(trace.get("stop_and_restart_log") or [])
+
+    # Seed existing historical event IDs on first evaluation so overnight events never fire spuriously
+    if not monitor_runtime.get("trace_baseline_initialized"):
+        for ev in logs:
+            eid = str(ev.get("id") or "")
+            if eid:
+                seen_ids.add(eid)
+        monitor_runtime["trace_baseline_initialized"] = True
+        if evaluation.get("project_id"):
+            monitor_runtime["last_notified_part_key"] = (evaluation.get("project_id"), evaluation.get("part_number"))
+        monitor_runtime["last_notified_bundle_complete"] = bool(evaluation.get("bundle_completed"))
+        return dispatched
+
+    if not monitor_config.get("secondary_status_updates_enabled", True) or not secondary_serial:
+        # Still track IDs so re-enabling doesn't burst old events
+        for ev in logs:
+            eid = str(ev.get("id") or "")
+            if eid:
+                seen_ids.add(eid)
+        return dispatched
+
+    part_lbl = str(evaluation.get("part_label") or "Part 1")
+    proj_name = str(evaluation.get("project_name") or "Small-Fling")
+    just_recovered = (t_mono - float(monitor_runtime.get("last_stall_recovered_mono") or 0.0)) < 6.0
+    sent_any_alerting_update = False
+
+    # 1. Inspect NEW diagnostic trace events (specific issue resolutions & auto-recoveries)
+    for ev in logs[-12:]:
+        eid = str(ev.get("id") or "")
+        if not eid or eid in seen_ids:
+            continue
+        seen_ids.add(eid)
+        if len(seen_ids) > 2000:
+            monitor_runtime["seen_trace_event_ids"] = set(list(seen_ids)[-1000:])
+            seen_ids = monitor_runtime["seen_trace_event_ids"]
+
+        etype = str(ev.get("event_type") or "")
+        reason = str(ev.get("reason") or "").strip()
+        rec_act = str(ev.get("recovery_action") or "").strip()
+        ev_node = NODE_FRIENDLY_LABELS.get(str(ev.get("node_id") or ""), str(ev.get("node_id") or ""))
+
+        if etype == "LOOP_AUTO_RECOVERED":
+            summary = rec_act or reason or "Pipeline auto-recovered and continued"
+            monitor_runtime["last_resolution_summary"] = summary[:140]
+            monitor_runtime["last_resolution_at_iso"] = datetime.now().isoformat()
+            monitor_runtime["last_resolution_until_mono"] = t_mono + 20.0
+            if not just_recovered:
+                r = await send_status_update_to_secondary(
+                    evaluation,
+                    secondary_serial=secondary_serial,
+                    event_kind="issue_resolved",
+                    title=f"Issue Auto-Resolved ({part_lbl})",
+                    message=summary,
+                    issue_detail=f"{ev_node}: {reason}".strip(": "),
+                    resolution_detail=rec_act or "Capture resumed automatically",
+                    alert_user=True,
+                )
+                dispatched.append(r)
+                sent_any_alerting_update = True
+        elif etype == "MINI_MODAL_RESOLVED":
+            summary = rec_act or reason or "Blocking modal/overlay dismissed"
+            monitor_runtime["last_resolution_summary"] = summary[:140]
+            monitor_runtime["last_resolution_at_iso"] = datetime.now().isoformat()
+            monitor_runtime["last_resolution_until_mono"] = t_mono + 20.0
+            r = await send_status_update_to_secondary(
+                evaluation,
+                secondary_serial=secondary_serial,
+                event_kind="issue_resolved",
+                title=f"Overlay Issue Resolved ({part_lbl})",
+                message=summary,
+                issue_detail=reason or "Blocking dialog/modal detected",
+                resolution_detail=rec_act or "Modal dismissed & capture continuing",
+                alert_user=True,
+            )
+            dispatched.append(r)
+            sent_any_alerting_update = True
+        elif etype == "LOOP_AUTO_RECOVERY_STARTED":
+            r = await send_status_update_to_secondary(
+                evaluation,
+                secondary_serial=secondary_serial,
+                event_kind="auto_recovering",
+                title=f"Auto-Recovery Running ({part_lbl})",
+                message=reason or f"Recovering issue on {ev_node or evaluation.get('active_node_label')}",
+                issue_detail=reason,
+                resolution_detail=rec_act or "Running automated recovery detour (R)",
+                alert_user=True,
+            )
+            dispatched.append(r)
+            sent_any_alerting_update = True
+        elif etype == "LOOP_RESTARTED" and not just_recovered:
+            down_fmt = str(ev.get("downtime_formatted") or "").strip()
+            msg = (rec_act or reason or "Pipeline resumed") + (f" (after {down_fmt})" if down_fmt and down_fmt not in (rec_act or reason) else "")
+            r = await send_status_update_to_secondary(
+                evaluation,
+                secondary_serial=secondary_serial,
+                event_kind="resumed",
+                title=f"Process Resumed ({part_lbl})",
+                message=msg,
+                issue_detail=reason,
+                resolution_detail=rec_act or f"Active on {evaluation.get('active_node_label')}",
+                alert_user=True,
+            )
+            dispatched.append(r)
+            sent_any_alerting_update = True
+        elif etype == "LAST_LINE_OCR_COMPLETED":
+            r = await send_status_update_to_secondary(
+                evaluation,
+                secondary_serial=secondary_serial,
+                event_kind="milestone",
+                title=f"{part_lbl} Capture Complete ({proj_name})",
+                message=reason or f"Reached {evaluation.get('line_label')} · proceeding to verification & stitching",
+                resolution_detail=f"{evaluation.get('map_summary')}",
+                alert_user=True,
+            )
+            dispatched.append(r)
+            sent_any_alerting_update = True
+
+    # 2. Part transition & Bundle completion milestones
+    cur_part_key = (evaluation.get("project_id"), evaluation.get("part_number"))
+    prev_part_key = monitor_runtime.get("last_notified_part_key")
+    if evaluation.get("is_running") and cur_part_key[0]:
+        if prev_part_key and prev_part_key[0] and cur_part_key != prev_part_key:
+            r = await send_status_update_to_secondary(
+                evaluation,
+                secondary_serial=secondary_serial,
+                event_kind="milestone",
+                title=f"Advanced to {part_lbl} ({proj_name})",
+                message=f"Now scanning {evaluation.get('active_file_name')} · {evaluation.get('active_node_label')}",
+                resolution_detail=f"{evaluation.get('map_summary')}",
+                alert_user=True,
+            )
+            dispatched.append(r)
+            sent_any_alerting_update = True
+        monitor_runtime["last_notified_part_key"] = cur_part_key
+
+    bundle_done = bool(evaluation.get("bundle_completed"))
+    if bundle_done and not monitor_runtime.get("last_notified_bundle_complete"):
+        monitor_runtime["last_notified_bundle_complete"] = True
+        r = await send_status_update_to_secondary(
+            evaluation,
+            secondary_serial=secondary_serial,
+            event_kind="bundle_complete",
+            title=f"Bundle Complete: {proj_name}",
+            message=f"All parts finished ({part_lbl}) · {evaluation.get('map_summary')}",
+            resolution_detail="Ready for Sandbox IDE & export",
+            alert_user=True,
+        )
+        dispatched.append(r)
+        sent_any_alerting_update = True
+    elif not bundle_done:
+        monitor_runtime["last_notified_bundle_complete"] = False
+
+    # 3. Quiet live process status card refresh (silent, no buzz — updates progress bar & active stage)
+    if not sent_any_alerting_update and not evaluation.get("stall_detected"):
+        pct_bucket = int(round(float(evaluation.get("completion_percent") or 0.0))) // 5
+        status_sig = (
+            evaluation.get("project_id"),
+            evaluation.get("part_number"),
+            evaluation.get("status"),
+            evaluation.get("active_group_id"),
+            evaluation.get("active_node_label"),
+            evaluation.get("active_file_name"),
+            pct_bucket,
+        )
+        min_int = float(monitor_config.get("live_status_min_interval_s", 12.0) or 12.0)
+        last_sig = monitor_runtime.get("last_status_push_sig")
+        last_push = float(monitor_runtime.get("last_status_push_mono") or 0.0)
+        should_refresh_card = (
+            (evaluation.get("is_running") and status_sig != last_sig and (t_mono - last_push) >= min_int)
+            or (
+                last_sig is not None
+                and status_sig[2] != last_sig[2]  # RUNNING -> COMPLETED / STOPPED transition
+                and (t_mono - last_push) >= 2.0
+            )
+        )
+        if should_refresh_card:
+            r = await send_status_update_to_secondary(
+                evaluation,
+                secondary_serial=secondary_serial,
+                event_kind="progress",
+                alert_user=False,
+            )
+            if r.get("status") == "ok":
+                monitor_runtime["last_status_push_sig"] = status_sig
+                monitor_runtime["last_status_push_mono"] = t_mono
+            dispatched.append(r)
+
+    return dispatched
 
 
 async def run_monitor_tick() -> Dict[str, Any]:
-    """Executes one evaluation + Pixel 8 overlay push + gated Pixel 10 stall alert cycle."""
+    """Executes one evaluation + Pixel 8 overlay push + gated Pixel 10 stall/resolution/status cycle."""
     if not monitor_config.get("enabled", True):
         return {"status": "disabled"}
 
@@ -783,13 +1316,18 @@ async def run_monitor_tick() -> Dict[str, Any]:
     primary_serial, secondary_dev = await resolve_primary_and_secondary_devices()
     sec_serial = secondary_dev.get("serial") if secondary_dev else None
 
-    overlay_res = await push_overlay_status_to_primary(evaluation, primary_serial=primary_serial)
-
     alert_res: Dict[str, Any] = {"status": "skipped", "reason": "healthy"}
+    status_updates: List[Dict[str, Any]] = []
     if evaluation.get("should_alert_secondary"):
         alert_res = await send_stall_alert_to_secondary(evaluation, secondary_serial=sec_serial)
-    elif monitor_runtime.get("alert_active"):
-        alert_res = await send_recovery_clear_to_secondary(evaluation, secondary_serial=sec_serial)
+    else:
+        if monitor_runtime.get("alert_active"):
+            alert_res = await send_recovery_clear_to_secondary(evaluation, secondary_serial=sec_serial)
+            # Refresh evaluation so Pixel 8 overlay picks up the new resolution_banner right away
+            evaluation = evaluate_data_driven_progress()
+        status_updates = await detect_and_dispatch_status_updates(evaluation, secondary_serial=sec_serial)
+
+    overlay_res = await push_overlay_status_to_primary(evaluation, primary_serial=primary_serial)
 
     return {
         "status": "ok",
@@ -798,6 +1336,7 @@ async def run_monitor_tick() -> Dict[str, Any]:
         "secondary_serial": sec_serial,
         "overlay": overlay_res,
         "alert": alert_res,
+        "status_updates": status_updates,
     }
 
 
@@ -816,17 +1355,28 @@ def get_monitor_status_snapshot() -> Dict[str, Any]:
             "serial": monitor_runtime.get("secondary_serial"),
             "model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
             "alerts_enabled": bool(monitor_config.get("secondary_alerts_enabled", True)),
+            "status_updates_enabled": bool(monitor_config.get("secondary_status_updates_enabled", True)),
         },
         "alert_active": bool(monitor_runtime.get("alert_active")),
+        "last_resolution": {
+            "summary": str(monitor_runtime.get("last_resolution_summary") or ""),
+            "timestamp_iso": str(monitor_runtime.get("last_resolution_at_iso") or ""),
+        },
         "evaluation": ev,
-        "recent_alerts": list(reversed(monitor_runtime.get("alert_history") or []))[:10],
+        "recent_alerts": list(reversed(monitor_runtime.get("alert_history") or []))[:15],
     }
 
 
 def update_monitor_config(patch: Dict[str, Any]) -> Dict[str, Any]:
     if not isinstance(patch, dict):
         return dict(monitor_config)
-    for bool_key in ("enabled", "secondary_alerts_enabled", "primary_overlay_enabled", "auto_start_primary_overlay"):
+    for bool_key in (
+        "enabled",
+        "secondary_alerts_enabled",
+        "secondary_status_updates_enabled",
+        "primary_overlay_enabled",
+        "auto_start_primary_overlay",
+    ):
         if bool_key in patch and patch[bool_key] is not None:
             monitor_config[bool_key] = bool(patch[bool_key])
     for str_key in ("secondary_device_model", "secondary_device_serial"):
@@ -837,6 +1387,7 @@ def update_monitor_config(patch: Dict[str, Any]) -> Dict[str, Any]:
         ("capture_delay_threshold_coupled_s", 30.0, 1200.0),
         ("dag_step_delay_threshold_s", 30.0, 1800.0),
         ("alert_cooldown_s", 30.0, 3600.0),
+        ("live_status_min_interval_s", 5.0, 300.0),
         ("poll_interval_s", 1.5, 30.0),
     ):
         if float_key in patch and patch[float_key] is not None:

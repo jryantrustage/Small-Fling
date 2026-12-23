@@ -98,6 +98,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         val flashRed: Boolean = false,
         val stallSource: String = "none",
         val stallReason: String = "",
+        val resolutionBanner: String = "",
+        val resolutionBannerUntilMs: Long = 0L,
         val delaySeconds: Int = 0,
         val mapSummary: String = "",
         val updatedAtMs: Long = 0L
@@ -346,16 +348,19 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
             )
         }
 
-        fun clearStallAlert() {
-            val prev = remoteMonitorState.value ?: return
+        fun clearStallAlert(resolutionBanner: String = "") {
+            val prev = remoteMonitorState.value ?: OverlayMonitorState()
+            val now = System.currentTimeMillis()
             remoteMonitorState.value = prev.copy(
                 isStalled = false,
                 flashRed = false,
                 stallSource = "none",
                 stallReason = "",
+                resolutionBanner = resolutionBanner.ifBlank { prev.resolutionBanner },
+                resolutionBannerUntilMs = if (resolutionBanner.isNotBlank()) now + 20_000L else prev.resolutionBannerUntilMs,
                 delaySeconds = 0,
                 status = if (prev.isRunning) "RUNNING" else "IDLE",
-                updatedAtMs = System.currentTimeMillis()
+                updatedAtMs = now
             )
         }
 
@@ -740,6 +745,32 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            // Brief green resolution notice on Pixel 8 HUD right after a stall or issue resolves
+            val activeResBanner = pushedMon?.resolutionBanner.orEmpty()
+            val showResBanner = !isErrorFlashing &&
+                activeResBanner.isNotBlank() &&
+                (pushedMon?.resolutionBannerUntilMs ?: 0L) > nowClockMs
+            if (showResBanner) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0xFF064E3B).copy(alpha = 0.92f))
+                        .border(1.dp, HudPalette.Emerald.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "✓ Resolved: $activeResBanner",
+                        color = Color(0xFFD1FAE5),
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             // Row 4: Flashing Red Error Banner when stalled (Image Capture OR Data-Driven Process)
