@@ -130,17 +130,134 @@ def fast_json_dumps_safe(obj: Any) -> str:
             raise last_err
         raise
 
+_WS_DAG_STRIP_TOP_KEYS = frozenset({
+    "catalog_meta",
+})
+_WS_DAG_STRIP_GROUP_KEYS = frozenset({
+    "config_descriptors",
+    "predetermined_parts",
+})
+_WS_DAG_STRIP_NODE_KEYS = frozenset({
+    "predetermined_parts",
+    "codescan_verification",
+    "hierarchical_progress",
+    "codescan_index",
+    "config_descriptors",
+    "logic_steps",
+    "lines",
+    "bounding_boxes",
+    "line_position_verification",
+    "extracted_text",
+    "ocr_steering_guide",
+    "detected_file_markers",
+})
+
+
+def build_ws_dag_snapshot(dag: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Produces a slimmed shallow copy of `dag_state` for WebSocket broadcasts by stripping
+    multi-hundred-KB static/index blobs (served on demand via REST `/api/dag/status` and
+    `/api/dag/catalog`) so WS frames stay well under asyncio's 64 KB transport high-water mark.
+    """
+    if not isinstance(dag, dict):
+        return dag
+    out: Dict[str, Any] = {}
+    for k, v in list(dag.items()):
+        if k in _WS_DAG_STRIP_TOP_KEYS:
+            continue
+        if k == "nodes" and isinstance(v, dict):
+            slim_nodes: Dict[str, Any] = {}
+            for nid, nv in list(v.items()):
+                if isinstance(nv, dict):
+                    slim_nodes[nid] = {
+                        nk: nval
+                        for nk, nval in list(nv.items())
+                        if nk not in _WS_DAG_STRIP_NODE_KEYS
+                    }
+                else:
+                    slim_nodes[nid] = nv
+            out["nodes"] = slim_nodes
+        elif k == "groups" and isinstance(v, dict):
+            slim_groups: Dict[str, Any] = {}
+            for gid, gv in list(v.items()):
+                if isinstance(gv, dict):
+                    slim_groups[gid] = {
+                        gk: gval
+                        for gk, gval in list(gv.items())
+                        if gk not in _WS_DAG_STRIP_GROUP_KEYS
+                    }
+                else:
+                    slim_groups[gid] = gv
+            out["groups"] = slim_groups
+        else:
+            out[k] = v
+    return out
+
+
 class WebSocketManager:
-    def __init__(self):
+    DEFAULT_SEND_TIMEOUT_S: float = 2.0
+
+    def __init__(self, send_timeout_s: float = DEFAULT_SEND_TIMEOUT_S):
         self.active: List[WebSocket] = []
+        self.send_timeout_s: float = float(send_timeout_s)
+        self.evicted_stalled_count: int = 0
 
     async def connect(self, ws: WebSocket):
         await ws.accept()
-        self.active.append(ws)
+        if ws not in self.active:
+            self.active.append(ws)
 
     def disconnect(self, ws: WebSocket):
         if ws in self.active:
             self.active.remove(ws)
+
+    def _abort_ws_transport(self, ws: Any) -> bool:
+        """
+        Force-aborts the underlying asyncio transport of a wedged/stalled WebSocket so
+        Windows ProactorEventLoop cancels any stuck overlapped WSASend (`_write_fut`),
+        unblocks `writable.wait()`, and closes the OS socket instead of leaking Closing/CloseWait.
+        """
+        for attr in ("_send", "_receive"):
+            fn = getattr(ws, attr, None)
+            proto = getattr(fn, "__self__", None)
+            if proto is None:
+                continue
+            transport = getattr(proto, "transport", None)
+            if transport is not None and hasattr(transport, "abort"):
+                try:
+                    transport.abort()
+                    return True
+                except Exception:
+                    pass
+        return False
+
+    def _evict_and_abort(self, ws: Any, reason: str = "send failure") -> None:
+        was_active = ws in self.active
+        self.disconnect(ws)
+        aborted = self._abort_ws_transport(ws)
+        if was_active:
+            self.evicted_stalled_count += 1
+            print(
+                f"[WebSocketManager] Evicted WebSocket client ({reason}, transport_aborted={aborted}; "
+                f"remaining={len(self.active)})"
+            )
+
+    def _prepare_message(self, message: Any) -> Any:
+        if isinstance(message, dict) and isinstance(message.get("dag"), dict):
+            slimmed = dict(message)
+            slimmed["dag"] = build_ws_dag_snapshot(message["dag"])
+            return slimmed
+        return message
+
+    async def _send_to_client(self, ws: WebSocket, payload: str) -> None:
+        try:
+            await asyncio.wait_for(ws.send_text(payload), timeout=self.send_timeout_s)
+        except asyncio.TimeoutError:
+            self._evict_and_abort(ws, reason=f"send_text timed out after {self.send_timeout_s:.1f}s")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._evict_and_abort(ws, reason=f"send_text error: {type(exc).__name__}")
 
     async def broadcast(self, message: Any):
         if not self.active:
@@ -149,23 +266,34 @@ class WebSocketManager:
             if isinstance(message, str):
                 payload = message
             else:
-                payload = await asyncio.to_thread(fast_json_dumps_safe, message)
+                prepared = self._prepare_message(message)
+                payload = await asyncio.to_thread(fast_json_dumps_safe, prepared)
         except Exception as e:
             print(f"[WebSocketManager] broadcast serialization error: {e}")
             return
-        for ws in list(self.active):
-            try:
-                await ws.send_text(payload)
-            except Exception:
-                self.disconnect(ws)
+        targets = list(self.active)
+        if not targets:
+            return
+        if len(targets) == 1:
+            await self._send_to_client(targets[0], payload)
+            return
+        await asyncio.gather(*(self._send_to_client(ws, payload) for ws in targets))
 
     async def close_all(self):
-        for ws in list(self.active):
-            try:
-                await ws.close(code=1001, reason="Server shutting down or reloading")
-            except Exception:
-                pass
+        targets = list(self.active)
         self.active.clear()
+
+        async def _close_one(ws: WebSocket):
+            try:
+                await asyncio.wait_for(
+                    ws.close(code=1001, reason="Server shutting down or reloading"),
+                    timeout=1.0,
+                )
+            except Exception:
+                self._abort_ws_transport(ws)
+
+        if targets:
+            await asyncio.gather(*(_close_one(ws) for ws in targets), return_exceptions=True)
 
 ws_manager = WebSocketManager()
 ocr_executor = ThreadPoolExecutor(max_workers=2)
@@ -4289,9 +4417,60 @@ def get_loop_diagnosis() -> Dict[str, Any]:
     if not is_running and not is_complete and ("stopped" in status_msg.lower() or "halted" in status_msg.lower() or "failed" in status_msg.lower() or "error" in status_msg.lower()):
         last_stop_reason = status_msg
 
+    RUNNING_LOOP_STALL_THRESHOLD_S = 180.0
+    is_running_stalled = False
+    stall_seconds = 0.0
+    stalled_node: Optional[str] = None
+    stall_reason: Optional[str] = None
+
+    if is_running and not is_complete and sec_since_last is not None:
+        activity_ages: List[float] = [float(sec_since_last)]
+        if trace_matches_proj:
+            for ev in reversed(project_diagnostics_trace.get("stop_and_restart_log", [])):
+                if ev.get("event_type") in ("LOOP_STARTED", "LOOP_RESTARTED", "LOOP_AUTO_RECOVERED"):
+                    ev_ms = ev.get("timestamp_ms") or _parse_iso_to_ms(ev.get("timestamp_iso"))
+                    if ev_ms:
+                        activity_ages.append(max(0.0, (now_ms - int(ev_ms)) / 1000.0))
+                    break
+        if headless_telemetry_session.get("is_active") and headless_telemetry_session.get("start_time"):
+            try:
+                activity_ages.append(max(0.0, time.time() - float(headless_telemetry_session["start_time"])))
+            except Exception:
+                pass
+        acp = orchestration_state.get("active_cycle_progress")
+        if isinstance(acp, dict):
+            last_pm = acp.get("last_progress_mono")
+            if isinstance(last_pm, (int, float)) and last_pm > 0:
+                mono_age = time.monotonic() - float(last_pm)
+                if mono_age >= 0.0:
+                    activity_ages.append(mono_age)
+        effective_stall_s = min(activity_ages)
+        if effective_stall_s > RUNNING_LOOP_STALL_THRESHOLD_S:
+            is_running_stalled = True
+            stall_seconds = round(effective_stall_s, 1)
+            stalled_node = (
+                dag_state.get("current_active_node")
+                or (acp.get("current_node") if isinstance(acp, dict) else None)
+                or None
+            )
+            stall_fmt = _fmt_dur_trace(int(effective_stall_s * 1000))
+            node_suffix = f" on '{stalled_node}'" if stalled_node else ""
+            stall_reason = (
+                f"Capture loop stalled{node_suffix} — no progress for {stall_fmt} "
+                f"(frontier Ln {frontier_line:,})."
+            )
+
     root_cause_cat = "none"
     recommended_action = f"Project completed (100% verified at Line {frontier_line:,} / {target_lines:,})." if is_complete else "Pipeline is healthy."
-    if not is_running and not is_complete and frontier_line > 0:
+    if is_running_stalled:
+        root_cause_cat = "running_loop_stalled"
+        stall_fmt = _fmt_dur_trace(int(stall_seconds * 1000))
+        node_suffix = f" on '{stalled_node}'" if stalled_node else ""
+        recommended_action = (
+            f"Loop appears stalled{node_suffix} with no new frames for {stall_fmt}. "
+            f"Click Stop or Heal & Resume to recover at Line {next_expected_top:,}."
+        )
+    elif not is_running and not is_complete and frontier_line > 0:
         rsn_low = (last_stop_reason or "").lower()
         if "settled at line" in rsn_low or "navigation alignment" in rsn_low or "arrow_down" in rsn_low:
             root_cause_cat = "navigation_wrapped_or_banner_shift"
@@ -4310,18 +4489,23 @@ def get_loop_diagnosis() -> Dict[str, Any]:
             recommended_action = f"Capture loop paused at Line {frontier_line:,} of {target_lines:,} ({pct}%). Click Resume Capture Loop to continue from Line {next_expected_top:,}."
 
     manual_attention = bool(
-        not is_running
-        and not is_complete
-        and frontier_line > 0
-        and (
-            orchestration_state.get("manual_attention_required")
-            or bool(last_stop_reason)
-            or (sec_since_last is not None and sec_since_last > 120)
+        is_running_stalled
+        or (
+            not is_running
+            and not is_complete
+            and frontier_line > 0
+            and (
+                orchestration_state.get("manual_attention_required")
+                or bool(last_stop_reason)
+                or (sec_since_last is not None and sec_since_last > 120)
+            )
         )
     )
 
     if is_complete:
         status_str = "COMPLETED"
+    elif is_running_stalled:
+        status_str = "STALLED"
     elif is_running:
         status_str = "RUNNING"
     elif manual_attention:
@@ -4336,13 +4520,16 @@ def get_loop_diagnosis() -> Dict[str, Any]:
         "loop_running": is_running,
         "status": status_str,
         "is_complete": is_complete,
-        "headless_status": "COMPLETED" if is_complete else headless_telemetry_session.get("status"),
+        "is_stalled": is_running_stalled,
+        "stall_seconds": stall_seconds,
+        "stalled_node": stalled_node,
+        "headless_status": "COMPLETED" if is_complete else ("STALLED" if is_running_stalled else headless_telemetry_session.get("status")),
         "orchestration_status": status_str,
         "manual_attention_required": manual_attention,
-        "can_resume": bool(not is_running and not is_complete),
-        "halt_reason": None if is_running else last_stop_reason,
-        "root_cause_category": "none" if is_running else root_cause_cat,
-        "recommended_action": f"Actively capturing toward Line {target_lines:,} (currently at Line {frontier_line:,})" if is_running else recommended_action,
+        "can_resume": bool((not is_running or is_running_stalled) and not is_complete),
+        "halt_reason": stall_reason if is_running_stalled else (None if is_running else last_stop_reason),
+        "root_cause_category": root_cause_cat if (is_running_stalled or not is_running) else "none",
+        "recommended_action": recommended_action if (is_running_stalled or not is_running) else f"Actively capturing toward Line {target_lines:,} (currently at Line {frontier_line:,})",
         "frontier_line": frontier_line,
         "next_expected_top_line": next_expected_top,
         "target_total_lines": target_lines,

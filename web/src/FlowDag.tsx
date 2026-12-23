@@ -548,6 +548,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const handleResumeLoopFromBanner = async (healFirst = false) => {
     setIsResumingLoop(true);
     try {
+      if (dagStatus?.loop_diagnosis?.loop_running) {
+        await fetch(`${apiBase}/api/dag/loop/stop`, { method: 'POST' }).catch(() => {});
+      }
       if (healFirst) {
         await fetch(`${apiBase}/api/device/autofix-viewport`, { method: 'POST' }).catch(() => {});
         await fetch(`${apiBase}/api/dag/auto-heal`, {
@@ -613,13 +616,19 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         loopDiag.status === 'COMPLETED' ||
         (loopDiag.target_total_lines > 0 && loopDiag.frontier_line >= loopDiag.target_total_lines))
   );
+  const isLoopStalled = Boolean(
+    loopDiag &&
+      !isProjectCompleted &&
+      (loopDiag.is_stalled || loopDiag.status === 'STALLED')
+  );
   const showAttentionBanner = Boolean(
     loopDiag &&
-      !loopDiag.loop_running &&
       !isProjectCompleted &&
-      (loopDiag.manual_attention_required ||
-        loopDiag.headless_status === 'STOPPED' ||
-        loopDiag.orchestration_status === 'PAUSED')
+      (isLoopStalled ||
+        (!loopDiag.loop_running &&
+          (loopDiag.manual_attention_required ||
+            loopDiag.headless_status === 'STOPPED' ||
+            loopDiag.orchestration_status === 'PAUSED')))
   );
 
   // Extract live Phase III dual scores & remediation counts published by Nodes 10-12
@@ -1763,7 +1772,11 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span className="ui-pill ui-pill-danger" style={{ fontSize: '10px' }}>
-                  {isTroubleshootLockout ? 'LOCKOUT PROTECTED — MANUAL AUTH CHECK' : 'LOOP HALTED — AUTO-RESUME READY'}
+                  {isTroubleshootLockout
+                    ? 'LOCKOUT PROTECTED — MANUAL AUTH CHECK'
+                    : isLoopStalled
+                    ? 'LOOP STALLED — NO PROGRESS'
+                    : 'LOOP HALTED — AUTO-RESUME READY'}
                 </span>
                 <span style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-main)', fontFamily: 'var(--font-mono)' }}>
                   Frontier: Ln {loopDiag.frontier_line.toLocaleString()} / {loopDiag.target_total_lines.toLocaleString()} ({loopDiag.completion_percent}%) · Next: Ln {loopDiag.next_expected_top_line.toLocaleString()}

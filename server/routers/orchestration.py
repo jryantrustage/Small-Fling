@@ -453,11 +453,11 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
     node.update({"started_at": started_at_str, "started_at_iso": start_time.isoformat(), "finished_at": None, "duration_ms": None, "is_active": True, "status": "active", "error": None, "dag_context": None, "trace_insights": None})
     state.dag_state["current_active_node"] = target_key
     _current_running_node_task, _current_running_node_id = curr_task, target_key
-    await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "running_node": target_key, "node_id": target_key, "is_active": True, "started_at": started_at_str})
     was_cancelled = False
     node_pid = payload.get("project_id") or state.get_current_project_id() or ""
     with state.track_project_task(f"dag_node:{target_key}", project_id=node_pid or None):
         try:
+            await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state, "running_node": target_key, "node_id": target_key, "is_active": True, "started_at": started_at_str})
             disp_id = 0 if is_post_capture_node else await detect_external_display_id(active_serial)
             init_top = (state.orchestration_state.get("next_target_top") or state.latest_telemetry.get("current_top_line") or state.dag_state["nodes"].get("frame_ocr", {}).get("top_line", 0)) if target_key == "frame_acquire" else (state.dag_state["nodes"].get("frame_ocr", {}).get("top_line", 0) or state.latest_telemetry.get("current_top_line", 0))
             cur_fid = state.orchestration_state.get("last_acquired_frame_id") or state.dag_state["nodes"].get("frame_acquire", {}).get("frame_id")
@@ -539,13 +539,23 @@ async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
     return {"status": "started", "execution_mode": exec_mode, "resume_top_line": resume_info.get("next_top_line", 1), "last_bottom_line": resume_info.get("last_bottom_line", 0), "message": f"Capture loop started ({exec_mode}) at Line {resume_info.get('next_top_line', 1)}", "diagnosis": state.get_loop_diagnosis()}
 @router.post("/api/dag/loop/stop")
 async def stop_dag_loop():
-    global capture_loop_task
+    global capture_loop_task, _current_running_node_task, _current_running_node_id
     cancel_full_pipeline_if_running()
     if getattr(state, "capture_loop_running", False):
         state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason="Stopped manually by user via Stop Loop button")
     state.capture_loop_running = False
     if capture_loop_task and not capture_loop_task.done():
         capture_loop_task.cancel()
+    if _current_running_node_task and not _current_running_node_task.done():
+        _current_running_node_task.cancel()
+    _current_running_node_task = None
+    _current_running_node_id = None
+    for n_obj in state.dag_state.get("nodes", {}).values():
+        if isinstance(n_obj, dict) and (n_obj.get("is_active") or n_obj.get("status") == "active"):
+            n_obj["is_active"] = False
+            if n_obj.get("status") == "active":
+                n_obj["status"] = "aborted"
+                n_obj["error"] = n_obj.get("error") or "Stopped manually by user via Stop Loop button"
     state.latest_telemetry["is_pacing"] = False
     state.dag_state["current_active_node"] = None
     await state.ws_manager.broadcast({"type": "capture_loop_status", "running": False, "dag": state.dag_state, "telemetry": state.latest_telemetry})

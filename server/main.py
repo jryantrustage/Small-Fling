@@ -187,10 +187,18 @@ async def websocket_endpoint(websocket: WebSocket):
             data = await websocket.receive_text()
             try:
                 if json.loads(data).get("type") == "ping":
-                    await websocket.send_text(json.dumps({"type": "pong", "timestamp": datetime.now().isoformat()}))
+                    await asyncio.wait_for(
+                        websocket.send_text(json.dumps({"type": "pong", "timestamp": datetime.now().isoformat()})),
+                        timeout=state.ws_manager.send_timeout_s,
+                    )
+            except asyncio.TimeoutError:
+                state.ws_manager._evict_and_abort(websocket, reason="pong send timeout")
+                break
             except Exception:
                 pass
     except Exception:
+        pass
+    finally:
         state.ws_manager.disconnect(websocket)
 
 # ─── CORE SYSTEM ENDPOINTS ──────────────────────────────────────────────────

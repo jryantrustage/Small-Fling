@@ -253,6 +253,9 @@ export interface LoopDiagnosisData {
   target_total_lines: number;
   completion_percent: number;
   is_complete: boolean;
+  is_stalled?: boolean;
+  stall_seconds?: number;
+  stalled_node?: string | null;
   total_frames: number;
   captured_frames_count?: number;
   regressed_frames_count: number;
