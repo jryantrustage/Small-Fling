@@ -320,10 +320,16 @@ def test_part_metadata_scan_preserves_valid_map_and_surfaces_teams_pin_error(tmp
              patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)):
             return await node.execute_core(bb)
 
-    res = asyncio.run(_run())
-    assert res.status == "error"
-    assert "Teams biometric/PIN prompt blocked opening" in (res.error or "")
-    # Existing valid bundle_prompts_map.json on disk MUST remain completely intact!
-    after_data = json.loads(valid_snap.read_text(encoding="utf-8"))
-    assert len(after_data["parts"]) == 1
-    assert after_data["parts"][0]["file_name"] == "prompts.md"
+    import copy
+    orig_dag = copy.deepcopy(state.dag_state)
+    try:
+        res = asyncio.run(_run())
+        assert res.status == "error"
+        assert "Teams biometric/PIN prompt blocked opening" in (res.error or "")
+        # Existing valid bundle_prompts_map.json on disk MUST remain completely intact!
+        after_data = json.loads(valid_snap.read_text(encoding="utf-8"))
+        assert len(after_data["parts"]) == 1
+        assert after_data["parts"][0]["file_name"] == "prompts.md"
+    finally:
+        state.dag_state.clear()
+        state.dag_state.update(orig_dag)

@@ -1155,16 +1155,20 @@ class PinCodeRequestedClassifier(BaseClassifier):
                 metadata={"mock": True}
             )
 
-        from services.adb_service import detect_auth_screen_type
+        from services.adb_service import detect_auth_screen_type, get_teams_pin_lockout_guard, TEAMS_SCREEN_STATE_CLEAR, TEAMS_SCREEN_STATE_LABELS
         raw_disp = context.display_id if context.display_id is not None else await detect_external_display_id(serial)
         disp_id = raw_disp if (isinstance(raw_disp, int) and 0 < raw_disp <= 255) else None
 
         auth_eval = await detect_auth_screen_type(
             serial=serial,
             ext_display_id=disp_id,
-            screen_img=_get_cv_img(context)
+            screen_img=_get_cv_img(context),
+            check_window_and_phone=True,
         )
         auth_type = auth_eval.get("auth_type", "none")
+        screen_state = str(auth_eval.get("screen_state") or TEAMS_SCREEN_STATE_CLEAR)
+        screen_state_label = str(auth_eval.get("screen_state_label") or TEAMS_SCREEN_STATE_LABELS.get(screen_state, screen_state))
+        guard_snap = get_teams_pin_lockout_guard()
 
         # When Username / Password / Account Chooser is detected: STRICTLY PROHIBIT PIN ENTRY!
         if auth_type == "username_password":
@@ -1175,16 +1179,27 @@ class PinCodeRequestedClassifier(BaseClassifier):
                 fix_name=self.fix_description,
                 severity=self.severity,
                 details=f"Username / Password sign-in active ({auth_eval.get('details')}). PIN entry strictly prohibited to protect account.",
-                metadata={"auth_type": "username_password", "pin_prohibited": True, "details": auth_eval}
+                metadata={
+                    "auth_type": "username_password",
+                    "screen_state": screen_state,
+                    "screen_state_label": screen_state_label,
+                    "pin_prohibited": True,
+                    "teams_pin_guard": guard_snap,
+                    "auth_eval": auth_eval,
+                    "details": auth_eval,
+                }
             )
 
-        has_pin_issue = (auth_type == "pin")
+        is_pin_error = (auth_type == "pin_error" or bool(auth_eval.get("desktop_incorrect_pin_detected")))
+        has_pin_issue = (auth_type == "pin" or is_pin_error)
         auto_pin_enabled = getattr(config, "AUTO_ENTER_PIN", False)
 
-        if has_pin_issue and not auto_pin_enabled:
-            details_msg = f"PIN authentication prompt active ({auth_eval.get('details')}). Auto-enter is OFF in Settings to prevent lockout."
+        if is_pin_error:
+            details_msg = f"All-white Teams screen displays 'Incorrect PIN' ({auth_eval.get('error_text') or auth_eval.get('details')}) — automated input stopped."
+        elif has_pin_issue and not auto_pin_enabled:
+            details_msg = f"{screen_state_label} ({auth_eval.get('details')}). Auto-enter is OFF in Settings to prevent lockout."
         elif has_pin_issue:
-            details_msg = f"PIN authentication prompt active ({auth_eval.get('details')})"
+            details_msg = f"{screen_state_label} ({auth_eval.get('details')})"
         else:
             details_msg = "No PIN prompt active (clean)"
 
@@ -1195,7 +1210,20 @@ class PinCodeRequestedClassifier(BaseClassifier):
             fix_name=self.fix_description,
             severity=self.severity,
             details=details_msg,
-            metadata={"auth_type": auth_type, "auto_enter_pin": auto_pin_enabled, "auth_eval": auth_eval}
+            metadata={
+                "auth_type": auth_type,
+                "screen_state": screen_state,
+                "screen_state_label": screen_state_label,
+                "desktop_teams_pin_needed_white": bool(auth_eval.get("desktop_teams_pin_needed_white", False)),
+                "phone_fingerprint_prompt_detected": bool(auth_eval.get("phone_fingerprint_prompt_detected", False)),
+                "desktop_all_white_pin_prompt_detected": bool(auth_eval.get("desktop_all_white_pin_prompt_detected", False)),
+                "desktop_incorrect_pin_detected": is_pin_error,
+                "pin_error_detected": is_pin_error,
+                "error_text": auth_eval.get("error_text"),
+                "auto_enter_pin": auto_pin_enabled,
+                "teams_pin_guard": guard_snap,
+                "auth_eval": auth_eval,
+            }
         )
 
     async def fix(self, context: ClassifierContext) -> FixResult:

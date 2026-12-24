@@ -62,6 +62,9 @@ export interface UseBackendPollingParams {
   setAutoEnterPin: Dispatch<SetStateAction<boolean>>;
   setSavedDevicePin: Dispatch<SetStateAction<string>>;
   setDevicePinInput: Dispatch<SetStateAction<string>>;
+  isPhonePinDirtyRef?: MutableRefObject<boolean>;
+  setSavedPhoneUnlockPin?: Dispatch<SetStateAction<string>>;
+  setPhoneUnlockPinInput?: Dispatch<SetStateAction<string>>;
   setPipelineMode: Dispatch<SetStateAction<'cloud' | 'local'>>;
   setTelemetry: Dispatch<SetStateAction<TelemetryData>>;
   setIsCaptureLoopRunning: Dispatch<SetStateAction<boolean>>;
@@ -394,6 +397,13 @@ export function useBackendPolling(params: UseBackendPollingParams) {
             p.setSavedDevicePin(srvPin);
             if (!p.isPinDirtyRef.current && document.activeElement?.id !== 'device-pin-input') {
               p.setDevicePinInput(srvPin);
+            }
+          }
+          const srvPhonePin = String(c.phone_unlock_pin || '').trim();
+          if (srvPhonePin && p.setSavedPhoneUnlockPin && p.setPhoneUnlockPinInput) {
+            p.setSavedPhoneUnlockPin(srvPhonePin);
+            if (!p.isPhonePinDirtyRef?.current && document.activeElement?.id !== 'phone-unlock-pin-input') {
+              p.setPhoneUnlockPinInput(srvPhonePin);
             }
           }
         } catch {}

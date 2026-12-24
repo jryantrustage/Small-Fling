@@ -304,7 +304,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   };
 
   const handleTeamsPinQuickAuth = async () => {
-    const effTeamsPin = (devicePinInput || '1213').trim();
+    const effTeamsPin = (devicePinInput || '2992').trim();
     try {
       const res = await fetch(`${apiBase}/api/device/auto-pin`, {
         method: 'POST',

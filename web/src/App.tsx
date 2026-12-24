@@ -272,6 +272,9 @@ function AppContent() {
     setDocumentData, setTokenStats, setFrames, setSelectedFrameId, setRecaptureQueue,
     setApiKeyConfigured, setAutoEnterPin: deviceActions.setAutoEnterPin,
     setSavedDevicePin: deviceActions.setSavedDevicePin, setDevicePinInput: deviceActions.setDevicePinInput,
+    isPhonePinDirtyRef: deviceActions.isPhonePinDirtyRef,
+    setSavedPhoneUnlockPin: deviceActions.setSavedPhoneUnlockPin,
+    setPhoneUnlockPinInput: deviceActions.setPhoneUnlockPinInput,
     setPipelineMode, setTelemetry, setIsCaptureLoopRunning, setStreamKey,
     setDeviceInfo, setDisableDeviceFallback, setDisabledDevices,
     setPixel8Ip, setPixel10Ip, setDeviceModel, setAlignmentData,
@@ -1039,6 +1042,11 @@ function AppContent() {
         savedDevicePin={deviceActions.savedDevicePin}
         devicePinInput={deviceActions.devicePinInput}
         onDevicePinInputChange={deviceActions.handleDevicePinInputChange}
+        savedPhoneUnlockPin={deviceActions.savedPhoneUnlockPin}
+        phoneUnlockPinInput={deviceActions.phoneUnlockPinInput}
+        onPhoneUnlockPinInputChange={deviceActions.handlePhoneUnlockPinInputChange}
+        isSavingPhonePin={deviceActions.isSavingPhonePin}
+        onSavePhoneUnlockPin={deviceActions.handleSavePhoneUnlockPin}
         showPinPassword={deviceActions.showPinPassword}
         onToggleShowPinPassword={() => deviceActions.setShowPinPassword((p) => !p)}
         isSavingPin={deviceActions.isSavingPin}
@@ -1048,6 +1056,8 @@ function AppContent() {
         onCheckPinPromptStatus={deviceActions.handleCheckPinPromptStatus}
         isEnteringPinManually={deviceActions.isEnteringPinManually}
         onManualEnterPin={deviceActions.handleManualEnterPin}
+        isResettingPinGuard={deviceActions.isResettingPinGuard}
+        onResetTeamsPinGuard={deviceActions.handleResetTeamsPinGuard}
         manualPinFeedback={deviceActions.manualPinFeedback}
         hid={hid}
       />

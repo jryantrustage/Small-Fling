@@ -1096,6 +1096,15 @@ async def _ensure_teams_authenticated_if_needed(
     if img is None:
         return snap_bytes
     auth_check = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, img)
+    if auth_check.get("detected") and auth_check.get("auth_type") == "pin_error":
+        pin_res = await auto_handle_pin_authentication(
+            serial=serial,
+            ext_display_id=disp_id,
+            screen_img=img,
+        )
+        if actions is not None and pin_res.get("actions"):
+            actions.extend(pin_res["actions"])
+        return snap_bytes
     if auth_check.get("detected") and auth_check.get("auth_type") == "pin":
         if getattr(config, "AUTO_ENTER_PIN", True):
             pin_res = await auto_handle_pin_authentication(
@@ -1105,6 +1114,8 @@ async def _ensure_teams_authenticated_if_needed(
             )
             if actions is not None and pin_res.get("actions"):
                 actions.extend(pin_res["actions"])
+            if pin_res.get("lockout_protected"):
+                return snap_bytes
             await asyncio.sleep(1.0)
             snap_bytes = await capture_external_screenshot(serial, bypass_lock=True)
         else:
@@ -1165,6 +1176,18 @@ async def _ensure_teams_authenticated_deep(
         screen_img=img,
         check_window_and_phone=True,
     )
+    if auth_eval.get("auth_type") == "pin_error":
+        pin_res = await auto_handle_pin_authentication(serial=serial, ext_display_id=disp_id, screen_img=img)
+        if actions is not None and pin_res.get("actions"):
+            actions.extend(pin_res["actions"])
+        return {
+            "auth_detected": True,
+            "safe_mode_blocked": False,
+            "lockout_protected": True,
+            "pin_result": pin_res,
+            "auth_eval": auth_eval,
+            "snap_bytes": snap_bytes,
+        }
     if auth_eval.get("auth_type") != "pin":
         return {"auth_detected": False, "safe_mode_blocked": False, "auth_eval": auth_eval, "snap_bytes": snap_bytes}
 

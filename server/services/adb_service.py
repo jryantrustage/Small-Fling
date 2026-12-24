@@ -1285,6 +1285,8 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
 
 PIN_FAILURE_OR_LOCKOUT_PHRASES = (
     "incorrectpin",
+    "pinisincorrect",
+    "pinincorrect",
     "wrongpin",
     "invalidpin",
     "pindoesnotmatch",
@@ -1308,6 +1310,7 @@ PIN_FAILURE_OR_LOCKOUT_PHRASES = (
     "invalidpasscode",
     "incorrectpasscode",
     "wrongpasscode",
+    "unabletoverifypin",
 )
 
 CORPORATE_PORTAL_OR_INTUNE_PHRASES = (
@@ -1316,6 +1319,7 @@ CORPORATE_PORTAL_OR_INTUNE_PHRASES = (
     "corporateportal",
     "intune",
     "forgotyourpin",
+    "forgotpin",
     "needtochangeit",
     "trustage",
     "workprofile",
@@ -1327,14 +1331,74 @@ CORPORATE_PORTAL_OR_INTUNE_PHRASES = (
 
 BIOMETRIC_PROMPT_PHRASES = (
     "touchthefingerprintsensor",
+    "touchfingerprintsensor",
     "usefingerprint",
     "verifyit'syou",
     "verifyitsyou",
+    "verifyyouridentity",
+    "confirmyouridentity",
     "fingerprint",
     "biometric",
     "unlockwithfingerprint",
     "useyourfingerprint",
+    "scanyourfingerprint",
+    "placeyourfinger",
+    "confirmwithfingerprint",
+    "accessteams",
 )
+
+# Canonical dual-display Teams authentication screen states
+TEAMS_SCREEN_STATE_CLEAR = "clear"
+TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE = "desktop_teams_pin_needed_white"
+TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT = "phone_fingerprint_biometric_prompt"
+TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT = "desktop_teams_all_white_pin_prompt"
+TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN = "desktop_teams_incorrect_pin"
+TEAMS_SCREEN_STATE_USERNAME_PASSWORD = "username_password"
+
+TEAMS_SCREEN_STATE_LABELS: Dict[str, str] = {
+    TEAMS_SCREEN_STATE_CLEAR: "No Auth Prompt (Ready)",
+    TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE: "Desktop Mode Teams PIN Needed (All Whited Out)",
+    TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT: "Phone Fingerprint Prompt (Biometric)",
+    TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT: "All-White Teams PIN Prompt",
+    TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN: "All-White Teams Response: Incorrect PIN",
+    TEAMS_SCREEN_STATE_USERNAME_PASSWORD: "Microsoft Sign-In / Password / MFA",
+}
+
+_HID_DIGIT_KEYCODES: Dict[str, int] = {
+    "0": 7, "1": 8, "2": 9, "3": 10, "4": 11,
+    "5": 12, "6": 13, "7": 14, "8": 15, "9": 16,
+}
+
+
+def _normalize_auth_ocr_nospace(raw: str) -> str:
+    """Normalizes OCR text (no whitespace) while repairing common digit/letter confusables for PIN/biometric phrases."""
+    s = re.sub(r"[^a-z0-9']", "", str(raw or "").lower())
+    s = s.replace("inc0rrect", "incorrect").replace("lncorrect", "incorrect").replace("1ncorrect", "incorrect")
+    s = s.replace("wr0ng", "wrong")
+    s = s.replace("f1ngerpr1nt", "fingerprint").replace("flngerprint", "fingerprint").replace("fingerpr1nt", "fingerprint")
+    s = s.replace("p1n", "pin").replace("pln", "pin")
+    return s
+
+
+def _build_hid_pin_entry_shell_cmd(display_arg: str, pin_str: str, focus_xy: Tuple[int, int]) -> str:
+    """
+    Builds a deterministic single-submission HID keyboard command for entering the Teams PIN
+    and pressing HID Enter (KEYCODE_ENTER=66) ONCE — never sending a redundant OK tap that could
+    trigger a second attempt.
+    """
+    px, py = int(focus_xy[0]), int(focus_xy[1])
+    clean_pin = str(pin_str or "").strip()
+    cmds = [f"input {display_arg} tap {px} {py}", "sleep 0.18"]
+    if clean_pin and all(ch in _HID_DIGIT_KEYCODES for ch in clean_pin):
+        for ch in clean_pin:
+            cmds.append(f"input {display_arg} keyevent {_HID_DIGIT_KEYCODES[ch]}")
+            cmds.append("sleep 0.07")
+    elif clean_pin:
+        cmds.append(f"input {display_arg} text {clean_pin}")
+    cmds.append("sleep 0.20")
+    cmds.append(f"input {display_arg} keyevent 66")
+    return "; ".join(cmds)
+
 
 _teams_pin_lockout_guard: Dict[str, Any] = {
     "locked": False,
@@ -1343,6 +1407,7 @@ _teams_pin_lockout_guard: Dict[str, Any] = {
     "last_attempt_ts": None,
     "last_outcome": "idle",
     "last_display_target": None,
+    "last_screen_state": TEAMS_SCREEN_STATE_CLEAR,
     "failure_reason": None,
     "error_text_detected": None,
     "can_auto_retry": True,
@@ -1374,12 +1439,25 @@ def reset_teams_pin_lockout_guard(reason: str = "Manual reset") -> Dict[str, Any
         "locked": False,
         "attempts_this_incident": 0,
         "last_outcome": "reset",
+        "last_screen_state": TEAMS_SCREEN_STATE_CLEAR,
         "failure_reason": None,
         "error_text_detected": None,
         "can_auto_retry": True,
         "last_reset_reason": reason,
         "last_reset_ts": datetime.now().isoformat(),
     })
+    try:
+        from services import state
+        state.orchestration_state["teams_pin_incorrect_halted"] = False
+        if state.orchestration_state.get("halted_node_id") == "troubleshoot_recovery":
+            state.orchestration_state["pipeline_halted_unexpectedly"] = False
+            state.orchestration_state["manual_attention_required"] = False
+            state.orchestration_state["halted_node_id"] = None
+            state.orchestration_state["halt_reason"] = None
+            if str(state.orchestration_state.get("status") or "").upper() == "HALTED":
+                state.orchestration_state["status"] = "IDLE"
+    except Exception:
+        pass
     return _sync_teams_pin_guard_to_state()
 
 
@@ -1388,11 +1466,13 @@ def _trip_teams_pin_lockout_guard(
     outcome: str = "failed_pin_rejected",
     display_target: Optional[str] = None,
     error_text: Optional[str] = None,
+    screen_state: str = TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
 ) -> Dict[str, Any]:
     _teams_pin_lockout_guard.update({
         "locked": True,
         "last_outcome": outcome,
         "last_display_target": display_target or _teams_pin_lockout_guard.get("last_display_target"),
+        "last_screen_state": screen_state,
         "failure_reason": reason,
         "error_text_detected": error_text,
         "can_auto_retry": False,
@@ -1407,12 +1487,94 @@ def _mark_teams_pin_verified_unlocked(display_target: Optional[str] = None) -> D
         "attempts_this_incident": 0,
         "last_outcome": "verified_unlocked",
         "last_display_target": display_target or _teams_pin_lockout_guard.get("last_display_target"),
+        "last_screen_state": TEAMS_SCREEN_STATE_CLEAR,
         "failure_reason": None,
         "error_text_detected": None,
         "can_auto_retry": True,
         "last_verified_ts": datetime.now().isoformat(),
     })
+    try:
+        from services import state
+        state.orchestration_state["teams_pin_incorrect_halted"] = False
+    except Exception:
+        pass
     return _sync_teams_pin_guard_to_state()
+
+
+async def _halt_and_alert_teams_pin_failure(
+    *,
+    reason: str,
+    error_text: Optional[str] = None,
+    display_target: str = "desktop",
+    screen_state: str = TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+    outcome: str = "failed_pin_rejected",
+    details: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """
+    Immediately trips the lockout guard, stops all automated input & active capture loops,
+    broadcasts the failure over WebSocket, and dispatches a HIGH/CRITICAL priority stall alert
+    to the Small Fling Monitor app on Pixel 10.
+    """
+    tripped = _trip_teams_pin_lockout_guard(
+        reason=reason,
+        outcome=outcome,
+        display_target=display_target,
+        error_text=error_text,
+        screen_state=screen_state,
+    )
+    try:
+        from services import state
+        state.capture_loop_running = False
+        state.orchestration_state["manual_attention_required"] = True
+        state.orchestration_state["pipeline_halted_unexpectedly"] = True
+        state.orchestration_state["status"] = "HALTED"
+        state.orchestration_state["halted_node_id"] = "troubleshoot_recovery"
+        state.orchestration_state["halt_reason"] = reason
+        state.orchestration_state["teams_pin_incorrect_halted"] = True
+        state.latest_telemetry["status_message"] = reason
+        try:
+            await state.ws_manager.broadcast({
+                "type": "teams_pin_lockout_guard_triggered",
+                "screen_state": screen_state,
+                "error_text": error_text,
+                "message": reason,
+                "guard_state": tripped,
+                "details": details or {},
+            })
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+    alert_res: Dict[str, Any] = {"status": "not_sent"}
+    try:
+        from services import device_monitor_service
+        is_incorrect = (
+            screen_state == TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN
+            or outcome == "failed_pin_rejected"
+        )
+        title_str = (
+            "⛔ HIGH PRIORITY: Teams Incorrect PIN — Input Stopped"
+            if is_incorrect
+            else "⛔ HIGH PRIORITY: Teams PIN Auth Halted — Manual Action Required"
+        )
+        action_str = (
+            "Automated PIN entry stopped after 1 try to prevent lockout. "
+            "Verify Teams PIN in Studio Settings → PIN & Security, unlock Teams manually, then reset PIN guard."
+        )
+        alert_res = await device_monitor_service.notify_pipeline_halted_immediately(
+            halt_reason=reason,
+            halted_node_id="troubleshoot_recovery",
+            halted_group_id="troubleshooting",
+            stall_source="teams_incorrect_pin" if is_incorrect else "teams_pin_lockout",
+            title_override=title_str,
+            action_required_override=action_str,
+            bypass_cooldown=True,
+        )
+    except Exception as mon_e:
+        alert_res = {"status": "error", "error": str(mon_e)}
+
+    return {"guard_state": tripped, "alert_result": alert_res}
 
 
 def detect_teams_auth_or_fingerprint_screen_cv(
@@ -1420,22 +1582,32 @@ def detect_teams_auth_or_fingerprint_screen_cv(
     allow_dark_desktop_ocr: bool = False,
 ) -> Dict[str, Any]:
     """
-    Analyzes an external desktop display OR phone display screenshot for:
-      1. Phone Mode Teams / Corporate Portal / Intune PIN or Biometric Screen (Portrait Display #0):
-         Supports BOTH Light and Dark phone themes, detects Corporate Portal / Intune PIN prompts,
-         BiometricPrompt overlays ('Touch the fingerprint sensor' / 'Use PIN'), and explicit PIN
-         failure/lockout banners ('Incorrect PIN', 'attempts remaining', 'Try again') so auto-entry
-         NEVER retries into a corporate lockout.
-      2. Blank White Teams Screen (Desktop Display): Teams titlebar or uniform light/white desktop canvas
-         (body_mean >= 205, body_std <= 18, left/right margins >= 200, 0 gutter numbers, <= 2 body tokens).
-         Indicates the phone is displaying a fingerprint or Teams Corporate Portal PIN prompt on Display #0.
-      3. Desktop Mode Teams / Intune PIN Screen (or PIN Error Screen): Full-screen light gray/white Intune page
-         containing 'Managed by your organization' / 'Company Portal' / 'Forgot your PIN' AND 'Enter your PIN'.
+    Analyzes an external desktop display OR phone display screenshot to detect all 4 canonical
+    Microsoft Teams / Intune authentication screens:
+      1. `phone_fingerprint_biometric_prompt` (Portrait Display #0): Biometric / fingerprint identity
+         prompt ('Touch the fingerprint sensor', 'Access Teams', 'Verify it's you', 'Use PIN').
+      2. `desktop_teams_pin_needed_white` (Landscape Desktop Display): Teams Markdown screen is large
+         and all whited out (high luminance, low variance, 0 gutter lines) indicating Teams requires PIN/biometric auth.
+      3. `desktop_teams_all_white_pin_prompt` (Landscape Desktop Display): Large all-white Teams screen
+         actively prompting for PIN ('Enter your PIN', 'PIN', 'OK', 'Managed by your organization', etc.)
+         — plus Dark Mode Desktop PIN prompts when `allow_dark_desktop_ocr=True`.
+      4. `desktop_teams_incorrect_pin` (Landscape Desktop or Portrait Phone): All-white Teams screen
+         displaying 'Incorrect PIN' (or wrong PIN / retry / lockout warning) — halts all automated input immediately.
     """
     if isinstance(screen_img, (bytes, bytearray)):
         screen_img = cv2.imdecode(np.frombuffer(screen_img, np.uint8), cv2.IMREAD_COLOR)
     if screen_img is None or getattr(screen_img, "size", 0) == 0:
-        return {"detected": False, "auth_type": "none"}
+        return {
+            "detected": False,
+            "auth_type": "none",
+            "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+            "desktop_is_large_all_white": False,
+            "desktop_teams_pin_needed_white": False,
+            "phone_fingerprint_prompt_detected": False,
+            "desktop_all_white_pin_prompt_detected": False,
+            "desktop_incorrect_pin_detected": False,
+        }
 
     try:
         h, w = screen_img.shape[:2]
@@ -1446,7 +1618,14 @@ def detect_teams_auth_or_fingerprint_screen_cv(
             full_mean = float(np.mean(screen_img))
             full_std = float(np.std(screen_img))
             if full_mean < 8.0 and full_std < 4.0:
-                return {"detected": False, "auth_type": "none", "screen_asleep": True}
+                return {
+                    "detected": False,
+                    "auth_type": "none",
+                    "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+                    "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+                    "screen_asleep": True,
+                    "phone_fingerprint_prompt_detected": False,
+                }
 
             from ocr_engine import get_rapid_ocr
             r = get_rapid_ocr()
@@ -1468,7 +1647,7 @@ def detect_teams_auth_or_fingerprint_screen_cv(
                 tcx, tcy = (tx1 + tx2) // 2, (ty1 + ty2) // 2
                 clean = str(txt).strip()
                 clean_low = clean.lower()
-                clean_nospace = re.sub(r"\s+", "", clean_low)
+                clean_nospace = _normalize_auth_ocr_nospace(clean_low)
                 tokens.append((tx1, ty1, tx2, ty2, clean, clean_low, clean_nospace))
 
                 if clean_nospace in ("usepin", "enterpin", "usepasscode"):
@@ -1488,7 +1667,13 @@ def detect_teams_auth_or_fingerprint_screen_cv(
                 ".md", "audiobook", "podcast", "library", "featured", "directorystructure", "filesinthispart"
             )
             if any(kw in full_nospace for kw in non_auth_keywords):
-                return {"detected": False, "auth_type": "none"}
+                return {
+                    "detected": False,
+                    "auth_type": "none",
+                    "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+                    "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+                    "phone_fingerprint_prompt_detected": False,
+                }
 
             matched_err_phrases = [p for p in PIN_FAILURE_OR_LOCKOUT_PHRASES if p in full_nospace]
             has_pin_error = bool(matched_err_phrases)
@@ -1505,15 +1690,18 @@ def detect_teams_auth_or_fingerprint_screen_cv(
                 "enter your password", "pick an account", "approve sign in",
                 "verification code", "authenticator", "work or school account",
             )
-            if any(p in full_text for p in phone_user_pw_phrases) and not has_enter_your_pin:
+            if any(p in full_text for p in phone_user_pw_phrases) and not has_enter_your_pin and not has_biometric:
                 return {
                     "detected": True,
                     "auth_type": "username_password",
                     "auth_subtype": "oauth_or_mfa_phone",
+                    "screen_state": TEAMS_SCREEN_STATE_USERNAME_PASSWORD,
+                    "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_USERNAME_PASSWORD],
                     "display_target": "phone",
                     "requires_escape_for_pin": False,
                     "requires_mam_pin": False,
                     "is_pin_safe": False,
+                    "phone_fingerprint_prompt_detected": False,
                     "details": "Phone screen (Display #0) shows Microsoft Sign-In / Password / MFA prompt (PIN entry prohibited)",
                 }
 
@@ -1523,30 +1711,37 @@ def detect_teams_auth_or_fingerprint_screen_cv(
                     "detected": True,
                     "auth_type": "pin_error",
                     "auth_subtype": "mam_pin_error_phone",
+                    "screen_state": TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+                    "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN],
                     "display_target": "phone",
                     "requires_escape_for_pin": False,
                     "requires_mam_pin": False,
                     "is_pin_safe": False,
                     "pin_error_detected": True,
+                    "desktop_incorrect_pin_detected": True,
+                    "phone_fingerprint_prompt_detected": False,
                     "error_text": ", ".join(matched_err_phrases[:3]),
                     "details": f"Phone screen (Display #0) shows Teams/Corporate Portal PIN error or lockout warning ({', '.join(matched_err_phrases[:3])}) — halting auto-retry to avoid lockout",
                 }
 
-            # Phone BiometricPrompt overlay ('Access Teams' / 'Touch the fingerprint sensor' / 'Use PIN')
-            if has_biometric and not has_enter_your_pin:
+            # State B: Phone Fingerprint Prompt (Biometric) ('Access Teams' / 'Touch the fingerprint sensor' / 'Use PIN')
+            if (has_biometric or (use_pin_btn_coords is not None and ("teams" in full_nospace or "cancel" in full_nospace))) and not has_enter_your_pin:
                 return {
                     "detected": True,
                     "auth_type": "pin",
                     "auth_subtype": "biometric_prompt_phone",
+                    "screen_state": TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT,
+                    "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT],
                     "display_target": "phone",
                     "requires_escape_for_pin": True,
                     "requires_mam_pin": True,
                     "is_pin_safe": True,
+                    "phone_fingerprint_prompt_detected": True,
                     "use_pin_btn_coords": use_pin_btn_coords,
                     "pin_field_coords": pin_field_coords,
                     "ok_btn_coords": ok_btn_coords,
                     "keypad_enter_coords": keypad_enter_coords,
-                    "details": "Phone screen (Display #0) shows Teams biometric prompt — switch to PIN via Use PIN / Escape",
+                    "details": "Phone screen (Display #0) shows fingerprint biometric prompt — first response: send HID ESC key",
                 }
 
             if (
@@ -1557,16 +1752,25 @@ def detect_teams_auth_or_fingerprint_screen_cv(
                     "detected": True,
                     "auth_type": "pin",
                     "auth_subtype": "mam_pin_prompt_phone",
+                    "screen_state": TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT,
+                    "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT],
                     "display_target": "phone",
                     "requires_escape_for_pin": False,
                     "requires_mam_pin": True,
                     "is_pin_safe": True,
+                    "phone_fingerprint_prompt_detected": False,
                     "pin_field_coords": pin_field_coords,
                     "ok_btn_coords": ok_btn_coords,
                     "keypad_enter_coords": keypad_enter_coords,
                     "details": "Phone screen (Display #0) Teams/Corporate Portal PIN prompt detected ('Managed by your organization' / 'Company Portal' + 'Enter your PIN')",
                 }
-            return {"detected": False, "auth_type": "none"}
+            return {
+                "detected": False,
+                "auth_type": "none",
+                "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+                "phone_fingerprint_prompt_detected": False,
+            }
 
         scale_x = w / 1920.0
         scale_y = h / 1080.0
@@ -1583,15 +1787,22 @@ def detect_teams_auth_or_fingerprint_screen_cv(
         left_mean = float(np.mean(left_margin)) if left_margin.size > 0 else 0.0
         right_mean = float(np.mean(right_margin)) if right_margin.size > 0 else 0.0
 
-        # FAST GUARD 1: By default, light/white Teams PIN prompts (body_mean ~232) and Blank White
-        # Fingerprint screens (body_mean ~220..255) are detected at zero OCR cost on light surfaces,
+        # FAST GUARD 1: Light/white Desktop Teams screens (all whited out, all-white PIN prompt,
+        # and all-white 'Incorrect PIN' response) have high luminance across body and margins,
         # while dark-mode Markdown Editor (~38) or Folder View (~18) skip OCR immediately.
-        # When `allow_dark_desktop_ocr=True` (triggered by dumpsys biometric/Intune signals or after
-        # pressing Escape), we also inspect dark-mode Desktop Teams PIN / biometric prompts while
-        # keeping FAST GUARD 2 (line-number gutter) and GUARD 3 (.md/folder tokens) strictly enforced.
-        is_light_desktop = body_mean >= 200.0 and left_mean >= 200.0 and right_mean >= 200.0
+        is_light_desktop = body_mean >= 200.0 and left_mean >= 195.0 and right_mean >= 195.0
+        is_large_all_white = is_light_desktop and (white_pct >= 75.0 or body_mean >= 215.0)
         if not is_light_desktop and not allow_dark_desktop_ocr:
-            return {"detected": False, "auth_type": "none"}
+            return {
+                "detected": False,
+                "auth_type": "none",
+                "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+                "desktop_is_large_all_white": False,
+                "desktop_teams_pin_needed_white": False,
+                "desktop_all_white_pin_prompt_detected": False,
+                "desktop_incorrect_pin_detected": False,
+            }
 
         from ocr_engine import get_rapid_ocr, find_gutter_numbers_cluster
         # FAST GUARD 2: If the Markdown editor line-number gutter is present (even in Light Mode),
@@ -1599,7 +1810,16 @@ def detect_teams_auth_or_fingerprint_screen_cv(
         try:
             gutter_cluster = find_gutter_numbers_cluster(screen_img)
             if gutter_cluster and len(gutter_cluster) >= 2:
-                return {"detected": False, "auth_type": "none"}
+                return {
+                    "detected": False,
+                    "auth_type": "none",
+                    "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+                    "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+                    "desktop_is_large_all_white": False,
+                    "desktop_teams_pin_needed_white": False,
+                    "desktop_all_white_pin_prompt_detected": False,
+                    "desktop_incorrect_pin_detected": False,
+                }
         except Exception:
             pass
 
@@ -1619,7 +1839,7 @@ def detect_teams_auth_or_fingerprint_screen_cv(
             tcx, tcy = (tx1 + tx2) // 2, (ty1 + ty2) // 2
             clean = str(txt).strip()
             clean_low = clean.lower()
-            clean_nospace = re.sub(r"\s+", "", clean_low)
+            clean_nospace = _normalize_auth_ocr_nospace(clean_low)
             tokens.append((tx1, ty1, tx2, ty2, clean, clean_low, clean_nospace))
 
             if ty1 < int(145 * scale_y) and tx1 < int(480 * scale_x) and "team" in clean_low:
@@ -1627,7 +1847,7 @@ def detect_teams_auth_or_fingerprint_screen_cv(
             elif by1 <= tcy <= by2:
                 body_tokens.append(clean_low)
 
-            if clean_nospace == "pin" or "enteryourpin" in clean_nospace:
+            if clean_nospace == "pin" or "enteryourpin" in clean_nospace or "enterpin" in clean_nospace:
                 if clean_nospace == "pin":
                     pin_field_coords = [int(960 * scale_x), tcy]
                 else:
@@ -1637,6 +1857,7 @@ def detect_teams_auth_or_fingerprint_screen_cv(
 
         full_text = " ".join(t[5] for t in tokens)
         full_nospace = "".join(t[6] for t in tokens)
+        token_set_nospace = {t[6] for t in tokens}
 
         non_auth_keywords = (
             ".md", "part", "saving", "almosthere", "changesarebeing", "modifiedby",
@@ -1646,76 +1867,119 @@ def detect_teams_auth_or_fingerprint_screen_cv(
 
         # GUARD 3: Never match a screen that has Markdown/folder tokens or dense document text (> 22 OCR lines)
         if has_markdown_or_folder_tokens or len(tokens) > 22:
-            return {"detected": False, "auth_type": "none"}
+            return {
+                "detected": False,
+                "auth_type": "none",
+                "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+                "desktop_is_large_all_white": False,
+                "desktop_teams_pin_needed_white": False,
+                "desktop_all_white_pin_prompt_detected": False,
+                "desktop_incorrect_pin_detected": False,
+            }
 
         matched_err_desktop = [p for p in PIN_FAILURE_OR_LOCKOUT_PHRASES if p in full_nospace]
-        has_enter_your_pin = ("enteryourpin" in full_nospace or "confirmyourpin" in full_nospace or "enterpin" in full_nospace)
+        has_enter_your_pin = any(
+            k in full_nospace
+            for k in ("enteryourpin", "confirmyourpin", "enterpin", "enterpasscode", "enterworkpin", "typeyourpin")
+        )
         has_org_or_forgot_pin = any(k in full_nospace for k in CORPORATE_PORTAL_OR_INTUNE_PHRASES)
 
-        # CRITICAL LOCKOUT GUARD on Desktop PIN Screen
-        if matched_err_desktop and (has_enter_your_pin or has_org_or_forgot_pin or "pin" in full_nospace):
+        # STATE D (HIGHEST PRIORITY): All-White Teams Response "Incorrect PIN" — STOP IMMEDIATELY!
+        if matched_err_desktop and (is_large_all_white or has_enter_your_pin or has_org_or_forgot_pin or "pin" in full_nospace or "passcode" in full_nospace):
+            err_joined = ", ".join(matched_err_desktop[:3])
             return {
                 "detected": True,
                 "auth_type": "pin_error",
                 "auth_subtype": "mam_pin_error_desktop",
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN],
                 "display_target": "desktop",
                 "requires_escape_for_pin": False,
                 "requires_mam_pin": False,
                 "is_pin_safe": False,
                 "pin_error_detected": True,
-                "error_text": ", ".join(matched_err_desktop[:3]),
-                "details": f"Desktop mode Teams/Corporate Portal PIN error or lockout warning detected ({', '.join(matched_err_desktop[:3])}) — halting auto-retry",
+                "desktop_is_large_all_white": is_large_all_white,
+                "desktop_teams_pin_needed_white": False,
+                "desktop_all_white_pin_prompt_detected": False,
+                "desktop_incorrect_pin_detected": True,
+                "error_text": err_joined,
+                "body_mean": round(body_mean, 1),
+                "details": f"All-white Teams Desktop screen displays 'Incorrect PIN' / error ({err_joined}) — stopping automated input immediately",
             }
 
-        # Check for Desktop Mode PIN Prompt ('Managed by your organization' / 'Company Portal' + 'Enter your PIN')
-        # Supports both Light Mode and Dark Mode Desktop Teams PIN screens when `allow_dark_desktop_ocr=True`.
-        if has_enter_your_pin and (
-            has_org_or_forgot_pin
-            or (allow_dark_desktop_ocr and ("ok" in full_nospace or "teams" in full_nospace or "pin" in full_nospace))
-        ):
+        # STATE C: All-White Teams PIN Prompt (large all-white screen prompting for PIN, or Dark Desktop PIN when allowed)
+        has_all_white_pin_cues = is_large_all_white and (
+            has_enter_your_pin
+            or (has_org_or_forgot_pin and ("pin" in full_nospace or "passcode" in full_nospace or "ok" in token_set_nospace))
+            or ("pin" in token_set_nospace and ("ok" in token_set_nospace or "cancel" in token_set_nospace or "forgotpin" in full_nospace or "forgotyourpin" in full_nospace or has_teams_top_left))
+        )
+        has_dark_desktop_pin_cues = (
+            allow_dark_desktop_ocr
+            and has_enter_your_pin
+            and (has_org_or_forgot_pin or "ok" in token_set_nospace or "teams" in full_nospace or "pin" in full_nospace)
+        )
+        if has_all_white_pin_cues or has_dark_desktop_pin_cues:
             return {
                 "detected": True,
                 "auth_type": "pin",
                 "auth_subtype": "mam_pin_prompt",
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT],
                 "display_target": "desktop",
                 "requires_escape_for_pin": False,
                 "requires_mam_pin": True,
                 "is_pin_safe": True,
+                "desktop_is_large_all_white": is_large_all_white,
+                "desktop_teams_pin_needed_white": False,
+                "desktop_all_white_pin_prompt_detected": True,
+                "desktop_incorrect_pin_detected": False,
                 "pin_field_coords": pin_field_coords,
                 "ok_btn_coords": ok_btn_coords,
-                "details": "Desktop mode Teams/Intune PIN prompt detected ('Managed by your organization' + 'Enter your PIN')",
+                "body_mean": round(body_mean, 1),
+                "details": (
+                    "All-white Teams Desktop PIN prompt detected — ready for single-try PIN + HID Enter"
+                    if is_large_all_white
+                    else "Desktop mode Teams/Intune PIN prompt detected ('Enter your PIN')"
+                ),
             }
 
-        # Check for Desktop Biometric / Fingerprint overlay text (in either Light or Dark Mode)
+        # Check for Desktop Biometric / Fingerprint overlay text
         has_biometric_desktop = any(k in full_nospace for k in BIOMETRIC_PROMPT_PHRASES)
         if has_biometric_desktop and not has_enter_your_pin:
             return {
                 "detected": True,
                 "auth_type": "pin",
                 "auth_subtype": "fingerprint_blank_teams",
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE],
                 "display_target": "desktop",
                 "requires_escape_for_pin": True,
                 "requires_mam_pin": True,
                 "is_pin_safe": True,
+                "desktop_is_large_all_white": is_large_all_white,
+                "desktop_teams_pin_needed_white": True,
+                "desktop_all_white_pin_prompt_detected": False,
+                "desktop_incorrect_pin_detected": False,
                 "pin_field_coords": pin_field_coords,
                 "ok_btn_coords": ok_btn_coords,
                 "body_mean": round(body_mean, 1),
-                "details": "Desktop Teams biometric/fingerprint prompt detected — sending Escape (111) to switch to PIN",
+                "details": "Desktop Teams biometric/fingerprint screen detected — send HID ESC (111) to reveal PIN prompt",
             }
 
-        # Check for Blank White (or Dark Mode Blank) Teams Screen -> press Escape to show Corporate Portal PIN!
+        # STATE A: Desktop Mode Teams PIN Needed (All Whited Out) — triggers simultaneous Phone observation + HID ESC!
         header_strip = screen_img[max(0, int(32 * scale_y)):min(h, int(108 * scale_y)), max(0, int(20 * scale_x)):min(w, int(1900 * scale_x))]
         header_mean = float(np.mean(header_strip)) if header_strip.size > 0 else 0.0
         subheader_strip = screen_img[max(0, int(112 * scale_y)):min(h, int(205 * scale_y)), max(0, int(80 * scale_x)):min(w, int(1840 * scale_x))]
         subheader_mean = float(np.mean(subheader_strip)) if subheader_strip.size > 0 else 0.0
         is_blank_white_body = (
             body_mean >= 205.0
-            and body_std <= 18.0
-            and (white_pct >= 82.0 or body_mean >= 220.0)
-            and left_mean >= 200.0
-            and right_mean >= 200.0
-            and subheader_mean >= 200.0
-            and len(body_tokens) <= 2
+            and body_std <= 20.0
+            and (white_pct >= 80.0 or body_mean >= 220.0)
+            and left_mean >= 195.0
+            and right_mean >= 195.0
+            and subheader_mean >= 195.0
+            and len(body_tokens) <= 4
             and not has_markdown_or_folder_tokens
         )
         is_blank_dark_teams_body = (
@@ -1731,14 +1995,21 @@ def detect_teams_auth_or_fingerprint_screen_cv(
                 "detected": True,
                 "auth_type": "pin",
                 "auth_subtype": "fingerprint_blank_teams",
-                "display_target": "phone" if is_blank_white_body else "desktop",
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE],
+                "display_target": "desktop",
                 "requires_escape_for_pin": True,
                 "requires_mam_pin": True,
                 "is_pin_safe": True,
+                "desktop_is_large_all_white": bool(is_blank_white_body),
+                "desktop_teams_pin_needed_white": bool(is_blank_white_body),
+                "desktop_all_white_pin_prompt_detected": False,
+                "desktop_incorrect_pin_detected": False,
                 "pin_field_coords": pin_field_coords,
                 "ok_btn_coords": ok_btn_coords,
                 "body_mean": round(body_mean, 1),
-                "details": f"Blank {'white' if is_blank_white_body else 'dark'} Teams desktop screen detected (luminance={body_mean:.1f}) — sending Escape to trigger Teams PIN prompt",
+                "white_pct": round(white_pct, 1),
+                "details": f"Desktop Mode Teams Markdown screen is all whited out (luminance={body_mean:.1f}, white={white_pct:.0f}%) — observing Phone screen simultaneously & preparing HID ESC",
             }
 
         # Check for Username / Password / OAuth prompt (only when not a PIN prompt)
@@ -1752,15 +2023,336 @@ def detect_teams_auth_or_fingerprint_screen_cv(
                 "detected": True,
                 "auth_type": "username_password",
                 "auth_subtype": "oauth_or_password",
+                "screen_state": TEAMS_SCREEN_STATE_USERNAME_PASSWORD,
+                "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_USERNAME_PASSWORD],
                 "requires_escape_for_pin": False,
                 "requires_mam_pin": False,
                 "is_pin_safe": False,
+                "desktop_is_large_all_white": is_large_all_white,
+                "desktop_teams_pin_needed_white": False,
+                "desktop_all_white_pin_prompt_detected": False,
+                "desktop_incorrect_pin_detected": False,
                 "details": "Username/Password or Microsoft Sign-In text detected via OCR",
             }
     except Exception:
         pass
 
-    return {"detected": False, "auth_type": "none"}
+    return {
+        "detected": False,
+        "auth_type": "none",
+        "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+        "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+        "desktop_is_large_all_white": False,
+        "desktop_teams_pin_needed_white": False,
+        "phone_fingerprint_prompt_detected": False,
+        "desktop_all_white_pin_prompt_detected": False,
+        "desktop_incorrect_pin_detected": False,
+    }
+
+
+async def observe_teams_pin_dual_display_state(
+    serial: Optional[str] = None,
+    ext_display_id: Optional[int] = None,
+    desktop_img: Optional[Any] = None,
+    phone_img: Optional[Any] = None,
+    wake_phone_if_white: bool = True,
+    allow_dark_desktop_ocr: bool = False,
+) -> Dict[str, Any]:
+    """
+    Simultaneously captures and evaluates BOTH:
+      - Desktop Mode Display (`#ext_id`)
+      - Phone Screen (`Display #0`) + Android WindowManager biometric/Intune focus
+    and classifies the pair into one of the 4 explicit Teams authentication states:
+      1. `desktop_teams_incorrect_pin`         — All-white Teams response showing 'Incorrect PIN' (STOP!)
+      2. `phone_fingerprint_biometric_prompt`  — Phone biometric fingerprint prompt active (send HID ESC!)
+      3. `desktop_teams_all_white_pin_prompt`  — Phone fingerprint prompt GONE & Desktop large all-white PIN prompt (single-try PIN + Enter!)
+      4. `desktop_teams_pin_needed_white`      — Desktop Mode Teams screen is all whited out needing auth
+      (+ `username_password` or `clear`)
+    """
+    ser = await get_active_adb_serial(serial)
+    is_live = bool(ser and "mock" not in str(ser).lower())
+
+    async def _get_window_focus() -> str:
+        if not is_live:
+            return ""
+        out = ""
+        try:
+            win_chk = await run_adb_shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", ser, timeout=1.2)
+            out += (win_chk.get("stdout", "") or "") + "\n"
+            act_chk = await run_adb_shell("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'", ser, timeout=1.2)
+            out += (act_chk.get("stdout", "") or "")
+        except Exception:
+            pass
+        return out
+
+    async def _get_phone_bytes() -> Optional[Any]:
+        if phone_img is not None:
+            return phone_img
+        if not is_live:
+            return None
+        try:
+            return await capture_phone_screenshot(serial=ser, max_cache_age_s=0.0, bypass_lock=True)
+        except Exception:
+            return None
+
+    async def _get_desktop_bytes() -> Optional[Any]:
+        if desktop_img is not None:
+            return desktop_img
+        if not is_live:
+            return None
+        try:
+            return await capture_display_screenshot(
+                target_display="desktop",
+                serial=ser,
+                display_id=ext_display_id,
+                max_cache_age_s=0.0,
+                bypass_lock=True,
+            )
+        except Exception:
+            return None
+
+    # Simultaneously capture Desktop Display, Phone Display #0, and WindowManager focus!
+    combined_acts, phone_raw, desktop_raw = await asyncio.gather(
+        _get_window_focus(),
+        _get_phone_bytes(),
+        _get_desktop_bytes(),
+    )
+    combined_acts_lower = combined_acts.lower()
+
+    username_pw_indicators = (
+        "brokerauthorizationactivity", "accountchooseractivity", "signinactivity",
+        "oauthactivity", "webauthactivity", "authorizeactivity", "browsersigninactivity",
+        "identityactivity", "com.microsoft.identity.client", "com.azure.authenticator",
+    )
+    detected_user_pw = [ind for ind in username_pw_indicators if ind in combined_acts_lower]
+    has_biometric_window = any(ind in combined_acts_lower for ind in ("biometric", "authcontroller", "fingerprint"))
+    has_intune_pin_window = any(
+        ind in combined_acts_lower for ind in ("companyportal", "intune", "mampin", "pinactivity", "mamauthentication")
+    )
+
+    eff_allow_dark = bool(allow_dark_desktop_ocr or has_intune_pin_window)
+
+    async def _empty_screen_eval() -> Dict[str, Any]:
+        return {
+            "detected": False,
+            "auth_type": "none",
+            "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+        }
+
+    desktop_eval, phone_eval = await asyncio.gather(
+        asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, desktop_raw, eff_allow_dark)
+        if desktop_raw is not None
+        else _empty_screen_eval(),
+        asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, phone_raw, False)
+        if phone_raw is not None
+        else _empty_screen_eval(),
+    )
+
+    # If Desktop is all whited out and Phone Display #0 was asleep, wake Display #0 once to observe fingerprint reader!
+    if (
+        wake_phone_if_white
+        and is_live
+        and phone_img is None
+        and bool(phone_eval.get("screen_asleep"))
+        and (
+            desktop_eval.get("desktop_is_large_all_white")
+            or desktop_eval.get("screen_state") in (
+                TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+                TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT,
+            )
+        )
+    ):
+        try:
+            await run_adb_shell("input -d 0 keyevent 224", ser, timeout=1.5)
+            await asyncio.sleep(0.35)
+            woke_phone = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.0, bypass_lock=True)
+            if woke_phone is not None:
+                phone_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, woke_phone, False)
+        except Exception:
+            pass
+
+    desktop_is_large_all_white = bool(desktop_eval.get("desktop_is_large_all_white", False))
+    desktop_pin_needed_white = bool(
+        desktop_eval.get("desktop_teams_pin_needed_white", False)
+        or desktop_eval.get("screen_state") == TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE
+    )
+    desktop_all_white_pin_prompt = bool(
+        desktop_eval.get("desktop_all_white_pin_prompt_detected", False)
+        or desktop_eval.get("auth_subtype") == "mam_pin_prompt"
+    )
+    desktop_incorrect_pin = bool(
+        desktop_eval.get("pin_error_detected")
+        or desktop_eval.get("auth_type") == "pin_error"
+        or phone_eval.get("pin_error_detected")
+        or phone_eval.get("auth_type") == "pin_error"
+    )
+    phone_fp_visual = bool(
+        phone_eval.get("phone_fingerprint_prompt_detected")
+        or phone_eval.get("auth_subtype") == "biometric_prompt_phone"
+    )
+    # Biometric window counts as phone fingerprint prompt UNLESS desktop has already transitioned to explicit PIN prompt
+    phone_fp_detected = bool(phone_fp_visual or (has_biometric_window and not desktop_all_white_pin_prompt))
+
+    base_flags: Dict[str, Any] = {
+        "desktop_is_large_all_white": desktop_is_large_all_white,
+        "desktop_teams_pin_needed_white": desktop_pin_needed_white or (desktop_is_large_all_white and phone_fp_detected),
+        "phone_fingerprint_prompt_detected": phone_fp_detected,
+        "desktop_all_white_pin_prompt_detected": desktop_all_white_pin_prompt,
+        "desktop_incorrect_pin_detected": desktop_incorrect_pin,
+        "biometric_window_active": has_biometric_window,
+        "phone_asleep": bool(phone_eval.get("screen_asleep", False)),
+        "desktop_eval": desktop_eval,
+        "phone_eval": phone_eval,
+    }
+
+    # Priority 1: All-White Teams Response "Incorrect PIN" (or Phone PIN Error) — STOP IMMEDIATELY!
+    if desktop_incorrect_pin:
+        err_src = desktop_eval if (desktop_eval.get("pin_error_detected") or desktop_eval.get("auth_type") == "pin_error") else phone_eval
+        err_txt = str(err_src.get("error_text") or "incorrectpin")
+        return {
+            **base_flags,
+            "screen_state": TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN],
+            "auth_type": "pin_error",
+            "auth_subtype": str(err_src.get("auth_subtype") or "mam_pin_error_desktop"),
+            "display_target": str(err_src.get("display_target") or "desktop"),
+            "is_pin_safe": False,
+            "pin_error_detected": True,
+            "error_text": err_txt,
+            "requires_keyguard_unlock": False,
+            "requires_mam_pin": False,
+            "requires_escape_for_pin": False,
+            "details": str(err_src.get("details") or f"Teams screen displays 'Incorrect PIN' ({err_txt}) — automated input stopped"),
+        }
+
+    # Priority 2: Username / Password / OAuth / MFA prompt — PIN strictly prohibited
+    if detected_user_pw or desktop_eval.get("auth_type") == "username_password" or phone_eval.get("auth_type") == "username_password":
+        src_u = desktop_eval if desktop_eval.get("auth_type") == "username_password" else phone_eval
+        det_msg = (
+            f"Username / Account Chooser / OAuth activity active ({', '.join(detected_user_pw)})"
+            if detected_user_pw
+            else str(src_u.get("details") or "Microsoft Sign-In / Password prompt detected")
+        )
+        return {
+            **base_flags,
+            "screen_state": TEAMS_SCREEN_STATE_USERNAME_PASSWORD,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_USERNAME_PASSWORD],
+            "auth_type": "username_password",
+            "auth_subtype": str(src_u.get("auth_subtype") or "oauth_or_password"),
+            "display_target": str(src_u.get("display_target") or "desktop"),
+            "is_pin_safe": False,
+            "pin_error_detected": False,
+            "error_text": None,
+            "requires_keyguard_unlock": False,
+            "requires_mam_pin": False,
+            "requires_escape_for_pin": False,
+            "details": det_msg,
+        }
+
+    # Priority 3: Phone Fingerprint Biometric Prompt active (simultaneously with all-white Desktop Teams screen!)
+    if phone_fp_detected:
+        both_desc = (
+            "Simultaneous Desktop all-white Teams screen + Phone Display #0 fingerprint biometric prompt detected — sending HID ESC first"
+            if (desktop_is_large_all_white or desktop_pin_needed_white)
+            else "Phone Display #0 biometric fingerprint prompt detected — sending HID ESC first"
+        )
+        return {
+            **base_flags,
+            "screen_state": TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT],
+            "auth_type": "pin",
+            "auth_subtype": "biometric_prompt_phone",
+            "display_target": "desktop" if desktop_is_large_all_white else "phone",
+            "is_pin_safe": True,
+            "pin_error_detected": False,
+            "error_text": None,
+            "requires_keyguard_unlock": False,
+            "requires_mam_pin": True,
+            "requires_escape_for_pin": True,
+            "use_pin_btn_coords": phone_eval.get("use_pin_btn_coords"),
+            "pin_field_coords": desktop_eval.get("pin_field_coords") or phone_eval.get("pin_field_coords"),
+            "ok_btn_coords": desktop_eval.get("ok_btn_coords") or phone_eval.get("ok_btn_coords"),
+            "keypad_enter_coords": phone_eval.get("keypad_enter_coords"),
+            "details": both_desc,
+        }
+
+    # Priority 4: Phone fingerprint prompt is GONE & Desktop shows All-White Teams PIN Prompt
+    if desktop_all_white_pin_prompt:
+        return {
+            **base_flags,
+            "screen_state": TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT],
+            "auth_type": "pin",
+            "auth_subtype": "mam_pin_prompt",
+            "display_target": "desktop",
+            "is_pin_safe": True,
+            "pin_error_detected": False,
+            "error_text": None,
+            "requires_keyguard_unlock": False,
+            "requires_mam_pin": True,
+            "requires_escape_for_pin": False,
+            "pin_field_coords": desktop_eval.get("pin_field_coords"),
+            "ok_btn_coords": desktop_eval.get("ok_btn_coords"),
+            "details": str(desktop_eval.get("details") or "Phone fingerprint cleared & all-white Desktop Teams PIN prompt active"),
+        }
+
+    # Priority 4b: Phone Display #0 Corporate Portal PIN Prompt (when PIN UI renders on phone instead of desktop)
+    if phone_eval.get("detected") and phone_eval.get("auth_subtype") == "mam_pin_prompt_phone":
+        return {
+            **base_flags,
+            "screen_state": TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT],
+            "auth_type": "pin",
+            "auth_subtype": "mam_pin_prompt_phone",
+            "display_target": "phone",
+            "is_pin_safe": True,
+            "pin_error_detected": False,
+            "error_text": None,
+            "requires_keyguard_unlock": False,
+            "requires_mam_pin": True,
+            "requires_escape_for_pin": False,
+            "pin_field_coords": phone_eval.get("pin_field_coords"),
+            "ok_btn_coords": phone_eval.get("ok_btn_coords"),
+            "keypad_enter_coords": phone_eval.get("keypad_enter_coords"),
+            "details": str(phone_eval.get("details") or "Phone Corporate Portal PIN prompt active"),
+        }
+
+    # Priority 5: Desktop Mode Teams PIN Needed (All Whited Out — phone fingerprint prompt may be FLAG_SECURE or waking)
+    if desktop_pin_needed_white:
+        return {
+            **base_flags,
+            "screen_state": TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE],
+            "auth_type": "pin",
+            "auth_subtype": "fingerprint_blank_teams",
+            "display_target": "desktop",
+            "is_pin_safe": True,
+            "pin_error_detected": False,
+            "error_text": None,
+            "requires_keyguard_unlock": False,
+            "requires_mam_pin": True,
+            "requires_escape_for_pin": True,
+            "pin_field_coords": desktop_eval.get("pin_field_coords"),
+            "ok_btn_coords": desktop_eval.get("ok_btn_coords"),
+            "details": str(desktop_eval.get("details") or "Desktop Mode Teams Markdown screen is all whited out — PIN authentication needed"),
+        }
+
+    return {
+        **base_flags,
+        "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+        "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+        "auth_type": "none",
+        "auth_subtype": "",
+        "display_target": "desktop",
+        "is_pin_safe": False,
+        "pin_error_detected": False,
+        "error_text": None,
+        "requires_keyguard_unlock": False,
+        "requires_mam_pin": False,
+        "requires_escape_for_pin": False,
+        "details": "No Teams authentication prompt active on phone or desktop display",
+    }
 
 
 async def detect_auth_screen_type(
@@ -1770,19 +2362,16 @@ async def detect_auth_screen_type(
     check_window_and_phone: bool = True,
 ) -> Dict[str, Any]:
     """
-    Differentiates between:
-      1. 'pin': A visually verified Teams numeric PIN prompt on the Desktop Display ('mam_pin_prompt')
-         OR on the Phone Display #0 ('mam_pin_prompt_phone') OR a Blank White/Dark Teams screen or
-         BiometricPrompt overlay ('fingerprint_blank_teams' / 'biometric_prompt_phone') indicating that
-         Teams authentication requires Escape -> PIN.
-      2. 'username_password': A Username, Email, Password, or OAuth sign-in screen.
-         STRICTLY PROHIBITS PIN ENTRY so PIN digits (e.g. 2992) are never typed into username fields!
-      3. 'none': Normal application screen (clean, no auth prompt).
+    Differentiates across all 4 Teams authentication screen states by simultaneously observing
+    Desktop Mode Display and Phone Screen (Display #0) whenever a live device is available.
     """
-    if screen_img is not None:
+    # Fast single-image offline evaluation when no live dual-display check is requested
+    if screen_img is not None and (not check_window_and_phone or not serial or "mock" in str(serial).lower()):
         cv_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, screen_img)
         if cv_eval.get("detected"):
             return {
+                "screen_state": cv_eval.get("screen_state", TEAMS_SCREEN_STATE_CLEAR),
+                "screen_state_label": cv_eval.get("screen_state_label", ""),
                 "auth_type": cv_eval["auth_type"],
                 "auth_subtype": cv_eval.get("auth_subtype", ""),
                 "display_target": cv_eval.get("display_target", "desktop"),
@@ -1790,6 +2379,11 @@ async def detect_auth_screen_type(
                 "is_pin_safe": bool(cv_eval.get("is_pin_safe", False)),
                 "pin_error_detected": bool(cv_eval.get("pin_error_detected", False)),
                 "error_text": cv_eval.get("error_text"),
+                "desktop_is_large_all_white": bool(cv_eval.get("desktop_is_large_all_white", False)),
+                "desktop_teams_pin_needed_white": bool(cv_eval.get("desktop_teams_pin_needed_white", False)),
+                "phone_fingerprint_prompt_detected": bool(cv_eval.get("phone_fingerprint_prompt_detected", False)),
+                "desktop_all_white_pin_prompt_detected": bool(cv_eval.get("desktop_all_white_pin_prompt_detected", False)),
+                "desktop_incorrect_pin_detected": bool(cv_eval.get("desktop_incorrect_pin_detected", False)),
                 "requires_keyguard_unlock": False,
                 "requires_mam_pin": bool(cv_eval.get("requires_mam_pin", False)),
                 "requires_escape_for_pin": bool(cv_eval.get("requires_escape_for_pin", False)),
@@ -1798,209 +2392,50 @@ async def detect_auth_screen_type(
                 "ok_btn_coords": cv_eval.get("ok_btn_coords"),
                 "keypad_enter_coords": cv_eval.get("keypad_enter_coords"),
             }
-        if not check_window_and_phone or not serial or "mock" in str(serial).lower():
-            return {
-                "auth_type": "none",
-                "details": "Provided screenshot shows no authentication prompt",
-                "is_pin_safe": False,
-                "requires_keyguard_unlock": False,
-                "requires_mam_pin": False,
-                "requires_escape_for_pin": False,
-            }
+        return {
+            "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
+            "auth_type": "none",
+            "details": "Provided screenshot shows no authentication prompt",
+            "is_pin_safe": False,
+            "pin_error_detected": False,
+            "desktop_is_large_all_white": False,
+            "desktop_teams_pin_needed_white": False,
+            "phone_fingerprint_prompt_detected": False,
+            "desktop_all_white_pin_prompt_detected": False,
+            "desktop_incorrect_pin_detected": False,
+            "requires_keyguard_unlock": False,
+            "requires_mam_pin": False,
+            "requires_escape_for_pin": False,
+        }
 
     ser = await get_active_adb_serial(serial)
     if not ser or "mock" in str(ser).lower():
         return {
+            "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS[TEAMS_SCREEN_STATE_CLEAR],
             "auth_type": "none",
             "details": "Mock or disconnected device",
             "is_pin_safe": False,
+            "pin_error_detected": False,
+            "desktop_is_large_all_white": False,
+            "desktop_teams_pin_needed_white": False,
+            "phone_fingerprint_prompt_detected": False,
+            "desktop_all_white_pin_prompt_detected": False,
+            "desktop_incorrect_pin_detected": False,
             "requires_keyguard_unlock": False,
             "requires_mam_pin": False,
             "requires_escape_for_pin": False,
         }
 
-    # 1. Check Window Manager & Activity Stack for OAuth/Username, BiometricPrompt, or Intune MAM PIN activities
-    combined_acts = ""
-    try:
-        win_chk = await run_adb_shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", ser, timeout=1.2)
-        combined_acts += win_chk.get("stdout", "") + "\n"
-        act_chk = await run_adb_shell("dumpsys activity activities | grep -E 'topResumedActivity|mResumedActivity'", ser, timeout=1.2)
-        combined_acts += act_chk.get("stdout", "")
-    except Exception:
-        pass
-
-    combined_acts_lower = combined_acts.lower()
-
-    username_pw_indicators = [
-        "brokerauthorizationactivity", "accountchooseractivity", "signinactivity",
-        "oauthactivity", "webauthactivity", "authorizeactivity", "browsersigninactivity",
-        "identityactivity", "com.microsoft.identity.client", "com.azure.authenticator"
-    ]
-    detected_user_pw = [ind for ind in username_pw_indicators if ind in combined_acts_lower]
-    if detected_user_pw:
-        return {
-            "auth_type": "username_password",
-            "details": f"Username / Account Chooser / OAuth activity active ({', '.join(detected_user_pw)})",
-            "is_pin_safe": False,
-            "requires_keyguard_unlock": False,
-            "requires_mam_pin": False,
-            "requires_escape_for_pin": False,
-        }
-
-    has_biometric_window = any(
-        ind in combined_acts_lower for ind in ("biometric", "authcontroller", "fingerprint")
+    # Simultaneously observe BOTH Desktop Mode Display and Phone Display #0!
+    return await observe_teams_pin_dual_display_state(
+        serial=ser,
+        ext_display_id=ext_display_id,
+        desktop_img=screen_img,
+        phone_img=None,
+        wake_phone_if_white=True,
     )
-    has_intune_pin_window = any(
-        ind in combined_acts_lower for ind in ("companyportal", "intune", "mampin", "pinactivity", "mamauthentication")
-    )
-
-    # 2. Check Phone Display #0 (even when Desktop Teams is in Dark Mode and passed `screen_img`!)
-    phone_asleep = False
-    try:
-        phone_bytes = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.25, bypass_lock=True)
-        if phone_bytes:
-            phone_cv = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, phone_bytes)
-            phone_asleep = bool(phone_cv.get("screen_asleep"))
-            if phone_cv.get("detected"):
-                return {
-                    "auth_type": phone_cv["auth_type"],
-                    "auth_subtype": phone_cv.get("auth_subtype", ""),
-                    "display_target": "phone",
-                    "details": phone_cv.get("details", ""),
-                    "is_pin_safe": bool(phone_cv.get("is_pin_safe", False)),
-                    "pin_error_detected": bool(phone_cv.get("pin_error_detected", False)),
-                    "error_text": phone_cv.get("error_text"),
-                    "requires_keyguard_unlock": False,
-                    "requires_mam_pin": bool(phone_cv.get("requires_mam_pin", False)),
-                    "requires_escape_for_pin": bool(phone_cv.get("requires_escape_for_pin", False)),
-                    "use_pin_btn_coords": phone_cv.get("use_pin_btn_coords"),
-                    "pin_field_coords": phone_cv.get("pin_field_coords"),
-                    "ok_btn_coords": phone_cv.get("ok_btn_coords"),
-                    "keypad_enter_coords": phone_cv.get("keypad_enter_coords"),
-                }
-    except Exception:
-        pass
-
-    # 2b. If Android WindowManager explicitly reports an active BiometricPrompt / AuthController overlay
-    #     (even when Phone Display #0 is FLAG_SECURE or Desktop Teams is in Dark Mode), trigger Escape -> PIN!
-    if has_biometric_window:
-        return {
-            "auth_type": "pin",
-            "auth_subtype": "biometric_prompt_phone",
-            "display_target": "phone",
-            "details": "Android BiometricPrompt / AuthController window active over Teams — requires Escape (111) to show PIN prompt",
-            "is_pin_safe": True,
-            "requires_keyguard_unlock": False,
-            "requires_mam_pin": True,
-            "requires_escape_for_pin": True,
-        }
-
-    # 2c. If Desktop `screen_img` was supplied and Intune/CompanyPortal window is active, also check Dark Mode Desktop OCR!
-    if screen_img is not None and has_intune_pin_window:
-        dark_cv = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, screen_img, True)
-        if dark_cv.get("detected"):
-            return {
-                "auth_type": dark_cv["auth_type"],
-                "auth_subtype": dark_cv.get("auth_subtype", ""),
-                "display_target": dark_cv.get("display_target", "desktop"),
-                "details": dark_cv.get("details", ""),
-                "is_pin_safe": bool(dark_cv.get("is_pin_safe", False)),
-                "pin_error_detected": bool(dark_cv.get("pin_error_detected", False)),
-                "error_text": dark_cv.get("error_text"),
-                "requires_keyguard_unlock": False,
-                "requires_mam_pin": bool(dark_cv.get("requires_mam_pin", False)),
-                "requires_escape_for_pin": bool(dark_cv.get("requires_escape_for_pin", False)),
-                "pin_field_coords": dark_cv.get("pin_field_coords"),
-                "ok_btn_coords": dark_cv.get("ok_btn_coords"),
-            }
-
-    if screen_img is not None:
-        return {
-            "auth_type": "none",
-            "details": "No Teams authentication prompt active on phone or desktop display",
-            "is_pin_safe": False,
-            "requires_keyguard_unlock": False,
-            "requires_mam_pin": False,
-            "requires_escape_for_pin": False,
-        }
-
-    # 3. Require Microsoft Teams / Company Portal to be present in the active window/activity state before Desktop PIN check
-    if combined_acts_lower and not any(
-        pkg in combined_acts_lower for pkg in ("com.microsoft.teams", "companyportal", "intune", "biometric", "authcontroller")
-    ):
-        return {
-            "auth_type": "none",
-            "details": "Microsoft Teams / Corporate Portal is not active in window focus; skipping PIN check",
-            "is_pin_safe": False,
-            "requires_keyguard_unlock": False,
-            "requires_mam_pin": False,
-            "requires_escape_for_pin": False,
-        }
-
-    # 4. Live screenshot visual verification from the Desktop Display
-    try:
-        snap_bytes = await capture_display_screenshot(
-            target_display="desktop",
-            serial=ser,
-            display_id=ext_display_id,
-            max_cache_age_s=0.25,
-            bypass_lock=True,
-        )
-        if snap_bytes:
-            cv_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, snap_bytes)
-            if cv_eval.get("detected"):
-                # If Desktop is blank white and Phone Display #0 was asleep, wake Display #0 and inspect Phone Corporate Portal!
-                if cv_eval.get("auth_subtype") == "fingerprint_blank_teams" and phone_asleep:
-                    try:
-                        await run_adb_shell("input -d 0 keyevent 224", ser, timeout=1.5)
-                        await asyncio.sleep(0.4)
-                        woke_phone = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.0, bypass_lock=True)
-                        if woke_phone:
-                            p_woke = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, woke_phone)
-                            if p_woke.get("detected"):
-                                return {
-                                    "auth_type": p_woke["auth_type"],
-                                    "auth_subtype": p_woke.get("auth_subtype", ""),
-                                    "display_target": "phone",
-                                    "details": p_woke.get("details", ""),
-                                    "is_pin_safe": bool(p_woke.get("is_pin_safe", False)),
-                                    "pin_error_detected": bool(p_woke.get("pin_error_detected", False)),
-                                    "error_text": p_woke.get("error_text"),
-                                    "requires_keyguard_unlock": False,
-                                    "requires_mam_pin": bool(p_woke.get("requires_mam_pin", False)),
-                                    "requires_escape_for_pin": bool(p_woke.get("requires_escape_for_pin", False)),
-                                    "use_pin_btn_coords": p_woke.get("use_pin_btn_coords"),
-                                    "pin_field_coords": p_woke.get("pin_field_coords"),
-                                    "ok_btn_coords": p_woke.get("ok_btn_coords"),
-                                    "keypad_enter_coords": p_woke.get("keypad_enter_coords"),
-                                }
-                    except Exception:
-                        pass
-                return {
-                    "auth_type": cv_eval["auth_type"],
-                    "auth_subtype": cv_eval.get("auth_subtype", ""),
-                    "display_target": cv_eval.get("display_target", "desktop"),
-                    "details": cv_eval.get("details", ""),
-                    "is_pin_safe": bool(cv_eval.get("is_pin_safe", False)),
-                    "pin_error_detected": bool(cv_eval.get("pin_error_detected", False)),
-                    "error_text": cv_eval.get("error_text"),
-                    "requires_keyguard_unlock": False,
-                    "requires_mam_pin": bool(cv_eval.get("requires_mam_pin", False)),
-                    "requires_escape_for_pin": bool(cv_eval.get("requires_escape_for_pin", False)),
-                    "pin_field_coords": cv_eval.get("pin_field_coords"),
-                    "ok_btn_coords": cv_eval.get("ok_btn_coords"),
-                }
-    except Exception:
-        pass
-
-    return {
-        "auth_type": "none",
-        "details": "No Teams authentication prompt active on phone or desktop display",
-        "is_pin_safe": False,
-        "requires_keyguard_unlock": False,
-        "requires_mam_pin": False,
-        "requires_escape_for_pin": False,
-    }
 
 
 async def dismiss_teams_biometric_with_escape(
@@ -2011,12 +2446,13 @@ async def dismiss_teams_biometric_with_escape(
     actions: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Safely dismisses an active Microsoft Teams / Android BiometricPrompt fingerprint overlay
-    by tapping 'Use PIN' (if visible on Phone Display #0) and/or sending KEYCODE_ESCAPE (111)
-    across the focused keyboard target (matching a phone-attached physical keyboard), Phone #0,
-    and Desktop #ext_id — NEVER entering any PIN digits!
-    Re-checks BOTH Phone Display #0 and Desktop Display (including Dark Mode Desktop OCR)
-    to locate the revealed 'Enter your PIN' prompt.
+    First response to the simultaneous Desktop all-white Teams screen + Phone fingerprint prompt:
+      1. Sends HID ESC (`KEYCODE_ESCAPE` = 111) to dismiss the Phone biometric fingerprint dialog.
+      2. Simultaneously re-observes BOTH Phone Display #0 and Desktop Mode Display (`#ext_id`) to verify:
+           - Phone fingerprint reader is NO LONGER displayed on Display #0, AND
+           - Desktop Mode Markdown editor screen remains large and all-white prompting for the PIN
+             (`desktop_teams_all_white_pin_prompt` / `mam_pin_prompt`).
+      3. NEVER enters any PIN digits.
     """
     act_log = actions if actions is not None else []
     ext_id = ext_display_id if (ext_display_id and ext_display_id > 0) else await detect_external_display_id(serial)
@@ -2027,83 +2463,142 @@ async def dismiss_teams_biometric_with_escape(
     ok_coords: Optional[List[int]] = None
     pin_error_eval: Optional[Dict[str, Any]] = None
     username_pw_eval: Optional[Dict[str, Any]] = None
+    phone_fingerprint_dismissed = False
+    desktop_white_pin_screen_verified = False
+    post_escape_state = TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE
+    last_dual_obs: Dict[str, Any] = {}
 
     await run_adb_shell("input -d 0 keyevent 224", serial, timeout=1.5)
-    await asyncio.sleep(0.25)
+    await asyncio.sleep(0.20)
 
-    win_chk = await run_adb_shell("dumpsys window | grep -E 'mCurrentFocus|mFocusedApp'", serial, timeout=1.2)
-    win_out_low = (win_chk.get("stdout", "") or "").lower()
-    has_phone_biometric_dialog = (
-        subtype == "biometric_prompt_phone"
-        or any(k in win_out_low for k in ("biometric", "authcontroller", "fingerprint"))
-    )
+    def _absorb_dual_obs(obs: Dict[str, Any]) -> bool:
+        nonlocal resolved_subtype, disp_target, pin_coords, ok_coords
+        nonlocal pin_error_eval, username_pw_eval, phone_fingerprint_dismissed
+        nonlocal desktop_white_pin_screen_verified, post_escape_state, last_dual_obs
+        last_dual_obs = obs
+        post_escape_state = str(obs.get("screen_state") or TEAMS_SCREEN_STATE_CLEAR)
 
-    if has_phone_biometric_dialog:
-        await direct_hid_to_display(serial, target_mode="phone", ext_display_id=ext_id)
-        if use_pin_coords and len(use_pin_coords) >= 2:
-            await run_adb_shell(
-                f"input touchscreen -d 0 tap {int(use_pin_coords[0])} {int(use_pin_coords[1])}",
-                serial,
-                timeout=1.5,
-            )
-            act_log.append(f"Tapped 'Use PIN' ({int(use_pin_coords[0])}, {int(use_pin_coords[1])}) on Phone Display #0 biometric dialog")
-        else:
-            # Send Escape on BOTH Display #0 and the currently focused input target (mirrors physical keyboard Escape)
-            await run_adb_shell("input -d 0 keyevent 111; sleep 0.15; input keyevent 111", serial, timeout=2.0)
-            act_log.append("Sent ESCAPE (keyevent 111) to Phone Display #0 and focused window to dismiss biometric prompt")
-        await asyncio.sleep(0.75)
+        if obs.get("desktop_incorrect_pin_detected") or obs.get("auth_type") == "pin_error":
+            pin_error_eval = {
+                "auth_type": "pin_error",
+                "pin_error_detected": True,
+                "error_text": obs.get("error_text"),
+                "details": obs.get("details"),
+                "display_target": obs.get("display_target") or "desktop",
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+            }
+            return True
 
-    async def _probe_both_displays() -> bool:
-        nonlocal resolved_subtype, disp_target, pin_coords, ok_coords, pin_error_eval, username_pw_eval
-        phone_snap = await capture_phone_screenshot(serial=serial, max_cache_age_s=0.0, bypass_lock=True)
-        if phone_snap:
-            p_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, phone_snap)
-            if p_eval.get("auth_type") == "pin_error" or p_eval.get("pin_error_detected"):
-                pin_error_eval = {**p_eval, "display_target": "phone"}
-                return True
-            if p_eval.get("auth_type") == "username_password":
-                username_pw_eval = {**p_eval, "display_target": "phone"}
-                return True
-            if p_eval.get("detected") and p_eval.get("auth_subtype") == "mam_pin_prompt_phone":
-                resolved_subtype = "mam_pin_prompt_phone"
-                disp_target = "phone"
-                pin_coords = p_eval.get("pin_field_coords")
-                ok_coords = p_eval.get("ok_btn_coords")
-                return True
+        if obs.get("auth_type") == "username_password":
+            username_pw_eval = {
+                "auth_type": "username_password",
+                "details": obs.get("details"),
+                "display_target": obs.get("display_target") or "desktop",
+            }
+            return True
 
-        desk_snap = await capture_display_screenshot(
-            target_display="desktop",
-            serial=serial,
-            display_id=ext_id,
-            max_cache_age_s=0.0,
-            bypass_lock=True,
+        phone_eval = obs.get("phone_eval") or {}
+        desktop_eval = obs.get("desktop_eval") or {}
+        phone_fp_still_visible = bool(phone_eval.get("phone_fingerprint_prompt_detected"))
+        desktop_explicit_pin = bool(obs.get("desktop_all_white_pin_prompt_detected"))
+        desktop_large_white = bool(obs.get("desktop_is_large_all_white"))
+        phone_pin_visible = bool(phone_eval.get("detected") and phone_eval.get("auth_subtype") == "mam_pin_prompt_phone")
+
+        # Phone fingerprint prompt is confirmed gone when neither visual phone biometric nor an un-transitioned biometric window remains
+        phone_fingerprint_dismissed = (
+            not phone_fp_still_visible
+            and (not bool(obs.get("biometric_window_active")) or desktop_explicit_pin or phone_pin_visible)
         )
-        if desk_snap:
-            d_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, desk_snap, True)
-            if d_eval.get("auth_type") == "pin_error" or d_eval.get("pin_error_detected"):
-                pin_error_eval = {**d_eval, "display_target": "desktop"}
-                return True
-            if d_eval.get("auth_type") == "username_password":
-                username_pw_eval = {**d_eval, "display_target": "desktop"}
-                return True
-            if d_eval.get("detected") and d_eval.get("auth_subtype") == "mam_pin_prompt":
-                resolved_subtype = "mam_pin_prompt"
-                disp_target = "desktop"
-                pin_coords = d_eval.get("pin_field_coords")
-                ok_coords = d_eval.get("ok_btn_coords")
-                return True
+
+        if desktop_explicit_pin and phone_fingerprint_dismissed:
+            resolved_subtype = "mam_pin_prompt"
+            disp_target = "desktop"
+            pin_coords = desktop_eval.get("pin_field_coords") or obs.get("pin_field_coords")
+            ok_coords = desktop_eval.get("ok_btn_coords") or obs.get("ok_btn_coords")
+            desktop_white_pin_screen_verified = True
+            post_escape_state = TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT
+            return True
+
+        if phone_pin_visible and phone_fingerprint_dismissed:
+            resolved_subtype = "mam_pin_prompt_phone"
+            disp_target = "phone"
+            pin_coords = phone_eval.get("pin_field_coords") or obs.get("pin_field_coords")
+            ok_coords = phone_eval.get("ok_btn_coords") or obs.get("ok_btn_coords")
+            desktop_white_pin_screen_verified = bool(desktop_large_white)
+            post_escape_state = TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT
+            return True
+
+        # Phone fingerprint reader is confirmed gone AND Desktop screen remains large & all-white prompting for PIN!
+        if phone_fingerprint_dismissed and desktop_large_white:
+            resolved_subtype = "mam_pin_prompt"
+            disp_target = "desktop"
+            pin_coords = desktop_eval.get("pin_field_coords") or obs.get("pin_field_coords")
+            ok_coords = desktop_eval.get("ok_btn_coords") or obs.get("ok_btn_coords")
+            desktop_white_pin_screen_verified = True
+            post_escape_state = TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT
+            return True
+
+        # If both displays are completely clear (Teams already unlocked into dark Markdown editor), stop ESC retries!
+        if post_escape_state == TEAMS_SCREEN_STATE_CLEAR and phone_fingerprint_dismissed and not desktop_large_white:
+            resolved_subtype = "clear"
+            desktop_white_pin_screen_verified = False
+            return True
+
         return False
 
-    found_after_first = await _probe_both_displays()
-    if not found_after_first and ext_id and ext_id > 0:
-        # Focus interior of Desktop Teams window (avoid y=40 DragResize border!) and send Escape on desktop + global focus
-        await direct_hid_to_display(serial, target_mode="desktop", ext_display_id=ext_id, focus_coords=[360, 180])
-        await run_adb_shell(f"input -d {ext_id} keyevent 111; sleep 0.15; input keyevent 111", serial, timeout=2.5)
-        act_log.append(
-            f"Directed HID to desktop display #{ext_id} and sent ESCAPE (keyevent 111) to trigger Teams PIN prompt"
+    # STEP 1 (FIRST RESPONSE): Send HID ESC (keyevent 111) to dismiss Phone biometric fingerprint prompt
+    await direct_hid_to_display(serial, target_mode="phone", ext_display_id=ext_id)
+    if ext_id and ext_id > 0:
+        await run_adb_shell(
+            f"input -d 0 keyevent 111; sleep 0.12; input keyevent 111; sleep 0.12; input -d {ext_id} keyevent 111",
+            serial,
+            timeout=2.5,
         )
-        await asyncio.sleep(0.85)
-        await _probe_both_displays()
+    else:
+        await run_adb_shell("input -d 0 keyevent 111; sleep 0.15; input keyevent 111", serial, timeout=2.0)
+    act_log.append("Sent HID ESC (keyevent 111) as first response to dismiss Phone fingerprint prompt")
+    await asyncio.sleep(0.75)
+
+    obs_1 = await observe_teams_pin_dual_display_state(
+        serial=serial,
+        ext_display_id=ext_id,
+        wake_phone_if_white=False,
+        allow_dark_desktop_ocr=True,
+    )
+    resolved_after_first = _absorb_dual_obs(obs_1)
+
+    # STEP 2 (FOLLOW-UP ONLY IF FINGERPRINT STILL DISPLAYED OR WHITE PIN PROMPT NOT YET READY):
+    if not resolved_after_first:
+        if ext_id and ext_id > 0:
+            await direct_hid_to_display(serial, target_mode="desktop", ext_display_id=ext_id, focus_coords=[360, 180])
+            await run_adb_shell(
+                f"input -d {ext_id} keyevent 111; sleep 0.12; input -d 0 keyevent 111; sleep 0.12; input keyevent 111",
+                serial,
+                timeout=2.5,
+            )
+            act_log.append(
+                f"Sent follow-up HID ESC (keyevent 111) across Desktop #{ext_id} & Phone #0 and re-observed both displays"
+            )
+        else:
+            await run_adb_shell("input -d 0 keyevent 111; sleep 0.15; input keyevent 111", serial, timeout=2.0)
+            act_log.append("Sent follow-up HID ESC (keyevent 111) on Phone #0 and re-observed both displays")
+        await asyncio.sleep(0.80)
+        obs_2 = await observe_teams_pin_dual_display_state(
+            serial=serial,
+            ext_display_id=ext_id,
+            wake_phone_if_white=False,
+            allow_dark_desktop_ocr=True,
+        )
+        _absorb_dual_obs(obs_2)
+
+    if phone_fingerprint_dismissed and desktop_white_pin_screen_verified:
+        act_log.append(
+            "Verified after HID ESC: Phone fingerprint reader is gone from Display #0 and Desktop screen remains large & all-white prompting for PIN"
+        )
+    elif not phone_fingerprint_dismissed:
+        act_log.append(
+            "Warning after HID ESC: Phone fingerprint biometric prompt is still active on Display #0"
+        )
 
     return {
         "escaped": True,
@@ -2112,6 +2607,10 @@ async def dismiss_teams_biometric_with_escape(
         "pin_field_coords": pin_coords,
         "ok_btn_coords": ok_coords,
         "pin_prompt_visible": resolved_subtype in ("mam_pin_prompt", "mam_pin_prompt_phone"),
+        "phone_fingerprint_dismissed": phone_fingerprint_dismissed,
+        "desktop_white_pin_screen_verified": desktop_white_pin_screen_verified,
+        "post_escape_state": post_escape_state,
+        "dual_obs": last_dual_obs,
         "pin_error_eval": pin_error_eval,
         "username_pw_eval": username_pw_eval,
         "actions": act_log,
@@ -2129,26 +2628,25 @@ async def auto_handle_pin_authentication(
     verify_after_submit: bool = True,
 ) -> Dict[str, Any]:
     """
-    Handles Microsoft Teams / Corporate Portal PIN code authentication (2992) across BOTH:
-      1. The Phone Screen (Display #0) when Teams/Corporate Portal opens the Intune 'Enter your PIN'
-         or Biometric prompt on the phone (often accompanied by a Blank White Teams window on Desktop).
-      2. The Desktop Display (#ext_id) when Teams opens 'Enter your PIN' on the external desktop monitor.
-
-    STRICT TWO-PIN & LOCKOUT-PREVENTION INVARIANTS:
-      - Phone Unlock PIN (1213) is ONLY for the Android OS Lockscreen (Keyguard) on Display #0.
-      - Teams Passcode (2992) is ONLY entered into a verified Teams/Corporate Portal PIN prompt,
-        AT MOST ONCE per incident (`max_auto_attempts=1`).
-      - After submitting 2992, BOTH Phone (#0) and Desktop (#ext_id) displays are re-verified:
-        if an error banner ('incorrect PIN', 'try again', 'attempts remaining', etc.) appears,
-        if the PIN prompt persists, or if a secondary Username/Password/MFA screen appears,
-        the lockout circuit breaker TRIPS (`locked=True`) and refuses all further automatic retries
-        to protect the user from a corporate account lockout.
+    Executes the strict dual-display Microsoft Teams biometric + single-try PIN flow:
+      1. Simultaneously observes BOTH Desktop Mode Display (`#ext_id`) and Phone Screen (`Display #0`)
+         to classify all 4 canonical screen states:
+           - `desktop_teams_pin_needed_white`       (Desktop Teams Markdown window all whited out)
+           - `phone_fingerprint_biometric_prompt`   (Phone Display #0 biometric fingerprint prompt)
+           - `desktop_teams_all_white_pin_prompt`   (Phone fingerprint dismissed & Desktop large all-white PIN prompt)
+           - `desktop_teams_incorrect_pin`          (All-white Teams response showing 'Incorrect PIN')
+      2. First response when fingerprint prompt / all-white Desktop Teams screen is detected:
+         send HID `ESC` (`keyevent 111`), then re-observe BOTH displays to verify the Phone fingerprint
+         reader is no longer displayed while Desktop remains large & all-white prompting for PIN.
+      3. Strictly ONE single try: enters the configured Teams PIN accurately via HID numeric keyevents
+         + HID `Enter` (`keyevent 66`) once.
+      4. Immediately checks BOTH displays after Enter: if 'Incorrect PIN' (or persistent PIN prompt)
+         appears, STOPS all automated input/capture immediately, trips the lockout guard, and sends
+         a HIGH/CRITICAL priority stall alert to the Pixel 10 Small Fling Monitor app.
     """
     import config
-    teams_pin_default = str(getattr(config, "TEAMS_PIN", None) or getattr(config, "DEVICE_PIN", "1213") or "1213").strip()
+    teams_pin_default = str(getattr(config, "TEAMS_PIN", None) or getattr(config, "DEVICE_PIN", "2992") or "2992").strip()
     phone_unlock_pin_val = str(getattr(config, "PHONE_UNLOCK_PIN", "1213") or "1213").strip()
-    # Two-PIN separation guard: if configured Teams PIN differs from Phone Unlock PIN, never submit Phone Unlock PIN to Teams;
-    # if the user explicitly configured Teams PIN to match (e.g., 1213), honor their configured Teams PIN!
     if not pin:
         active_pin = teams_pin_default
     elif str(pin).strip() == phone_unlock_pin_val and teams_pin_default != phone_unlock_pin_val:
@@ -2165,10 +2663,12 @@ async def auto_handle_pin_authentication(
             "status": "blocked_by_safety",
             "auth_detected": False,
             "auth_type": "none",
+            "screen_state": TEAMS_SCREEN_STATE_CLEAR,
             "pin_submitted": False,
             "verified_cleared": False,
             "pin_sufficient": False,
             "lockout_protected": False,
+            "high_priority_alert_sent": False,
             "keyguard_unlocked": False,
             "guard_state": get_teams_pin_lockout_guard(),
             "actions": ["Automated PIN entry is disabled in Settings (Safe Lock)"]
@@ -2180,10 +2680,12 @@ async def auto_handle_pin_authentication(
             "status": "mock",
             "auth_detected": False,
             "auth_type": "none",
+            "screen_state": TEAMS_SCREEN_STATE_CLEAR,
             "pin_submitted": False,
             "verified_cleared": False,
             "pin_sufficient": True,
             "lockout_protected": False,
+            "high_priority_alert_sent": False,
             "keyguard_unlocked": False,
             "guard_state": get_teams_pin_lockout_guard(),
             "actions": []
@@ -2193,30 +2695,32 @@ async def auto_handle_pin_authentication(
     actions: List[str] = []
     keyguard_unlocked = False
 
-    # 0. STRICT LOCKOUT CIRCUIT BREAKER CHECK BEFORE TOUCHING ANY AUTH PROMPT
+    # 0. STRICT SINGLE-TRY LOCKOUT CIRCUIT BREAKER CHECK BEFORE TOUCHING ANY AUTH PROMPT
     guard = get_teams_pin_lockout_guard()
     if (guard.get("locked") or int(guard.get("attempts_this_incident", 0)) >= max(1, int(guard.get("max_auto_attempts", 1)))) and not reset_lockout_guard:
         msg = (
-            f"Teams PIN ({active_pin}) auto-entry blocked by lockout protection: "
+            f"Teams PIN auto-entry STOPPED by single-try lockout protection: "
             f"{guard.get('failure_reason') or 'previous attempt did not clear prompt'}. "
-            "Not retrying to prevent Corporate Portal / Intune lockout."
+            "Refusing additional attempts to prevent Teams / Intune lockout."
         )
         actions.append(msg)
         return {
             "status": "blocked_lockout_guard",
             "auth_detected": True,
             "auth_type": "pin_lockout_guard",
+            "screen_state": guard.get("last_screen_state") or TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
             "pin_submitted": False,
             "verified_cleared": False,
             "pin_sufficient": False,
             "lockout_protected": True,
+            "high_priority_alert_sent": False,
             "keyguard_unlocked": False,
             "guard_state": guard,
             "message": msg,
             "actions": actions,
         }
 
-    # 1. CRITICAL OS LOCKSCREEN GUARD: Ensure Phone Display #0 Android OS Lockscreen is unlocked (with 1213, NEVER 2992)
+    # 1. CRITICAL OS LOCKSCREEN GUARD: Ensure Phone Display #0 Android OS Lockscreen is unlocked (with PHONE_UNLOCK_PIN only)
     try:
         lock_state = await detect_phone_lockscreen_state(ser)
         if lock_state.get("keyguard_showing") or lock_state.get("input_restricted"):
@@ -2232,66 +2736,64 @@ async def auto_handle_pin_authentication(
                     "status": "keyguard_still_locked",
                     "auth_detected": True,
                     "auth_type": "phone_keyguard",
+                    "screen_state": TEAMS_SCREEN_STATE_CLEAR,
                     "pin_submitted": False,
                     "verified_cleared": False,
                     "pin_sufficient": False,
                     "lockout_protected": False,
+                    "high_priority_alert_sent": False,
                     "keyguard_unlocked": False,
                     "guard_state": get_teams_pin_lockout_guard(),
-                    "actions": actions + ["Phone OS Lockscreen is still locked; refused to type Teams PIN 2992 into OS Lockscreen"],
+                    "actions": actions + ["Phone OS Lockscreen is still locked; refused to submit Teams PIN to OS Lockscreen"],
                 }
             await asyncio.sleep(0.45)
     except Exception:
         pass
 
-    # 2. Differentiate Authentication Screen Type across Phone (Display #0) & Desktop (#ext_id)
-    auth_eval = await detect_auth_screen_type(ser, ext_id, screen_img=screen_img)
+    # 2. SIMULTANEOUSLY OBSERVE BOTH DESKTOP MODE DISPLAY AND PHONE SCREEN (DISPLAY #0)
+    auth_eval = await detect_auth_screen_type(ser, ext_id, screen_img=screen_img, check_window_and_phone=True)
     auth_type = auth_eval.get("auth_type", "none")
+    detected_screen_state = str(auth_eval.get("screen_state") or TEAMS_SCREEN_STATE_CLEAR)
 
-    # 2b. If a PIN error / lockout warning is ALREADY visible on Phone or Desktop:
-    #     - On automatic attempts, TRIP GUARD & ABORT immediately to prevent lockout.
-    #     - On an explicit manual retry with `force=True` and `reset_lockout_guard=True` (e.g. after the user updated
-    #       their Teams PIN in Settings while "Wrong PIN" is still shown in the input box), proceed to enter the new PIN!
-    if auth_type == "pin_error" or auth_eval.get("pin_error_detected"):
+    # 2b. STATE D ALREADY VISIBLE ("Incorrect PIN"): Stop automated input immediately & send HIGH-PRIORITY stall alert!
+    if auth_type == "pin_error" or auth_eval.get("pin_error_detected") or auth_eval.get("desktop_incorrect_pin_detected"):
         if force and reset_lockout_guard:
             auth_type = "pin"
             auth_eval["auth_type"] = "pin"
             auth_eval["pin_error_detected"] = False
+            auth_eval["desktop_incorrect_pin_detected"] = False
             if auth_eval.get("display_target") == "phone":
                 auth_eval["auth_subtype"] = "mam_pin_prompt_phone"
             else:
                 auth_eval["auth_subtype"] = "mam_pin_prompt"
+            detected_screen_state = TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT
             actions.append("Proceeding with explicit user-triggered Teams PIN retry after lockout guard reset")
         else:
-            err_txt = str(auth_eval.get("error_text") or auth_eval.get("details") or "PIN error detected on screen")
-            tripped = _trip_teams_pin_lockout_guard(
-                reason=f"Existing PIN error / lockout warning detected on {auth_eval.get('display_target', 'device')}: {err_txt}",
-                outcome="failed_pin_rejected",
-                display_target=auth_eval.get("display_target"),
-                error_text=err_txt,
-            )
-            msg = f"Teams PIN error/lockout warning detected ({err_txt}). Auto-entry halted to prevent account lockout."
+            err_txt = str(auth_eval.get("error_text") or auth_eval.get("details") or "Incorrect PIN")
+            msg = f"All-white Teams screen displays 'Incorrect PIN' ({err_txt}) — automated input STOPPED to prevent lockout."
             actions.append(msg)
-            try:
-                from services.state import ws_manager
-                await ws_manager.broadcast({
-                    "type": "teams_pin_lockout_guard_triggered",
-                    "message": msg,
-                    "guard_state": tripped,
-                    "details": auth_eval,
-                })
-            except Exception:
-                pass
+            halt_out = await _halt_and_alert_teams_pin_failure(
+                reason=msg,
+                error_text=err_txt,
+                display_target=str(auth_eval.get("display_target") or "desktop"),
+                screen_state=TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+                outcome="failed_pin_rejected",
+                details=auth_eval,
+            )
             return {
                 "status": "blocked_lockout_guard",
                 "auth_detected": True,
                 "auth_type": "pin_error",
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+                "incorrect_pin_detected": True,
                 "pin_submitted": False,
                 "verified_cleared": False,
                 "pin_sufficient": False,
                 "lockout_protected": True,
+                "high_priority_alert_sent": True,
+                "alert_result": halt_out.get("alert_result"),
                 "keyguard_unlocked": keyguard_unlocked,
-                "guard_state": tripped,
+                "guard_state": halt_out.get("guard_state") or get_teams_pin_lockout_guard(),
                 "message": msg,
                 "actions": actions,
             }
@@ -2314,47 +2816,36 @@ async def auto_handle_pin_authentication(
             "status": "blocked_username_password",
             "auth_detected": True,
             "auth_type": "username_password",
+            "screen_state": TEAMS_SCREEN_STATE_USERNAME_PASSWORD,
             "pin_submitted": False,
             "verified_cleared": False,
             "pin_sufficient": False,
             "lockout_protected": True,
+            "high_priority_alert_sent": False,
             "keyguard_unlocked": keyguard_unlocked,
             "guard_state": get_teams_pin_lockout_guard(),
             "message": msg,
             "actions": actions
         }
 
-    # 4. If no Teams auth prompt was auto-detected, check if user explicitly clicked 'Teams PIN (2992)' (force=True)
+    # 4. If no Teams auth prompt was auto-detected, check if user explicitly forced manual entry
     if auth_type != "pin":
         if force:
-            # Re-verify phone screenshot directly with fresh capture in case cache was stale
-            try:
-                await run_adb_shell("input -d 0 keyevent 224", ser, timeout=1.5)
-                await asyncio.sleep(0.25)
-                fresh_phone_bytes = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.0, bypass_lock=True)
-                if fresh_phone_bytes:
-                    p_eval = await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, fresh_phone_bytes)
-                    if p_eval.get("detected") and p_eval.get("auth_type") == "pin":
-                        auth_eval = {
-                            "auth_type": "pin",
-                            "auth_subtype": p_eval.get("auth_subtype", "mam_pin_prompt_phone"),
-                            "display_target": "phone",
-                            "use_pin_btn_coords": p_eval.get("use_pin_btn_coords"),
-                            "pin_field_coords": p_eval.get("pin_field_coords"),
-                            "ok_btn_coords": p_eval.get("ok_btn_coords"),
-                            "keypad_enter_coords": p_eval.get("keypad_enter_coords"),
-                            "requires_escape_for_pin": bool(p_eval.get("requires_escape_for_pin", False)),
-                        }
-                        auth_type = "pin"
-            except Exception:
-                pass
-
-            # If user explicitly clicked 'Teams PIN (2992)' while in Phone view (or target_display == 'phone')
-            # and phone OS lockscreen is verified unlocked, allow direct entry on Phone Display #0
-            if auth_type != "pin" and str(target_display or "").lower() == "phone":
+            fresh_obs = await observe_teams_pin_dual_display_state(
+                serial=ser,
+                ext_display_id=ext_id,
+                wake_phone_if_white=True,
+                allow_dark_desktop_ocr=True,
+            )
+            if fresh_obs.get("auth_type") == "pin":
+                auth_eval = fresh_obs
+                auth_type = "pin"
+                detected_screen_state = str(fresh_obs.get("screen_state") or TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT)
+            elif str(target_display or "").lower() == "phone":
                 auth_eval = {
                     "auth_type": "pin",
                     "auth_subtype": "mam_pin_prompt_phone",
+                    "screen_state": TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT,
                     "display_target": "phone",
                     "pin_field_coords": [540, 1035],
                     "ok_btn_coords": [540, 1145],
@@ -2362,235 +2853,348 @@ async def auto_handle_pin_authentication(
                     "requires_escape_for_pin": False,
                 }
                 auth_type = "pin"
+                detected_screen_state = TEAMS_SCREEN_STATE_DESKTOP_ALL_WHITE_PIN_PROMPT
 
         if auth_type != "pin":
             return {
                 "status": "clean",
                 "auth_detected": False,
                 "auth_type": "none",
+                "screen_state": TEAMS_SCREEN_STATE_CLEAR,
                 "pin_submitted": False,
                 "verified_cleared": True,
                 "pin_sufficient": True,
                 "lockout_protected": False,
+                "high_priority_alert_sent": False,
                 "keyguard_unlocked": keyguard_unlocked,
                 "guard_state": get_teams_pin_lockout_guard(),
                 "actions": actions
             }
 
-    # 5. Handle Teams Fingerprint / Corporate Portal PIN Prompt on Phone Display (#0) or Desktop Display (#ext_id)
+    # 5. EXECUTE DUAL-DISPLAY ESC -> VERIFY -> SINGLE-TRY PIN + HID ENTER -> VERIFY FLOW
     pin_submitted = False
+    escape_sent = False
+    phone_fingerprint_dismissed = not bool(auth_eval.get("phone_fingerprint_prompt_detected"))
+    desktop_white_pin_screen_verified = bool(auth_eval.get("desktop_all_white_pin_prompt_detected"))
     try:
-        subtype = auth_eval.get("auth_subtype", "")
-        disp_target = auth_eval.get("display_target", "desktop")
+        subtype = str(auth_eval.get("auth_subtype") or "")
+        disp_target = str(auth_eval.get("display_target") or "desktop")
         pin_coords = auth_eval.get("pin_field_coords")
         ok_coords = auth_eval.get("ok_btn_coords")
         use_pin_coords = auth_eval.get("use_pin_btn_coords")
 
-        # A. If Desktop shows Blank White/Dark Teams Screen ('fingerprint_blank_teams') OR Phone shows BiometricPrompt:
-        #    wake Phone Display #0, tap 'Use PIN' / send Escape (111) across Display #0, Desktop #ext_id, and
-        #    focused input target, then verify Corporate Portal / Desktop Teams PIN prompt (Light OR Dark Mode)!
-        if auth_eval.get("requires_escape_for_pin") or subtype in ("fingerprint_blank_teams", "biometric_prompt_phone"):
+        # A. STATE A / STATE B (All-White Desktop Teams + Phone Fingerprint Prompt):
+        #    FIRST RESPONSE = HID ESC key, then verify BOTH displays:
+        #      - Phone fingerprint reader is NO LONGER displayed on Display #0, AND
+        #      - Desktop Markdown editor white screen remains large & all-white prompting for PIN!
+        if (
+            auth_eval.get("requires_escape_for_pin")
+            or auth_eval.get("phone_fingerprint_prompt_detected")
+            or detected_screen_state in (
+                TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT,
+                TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+            )
+            or subtype in ("fingerprint_blank_teams", "biometric_prompt_phone")
+        ):
+            escape_sent = True
             esc_res = await dismiss_teams_biometric_with_escape(
                 serial=ser,
                 ext_display_id=ext_id,
-                subtype=subtype,
+                subtype=subtype or "biometric_prompt_phone",
                 use_pin_coords=use_pin_coords,
                 actions=actions,
             )
+            phone_fingerprint_dismissed = bool(esc_res.get("phone_fingerprint_dismissed", False))
+            desktop_white_pin_screen_verified = bool(esc_res.get("desktop_white_pin_screen_verified", False))
+            detected_screen_state = str(esc_res.get("post_escape_state") or detected_screen_state)
+
             if esc_res.get("pin_error_eval"):
                 pe = esc_res["pin_error_eval"]
-                err_txt = str(pe.get("error_text") or pe.get("details") or "PIN error")
-                pe_disp = str(pe.get("display_target") or "phone")
-                tripped = _trip_teams_pin_lockout_guard(err_txt, "failed_pin_rejected", pe_disp, err_txt)
+                err_txt = str(pe.get("error_text") or pe.get("details") or "Incorrect PIN")
+                pe_disp = str(pe.get("display_target") or "desktop")
+                msg = f"All-white Teams screen displays 'Incorrect PIN' ({err_txt}) after HID ESC — automated input STOPPED."
+                actions.append(msg)
+                halt_out = await _halt_and_alert_teams_pin_failure(
+                    reason=msg,
+                    error_text=err_txt,
+                    display_target=pe_disp,
+                    screen_state=TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+                    outcome="failed_pin_rejected",
+                    details=pe,
+                )
                 return {
                     "status": "blocked_lockout_guard",
                     "auth_detected": True,
                     "auth_type": "pin_error",
+                    "screen_state": TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+                    "incorrect_pin_detected": True,
+                    "escape_sent": True,
+                    "phone_fingerprint_dismissed": phone_fingerprint_dismissed,
+                    "desktop_white_pin_screen_verified": False,
                     "pin_submitted": False,
                     "verified_cleared": False,
                     "pin_sufficient": False,
                     "lockout_protected": True,
+                    "high_priority_alert_sent": True,
+                    "alert_result": halt_out.get("alert_result"),
                     "keyguard_unlocked": keyguard_unlocked,
-                    "guard_state": tripped,
-                    "message": f"Corporate Portal shows PIN error ({err_txt}) — halted to avoid lockout",
+                    "guard_state": halt_out.get("guard_state") or get_teams_pin_lockout_guard(),
+                    "message": msg,
                     "actions": actions,
                 }
+
             if esc_res.get("username_pw_eval"):
                 ue = esc_res["username_pw_eval"]
                 return {
                     "status": "blocked_username_password",
                     "auth_detected": True,
                     "auth_type": "username_password",
+                    "screen_state": TEAMS_SCREEN_STATE_USERNAME_PASSWORD,
+                    "escape_sent": True,
                     "pin_submitted": False,
                     "verified_cleared": False,
                     "pin_sufficient": False,
                     "lockout_protected": True,
+                    "high_priority_alert_sent": False,
                     "keyguard_unlocked": keyguard_unlocked,
                     "guard_state": get_teams_pin_lockout_guard(),
                     "message": ue.get("details") or "Username/password/MFA detected after Escape",
                     "actions": actions,
                 }
+
+            # If HID ESC already cleared Teams back to the normal dark editor, DO NOT type PIN!
+            if detected_screen_state == TEAMS_SCREEN_STATE_CLEAR and phone_fingerprint_dismissed and not desktop_white_pin_screen_verified:
+                _mark_teams_pin_verified_unlocked(disp_target)
+                return {
+                    "status": "ok",
+                    "auth_detected": True,
+                    "auth_type": "pin",
+                    "screen_state": TEAMS_SCREEN_STATE_CLEAR,
+                    "escape_sent": True,
+                    "phone_fingerprint_dismissed": True,
+                    "desktop_white_pin_screen_verified": False,
+                    "pin_submitted": False,
+                    "verified_cleared": True,
+                    "pin_sufficient": True,
+                    "lockout_protected": False,
+                    "high_priority_alert_sent": False,
+                    "keyguard_unlocked": keyguard_unlocked,
+                    "guard_state": get_teams_pin_lockout_guard(),
+                    "message": "Teams auth cleared after HID ESC without needing PIN entry",
+                    "actions": actions,
+                }
+
+            # STRICT PRE-PIN GATE: Never submit PIN while the Phone fingerprint prompt is STILL visible!
+            if not phone_fingerprint_dismissed and not force:
+                msg = (
+                    "Phone fingerprint biometric prompt remained visible on Display #0 after HID ESC — "
+                    "stopped automated PIN entry to prevent misdirected input or lockout."
+                )
+                actions.append(msg)
+                halt_out = await _halt_and_alert_teams_pin_failure(
+                    reason=msg,
+                    error_text="phone_fingerprint_prompt_persisted",
+                    display_target="phone",
+                    screen_state=TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT,
+                    outcome="fingerprint_not_dismissed",
+                    details=esc_res.get("dual_obs"),
+                )
+                return {
+                    "status": "prompt_unconfirmed_manual_check",
+                    "auth_detected": True,
+                    "auth_type": "pin",
+                    "auth_subtype": "biometric_prompt_phone",
+                    "screen_state": TEAMS_SCREEN_STATE_PHONE_FINGERPRINT_PROMPT,
+                    "display_target": "phone",
+                    "escape_sent": True,
+                    "phone_fingerprint_dismissed": False,
+                    "desktop_white_pin_screen_verified": desktop_white_pin_screen_verified,
+                    "pin_submitted": False,
+                    "verified_cleared": False,
+                    "pin_sufficient": False,
+                    "lockout_protected": True,
+                    "high_priority_alert_sent": True,
+                    "alert_result": halt_out.get("alert_result"),
+                    "keyguard_unlocked": keyguard_unlocked,
+                    "guard_state": halt_out.get("guard_state") or get_teams_pin_lockout_guard(),
+                    "message": msg,
+                    "actions": actions,
+                }
+
             if esc_res.get("pin_prompt_visible"):
                 subtype = str(esc_res["subtype"])
                 disp_target = str(esc_res["display_target"])
                 pin_coords = esc_res.get("pin_field_coords") or pin_coords
                 ok_coords = esc_res.get("ok_btn_coords") or ok_coords
 
-        # Never blindly type 2992 onto Phone Display #0 if no verified Corporate Portal / Teams PIN prompt appeared!
-        if subtype == "fingerprint_blank_teams" and not force:
+        # Never blindly type PIN if neither Desktop all-white PIN prompt nor Phone Corporate Portal PIN prompt is confirmed!
+        if subtype == "fingerprint_blank_teams" and not desktop_white_pin_screen_verified and not force:
             msg = (
-                "Desktop screen is blank white, but neither Phone Display #0 nor Desktop Display showed a verified "
-                "Corporate Portal / Teams PIN prompt after Escape. Refused blind PIN entry to prevent lockout."
+                "Desktop screen is blank white, but neither an all-white Desktop Teams PIN prompt nor a Phone "
+                "Corporate Portal PIN prompt could be verified after HID ESC. Stopped automated input."
             )
             actions.append(msg)
-            tripped = _trip_teams_pin_lockout_guard(msg, "prompt_unconfirmed", "phone")
+            halt_out = await _halt_and_alert_teams_pin_failure(
+                reason=msg,
+                error_text="prompt_unconfirmed",
+                display_target="desktop",
+                screen_state=TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+                outcome="prompt_unconfirmed",
+            )
             return {
                 "status": "prompt_unconfirmed_manual_check",
                 "auth_detected": True,
                 "auth_type": "pin",
                 "auth_subtype": subtype,
-                "display_target": "phone",
+                "screen_state": TEAMS_SCREEN_STATE_DESKTOP_PIN_NEEDED_WHITE,
+                "display_target": "desktop",
+                "escape_sent": escape_sent,
+                "phone_fingerprint_dismissed": phone_fingerprint_dismissed,
+                "desktop_white_pin_screen_verified": False,
                 "pin_submitted": False,
                 "verified_cleared": False,
                 "pin_sufficient": False,
                 "lockout_protected": True,
+                "high_priority_alert_sent": True,
+                "alert_result": halt_out.get("alert_result"),
                 "keyguard_unlocked": keyguard_unlocked,
-                "guard_state": tripped,
+                "guard_state": halt_out.get("guard_state") or get_teams_pin_lockout_guard(),
                 "message": msg,
                 "actions": actions,
             }
 
-        # B1. Teams / Corporate Portal PIN Prompt on Phone Screen (Display #0)
+        # B1. Teams / Corporate Portal PIN Prompt on Phone Screen (Display #0) — STRICTLY 1 TRY + HID ENTER
         if subtype == "mam_pin_prompt_phone" or (disp_target == "phone" and force):
             recheck_lock = await detect_phone_lockscreen_state(ser)
             if recheck_lock.get("keyguard_showing") or recheck_lock.get("input_restricted"):
-                actions.append("Aborted sending Teams PIN 2992 to Display #0 because Android OS Keyguard is showing")
+                actions.append("Aborted sending Teams PIN to Display #0 because Android OS Keyguard is showing")
             else:
                 px, py = (int(pin_coords[0]), int(pin_coords[1])) if (pin_coords and len(pin_coords) >= 2) else (540, 952)
-                ox, oy = (int(ok_coords[0]), int(ok_coords[1])) if (ok_coords and len(ok_coords) >= 2) else (540, 1101)
                 _teams_pin_lockout_guard["attempts_this_incident"] = int(_teams_pin_lockout_guard.get("attempts_this_incident", 0)) + 1
                 _teams_pin_lockout_guard["last_attempt_ts"] = datetime.now().isoformat()
                 _teams_pin_lockout_guard["last_display_target"] = "phone"
                 _sync_teams_pin_guard_to_state()
                 await direct_hid_to_display(ser, target_mode="phone", ext_display_id=ext_id, focus_coords=[px, py])
-                await run_adb_shell(
-                    f"input -d 0 keyevent 224; "
-                    f"input touchscreen -d 0 tap {px} {py}; "
-                    f"sleep 0.15; "
-                    f"input -d 0 text {active_pin}; "
-                    f"sleep 0.20; "
-                    f"input -d 0 keyevent 66; "
-                    f"sleep 0.12; "
-                    f"input touchscreen -d 0 tap 794 2128; "
-                    f"sleep 0.12; "
-                    f"input touchscreen -d 0 tap {ox} {oy}",
-                    ser,
-                    timeout=4.5,
-                )
+                hid_cmd = "input -d 0 keyevent 224; " + _build_hid_pin_entry_shell_cmd("-d 0", active_pin, (px, py))
+                await run_adb_shell(hid_cmd, ser, timeout=4.5)
                 pin_submitted = True
                 actions.append(
-                    f"Directed HID to Phone Display #0, tapped PIN box ({px}, {py}), entered Teams PIN ({active_pin}) [attempt 1/1], sent ENTER, and tapped OK ({ox}, {oy})"
+                    f"Directed HID to Phone Display #0, focused PIN box ({px}, {py}), entered Teams PIN ({len(active_pin)} digits) [single try 1/1] via HID keyevents, and pressed HID ENTER (66)"
                 )
                 if (ser, "phone") in _frame_cache:
                     _frame_cache[(ser, "phone")]["ts"] = 0.0
                 if (ser, "desktop") in _frame_cache:
                     _frame_cache[(ser, "desktop")]["ts"] = 0.0
 
-        # B2. Teams PIN Prompt on Desktop Display (#ext_id)
-        elif (subtype in ("mam_pin_prompt", "mam_pin_error_desktop") or (disp_target == "desktop" and force)) and ext_id and ext_id > 0:
+        # B2. STATE C — All-White Teams PIN Prompt on Desktop Display (#ext_id) — STRICTLY 1 TRY + HID ENTER
+        elif (
+            subtype in ("mam_pin_prompt", "mam_pin_error_desktop")
+            or desktop_white_pin_screen_verified
+            or (disp_target == "desktop" and force)
+        ) and ext_id and ext_id > 0:
             dw, dh = await get_display_dimensions(ser, ext_id)
             dw = dw if dw and dw > 0 else 1280
             dh = dh if dh and dh > 0 else 1024
             px, py = (int(pin_coords[0]), int(pin_coords[1])) if (pin_coords and len(pin_coords) >= 2) else (int(dw * 0.5), int(dh * 0.61))
-            ox, oy = (int(ok_coords[0]), int(ok_coords[1])) if (ok_coords and len(ok_coords) >= 2) else (int(dw * 0.5), int(dh * 0.69))
             _teams_pin_lockout_guard["attempts_this_incident"] = int(_teams_pin_lockout_guard.get("attempts_this_incident", 0)) + 1
             _teams_pin_lockout_guard["last_attempt_ts"] = datetime.now().isoformat()
             _teams_pin_lockout_guard["last_display_target"] = "desktop"
             _sync_teams_pin_guard_to_state()
             await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=ext_id, focus_coords=[px, py])
-            await run_adb_shell(
-                f"input -d {ext_id} tap {px} {py}; "
-                f"sleep 0.15; "
-                f"input -d {ext_id} text {active_pin}; "
-                f"sleep 0.2; "
-                f"input -d {ext_id} keyevent 66; "
-                f"sleep 0.15; "
-                f"input -d {ext_id} tap {ox} {oy}",
-                ser,
-                timeout=4.0
-            )
+            hid_cmd = _build_hid_pin_entry_shell_cmd(f"-d {ext_id}", active_pin, (px, py))
+            await run_adb_shell(hid_cmd, ser, timeout=4.5)
             pin_submitted = True
-            actions.append(f"Directed HID to desktop display #{ext_id} and submitted PIN {active_pin} [attempt 1/1] to verified Teams PIN prompt")
+            actions.append(
+                f"Directed HID to Desktop Display #{ext_id}, focused all-white Teams PIN box ({px}, {py}), entered Teams PIN ({len(active_pin)} digits) [single try 1/1] via HID keyevents, and pressed HID ENTER (66)"
+            )
             if (ser, "desktop") in _frame_cache:
                 _frame_cache[(ser, "desktop")]["ts"] = 0.0
 
-        # C. MANDATORY POST-SUBMISSION VERIFICATION: Detect failed PIN, persisted prompt, or secondary MFA/password!
+        # C. MANDATORY POST-SUBMISSION DUAL-DISPLAY VERIFICATION:
+        #    Detect State D ("Incorrect PIN"), persisted prompt, or secondary MFA — STOP INPUT + HIGH-PRIORITY ALERT!
         verified_cleared = False
         pin_sufficient = False
         lockout_protected = False
+        incorrect_pin_detected = False
+        high_priority_alert_sent = False
+        alert_result: Optional[Dict[str, Any]] = None
         post_status = "ok"
         post_message = ""
+        post_screen_state = TEAMS_SCREEN_STATE_CLEAR
         desktop_gutter_bounds = (0, 0)
 
         if pin_submitted and verify_after_submit:
-            for check_idx, wait_s in enumerate((1.5, 1.3)):
+            for check_idx, wait_s in enumerate((1.4, 1.3)):
                 await asyncio.sleep(wait_s)
-                phone_after = await capture_phone_screenshot(serial=ser, max_cache_age_s=0.0, bypass_lock=True)
-                desk_after = await capture_display_screenshot(
-                    target_display="desktop",
+                post_obs = await observe_teams_pin_dual_display_state(
                     serial=ser,
-                    display_id=ext_id,
-                    max_cache_age_s=0.0,
-                    bypass_lock=True,
+                    ext_display_id=ext_id,
+                    wake_phone_if_white=False,
+                    allow_dark_desktop_ocr=True,
                 )
-                p_after_eval = (
-                    await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, phone_after)
-                    if phone_after
-                    else {"detected": False, "auth_type": "none"}
-                )
-                d_after_eval = (
-                    await asyncio.to_thread(detect_teams_auth_or_fingerprint_screen_cv, desk_after)
-                    if desk_after
-                    else {"detected": False, "auth_type": "none"}
-                )
+                post_screen_state = str(post_obs.get("screen_state") or TEAMS_SCREEN_STATE_CLEAR)
 
-                # 1. Explicit wrong-PIN / retry-warning error -> TRIP LOCKOUT GUARD IMMEDIATELY!
-                if p_after_eval.get("auth_type") == "pin_error" or d_after_eval.get("auth_type") == "pin_error":
-                    err_src = p_after_eval if p_after_eval.get("auth_type") == "pin_error" else d_after_eval
-                    err_txt = str(err_src.get("error_text") or err_src.get("details") or "PIN rejected")
+                # 1. STATE D: Explicit "Incorrect PIN" / lockout warning -> STOP ALL INPUT + HIGH PRIORITY MONITOR ALERT!
+                if post_obs.get("desktop_incorrect_pin_detected") or post_obs.get("auth_type") == "pin_error":
+                    err_txt = str(post_obs.get("error_text") or "Incorrect PIN")
                     post_message = (
-                        f"Teams PIN {active_pin} attempt was REJECTED ({err_txt}). "
-                        "Lockout protection tripped — will NOT retry automatically."
+                        f"Teams rejected PIN with 'Incorrect PIN' ({err_txt}) on single attempt — "
+                        "automated input STOPPED immediately and high-priority alert sent to Small Fling Monitor."
                     )
                     actions.append(post_message)
-                    _trip_teams_pin_lockout_guard(post_message, "failed_pin_rejected", disp_target, err_txt)
+                    halt_out = await _halt_and_alert_teams_pin_failure(
+                        reason=post_message,
+                        error_text=err_txt,
+                        display_target=str(post_obs.get("display_target") or disp_target),
+                        screen_state=TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN,
+                        outcome="failed_pin_rejected",
+                        details=post_obs,
+                    )
                     post_status = "pin_attempt_failed_lockout_protected"
+                    post_screen_state = TEAMS_SCREEN_STATE_DESKTOP_INCORRECT_PIN
+                    incorrect_pin_detected = True
                     lockout_protected = True
+                    high_priority_alert_sent = True
+                    alert_result = halt_out.get("alert_result")
                     verified_cleared = False
                     pin_sufficient = False
                     break
 
-                # 2. Secondary Username / Password / MFA / Corporate Portal enrollment prompt -> PIN alone NOT enough!
-                if p_after_eval.get("auth_type") == "username_password" or d_after_eval.get("auth_type") == "username_password":
-                    src_u = p_after_eval if p_after_eval.get("auth_type") == "username_password" else d_after_eval
+                # 2. Secondary Username / Password / MFA prompt -> PIN alone NOT sufficient!
+                if post_obs.get("auth_type") == "username_password":
                     post_message = (
-                        f"Teams PIN {active_pin} was not sufficient to proceed — additional corporate sign-in / MFA required "
-                        f"({src_u.get('details')}). Halting auto-retries."
+                        f"Teams PIN was not sufficient — additional corporate sign-in / MFA required "
+                        f"({post_obs.get('details')}). Automated input STOPPED."
                     )
                     actions.append(post_message)
-                    _trip_teams_pin_lockout_guard(post_message, "pin_insufficient_additional_auth", src_u.get("display_target") or disp_target)
+                    halt_out = await _halt_and_alert_teams_pin_failure(
+                        reason=post_message,
+                        error_text="additional_mfa_required",
+                        display_target=str(post_obs.get("display_target") or disp_target),
+                        screen_state=TEAMS_SCREEN_STATE_USERNAME_PASSWORD,
+                        outcome="pin_insufficient_additional_auth",
+                        details=post_obs,
+                    )
                     post_status = "pin_insufficient_additional_auth_required"
                     lockout_protected = True
+                    high_priority_alert_sent = True
+                    alert_result = halt_out.get("alert_result")
                     verified_cleared = False
                     pin_sufficient = False
                     break
 
-                # 3. Still showing PIN prompt or blank white desktop? Give one brief settle retry, then TRIP GUARD!
-                still_auth = bool(p_after_eval.get("detected") or d_after_eval.get("detected"))
+                # 3. Cleanly cleared on BOTH displays -> verify desktop restored & mark unlocked!
+                still_auth = bool(post_obs.get("auth_type") != "none" or post_obs.get("desktop_is_large_all_white"))
                 if not still_auth:
-                    # Verify desktop gutter or non-white screen restored
-                    if desk_after:
-                        try:
+                    try:
+                        desk_after = await capture_display_screenshot(
+                            target_display="desktop",
+                            serial=ser,
+                            display_id=ext_id,
+                            max_cache_age_s=0.3,
+                            bypass_lock=True,
+                        )
+                        if desk_after:
                             from ocr_engine import fast_detect_gutter_bounds
                             def _chk_desk_gutter(raw_b: bytes):
                                 im = cv2.imdecode(np.frombuffer(raw_b, np.uint8), cv2.IMREAD_COLOR)
@@ -2598,31 +3202,40 @@ async def auto_handle_pin_authentication(
                                     return (0, 0)
                                 return fast_detect_gutter_bounds(im, dpi_factor=1.0)
                             desktop_gutter_bounds = await asyncio.to_thread(_chk_desk_gutter, desk_after)
-                        except Exception:
-                            desktop_gutter_bounds = (0, 0)
+                    except Exception:
+                        desktop_gutter_bounds = (0, 0)
                     _mark_teams_pin_verified_unlocked(disp_target)
                     verified_cleared = True
                     pin_sufficient = True
                     post_status = "ok"
+                    post_screen_state = TEAMS_SCREEN_STATE_CLEAR
                     post_message = (
-                        f"Verified Teams PIN {active_pin} cleared auth prompt and restored desktop"
+                        "Verified single-try Teams PIN cleared auth prompt and restored Desktop Mode editor"
                         + (f" (gutter Ln {desktop_gutter_bounds[0]}..{desktop_gutter_bounds[1]})" if desktop_gutter_bounds[0] > 0 else "")
                     )
                     actions.append(post_message)
                     break
 
                 if check_idx == 1:
-                    # Prompt persisted after 2.8s -> DO NOT RETRY 2992!
-                    persist_src = p_after_eval if p_after_eval.get("detected") else d_after_eval
+                    # Prompt persisted after 2.7s -> DO NOT RETRY! Stop input + send HIGH PRIORITY alert!
                     post_message = (
-                        f"Teams PIN {active_pin} did NOT clear the authentication prompt after verification "
-                        f"({persist_src.get('details') or persist_src.get('auth_subtype')}). "
-                        "Lockout guard engaged — manual verification required."
+                        f"Teams PIN did NOT clear the all-white authentication prompt after single try "
+                        f"({post_obs.get('details') or post_screen_state}). "
+                        "Automated input STOPPED and high-priority alert sent to Small Fling Monitor."
                     )
                     actions.append(post_message)
-                    _trip_teams_pin_lockout_guard(post_message, "failed_prompt_persisted", disp_target)
+                    halt_out = await _halt_and_alert_teams_pin_failure(
+                        reason=post_message,
+                        error_text="prompt_persisted_after_single_try",
+                        display_target=disp_target,
+                        screen_state=post_screen_state,
+                        outcome="failed_prompt_persisted",
+                        details=post_obs,
+                    )
                     post_status = "pin_attempt_failed_lockout_protected"
                     lockout_protected = True
+                    high_priority_alert_sent = True
+                    alert_result = halt_out.get("alert_result")
                     verified_cleared = False
                     pin_sufficient = False
         elif pin_submitted:
@@ -2637,13 +3250,14 @@ async def auto_handle_pin_authentication(
                 pass
 
         guard_after = get_teams_pin_lockout_guard()
-        if actions:
+        if actions and not lockout_protected:
             try:
                 from services.state import ws_manager
                 await ws_manager.broadcast({
-                    "type": "teams_pin_lockout_guard_triggered" if lockout_protected else "pin_authentication_handled",
+                    "type": "pin_authentication_handled",
                     "pin_length": len(active_pin),
                     "auth_subtype": subtype or auth_eval.get("auth_subtype", "pin"),
+                    "screen_state": post_screen_state,
                     "display_target": disp_target,
                     "pin_submitted": pin_submitted,
                     "verified_cleared": verified_cleared,
@@ -2661,12 +3275,19 @@ async def auto_handle_pin_authentication(
             "auth_detected": True,
             "auth_type": "pin_lockout_guard" if lockout_protected else "pin",
             "auth_subtype": subtype or auth_eval.get("auth_subtype", "pin"),
+            "screen_state": post_screen_state,
+            "screen_state_label": TEAMS_SCREEN_STATE_LABELS.get(post_screen_state, post_screen_state),
+            "incorrect_pin_detected": incorrect_pin_detected,
             "display_target": disp_target,
-            "escape_sent": bool(auth_eval.get("requires_escape_for_pin", False)),
+            "escape_sent": escape_sent,
+            "phone_fingerprint_dismissed": phone_fingerprint_dismissed,
+            "desktop_white_pin_screen_verified": desktop_white_pin_screen_verified,
             "pin_submitted": pin_submitted,
             "verified_cleared": verified_cleared,
             "pin_sufficient": pin_sufficient,
             "lockout_protected": lockout_protected,
+            "high_priority_alert_sent": high_priority_alert_sent,
+            "alert_result": alert_result,
             "desktop_gutter_bounds": list(desktop_gutter_bounds),
             "keyguard_unlocked": keyguard_unlocked,
             "guard_state": guard_after,
@@ -2678,10 +3299,12 @@ async def auto_handle_pin_authentication(
             "status": "error",
             "auth_detected": True,
             "auth_type": "pin",
+            "screen_state": detected_screen_state,
             "pin_submitted": False,
             "verified_cleared": False,
             "pin_sufficient": False,
             "lockout_protected": False,
+            "high_priority_alert_sent": False,
             "keyguard_unlocked": False,
             "guard_state": get_teams_pin_lockout_guard(),
             "error": str(e),

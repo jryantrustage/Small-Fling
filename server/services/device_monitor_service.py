@@ -1454,6 +1454,22 @@ def _detect_unexpected_pipeline_halt(
 
     pid = str(proj.get("id") or "")
     has_active_project = bool(pid)
+    # 0. Explicit Teams PIN Incorrect / Lockout Guard halt (ALWAYS severe halt — stops automated input!)
+    pin_guard = orch.get("teams_pin_lockout_guard") if isinstance(orch.get("teams_pin_lockout_guard"), dict) else {}
+    pin_lockout_halted = bool(pin_guard.get("locked") or orch.get("teams_pin_incorrect_halted"))
+    if pin_lockout_halted:
+        pin_err = str(
+            pin_guard.get("failure_reason")
+            or orch.get("halt_reason")
+            or "Teams rejected PIN ('Incorrect PIN') — automated input stopped after 1 try"
+        ).strip()[:200]
+        ctx_pin = (
+            f"{part_label} ({part_file_name or 'active part'}) · Recovery / Teams PIN: {pin_err}"
+            if part_file_name
+            else f"Recovery / Teams PIN: {pin_err}"
+        )
+        return True, "troubleshoot_recovery", "Recovery / Teams PIN", pin_err, ctx_pin[:220]
+
     # 1. Explicit unexpected halt state recorded by worker / orchestration
     explicit_halted = bool(
         orch.get("pipeline_halted_unexpectedly")
@@ -2273,6 +2289,8 @@ async def send_stall_alert_to_secondary(
     *,
     force: bool = False,
     custom_message: Optional[str] = None,
+    bypass_cooldown: bool = False,
+    title_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Sends a high-priority Matrix Capture stall alert broadcast to the secondary Android device
@@ -2300,7 +2318,7 @@ async def send_stall_alert_to_secondary(
         evaluation.get("stall_source"),
         evaluation.get("frontier_line"),
     )
-    if not force:
+    if not force and not bypass_cooldown:
         if (
             monitor_runtime.get("last_alert_sig") == alert_sig
             and (now_m - float(monitor_runtime.get("last_alert_sent_mono") or 0.0)) < cooldown_s
@@ -2308,15 +2326,22 @@ async def send_stall_alert_to_secondary(
             return {"status": "skipped", "reason": "cooldown_active"}
 
     stall_src = str(evaluation.get("stall_source") or ("manual_test" if force else "data_driven_process"))
-    is_halted_alert = bool(evaluation.get("pipeline_halted") or stall_src == "pipeline_halted")
+    is_halted_alert = bool(
+        evaluation.get("pipeline_halted")
+        or stall_src in ("pipeline_halted", "teams_incorrect_pin", "teams_pin_lockout")
+    )
     delay_s = int(round(float(evaluation.get("delay_seconds") or 0.0)))
     title = (
-        f"⛔ SEVERE: Pipeline Halted ({evaluation.get('part_label') or 'Active'})"
-        if (is_halted_alert and not force)
+        str(title_override).strip()
+        if title_override and str(title_override).strip()
         else (
-            f"Small Fling Stall Alert ({evaluation.get('part_label') or 'Active'})"
-            if not force
-            else "Small Fling Test Alert"
+            f"⛔ SEVERE: Pipeline Halted ({evaluation.get('part_label') or 'Active'})"
+            if (is_halted_alert and not force)
+            else (
+                f"Small Fling Stall Alert ({evaluation.get('part_label') or 'Active'})"
+                if not force
+                else "Small Fling Test Alert"
+            )
         )
     )
     body = custom_message or evaluation.get("stall_reason") or (
@@ -2863,36 +2888,51 @@ async def notify_pipeline_halted_immediately(
     halt_reason: str,
     halted_node_id: str = "",
     halted_group_id: str = "",
+    stall_source: str = "pipeline_halted",
+    title_override: Optional[str] = None,
+    action_required_override: Optional[str] = None,
+    bypass_cooldown: bool = True,
 ) -> Dict[str, Any]:
     """
     Immediately pushes a SEVERE / CRITICAL Pipeline Halted alert to Pixel 10 and flashes
-    Pixel 8 HUD red the moment a DAG pipeline halts unexpectedly (without waiting for poll delay).
+    Pixel 8 HUD red the moment a DAG pipeline halts unexpectedly (or Teams reports 'Incorrect PIN'),
+    without waiting for poll delay.
     """
     if not monitor_config.get("enabled", True):
         return {"status": "disabled"}
     ev = evaluate_data_driven_progress()
-    if not ev.get("pipeline_halted"):
-        node_lbl = NODE_FRIENDLY_LABELS.get(halted_node_id, halted_node_id or ev.get("active_node_label") or "Pipeline")
-        ev = {
-            **ev,
-            "status": "HALTED",
-            "pipeline_halted": True,
-            "is_halted": True,
-            "severity": "critical",
-            "halted_node_id": halted_node_id,
-            "halted_node_label": node_lbl,
-            "halt_error": halt_reason,
-            "halt_action_required": "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Small-Fling",
-            "stall_detected": True,
-            "stall_source": "pipeline_halted",
-            "root_cause": halt_reason,
-            "stall_reason": f"SEVERE: Pipeline halted on {node_lbl} — {halt_reason} ({ev.get('project_name')} {ev.get('part_label')})",
-            "should_alert_secondary": True,
-        }
-        monitor_runtime["last_evaluation"] = ev
+    node_lbl = NODE_FRIENDLY_LABELS.get(halted_node_id, halted_node_id or ev.get("active_node_label") or "Pipeline")
+    action_req = (
+        str(action_required_override).strip()
+        if action_required_override and str(action_required_override).strip()
+        else "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Small-Fling"
+    )
+    eff_stall_source = str(stall_source or "pipeline_halted").strip() or "pipeline_halted"
+    ev = {
+        **ev,
+        "status": "HALTED",
+        "pipeline_halted": True,
+        "is_halted": True,
+        "severity": "critical",
+        "halted_node_id": halted_node_id or ev.get("halted_node_id") or "troubleshoot_recovery",
+        "halted_node_label": node_lbl,
+        "halt_error": halt_reason,
+        "halt_action_required": action_req,
+        "stall_detected": True,
+        "stall_source": eff_stall_source,
+        "root_cause": halt_reason,
+        "stall_reason": f"SEVERE: {halt_reason} ({ev.get('project_name')} {ev.get('part_label')})",
+        "should_alert_secondary": True,
+    }
+    monitor_runtime["last_evaluation"] = ev
     primary_serial, secondary_dev = await resolve_primary_and_secondary_devices()
     sec_serial = secondary_dev.get("serial") if secondary_dev else None
-    alert_res = await send_stall_alert_to_secondary(ev, secondary_serial=sec_serial)
+    alert_res = await send_stall_alert_to_secondary(
+        ev,
+        secondary_serial=sec_serial,
+        bypass_cooldown=bypass_cooldown,
+        title_override=title_override,
+    )
     overlay_res = await push_overlay_status_to_primary(ev, primary_serial=primary_serial, force=True)
     return {"status": "ok", "alert": alert_res, "overlay": overlay_res}
 

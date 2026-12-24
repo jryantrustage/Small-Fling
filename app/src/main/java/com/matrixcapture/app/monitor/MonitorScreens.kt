@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandMore
@@ -32,9 +33,12 @@ import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -97,6 +101,14 @@ fun SmallFlingMonitorApp(
     onSelectTab: (MonitorTab) -> Unit,
     onSelectSession: (String) -> Unit,
     onSelectAlertFilter: (String) -> Unit,
+    onSelectAlertPriorityFilter: (AlertPriorityFilter) -> Unit,
+    onCycleAlertSortOrder: () -> Unit,
+    onSetAlertScopeAllSessions: (Boolean) -> Unit,
+    onDismissAlertBySwipe: (NotificationRecord) -> Unit,
+    onEscalateAlertBySwipe: (NotificationRecord) -> Unit,
+    onUndoLastClearedAlert: () -> Unit,
+    onDismissAlertBanner: () -> Unit,
+    onClearSessionAlerts: (List<NotificationRecord>) -> Unit,
     onRefresh: () -> Unit,
     onRefreshCaptures: () -> Unit,
     onToggleCapturesPollPaused: () -> Unit,
@@ -114,11 +126,19 @@ fun SmallFlingMonitorApp(
 ) {
     var showSettings by remember { mutableStateOf(false) }
 
-    val stallCount = remember(state.notifications) {
-        state.notifications.count { it.eventKind == "stall" || it.eventKind == "pipeline_halted" }
+    val detail = state.selectedSession
+    val sessionNotifications = remember(state.notifications, state.selectedSessionId, detail.sessionName, detail.isDefault) {
+        state.notifications.filter {
+            it.belongsToSession(state.selectedSessionId, detail.sessionName, detail.isDefault)
+        }
     }
-    val hasCriticalAlert = state.haltedSessionCount > 0 || state.stalledSessionCount > 0 || stallCount > 0
-    val textHealthAlert = state.selectedSession.textCaptureHealth.status == "not_capturing"
+    val sessionHighPriorityCount = remember(sessionNotifications) {
+        sessionNotifications.count { it.priority.rank >= AlertPriority.HIGH.rank || it.eventKind in setOf("stall", "pipeline_halted") }
+    }
+    val hasCriticalAlert = detail.isHalted || detail.isStalled || sessionHighPriorityCount > 0
+    val textHealthAlert = detail.textCaptureHealth.status == "not_capturing"
+    val sessionAlertCount = sessionNotifications.size
+    val sessionMapBadgeCount = detail.mappedFilesTotal
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -144,6 +164,15 @@ fun SmallFlingMonitorApp(
                     runningCount = state.runningSessionCount,
                     stalledCount = state.stalledSessionCount,
                     onSelectSession = onSelectSession
+                )
+                SessionContextualMenuBar(
+                    detail = detail,
+                    activeTab = state.activeTab,
+                    sessionAlertCount = sessionAlertCount,
+                    hasCriticalAlert = hasCriticalAlert,
+                    textHealthAlert = textHealthAlert,
+                    mapFilesCount = sessionMapBadgeCount,
+                    onSelectTab = onSelectTab
                 )
                 HorizontalDivider(color = MonitorPalette.Border, thickness = 1.dp)
             }
@@ -180,12 +209,25 @@ fun SmallFlingMonitorApp(
                     colors = navItemColors()
                 )
                 NavigationBarItem(
+                    selected = state.activeTab == MonitorTab.MAP_FILES,
+                    onClick = { onSelectTab(MonitorTab.MAP_FILES) },
+                    icon = { Icon(Icons.Default.Map, contentDescription = "Session Map") },
+                    label = {
+                        Text(
+                            if (sessionMapBadgeCount > 0) "Map ($sessionMapBadgeCount)" else "Map",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    },
+                    colors = navItemColors()
+                )
+                NavigationBarItem(
                     selected = state.activeTab == MonitorTab.ALERTS,
                     onClick = { onSelectTab(MonitorTab.ALERTS) },
                     icon = {
                         BadgedBox(
                             badge = {
-                                if (state.stalledSessionCount > 0 || state.haltedSessionCount > 0 || state.notifications.isNotEmpty()) {
+                                if (sessionAlertCount > 0) {
                                     Badge(
                                         containerColor = if (hasCriticalAlert) {
                                             MonitorPalette.Crimson
@@ -194,29 +236,15 @@ fun SmallFlingMonitorApp(
                                         },
                                         contentColor = if (hasCriticalAlert) Color.White else Color.Black
                                     ) {
-                                        Text("${state.notifications.size.coerceAtMost(99)}", fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                        Text("${sessionAlertCount.coerceAtMost(99)}", fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
                         ) {
-                            Icon(Icons.Default.Notifications, contentDescription = "Alerts")
+                            Icon(Icons.Default.Notifications, contentDescription = "Session Alerts")
                         }
                     },
                     label = { Text("Alerts", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                    colors = navItemColors()
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == MonitorTab.MAP_FILES,
-                    onClick = { onSelectTab(MonitorTab.MAP_FILES) },
-                    icon = { Icon(Icons.Default.FolderOpen, contentDescription = "Projects & Map") },
-                    label = {
-                        val bCnt = state.projectsTree.bundles.size
-                        Text(
-                            if (bCnt > 0) "Projects ($bCnt)" else "Projects",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    },
                     colors = navItemColors()
                 )
             }
@@ -230,6 +258,7 @@ fun SmallFlingMonitorApp(
             when (state.activeTab) {
                 MonitorTab.LIVE -> LiveSessionScreen(
                     state = state,
+                    sessionNotifications = sessionNotifications,
                     onOpenCaptures = { onSelectTab(MonitorTab.CAPTURES) },
                     onOpenMapCaptures = {
                         val d = state.selectedSession
@@ -252,21 +281,41 @@ fun SmallFlingMonitorApp(
                     getCachedFrameBitmap = getCachedFrameBitmap,
                     loadFrameBitmap = loadFrameBitmap
                 )
-                MonitorTab.ALERTS -> AlertsFeedScreen(
-                    notifications = state.notifications,
-                    activeFilter = state.alertFilter,
-                    onSelectFilter = onSelectAlertFilter,
-                    onJumpToSession = { sid ->
-                        onSelectSession(sid)
-                        onSelectTab(MonitorTab.LIVE)
-                    },
-                    onClearLocal = onClearLocalAlerts
-                )
                 MonitorTab.MAP_FILES -> ProjectsBrowserScreen(
                     state = state,
                     onRefreshTree = onRefreshProjectsTree,
                     onBrowseMapCaptures = onBrowseMapCaptures,
                     onBrowsePartCaptures = onBrowsePartCaptures
+                )
+                MonitorTab.ALERTS -> AlertsFeedScreen(
+                    selectedSession = detail,
+                    allNotifications = state.notifications,
+                    sessionNotifications = sessionNotifications,
+                    scopeAllSessions = state.alertScopeAllSessions,
+                    activeFilter = state.alertFilter,
+                    priorityFilter = state.alertPriorityFilter,
+                    sortOrder = state.alertSortOrder,
+                    lastClearedAlert = state.lastClearedAlert,
+                    actionBanner = state.lastAlertActionBanner,
+                    onToggleScopeAllSessions = onSetAlertScopeAllSessions,
+                    onSelectFilter = onSelectAlertFilter,
+                    onSelectPriorityFilter = onSelectAlertPriorityFilter,
+                    onCycleSortOrder = onCycleAlertSortOrder,
+                    onDismissAlertBySwipe = onDismissAlertBySwipe,
+                    onEscalateAlertBySwipe = onEscalateAlertBySwipe,
+                    onUndoLastCleared = onUndoLastClearedAlert,
+                    onDismissBanner = onDismissAlertBanner,
+                    onJumpToSession = { sid ->
+                        onSelectSession(sid)
+                        onSelectTab(MonitorTab.LIVE)
+                    },
+                    onClearVisibleAlerts = { visible ->
+                        if (visible.isNotEmpty()) {
+                            onClearSessionAlerts(visible)
+                        } else {
+                            onClearLocalAlerts()
+                        }
+                    }
                 )
             }
         }
@@ -311,22 +360,22 @@ private fun MonitorTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
                     "SMALL FLING MONITOR",
                     color = MonitorPalette.TextPrimary,
-                    fontSize = 11.5.sp,
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.1.sp,
+                    letterSpacing = 0.sp,
                     maxLines = 1,
                     softWrap = false
                 )
@@ -347,7 +396,7 @@ private fun MonitorTopBar(
             Text(
                 subText,
                 color = if (state.haltedSessionCount > 0 || state.stalledSessionCount > 0) MonitorPalette.Crimson else MonitorPalette.TextSecondary,
-                fontSize = 10.sp,
+                fontSize = 9.5.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -356,42 +405,42 @@ private fun MonitorTopBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             // One-tap refined Floating HUD toggle
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(7.dp))
                     .background(if (isOverlayRunning) MonitorPalette.Emerald.copy(alpha = 0.18f) else MonitorPalette.SurfaceInset)
                     .border(
                         1.dp,
                         if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.BorderBright,
-                        RoundedCornerShape(8.dp)
+                        RoundedCornerShape(7.dp)
                     )
                     .clickable { onToggleHud() }
-                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Icon(
                     Icons.Default.Layers,
                     contentDescription = if (isOverlayRunning) "Stop Floating HUD" else "Launch Floating HUD",
                     tint = if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.Cyan,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.dp)
                 )
                 Text(
                     if (isOverlayRunning) "HUD ON" else "HUD",
                     color = if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.TextPrimary,
-                    fontSize = 10.sp,
+                    fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
                 )
             }
 
-            IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
                 if (state.isRefreshing) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                         strokeWidth = 2.dp,
                         color = MonitorPalette.Cyan
                     )
@@ -400,17 +449,144 @@ private fun MonitorTopBar(
                         Icons.Default.Refresh,
                         contentDescription = "Refresh",
                         tint = MonitorPalette.TextSecondary,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(30.dp)) {
                 Icon(
                     Icons.Default.Settings,
                     contentDescription = "Connection Settings",
                     tint = MonitorPalette.TextSecondary,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Contextual session-scoped menu bar rendered directly under the selected Session card,
+ * anchoring Live, Captures, Map, and Alerts unmistakably under the active selected session.
+ */
+@Composable
+private fun SessionContextualMenuBar(
+    detail: SessionDetail,
+    activeTab: MonitorTab,
+    sessionAlertCount: Int,
+    hasCriticalAlert: Boolean,
+    textHealthAlert: Boolean,
+    mapFilesCount: Int,
+    onSelectTab: (MonitorTab) -> Unit
+) {
+    val accent = when {
+        detail.isHalted || detail.status.equals("HALTED", ignoreCase = true) -> MonitorPalette.Crimson
+        detail.isStalled -> MonitorPalette.Crimson
+        detail.isRunning -> MonitorPalette.Emerald
+        else -> MonitorPalette.Cyan
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 8.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(MonitorPalette.SurfaceInset)
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            val ctxLabel = buildString {
+                append("↳ ")
+                append(detail.sessionName.ifBlank { "Primary Session" })
+                if (detail.projectName.isNotBlank()) append(" · ${detail.projectName}")
+                if (detail.partLabel.isNotBlank()) append(" · ${detail.partLabel}")
+            }
+            Text(
+                ctxLabel,
+                color = accent,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                detail.status.uppercase(),
+                color = accent,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            val tabs = listOf(
+                Triple(MonitorTab.LIVE, "Live", null as String?),
+                Triple(MonitorTab.CAPTURES, "Captures", if (textHealthAlert) "!" else null),
+                Triple(MonitorTab.MAP_FILES, "Map", if (mapFilesCount > 0) "$mapFilesCount" else null),
+                Triple(MonitorTab.ALERTS, "Alerts", if (sessionAlertCount > 0) "${sessionAlertCount.coerceAtMost(99)}" else null)
+            )
+            for ((tab, title, badge) in tabs) {
+                val sel = activeTab == tab
+                val tabColor = when {
+                    tab == MonitorTab.ALERTS && hasCriticalAlert && sessionAlertCount > 0 -> MonitorPalette.Crimson
+                    tab == MonitorTab.CAPTURES && textHealthAlert -> MonitorPalette.Crimson
+                    sel -> MonitorPalette.Cyan
+                    else -> MonitorPalette.TextSecondary
+                }
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(if (sel) MonitorPalette.Cyan.copy(alpha = 0.18f) else MonitorPalette.Surface)
+                        .border(
+                            if (sel) 1.2.dp else 1.dp,
+                            if (sel) MonitorPalette.Cyan else MonitorPalette.Border,
+                            RoundedCornerShape(7.dp)
+                        )
+                        .clickable { onSelectTab(tab) }
+                        .padding(horizontal = 4.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        title,
+                        color = if (sel) MonitorPalette.Cyan else MonitorPalette.TextPrimary,
+                        fontSize = 10.sp,
+                        fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (badge != null) {
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(5.dp))
+                                .background(tabColor.copy(alpha = 0.24f))
+                                .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                        ) {
+                            Text(
+                                badge,
+                                color = tabColor,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -548,13 +724,18 @@ private fun SessionSwitcherBar(
 @Composable
 private fun LiveSessionScreen(
     state: MonitorViewModel.MonitorUiState,
+    sessionNotifications: List<NotificationRecord>,
     onOpenCaptures: () -> Unit,
     onOpenMapCaptures: () -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenMapFiles: () -> Unit
 ) {
     val detail = state.selectedSession
-    val recentAlerts = remember(state.notifications) { state.notifications.take(2) }
+    val recentAlerts = remember(sessionNotifications) {
+        sessionNotifications
+            .sortedWith(compareByDescending<NotificationRecord> { it.priority.rank }.thenByDescending { it.timestampMs })
+            .take(2)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -643,11 +824,11 @@ private fun LiveSessionScreen(
             }
         }
 
-        // 5. Recent Notifications Preview
+        // 5. Recent Notifications Preview (contextual to selected session)
         item(key = "recent_alerts_preview") {
             RecentNotificationsPreviewCard(
                 notifications = recentAlerts,
-                totalCount = state.notifications.size,
+                totalCount = sessionNotifications.size,
                 onOpenAlerts = onOpenAlerts
             )
         }
@@ -1370,78 +1551,246 @@ private fun RecentNotificationsPreviewCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AlertsFeedScreen(
-    notifications: List<NotificationRecord>,
+    selectedSession: SessionDetail,
+    allNotifications: List<NotificationRecord>,
+    sessionNotifications: List<NotificationRecord>,
+    scopeAllSessions: Boolean,
     activeFilter: String,
+    priorityFilter: AlertPriorityFilter,
+    sortOrder: AlertSortOrder,
+    lastClearedAlert: NotificationRecord?,
+    actionBanner: String,
+    onToggleScopeAllSessions: (Boolean) -> Unit,
     onSelectFilter: (String) -> Unit,
+    onSelectPriorityFilter: (AlertPriorityFilter) -> Unit,
+    onCycleSortOrder: () -> Unit,
+    onDismissAlertBySwipe: (NotificationRecord) -> Unit,
+    onEscalateAlertBySwipe: (NotificationRecord) -> Unit,
+    onUndoLastCleared: () -> Unit,
+    onDismissBanner: () -> Unit,
     onJumpToSession: (String) -> Unit,
-    onClearLocal: () -> Unit
+    onClearVisibleAlerts: (List<NotificationRecord>) -> Unit
 ) {
-    val filtered = remember(notifications, activeFilter) {
-        when (activeFilter) {
-            "stall" -> notifications.filter { it.eventKind in setOf("stall", "pipeline_halted") }
-            "resolved" -> notifications.filter { it.eventKind in setOf("recovered", "issue_resolved", "resumed", "auto_recovering") }
-            "milestone" -> notifications.filter { it.eventKind in setOf("milestone", "bundle_complete", "status_test") }
-            else -> notifications
+    val scopedBase = if (scopeAllSessions) allNotifications else sessionNotifications
+
+    val filteredAndSorted = remember(scopedBase, activeFilter, priorityFilter, sortOrder) {
+        val byKind = when (activeFilter) {
+            "stall" -> scopedBase.filter { it.eventKind in setOf("stall", "pipeline_halted") }
+            "resolved" -> scopedBase.filter { it.eventKind in setOf("recovered", "issue_resolved", "resumed", "auto_recovering") }
+            "milestone" -> scopedBase.filter { it.eventKind in setOf("milestone", "bundle_complete", "status_test") }
+            else -> scopedBase
+        }
+        val byPriority = byKind.filter { priorityFilter.matches(it.priority) }
+        when (sortOrder) {
+            AlertSortOrder.PRIORITY_DESC -> byPriority.sortedWith(
+                compareByDescending<NotificationRecord> { it.priority.rank }.thenByDescending { it.timestampMs }
+            )
+            AlertSortOrder.PRIORITY_ASC -> byPriority.sortedWith(
+                compareBy<NotificationRecord> { it.priority.rank }.thenByDescending { it.timestampMs }
+            )
+            AlertSortOrder.NEWEST -> byPriority.sortedByDescending { it.timestampMs }
+            AlertSortOrder.OLDEST -> byPriority.sortedBy { it.timestampMs }
         }
     }
 
+    val highPlusCount = remember(scopedBase) {
+        scopedBase.count { it.priority.rank >= AlertPriority.HIGH.rank }
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // Filter chips + Clear Local
+        // 1. Contextual Session Scope + Priority Sort + Clear Visible bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LazyRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.weight(1f)
             ) {
-                val filters = listOf(
-                    "all" to "All (${notifications.size})",
-                    "stall" to "Stalls",
-                    "resolved" to "Resolved",
-                    "milestone" to "Milestones"
+                AlertTogglePill(
+                    label = "${selectedSession.sessionName.ifBlank { "Session" }} (${sessionNotifications.size})",
+                    selected = !scopeAllSessions,
+                    accent = MonitorPalette.Cyan,
+                    onClick = { onToggleScopeAllSessions(false) }
                 )
-                items(filters) { (key, label) ->
-                    val sel = activeFilter == key
-                    FilterChip(
-                        selected = sel,
-                        onClick = { onSelectFilter(key) },
-                        label = { Text(label, fontSize = 11.sp, fontFamily = FontFamily.Monospace) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MonitorPalette.Cyan.copy(alpha = 0.18f),
-                            selectedLabelColor = MonitorPalette.Cyan,
-                            containerColor = MonitorPalette.Surface,
-                            labelColor = MonitorPalette.TextSecondary
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = sel,
-                            borderColor = MonitorPalette.Border,
-                            selectedBorderColor = MonitorPalette.Cyan
-                        )
+                AlertTogglePill(
+                    label = "All (${allNotifications.size})",
+                    selected = scopeAllSessions,
+                    accent = MonitorPalette.Violet,
+                    onClick = { onToggleScopeAllSessions(true) }
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MonitorPalette.Surface)
+                        .border(1.dp, MonitorPalette.Amber.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                        .clickable { onCycleSortOrder() }
+                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        Icons.Default.SwapVert,
+                        contentDescription = "Sort Alerts",
+                        tint = MonitorPalette.Amber,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        sortOrder.label,
+                        color = MonitorPalette.Amber,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
                     )
                 }
-            }
-            if (notifications.isNotEmpty()) {
-                IconButton(onClick = onClearLocal, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        Icons.Default.DeleteSweep,
-                        contentDescription = "Clear Local Alert History",
-                        tint = MonitorPalette.TextMuted,
-                        modifier = Modifier.size(18.dp)
-                    )
+
+                if (filteredAndSorted.isNotEmpty()) {
+                    IconButton(
+                        onClick = { onClearVisibleAlerts(filteredAndSorted) },
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.DeleteSweep,
+                            contentDescription = "Clear Visible Alerts",
+                            tint = MonitorPalette.TextMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
 
-        if (filtered.isEmpty()) {
+        // 2. Priority Filter Chips Row
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(AlertPriorityFilter.entries) { pf ->
+                val sel = priorityFilter == pf
+                val priAccent = when (pf) {
+                    AlertPriorityFilter.CRITICAL -> MonitorPalette.Crimson
+                    AlertPriorityFilter.HIGH, AlertPriorityFilter.HIGH_PLUS -> MonitorPalette.Amber
+                    AlertPriorityFilter.NORMAL -> MonitorPalette.Sky
+                    AlertPriorityFilter.LOW -> MonitorPalette.TextSecondary
+                    AlertPriorityFilter.ALL -> MonitorPalette.Cyan
+                }
+                val lbl = if (pf == AlertPriorityFilter.HIGH_PLUS && highPlusCount > 0) {
+                    "${pf.label} ($highPlusCount)"
+                } else {
+                    pf.label
+                }
+                AlertTogglePill(
+                    label = lbl,
+                    selected = sel,
+                    accent = priAccent,
+                    onClick = { onSelectPriorityFilter(pf) }
+                )
+            }
+        }
+
+        // 3. Category Filter Chips Row
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            val filters = listOf(
+                "all" to "All (${scopedBase.size})",
+                "stall" to "Stalls",
+                "resolved" to "Resolved",
+                "milestone" to "Milestones"
+            )
+            items(filters) { (key, label) ->
+                AlertTogglePill(
+                    label = label,
+                    selected = activeFilter == key,
+                    accent = MonitorPalette.Cyan,
+                    onClick = { onSelectFilter(key) }
+                )
+            }
+        }
+
+        // Swipe gesture cue or inline action/undo banner
+        if (actionBanner.isNotBlank()) {
+            val isEscalate = actionBanner.contains("Escalated", ignoreCase = true)
+            val bAccent = if (isEscalate) MonitorPalette.Amber else MonitorPalette.Emerald
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .padding(bottom = 6.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(bAccent.copy(alpha = 0.14f))
+                    .border(1.dp, bAccent.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    actionBanner,
+                    color = MonitorPalette.TextPrimary,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (lastClearedAlert != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MonitorPalette.Cyan.copy(alpha = 0.2f))
+                                .clickable { onUndoLastCleared() }
+                                .padding(horizontal = 7.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(Icons.Default.Undo, contentDescription = "Undo clear", tint = MonitorPalette.Cyan, modifier = Modifier.size(12.dp))
+                            Text("UNDO", color = MonitorPalette.Cyan, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                        }
+                    }
+                    Text(
+                        "✕",
+                        color = MonitorPalette.TextMuted,
+                        fontSize = 11.sp,
+                        modifier = Modifier.clickable { onDismissBanner() }.padding(horizontal = 4.dp)
+                    )
+                }
+            }
+        } else {
+            Text(
+                "← Swipe left to clear · Swipe right to escalate priority →",
+                color = MonitorPalette.TextMuted,
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp)
+            )
+        }
+
+        if (filteredAndSorted.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(32.dp),
+                modifier = Modifier.fillMaxSize().padding(28.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -1452,29 +1801,156 @@ private fun AlertsFeedScreen(
                         Icons.Default.Notifications,
                         contentDescription = null,
                         tint = MonitorPalette.TextMuted,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(34.dp)
                     )
                     Text(
-                        "No notifications in this filter",
+                        if (!scopeAllSessions && allNotifications.isNotEmpty()) {
+                            "No alerts matching filter for ${selectedSession.sessionName}"
+                        } else {
+                            "No alerts in this filter"
+                        },
                         color = MonitorPalette.TextPrimary,
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "Stall alerts, auto-resolutions, and milestones pushed to Pixel 10 will appear here in real time.",
+                        "Swipe left on any alert to clear it, or swipe right to escalate it to High priority.",
                         color = MonitorPalette.TextMuted,
-                        fontSize = 12.sp
+                        fontSize = 11.5.sp
                     )
+                    if (!scopeAllSessions && allNotifications.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = { onToggleScopeAllSessions(true) },
+                            border = BorderStroke(1.dp, MonitorPalette.Violet)
+                        ) {
+                            Text("Show All Sessions (${allNotifications.size})", color = MonitorPalette.Violet, fontSize = 11.sp)
+                        }
+                    }
                 }
             }
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                contentPadding = PaddingValues(start = 14.dp, end = 14.dp, bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(filtered, key = { it.id }) { item ->
-                    NotificationDetailCard(item = item, onJumpToSession = onJumpToSession)
+                items(filteredAndSorted, key = { it.id }) { item ->
+                    val currentItem by rememberUpdatedState(item)
+                    val dismissState = rememberSwipeToDismissBoxState(
+                        confirmValueChange = { targetValue ->
+                            when (targetValue) {
+                                SwipeToDismissBoxValue.EndToStart -> {
+                                    // Swipe LEFT -> clear / dismiss alert persistently
+                                    onDismissAlertBySwipe(currentItem)
+                                    true
+                                }
+                                SwipeToDismissBoxValue.StartToEnd -> {
+                                    // Swipe RIGHT -> escalate alert to HIGH (or CRITICAL) and spring card back!
+                                    onEscalateAlertBySwipe(currentItem)
+                                    false
+                                }
+                                SwipeToDismissBoxValue.Settled -> false
+                            }
+                        }
+                    )
+
+                    SwipeToDismissBox(
+                        state = dismissState,
+                        modifier = Modifier.animateItem(),
+                        enableDismissFromStartToEnd = true,
+                        enableDismissFromEndToStart = true,
+                        backgroundContent = {
+                            val dir = dismissState.dismissDirection
+                            val isSwipeRightEscalate = dir == SwipeToDismissBoxValue.StartToEnd
+                            val isSwipeLeftClear = dir == SwipeToDismissBoxValue.EndToStart
+                            val nextPri = item.priority.escalated()
+                            val bgCol = when {
+                                isSwipeLeftClear -> MonitorPalette.Crimson.copy(alpha = 0.28f)
+                                isSwipeRightEscalate -> if (nextPri == AlertPriority.CRITICAL) {
+                                    MonitorPalette.Crimson.copy(alpha = 0.28f)
+                                } else {
+                                    MonitorPalette.Amber.copy(alpha = 0.28f)
+                                }
+                                else -> MonitorPalette.SurfaceInset
+                            }
+                            val borderCol = when {
+                                isSwipeLeftClear -> MonitorPalette.Crimson
+                                isSwipeRightEscalate -> if (nextPri == AlertPriority.CRITICAL) MonitorPalette.Crimson else MonitorPalette.Amber
+                                else -> Color.Transparent
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(bgCol)
+                                    .border(1.5.dp, borderCol, RoundedCornerShape(14.dp))
+                                    .padding(horizontal = 18.dp),
+                                contentAlignment = if (isSwipeRightEscalate) Alignment.CenterStart else Alignment.CenterEnd
+                            ) {
+                                if (isSwipeRightEscalate) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.PriorityHigh,
+                                            contentDescription = "Escalate Priority",
+                                            tint = if (nextPri == AlertPriority.CRITICAL) MonitorPalette.Crimson else MonitorPalette.Amber,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                "ESCALATE → ${nextPri.label}",
+                                                color = if (nextPri == AlertPriority.CRITICAL) Color(0xFFFECACA) else Color(0xFFFDE68A),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                            Text(
+                                                "Release to mark ${nextPri.label} priority",
+                                                color = MonitorPalette.TextSecondary,
+                                                fontSize = 9.5.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                    }
+                                } else if (isSwipeLeftClear) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                "CLEAR ALERT",
+                                                color = Color(0xFFFECACA),
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                            Text(
+                                                "Release to dismiss",
+                                                color = MonitorPalette.TextSecondary,
+                                                fontSize = 9.5.sp,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Clear Alert",
+                                            tint = MonitorPalette.Crimson,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    ) {
+                        NotificationDetailCard(
+                            item = item,
+                            showSessionSwitch = scopeAllSessions,
+                            onJumpToSession = onJumpToSession
+                        )
+                    }
                 }
             }
         }
@@ -1482,11 +1958,45 @@ private fun AlertsFeedScreen(
 }
 
 @Composable
+private fun AlertTogglePill(
+    label: String,
+    selected: Boolean,
+    accent: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) accent.copy(alpha = 0.20f) else MonitorPalette.Surface)
+            .border(
+                if (selected) 1.3.dp else 1.dp,
+                if (selected) accent else MonitorPalette.Border,
+                RoundedCornerShape(8.dp)
+            )
+            .clickable { onClick() }
+            .padding(horizontal = 9.dp, vertical = 5.dp)
+    ) {
+        Text(
+            label,
+            color = if (selected) accent else MonitorPalette.TextSecondary,
+            fontSize = 10.sp,
+            fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
 private fun NotificationDetailCard(
     item: NotificationRecord,
+    showSessionSwitch: Boolean = true,
     onJumpToSession: (String) -> Unit
 ) {
     val accent = notificationAccent(item.eventKind)
+    val priAccent = alertPriorityColor(item.priority)
     val kindLabel = when (item.eventKind) {
         "pipeline_halted" -> "⛔ SEVERE · PIPELINE HALTED"
         "stall" -> "STALL ALERT"
@@ -1498,31 +2008,49 @@ private fun NotificationDetailCard(
         "milestone" -> "MILESTONE"
         else -> item.eventKind.uppercase()
     }
+    val priorityBadgeText = when (item.priority) {
+        AlertPriority.CRITICAL -> if (item.isEscalated) "⬆ CRITICAL" else "⛔ CRITICAL"
+        AlertPriority.HIGH -> "⬆ HIGH"
+        AlertPriority.NORMAL -> "● NORMAL"
+        AlertPriority.LOW -> "○ LOW"
+    }
+
+    val cardBg = when {
+        item.priority == AlertPriority.CRITICAL || item.eventKind == "pipeline_halted" ->
+            MonitorPalette.CrimsonSurface.copy(alpha = 0.92f)
+        item.priority == AlertPriority.HIGH ->
+            Color(0xFF241B0D)
+        item.eventKind == "stall" ->
+            MonitorPalette.CrimsonSurface.copy(alpha = 0.72f)
+        else -> MonitorPalette.Surface
+    }
+    val cardBorderCol = when {
+        item.priority == AlertPriority.CRITICAL -> MonitorPalette.Crimson
+        item.priority == AlertPriority.HIGH -> MonitorPalette.Amber
+        else -> accent.copy(alpha = 0.48f)
+    }
+    val cardBorderWidth = if (item.priority.rank >= AlertPriority.HIGH.rank) 1.5.dp else 1.dp
 
     Card(
-        colors = CardDefaults.cardColors(
-            containerColor = if (item.eventKind in setOf("stall", "pipeline_halted")) {
-                MonitorPalette.CrimsonSurface.copy(alpha = if (item.eventKind == "pipeline_halted") 0.92f else 0.72f)
-            } else {
-                MonitorPalette.Surface
-            }
-        ),
-        border = BorderStroke(if (item.eventKind == "pipeline_halted") 1.5.dp else 1.dp, accent.copy(alpha = if (item.eventKind == "pipeline_halted") 0.95f else 0.45f)),
+        colors = CardDefaults.cardColors(containerColor = cardBg),
+        border = BorderStroke(cardBorderWidth, cardBorderCol),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            modifier = Modifier.fillMaxWidth().padding(13.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.Top
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
+                    MetaTag(priorityBadgeText, priAccent)
                     MetaTag(kindLabel, accent)
                     if (item.delaySeconds > 0) {
                         MetaTag("${formatShortDuration(item.delaySeconds)} delay", MonitorPalette.Crimson)
@@ -1533,7 +2061,7 @@ private fun NotificationDetailCard(
                 Text(
                     formatShortTime(item.timestampIso),
                     color = MonitorPalette.TextMuted,
-                    fontSize = 10.5.sp,
+                    fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
             }
@@ -1609,7 +2137,6 @@ private fun NotificationDetailCard(
                 }
             }
 
-            // Context footer (full-width metadata line + clean right-aligned session jump action)
             val metaLine = listOfNotNull(
                 item.projectName.takeIf { it.isNotBlank() },
                 item.partLabel.takeIf { it.isNotBlank() },
@@ -1638,20 +2165,36 @@ private fun NotificationDetailCard(
                 Text(
                     item.sessionName,
                     color = MonitorPalette.TextSecondary,
-                    fontSize = 10.5.sp,
+                    fontSize = 10.sp,
                     fontFamily = FontFamily.Monospace
                 )
-                Text(
-                    "Switch to Session →",
-                    color = MonitorPalette.Cyan,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.clickable { onJumpToSession(item.sessionId) }
-                )
+                if (showSessionSwitch) {
+                    Text(
+                        "Switch to Session →",
+                        color = MonitorPalette.Cyan,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.clickable { onJumpToSession(item.sessionId) }
+                    )
+                } else {
+                    Text(
+                        if (item.isEscalated) "Escalated · ← Clear" else "← Clear · Escalate →",
+                        color = MonitorPalette.TextMuted,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
         }
     }
+}
+
+private fun alertPriorityColor(priority: AlertPriority): Color = when (priority) {
+    AlertPriority.CRITICAL -> MonitorPalette.Crimson
+    AlertPriority.HIGH -> MonitorPalette.Amber
+    AlertPriority.NORMAL -> MonitorPalette.Sky
+    AlertPriority.LOW -> MonitorPalette.TextSecondary
 }
 
 /**
@@ -1668,22 +2211,39 @@ private fun ProjectsBrowserScreen(
 ) {
     val tree = state.projectsTree
     val detail = state.selectedSession
+    val activeBid = detail.bundleId.ifBlank { detail.mapInfo.bundleId }.ifBlank { tree.activeBundleId }
+    val activePid = detail.projectId.ifBlank { tree.activeProjectId }
     var query by remember { mutableStateOf("") }
-    var expandedBundles by remember(tree.bundles.size, tree.activeBundleId) {
+    var expandedBundles by remember(state.selectedSessionId, tree.bundles.size, activeBid, activePid) {
         val initial = buildSet {
-            tree.bundles.firstOrNull { it.isActiveInSession }?.bundleId?.let { add(it) }
+            tree.bundles.firstOrNull { b ->
+                b.isActiveInSession ||
+                    (activeBid.isNotBlank() && b.bundleId == activeBid) ||
+                    (activePid.isNotBlank() && b.parts.any { it.projectId == activePid })
+            }?.bundleId?.let { add(it) }
                 ?: tree.bundles.firstOrNull()?.bundleId?.let { add(it) }
         }
         mutableStateOf(initial)
     }
-    var expandedParts by remember(tree.activeProjectId) {
-        mutableStateOf(if (tree.activeProjectId.isNotBlank()) setOf(tree.activeProjectId) else emptySet())
+    var expandedParts by remember(state.selectedSessionId, activePid) {
+        mutableStateOf(if (activePid.isNotBlank()) setOf(activePid) else emptySet())
     }
 
     val normQuery = query.trim().lowercase()
-    val filteredBundles = remember(tree.bundles, normQuery) {
-        if (normQuery.isBlank()) tree.bundles
-        else tree.bundles.mapNotNull { b ->
+    val filteredBundles = remember(tree.bundles, normQuery, activeBid, activePid) {
+        val contextualized = tree.bundles.map { b ->
+            val partActiveMatch = activePid.isNotBlank() && b.parts.any { it.projectId == activePid }
+            val bundleIsActive = b.isActiveInSession || (activeBid.isNotBlank() && b.bundleId == activeBid) || partActiveMatch
+            b.copy(
+                isActiveInSession = bundleIsActive,
+                parts = b.parts.map { p ->
+                    p.copy(isActiveInSession = p.isActiveInSession || (activePid.isNotBlank() && p.projectId == activePid))
+                }
+            )
+        }.sortedWith(compareByDescending<ProjectBundleNode> { it.isActiveInSession }.thenByDescending { it.totalCaptures })
+
+        if (normQuery.isBlank()) contextualized
+        else contextualized.mapNotNull { b ->
             val bundleMatches = b.bundleName.lowercase().contains(normQuery) ||
                 b.mapFile.mapFileName.lowercase().contains(normQuery)
             val matchingParts = b.parts.mapNotNull { p ->
@@ -1732,18 +2292,21 @@ private fun ProjectsBrowserScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    "PROJECTS · PARTS · FILES",
+                                    "${detail.sessionName.uppercase()} · MAP & PROJECTS",
                                     color = MonitorPalette.Cyan,
-                                    fontSize = 11.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
                                 )
                                 MetaTag("READ-ONLY", MonitorPalette.Sky)
                             }
                             Text(
-                                "Browse _map.md, parts & files without altering Web UI capture/OCR.",
+                                "Contextual to ${detail.sessionName} · Browse _map.md, parts & files without altering Web UI.",
                                 color = MonitorPalette.TextSecondary,
-                                fontSize = 10.5.sp
+                                fontSize = 10.sp
                             )
                         }
                         IconButton(onClick = onRefreshTree, modifier = Modifier.size(32.dp)) {

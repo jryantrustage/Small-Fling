@@ -30,15 +30,43 @@ export interface StudioSettingsModalProps {
   savedDevicePin: string;
   devicePinInput: string;
   onDevicePinInputChange: (val: string) => void;
+  savedPhoneUnlockPin?: string;
+  phoneUnlockPinInput?: string;
+  onPhoneUnlockPinInputChange?: (val: string) => void;
+  isSavingPhonePin?: boolean;
+  onSavePhoneUnlockPin?: () => void;
   showPinPassword: boolean;
   onToggleShowPinPassword: () => void;
   isSavingPin: boolean;
   onSaveDevicePin: () => void;
   isCheckingPinPrompt: boolean;
-  pinPromptStatus: { active: boolean; details?: string; checkedAt?: number } | null;
+  pinPromptStatus: {
+    active: boolean;
+    details?: string;
+    checkedAt?: number;
+    screenState?: string;
+    screenStateLabel?: string;
+    desktopTeamsPinNeededWhite?: boolean;
+    phoneFingerprintPromptDetected?: boolean;
+    desktopAllWhitePinPromptDetected?: boolean;
+    desktopIncorrectPinDetected?: boolean;
+    pinErrorDetected?: boolean;
+    errorText?: string | null;
+    guard?: {
+      locked?: boolean;
+      attempts_this_incident?: number;
+      max_auto_attempts?: number;
+      failure_reason?: string | null;
+      error_text_detected?: string | null;
+      last_outcome?: string;
+      last_screen_state?: string;
+    };
+  } | null;
   onCheckPinPromptStatus: () => void;
   isEnteringPinManually: boolean;
   onManualEnterPin: () => void;
+  isResettingPinGuard?: boolean;
+  onResetTeamsPinGuard?: () => void;
   manualPinFeedback: { success: boolean; message: string; timestamp: number } | null;
   hid: DeviceHidSettingsController;
 }
@@ -55,9 +83,12 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
   pipelineMode, isSwitchingPipeline, onTogglePipelineMode, tokenStats,
   apiKeyInput, onApiKeyInputChange, apiKeyConfigured, onSaveApiKey,
   autoEnterPin, onToggleAutoEnterPin, savedDevicePin, devicePinInput, onDevicePinInputChange,
+  savedPhoneUnlockPin = '1213', phoneUnlockPinInput = '1213', onPhoneUnlockPinInputChange,
+  isSavingPhonePin = false, onSavePhoneUnlockPin,
   showPinPassword, onToggleShowPinPassword, isSavingPin, onSaveDevicePin,
   isCheckingPinPrompt, pinPromptStatus, onCheckPinPromptStatus,
-  isEnteringPinManually, onManualEnterPin, manualPinFeedback, hid,
+  isEnteringPinManually, onManualEnterPin, isResettingPinGuard = false, onResetTeamsPinGuard,
+  manualPinFeedback, hid,
 }) => {
   if (!isOpen) return null;
 
@@ -346,15 +377,42 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
             </div>
             <p style={{ fontSize: '11px', color: '#c9d1d9', margin: 0, lineHeight: 1.45 }}>
               {autoEnterPin
-                ? `Autonomous PIN entry is enabled. The pipeline will automatically type and submit your configured PIN (${savedDevicePin || devicePinInput || '1213'}) whenever Intune/MAM or device prompts appear.`
-                : 'To prevent Okta Authenticator 2FA resets and corporate account lockouts from failed attempts, Small-Fling will NOT enter the PIN automatically without your permission. You can observe the screen and trigger PIN entry manually below.'}
+                ? `Single-try dual-display flow active (Teams PIN: ${savedDevicePin || devicePinInput || '2992'}). Detects all-white Teams Desktop + Phone Fingerprint prompt → sends HID ESC → verifies Phone fingerprint dismissed & Desktop white PIN prompt → enters Teams PIN + HID Enter once. On "Incorrect PIN", automated input stops immediately & sends a HIGH-PRIORITY alert to Small Fling Monitor.`
+                : 'Safe Mode active: automated PIN entry is disabled. Small-Fling will send HID ESC only to clear biometric overlays and wait for your manual confirmation below.'}
             </p>
           </div>
 
+          {pinPromptStatus?.guard?.locked && (
+            <div style={{ background: 'rgba(248, 81, 73, 0.14)', border: '1px solid #f85149', borderRadius: '8px', padding: '10px 12px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', flex: 1 }}>
+                <AlertTriangle size={16} color="#ff7b72" style={{ flexShrink: 0, marginTop: '1px' }} />
+                <div>
+                  <div style={{ fontSize: '11px', fontWeight: 800, color: '#ff7b72', fontFamily: 'var(--font-mono)' }}>
+                    AUTOMATED INPUT STOPPED · SINGLE-TRY LOCKOUT GUARD TRIPPED
+                  </div>
+                  <div style={{ fontSize: '11px', color: '#f0f6fc', marginTop: '2px', lineHeight: 1.35 }}>
+                    {pinPromptStatus.guard.failure_reason || 'Teams rejected PIN ("Incorrect PIN") — high-priority stall alert sent to Small Fling Monitor.'}
+                  </div>
+                </div>
+              </div>
+              {onResetTeamsPinGuard && (
+                <button
+                  type="button"
+                  id="reset-teams-pin-guard-btn"
+                  disabled={isResettingPinGuard}
+                  onClick={onResetTeamsPinGuard}
+                  style={{ padding: '6px 10px', borderRadius: '6px', background: '#da3633', color: '#fff', border: 'none', fontSize: '10px', fontFamily: 'var(--font-mono)', fontWeight: 700, cursor: isResettingPinGuard ? 'wait' : 'pointer', whiteSpace: 'nowrap' }}
+                >
+                  {isResettingPinGuard ? 'Resetting...' : 'Reset Guard'}
+                </button>
+              )}
+            </div>
+          )}
+
           <div style={{ ...cardStyle, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
             <div style={{ flex: 1 }}>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-main)', marginBottom: '3px' }}>Auto Enter PIN</div>
-              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Automatically enter device PIN ({devicePinInput || '1213'}) when Intune / MAM authentication is detected</div>
+              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-main)', marginBottom: '3px' }}>Auto Enter Teams PIN (Single Try)</div>
+              <div style={{ fontSize: '11px', color: 'var(--text-muted)' }}>Automatically send HID ESC + Teams Passcode ({savedDevicePin || devicePinInput || '2992'}) + HID Enter once; stops on "Incorrect PIN"</div>
             </div>
             <button
               type="button"
@@ -368,15 +426,15 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
 
           <div style={cardStyle}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-              <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', fontWeight: 600 }}>DEVICE PIN CODE (.ENV: DEVICE_PIN)</label>
-              <span style={{ fontSize: '10px', color: '#8b949e', fontFamily: 'var(--font-mono)' }}>Stored in .env &amp; config.json</span>
+              <label style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)', fontWeight: 600 }}>TEAMS / INTUNE PASSCODE (.ENV: TEAMS_PIN)</label>
+              <span style={{ fontSize: '10px', color: '#8b949e', fontFamily: 'var(--font-mono)' }}>Desktop Display · Single-Try HID</span>
             </div>
             <div style={{ display: 'flex', gap: '8px' }}>
               <div style={{ position: 'relative', flex: 1 }}>
                 <input
                   id="device-pin-input"
                   type={showPinPassword ? 'text' : 'password'}
-                  placeholder="1213"
+                  placeholder="2992"
                   className="modal-input"
                   style={{ width: '100%', fontFamily: 'var(--font-mono)', fontSize: '13px', letterSpacing: '2px', paddingRight: '36px' }}
                   value={devicePinInput}
@@ -399,29 +457,62 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
                 onClick={onSaveDevicePin}
                 style={{ padding: '0 14px', background: '#21262d', border: '1px solid #30363d', borderRadius: '6px', color: '#58a6ff', fontSize: '11px', fontFamily: 'var(--font-mono)', fontWeight: 700, cursor: isSavingPin ? 'wait' : 'pointer' }}
               >
-                {isSavingPin ? 'Saving...' : 'Save PIN'}
+                {isSavingPin ? 'Saving...' : 'Save Teams PIN'}
               </button>
             </div>
+            {onPhoneUnlockPinInputChange && onSavePhoneUnlockPin && (
+              <div style={{ marginTop: '10px', paddingTop: '10px', borderTop: '1px solid #21262d' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+                  <label style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: '#8b949e', fontWeight: 600 }}>PHONE OS LOCKSCREEN PIN (.ENV: PHONE_UNLOCK_PIN)</label>
+                  <span style={{ fontSize: '10px', color: '#8b949e', fontFamily: 'var(--font-mono)' }}>Display #0 Keyguard Only ({savedPhoneUnlockPin})</span>
+                </div>
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <input
+                    id="phone-unlock-pin-input"
+                    type={showPinPassword ? 'text' : 'password'}
+                    placeholder="1213"
+                    className="modal-input"
+                    style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '12px', letterSpacing: '2px' }}
+                    value={phoneUnlockPinInput}
+                    onChange={(e) => onPhoneUnlockPinInputChange(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' && phoneUnlockPinInput.trim() && !isSavingPhonePin) { e.preventDefault(); onSavePhoneUnlockPin(); } }}
+                  />
+                  <button
+                    type="button"
+                    id="save-phone-pin-btn"
+                    disabled={isSavingPhonePin || !phoneUnlockPinInput.trim()}
+                    onClick={onSavePhoneUnlockPin}
+                    style={{ padding: '0 12px', background: '#21262d', border: '1px solid #30363d', borderRadius: '6px', color: '#8b949e', fontSize: '11px', fontFamily: 'var(--font-mono)', fontWeight: 700, cursor: isSavingPhonePin ? 'wait' : 'pointer' }}
+                  >
+                    {isSavingPhonePin ? 'Saving...' : 'Save Phone PIN'}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div style={cardStyle}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <Activity size={14} color="#58a6ff" />
-                <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#f0f6fc' }}>DEVICE OBSERVER &amp; MANUAL CONTROL</span>
+                <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#f0f6fc' }}>DUAL-DISPLAY DETECTOR &amp; MANUAL CONTROL</span>
               </div>
               <button type="button" id="check-pin-screen-btn" onClick={onCheckPinPromptStatus} disabled={isCheckingPinPrompt} style={{ display: 'flex', alignItems: 'center', gap: '4px', background: 'none', border: 'none', color: '#58a6ff', fontSize: '10px', fontFamily: 'var(--font-mono)', cursor: isCheckingPinPrompt ? 'wait' : 'pointer', padding: '2px 4px' }}>
                 <RefreshCw size={11} className={isCheckingPinPrompt ? 'spin' : ''} />
-                <span>{isCheckingPinPrompt ? 'Checking...' : 'Check Screen'}</span>
+                <span>{isCheckingPinPrompt ? 'Checking...' : 'Check Both Screens'}</span>
               </button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', background: '#0a0d12', borderRadius: '6px', marginBottom: '10px', border: '1px solid #21262d' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 10px', background: '#0a0d12', borderRadius: '6px', marginBottom: '8px', border: '1px solid #21262d' }}>
               <div style={{ fontSize: '11px', color: '#8b949e' }}>PIN Prompt Detector:</div>
               <div>
                 {pinPromptStatus ? (
-                  <span style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: pinPromptStatus.active ? 'rgba(248, 81, 73, 0.2)' : 'rgba(35, 134, 54, 0.2)', color: pinPromptStatus.active ? '#ff7b72' : '#00ff9d', border: `1px solid ${pinPromptStatus.active ? '#f85149' : '#238636'}` }}>
-                    {pinPromptStatus.active ? '● PIN PROMPT DETECTED' : '○ NO PROMPT (READY)'}
+                  <span style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: pinPromptStatus.desktopIncorrectPinDetected ? 'rgba(248, 81, 73, 0.28)' : pinPromptStatus.active ? 'rgba(210, 153, 34, 0.22)' : 'rgba(35, 134, 54, 0.2)', color: pinPromptStatus.desktopIncorrectPinDetected ? '#ff7b72' : pinPromptStatus.active ? '#e3b341' : '#00ff9d', border: `1px solid ${pinPromptStatus.desktopIncorrectPinDetected ? '#f85149' : pinPromptStatus.active ? '#d29922' : '#238636'}` }}>
+                    {pinPromptStatus.desktopIncorrectPinDetected
+                      ? '⛔ INCORRECT PIN (STOPPED)'
+                      : pinPromptStatus.active
+                        ? `● ${(pinPromptStatus.screenStateLabel || 'PIN PROMPT DETECTED').toUpperCase()}`
+                        : '○ NO PROMPT (READY)'}
                   </span>
                 ) : (
                   <span style={{ fontSize: '10px', color: '#8b949e', fontFamily: 'var(--font-mono)' }}>Ready to verify</span>
@@ -429,9 +520,23 @@ export const StudioSettingsModal: React.FC<StudioSettingsModalProps> = ({
               </div>
             </div>
 
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginBottom: '10px' }}>
+              {[
+                { label: '1. Desktop All-White (PIN Needed)', active: Boolean(pinPromptStatus?.desktopTeamsPinNeededWhite), danger: false },
+                { label: '2. Phone Fingerprint Prompt', active: Boolean(pinPromptStatus?.phoneFingerprintPromptDetected), danger: false },
+                { label: '3. All-White Teams PIN Prompt', active: Boolean(pinPromptStatus?.desktopAllWhitePinPromptDetected), danger: false },
+                { label: '4. All-White "Incorrect PIN"', active: Boolean(pinPromptStatus?.desktopIncorrectPinDetected), danger: true },
+              ].map((st) => (
+                <div key={st.label} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '5px 8px', borderRadius: '5px', background: st.active ? (st.danger ? 'rgba(248, 81, 73, 0.18)' : 'rgba(210, 153, 34, 0.16)') : '#0a0d12', border: `1px solid ${st.active ? (st.danger ? '#f85149' : '#d29922') : '#21262d'}`, fontSize: '10px', fontFamily: 'var(--font-mono)' }}>
+                  <span style={{ color: st.active ? '#f0f6fc' : '#8b949e' }}>{st.label}</span>
+                  <span style={{ fontWeight: 700, color: st.active ? (st.danger ? '#ff7b72' : '#e3b341') : '#484f58' }}>{st.active ? 'ON' : '—'}</span>
+                </div>
+              ))}
+            </div>
+
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
               <p style={{ fontSize: '11px', color: '#8b949e', margin: 0, lineHeight: 1.4 }}>
-                Observe Display 4. When the PIN input box is visible, click to enter PIN {devicePinInput || '1213'} under your direct observation.
+                Observes Desktop &amp; Phone simultaneously: sends HID ESC if fingerprint is active, verifies white PIN prompt, then enters Teams PIN {devicePinInput || '2992'} + HID Enter once.
               </p>
               <button
                 type="button"

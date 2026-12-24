@@ -53,7 +53,7 @@ ADB_PATH: str = os.environ.get("ADB_PATH", "adb").strip()
 #   - TEAMS_PIN / DEVICE_PIN: Microsoft Teams / Intune MAM PIN prompt (Desktop Mode / Phone)
 AUTO_ENTER_PIN: bool = bool(_persisted_auto_pin if "auto_enter_pin" in _persisted_cfg else os.environ.get("AUTO_ENTER_PIN", "true").lower() in ("true", "1", "yes"))
 PHONE_UNLOCK_PIN: str = _persisted_phone_pin or os.environ.get("PHONE_UNLOCK_PIN", "").strip() or "1213"
-TEAMS_PIN: str = _persisted_teams_pin or os.environ.get("TEAMS_PIN", "").strip() or os.environ.get("DEVICE_PIN", "").strip() or "1213"
+TEAMS_PIN: str = _persisted_teams_pin or os.environ.get("TEAMS_PIN", "").strip() or os.environ.get("DEVICE_PIN", "").strip() or "2992"
 DEVICE_PIN: str = TEAMS_PIN
 PACER_LINE_PITCH_PX: float = float(os.environ.get("PACER_LINE_PITCH_PX", "32.0"))
 PACER_AUTO_TUNE_FACTOR: float = float(os.environ.get("PACER_AUTO_TUNE_FACTOR", "1.0"))
@@ -93,12 +93,26 @@ def update_config(
                     env_txt = env_txt.rstrip() + f"\nDEVICE_PIN={clean_pin}\n"
                 if re.search(r"^TEAMS_PIN=", env_txt, flags=re.MULTILINE):
                     env_txt = re.sub(r"^TEAMS_PIN=.*$", f"TEAMS_PIN={clean_pin}", env_txt, flags=re.MULTILINE)
+                else:
+                    env_txt = env_txt.rstrip() + f"\nTEAMS_PIN={clean_pin}\n"
                 env_path.write_text(env_txt, encoding="utf-8")
         except Exception:
             pass
     if phone_unlock_pin is not None and phone_unlock_pin.strip():
         PHONE_UNLOCK_PIN = phone_unlock_pin.strip()
         os.environ["PHONE_UNLOCK_PIN"] = PHONE_UNLOCK_PIN
+        try:
+            env_path = PROJECT_ROOT / ".env"
+            if env_path.exists():
+                env_txt = env_path.read_text(encoding="utf-8")
+                import re
+                if re.search(r"^PHONE_UNLOCK_PIN=", env_txt, flags=re.MULTILINE):
+                    env_txt = re.sub(r"^PHONE_UNLOCK_PIN=.*$", f"PHONE_UNLOCK_PIN={PHONE_UNLOCK_PIN}", env_txt, flags=re.MULTILINE)
+                else:
+                    env_txt = env_txt.rstrip() + f"\nPHONE_UNLOCK_PIN={PHONE_UNLOCK_PIN}\n"
+                env_path.write_text(env_txt, encoding="utf-8")
+        except Exception:
+            pass
     try:
         data = {
             "api_key": GEMINI_API_KEY,

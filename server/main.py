@@ -314,6 +314,12 @@ async def get_system_status():
 @app.get("/api/config")
 async def get_config():
     ocr_svc.sync_pipeline_mode_with_keys()
+    guard_snap = {}
+    try:
+        from services.adb_service import get_teams_pin_lockout_guard
+        guard_snap = get_teams_pin_lockout_guard()
+    except Exception:
+        pass
     return {
         "api_key_configured": bool(config.GEMINI_API_KEY),
         "api_key_preview": config.get_api_key_preview(),
@@ -322,6 +328,7 @@ async def get_config():
         "device_pin": config.DEVICE_PIN,
         "teams_pin": config.TEAMS_PIN,
         "phone_unlock_pin": config.PHONE_UNLOCK_PIN,
+        "teams_pin_guard": guard_snap,
     }
 
 @app.post("/api/config")
@@ -348,6 +355,7 @@ async def set_config(req: ConfigRequest):
         "auto_enter_pin": config.AUTO_ENTER_PIN,
         "device_pin": config.DEVICE_PIN,
         "teams_pin": config.TEAMS_PIN,
+        "phone_unlock_pin": config.PHONE_UNLOCK_PIN,
         "pipeline_mode": ocr_svc.active_pipeline_mode,
         "mode": ocr_svc.active_pipeline_mode,
         "model_target": ocr_svc.active_model_target,
@@ -361,6 +369,7 @@ async def set_config(req: ConfigRequest):
         "auto_enter_pin": config.AUTO_ENTER_PIN,
         "device_pin": config.DEVICE_PIN,
         "teams_pin": config.TEAMS_PIN,
+        "phone_unlock_pin": config.PHONE_UNLOCK_PIN,
     }
 
 @app.post("/api/security/enter-pin")
@@ -396,18 +405,31 @@ async def manual_enter_pin(payload: Optional[Dict[str, Any]] = None):
 
 @app.get("/api/security/pin-status")
 async def get_pin_status(serial: Optional[str] = None):
-    """Checks whether a PIN prompt is currently detected on the device."""
+    """Checks all 4 dual-display Teams biometric/PIN screen states & lockout guard status."""
     from classifiers.base import ClassifierContext
     from classifiers.editor_classifiers import PinCodeRequestedClassifier
+    from services.adb_service import get_teams_pin_lockout_guard
     classifier = PinCodeRequestedClassifier()
     ctx = ClassifierContext(serial=serial)
     detect_res = await classifier.detect(ctx)
+    meta = detect_res.metadata or {}
     return {
         "status": "success",
         "pin_prompt_active": detect_res.issue_detected,
         "auto_enter_pin": config.AUTO_ENTER_PIN,
         "device_pin": config.DEVICE_PIN,
-        "details": detect_res.details
+        "teams_pin": config.TEAMS_PIN,
+        "phone_unlock_pin": config.PHONE_UNLOCK_PIN,
+        "screen_state": meta.get("screen_state", "clear"),
+        "screen_state_label": meta.get("screen_state_label", "No Auth Prompt (Ready)"),
+        "desktop_teams_pin_needed_white": bool(meta.get("desktop_teams_pin_needed_white", False)),
+        "phone_fingerprint_prompt_detected": bool(meta.get("phone_fingerprint_prompt_detected", False)),
+        "desktop_all_white_pin_prompt_detected": bool(meta.get("desktop_all_white_pin_prompt_detected", False)),
+        "desktop_incorrect_pin_detected": bool(meta.get("desktop_incorrect_pin_detected", False)),
+        "pin_error_detected": bool(meta.get("pin_error_detected", False)),
+        "error_text": meta.get("error_text"),
+        "teams_pin_guard": meta.get("teams_pin_guard") or get_teams_pin_lockout_guard(),
+        "details": detect_res.details,
     }
 
 @app.get("/api/token-stats")

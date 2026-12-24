@@ -37,16 +37,42 @@ export function useDeviceActions(p: UseDeviceActionsParams) {
   const [pairStatusMsg, setPairStatusMsg] = useState('');
   const [isClosingKeyboard, setIsClosingKeyboard] = useState(false);
 
-  // Security / PIN state (Teams Passcode default is strictly 2992, NEVER Phone Unlock PIN 1213)
+  // Security / PIN state (strictly separates Teams Passcode vs Phone Unlock PIN on Display #0)
   const [autoEnterPin, setAutoEnterPin] = useState(false);
   const [savedDevicePin, setSavedDevicePin] = useState('2992');
   const [devicePinInput, setDevicePinInput] = useState('2992');
   const isPinDirtyRef = useRef<boolean>(false);
+  const [savedPhoneUnlockPin, setSavedPhoneUnlockPin] = useState('1213');
+  const [phoneUnlockPinInput, setPhoneUnlockPinInput] = useState('1213');
+  const isPhonePinDirtyRef = useRef<boolean>(false);
   const [showPinPassword, setShowPinPassword] = useState(false);
   const [isSavingPin, setIsSavingPin] = useState(false);
+  const [isSavingPhonePin, setIsSavingPhonePin] = useState(false);
   const [isCheckingPinPrompt, setIsCheckingPinPrompt] = useState(false);
-  const [pinPromptStatus, setPinPromptStatus] = useState<{ active: boolean; details?: string; checkedAt?: number } | null>(null);
+  const [pinPromptStatus, setPinPromptStatus] = useState<{
+    active: boolean;
+    details?: string;
+    checkedAt?: number;
+    screenState?: string;
+    screenStateLabel?: string;
+    desktopTeamsPinNeededWhite?: boolean;
+    phoneFingerprintPromptDetected?: boolean;
+    desktopAllWhitePinPromptDetected?: boolean;
+    desktopIncorrectPinDetected?: boolean;
+    pinErrorDetected?: boolean;
+    errorText?: string | null;
+    guard?: {
+      locked?: boolean;
+      attempts_this_incident?: number;
+      max_auto_attempts?: number;
+      failure_reason?: string | null;
+      error_text_detected?: string | null;
+      last_outcome?: string;
+      last_screen_state?: string;
+    };
+  } | null>(null);
   const [isEnteringPinManually, setIsEnteringPinManually] = useState(false);
+  const [isResettingPinGuard, setIsResettingPinGuard] = useState(false);
   const [manualPinFeedback, setManualPinFeedback] = useState<{ success: boolean; message: string; timestamp: number } | null>(null);
 
   // Goto Line & Alignment diagnostic state
@@ -372,6 +398,28 @@ export function useDeviceActions(p: UseDeviceActionsParams) {
     } finally { setIsSavingPin(false); }
   };
 
+  const handleSavePhoneUnlockPin = async () => {
+    setIsSavingPhonePin(true);
+    try {
+      const pin = phoneUnlockPinInput.trim();
+      const res = await api('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ phone_unlock_pin: pin }) });
+      if (res.ok) {
+        const saved = await res.json().catch(() => ({}));
+        const nextPin = String(saved.phone_unlock_pin || pin).trim();
+        isPhonePinDirtyRef.current = false;
+        setSavedPhoneUnlockPin(nextPin);
+        setPhoneUnlockPinInput(nextPin);
+        p.addTelemetryEvent('SYSTEM', `Phone OS Unlock PIN (Display #0) updated to ${nextPin} ✔`, undefined, 'system');
+        setManualPinFeedback({ success: true, message: `Phone Unlock PIN (${nextPin}) saved separately for Display #0 OS Lockscreen`, timestamp: Date.now() });
+      } else {
+        const err = await res.json().catch(() => ({}));
+        await p.showAlert({ title: 'Save Failed', message: err.detail || 'Failed to save Phone Unlock PIN', variant: 'danger' });
+      }
+    } catch (e: any) {
+      await p.showAlert({ title: 'Error', message: e.message, variant: 'danger' });
+    } finally { setIsSavingPhonePin(false); }
+  };
+
   const handleCheckPinPromptStatus = async () => {
     setIsCheckingPinPrompt(true);
     try {
@@ -379,9 +427,40 @@ export function useDeviceActions(p: UseDeviceActionsParams) {
       const res = await api(activeSer ? `/api/security/pin-status?serial=${encodeURIComponent(activeSer)}` : '/api/security/pin-status');
       if (res.ok) {
         const d = await res.json();
-        setPinPromptStatus({ active: Boolean(d.pin_prompt_active), details: d.details || (d.pin_prompt_active ? 'PIN authentication requested' : 'No PIN prompt active'), checkedAt: Date.now() });
+        setPinPromptStatus({
+          active: Boolean(d.pin_prompt_active),
+          details: d.details || (d.pin_prompt_active ? 'PIN authentication requested' : 'No PIN prompt active'),
+          checkedAt: Date.now(),
+          screenState: d.screen_state || 'clear',
+          screenStateLabel: d.screen_state_label || undefined,
+          desktopTeamsPinNeededWhite: Boolean(d.desktop_teams_pin_needed_white),
+          phoneFingerprintPromptDetected: Boolean(d.phone_fingerprint_prompt_detected),
+          desktopAllWhitePinPromptDetected: Boolean(d.desktop_all_white_pin_prompt_detected),
+          desktopIncorrectPinDetected: Boolean(d.desktop_incorrect_pin_detected || d.pin_error_detected),
+          pinErrorDetected: Boolean(d.pin_error_detected),
+          errorText: d.error_text || null,
+          guard: d.teams_pin_guard || undefined,
+        });
       }
     } catch {} finally { setIsCheckingPinPrompt(false); }
+  };
+
+  const handleResetTeamsPinGuard = async () => {
+    setIsResettingPinGuard(true);
+    try {
+      const res = await api('/api/device/teams-pin-guard/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'Manual reset from Studio Settings → PIN & Security' }),
+      });
+      if (res.ok) {
+        setManualPinFeedback({ success: true, message: 'Single-try PIN lockout guard reset — ready for next verified attempt.', timestamp: Date.now() });
+        p.addTelemetryEvent('SYSTEM', 'Teams PIN single-try lockout guard reset from Settings ✔', undefined, 'system');
+        await handleCheckPinPromptStatus();
+      }
+    } catch (e: any) {
+      setManualPinFeedback({ success: false, message: `Failed to reset PIN guard: ${e.message}`, timestamp: Date.now() });
+    } finally { setIsResettingPinGuard(false); }
   };
 
   const handleManualEnterPin = async () => {
@@ -494,23 +573,31 @@ export function useDeviceActions(p: UseDeviceActionsParams) {
     setDevicePinInput(val);
   };
 
+  const handlePhoneUnlockPinInputChange = (val: string) => {
+    isPhonePinDirtyRef.current = val.trim() !== savedPhoneUnlockPin;
+    setPhoneUnlockPinInput(val);
+  };
+
   const resetDevicePinDraft = () => {
     isPinDirtyRef.current = false;
     setDevicePinInput(savedDevicePin);
+    isPhonePinDirtyRef.current = false;
+    setPhoneUnlockPinInput(savedPhoneUnlockPin);
   };
 
   return {
     isConnectingIp, connectStatusMsg, isPairing, pairStatusMsg, isClosingKeyboard,
     autoEnterPin, setAutoEnterPin, savedDevicePin, setSavedDevicePin, devicePinInput, setDevicePinInput,
-    isPinDirtyRef, handleDevicePinInputChange, resetDevicePinDraft,
-    showPinPassword, setShowPinPassword, isSavingPin, isCheckingPinPrompt,
-    pinPromptStatus, isEnteringPinManually, manualPinFeedback, setManualPinFeedback,
+    savedPhoneUnlockPin, setSavedPhoneUnlockPin, phoneUnlockPinInput, setPhoneUnlockPinInput,
+    isPinDirtyRef, isPhonePinDirtyRef, handleDevicePinInputChange, handlePhoneUnlockPinInputChange, resetDevicePinDraft,
+    showPinPassword, setShowPinPassword, isSavingPin, isSavingPhonePin, isCheckingPinPrompt,
+    pinPromptStatus, isEnteringPinManually, isResettingPinGuard, manualPinFeedback, setManualPinFeedback,
     gotoTargetLine, setGotoTargetLine, isNavigating, navStatus, setNavStatus,
     isCheckingAlignment, dismissedItems, fixingClassifierId, isFixingAll,
     handleSelectSerial, handleToggleDisableFallback, handleToggleDisableDeviceModel,
     handleCloseKeyboard, handleToggleProhibitKeyboard, handleVerifyDesktopMode,
     handleToggleDesktopMode, handleSelectDevice, handleConnectAdbIp, handlePairAdb,
-    handleToggleAutoEnterPin, handleSaveDevicePin, handleCheckPinPromptStatus, handleManualEnterPin,
+    handleToggleAutoEnterPin, handleSaveDevicePin, handleSavePhoneUnlockPin, handleCheckPinPromptStatus, handleManualEnterPin, handleResetTeamsPinGuard,
     handleAutoFixViewport, handleGotoLine, handleSendControlKey,
     handleDismissItem, handleTriggerAlignmentCheck, handleFixClassifier, handleFixAllClassifiers,
   };
