@@ -602,3 +602,164 @@ def test_vite_proxy_readiness_gate_suppresses_econnrefused_spam_and_recovers(tmp
 
     assert "TCPConnectWrap.afterConnect" not in out_text, f"Raw proxy stack trace leaked to terminal:\n{out_text}"
     assert "http proxy error:" not in out_text, f"Vite built-in http proxy error leaked:\n{out_text}"
+
+
+def test_vite_proxy_recovers_from_stale_keepalive_socket_hangup_and_uvicorn_config(tmp_path):
+    """
+    Reproduces the exact `1:17:02 PM [vite] http proxy error: /api/telemetry Error: socket hang up
+    at Socket.socketOnEnd` failure caused by an upstream server sending FIN on a reused HTTP/1.1
+    keep-alive socket right as Vite's proxy writes a GET request:
+      1. Confirms `server/main.py` sets `timeout_keep_alive >= 60` and `offload_uvicorn_loggers_to_queue()`
+         moves synchronous `StreamHandler`s off `uvicorn.access`.
+      2. Runs an isolated real Vite dev server against a stub HTTP/1.1 server that intentionally
+         hangs up (EOF before headers) whenever a keep-alive TCP socket is reused for a 2nd request.
+      3. Verifies `/api/telemetry` and `/api/document?summary_only=true` transparently recover with
+         HTTP 200 OK and ZERO `[vite] http proxy error` / `socket hang up` traces in Vite output.
+    """
+    import logging
+    from logging.handlers import QueueHandler
+    from services import runtime_diagnostics as rd
+
+    # 1. Verify Uvicorn keep-alive config in server/main.py
+    main_src = (SERVER_DIR / "main.py").read_text(encoding="utf-8")
+    assert '"timeout_keep_alive": 65' in main_src
+
+    # 2. Verify uvicorn.access synchronous StreamHandler offload
+    orig_listener = rd._uvicorn_queue_listener
+    uv_acc = logging.getLogger("uvicorn.access")
+    orig_handlers = list(uv_acc.handlers)
+    try:
+        rd._uvicorn_queue_listener = None
+        dummy_sh = logging.StreamHandler()
+        uv_acc.handlers = [dummy_sh]
+        rd.offload_uvicorn_loggers_to_queue()
+        assert any(isinstance(h, QueueHandler) for h in uv_acc.handlers)
+        assert not any(
+            isinstance(h, logging.StreamHandler) and not isinstance(h, QueueHandler)
+            for h in uv_acc.handlers
+        )
+    finally:
+        if rd._uvicorn_queue_listener is not None:
+            try:
+                rd._uvicorn_queue_listener.stop()
+            except Exception:
+                pass
+        rd._uvicorn_queue_listener = orig_listener
+        uv_acc.handlers = orig_handlers
+
+    # 3. Live Vite dev proxy stale-keepalive hangup recovery test
+    vite_port = _get_free_port()
+    backend_port = _get_free_port()
+    hangup_stub = tmp_path / "stub_hangup_keepalive.py"
+    hangup_stub.write_text(
+        textwrap.dedent(
+            """
+            import json, os, socket, threading
+
+            PORT = int(os.environ["SERVER_PORT"])
+            srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            srv.bind(("127.0.0.1", PORT))
+            srv.listen(64)
+
+            def handle(conn):
+                try:
+                    req_num = 0
+                    while True:
+                        buf = b""
+                        while b"\\r\\n\\r\\n" not in buf:
+                            chunk = conn.recv(4096)
+                            if not chunk:
+                                return
+                            buf += chunk
+                        req_num += 1
+                        first_line = buf.split(b"\\r\\n", 1)[0].decode("utf-8", errors="replace")
+                        path = first_line.split(" ")[1] if " " in first_line else "/"
+                        # Simulate Uvicorn keep-alive close race: abruptly hang up (FIN) on any
+                        # 2nd request reusing a keep-alive TCP socket!
+                        if req_num >= 2 and path != "/api/health":
+                            return
+                        body = json.dumps({"status": "ok", "path": path, "req_num": req_num}).encode("utf-8")
+                        resp = (
+                            b"HTTP/1.1 200 OK\\r\\n"
+                            b"Content-Type: application/json\\r\\n"
+                            b"Connection: keep-alive\\r\\n"
+                            b"Keep-Alive: timeout=5\\r\\n"
+                            + f"Content-Length: {len(body)}\\r\\n\\r\\n".encode("ascii")
+                            + body
+                        )
+                        conn.sendall(resp)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
+            while True:
+                c, _ = srv.accept()
+                threading.Thread(target=handle, args=(c,), daemon=True).start()
+            """
+        ),
+        encoding="utf-8",
+    )
+
+    b_env = os.environ.copy()
+    b_env["SERVER_PORT"] = str(backend_port)
+    backend_proc = subprocess.Popen(
+        [sys.executable, str(hangup_stub)],
+        env=b_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+
+    v_env = os.environ.copy()
+    v_env["SMALL_FLING_BACKEND_PORT"] = str(backend_port)
+    v_env["SMALL_FLING_AUTO_ENSURE_BACKEND"] = "0"
+    v_env["CI"] = "true"
+    vite_bin = PROJECT_ROOT / "web" / "node_modules" / "vite" / "bin" / "vite.js"
+    vite_proc = subprocess.Popen(
+        ["node", str(vite_bin), "--host", "127.0.0.1", "--port", str(vite_port), "--strictPort"],
+        cwd=str(PROJECT_ROOT / "web"),
+        env=v_env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        status, payload = _wait_http_ok(f"http://127.0.0.1:{vite_port}/api/health", timeout_s=15.0)
+        assert status == 200 and payload.get("status") == "ok"
+
+        # Repeatedly hit `/api/telemetry` and `/api/document?summary_only=true`:
+        # every pooled keep-alive socket reuse triggers an immediate upstream EOF,
+        # which Vite's proxy MUST transparently recover with HTTP 200 OK!
+        for path in (
+            "/api/telemetry",
+            "/api/document?summary_only=true",
+            "/api/telemetry",
+            "/api/document?summary_only=true",
+            "/api/telemetry",
+            "/api/document?summary_only=true",
+        ):
+            with _NO_PROXY_OPENER.open(f"http://127.0.0.1:{vite_port}{path}", timeout=5.0) as resp:
+                assert resp.status == 200
+                data = json.loads(resp.read().decode("utf-8"))
+                assert data.get("status") == "ok"
+                assert data.get("path") == path
+    finally:
+        if backend_proc.poll() is None:
+            _kill_pid_tree(backend_proc.pid)
+        if vite_proc.poll() is None:
+            _kill_pid_tree(vite_proc.pid)
+        out_text = ""
+        try:
+            out_text, _ = vite_proc.communicate(timeout=4)
+        except Exception:
+            pass
+
+    assert "socket hang up" not in out_text.lower(), f"socket hang up leaked to Vite stdout:\n{out_text}"
+    assert "http proxy error:" not in out_text.lower(), f"http proxy error leaked to Vite stdout:\n{out_text}"
+

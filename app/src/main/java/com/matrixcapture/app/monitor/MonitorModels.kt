@@ -3,12 +3,73 @@ package com.matrixcapture.app.monitor
 enum class MonitorTab(val key: String, val label: String) {
     LIVE("live", "Live"),
     CAPTURES("captures", "Captures"),
-    ALERTS("alerts", "Alerts"),
-    MAP_FILES("map", "Projects");
+    MAP_FILES("map", "Map"),
+    ALERTS("alerts", "Alerts");
 
     companion object {
         fun fromKey(raw: String?): MonitorTab =
             entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) } ?: LIVE
+    }
+}
+
+enum class AlertPriority(val key: String, val label: String, val rank: Int) {
+    LOW("low", "LOW", 0),
+    NORMAL("normal", "NORMAL", 1),
+    HIGH("high", "HIGH", 2),
+    CRITICAL("critical", "CRITICAL", 3);
+
+    fun escalated(): AlertPriority = when (this) {
+        LOW, NORMAL -> HIGH
+        HIGH -> CRITICAL
+        CRITICAL -> CRITICAL
+    }
+
+    companion object {
+        fun fromKey(raw: String?): AlertPriority? =
+            entries.firstOrNull { it.key.equals(raw?.trim(), ignoreCase = true) }
+
+        fun defaultFor(eventKind: String, severity: String): AlertPriority {
+            val sev = severity.trim().lowercase()
+            val kind = eventKind.trim().lowercase()
+            return when {
+                kind == "pipeline_halted" || sev == "critical" -> CRITICAL
+                sev == "high" -> HIGH
+                kind == "stall" || sev == "error" || kind == "auto_recovering" -> NORMAL
+                else -> LOW
+            }
+        }
+    }
+}
+
+enum class AlertPriorityFilter(val key: String, val label: String) {
+    ALL("all", "All Pri"),
+    HIGH_PLUS("high_plus", "High+"),
+    CRITICAL("critical", "Critical"),
+    HIGH("high", "High"),
+    NORMAL("normal", "Normal"),
+    LOW("low", "Low");
+
+    fun matches(priority: AlertPriority): Boolean = when (this) {
+        ALL -> true
+        HIGH_PLUS -> priority.rank >= AlertPriority.HIGH.rank
+        CRITICAL -> priority == AlertPriority.CRITICAL
+        HIGH -> priority == AlertPriority.HIGH
+        NORMAL -> priority == AlertPriority.NORMAL
+        LOW -> priority == AlertPriority.LOW
+    }
+}
+
+enum class AlertSortOrder(val key: String, val label: String) {
+    PRIORITY_DESC("priority_desc", "Priority ↓"),
+    PRIORITY_ASC("priority_asc", "Priority ↑"),
+    NEWEST("newest", "Newest"),
+    OLDEST("oldest", "Oldest");
+
+    fun next(): AlertSortOrder = when (this) {
+        PRIORITY_DESC -> NEWEST
+        NEWEST -> PRIORITY_ASC
+        PRIORITY_ASC -> OLDEST
+        OLDEST -> PRIORITY_DESC
     }
 }
 
@@ -339,8 +400,26 @@ data class NotificationRecord(
     val delaySeconds: Int = 0,
     val downtimeSeconds: Int = 0,
     val isTest: Boolean = false,
-    val source: String = "backend" // "backend" or "broadcast"
-)
+    val source: String = "backend", // "backend" or "broadcast"
+    val priority: AlertPriority = AlertPriority.defaultFor(eventKind, severity),
+    val isEscalated: Boolean = false
+) {
+    fun stableAlertKey(): String {
+        val normTs = timestampIso.substringBefore(".").trim()
+        return "${sessionId.trim()}|${eventKind.trim().lowercase()}|${title.trim().hashCode()}|${normTs.ifBlank { (timestampMs / 1000L).toString() }}"
+    }
+
+    fun belongsToSession(targetSessionId: String, targetSessionName: String, isTargetDefault: Boolean): Boolean {
+        val sid = sessionId.trim()
+        val tid = targetSessionId.trim()
+        if (sid.isNotBlank() && tid.isNotBlank() && sid.equals(tid, ignoreCase = true)) return true
+        val sName = sessionName.trim()
+        val tName = targetSessionName.trim()
+        if (sName.isNotBlank() && tName.isNotBlank() && sName.equals(tName, ignoreCase = true)) return true
+        if (isTargetDefault && (sid.isBlank() || sid.equals("default", ignoreCase = true))) return true
+        return false
+    }
+}
 
 data class MobileDashboardSnapshot(
     val serverTimeIso: String = "",

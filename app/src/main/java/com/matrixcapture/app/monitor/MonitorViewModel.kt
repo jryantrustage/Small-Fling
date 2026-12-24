@@ -40,10 +40,22 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             )
         }
 
-        // Observe local on-device ADB broadcast notifications & fallback telemetry immediately
+        // Observe local on-device ADB broadcast notifications, dismissals, escalations & fallback telemetry
         viewModelScope.launch {
             MonitorEventStore.localNotifications.collect { localList ->
                 val merged = mergeNotifications(lastBackendNotifications, localList)
+                _uiState.update { it.copy(notifications = merged) }
+            }
+        }
+        viewModelScope.launch {
+            MonitorEventStore.dismissedAlertKeys.collect {
+                val merged = mergeNotifications(lastBackendNotifications, MonitorEventStore.localNotifications.value)
+                _uiState.update { it.copy(notifications = merged) }
+            }
+        }
+        viewModelScope.launch {
+            MonitorEventStore.escalatedPriorities.collect {
+                val merged = mergeNotifications(lastBackendNotifications, MonitorEventStore.localNotifications.value)
                 _uiState.update { it.copy(notifications = merged) }
             }
         }
@@ -320,6 +332,77 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(alertFilter = filter) }
     }
 
+    fun selectAlertPriorityFilter(filter: AlertPriorityFilter) {
+        _uiState.update { it.copy(alertPriorityFilter = filter) }
+    }
+
+    fun selectAlertSortOrder(order: AlertSortOrder) {
+        _uiState.update { it.copy(alertSortOrder = order) }
+    }
+
+    fun cycleAlertSortOrder() {
+        _uiState.update { it.copy(alertSortOrder = it.alertSortOrder.next()) }
+    }
+
+    fun setAlertScopeAllSessions(allSessions: Boolean) {
+        _uiState.update { it.copy(alertScopeAllSessions = allSessions) }
+    }
+
+    fun dismissAlertBySwipe(record: NotificationRecord) {
+        MonitorEventStore.dismissAlert(appCtx, record)
+        val merged = mergeNotifications(lastBackendNotifications, MonitorEventStore.localNotifications.value)
+        _uiState.update {
+            it.copy(
+                notifications = merged,
+                lastClearedAlert = record,
+                lastAlertActionBanner = "Cleared: ${record.title.ifBlank { record.eventKind }}"
+            )
+        }
+    }
+
+    fun undoLastClearedAlert() {
+        val target = _uiState.value.lastClearedAlert ?: return
+        MonitorEventStore.restoreDismissedAlert(appCtx, target)
+        val merged = mergeNotifications(lastBackendNotifications, MonitorEventStore.localNotifications.value)
+        _uiState.update {
+            it.copy(
+                notifications = merged,
+                lastClearedAlert = null,
+                lastAlertActionBanner = ""
+            )
+        }
+    }
+
+    fun dismissAlertBanner() {
+        _uiState.update { it.copy(lastClearedAlert = null, lastAlertActionBanner = "") }
+    }
+
+    fun escalateAlertBySwipe(record: NotificationRecord) {
+        val nextPriority = record.priority.escalated()
+        MonitorEventStore.setAlertPriority(appCtx, record, nextPriority)
+        val merged = mergeNotifications(lastBackendNotifications, MonitorEventStore.localNotifications.value)
+        _uiState.update {
+            it.copy(
+                notifications = merged,
+                lastClearedAlert = null,
+                lastAlertActionBanner = "⬆ Escalated to ${nextPriority.label} priority"
+            )
+        }
+    }
+
+    fun clearSessionAlerts(records: List<NotificationRecord>) {
+        if (records.isEmpty()) return
+        MonitorEventStore.dismissAlerts(appCtx, records)
+        val merged = mergeNotifications(lastBackendNotifications, MonitorEventStore.localNotifications.value)
+        _uiState.update {
+            it.copy(
+                notifications = merged,
+                lastClearedAlert = null,
+                lastAlertActionBanner = "Cleared ${records.size} alert${if (records.size == 1) "" else "s"}"
+            )
+        }
+    }
+
     fun selectSession(sessionId: String) {
         val cleaned = sessionId.trim()
         if (cleaned.isBlank()) return
@@ -327,6 +410,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 requestedSessionId = cleaned,
                 isSwitchingSession = true,
+                alertScopeAllSessions = false,
+                lastClearedAlert = null,
+                lastAlertActionBanner = "",
                 captureTarget = CaptureBrowseTarget(source = "auto"),
                 recentCaptures = RecentCapturesSnapshot(sessionId = cleaned)
             )
@@ -523,17 +609,30 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         backend: List<NotificationRecord>,
         local: List<NotificationRecord>
     ): List<NotificationRecord> {
+        val dismissed = MonitorEventStore.dismissedAlertKeys.value
+        val overrides = MonitorEventStore.escalatedPriorities.value
+
+        fun hydrate(r: NotificationRecord): NotificationRecord {
+            val (pri, esc) = MonitorEventStore.resolvePriority(r, overrides)
+            return r.copy(priority = pri, isEscalated = esc)
+        }
+
         val combined = ArrayList<NotificationRecord>(backend.size + local.size)
-        combined.addAll(backend)
+        for (b in backend) {
+            if (!MonitorEventStore.isDismissed(b, dismissed)) {
+                combined.add(hydrate(b))
+            }
+        }
         for (loc in local) {
+            if (MonitorEventStore.isDismissed(loc, dismissed)) continue
             val dup = combined.any { b ->
                 b.eventKind == loc.eventKind &&
                     b.title == loc.title &&
                     kotlin.math.abs(b.timestampMs - loc.timestampMs) < 15_000L
             }
-            if (!dup) combined.add(loc)
+            if (!dup) combined.add(hydrate(loc))
         }
-        return combined.sortedByDescending { it.timestampMs }.take(60)
+        return combined.sortedByDescending { it.timestampMs }.take(80)
     }
 
     override fun onCleared() {
@@ -545,6 +644,11 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     data class MonitorUiState(
         val activeTab: MonitorTab = MonitorTab.LIVE,
         val alertFilter: String = "all", // all, stall, resolved, milestone
+        val alertPriorityFilter: AlertPriorityFilter = AlertPriorityFilter.ALL,
+        val alertSortOrder: AlertSortOrder = AlertSortOrder.PRIORITY_DESC,
+        val alertScopeAllSessions: Boolean = false,
+        val lastClearedAlert: NotificationRecord? = null,
+        val lastAlertActionBanner: String = "",
         val hasLiveDashboard: Boolean = false,
         val isRefreshing: Boolean = false,
         val isSwitchingSession: Boolean = false,

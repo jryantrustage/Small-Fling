@@ -23,7 +23,10 @@ object MonitorEventStore {
     private const val KEY_CUSTOM_HOST = "custom_server_host"
     private const val KEY_NOTIFICATIONS_JSON = "notifications_json"
     private const val KEY_LAST_SNAPSHOT_JSON = "last_broadcast_snapshot_json"
+    private const val KEY_DISMISSED_ALERT_KEYS = "dismissed_alert_keys_json"
+    private const val KEY_ESCALATED_ALERTS = "escalated_alert_priorities_json"
     private const val MAX_LOCAL_NOTIFICATIONS = 50
+    private const val MAX_PERSISTED_DISMISSED = 250
     const val DEFAULT_LAN_HOST = "192.168.86.97:8000"
     const val ADB_REVERSE_HOST = "127.0.0.1:8000"
 
@@ -33,6 +36,12 @@ object MonitorEventStore {
 
     private val _localNotifications = MutableStateFlow<List<NotificationRecord>>(emptyList())
     val localNotifications = _localNotifications.asStateFlow()
+
+    private val _dismissedAlertKeys = MutableStateFlow<Set<String>>(emptySet())
+    val dismissedAlertKeys = _dismissedAlertKeys.asStateFlow()
+
+    private val _escalatedPriorities = MutableStateFlow<Map<String, AlertPriority>>(emptyMap())
+    val escalatedPriorities = _escalatedPriorities.asStateFlow()
 
     private val _lastBroadcastSession = MutableStateFlow<SessionDetail?>(null)
     val lastBroadcastSession = _lastBroadcastSession.asStateFlow()
@@ -67,6 +76,14 @@ object MonitorEventStore {
             val snapJson = prefs.getString(KEY_LAST_SNAPSHOT_JSON, null)
             if (!snapJson.isNullOrBlank()) {
                 _lastBroadcastSession.value = parseBroadcastSessionJson(snapJson)
+            }
+            val dismissedRaw = prefs.getString(KEY_DISMISSED_ALERT_KEYS, null)
+            if (!dismissedRaw.isNullOrBlank()) {
+                _dismissedAlertKeys.value = parseStringSetJson(dismissedRaw)
+            }
+            val escalatedRaw = prefs.getString(KEY_ESCALATED_ALERTS, null)
+            if (!escalatedRaw.isNullOrBlank()) {
+                _escalatedPriorities.value = parsePriorityMapJson(escalatedRaw)
             }
             initialized = true
         }
@@ -157,6 +174,113 @@ object MonitorEventStore {
                 .edit()
                 .remove(KEY_NOTIFICATIONS_JSON)
                 .apply()
+        }
+    }
+
+    fun dismissAlert(context: Context, record: NotificationRecord) {
+        initialize(context)
+        val stableKey = record.stableAlertKey()
+        synchronized(lock) {
+            val nextDismissed = LinkedHashSet(_dismissedAlertKeys.value)
+            nextDismissed.add(stableKey)
+            nextDismissed.add(record.id)
+            val trimmed = if (nextDismissed.size > MAX_PERSISTED_DISMISSED) {
+                nextDismissed.toList().takeLast(MAX_PERSISTED_DISMISSED).toSet()
+            } else {
+                nextDismissed.toSet()
+            }
+            _dismissedAlertKeys.value = trimmed
+
+            val nextLocal = _localNotifications.value.filterNot {
+                it.id == record.id || it.stableAlertKey() == stableKey
+            }
+            _localNotifications.value = nextLocal
+
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_DISMISSED_ALERT_KEYS, serializeStringSetJson(trimmed))
+                .putString(KEY_NOTIFICATIONS_JSON, serializeNotificationsJson(nextLocal))
+                .apply()
+        }
+    }
+
+    fun dismissAlerts(context: Context, records: List<NotificationRecord>) {
+        if (records.isEmpty()) return
+        initialize(context)
+        val keys = records.flatMap { listOf(it.id, it.stableAlertKey()) }.toSet()
+        synchronized(lock) {
+            val nextDismissed = LinkedHashSet(_dismissedAlertKeys.value)
+            nextDismissed.addAll(keys)
+            val trimmed = if (nextDismissed.size > MAX_PERSISTED_DISMISSED) {
+                nextDismissed.toList().takeLast(MAX_PERSISTED_DISMISSED).toSet()
+            } else {
+                nextDismissed.toSet()
+            }
+            _dismissedAlertKeys.value = trimmed
+
+            val nextLocal = _localNotifications.value.filterNot {
+                it.id in keys || it.stableAlertKey() in keys
+            }
+            _localNotifications.value = nextLocal
+
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_DISMISSED_ALERT_KEYS, serializeStringSetJson(trimmed))
+                .putString(KEY_NOTIFICATIONS_JSON, serializeNotificationsJson(nextLocal))
+                .apply()
+        }
+    }
+
+    fun restoreDismissedAlert(context: Context, record: NotificationRecord) {
+        initialize(context)
+        val stableKey = record.stableAlertKey()
+        synchronized(lock) {
+            val nextDismissed = _dismissedAlertKeys.value - setOf(record.id, stableKey)
+            _dismissedAlertKeys.value = nextDismissed
+            val curLocal = _localNotifications.value.toMutableList()
+            if (record.source == "broadcast" && curLocal.none { it.id == record.id || it.stableAlertKey() == stableKey }) {
+                curLocal.add(0, record)
+                _localNotifications.value = curLocal.take(MAX_LOCAL_NOTIFICATIONS)
+            }
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_DISMISSED_ALERT_KEYS, serializeStringSetJson(nextDismissed))
+                .putString(KEY_NOTIFICATIONS_JSON, serializeNotificationsJson(_localNotifications.value))
+                .apply()
+        }
+    }
+
+    fun setAlertPriority(context: Context, record: NotificationRecord, priority: AlertPriority) {
+        initialize(context)
+        val stableKey = record.stableAlertKey()
+        synchronized(lock) {
+            val nextMap = LinkedHashMap(_escalatedPriorities.value)
+            nextMap[stableKey] = priority
+            nextMap[record.id] = priority
+            _escalatedPriorities.value = nextMap.toMap()
+            context.applicationContext
+                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_ESCALATED_ALERTS, serializePriorityMapJson(nextMap))
+                .apply()
+        }
+    }
+
+    fun isDismissed(record: NotificationRecord, dismissed: Set<String> = _dismissedAlertKeys.value): Boolean =
+        record.id in dismissed || record.stableAlertKey() in dismissed
+
+    fun resolvePriority(
+        record: NotificationRecord,
+        overrides: Map<String, AlertPriority> = _escalatedPriorities.value
+    ): Pair<AlertPriority, Boolean> {
+        val over = overrides[record.stableAlertKey()] ?: overrides[record.id]
+        return if (over != null) {
+            over to true
+        } else {
+            AlertPriority.defaultFor(record.eventKind, record.severity) to false
         }
     }
 
@@ -395,6 +519,39 @@ object MonitorEventStore {
         put("filePath", d.fileAtLine.filePath)
         put("fileType", d.fileAtLine.typeLabel)
     }.toString()
+
+    private fun serializeStringSetJson(items: Set<String>): String {
+        val arr = JSONArray()
+        for (s in items) arr.put(s)
+        return arr.toString()
+    }
+
+    private fun parseStringSetJson(raw: String): Set<String> = runCatching {
+        val arr = JSONArray(raw)
+        val out = LinkedHashSet<String>()
+        for (i in 0 until arr.length()) {
+            arr.optString(i, "").takeIf { it.isNotBlank() }?.let { out.add(it) }
+        }
+        out.toSet()
+    }.getOrDefault(emptySet())
+
+    private fun serializePriorityMapJson(map: Map<String, AlertPriority>): String {
+        val obj = JSONObject()
+        for ((k, v) in map) obj.put(k, v.key)
+        return obj.toString()
+    }
+
+    private fun parsePriorityMapJson(raw: String): Map<String, AlertPriority> = runCatching {
+        val obj = JSONObject(raw)
+        val out = LinkedHashMap<String, AlertPriority>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val pri = AlertPriority.fromKey(obj.optString(k, ""))
+            if (pri != null) out[k] = pri
+        }
+        out.toMap()
+    }.getOrDefault(emptyMap())
 
     private fun parseBroadcastSessionJson(raw: String): SessionDetail? = runCatching {
         val o = JSONObject(raw)

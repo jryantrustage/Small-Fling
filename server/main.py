@@ -28,6 +28,7 @@ from services.runtime_diagnostics import (
     get_process_memory_mb,
     get_runtime_diagnostics_snapshot,
     install_asyncio_exception_handler,
+    offload_uvicorn_loggers_to_queue,
     record_error,
     register_inflight,
     setup_backend_logging,
@@ -94,6 +95,7 @@ logger = setup_backend_logging()
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     tasks = []
+    offload_uvicorn_loggers_to_queue()
     install_asyncio_exception_handler()
     try:
         tasks.append(asyncio.create_task(event_loop_watchdog_loop()))
@@ -495,6 +497,10 @@ if __name__ == "__main__":
         "host": config.SERVER_HOST,
         "port": config.SERVER_PORT,
         "timeout_graceful_shutdown": 1,
+        # Keep server-side HTTP/1.1 keep-alive strictly above Vite's client idle-socket
+        # eviction window (3.5s) to prevent stale-socket "Error: socket hang up" races.
+        "timeout_keep_alive": 65,
+        "backlog": 2048,
     }
     if reload_enabled:
         uvicorn_kwargs["reload"] = True

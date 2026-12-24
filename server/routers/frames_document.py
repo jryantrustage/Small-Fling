@@ -1689,10 +1689,11 @@ async def reprocess_failed(background_tasks: BackgroundTasks, model_target: Opti
 
 @router.get("/api/document")
 async def get_document(summary_only: bool = Query(False, description="Return document metrics without transmitting full lines array")):
+    from services.session_manager import run_in_session_thread
     def _build_doc_json_sync() -> str:
         payload = _doc_summary_payload() if summary_only else _doc_payload()
         return state.fast_json_dumps_safe(payload)
-    raw_json = await asyncio.to_thread(_build_doc_json_sync)
+    raw_json = await run_in_session_thread(_build_doc_json_sync)
     return Response(content=raw_json, media_type="application/json")
 
 @router.get("/api/document/lines")

@@ -460,10 +460,11 @@ const smallFlingViteLogger: typeof baseViteLogger = {
   error(msg, options) {
     const errObj = options?.error as (NodeJS.ErrnoException & { stack?: string }) | undefined
     const errCode = String(errObj?.code || '')
+    const errMsg = String(errObj?.message || '')
     const text = String(msg || '')
-    const isProxyRefused =
-      (text.includes('http proxy error') || text.includes('ws proxy error') || text.includes('ws proxy socket error')) &&
-      (errCode === 'ECONNREFUSED' || text.includes('ECONNREFUSED'))
+    const isProxyMsg =
+      text.includes('http proxy error') || text.includes('ws proxy error') || text.includes('ws proxy socket error')
+    const isProxyRefused = isProxyMsg && (errCode === 'ECONNREFUSED' || text.includes('ECONNREFUSED'))
     if (isProxyRefused) {
       markBackendUnreachable('ECONNREFUSED')
       logThrottledRefused(
@@ -474,17 +475,172 @@ const smallFlingViteLogger: typeof baseViteLogger = {
       )
       return
     }
+    const isStaleHangup =
+      isProxyMsg &&
+      (errCode === 'ECONNRESET' ||
+        errCode === 'EPIPE' ||
+        errCode === 'HPE_INVALID_EOF_STATE' ||
+        errMsg.toLowerCase().includes('socket hang up') ||
+        text.toLowerCase().includes('socket hang up'))
+    if (isStaleHangup) {
+      logThrottledRefused(
+        'vite_builtin_proxy_hangup',
+        'WARN',
+        `Absorbed transient upstream socket hang up on ${text.replace(/^.*proxy error:\s*/i, '').trim() || '/api'} (auto-retrying safe GETs)`,
+        false
+      )
+      return
+    }
     baseViteLogger.error(msg, options)
   },
 }
 
-const backendKeepAliveAgent = new http.Agent({
+// Proactive idle-socket eviction timeout (3.5s) is strictly BELOW Uvicorn's 5s default
+// `timeout_keep_alive` (and far below the configured 65s value), guaranteeing Vite NEVER
+// hands `http-proxy` a stale keep-alive socket that Uvicorn is simultaneously closing with FIN.
+const FREE_SOCKET_IDLE_TIMEOUT_MS = 3_500
+const idleSocketTimers = new WeakMap<net.Socket, ReturnType<typeof setTimeout>>()
+
+function clearIdleSocketTimer(socket: net.Socket): void {
+  const timer = idleSocketTimers.get(socket)
+  if (timer) {
+    clearTimeout(timer)
+    idleSocketTimers.delete(socket)
+  }
+}
+
+class IdleEvictingKeepAliveAgent extends http.Agent {
+  override keepSocketAlive(socket: net.Socket): void {
+    const keep = (super.keepSocketAlive(socket) as unknown as boolean) ?? true
+    if (keep && !socket.destroyed) {
+      clearIdleSocketTimer(socket)
+      const timer = setTimeout(() => {
+        idleSocketTimers.delete(socket)
+        if (!socket.destroyed) {
+          socket.destroy()
+        }
+      }, FREE_SOCKET_IDLE_TIMEOUT_MS)
+      timer.unref()
+      idleSocketTimers.set(socket, timer)
+      socket.once('close', () => clearIdleSocketTimer(socket))
+    }
+    return keep as unknown as void
+  }
+
+  override reuseSocket(socket: net.Socket, req: http.ClientRequest): void {
+    clearIdleSocketTimer(socket)
+    super.reuseSocket(socket, req)
+  }
+}
+
+const backendKeepAliveAgent = new IdleEvictingKeepAliveAgent({
   keepAlive: true,
   keepAliveMsecs: 15_000,
   maxSockets: 64,
   maxFreeSockets: 16,
   scheduling: 'lifo',
 })
+
+const IDEMPOTENT_RETRY_METHODS = new Set(['GET', 'HEAD', 'OPTIONS'])
+
+function isStaleKeepAliveHangup(err: unknown): boolean {
+  const e = err as { code?: unknown; message?: unknown } | null
+  const code = String(e?.code || '')
+  const msg = String(e?.message || '').toLowerCase()
+  return (
+    code === 'ECONNRESET' ||
+    code === 'HPE_INVALID_EOF_STATE' ||
+    msg.includes('socket hang up')
+  )
+}
+
+function replayIdempotentProxyRequestFresh(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  origErrCode: string,
+  origErrMsg: string
+): boolean {
+  const method = String(req.method || 'GET').toUpperCase()
+  const reqAny = req as http.IncomingMessage & { __smallFlingRetried?: boolean; aborted?: boolean }
+  // Note: On Node 24, `req.destroyed` becomes true as soon as the 0-byte GET body finishes
+  // reading (autoDestroy on Readable), even while the client connection (`res.socket`) is open.
+  // Check `req.aborted` and `res.destroyed` / `res.socket.destroyed` instead!
+  if (
+    !IDEMPOTENT_RETRY_METHODS.has(method) ||
+    reqAny.__smallFlingRetried ||
+    reqAny.aborted ||
+    res.headersSent ||
+    res.writableEnded ||
+    res.destroyed ||
+    Boolean(res.socket?.destroyed)
+  ) {
+    return false
+  }
+  reqAny.__smallFlingRetried = true
+
+  const targetPath = req.url || '/api/health'
+  const forwardHeaders: http.OutgoingHttpHeaders = { ...req.headers, connection: 'close' }
+  delete forwardHeaders['keep-alive']
+
+  const retryReq = http.request(
+    {
+      hostname: '127.0.0.1',
+      port: BACKEND_PORT,
+      path: targetPath,
+      method,
+      headers: forwardHeaders,
+      agent: false,
+      timeout: 15_000,
+    },
+    (retryRes) => {
+      if (res.headersSent || res.writableEnded || res.destroyed) {
+        retryRes.resume()
+        return
+      }
+      res.writeHead(retryRes.statusCode || 200, retryRes.headers)
+      retryRes.pipe(res)
+      retryRes.on('error', () => {
+        try {
+          if (!res.writableEnded && !res.destroyed) res.destroy()
+        } catch {
+          // ignore
+        }
+      })
+    }
+  )
+
+  retryReq.on('timeout', () => {
+    retryReq.destroy(new Error('Upstream fresh retry timed out'))
+  })
+
+  retryReq.on('error', (retryErr) => {
+    const retryCode = (retryErr as NodeJS.ErrnoException)?.code || retryErr.name || origErrCode
+    const retryMsg = String(retryErr?.message || origErrMsg)
+    if (retryCode === 'ECONNREFUSED') {
+      markBackendUnreachable(`${method} ${targetPath} -> ${retryCode}: ${retryMsg}`)
+    }
+    logThrottledRefused(
+      'http_proxy_retry_failed',
+      'WARN',
+      `HTTP Proxy Retry Failed: ${method} ${targetPath} -> ${retryCode}: ${retryMsg}`,
+      false
+    )
+    try {
+      sendBackendUnavailableJson(res, targetPath, retryCode, `${retryCode}: ${retryMsg}`)
+    } catch {
+      // ignore
+    }
+  })
+
+  res.once('close', () => {
+    if (!retryReq.destroyed && !res.writableEnded) {
+      retryReq.destroy()
+    }
+  })
+
+  retryReq.end()
+  return true
+}
 
 // https://vite.dev/config/
 export default defineConfig({
@@ -524,6 +680,37 @@ export default defineConfig({
           return undefined
         },
         configure: (proxy, _options) => {
+          // Intercept stale keep-alive `socket hang up` / `ECONNRESET` errors BEFORE Vite's own
+          // built-in `proxy.on('error')` listener runs (otherwise Vite immediately terminates `res`
+          // with HTTP 502 and logs a multi-line stack trace before our fresh retry completes).
+          const origEmit = proxy.emit.bind(proxy) as (event: string | symbol, ...args: unknown[]) => boolean
+          proxy.emit = ((event: string | symbol, ...args: unknown[]) => {
+            if (event === 'error') {
+              const [err, req, res] = args as [Error, http.IncomingMessage | undefined, http.ServerResponse | undefined]
+              if (
+                isStaleKeepAliveHangup(err) &&
+                req &&
+                res &&
+                'writeHead' in res &&
+                replayIdempotentProxyRequestFresh(
+                  req,
+                  res,
+                  String((err as NodeJS.ErrnoException)?.code || err?.name || 'ECONNRESET'),
+                  String(err?.message || 'socket hang up')
+                )
+              ) {
+                logThrottledRefused(
+                  'http_proxy_stale_retry',
+                  'INFO',
+                  `Replayed ${req.method || 'GET'} ${req.url || '/api'} over fresh socket after stale keep-alive hangup`,
+                  false
+                )
+                return true
+              }
+            }
+            return origEmit(event, ...args)
+          }) as typeof proxy.emit
+
           // Guard upstream response (proxyRes) and downstream response (res) streams.
           // Vite 8.3.0 / http-proxy-3 does NOT attach proxyRes.on('error'), so mid-stream
           // resets (ECONNRESET/aborted/EPIPE) throw unhandled EventEmitter errors and abend Vite.
@@ -572,9 +759,22 @@ export default defineConfig({
           })
 
           proxy.on('error', (err, req, res) => {
-            devMetrics.proxyErrors += 1
             const code = (err as NodeJS.ErrnoException)?.code || err.name || 'PROXY_ERR'
             const msg = String(err?.message || '')
+
+            // Transparently replay safe idempotent GET/HEAD/OPTIONS requests once on a fresh
+            // connection if a pooled keep-alive socket was closed by Uvicorn right at reuse time.
+            if (
+              isStaleKeepAliveHangup(err) &&
+              req &&
+              res &&
+              'writeHead' in res &&
+              replayIdempotentProxyRequestFresh(req, res as http.ServerResponse, code, msg)
+            ) {
+              return
+            }
+
+            devMetrics.proxyErrors += 1
             const isBenignClientAbort =
               Boolean((req as { aborted?: boolean; destroyed?: boolean })?.aborted || (req as { destroyed?: boolean })?.destroyed) ||
               code === 'ECONNRESET' ||
