@@ -275,6 +275,30 @@ export function calculateNodeLiveStatus(
       color = isError ? '#ff7b72' : (ctOn ? '#f472b6' : (isDone ? '#00ff9d' : '#f472b6'));
       break;
     }
+    case 'part_gap_backtrack': {
+      isDone = !isError && nodeData.status === 'completed';
+      const btCnt = Number(nodeData.backtrack_count || nodeData.reposition_count || 0);
+      const btUp = Number(nodeData.up_arrows_total || 0);
+      const btSkip = Boolean(nodeData.skip_detected);
+      defaultEvaluator = 'Zero-Skip Gap & Wrap Anchor Backtrack Guard';
+      metricLabel = healingStep || (
+        isThisActive
+          ? 'Backtracking ▲...'
+          : isError
+            ? 'Skip Blocked ⛔'
+            : btCnt > 0
+              ? `0-Skip ✔ (${btCnt} ▲)`
+              : (isDone ? '0-Skip ✔' : 'Gap Backtrack')
+      );
+      statusLabel = isThisActive ? 'BACKTRACKING' : (isError ? 'SKIP BLOCKED' : (btSkip && isDone ? 'RECOVERED' : (isDone ? '0-SKIP ✔' : 'READY')));
+      defaultInsight = isError
+        ? String(nodeData.error || 'Unclosed line or wrap-anchor skip — capture halted before advancing')
+        : btCnt > 0
+          ? `Zero-skip guard recovered ${btCnt} skip(s) (${btUp} Up-Arrows dispatched)`
+          : 'Zero-skip guard active — immediately navigates back on any skipped line or wrap anchor';
+      color = isError ? '#ff7b72' : (isThisActive ? '#f59e0b' : (isDone ? '#00ff9d' : '#f59e0b'));
+      break;
+    }
     case 'map_position_verify': {
       isDone = !isError && nodeData.status === 'completed';
       const gapCnt = Number(nodeData.gap_count || 0);

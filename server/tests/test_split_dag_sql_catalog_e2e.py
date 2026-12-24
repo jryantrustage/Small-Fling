@@ -167,6 +167,7 @@ def test_sql_scripts_create_seed_idempotency_and_standardized_naming(isolated_en
         "Image Capture",
         "Gutter Alignment",
         "Word-Wrap Alignment",
+        "Gap Backtrack",
         "Flip Page",
         "Verify Gate",
     ]
@@ -186,11 +187,13 @@ def test_sql_scripts_create_seed_idempotency_and_standardized_naming(isolated_en
         assert node_cfg_rows >= 40
         assert grp_cfg_rows >= 14
 
-    # Verify standalone node registry auto-discovered new split alignment nodes
+    # Verify standalone node registry auto-discovered new split alignment & backtrack nodes
     assert dag_node_registry.get_node("part_gutter_align") is not None
     assert dag_node_registry.get_node("gutter_align") is not None
     assert dag_node_registry.get_node("part_wrap_align") is not None
     assert dag_node_registry.get_node("wrap_align") is not None
+    assert dag_node_registry.get_node("part_gap_backtrack") is not None
+    assert dag_node_registry.get_node("gap_backtrack") is not None
 
 
 # ── 2. DYNAMIC SELF-DESCRIBING CONFIG API ROUND-TRIP & VALIDATION ────────────

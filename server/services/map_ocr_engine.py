@@ -2160,12 +2160,18 @@ def probe_map_gutter_bounds_fast(
     # Check whether a row below `offline_gutter_y` is a left-flushed wrapped string continuation (indent < 3 chars while previous row was indented >= 8 chars)
     code_col0_x = float(geom["code_left_x"])
     prev_indent_px = 0.0
+    left_band_px = int(round(48 * scale_x))
+    caret_row_detected = caret_info.get("caret_row_idx")
     for idx_b, cy in enumerate(band_cys):
         sy1 = max(body_y1 - 4, int(round(cy - half_h)))
         sy2 = min(h - int(round(88 * scale_y)), int(round(cy + half_h + 1)))
         c_row_diff = diff_body[max(0, sy1 - body_y1) : max(0, sy2 - body_y1), :]
         c_xs = np.where((c_row_diff > 22).any(axis=0))[0] if c_row_diff.size > 0 else np.array([], dtype=np.int64)
-        cur_indent_px = float(x_code_start + int(c_xs.min()) - code_col0_x) if len(c_xs) > 0 else prev_indent_px
+        # Exclude a thin 1-4px vertical cursor caret `|` at col 0 from indent measurement so an
+        # indented JSON/code line with the caret at col 0 is NEVER misclassified as a left-flushed wrap!
+        left_cols_cnt = int(np.count_nonzero(c_xs <= left_band_px)) if len(c_xs) > 0 else 0
+        c_xs_text = c_xs[c_xs > left_band_px] if (0 < left_cols_cnt <= 5 and len(c_xs) > left_cols_cnt) else c_xs
+        cur_indent_px = float(x_code_start + int(c_xs_text.min()) - code_col0_x) if len(c_xs_text) > 0 else prev_indent_px
         if cy < offline_gutter_y:
             b1_rel, b2_rel = bands[idx_b]
             tight_gut_px = int(np.count_nonzero(diff_gut[b1_rel:b2_rel, :] > 22))
@@ -2195,12 +2201,17 @@ def probe_map_gutter_bounds_fast(
             #    continuation (e.g. a long minified JSON string starting on Ln 16734 and spilling past y=886),
             #    keep attaching rows below offline_gutter_y as wrapped continuations instead of inventing
             #    phantom line numbers (16735, 16736)!
-            # 2) Also detect wrapped continuation flushed near col 0 after deeply indented `"path":`
+            # 2) Also detect genuine left-flushed wrapped continuation after deeply indented `"path":`,
+            #    requiring `left_cols_cnt >= 10` real ink columns near col 0 (never triggered by a 2px caret `|`)!
             prev_was_wrapped = bool(row_slots and row_slots[-1] is None)
-            if (
-                (prev_was_wrapped and len(c_xs) >= 18)
-                or (prev_indent_px >= 90.0 * scale_x and cur_indent_px <= 28.0 * scale_x and len(c_xs) >= 18)
-            ):
+            is_real_left_flushed_wrap = bool(
+                prev_indent_px >= 90.0 * scale_x
+                and cur_indent_px <= 28.0 * scale_x
+                and left_cols_cnt >= 10
+                and len(c_xs) >= 18
+                and not (caret_row_detected == idx_b and left_cols_cnt < 12)
+            )
+            if (prev_was_wrapped and len(c_xs) >= 18) or is_real_left_flushed_wrap:
                 row_slots.append(None)
                 wrapped_rows += 1
                 # Keep `prev_indent_px` from the parent indented line so multi-line wraps attach cleanly!

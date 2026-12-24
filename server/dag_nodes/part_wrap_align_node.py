@@ -253,7 +253,14 @@ def analyze_word_wrap_frame(
     wrap_info = detect_line_wrap_state(img_bgr, dpi_factor=dpi_factor)
     w_gutter_cnt = int(wrap_info.get("gutter_count", 0) or 0)
     w_content_rows = int(wrap_info.get("content_row_count", 0) or 0)
-    is_bottom_wrapped = bool(wrap_info.get("is_bottom_wrapped", False) or bottom_wrapped_extra_rows > 0)
+    # Only enter character-tracking PageDown mode from a guttered page when the bottom line genuinely
+    # wraps across multiple continuation rows (`>= 3` extra rows, or `detect_line_wrap_state` confirms
+    # multi-row bottom wrap). A single wrapped row on a normal guttered page is handled accurately by
+    # calibrated gutter scrolling (`next_top_visual_row_idx`) without risking PageDown overshoots!
+    is_bottom_wrapped = bool(
+        (bottom_wrapped_extra_rows >= 3)
+        or (wrap_info.get("is_bottom_wrapped", False) and (w_gutter_cnt < 2 or bottom_wrapped_extra_rows >= 2))
+    )
     is_wrapped_cont = bool(
         w_gutter_cnt == 0
         and w_content_rows >= int(min_wrapped_content_rows)

@@ -179,21 +179,30 @@ INSERT INTO dag_nodes (
     '["wrap_align","word_wrap_align","character_tracking_align","node_3w"]'
 ),
 (
-    'arrow_down', 'part_capture_alignment', 4, '4',
+    'part_gap_backtrack', 'part_capture_alignment', 4, '4',
+    'Gap Backtrack', 'Gap Backtrack',
+    '4. Gap Backtrack (Zero-Skip Guard)',
+    'Immediate Up-Arrow • PageUp • Wrap Anchor Recovery',
+    'Mandatory zero-skip backtrack node: whenever ANY gutter line number (cur_top > frontier + 1, even when exiting word-wrap mode) OR word-wrap reference point (bottom_text + 1) is skipped, halts forward capture and navigates back via Up-Arrow/PageUp/anchor-lock — refusing to save or proceed until 0-skip alignment is verified.',
+    'gap_backtrack', '#f59e0b', 1880.0, 140.0,
+    '["gap_backtrack","zero_skip_backtrack","node_3r"]'
+),
+(
+    'arrow_down', 'part_capture_alignment', 5, '5',
     'Flip Page', 'Flip Page',
-    '4. Flip Page',
-    'Accelerated Arrow Burst • Passive Settle • Offline EOF',
-    'Dispatches caret-aware accelerated DPAD_DOWN / Up-Arrow bursts with upfront IME suppression, passive viewport settle polling (eliminating double-jumps), focus-ring inner tap recovery, and Offline-aware EOF detection.',
-    'flip_page', '#ffa657', 1880.0, 140.0,
+    '5. Flip Page',
+    'Calibrated Arrow Burst • Passive Settle • Offline EOF',
+    'Dispatches calibrated caret-aware DPAD_DOWN bursts targeting prev_safe_bottom + 1 above the Offline icon with upfront IME suppression, passive viewport settle polling, focus-ring inner tap recovery, and Offline-aware EOF detection.',
+    'flip_page', '#ffa657', 2060.0, 140.0,
     '["node_6","navigation","flip_page"]'
 ),
 (
-    'verification_trigger', 'part_capture_alignment', 5, '5',
+    'verification_trigger', 'part_capture_alignment', 6, '6',
     'Verify Gate', '0-Gap Gate',
-    '5. Verify Gate (0-Gap & Qualifiers)',
+    '6. Verify Gate (0-Gap & Qualifiers)',
     'Pre-OCR 0-Gap Audit • Surgical Fill • Qualifiers',
     'Audits captured frame coverage across 1..EOF (running surgical gap-fill sweeps if any gap exists) and evaluates environmental qualifiers before handing off to G4 OCR & Reproduction.',
-    'verify_gate', '#58a6ff', 2060.0, 140.0,
+    'verify_gate', '#58a6ff', 2240.0, 140.0,
     '["node_7","verify","pre_ocr_gate"]'
 ),
 
@@ -319,9 +328,12 @@ INSERT INTO dag_edges (
 ('init_end->reset_home', 'init_end', 'reset_home', 'ON_SUCCESS', 'EOF Calibrated -> Flip to Home (Line 1)', 1, 0, 0, 60),
 ('reset_home->frame_acquire', 'reset_home', 'frame_acquire', 'ON_SUCCESS', 'Line 1 Verified -> G3 Fast Image Capture', 1, 0, 0, 70),
 
--- G3 Decoupled Fast Capture & Alignment Loop (Zero OCR Stalls!)
+-- G3 Decoupled Fast Capture & Alignment Loop (Zero OCR Stalls & Zero Skips!)
 ('frame_acquire->part_gutter_align', 'frame_acquire', 'part_gutter_align', 'ON_SUCCESS', 'Raw Frame -> Fast Gutter Alignment & 0-Gap Check', 1, 0, 0, 80),
 ('part_gutter_align->part_wrap_align', 'part_gutter_align', 'part_wrap_align', 'ON_SUCCESS', 'Check Non-Gutter Word-Wrap / Character Tracking', 1, 0, 0, 90),
+('part_gutter_align->part_gap_backtrack', 'part_gutter_align', 'part_gap_backtrack', 'ON_GUTTER_SKIP', 'Line Skipped -> Immediate Up-Arrow Gap Backtrack', 1, 0, 0, 92),
+('part_wrap_align->part_gap_backtrack', 'part_wrap_align', 'part_gap_backtrack', 'ON_WRAP_OR_GUTTER_CHECK', 'Verify Zero-Skip Gutter & Wrap Reference Point', 1, 0, 0, 95),
+('part_gap_backtrack->arrow_down', 'part_gap_backtrack', 'arrow_down', 'ON_ZERO_SKIP_VERIFIED', '0-Skip Verified -> Flip Page (Calibrated Down Arrow)', 1, 0, 0, 98),
 ('part_wrap_align->arrow_down', 'part_wrap_align', 'arrow_down', 'ON_SUCCESS', 'Alignment Verified -> Flip Page (Down Arrow)', 1, 0, 0, 100),
 ('arrow_down->verification_trigger', 'arrow_down', 'verification_trigger', 'ON_SUCCESS', 'Page Flipped -> Verify Gate (0-Gap & Qualifiers)', 1, 0, 1, 110),
 ('verification_trigger->frame_acquire', 'verification_trigger', 'frame_acquire', 'ON_MORE_PAGES', 'Loop Back -> Capture Next Page Until EOF', 1, 1, 0, 120),
@@ -355,6 +367,7 @@ INSERT INTO dag_edges (
 ('frame_acquire->troubleshoot_recovery', 'frame_acquire', 'troubleshoot_recovery', 'ON_TRACKING_LOST', 'Tracking Lost -> Auth & Surface Recovery', 1, 0, 0, 300),
 ('part_gutter_align->troubleshoot_recovery', 'part_gutter_align', 'troubleshoot_recovery', 'ON_TRACKING_LOST', 'Gutter Lost -> Auth & Surface Recovery', 1, 0, 0, 305),
 ('part_wrap_align->troubleshoot_recovery', 'part_wrap_align', 'troubleshoot_recovery', 'ON_TRACKING_LOST', 'Wrapped Content Stalled -> Recovery', 1, 0, 0, 310),
+('part_gap_backtrack->troubleshoot_recovery', 'part_gap_backtrack', 'troubleshoot_recovery', 'ON_BACKTRACK_FAILED', 'Unclosed Skip -> Auth & Surface Recovery', 1, 0, 0, 312),
 ('local_ai_ocr->troubleshoot_recovery', 'local_ai_ocr', 'troubleshoot_recovery', 'ON_TRACKING_LOST', 'Non-Editor / Auth Screen -> Recovery', 1, 0, 0, 315),
 ('frame_ocr->troubleshoot_recovery', 'frame_ocr', 'troubleshoot_recovery', 'ON_TRACKING_LOST', 'Gutter Lost -> Recovery', 1, 0, 0, 320),
 ('arrow_down->troubleshoot_recovery', 'arrow_down', 'troubleshoot_recovery', 'ON_TRACKING_LOST', 'Flip Page Blocked -> Recovery', 1, 0, 0, 325),
@@ -402,6 +415,10 @@ INSERT INTO dag_logic_steps (step_id, node_id, step_order, step_key, title, desc
 ('pwa_1', 'part_wrap_align', 1, 'wrap_detection', 'Non-Gutter Word-Wrap Detection', 'Detects 0-gutter continuation pages and bottom-wrapped lines via detect_line_wrap_state without false positives on bright screens.', 'detect_line_wrap_state', 0),
 ('pwa_2', 'part_wrap_align', 2, 'anchor_tracking', 'Text Anchor & Visual-Row Stride Calculation', 'Captures bottom_text_anchor, target_top_text_anchor, and bottom_anchor_window to compute exact 20-row visual stride.', 'part_wrap_align_node', 0),
 ('pwa_3', 'part_wrap_align', 3, 'progress_verify', 'Pixel-Diff Forward Progress Gate', 'Verifies editor_viewport_changed between consecutive wrapped frames so character-tracking never loops on a stalled screen.', 'editor_viewport_changed', 0),
+
+('pgb_1', 'part_gap_backtrack', 1, 'gutter_backtrack', 'Gutter Skip Up-Arrow / PageUp Backtrack', 'Immediately stops forward capture when cur_top > frontier + 1 (even on word-wrap exit) and navigates back via Up-Arrow / PageUp / target-line nav.', 'execute_gutter_gap_backtrack', 0),
+('pgb_2', 'part_gap_backtrack', 2, 'wrap_anchor_backtrack', 'Word-Wrap Reference-Point Backtrack', 'Verifies bottom_text_anchor + 1 on 0-gutter wrapped continuations and rolls back via Up-Arrow / PD replay on any text overshoot.', 'execute_wrap_anchor_backtrack', 0),
+('pgb_3', 'part_gap_backtrack', 3, 'zero_skip_refusal', 'Hard Zero-Skip Refusal Gate', 'Refuses to save a gapped frame or advance to Flip Page if any skipped line or wrap anchor cannot be closed.', 'part_gap_backtrack_node', 0),
 
 ('ad_1', 'arrow_down', 1, 'stride_dispatch', 'Accelerated Viewport Step Dispatch', 'Computes exact visual-row delta + caret traversal arrows and sends burst DPAD_DOWN with upfront IME suppression.', 'dispatch_accelerated_viewport_step', 0),
 ('ad_2', 'arrow_down', 2, 'passive_settle', 'Passive Settle Polling & Focus Unblock', 'Polls viewport change passively before retrying (eliminating double-jumps) and taps inner editor on stall.', '_wait_for_viewport_settle', 0),
@@ -676,7 +693,24 @@ INSERT INTO dag_config_descriptors (
  'Require Visual Pixel Forward Progress', 'Verifies editor_viewport_changed on every wrapped flip to prevent stalled infinite loops.',
  'boolean', 'toggle', 'true', NULL, NULL, NULL, '', '[]', 0, 0, 50),
 
--- Node: arrow_down (G3.4 Flip Page)
+-- Node: part_gap_backtrack (G3.4 Gap Backtrack / Zero-Skip Guard)
+('nd_pgb_maxup', 'node', 'part_gap_backtrack', 'gutter_backtrack', 'max_up_arrow_attempts',
+ 'Max Up-Arrow Backtrack Attempts', 'Maximum closed-loop Up-Arrow / trim attempts to close a skipped gutter line before escalating to target-line navigation.',
+ 'integer', 'number_input', '10', 1, 25, 1, 'attempts', '[]', 0, 0, 10),
+('nd_pgb_pageup', 'node', 'part_gap_backtrack', 'gutter_backtrack', 'use_page_up_for_large_gaps',
+ 'Use PageUp for Multi-Screen Skips', 'Uses PageUp bursts to quickly rewind large (>2 viewports) skips before fine Up/Down arrow trimming.',
+ 'boolean', 'toggle', 'true', NULL, NULL, NULL, '', '[]', 0, 0, 20),
+('nd_pgb_wrapatt', 'node', 'part_gap_backtrack', 'wrap_anchor_backtrack', 'max_wrap_backtrack_attempts',
+ 'Max Wrap Anchor Backtrack Attempts', 'Maximum Up-Arrow rollback attempts to restore a skipped bottom_text + 1 word-wrap reference point.',
+ 'integer', 'number_input', '5', 1, 15, 1, 'attempts', '[]', 0, 0, 30),
+('nd_pgb_wrapreplay', 'node', 'part_gap_backtrack', 'wrap_anchor_backtrack', 'escalate_wrap_replay',
+ 'Escalate to PD+Line Wrap Replay', 'If Up-Arrow rollback cannot restore a wrapped text anchor, replays L<parent>+PD<N> anchor-lock positioning.',
+ 'boolean', 'toggle', 'true', NULL, NULL, NULL, '', '[]', 0, 1, 40),
+('nd_pgb_halt', 'node', 'part_gap_backtrack', 'zero_skip_refusal', 'halt_on_unclosed_skip',
+ 'Halt Capture on Unclosed Skip', 'Never saves a gapped frame or proceeds forward if a skipped line or word-wrap reference point cannot be recovered.',
+ 'boolean', 'toggle', 'true', NULL, NULL, NULL, '', '[]', 0, 0, 50),
+
+-- Node: arrow_down (G3.5 Flip Page)
 ('nd_ad_meth', 'node', 'arrow_down', 'stride_dispatch', 'dispatch_method',
  'Page Flip Input Method', 'HID/ADB input mechanism for advancing viewport rows.',
  'select', 'select', '"arrow_down"', NULL, NULL, NULL, '',

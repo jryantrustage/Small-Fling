@@ -493,3 +493,191 @@ def test_legacy_entrypoints_dispatch_decoupled_burst_not_coupled_per_page_ocr(is
     asyncio.run(_run_check())
     assert len(decoupled_called) == 2
     assert len(coupled_called) == 1
+
+
+def test_part_gap_backtrack_dag_node_registered_and_seeded_in_sql_catalog(isolated_db_env):
+    from dag_nodes.registry import dag_node_registry
+
+    for alias in ("part_gap_backtrack", "gap_backtrack", "zero_skip_backtrack", "node_3r"):
+        nd = dag_node_registry.get_node(alias)
+        assert nd is not None, f"Missing registry entry for {alias}"
+        assert nd.id == "part_gap_backtrack"
+
+    cat = dag_catalog_service.get_dag_catalog()
+    g3_node_ids = cat["groups"]["part_capture_alignment"]["nodes"]
+    assert g3_node_ids == [
+        "frame_acquire",
+        "part_gutter_align",
+        "part_wrap_align",
+        "part_gap_backtrack",
+        "arrow_down",
+        "verification_trigger",
+    ]
+    bt_meta = cat["nodes"]["part_gap_backtrack"]
+    assert bt_meta["step_order"] == 4
+    assert bt_meta["standard_name"] == "Gap Backtrack"
+    assert len(bt_meta.get("config_descriptors") or []) >= 4
+
+
+def test_g3_exiting_char_track_mode_never_bypasses_gap_backtrack(isolated_db_env):
+    """
+    Reproduces the exact `LifeProductConfig_develop_part1` failure mode:
+    Page 1 enters `char_track_mode=True` (bottom wrap), then Page 2's PageDown jumps
+    into a guttered page past `frontier_line + 1` (e.g. L1..20 -> L28..48, skipping L21..27).
+    `part_gap_backtrack` MUST immediately intercept this skip (never bypassed by
+    `char_track_mode`), dispatch Up-Arrows to recover L21..42, and NEVER save the
+    gapped L28..48 frame!
+    """
+    proj = db.create_project("WrapExitSkipPart", description="Part 1 of 1", target_total_lines=50)
+    pid = proj["id"]
+    db.activate_project(pid)
+    state.latest_telemetry["target_total_lines"] = 50
+
+    png_seq = [_make_distinct_dark_png(70 + i) for i in range(6)]
+    # Probe 0 (Pg 1): L1..20 with 4 wrapped extra rows -> enters `char_track_mode=True`!
+    # Probe 1 (Pg 2 after PageDown): overshoots to L28..48 (SKIPPED L21..27 while char_track_mode==True!)
+    # Probe 2 (Backtrack Up-Arrow result): recovered L21..42!
+    # Probe 3 (Pg 3 EOF): L43..50 -> EOF!
+    probe_seq = [
+        {"ok": True, "top_line": 1, "safe_bottom_line": 20, "bottom_line": 20, "bottom_wrapped_extra_rows": 4, "visible_visual_rows": 24, "next_top_visual_row_idx": 20, "caret_zone": "bottom", "gutter_map": [(308.0 + i * 27.0, 1 + i) for i in range(20)], "pitch_y": 27.0, "top_row_y": 308.0},
+        {"ok": True, "top_line": 28, "safe_bottom_line": 48, "bottom_line": 48, "bottom_wrapped_extra_rows": 0, "visible_visual_rows": 21, "next_top_visual_row_idx": 21, "caret_zone": "bottom", "gutter_map": [(308.0 + i * 27.0, 28 + i) for i in range(21)], "pitch_y": 27.0, "top_row_y": 308.0},
+        {"ok": True, "top_line": 21, "safe_bottom_line": 42, "bottom_line": 42, "bottom_wrapped_extra_rows": 0, "visible_visual_rows": 22, "next_top_visual_row_idx": 22, "caret_zone": "top", "gutter_map": [(308.0 + i * 27.0, 21 + i) for i in range(22)], "pitch_y": 27.0, "top_row_y": 308.0},
+        {"ok": True, "top_line": 43, "safe_bottom_line": 50, "bottom_line": 50, "bottom_wrapped_extra_rows": 0, "visible_visual_rows": 8, "next_top_visual_row_idx": 8, "caret_zone": "bottom", "gutter_map": [(308.0 + i * 27.0, 43 + i) for i in range(8)], "pitch_y": 27.0, "top_row_y": 308.0},
+    ]
+    cap_i = {"n": 0}
+    pr_i = {"n": 0}
+    arrows_sent = []
+
+    async def fake_cap(*a, **kw):
+        idx = min(cap_i["n"], len(png_seq) - 1)
+        cap_i["n"] += 1
+        return png_seq[idx]
+
+    def fake_probe(*a, **kw):
+        idx = min(pr_i["n"], len(probe_seq) - 1)
+        pr_i["n"] += 1
+        return dict(probe_seq[idx])
+
+    async def fake_dispatch(delta_lines, **kw):
+        arrows_sent.append(int(delta_lines))
+        return {"ok": True}
+
+    def fake_wrap_state(img_bgr, dpi_factor=1.0, gutter=None):
+        if pr_i["n"] == 1:
+            return {
+                "gutter_count": 20, "content_row_count": 24, "is_bottom_wrapped": True, "is_wrapped_page": False,
+                "top_text_anchor": "t1", "bottom_text_anchor": "b1", "target_top_text_anchor": "tt1", "bottom_anchor_window": [],
+            }
+        return {"gutter_count": 20, "content_row_count": 22, "is_bottom_wrapped": False, "is_wrapped_page": False, "top_text_anchor": "", "bottom_text_anchor": "", "target_top_text_anchor": "", "bottom_anchor_window": []}
+
+    with ExitStack() as stack:
+        stack.enter_context(patch("services.adb_service.get_active_adb_serial", new=AsyncMock(return_value="pixel8_live_serial")))
+        stack.enter_context(patch("services.adb_service.detect_external_display_id", new=AsyncMock(return_value=2)))
+        stack.enter_context(patch("services.adb_service.fetch_current_display_dpi_factor", new=AsyncMock(return_value=(1.0, 220))))
+        stack.enter_context(patch("services.adb_service.run_adb_shell", new=AsyncMock(return_value="")))
+        stack.enter_context(patch("services.adb_service.capture_external_screenshot", new=fake_cap))
+        stack.enter_context(patch("services.adb_service.resolve_and_dismiss_mini_modals", new=AsyncMock(return_value={"detected": False})))
+        stack.enter_context(patch("services.adb_service._detect_floating_teams_window_cv", return_value=None))
+        stack.enter_context(patch("services.adb_service.detect_teams_auth_or_fingerprint_screen_cv", return_value={"detected": False}))
+        stack.enter_context(patch("services.adb_service.dispatch_pagedown_wrap_step", new=AsyncMock(return_value={"ok": True})))
+        stack.enter_context(patch("services.adb_service.dispatch_accelerated_viewport_step", new=fake_dispatch))
+        stack.enter_context(patch("services.ui_automator_service.ensure_target_part_file_open_for_capture", new=AsyncMock(return_value={"ok": True, "switched": False})))
+        stack.enter_context(patch("alignment_engine.detect_teams_markdown_alignment", return_value={"file_name": "WrapExitSkipPart.md", "is_map_file": False}))
+        stack.enter_context(patch("services.map_ocr_engine.probe_map_gutter_bounds_fast", side_effect=fake_probe))
+        stack.enter_context(patch.object(ocr_engine, "detect_line_wrap_state", side_effect=fake_wrap_state))
+        stack.enter_context(patch("asyncio.sleep", new=AsyncMock()))
+
+        res = asyncio.run(pdcs.run_decoupled_part_capture_group(serial="pixel8_live_serial", project_id=pid, display_id=2))
+
+    assert res["status"] == "success", res
+    assert res["pre_ocr_gate_passed"] is True
+    assert res["backtrack_count"] == 1
+    assert res["backtrack_up_arrows_total"] > 0
+    assert any(a < 0 for a in arrows_sent), f"Expected negative Up-Arrows from part_gap_backtrack, got {arrows_sent}"
+    # The gapped L28..48 frame MUST NEVER be saved; only clean 0-gap frames!
+    saved = db.get_frames(pid)
+    assert [(f["top_line"], f["bottom_line"]) for f in saved] == [(1, 20), (21, 42), (43, 50)]
+
+
+def test_part_gap_backtrack_uses_pageup_for_large_multi_screen_skip():
+    from dag_nodes.part_gap_backtrack_node import execute_gutter_gap_backtrack
+
+    png_a = _make_distinct_dark_png(91)
+    png_b = _make_distinct_dark_png(92)
+    png_c = _make_distinct_dark_png(93)
+    im_a = cv2.imdecode(np.frombuffer(png_a, np.uint8), cv2.IMREAD_COLOR)
+    im_b = cv2.imdecode(np.frombuffer(png_b, np.uint8), cv2.IMREAD_COLOR)
+    im_c = cv2.imdecode(np.frombuffer(png_c, np.uint8), cv2.IMREAD_COLOR)
+
+    page_ups = []
+    arrows = []
+    step_i = {"n": 0}
+
+    async def fake_disp(d: int):
+        arrows.append(d)
+
+    async def fake_pu(n: int):
+        page_ups.append(n)
+
+    async def fake_settle(_prev):
+        step_i["n"] += 1
+        return (png_b, im_b, True) if step_i["n"] == 1 else (png_c, im_c, True)
+
+    async def fake_probe(_raw, _tag):
+        if step_i["n"] == 1:
+            return {"top_line": 106, "safe_bottom_line": 127, "bottom_line": 127, "caret_zone": "top", "gutter_map": [(308.0, 106), (875.0, 127)], "pitch_y": 27.0}
+        return {"top_line": 101, "safe_bottom_line": 122, "bottom_line": 122, "caret_zone": "top", "gutter_map": [(308.0, 101), (875.0, 122)], "pitch_y": 27.0}
+
+    out = asyncio.run(
+        execute_gutter_gap_backtrack(
+            frontier_line=100,
+            cur_top=165,
+            cur_safe_bot=186,
+            cur_bot=186,
+            cur_snap=png_a,
+            cur_img=im_a,
+            cur_probe={"top_line": 165, "safe_bottom_line": 186, "bottom_line": 186, "caret_zone": "bottom", "gutter_map": [(308.0, 165), (875.0, 186)], "pitch_y": 27.0},
+            target_overlap=0,
+            visible_visual_rows=22,
+            caret_pos="bottom",
+            target_total_lines=500,
+            max_up_arrow_attempts=6,
+            use_page_up_for_large_gaps=True,
+            dispatch_arrows_fn=fake_disp,
+            wait_settle_fn=fake_settle,
+            probe_frame_fn=fake_probe,
+            navigate_to_target_fn=AsyncMock(return_value={}),
+            dispatch_page_up_fn=fake_pu,
+        )
+    )
+    assert out["recovered"] is True
+    assert out["blocked"] is False
+    assert out["top_line"] == 101
+    assert out["page_ups_used"] >= 1
+    assert len(page_ups) == 1
+    assert any(a < 0 for a in arrows)
+
+
+def test_real_lifeproductconfig_caret_row_zero_false_wrap():
+    """
+    Verifies on actual captured `LifeProductConfig_develop_part1` PNGs (if present on disk)
+    that a blinking cursor caret `|` at col 0 on the bottom row does NOT cause a false
+    `bottom_wrapped_extra_rows = 1` wrap classification.
+    """
+    from services.map_ocr_engine import probe_map_gutter_bounds_fast
+
+    frames_dir = SERVER_DIR / "storage" / "frames"
+    samples = [
+        frames_dir / "frame_00104_00125_20261224_080850_468.png",
+        frames_dir / "frame_03690_03711_20261224_081804_026.png",
+    ]
+    existing = [p for p in samples if p.exists()]
+    if not existing:
+        pytest.skip("Local LifeProductConfig_develop_part1 diagnostic PNGs not present")
+
+    for p in existing:
+        pr = probe_map_gutter_bounds_fast(str(p), 0, "", p.stem, 1)
+        assert pr["bottom_wrapped_extra_rows"] == 0, f"False bottom wrap on {p.name}: {pr}"
+        assert pr["wrapped_rows_count"] == 0, f"False wrap row on {p.name}: {pr}"
+        assert pr["next_top_visual_row_idx"] == 22
+

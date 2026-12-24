@@ -408,21 +408,32 @@ export const NODES_METADATA: NodeMeta[] = [
     hasConfig: true
   },
   {
-    id: 'arrow_down',
+    id: 'part_gap_backtrack',
     step: '4',
+    shortName: 'Gap Backtrack',
+    fullName: '4. GAP BACKTRACK (ZERO-SKIP GUARD)',
+    subhead: 'Up-Arrow • PageUp • Wrap Anchor Recovery',
+    desc: 'Mandatory zero-skip backtrack node: whenever any gutter line (cur_top > frontier + 1, even when exiting word-wrap mode) or word-wrap reference point (bottom_text + 1) is skipped, halts forward capture and navigates back until 0-skip alignment is verified.',
+    group: 'part_capture_alignment',
+    accentColor: '#f59e0b',
+    hasConfig: true
+  },
+  {
+    id: 'arrow_down',
+    step: '5',
     shortName: 'Flip Page',
-    fullName: '4. FLIP PAGE (ACCELERATED BURST)',
-    subhead: 'Visual-Row Burst • Passive Settle • Offline EOF',
-    desc: 'Dispatches caret-aware accelerated Down-Arrow bursts with upfront IME suppression, passive settle polling (eliminating double-jumps), focus-ring inner tap recovery, and Offline-aware EOF detection.',
+    fullName: '5. FLIP PAGE (CALIBRATED BURST)',
+    subhead: 'Calibrated Burst • Passive Settle • Offline EOF',
+    desc: 'Dispatches calibrated caret-aware Down-Arrow bursts targeting prev_safe_bottom + 1 above the Offline icon with upfront IME suppression, passive settle polling, focus-ring inner tap recovery, and Offline-aware EOF detection.',
     group: 'part_capture_alignment',
     accentColor: '#ffa657',
     hasConfig: true
   },
   {
     id: 'verification_trigger',
-    step: '5',
+    step: '6',
     shortName: 'Verify Gate',
-    fullName: '5. VERIFY GATE (0-GAP & QUALIFIERS)',
+    fullName: '6. VERIFY GATE (0-GAP & QUALIFIERS)',
     subhead: 'Pre-OCR 0-Gap Audit • Surgical Fill • Qualifiers',
     desc: 'Audits captured frame coverage across 1..EOF (running surgical gap-fill sweeps if any gap exists) and evaluates blocking qualifiers before handing off to G4 OCR & Reproduction.',
     group: 'part_capture_alignment',

@@ -1238,12 +1238,42 @@ async def purge_all_frames():
     await state.ws_manager.broadcast({"type": "document_updated", "data": {"total_lines": 0, "min_line": 0, "max_line": 0, "total_frames": 0, "issue_count": 0, "token_stats": state.token_stats, "lines": []}})
     return {"status": "success", "purged_count": purged_files, "message": f"Successfully purged {purged_files} frame images for active project."}
 
+_FRAMES_LIST_JSON_CACHE: Dict[str, Any] = {"key": None, "ts": 0.0, "raw": None}
+
+
 @router.get("/api/frames")
 async def get_frames(include_boxes: bool = Query(False, description="Include full bounding_boxes JSON per frame")):
     def _build_frames_json_sync() -> str:
+        import time as _t
         from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
 
         pid = state.get_current_project_id()
+        try:
+            db_p = Path(db.DB_PATH)
+            st = db_p.stat() if db_p.exists() else None
+            wal_p = Path(str(db_p) + "-wal")
+            wst = wal_p.stat() if wal_p.exists() else None
+            cache_key = (
+                str(pid or ""),
+                bool(include_boxes),
+                len(state.captured_frames),
+                str(db_p),
+                int(st.st_mtime_ns) if st else 0,
+                int(st.st_size) if st else 0,
+                int(wst.st_mtime_ns) if wst else 0,
+                int(wst.st_size) if wst else 0,
+            )
+        except Exception:
+            cache_key = None
+        now_m = _t.monotonic()
+        if (
+            cache_key is not None
+            and _FRAMES_LIST_JSON_CACHE["key"] == cache_key
+            and _FRAMES_LIST_JSON_CACHE["raw"] is not None
+            and (now_m - float(_FRAMES_LIST_JSON_CACHE["ts"])) < 1.2
+        ):
+            return _FRAMES_LIST_JSON_CACHE["raw"]
+
         proj = db.get_project(pid) if pid else None
         tgt_lines = int((proj or {}).get("target_total_lines") or 0)
         decl_chars = int((proj or {}).get("declared_part_chars") or 0)
@@ -1263,7 +1293,11 @@ async def get_frames(include_boxes: bool = Query(False, description="Include ful
                 target_total_lines=tgt_lines,
                 declared_part_chars=decl_chars,
             )
-            return state.fast_json_dumps_safe(db_frames)
+            raw_out = state.fast_json_dumps_safe(db_frames)
+            _FRAMES_LIST_JSON_CACHE["key"] = cache_key
+            _FRAMES_LIST_JSON_CACHE["ts"] = now_m
+            _FRAMES_LIST_JSON_CACHE["raw"] = raw_out
+            return raw_out
         mem_frames = (
             [
                 {k: v for k, v in f.items() if k not in ("bounding_boxes", "bounding_boxes_json", "token_usage_json")}

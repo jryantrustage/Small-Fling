@@ -6826,7 +6826,7 @@ async def check_and_update_alignment(
                     mp_sync = state.multipart_bundle_state
                 else:
                     import db as _db_mod
-                    active_proj_now = _db_mod.get_active_project()
+                    active_proj_now = await asyncio.to_thread(_db_mod.get_active_project)
                     detected_ref_now = str(
                         res.get("base_prefix")
                         or res.get("folder_name")
@@ -6838,15 +6838,16 @@ async def check_and_update_alignment(
                     )
                     if res.get("is_folder_view") and res.get("predetermined_parts"):
                         if active_proj_now and not is_suppressed_bundle:
-                            folder_sync = state.sync_folder_view_bundle_manifest(res)
+                            folder_sync = await asyncio.to_thread(state.sync_folder_view_bundle_manifest, res)
                             mp_sync = folder_sync.get("multipart_state") or state.multipart_bundle_state
                             if folder_sync.get("upgraded_projects"):
-                                act_p = _db_mod.get_active_project()
+                                act_p = await asyncio.to_thread(_db_mod.get_active_project)
                                 if act_p:
+                                    all_projs = await asyncio.to_thread(_db_mod.get_projects)
                                     await state.ws_manager.broadcast({
                                         "type": "project_updated",
                                         "project": act_p,
-                                        "projects": _db_mod.get_projects(),
+                                        "projects": all_projs,
                                     })
                         else:
                             mp_sync = state.multipart_bundle_state
@@ -6854,9 +6855,9 @@ async def check_and_update_alignment(
                         if res.get("is_multipart") and res.get("part_number") and active_proj_now and not is_suppressed_bundle:
                             await state.auto_switch_project_if_open_part_changed(res)
                         if active_proj_now and not is_suppressed_bundle:
-                            mp_sync = state.sync_multipart_state_from_alignment()
+                            mp_sync = await asyncio.to_thread(state.sync_multipart_state_from_alignment)
                         elif active_proj_now:
-                            mp_sync = state.sync_multipart_state_from_alignment(prefer_active_project=True)
+                            mp_sync = await asyncio.to_thread(state.sync_multipart_state_from_alignment, prefer_active_project=True)
                         else:
                             mp_sync = state.multipart_bundle_state
             except Exception as mp_err:

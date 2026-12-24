@@ -1112,10 +1112,25 @@ def _parse_iso_to_ms(iso_str: Optional[str]) -> Optional[int]:
     except Exception:
         return None
 
-def save_diagnostics_trace() -> None:
+_last_diagnostics_trace_save_mono: float = 0.0
+_last_diagnostics_trace_file: Optional[Path] = None
+
+
+def save_diagnostics_trace(force: bool = False) -> None:
+    global _last_diagnostics_trace_save_mono, _last_diagnostics_trace_file
     try:
+        now_m = time.monotonic()
+        # Debounce rapid burst trace writes (keep event loop free from multi-MB JSON disk thrash),
+        # while always flushing immediately when path changes (tests) or `force=True`.
+        if (
+            not force
+            and _last_diagnostics_trace_file == DIAGNOSTICS_TRACE_FILE
+            and DIAGNOSTICS_TRACE_FILE.exists()
+            and (now_m - _last_diagnostics_trace_save_mono) < 1.5
+        ):
+            return
         DIAGNOSTICS_TRACE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        serialized = json.dumps(project_diagnostics_trace, indent=2, cls=NumpySafeJSONEncoder)
+        serialized = json.dumps(project_diagnostics_trace, separators=(",", ":"), cls=NumpySafeJSONEncoder)
         with open(DIAGNOSTICS_TRACE_FILE, "w", encoding="utf-8") as f:
             f.write(serialized)
         if DIAGNOSTICS_TRACE_FILE == _DEFAULT_DIAGNOSTICS_TRACE_FILE and _WORKSPACE_MIRROR_TRACE_FILE.parent.exists():
@@ -1124,6 +1139,8 @@ def save_diagnostics_trace() -> None:
                     fm.write(serialized)
             except Exception:
                 pass
+        _last_diagnostics_trace_save_mono = now_m
+        _last_diagnostics_trace_file = DIAGNOSTICS_TRACE_FILE
     except Exception as e:
         print(f"[save_diagnostics_trace] Error: {e}")
 

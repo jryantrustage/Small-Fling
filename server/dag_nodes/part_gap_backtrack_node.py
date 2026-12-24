@@ -1,0 +1,575 @@
+"""
+Standalone DAG Node (G3 · Step 4): Gap Backtrack / Zero-Skip Guard (`part_gap_backtrack`)
+
+Mandatory zero-skip navigation guard placed between Gutter/Word-Wrap Alignment and
+Flip Page (`arrow_down`). Whenever ANY gutter line number (`cur_top > frontier_line + 1`,
+including when transitioning out of `character_tracking_mode`) OR ANY word-wrap text
+reference point (`bottom_text_anchor + 1`) is skipped:
+  1. Immediately HALTS forward progress (never saves a gapped frame, never advances).
+  2. Executes closed-loop Up-Arrow / PageUp / anchor-lock backtracking until the skipped
+     line number or word-wrap reference point is accurately restored at the top of the
+     viewport (`cur_top <= frontier_line + 1` or `target_top_row_idx >= 0`).
+  3. Refuses to proceed (fails closed with `blocked=True`) if the skip cannot be closed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+
+import cv2
+import numpy as np
+
+from dag_nodes.base import BaseDagNode, DagBlackboard, NodeExecutionResult
+from dag_nodes.part_gutter_align_node import compute_visual_rows_to_target
+from services import state
+
+
+async def execute_gutter_gap_backtrack(
+    *,
+    frontier_line: int,
+    cur_top: int,
+    cur_safe_bot: int,
+    cur_bot: int,
+    cur_snap: bytes,
+    cur_img: np.ndarray,
+    cur_probe: Dict[str, Any],
+    target_overlap: int,
+    visible_visual_rows: int,
+    caret_pos: str,
+    target_total_lines: int,
+    max_up_arrow_attempts: int,
+    use_page_up_for_large_gaps: bool,
+    dispatch_arrows_fn: Callable[[int], Awaitable[None]],
+    wait_settle_fn: Callable[[Optional[np.ndarray]], Awaitable[Tuple[Optional[bytes], Optional[np.ndarray], bool]]],
+    probe_frame_fn: Callable[[bytes, str], Awaitable[Dict[str, Any]]],
+    navigate_to_target_fn: Callable[..., Awaitable[Dict[str, Any]]],
+    dispatch_page_up_fn: Optional[Callable[[int], Awaitable[None]]] = None,
+    actions_log: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Closed-loop zero-skip backtrack for skipped gutter lines (`cur_top > frontier_line + 1`).
+
+    Uses caret-aware Up-Arrow bursts (and PageUp for large multi-screen skips), gentle
+    Down-Arrow trim if it overshoots upward, and escalates to `navigate_to_target_top_line`
+    if needed. Strictly verifies `0 < rep_top <= frontier_line + 1` before succeeding.
+    """
+    t0 = time.perf_counter()
+    gap_lo = frontier_line + 1
+    gap_hi = max(gap_lo, cur_top - 1)
+    rep_target = max(1, frontier_line + 1 - max(0, int(target_overlap)))
+    rep_top, rep_sbot, rep_bot = int(cur_top), int(cur_safe_bot), int(cur_bot)
+    rep_snap, rep_img, rep_probe = cur_snap, cur_img, cur_probe
+    rep_caret = str((rep_probe or {}).get("caret_zone") or caret_pos or "bottom")
+    rep_caret_idx = (rep_probe or {}).get("caret_row_idx")
+    repositioned_ok = False
+    attempts_used = 0
+    up_arrows_total = 0
+    page_ups_used = 0
+    escalated_target_nav = False
+    eff_vr = max(12, int(visible_visual_rows or 22))
+    max_att = max(1, int(max_up_arrow_attempts or 8))
+
+    def _is_aligned(t_ln: int, sb_ln: int, b_ln: int) -> bool:
+        return bool(
+            t_ln > 0
+            and t_ln <= frontier_line + 1
+            and (
+                sb_ln > frontier_line
+                or b_ln > frontier_line
+                or (target_total_lines > 0 and b_ln >= target_total_lines)
+            )
+        )
+
+    for att in range(1, max_att + 1):
+        if _is_aligned(rep_top, rep_sbot, rep_bot):
+            repositioned_ok = True
+            break
+        attempts_used = att
+
+        if rep_top > frontier_line + 1 or rep_top <= 0:
+            lines_up = max(1, (rep_top - rep_target) if rep_top > 0 else max(4, gap_hi - gap_lo + 2))
+            gmap_r = (rep_probe or {}).get("gutter_map") or []
+            avg_rpl = 1.05
+            if len(gmap_r) >= 2 and int(gmap_r[-1][1]) > int(gmap_r[0][1]):
+                p_y = max(8.0, float((rep_probe or {}).get("pitch_y") or 27.0))
+                avg_rpl = max(
+                    1.0,
+                    min(
+                        2.2,
+                        ((float(gmap_r[-1][0]) - float(gmap_r[0][0])) / p_y)
+                        / float(int(gmap_r[-1][1]) - int(gmap_r[0][1])),
+                    ),
+                )
+            vis_up = max(1, int(round(lines_up * avg_rpl)))
+            if use_page_up_for_large_gaps and dispatch_page_up_fn is not None and lines_up > eff_vr * 2:
+                pg_ups = max(1, min(6, lines_up // max(12, eff_vr)))
+                await dispatch_page_up_fn(pg_ups)
+                page_ups_used += pg_ups
+                rep_caret = "top"
+                rep_caret_idx = None
+            else:
+                if rep_caret_idx is not None:
+                    up_trav = int(rep_caret_idx)
+                elif rep_caret == "bottom":
+                    up_trav = max(0, eff_vr - 1)
+                elif rep_caret == "middle":
+                    up_trav = max(0, eff_vr // 2)
+                else:
+                    up_trav = 0
+                step_up = max(1, min(70, vis_up + up_trav))
+                await dispatch_arrows_fn(-step_up)
+                up_arrows_total += step_up
+                rep_caret = "top"
+                rep_caret_idx = None
+        else:
+            # Overshot too far upward (`rep_sbot <= frontier_line`) — trim gently downward without re-skipping!
+            lines_dn = max(1, rep_target - max(1, rep_top))
+            vis_dn = compute_visual_rows_to_target(rep_probe or {}, rep_target, fallback_rows=lines_dn)
+            if rep_caret_idx is not None:
+                dn_trav = max(0, (eff_vr - 1) - int(rep_caret_idx))
+            elif rep_caret == "top":
+                dn_trav = max(0, eff_vr - 1)
+            elif rep_caret == "middle":
+                dn_trav = max(0, eff_vr // 2)
+            else:
+                dn_trav = 0
+            # Keep 1-row conservative cushion on downward trim so we don't oscillate back into a gap
+            step_dn = max(1, min(60, vis_dn + dn_trav - (1 if vis_dn >= 3 else 0)))
+            await dispatch_arrows_fn(step_dn)
+            rep_caret = "bottom"
+            rep_caret_idx = None
+
+        ns, ni, _ = await wait_settle_fn(rep_img)
+        if not ns or ni is None:
+            break
+        rep_snap, rep_img = ns, ni
+        rep_probe = await probe_frame_fn(rep_snap, f"g3_bt_{att}")
+        rep_top = int(rep_probe.get("top_line") or 0)
+        rep_sbot = int(rep_probe.get("safe_bottom_line") or rep_probe.get("bottom_line") or 0)
+        rep_bot = int(rep_probe.get("bottom_line") or rep_sbot)
+        if rep_probe.get("caret_zone"):
+            rep_caret = str(rep_probe["caret_zone"])
+        rep_caret_idx = rep_probe.get("caret_row_idx")
+
+    if not repositioned_ok and _is_aligned(rep_top, rep_sbot, rep_bot):
+        repositioned_ok = True
+
+    if not repositioned_ok:
+        escalated_target_nav = True
+        nav_r = await navigate_to_target_fn(
+            target_top=rep_target,
+            current_top=rep_top or None,
+            current_bottom=rep_bot or None,
+            lines_per_page=eff_vr,
+            use_page_keys=True,
+            max_attempts=8,
+            caller_node="part_gap_backtrack",
+        )
+        nav_snap = (nav_r or {}).get("snapshot_bytes")
+        if nav_snap:
+            nav_img = cv2.imdecode(np.frombuffer(nav_snap, np.uint8), cv2.IMREAD_COLOR)
+            if nav_img is not None:
+                rep_snap, rep_img = nav_snap, nav_img
+                rep_probe = await probe_frame_fn(rep_snap, "g3_bt_nav")
+                rep_top = int(rep_probe.get("top_line") or nav_r.get("actual_top") or 0)
+                rep_sbot = int(
+                    rep_probe.get("safe_bottom_line")
+                    or rep_probe.get("bottom_line")
+                    or nav_r.get("actual_bottom")
+                    or 0
+                )
+                rep_bot = int(rep_probe.get("bottom_line") or rep_sbot)
+                if rep_probe.get("caret_zone"):
+                    rep_caret = str(rep_probe["caret_zone"])
+                repositioned_ok = bool(rep_top > 0 and rep_top <= frontier_line + 1)
+
+    recovered = bool(repositioned_ok and rep_top > 0 and rep_top <= frontier_line + 1)
+    dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
+    if recovered:
+        msg = (
+            f"[G3 Gap Backtrack] Recovered skipped L{gap_lo}..L{gap_hi} -> L{rep_top}..L{rep_sbot} "
+            f"(target L{rep_target}, attempts={attempts_used}, up_arrows={up_arrows_total}"
+            f"{f', page_ups={page_ups_used}' if page_ups_used else ''}"
+            f"{', target_nav=yes' if escalated_target_nav else ''} · {dur_ms}ms)"
+        )
+    else:
+        unclosed_hi = max(gap_lo, (rep_top - 1) if rep_top > gap_lo else gap_hi)
+        msg = (
+            f"[G3 Gap Backtrack] BLOCKED ⛔ Refusing to advance or save frame: skipped lines "
+            f"L{gap_lo}..L{unclosed_hi} could not be recovered after {attempts_used} Up-Arrow attempts"
+            f"{' + target nav' if escalated_target_nav else ''} (frontier=Ln {frontier_line}, landed=Ln {rep_top or '?'})"
+        )
+    if actions_log is not None:
+        actions_log.append(msg)
+
+    return {
+        "recovered": recovered,
+        "blocked": not recovered,
+        "mode": "gutter_skip",
+        "gap_range": [gap_lo, max(gap_lo, (rep_top - 1) if (not recovered and rep_top > gap_lo) else gap_hi)],
+        "target_top": rep_target,
+        "snap": rep_snap,
+        "img": rep_img,
+        "probe": rep_probe,
+        "top_line": rep_top,
+        "safe_bottom_line": rep_sbot,
+        "bottom_line": rep_bot,
+        "caret_pos": rep_caret,
+        "attempts": attempts_used,
+        "up_arrows_total": up_arrows_total,
+        "page_ups_used": page_ups_used,
+        "escalated_target_nav": escalated_target_nav,
+        "duration_ms": dur_ms,
+        "stop_reason": "" if recovered else f"unclosed_capture_gap_L{gap_lo}_to_L{max(gap_lo, (rep_top - 1) if rep_top > gap_lo else gap_hi)}",
+        "message": msg,
+    }
+
+
+async def execute_wrap_anchor_backtrack(
+    *,
+    parent_line: int,
+    pd_from_parent: int,
+    cur_snap: bytes,
+    cur_img: np.ndarray,
+    prev_bottom_anchor: str,
+    prev_target_top_anchor: str,
+    prev_anchor_window: List[str],
+    initial_loc: Dict[str, Any],
+    visible_visual_rows: int,
+    caret_pos: str,
+    wrap_pd_overlap_up: int,
+    dpi_factor: float,
+    max_wrap_attempts: int,
+    dispatch_arrows_fn: Callable[[int], Awaitable[None]],
+    wait_settle_fn: Callable[[Optional[np.ndarray]], Awaitable[Tuple[Optional[bytes], Optional[np.ndarray], bool]]],
+    locate_anchor_fn: Callable[..., Dict[str, Any]],
+    replay_wrap_fn: Optional[Callable[[], Awaitable[Dict[str, Any]]]] = None,
+    actions_log: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Closed-loop zero-skip backtrack for skipped 0-gutter word-wrap reference points
+    (`bottom_text_anchor + 1` shifted above row 0 or missing after a wrapped page flip).
+
+    Rolls back via Up-Arrows (and optional `navigate_to_wrap_position` replay) until
+    `locate_character_anchor_row` verifies `found=True` and `target_top_row_idx >= 0`.
+    """
+    t0 = time.perf_counter()
+    eff_vr = max(12, int(visible_visual_rows or 22))
+    max_att = max(1, int(max_wrap_attempts or 5))
+    w_snap, w_img = cur_snap, cur_img
+    w_caret = caret_pos or "bottom"
+    loc_w = dict(initial_loc or {})
+    w_found = bool(loc_w.get("found"))
+    w_k = int(loc_w.get("target_top_row_idx") or 0) if loc_w.get("target_top_row_idx") is not None else -1
+    w_aligned = False
+    attempts_used = 0
+    up_arrows_total = 0
+    replayed_wrap = False
+
+    for att in range(1, max_att + 1):
+        attempts_used = att
+        up_rows = (
+            max(3, abs(w_k) + 2)
+            if (w_found and w_k < 0)
+            else max(4, min(12, int(wrap_pd_overlap_up) + 4))
+        )
+        up_trav = (eff_vr - 1) if (att == 1 and w_caret == "bottom") else 0
+        step_up = max(1, min(48, up_rows + up_trav))
+        await dispatch_arrows_fn(-step_up)
+        up_arrows_total += step_up
+        w_caret = "top"
+
+        ws_n, wi_n, _ = await wait_settle_fn(w_img)
+        if not ws_n or wi_n is None:
+            break
+        w_snap, w_img = ws_n, wi_n
+        loc_w = await asyncio.to_thread(
+            locate_anchor_fn,
+            w_img,
+            prev_bottom_anchor,
+            prev_target_top_anchor,
+            prev_anchor_window,
+            dpi_factor=dpi_factor,
+        )
+        w_found = bool(loc_w.get("found"))
+        w_k = int(loc_w.get("target_top_row_idx") or 0) if loc_w.get("target_top_row_idx") is not None else -1
+        if w_found and w_k >= 0:
+            w_aligned = True
+            break
+
+    # Optional escalation: replay `L<parent_line>+PD<pd_from_parent>` with anchor lock
+    if not w_aligned and replay_wrap_fn is not None and parent_line > 0 and pd_from_parent > 0:
+        replayed_wrap = True
+        try:
+            rep_w = await replay_wrap_fn()
+            rep_bytes = (rep_w or {}).get("snapshot_bytes")
+            if rep_w and rep_w.get("status") == "ok" and rep_bytes:
+                rep_im = cv2.imdecode(np.frombuffer(rep_bytes, np.uint8), cv2.IMREAD_COLOR)
+                if rep_im is not None:
+                    loc_r = await asyncio.to_thread(
+                        locate_anchor_fn,
+                        rep_im,
+                        prev_bottom_anchor,
+                        prev_target_top_anchor,
+                        prev_anchor_window,
+                        dpi_factor=dpi_factor,
+                    )
+                    if loc_r.get("found") and int(loc_r.get("target_top_row_idx") or 0) >= 0:
+                        w_snap, w_img = rep_bytes, rep_im
+                        loc_w = loc_r
+                        w_found = True
+                        w_k = int(loc_r.get("target_top_row_idx") or 0)
+                        w_aligned = True
+                        w_caret = "bottom"
+        except Exception:
+            pass
+
+    dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
+    if w_aligned:
+        msg = (
+            f"[G3 Gap Backtrack] Rolled back text overshoot -> bottom_text+1 aligned at row {w_k} "
+            f"(L{parent_line}+PD{pd_from_parent + 1}, attempts={attempts_used}, up_arrows={up_arrows_total}"
+            f"{', wrap_replay=yes' if replayed_wrap else ''} · {dur_ms}ms)"
+        )
+    else:
+        msg = (
+            f"[G3 Gap Backtrack] BLOCKED ⛔ Refusing to advance or save wrapped frame: "
+            f"previous bottom_text+1 reference point could not be recovered after {attempts_used} Up-Arrow attempts "
+            f"(L{parent_line}+PD{pd_from_parent + 1})"
+        )
+    if actions_log is not None:
+        actions_log.append(msg)
+
+    return {
+        "recovered": w_aligned,
+        "blocked": not w_aligned,
+        "mode": "wrap_anchor_skip",
+        "snap": w_snap,
+        "img": w_img,
+        "caret_pos": w_caret,
+        "target_top_row_idx": w_k,
+        "anchor_found": w_found,
+        "attempts": attempts_used,
+        "up_arrows_total": up_arrows_total,
+        "replayed_wrap": replayed_wrap,
+        "duration_ms": dur_ms,
+        "stop_reason": "" if w_aligned else f"unclosed_wrap_text_gap_L{parent_line}_PD{pd_from_parent + 1}",
+        "message": msg,
+    }
+
+
+class PartGapBacktrackNode(BaseDagNode):
+    id = "part_gap_backtrack"
+    node_id = "part_gap_backtrack"
+    step = "4"
+    group = "part_capture_alignment"
+    category = "part_capture_alignment"
+    short_name = "Gap Backtrack"
+    title = "4. Gap Backtrack (Zero-Skip Guard)"
+    accent_color = "#f59e0b"
+    description = (
+        "Mandatory zero-skip backtrack node: whenever ANY gutter line number "
+        "(cur_top > frontier + 1, including when exiting word-wrap mode) OR word-wrap "
+        "reference point (bottom_text_anchor + 1) is skipped, halts forward capture "
+        "and navigates back via Up-Arrows / PageUp / anchor-lock until 0-skip alignment "
+        "is verified — refusing to save or proceed if unrecovered."
+    )
+    default_position = {"x": 1880.0, "y": 140.0}
+    default_config = {
+        "max_up_arrow_attempts": 10,
+        "use_page_up_for_large_gaps": True,
+        "max_wrap_backtrack_attempts": 5,
+        "escalate_wrap_replay": True,
+        "halt_on_unclosed_skip": True,
+    }
+    config = default_config.copy()
+
+    async def execute_core(self, blackboard: DagBlackboard) -> NodeExecutionResult:
+        """
+        Standalone execution for `part_gap_backtrack` (diagnostics / single-node invoke):
+        checks whether the active blackboard or live editor has an open gutter skip relative
+        to the current frontier and navigates back via Up-Arrow / target-line backtrack.
+        """
+        from services.adb_service import (
+            capture_external_screenshot,
+            detect_external_display_id,
+            dispatch_accelerated_viewport_step,
+            get_active_adb_serial,
+            navigate_to_target_top_line,
+            sanitize_input_display_id,
+        )
+        from services.map_ocr_engine import probe_map_gutter_bounds_fast
+        from ocr_engine import editor_viewport_changed
+
+        t0 = time.perf_counter()
+        payload = dict(blackboard.payload or {})
+        cfg = {**self.default_config, **(blackboard.config or self.get_config())}
+        node_state = state.dag_state.setdefault("nodes", {}).setdefault(self.id, {})
+
+        frontier = int(
+            payload.get("frontier_line")
+            or max(0, (state.get_next_expected_top_line(exclude_frame_id=blackboard.frame_id) or 1) - 1)
+        )
+        cur_top = int(payload.get("top_line") or blackboard.top_line or 0)
+        cur_bot = int(payload.get("bottom_line") or blackboard.bottom_line or 0)
+        if cur_top > 0 and (frontier <= 0 or cur_top <= frontier + 1):
+            dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
+            msg = f"Zero-skip verified: Ln {cur_top}..{cur_bot} aligns cleanly with frontier Ln {frontier}"
+            node_state.update({
+                "status": "completed",
+                "is_active": False,
+                "skip_detected": False,
+                "recovered": True,
+                "frontier_line": frontier,
+                "top_line": cur_top,
+                "telemetry_insight": msg,
+                "error": None,
+                "duration_ms": dur_ms,
+                "finished_at": datetime.now().strftime("%H:%M:%S"),
+            })
+            return NodeExecutionResult(
+                status="success",
+                node_id=self.id,
+                message=msg,
+                top_line=cur_top,
+                bottom_line=cur_bot or cur_top,
+                data={"skip_detected": False, "recovered": True, "frontier_line": frontier, "top_line": cur_top},
+                duration_ms=dur_ms,
+            )
+
+        ser = await get_active_adb_serial(payload.get("serial"))
+        disp_id = payload.get("display_id")
+        if disp_id is None:
+            disp_id = await detect_external_display_id(ser)
+        valid_disp = sanitize_input_display_id(disp_id)
+        snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+        if not snap or len(snap) < 1500:
+            dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
+            msg = "Unable to capture screen for Gap Backtrack verification"
+            node_state.update({"status": "error", "is_active": False, "error": msg, "telemetry_insight": msg, "duration_ms": dur_ms})
+            return NodeExecutionResult(status="error", node_id=self.id, message=msg, error=msg, duration_ms=dur_ms)
+
+        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+        tmp_p = state.FRAMES_DIR / "dag_node3_capture_temp.png"
+        state.FRAMES_DIR.mkdir(parents=True, exist_ok=True)
+
+        async def _probe(raw_b: bytes, tag: str) -> Dict[str, Any]:
+            tmp_p.write_bytes(raw_b)
+            return await asyncio.to_thread(probe_map_gutter_bounds_fast, str(tmp_p), 0, "", tag, 0)
+
+        probe = await _probe(snap, "bt_standalone_init")
+        cur_top = int(probe.get("top_line") or cur_top or 0)
+        cur_sbot = int(probe.get("safe_bottom_line") or probe.get("bottom_line") or cur_bot or 0)
+        cur_bot = int(probe.get("bottom_line") or cur_sbot)
+
+        if cur_top > 0 and (frontier <= 0 or cur_top <= frontier + 1):
+            dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
+            msg = f"Zero-skip verified live: Ln {cur_top}..{cur_sbot} aligns with frontier Ln {frontier}"
+            node_state.update({
+                "status": "completed",
+                "is_active": False,
+                "skip_detected": False,
+                "recovered": True,
+                "frontier_line": frontier,
+                "top_line": cur_top,
+                "telemetry_insight": msg,
+                "error": None,
+                "duration_ms": dur_ms,
+                "finished_at": datetime.now().strftime("%H:%M:%S"),
+            })
+            return NodeExecutionResult(
+                status="success",
+                node_id=self.id,
+                message=msg,
+                top_line=cur_top,
+                bottom_line=cur_sbot,
+                data={"skip_detected": False, "recovered": True, "top_line": cur_top, "safe_bottom_line": cur_sbot},
+                duration_ms=dur_ms,
+            )
+
+        async def _disp(delta: int) -> None:
+            await dispatch_accelerated_viewport_step(
+                delta_lines=int(delta),
+                serial=ser,
+                display_id=valid_disp,
+                method="arrow_down",
+                skip_ime_setting=True,
+            )
+
+        async def _page_up(pg_cnt: int) -> None:
+            await dispatch_accelerated_viewport_step(
+                delta_lines=-max(1, int(pg_cnt) * 20),
+                serial=ser,
+                display_id=valid_disp,
+                method="pagedown",
+                skip_ime_setting=True,
+            )
+
+        async def _settle(prev_im: Optional[np.ndarray]) -> Tuple[Optional[bytes], Optional[np.ndarray], bool]:
+            last_s, last_i = None, None
+            for d_s in (0.28, 0.30):
+                await asyncio.sleep(d_s)
+                s = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+                if s and len(s) >= 1500:
+                    im = cv2.imdecode(np.frombuffer(s, np.uint8), cv2.IMREAD_COLOR)
+                    if im is not None:
+                        last_s, last_i = s, im
+                        if prev_im is None or editor_viewport_changed(prev_im, im)[0]:
+                            return s, im, True
+            return last_s, last_i, False
+
+        bt_res = await execute_gutter_gap_backtrack(
+            frontier_line=frontier,
+            cur_top=cur_top,
+            cur_safe_bot=cur_sbot,
+            cur_bot=cur_bot,
+            cur_snap=snap,
+            cur_img=img,
+            cur_probe=probe,
+            target_overlap=int(payload.get("target_overlap_lines", 0)),
+            visible_visual_rows=int(probe.get("visible_visual_rows") or 22),
+            caret_pos=str(probe.get("caret_zone") or "bottom"),
+            target_total_lines=int(blackboard.total_lines or state.latest_telemetry.get("target_total_lines") or 0),
+            max_up_arrow_attempts=int(cfg.get("max_up_arrow_attempts", 10)),
+            use_page_up_for_large_gaps=bool(cfg.get("use_page_up_for_large_gaps", True)),
+            dispatch_arrows_fn=_disp,
+            wait_settle_fn=_settle,
+            probe_frame_fn=_probe,
+            navigate_to_target_fn=lambda **kw: navigate_to_target_top_line(serial=ser, display_id=valid_disp, **kw),
+            dispatch_page_up_fn=_page_up,
+        )
+        ok = bool(bt_res.get("recovered"))
+        dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
+        node_state.update({
+            "status": "completed" if ok else "error",
+            "is_active": False,
+            "skip_detected": True,
+            "recovered": ok,
+            "frontier_line": frontier,
+            "top_line": bt_res.get("top_line"),
+            "safe_bottom_line": bt_res.get("safe_bottom_line"),
+            "gap_range": bt_res.get("gap_range"),
+            "attempts": bt_res.get("attempts"),
+            "up_arrows_total": bt_res.get("up_arrows_total"),
+            "telemetry_insight": bt_res.get("message"),
+            "error": None if ok else bt_res.get("message"),
+            "duration_ms": dur_ms,
+            "finished_at": datetime.now().strftime("%H:%M:%S"),
+        })
+        return NodeExecutionResult(
+            status="success" if ok else "error",
+            node_id=self.id,
+            message=bt_res.get("message", ""),
+            error=None if ok else bt_res.get("message"),
+            top_line=bt_res.get("top_line") or None,
+            bottom_line=bt_res.get("safe_bottom_line") or None,
+            data={k: v for k, v in bt_res.items() if k not in ("snap", "img", "probe")},
+            duration_ms=dur_ms,
+        )
+
+
+GapBacktrackNode = PartGapBacktrackNode

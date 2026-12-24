@@ -22,6 +22,9 @@ from dag_nodes.map_position_verify_node import MapPositionVerifyNode
 from dag_nodes.init_end_node import InitEndNode
 from dag_nodes.reset_home_node import ResetHomeNode
 from dag_nodes.frame_acquire_node import FrameAcquireNode
+from dag_nodes.part_gutter_align_node import PartGutterAlignNode
+from dag_nodes.part_wrap_align_node import PartWrapAlignNode
+from dag_nodes.part_gap_backtrack_node import PartGapBacktrackNode, GapBacktrackNode
 from dag_nodes.local_ai_ocr_node import LocalAiOcrNode
 from dag_nodes.frame_ocr_node import FrameOcrNode, GutterOcrNode
 from dag_nodes.arrow_down_node import ArrowDownPagerNode, ArrowDownNode
@@ -55,6 +58,10 @@ __all__ = [
     "InitEndNode",
     "ResetHomeNode",
     "FrameAcquireNode",
+    "PartGutterAlignNode",
+    "PartWrapAlignNode",
+    "PartGapBacktrackNode",
+    "GapBacktrackNode",
     "LocalAiOcrNode",
     "FrameOcrNode",
     "GutterOcrNode",

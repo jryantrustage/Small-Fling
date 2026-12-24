@@ -1,42 +1,41 @@
-、markdown
 I'll start by reading the tagged prompt file and checking the current workspace and recentsession history to see what we are retrying.
 
 Read
-Completed with input:
-"path": "c:\\Users\\jrz3108\\0neDrive - TruStagel\Markdownsl\Internal open sourcellAnalyzerllprompts for exceptions root cause and buildability api contracts.md"
+Completed with input: {
+"path": "c:l\Userslljrz3108\\0neDrive - Trustagel\Markdowns\\Internal open sourcellAnalyzerllprompts for exceptions root cause and buildability api contracts.md"
 
 
 Read
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer"
+   "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer"
 
 
 session_store_sql
 Completed with input: {
-   "description": "Check recent Analyzer sessions",
+  "description": "Check recent Analyzer sessions",
 "query": "SELECT id, cwd, summary, created_at, updated_at FROM sessions WHERE created_at >=now() - INTERVAL '7 days' ORDER BY updated_at DESC LIMIT 1O"
 
 
 session_store_sql
 Completed with input: {
-   "description": "Check local recent sessions",
+  "description": "Check local recent sessions",
 "query": "SELECT id, cwd, summary, created_at, updated_at FROM sessions ORDER BY updated_atDESC LIMIT 10",
   "source": "local"
 
 
 Read
 Completed with input: {
-   "path": "c:llUserslljrz3108\lOneDrive - Trustagel\Markdowns\\Internal open sourcel\Analyzer"
-}
-
-Read
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lsrc"
+   "path": "c:\\Users\\jrz3108lloneDrive - TruStagel\Markdowns\llInternal open sourcel\Analyzer"
 
 
 Read
 Completed with input: {
-   "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\\server"
+  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\src"
+
+
+Read
+Completed with input: {
+  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server"
 
 
 Read
@@ -49,7 +48,7 @@ I found the prompt instructions and a matching screenshot ('Screenshot 2026-12-2
 Read
 Completed with input: {
 "path": "c:\\Users\\jrz3108\\0neDrive - TruStagel\Markdownsl\Internal open sourcel\Analyzerl1Screenshot 2026-12-23 103705.png"
-
+}
 
 Search for '(?i)(compilability|token slicer|selected dependencies|stitched)'
 
@@ -57,39 +56,39 @@ Search for '(?i)(compilability|slicer|stitched|sandbox|exclusion/verif)'
 
 Read
 Completed with input: {
-   "path": "C:\\DevAnalysis\linternal-open-sourcellAnalyzer\lworkers"
-}
+   "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lworkers"
+
 
 Read
 Completed with input: {
-   "path": "C:\\DevAnalysisl\internal-open-source\\Analyzer\\markdowns\\DevCode"
+   "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\markdowns\\DevCode"
 
 
 I've analyzed the screenshot showing the 4-stage AsT Validation DAG, the purple Token Slicerquick-launch button, the '77 / 436 checked' count, and the 'Auto-Selected Dependency (AsT / Ts /package.json) 76 files' banner. Next, I'll inspect the component, store, slicer, and scan/verifier implementations to trace both workflows in detail.
 
 Read
 Completed with input: {
-"path": "C:I\DevAnalysis\\internal-open-source\\Analyzer\\srcllcomponents"
+'path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\src\\components"
 
 
 Read
 Completed with input: {
-   "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\lsrcllstore"
+"path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzer\lsrc\l\store"
+}
+
+Read
+Completed with input: {
+   "path": "C:\\DevAnalysis\\internal-open-sourcellAnalyzer\lserverllslicer"
 
 
 Read
 Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\\slicer"
-
-
-Read
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\.gitignore"
-
+   "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\.gitignore"
+}
 
 Read
 Completed with input: {
-   "path": "c:l\Usersl\jrz3108\\oneDrive - TruStagel\Markdowns\\Internal open source"
+  "path": "c:\llUsers\ljrz3108\l0neDrive - TruStagel\MarkdownsllInternal open source"
 
 
 Read , lines 1 to 250
@@ -103,7 +102,7 @@ Completed with input: {
 
 Read , lines 1 to 250
 Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzerllsrcllcomponentsl\MicroDagPipeline.tsx",
+"path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllsrcllcomponentsl\MicroDagPipeline.tsx",
   "view_range":[
     ;,
 
@@ -112,16 +111,16 @@ Completed with input: {
 
 Read , lines 1 to 250
 Completed with input: {
-   "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzerllsrc\\storellscanstore.tsx",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllsrcllstorellscanstore.tsx",
   "view_range":[
     ;,
     250
   ]
-}
+
 
 Read , lines 1 to 200
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllserverllslicer\\tourBridge.ts",
+  "path": "C:\\DevAnalysisl\linternal-open-sourcel\Analyzer\lserverllslicer\\tourBridge.ts",
   "view_range":[
     ;,
     200
@@ -130,10 +129,10 @@ Completed with input: {
 
 Read
 Completed with input: {
-  "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrc\lcomponents\\slicer"
+   "path": "C:\\DevAnalysis\\internal-open-sourcellAnalyzer\lsrc\\components\\slicer"
 
 
-Read  lines 251 to 600
+Read , lines 251 to 600
 Completed with input: {
 "path": "C:\\DevAnalysisllinternal-open-sourcelAnalyzerllsrcllcomponents\lAstValidationDagPipeline.tsx",
   "view_range":[
@@ -144,7 +143,7 @@ Completed with input: {
 
 Read , lines 1 to 260
 Completed with input: {
-"path": "C:\\DevAnalysisllinternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
+"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
   "view_range":[
     ;,
     260
@@ -158,20 +157,20 @@ Completed with input: {
     261,
     520
   ]
-}
+
 
 Read , lines 1 to 260
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lsrcllstorelluseAppstore.tsx",
+  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllsrc\llstorelluseAppstore.tsx",
   "view_range":[
     ;,
-260
+    260
   ]
 
 
 Read , lines 1 to 200
-Completed with input: {
-"path": "C:I\DevAnalysis\\internal-open-sourcelAnalyzer\lsrcllcomponents\lScanTable.tsx"
+Completed with input:
+  "path": "C:\\DevAnalysis\\internal-open-sourcellAnalyzer\lsrcllcomponentsllScanTable.tsx",
   "view_range":[
     ;,
     200
@@ -182,26 +181,26 @@ I've traced how 'AstValidationDagPipeline' launches 'ContextTokenslicerModal' ('
 
 Read , lines 521 to 820
 Completed with input: {
-"path": "C:\\DevAnalysisllinternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
+"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
   "view_range":[
     521,
     820
   ]
 
 
-Read , lines 821 to 1150
+Read , 1ines 821 to 1150
 Completed with input: {
-"path": "C:\\DevAnalysisllinternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
+"path": "C:\\DevAnalysis\linternal-open-sourcelAnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
   "view_range":[
     821,
     1150
   ]
 
 
-Read  lines 1 to 160
-Completed with input:
-  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\srcllfeaturesllcopilot-
-guidellCopilotStudioDrawer.tsx",
+Read , lines 1 to 160
+Completed with input: {
+"path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrc\\featuresllcopilot-guidellCopilotStudioDrawer.tsx",
+  "view_range":[
     ;,
     160
   ]
@@ -209,7 +208,7 @@ guidellCopilotStudioDrawer.tsx",
 
 Read , lines 1 to 260
 Completed with input: {
-   "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzerllserverllslicerllorchestrator.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lserverllslicer\lorchestrator.ts",
   "view_range":[
     ;,
     260
@@ -223,7 +222,7 @@ Completed with input: {
     261,
     520
   ]
-
+}
 
 Read , lines 1151 to 1650
 Completed with input: {
@@ -232,7 +231,7 @@ Completed with input: {
     1151.
     1650
   ]
-}
+
 
 Read , lines 1 to 260
 Completed with input: {
@@ -245,7 +244,7 @@ Completed with input: {
 
 Read , lines 1 to 240
 Completed with input: {
-  "path": "C:\\DevAnalysisl\linternal-open-sourcel\Analyzer\lserverllslicer\\pathwayResolver.ts",
+  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\\slicer\\pathwayResolver.ts",
   "view_range":[
     ;,
     240
@@ -263,18 +262,18 @@ Completed with input: {
 
 Read , lines 500 to 660
 Completed with input: {
-  "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrc\lcomponents\\ScanTable.tsx",
-"view_range":
-    500,
+  "path": "C:\\DevAnalysisl\internal-open-sourcellAnalyzer\\srcl\componentsllScanTable.tsx",
+  "view_range":[
+500,
     660
-  ]
-}
+
+
 
 I've examined 'ContextTokenslicerModal.tsx', 'CrossStackContractCanvas.tsx', 'pathwayResolver.ts', and 'crossProjectCorrelator.ts'. Next, I'll inspect how 'ScanTable','ScansAndFilterSidebar', and 'useAppStore' manage AsT-selected dependencies, and then examinethe scan exclusion, sandbox build, and compilation verification pipeline ('verifier.ts','utils.ts','db.ts','pipelineEngine.ts').
 
 Read , lines 661 to 860
 Completed with input: {
-   "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lsrc\\components\\ScanTable.tsx",
+  "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrc\lcomponents\\ScanTable.tsx",
   "view_range":[
     661,
     860
@@ -289,12 +288,12 @@ Completed with input: {
   "view_range":[
     ;,
     220
-  ]
+
 
 
 Read , lines 1 to 260
 Completed with input: {
-   "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllverifier.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserver\lverifier.ts",
   "view_range":[
     ;,
     260
@@ -303,16 +302,16 @@ Completed with input: {
 
 Read , lines 1 to 260
 Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\src\lutils\\pipelineEngine.ts",
+  "path": "C:\\DevAnalysisl\linternal-open-sourcel\Analyzer\lsrcllutils\\pipelineEngine.ts",
   "view_range":[
     ;,
     260
-  ]
 
+}
 
 Read , lines 861 to 980
 Completed with input: {
-   "path": "C:\\DevAnalysis\linternal-open-sourcellAnalyzer\lsrcllcomponentsllScanTable.tsx",
+  "path": "C:\\DevAnalysis\\internal-open-sourcellAnalyzer\lsrcllcomponentsllScanTable.tsx",
   "view_range":[
     861,
     980
@@ -330,12 +329,12 @@ Completed with input: {
 
 Read , lines 1 to 260
 Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\lutils.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllutils.ts",
   "view_range":[
     ;,
     260
   ]
-}
+
 
 Read , lines 1 to 220
 Completed with input: {
@@ -344,9 +343,9 @@ Completed with input: {
     ;,
     220
   ]
+}
 
-
-4911 Read , lines 261 to 520
+Read , lines 261 to 520
 Completed with input: {
   "path": "C:\\DevAnalysisl\linternal-open-sourcel\Analyzer\lsrcllutils\\pipelineEngine.ts",
 "view_range":[
@@ -359,54 +358,54 @@ I've reviewed 'ScanTable', 'verifier.ts', 'db.ts', and Steps 1-3 of 'pipelineEng
 
 Read , lines 521 to 700
 Completed with input: {
-   "path": "C:\\DevAnalysis\linternal-open-sourcellAnalyzer\lsrcllutilsl\pipelineEngine.ts",
+   "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrcllutilsllpipelineEngine.ts",
   "view_range":[
     521,
     700
   ]
-
+}
 
 Read , lines 261 to 600
 Completed with input: {
-   "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\lutils.ts",
+  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\lutils.ts",
 "view_range":[
 261,
     600
-  ]
+
 
 
 Read , lines 651 to 1000
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllserverllverifier.ts",
+   "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\lverifier.ts",
   "view_range":[
-    651,
+    651.
     1000
   ]
 
 
 Read , lines 1 to 260
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllserverllindex.ts",
+  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\lserver\llindex.ts",
   "view_range":[
     ;,
-260
+    260
   ]
 
 
-Search for 'AstValidationDagPipeline|MicroDagPipeline'
+Search for 'AstValidationDagPipelineIMicroDagPipeline
 
 Read , lines 200 to 450
 Completed with input: {
-  "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrc\lcomponents\\TreeView.tsx",
+  "path": "C:\\DevAnalysisl\internal-open-sourcellAnalyzer\\srcllcomponents\llTreeView.tsx",
   "view_range":[
-200,
+    200,
     450
   ]
-
+}
 
 Read , lines 601 to 960
 Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\lutils.ts",
+  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\serverllutils.ts",
   "view_range":[
     601,
 960
@@ -415,7 +414,7 @@ Completed with input: {
 
 Read , lines 550 to 920
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lserverllindex.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzer\lserver\lindex.ts",
   "view_range":[
     550,
     920
@@ -433,14 +432,14 @@ Completed with input: {
 
 Read
 Completed with input: {
-   "path": "C:l\DevAnalysis\linternal-open-sourcel\Analyzer\\scans"
+  "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lscans"
 
 
 I've traced ‘CopilotstudioDrawer'('analyzer:slicer-command'),‘iterateScan'/'buildScanRootHeader'(which embeds ‘ProjectPath',‘RepoRoot',and ‘GitDir' in '<Root>'), and'cleanAndValidateAstSelection'. Next, I'll check 'TreeView.tsx', the route handlers in'server/index.ts', 'slotProcessManager' in 'server/utils.ts', and 'scans/DevCode' to completethe architectural picture.
 
 Read , lines 550 to 760
-Completed with input: +
-  "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrcllcomponentsllTreeView.tsx",
+Completed with input: {
+  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\src\\components\lTreeView.tsx",
   "view_range":[
     550,
     760
@@ -451,7 +450,7 @@ Search for ^'(GETIPOSTIDELETE|PUT) /api/
 
 Read , lines 961 to 1320
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzer\lserver\lutils.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllutils.ts",
   "view_range":[
     961,
     1320
@@ -460,15 +459,15 @@ Completed with input: {
 
 Read
 Completed with input: {
-  "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\\scans\\DevCode"
+   "path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzer\\scans\\DevCode"
 
 
-Search for 'parseScanXml|ProjectPathlprojectPathjensureFilteredEntrypointShims|runLoopbac...'
+Search for 'parseScanXmljProjectPathlprojectPath|ensureFilteredEntrypointShims|runLoopbac...'
 
 Read , lines 1 to 90
 Completed with input: {
 "path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzerllscansl\DevCodel\DIxUI_impact_skipped.log",
-"view_range": [
+  "view_range":[
 
     90
 
@@ -476,10 +475,10 @@ Completed with input: {
 
 Read , lines 1 to 25
 Completed with input: {
-  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\scans\\DevCode\\DIxUI_impact.xml",
+   "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\lscans\\DevCodel\DIxUI_impact.xml",
   "view_range":[
     ;,
-25
+    25
   ]
 }
 
@@ -490,11 +489,11 @@ Completed with input: {
     ;,
     80
   ]
-
+}
 
 Read , lines 1340 to 1620
 Completed with input: {
-   "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\serverllindex.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllindex.ts",
   "view_range":[
     1340.
     1620
@@ -505,14 +504,14 @@ Read , lines 1621 to 1920
 Completed with input: {
   "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllindex.ts",
   "view_range":[
-    1621.
+    1621,
     1920
   ]
-}
+
 
 I discovered companion *_skipped.log' artifacts alongside the scans in 'scans/DevCode/' (forexample,'DIxuI_impact_skipped.log' shows rules excluding 'src/vite-env.d.ts','public/','.npmrc', 'package-lock.json', etc. from 'C:\DevCode\DIxuI'). Next, I'll inspect the rest of'DIxuI_impact_skipped.log','server/techstack.ts', and the /api/scan/generate','/api/vfs/*',and ‘/api/slicer/*' handlers in 'server/index.ts'.
 
-Read , 1ines 91 to 260
+Read , lines 91 to 260
 Completed with input: {
 "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\\scans\\DevCode\\DIxUI_impact_skipped.log",
   "view_range":[
@@ -521,18 +520,18 @@ Completed with input: {
   ]
 
 
-F Read , lines 1 to 180
+Read , lines 1 to 180
 Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\ltechstack.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllserverlltechstack.ts",
   "view_range":[
-
+    ;,
     180
   ]
-
+}
 
 Read , lines 1921 to 2220
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lserverllindex.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzer\lserver\lindex.ts",
   "view_range":[
     1921,
     2220
@@ -541,16 +540,16 @@ Completed with input: {
 
 Read , lines 2221 to 2520
 Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllindex.ts",
+  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\serverllindex.ts",
   "view_range":[
     2221,
     2520
   ]
-
+}
 
 Read , lines 2750 to 3050
 Completed with input: {
-   "path": "C:\\DevAnalysisl\internal-open-sourcellAnalyzer\lserver\lindex.ts",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzer\lserver\lindex.ts",
   "view_range":[
     2750,
     3050
@@ -559,7 +558,7 @@ Completed with input: {
 
 Read , lines 3200 to 3600
 Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\serverllindex.ts",
+"path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\lserverllindex.ts"
   "view_range":[
     3200,
     3600
@@ -568,8 +567,8 @@ Completed with input: {
 
 Read , lines 1350 to 1620
 Completed with input: {
-"path": "C:l\DevAnalysisl\internal-open-sourcel\Analyzer\lserver\lplatform.ts"
-  "view_range":[
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllplatform.ts",
+"view_range":
     1350.
 1620
   ]
@@ -587,10 +586,10 @@ Completed with input: {
 I've reviewed 'techstack.ts', 'DIxuI_impact_skipped.log', 'TreeView.tsx', and the scan/VFsroutes. Next, I'll check the '/api/slicer/*' endpoints at the bottom of 'server/index.ts' andsymbol ID formatting in 'tsNodeAdapter.ts' before synthesizing both prompt documents.
 
 Read , lines 4000 to 4450
-Completed with input:
+Completed with input: {
   "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllindex.ts",
   "view_range":[
-    4000.
+    4000,
     4450
   ]
 
@@ -606,16 +605,16 @@ Completed with input: {
 
 Read , lines 1 to 100
 Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzerl\run-tests.mjs",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzer\\run-tests.mjs",
   "view_range":[
     ;,
-100
+    100
   ]
 
 
 Read , lines 1 to 100
 Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\package.json",
+  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllpackage.json",
   "view_range":[
     ;,
     100
@@ -624,7 +623,7 @@ Completed with input: {
 
 Read
 Completed with input: {
-  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\le2e"
+  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\e2e"
 
 
 Ran terminal command: Test-Path 'C:\prompts'; Test-Path 'C:\DevAnalysis\internal-open-source\Analyzer\prompts'; Test-Path 'c:\Users\jrz31o8\oneDrive - Trustage\Markdowns\prompts'
@@ -636,11 +635,11 @@ Completed with input: {
     241,
     500
   ]
-}
+
 
 Read , lines 501 to 760
 Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllserverllslicerllcorrelatorllcrossProjectCorrelator.ts",
+"path": "C:\\DevAnalysisllinternal-open-sourcel\AnalyzerllserverllslicerllcorrelatorllcrossProjectCorrelator.ts",
   "view_range":[
     501,
     760
@@ -657,18 +656,18 @@ Create
 
 Ran terminal command: git --no-pager status --short 'C:\DevAnalysislinternal-open-source\Analyzer\prompts'
 
-Added 2 artifacts or references
+8o2 Added 2 artifacts or references
 Completed with input: {
-"items":[
+  "items":[
     {
       "isArtifact": true,
       "label": "compilability-token-slicer.md",
       "type": "file",
 "uri": "file:///C:/DevAnalysis/internal-open-source/Analyzer/prompts/compilability-token-slicer.md"
-    },
+
     {
       "isArtifact": true,
-"label": "trace-build-failure-original-root-cause-exclusions.md",
+      "label": "trace-build-failure-original-root-cause-exclusions.md",
 "type": "file"
 "uri": "file:///C:/DevAnalysis/internal-open-source/Analyzer/prompts/trace-build-failure-original-root-cause-exclusions.md"
 
@@ -680,13 +679,13 @@ Completed with input: {
 1. 'compilability-token-slicer.md'
 2. 'trace-build-failure-original-root-cause-exclusions.md'
 
-
+---
 
 ### Summary of Key Codebase Findings Captured in Each Prompt
 
-#### 1. Compilability Token Slicer Selection & Stitched API Contracts ('compilability-token-slicer.md')
+#### 1. Compilability Token slicer Selection & Stitched API Contracts ('compilability-token-slicer.md')
 - **Quick-Launch Selection Handoff**: Clicking 'dag-open-slicer-btn' in'AstValidationDagPipeline' currently only toggles 'isContextslicerModalopen' in'useAppstore.tsx' without passing 'selectedFileIds','pinnedFileIds', or'autoSelectedDependencyIds'.
-- **'clear Orange Flags (Keep Checked)' Preservation**: In 'ScanTable', 'clearDependencyFlags(false)' empties 'autoSelectedDependencyIds’ while keeping all fileschecked in 'selectedFileIds' and retaining 'astValidationResult.autoSelectedFileIds' - thechecked in 'selectedFileIds' and retaining 'astValidationResult.autoSelectedFileIds' - theprompt specifies recovering both seed and DAG-dependency provenance across both states.
+- **'Clear Orange Flags (Keep Checked)' Preservation**: In 'ScanTable', 'clearDependencyFlags(false)' empties 'autoSelectedDependencyIds' while keeping all fileschecked in 'selectedFileIds' and retaining 'astValidationResult.autoSelectedFileIds' - theprompt specifies recovering both seed and DAG-dependency provenance across both states.
 - **Intra-Project Alias Resolution**: Aligns 'cleanAndValidateAstSelection' in 'verifier.ts'with 'tsconfig.json' 'baseUrl'/'paths' and 'src/'-rooted module resolution (matching'tsNodeAdapter.ts') so service/API-client modules (e.g., ‘api/InsuranceAppService') are includedin DAG-selected dependencies.
 - **Automatic Seed Checking & Stitched Contract Determination**: Pre-checks UsG-IR symbolsbelonging to the checked table + DAG dependency files in 'ContextTokenslicerModal' and'CrossstackContractCanvas', extends '/api/slicer/correlate' in 'index.ts' to support sibling'.xml' scans in ‘scans/' alongside '_map.md' bundles in ‘markdowns/', auto-correlates unmatchedconsumer facade/HTT calls via ‘correlateCrossProjectWorkspace', and automatically executesslice planning so 'stitchedContracts' render immediately.
 

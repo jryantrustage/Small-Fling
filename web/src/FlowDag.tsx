@@ -96,12 +96,13 @@ const RIBBON_STEPS: RibbonStepConfig[] = [
   // G2 · Initialize Part (steps 1..2 scoped to G2)
   { id: 'init_end', stepNum: 1, stepBadge: '1', label: '1. Calibrate EOF', compactLabel: 'Calibrate EOF', groupCode: 'G2' },
   { id: 'reset_home', stepNum: 2, stepBadge: '2', label: '2. Flip to Home', compactLabel: 'Flip Home', groupCode: 'G2' },
-  // G3 · Capture & Align — Decoupled High-Speed Image Capture & Alignment (steps 1..5 scoped to G3)
+  // G3 · Capture & Align — Decoupled High-Speed Image Capture & Zero-Skip Alignment (steps 1..6 scoped to G3)
   { id: 'frame_acquire', stepNum: 1, stepBadge: '1', label: '1. Image Capture', compactLabel: 'Image Capture', groupCode: 'G3' },
   { id: 'part_gutter_align', stepNum: 2, stepBadge: '2', label: '2. Gutter Alignment', compactLabel: 'Gutter Align', groupCode: 'G3' },
   { id: 'part_wrap_align', stepNum: 3, stepBadge: '3', label: '3. Word-Wrap Alignment', compactLabel: 'Wrap Align', groupCode: 'G3' },
-  { id: 'arrow_down', stepNum: 4, stepBadge: '4', label: '4. Flip Page', compactLabel: 'Flip Page', groupCode: 'G3' },
-  { id: 'verification_trigger', stepNum: 5, stepBadge: '5', label: '5. Verify Gate', compactLabel: '0-Gap Gate', groupCode: 'G3' },
+  { id: 'part_gap_backtrack', stepNum: 4, stepBadge: '4', label: '4. Gap Backtrack', compactLabel: 'Gap Backtrack', groupCode: 'G3' },
+  { id: 'arrow_down', stepNum: 5, stepBadge: '5', label: '5. Flip Page', compactLabel: 'Flip Page', groupCode: 'G3' },
+  { id: 'verification_trigger', stepNum: 6, stepBadge: '6', label: '6. Verify Gate', compactLabel: '0-Gap Gate', groupCode: 'G3' },
   // G4 · OCR & Reproduce — Decoupled Parallel OCR, Verify & Stitch (steps 1..5 scoped to G4)
   { id: 'batch_frames_ocr', stepNum: 1, stepBadge: '1', label: '1. OCR Scan', compactLabel: 'OCR Scan', groupCode: 'G4' },
   { id: 'local_ai_ocr', stepNum: 2, stepBadge: '2', label: '2. AI OCR', compactLabel: 'AI OCR', groupCode: 'G4' },
@@ -717,7 +718,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const isG3Active =
     runningPhase === 'G3' ||
     Boolean(loopDiag?.loop_running) ||
-    ['frame_acquire', 'part_gutter_align', 'part_wrap_align', 'arrow_down', 'verification_trigger'].some(
+    ['frame_acquire', 'part_gutter_align', 'part_wrap_align', 'part_gap_backtrack', 'arrow_down', 'verification_trigger'].some(
       (id) => getStepStatus(id).isRunning || getStepStatus(id).isActive
     );
   const isG2Active =
