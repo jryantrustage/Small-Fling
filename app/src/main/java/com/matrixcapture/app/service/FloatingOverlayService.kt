@@ -5,6 +5,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.IBinder
@@ -18,22 +19,30 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -42,9 +51,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.ComposeView
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -58,10 +70,12 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.matrixcapture.app.MatrixCaptureApp
+import com.matrixcapture.app.monitor.CapturedFramePreview
 import com.matrixcapture.app.monitor.DagGroupStatus
 import com.matrixcapture.app.monitor.MobileDashboardSnapshot
 import com.matrixcapture.app.monitor.MonitorEventStore
 import com.matrixcapture.app.monitor.MonitorTab
+import com.matrixcapture.app.monitor.RecentCapturesSnapshot
 import com.matrixcapture.app.monitor.SmallFlingApiClient
 import com.matrixcapture.app.network.FrameUploadClient
 import com.matrixcapture.app.ui.MainActivity
@@ -70,6 +84,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.math.abs
 
 private object HudPalette {
     val BgCard = Color(0xFF0A0F18)
@@ -132,6 +147,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         val resolutionBannerUntilMs: Long = 0L,
         val delaySeconds: Int = 0,
         val mapSummary: String = "",
+        val textCaptureStatus: String = "idle",
+        val textCaptureSummary: String = "",
         val updatedAtMs: Long = 0L
     )
 
@@ -141,6 +158,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var pollJob: Job? = null
+    private var hudCapturesPollJob: Job? = null
     private val apiClient = SmallFlingApiClient()
 
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -156,8 +174,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         runCatching {
             val notif = NotificationCompat.Builder(this, MatrixCaptureApp.CHANNEL_ID_RECORDER)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("Small-Fling Floating HUD Active")
-                .setContentText("Live session, map/part line, file type & stall telemetry")
+                .setContentTitle("Small Fling Monitor HUD Active")
+                .setContentText("Live session, text capture integrity, PageFlow captures & stall HUD")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
                 .build()
@@ -234,6 +252,35 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         }
     }
 
+    private fun setHudCapturesDrawerOpen(open: Boolean) {
+        hudCapturesOpen.value = open
+        if (!open) {
+            hudCapturesPollJob?.cancel()
+            hudCapturesPollJob = null
+            isLoadingHudCaptures.value = false
+            return
+        }
+        if (hudCapturesPollJob?.isActive == true) return
+        hudCapturesPollJob = serviceScope.launch {
+            while (isActive) {
+                fetchHudCapturesOnce()
+                delay(5_500L)
+            }
+        }
+    }
+
+    private suspend fun fetchHudCapturesOnce() {
+        isLoadingHudCaptures.value = true
+        val reqSid = selectedHudSessionId.value ?: liveDashboard.value?.selectedSessionId
+        apiClient.fetchRecentCaptures(reqSid, limit = 15).onSuccess { res ->
+            hudCapturesBaseUrl.value = res.baseUrl
+            hudRecentCaptures.value = res.snapshot
+            isLoadingHudCaptures.value = false
+        }.onFailure {
+            isLoadingHudCaptures.value = false
+        }
+    }
+
     @SuppressLint("RtlHardcoded")
     private fun initOverlayView() {
         val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -268,17 +315,32 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
                     },
                     onCycleSession = { nextSid ->
                         selectedHudSessionId.value = nextSid
+                        hudRecentCaptures.value = RecentCapturesSnapshot(sessionId = nextSid)
                         serviceScope.launch {
                             apiClient.fetchMobileDashboard(nextSid).onSuccess {
                                 liveDashboard.value = it.snapshot
                                 isBackendOnline.value = true
                             }
+                            if (hudCapturesOpen.value) {
+                                fetchHudCapturesOnce()
+                            }
                         }
                     },
-                    onOpenApp = { sid, openAlerts ->
+                    onToggleHudCaptures = { nextOpen ->
+                        setHudCapturesDrawerOpen(nextOpen)
+                    },
+                    onRefreshHudCaptures = {
+                        serviceScope.launch { fetchHudCapturesOnce() }
+                    },
+                    getCachedBitmap = { key -> apiClient.getCachedFrameBitmap(key, fullRes = false) },
+                    loadBitmap = { url, key ->
+                        val base = hudCapturesBaseUrl.value.ifBlank { apiClient.activeBaseUrl }
+                        apiClient.fetchFrameBitmap(base, url, key, fullRes = false)
+                    },
+                    onOpenApp = { sid, tab ->
                         val openIntent = Intent(this@FloatingOverlayService, MainActivity::class.java).apply {
                             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            putExtra(MainActivity.EXTRA_OPEN_TAB, if (openAlerts) MonitorTab.ALERTS.key else MonitorTab.LIVE.key)
+                            putExtra(MainActivity.EXTRA_OPEN_TAB, tab.key)
                             if (sid.isNotBlank()) putExtra(MainActivity.EXTRA_SESSION_ID, sid)
                         }
                         runCatching { startActivity(openIntent) }
@@ -293,6 +355,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     override fun onDestroy() {
         super.onDestroy()
         releaseWakeLock()
+        hudCapturesPollJob?.cancel()
+        hudCapturesOpen.value = false
         pollJob?.cancel()
         serviceScope.cancel()
         listOf(Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY)
@@ -320,6 +384,10 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         val remoteMonitorState = MutableStateFlow<OverlayMonitorState?>(null)
         val liveDashboard = MutableStateFlow<MobileDashboardSnapshot?>(null)
         val selectedHudSessionId = MutableStateFlow<String?>(null)
+        val hudCapturesOpen = MutableStateFlow(false)
+        val isLoadingHudCaptures = MutableStateFlow(false)
+        val hudCapturesBaseUrl = MutableStateFlow("")
+        val hudRecentCaptures = MutableStateFlow(RecentCapturesSnapshot())
 
         fun updateMonitorState(state: OverlayMonitorState) {
             remoteMonitorState.value = state
@@ -393,12 +461,19 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
 private fun RefinedStatusHudCard(
     onDrag: (Float, Float) -> Unit,
     onCycleSession: (String) -> Unit,
-    onOpenApp: (String, Boolean) -> Unit,
+    onToggleHudCaptures: (Boolean) -> Unit,
+    onRefreshHudCaptures: () -> Unit,
+    getCachedBitmap: (String) -> Bitmap?,
+    loadBitmap: suspend (String, String) -> Bitmap?,
+    onOpenApp: (String, MonitorTab) -> Unit,
     onClose: () -> Unit
 ) {
     val dash by FloatingOverlayService.liveDashboard.collectAsState()
     val pushed by FloatingOverlayService.remoteMonitorState.collectAsState()
     val isOnline by FloatingOverlayService.isBackendOnline.collectAsState()
+    val capturesOpen by FloatingOverlayService.hudCapturesOpen.collectAsState()
+    val loadingCaptures by FloatingOverlayService.isLoadingHudCaptures.collectAsState()
+    val recentCaptures by FloatingOverlayService.hudRecentCaptures.collectAsState()
     var expanded by remember { mutableStateOf(false) }
     var nowClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -446,7 +521,7 @@ private fun RefinedStatusHudCard(
     }
     val projectName = sel?.projectName?.takeIf { it.isNotBlank() }
         ?: pushed?.projectName?.takeIf { it.isNotBlank() }
-        ?: "Small-Fling"
+        ?: "Small Fling Monitor"
     val partLabel = sel?.partLabel?.takeIf { it.isNotBlank() }
         ?: pushed?.partLabel?.takeIf { it.isNotBlank() }
         ?: ""
@@ -510,6 +585,20 @@ private fun RefinedStatusHudCard(
         ?: pushed?.resolutionBanner?.takeIf { it.isNotBlank() && (pushed?.resolutionBannerUntilMs ?: 0L) > nowClockMs }
         ?: ""
 
+    val textHealth = when {
+        capturesOpen && recentCaptures.textCaptureHealth.framesChecked > 0 -> recentCaptures.textCaptureHealth
+        sel?.textCaptureHealth != null && (sel.textCaptureHealth.framesChecked > 0 || sel.textCaptureHealth.status != "idle") -> sel.textCaptureHealth
+        else -> null
+    }
+    val textCapStatus = textHealth?.status?.takeIf { it.isNotBlank() && it != "idle" }
+        ?: pushed?.textCaptureStatus?.takeIf { it.isNotBlank() && it != "idle" }
+        ?: "idle"
+    val textCapSummary = textHealth?.summary?.takeIf { it.isNotBlank() }
+        ?: pushed?.textCaptureSummary?.takeIf { it.isNotBlank() }
+        ?: ""
+    val textNotCapturing = textCapStatus == "not_capturing"
+    val hudAlertActive = isStalled || textNotCapturing
+
     val flashTransition = rememberInfiniteTransition(label = "hudStallFlash")
     val flashBorderColor by flashTransition.animateColor(
         initialValue = HudPalette.FlashRedBright,
@@ -525,28 +614,28 @@ private fun RefinedStatusHudCard(
     )
 
     val accent = when {
-        isStalled -> flashBorderColor
+        hudAlertActive -> flashBorderColor
         activityKind in setOf("MAP_CAPTURE", "MAP_OCR") -> HudPalette.Cyan
         activityKind in setOf("PART_OCR", "PART_STITCH") -> HudPalette.Violet
         isRunning -> HudPalette.Emerald
         statusText == "COMPLETED" -> HudPalette.Sky
         else -> HudPalette.TextMuted
     }
-    val cardBg = if (isStalled) flashCardBg.copy(alpha = 0.96f) else HudPalette.BgCard.copy(alpha = 0.95f)
-    val cardBorder = if (isStalled) flashBorderColor else accent.copy(alpha = 0.52f)
+    val cardBg = if (hudAlertActive) flashCardBg.copy(alpha = 0.96f) else HudPalette.BgCard.copy(alpha = 0.95f)
+    val cardBorder = if (hudAlertActive) flashBorderColor else accent.copy(alpha = 0.52f)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = cardBg),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
-            .widthIn(min = 290.dp, max = 368.dp)
+            .widthIn(min = 296.dp, max = 374.dp)
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
                     onDrag(dragAmount.x, dragAmount.y)
                 }
             }
-            .border(if (isStalled) 2.dp else 1.dp, cardBorder, RoundedCornerShape(16.dp))
+            .border(if (hudAlertActive) 2.dp else 1.dp, cardBorder, RoundedCornerShape(16.dp))
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
@@ -624,6 +713,12 @@ private fun RefinedStatusHudCard(
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     HudIconButton(
+                        icon = Icons.Default.PhotoLibrary,
+                        desc = if (capturesOpen) "Hide PageFlow Captures" else "Show PageFlow Captures",
+                        tint = if (capturesOpen) HudPalette.Emerald else HudPalette.Cyan,
+                        onClick = { onToggleHudCaptures(!capturesOpen) }
+                    )
+                    HudIconButton(
                         icon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
                         desc = if (expanded) "Collapse HUD" else "Expand HUD",
                         tint = HudPalette.TextSecondary,
@@ -631,9 +726,16 @@ private fun RefinedStatusHudCard(
                     )
                     HudIconButton(
                         icon = Icons.AutoMirrored.Filled.OpenInNew,
-                        desc = "Open Full Monitor",
+                        desc = "Open Small Fling Monitor",
                         tint = HudPalette.Cyan,
-                        onClick = { onOpenApp(sessionId, isStalled) }
+                        onClick = {
+                            val targetTab = when {
+                                isStalled -> MonitorTab.ALERTS
+                                capturesOpen -> MonitorTab.CAPTURES
+                                else -> MonitorTab.LIVE
+                            }
+                            onOpenApp(sessionId, targetTab)
+                        }
                     )
                     HudIconButton(
                         icon = Icons.Default.Close,
@@ -789,6 +891,55 @@ private fun RefinedStatusHudCard(
                         }
                     }
                 }
+
+                // Compact Text Capture Health Pill Row (Line # + Word-Wrap)
+                if (textCapStatus != "idle") {
+                    val tcColor = when (textCapStatus) {
+                        "not_capturing" -> HudPalette.FlashRedBright
+                        "warning" -> HudPalette.Amber
+                        else -> HudPalette.Emerald
+                    }
+                    val tcPrefix = when (textCapStatus) {
+                        "not_capturing" -> "✖ TEXT NOT CAPTURING"
+                        "warning" -> "⚠ TEXT CHECK"
+                        else -> "✔ TEXT OK"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(tcColor.copy(alpha = if (textNotCapturing) 0.25f else 0.12f))
+                            .border(1.dp, tcColor.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+                            .clickable { onToggleHudCaptures(!capturesOpen) }
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            if (textCapSummary.isNotBlank()) "$tcPrefix · $textCapSummary" else tcPrefix,
+                            color = if (textNotCapturing) Color(0xFFFECACA) else tcColor,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // On-Demand PageFlow Image Captures Strip inside the HUD (polls ONLY while open!)
+            if (capturesOpen) {
+                HudPageFlowCapturesSection(
+                    frames = recentCaptures.frames,
+                    totalFramesCount = recentCaptures.totalFramesCount,
+                    isLoading = loadingCaptures,
+                    getCachedBitmap = getCachedBitmap,
+                    loadBitmap = loadBitmap,
+                    onRefresh = onRefreshHudCaptures,
+                    onOpenFullCaptures = { onOpenApp(sessionId, MonitorTab.CAPTURES) }
+                )
             }
 
             // Expanded Detail Section (Full Path, File Line Offset, Stage Detail, G1..G5 Mini Strip)
@@ -902,6 +1053,7 @@ private fun RefinedStatusHudCard(
             // Flashing Red Stall Banner (always visible when stalled; tap opens Alerts tab!)
             if (isStalled) {
                 val badgeHeader = when (stallSource) {
+                    "text_not_capturing" -> "TEXT NOT CAPTURING"
                     "image_capture" -> "STALL: IMAGE CAPTURE (${delaySec}s)"
                     "data_driven_process" -> "STALL: DAG STEP (${delaySec}s)"
                     "both" -> "STALL: CAPTURE & PROCESS (${delaySec}s)"
@@ -912,7 +1064,7 @@ private fun RefinedStatusHudCard(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .background(flashBorderColor.copy(alpha = 0.92f))
-                        .clickable { onOpenApp(sessionId, true) }
+                        .clickable { onOpenApp(sessionId, MonitorTab.ALERTS) }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -948,6 +1100,259 @@ private fun RefinedStatusHudCard(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HudPageFlowCapturesSection(
+    frames: List<CapturedFramePreview>,
+    totalFramesCount: Int,
+    isLoading: Boolean,
+    getCachedBitmap: (String) -> Bitmap?,
+    loadBitmap: suspend (String, String) -> Bitmap?,
+    onRefresh: () -> Unit,
+    onOpenFullCaptures: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val density = LocalDensity.current.density
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(HudPalette.BgInset)
+            .border(1.dp, HudPalette.Cyan.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                if (frames.isNotEmpty()) "CAPTURES · NEWEST (${frames.size}/$totalFramesCount)" else "CAPTURES · ON-DEMAND",
+                color = HudPalette.Cyan,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    "FULL →",
+                    color = HudPalette.Sky,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clickable { onOpenFullCaptures() }
+                )
+                HudIconButton(
+                    icon = Icons.Default.Refresh,
+                    desc = "Refresh HUD Captures",
+                    tint = HudPalette.Cyan,
+                    onClick = onRefresh
+                )
+            }
+        }
+
+        if (frames.isEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxWidth().height(92.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = HudPalette.Cyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Text(
+                        "No captures yet for this session",
+                        color = HudPalette.TextMuted,
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+        } else {
+            val pagerState = rememberPagerState(initialPage = 0, pageCount = { frames.size })
+            val curIdx = pagerState.currentPage.coerceIn(0, frames.lastIndex)
+            val curFrame = frames[curIdx]
+
+            HorizontalPager(
+                state = pagerState,
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                pageSpacing = 8.dp,
+                beyondViewportPageCount = 1,
+                modifier = Modifier.fillMaxWidth().height(136.dp)
+            ) { page ->
+                val f = frames[page]
+                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                    .coerceIn(-1.4f, 1.4f)
+                val absOff = abs(pageOffset).coerceIn(0f, 1f)
+                val scale = 0.88f + (1f - absOff) * 0.12f
+                val cacheKey = "${f.frameId}_thumb"
+                var bmp by remember(cacheKey) { mutableStateOf(getCachedBitmap(cacheKey)) }
+                val shouldLoad = abs(page - pagerState.currentPage) <= 1
+
+                LaunchedEffect(cacheKey, shouldLoad) {
+                    if (shouldLoad && bmp == null && f.thumbnailUrl.isNotBlank()) {
+                        bmp = loadBitmap(f.thumbnailUrl, cacheKey)
+                    }
+                }
+
+                val stCol = when (f.textCaptureStatus) {
+                    "not_capturing" -> HudPalette.FlashRedBright
+                    "warning" -> HudPalette.Amber
+                    else -> HudPalette.Emerald
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            rotationY = pageOffset * -16f
+                            cameraDistance = 12f * density
+                            alpha = 0.6f + (1f - absOff) * 0.4f
+                        }
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color.Black)
+                        .border(1.dp, stCol.copy(alpha = 0.7f), RoundedCornerShape(8.dp))
+                        .clickable { onOpenFullCaptures() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val loadedBmp = bmp
+                    if (loadedBmp != null) {
+                        Image(
+                            bitmap = loadedBmp.asImageBitmap(),
+                            contentDescription = "HUD Capture Pg ${f.pageIndex}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        CircularProgressIndicator(
+                            color = HudPalette.Cyan,
+                            strokeWidth = 1.5.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    // Top-left Pg + Latest badge
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    ) {
+                        Text(
+                            if (page == 0) "Pg ${f.pageIndex} · LATEST" else "Pg ${f.pageIndex}",
+                            color = if (page == 0) HudPalette.Cyan else HudPalette.TextPrimary,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    // Bottom-left Ln / Wrap stamp
+                    val locLbl = when {
+                        f.isWrapFrame -> f.wrapPlaceStamp.ifBlank { "L${f.wrapParentLine}+PD${f.wrapPdFromParent}" }
+                        f.topLine > 0 -> "Ln ${f.topLine}–${f.bottomLine}"
+                        else -> "NO LN"
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.8f))
+                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    ) {
+                        Text(
+                            locLbl,
+                            color = if (f.isWrapFrame) HudPalette.Violet else HudPalette.TextPrimary,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    // Bottom-right text-capture status pill
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(stCol.copy(alpha = 0.9f))
+                            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                    ) {
+                        Text(
+                            when {
+                                f.textCaptureStatus == "not_capturing" -> "NO TEXT"
+                                f.gapBeforeLines > 0 -> "GAP ${f.gapBeforeLines}L"
+                                f.textCaptureStatus == "warning" -> "CHECK"
+                                else -> "OK"
+                            },
+                            color = if (f.textCaptureStatus == "ok") Color.Black else Color.White,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+
+            // Flip Controls + Current Issue/Time Footnote
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    HudIconButton(
+                        icon = Icons.Default.ChevronLeft,
+                        desc = "Newer Capture",
+                        tint = if (curIdx > 0) HudPalette.TextPrimary else HudPalette.TextMuted.copy(alpha = 0.35f),
+                        onClick = { if (curIdx > 0) scope.launch { pagerState.animateScrollToPage(curIdx - 1) } }
+                    )
+                    Text(
+                        "${curIdx + 1}/${frames.size}",
+                        color = HudPalette.TextSecondary,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    HudIconButton(
+                        icon = Icons.Default.ChevronRight,
+                        desc = "Older Capture",
+                        tint = if (curIdx < frames.lastIndex) HudPalette.TextPrimary else HudPalette.TextMuted.copy(alpha = 0.35f),
+                        onClick = { if (curIdx < frames.lastIndex) scope.launch { pagerState.animateScrollToPage(curIdx + 1) } }
+                    )
+                }
+
+                Text(
+                    curFrame.textCaptureIssue.ifBlank {
+                        "Auto-pauses when closed"
+                    },
+                    color = if (curFrame.textCaptureIssue.isNotBlank()) HudPalette.FlashRedBright else HudPalette.TextMuted,
+                    fontSize = 8.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(start = 6.dp)
+                )
             }
         }
     }

@@ -1,5 +1,8 @@
 package com.matrixcapture.app.monitor
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -16,9 +19,12 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 
 /**
- * Lean real-time HTTP + WebSocket client for the Small-Fling Mobile Companion Monitor.
+ * Lean real-time HTTP + WebSocket client for Small Fling Monitor.
  * Automatically fails over between the discovered LAN host (e.g. http://192.168.86.97:8000)
  * and the ADB reverse tunnel (http://127.0.0.1:8000) with short timeouts so the UI stays crisp.
+ *
+ * Image captures and bitmaps are fetched strictly ON-DEMAND only when the user opens the
+ * Captures PageFlow section (app tab or HUD drawer).
  */
 class SmallFlingApiClient {
     @Volatile
@@ -27,6 +33,11 @@ class SmallFlingApiClient {
 
     data class DashboardFetchResult(
         val snapshot: MobileDashboardSnapshot,
+        val baseUrl: String
+    )
+
+    data class CapturesFetchResult(
+        val snapshot: RecentCapturesSnapshot,
         val baseUrl: String
     )
 
@@ -84,6 +95,109 @@ class SmallFlingApiClient {
             val req = Request.Builder().url("$base/api/health").get().build()
             httpClient.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
+    }
+
+    /**
+     * Fetches the most recent captured frames (newest-first) strictly on demand.
+     * Uses lightweight `/api/monitor/recent-captures` and gracefully falls back on HTTP 404
+     * to `/api/frames?include_boxes=false` with identical client-side line-number + word-wrap
+     * text-capture integrity diagnostics so it works even before a backend restart.
+     */
+    suspend fun fetchRecentCaptures(
+        targetSessionId: String?,
+        limit: Int = 30
+    ): Result<CapturesFetchResult> = withContext(Dispatchers.IO) {
+        val effLimit = limit.coerceIn(1, 60)
+        val effSid = targetSessionId?.trim().takeIf { !it.isNullOrBlank() } ?: "default"
+        val candidates = buildOrderedCandidates()
+        var lastError: Exception = IOException("No reachable Small Fling server")
+
+        for (base in candidates) {
+            try {
+                val url = "$base/api/monitor/recent-captures?target_session_id=" +
+                    "${URLEncoder.encode(effSid, "UTF-8")}&limit=$effLimit"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("X-Small-Fling-Session", effSid)
+                    .get()
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 404) {
+                        val fallback = fetchLegacyFramesFallback(base, effSid, effLimit)
+                        if (fallback != null) {
+                            activeBaseUrl = base
+                            return@withContext Result.success(CapturesFetchResult(fallback, base))
+                        }
+                        lastError = IOException("HTTP 404 from $base")
+                        return@use
+                    }
+                    if (!resp.isSuccessful) {
+                        lastError = IOException("HTTP ${resp.code} from $base")
+                        return@use
+                    }
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) {
+                        lastError = IOException("Empty captures response from $base")
+                        return@use
+                    }
+                    val parsed = parseRecentCapturesSnapshot(body)
+                    activeBaseUrl = base
+                    return@withContext Result.success(CapturesFetchResult(parsed, base))
+                }
+            } catch (ex: Exception) {
+                lastError = ex
+            }
+        }
+        Result.failure(lastError)
+    }
+
+    fun getCachedFrameBitmap(cacheKey: String, fullRes: Boolean = false): Bitmap? {
+        val cache = if (fullRes) fullResBitmapCache else thumbBitmapCache
+        return synchronized(cache) { cache.get(cacheKey) }
+    }
+
+    fun clearBitmapCaches() {
+        synchronized(thumbBitmapCache) { thumbBitmapCache.evictAll() }
+        synchronized(fullResBitmapCache) { fullResBitmapCache.evictAll() }
+    }
+
+    suspend fun fetchFrameBitmap(
+        baseUrl: String,
+        relativeOrFullUrl: String,
+        cacheKey: String,
+        fullRes: Boolean = false
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (relativeOrFullUrl.isBlank()) return@withContext null
+        val cache = if (fullRes) fullResBitmapCache else thumbBitmapCache
+        synchronized(cache) { cache.get(cacheKey) }?.let { return@withContext it }
+
+        val fullUrl = when {
+            relativeOrFullUrl.startsWith("http://") || relativeOrFullUrl.startsWith("https://") -> relativeOrFullUrl
+            else -> {
+                val base = baseUrl.trim().ifBlank { activeBaseUrl.trim() }.trimEnd('/')
+                if (base.isBlank()) return@withContext null
+                val path = if (relativeOrFullUrl.startsWith("/")) relativeOrFullUrl else "/$relativeOrFullUrl"
+                "$base$path"
+            }
+        }
+
+        runCatching {
+            val req = Request.Builder().url(fullUrl).get().build()
+            imageHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use null
+                val bytes = resp.body?.bytes() ?: return@use null
+                if (bytes.isEmpty()) return@use null
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = if (fullRes) Bitmap.Config.ARGB_8888 else Bitmap.Config.RGB_565
+                }
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                if (bmp != null) {
+                    synchronized(cache) { cache.put(cacheKey, bmp) }
+                }
+                bmp
+            }
+        }.getOrNull()
     }
 
     fun connectWebSocket(
@@ -477,10 +591,411 @@ class SmallFlingApiClient {
                 expectedPartLines = mapObj.optInt("expected_part_lines", 0)
             ),
             dagGroups = dagGroups,
+            textCaptureHealth = parseTextCaptureHealth(o.optJSONObject("text_capture_health")),
             mappedFilesTotal = o.optInt("mapped_files_total", mappedFiles.size),
             mappedFiles = mappedFiles
         )
     }
+
+    private fun parseTextCaptureHealth(o: JSONObject?): TextCaptureHealth {
+        if (o == null) return TextCaptureHealth()
+        val overlapRows = if (o.has("wrap_overlap_rows") && !o.isNull("wrap_overlap_rows")) {
+            o.optInt("wrap_overlap_rows")
+        } else {
+            null
+        }
+        return TextCaptureHealth(
+            status = o.optString("status", "idle"),
+            isCapturingText = o.optBoolean("is_capturing_text", true),
+            trackingMode = o.optString("tracking_mode", "idle"),
+            lineTrackingOk = o.optBoolean("line_tracking_ok", true),
+            wrapTrackingOk = o.optBoolean("wrap_tracking_ok", true),
+            issueCode = o.optString("issue_code", "none"),
+            summary = o.optString("summary", ""),
+            gapCount = o.optInt("gap_count", 0),
+            frozenCount = o.optInt("frozen_count", 0),
+            emptyTextCount = o.optInt("empty_text_count", 0),
+            wrapOverlapLossCount = o.optInt("wrap_overlap_loss_count", 0),
+            framesChecked = o.optInt("frames_checked", 0),
+            latestLineRange = o.optString("latest_line_range", ""),
+            wrapPlaceStamp = o.optString("wrap_place_stamp", ""),
+            wrapTopAnchor = o.optString("wrap_top_anchor", ""),
+            wrapBottomAnchor = o.optString("wrap_bottom_anchor", ""),
+            wrapOverlapRows = overlapRows,
+            affectedFrameIds = parseStringList(o.optJSONArray("affected_frame_ids")),
+            latestFrameNotCapturing = o.optBoolean("latest_frame_not_capturing", false)
+        )
+    }
+
+    private fun parseRecentCapturesSnapshot(raw: String): RecentCapturesSnapshot {
+        val root = JSONObject(raw)
+        val arr = root.optJSONArray("frames") ?: JSONArray()
+        val frames = (0 until arr.length()).mapNotNull { i ->
+            val f = arr.optJSONObject(i) ?: return@mapNotNull null
+            val fid = f.optString("frame_id", "")
+            if (fid.isBlank()) return@mapNotNull null
+            val delta = if (f.has("delta_seconds") && !f.isNull("delta_seconds")) f.optDouble("delta_seconds") else null
+            val overlap = if (f.has("wrap_overlap_rows") && !f.isNull("wrap_overlap_rows")) f.optInt("wrap_overlap_rows") else null
+            CapturedFramePreview(
+                frameId = fid,
+                pageIndex = f.optInt("page_index", 0),
+                topLine = f.optInt("top_line", 0),
+                bottomLine = f.optInt("bottom_line", 0),
+                extractedLineCount = f.optInt("extracted_line_count", 0),
+                createdAt = f.optString("created_at", ""),
+                deltaSeconds = delta,
+                status = f.optString("status", "captured"),
+                modelUsed = f.optString("model_used", ""),
+                isMapFrame = f.optBoolean("is_map_frame", false),
+                isWrapFrame = f.optBoolean("is_wrap_frame", false),
+                wrapPlaceStamp = f.optString("wrap_place_stamp", ""),
+                wrapParentLine = f.optInt("wrap_parent_line", 0),
+                wrapPdFromParent = f.optInt("wrap_pd_from_parent", 0),
+                wrapSubpage = f.optInt("wrap_subpage", 0),
+                wrapEstCharStart = f.optInt("wrap_est_char_start", 0),
+                wrapEstCharEnd = f.optInt("wrap_est_char_end", 0),
+                wrapEstTotalChars = f.optInt("wrap_est_total_chars", 0),
+                wrapOverlapRows = overlap,
+                textPreviewTop = f.optString("text_preview_top", ""),
+                textPreviewBottom = f.optString("text_preview_bottom", ""),
+                gapBeforeLines = f.optInt("gap_before_lines", 0),
+                gapFromLine = f.optInt("gap_from_line", 0),
+                gapToLine = f.optInt("gap_to_line", 0),
+                textCaptureStatus = f.optString("text_capture_status", "ok"),
+                textCaptureIssueCode = f.optString("text_capture_issue_code", "none"),
+                textCaptureIssue = f.optString("text_capture_issue", ""),
+                thumbnailUrl = f.optString("thumbnail_url", "/api/frames/$fid/thumbnail?w=640&h=480&q=78&fmt=webp"),
+                imageUrl = f.optString("image_url", "/api/frames/$fid/image")
+            )
+        }
+        return RecentCapturesSnapshot(
+            fetchedAtIso = root.optString("fetched_at_iso", ""),
+            sessionId = root.optString("session_id", "default"),
+            sessionName = root.optString("session_name", "Primary Session"),
+            projectId = root.optString("project_id", ""),
+            projectName = root.optString("project_name", ""),
+            partLabel = root.optString("part_label", ""),
+            partFileName = root.optString("part_file_name", ""),
+            targetTotalLines = root.optInt("target_total_lines", 0),
+            isRunning = root.optBoolean("is_running", false),
+            isMapCaptures = root.optBoolean("is_map_captures", false),
+            totalFramesCount = root.optInt("total_frames_count", frames.size),
+            returnedCount = root.optInt("returned_count", frames.size),
+            newestFrameId = root.optString("newest_frame_id", frames.firstOrNull()?.frameId ?: ""),
+            textCaptureHealth = parseTextCaptureHealth(root.optJSONObject("text_capture_health")),
+            frames = frames
+        )
+    }
+
+    /**
+     * Compatibility fallback when running against an already-running backend that hasn't
+     * restarted yet to expose `/api/monitor/recent-captures`: fetches `/api/frames?include_boxes=false`
+     * and performs the exact same newest-first slicing + line-number & word-wrap text capture checks.
+     */
+    private fun fetchLegacyFramesFallback(
+        base: String,
+        sessionId: String,
+        limit: Int
+    ): RecentCapturesSnapshot? = runCatching {
+        val body = httpClient.newCall(
+            Request.Builder()
+                .url("$base/api/frames?include_boxes=false")
+                .header("X-Small-Fling-Session", sessionId)
+                .get()
+                .build()
+        ).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+        if (body.isBlank()) return@runCatching null
+
+        val arr = JSONArray(body)
+        val rawList = ArrayList<JSONObject>(arr.length())
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { rawList.add(it) }
+        }
+        rawList.sortWith(
+            compareBy<JSONObject>(
+                { val pg = it.optInt("page_index", 0); if (pg > 0) pg else Int.MAX_VALUE },
+                { it.optString("created_at", "") },
+                { it.optInt("top_line", 0) },
+                { it.optString("frame_id", "") }
+            )
+        )
+
+        val totalCount = rawList.size
+        val windowSize = minOf(totalCount, maxOf(limit + 5, 40))
+        val window = if (windowSize > 0) rawList.subList(totalCount - windowSize, totalCount) else emptyList()
+
+        val analyzedChronological = ArrayList<CapturedFramePreview>(window.size)
+        var gapCount = 0
+        var frozenCount = 0
+        var emptyTextCount = 0
+        var wrapOverlapLossCount = 0
+        var lineFramesSeen = 0
+        var wrapFramesSeen = 0
+        var lineIssues = 0
+        var wrapIssues = 0
+        val affectedIds = mutableListOf<String>()
+
+        var prevObj: JSONObject? = null
+        var prevTsMs: Long? = null
+
+        for ((idx, f) in window.withIndex()) {
+            val fid = f.optString("frame_id", "")
+            if (fid.isBlank()) continue
+            val pg = f.optInt("page_index", 0)
+            val topL = f.optInt("top_line", 0)
+            val botL = f.optInt("bottom_line", 0)
+            val extCnt = f.optInt("extracted_line_count", 0)
+            val fStatus = f.optString("status", "captured")
+            val modelUsed = f.optString("model_used", "")
+            val createdAt = f.optString("created_at", "")
+            val wt = f.optJSONObject("wrap_telemetry")
+            val isWrap = (wt?.optBoolean("is_zero_gutter", false) == true) ||
+                f.optBoolean("is_wrapped_continuation", false) ||
+                fid.contains("_wrap", ignoreCase = true) ||
+                (topL > 0 && topL == botL && wt != null && (wt.optInt("pd_from_parent", 0) > 0 || wt.optInt("wrap_subpage", 0) > 0))
+            val vhash = f.optString("viewport_hash", "").ifBlank { wt?.optString("viewport_hash", "").orEmpty() }.trim()
+            val chash = f.optString("content_hash", "").ifBlank { wt?.optString("content_hash", "").orEmpty() }.trim()
+
+            val curTsMs = if (createdAt.isNotBlank()) parseIsoToEpochMs(createdAt) else null
+            val deltaS = if (curTsMs != null && prevTsMs != null) {
+                val diff = (curTsMs - prevTsMs) / 1000.0
+                if (diff in 0.0..86400.0) kotlin.math.round(diff * 10.0) / 10.0 else null
+            } else null
+
+            var frameState = "ok"
+            var issueCode = "none"
+            var issueMsg = ""
+            var gapBefore = 0
+            var gapFrom = 0
+            var gapTo = 0
+
+            val parentLn = wt?.optInt("parent_line", 0)?.takeIf { it > 0 } ?: topL
+            val pdVal = wt?.optInt("pd_from_parent", 0) ?: 0
+            val placeStamp = wt?.optString("place_stamp", "").orEmpty().ifBlank {
+                if (isWrap && parentLn > 0) "L${parentLn}+PD${pdVal}" else ""
+            }
+            val topAnc = wt?.optString("top_text_anchor", "").orEmpty().trim()
+            val botAnc = wt?.optString("bottom_text_anchor", "").orEmpty().trim()
+            val overlapRows = if (wt != null && wt.has("stitch_overlap_rows") && !wt.isNull("stitch_overlap_rows")) {
+                wt.optInt("stitch_overlap_rows")
+            } else null
+
+            if (isWrap) {
+                wrapFramesSeen++
+                val normTop = topAnc.lowercase().replace(Regex("\\s+"), " ")
+                val normBot = botAnc.lowercase().replace(Regex("\\s+"), " ")
+                val visRows = if (wt != null && wt.has("visual_text_lines_count") && !wt.isNull("visual_text_lines_count")) {
+                    wt.optInt("visual_text_lines_count")
+                } else null
+                if ((visRows != null && visRows == 0) || (wt?.optBoolean("is_zero_gutter", false) == true && normTop.isBlank() && normBot.isBlank() && extCnt == 0 && chash.isBlank())) {
+                    frameState = "not_capturing"
+                    issueCode = "wrap_text_empty"
+                    issueMsg = "No word-wrap text captured on ${placeStamp.ifBlank { "WRAP" }} (empty viewport)"
+                    emptyTextCount++
+                    wrapIssues++
+                }
+                if (prevObj != null) {
+                    val pWt = prevObj.optJSONObject("wrap_telemetry")
+                    val pTopL = prevObj.optInt("top_line", 0)
+                    val pBotL = prevObj.optInt("bottom_line", 0)
+                    val pIsWrap = (pWt?.optBoolean("is_zero_gutter", false) == true) ||
+                        prevObj.optString("frame_id", "").contains("_wrap", ignoreCase = true) ||
+                        (pTopL > 0 && pTopL == pBotL && pWt != null)
+                    val pParent = pWt?.optInt("parent_line", 0)?.takeIf { it > 0 } ?: pTopL
+                    if (pIsWrap && pParent == parentLn) {
+                        val pVhash = prevObj.optString("viewport_hash", "").ifBlank { pWt?.optString("viewport_hash", "").orEmpty() }.trim()
+                        val pChash = prevObj.optString("content_hash", "").ifBlank { pWt?.optString("content_hash", "").orEmpty() }.trim()
+                        val pNormTop = pWt?.optString("top_text_anchor", "").orEmpty().trim().lowercase().replace(Regex("\\s+"), " ")
+                        val pNormBot = pWt?.optString("bottom_text_anchor", "").orEmpty().trim().lowercase().replace(Regex("\\s+"), " ")
+                        val sameHash = (vhash.isNotBlank() && pVhash == vhash) || (chash.isNotBlank() && pChash == chash)
+                        val sameAnc = normTop.isNotBlank() && normTop == pNormTop && normBot.isNotBlank() && normBot == pNormBot
+                        if (sameHash || sameAnc) {
+                            frameState = "not_capturing"
+                            issueCode = "wrap_text_frozen"
+                            issueMsg = "Word-wrap text frozen on ${placeStamp.ifBlank { "WRAP" }} (not advancing)"
+                            frozenCount++
+                            wrapIssues++
+                        } else if (frameState == "ok" && (
+                                (wt != null && wt.has("continuity_verified") && !wt.optBoolean("continuity_verified", true)) ||
+                                    (overlapRows == 0 && wt?.optBoolean("anchor_matched", true) == false)
+                                )
+                        ) {
+                            frameState = "warning"
+                            issueCode = "wrap_overlap_lost"
+                            issueMsg = "Word-wrap overlap lost on ${placeStamp.ifBlank { "WRAP" }} (0 matching rows)"
+                            wrapOverlapLossCount++
+                            wrapIssues++
+                        }
+                    }
+                }
+            } else {
+                lineFramesSeen++
+                if (topL <= 0 && botL <= 0) {
+                    frameState = "not_capturing"
+                    issueCode = "missing_gutter_line"
+                    issueMsg = "No gutter line numbers on Pg ${if (pg > 0) pg else idx + 1}"
+                    emptyTextCount++
+                    lineIssues++
+                } else {
+                    val mLow = modelUsed.lowercase()
+                    val ocrRan = fStatus.lowercase() in setOf("processed", "verified") &&
+                        mLow.isNotBlank() && !mLow.contains("deferred") && mLow !in setOf("fast_burst", "fast_capture")
+                    if (ocrRan && extCnt <= 0) {
+                        frameState = "not_capturing"
+                        issueCode = "empty_ocr_text"
+                        issueMsg = "OCR extracted 0 text lines on Ln $topL–$botL"
+                        emptyTextCount++
+                        lineIssues++
+                    }
+                    if (prevObj != null) {
+                        val pWt = prevObj.optJSONObject("wrap_telemetry")
+                        val pTop = prevObj.optInt("top_line", 0)
+                        val pBot = prevObj.optInt("bottom_line", 0)
+                        val pIsWrap = (pWt?.optBoolean("is_zero_gutter", false) == true) || prevObj.optString("frame_id", "").contains("_wrap", ignoreCase = true)
+                        val pEffBot = if (pIsWrap) (pWt?.optInt("parent_line", 0)?.takeIf { it > 0 } ?: pBot.takeIf { it > 0 } ?: pTop) else pBot
+                        if (pEffBot > 0 && topL > pEffBot + 1) {
+                            gapBefore = topL - pEffBot - 1
+                            gapFrom = pEffBot + 1
+                            gapTo = topL - 1
+                            gapCount++
+                            lineIssues++
+                            if (frameState == "ok") {
+                                frameState = "warning"
+                                issueCode = "line_gap"
+                                issueMsg = "Skipped $gapBefore line${if (gapBefore != 1) "s" else ""}: Ln $gapFrom→$gapTo missing"
+                            }
+                        } else if (!pIsWrap && pTop > 0 && pBot > 0 && topL == pTop && botL == pBot) {
+                            val pVhash = prevObj.optString("viewport_hash", "").trim()
+                            val pChash = prevObj.optString("content_hash", "").trim()
+                            val diffHash = (vhash.isNotBlank() && pVhash.isNotBlank() && vhash != pVhash) ||
+                                (chash.isNotBlank() && pChash.isNotBlank() && chash != pChash)
+                            if (!diffHash) {
+                                frameState = "not_capturing"
+                                issueCode = "frozen_line_range"
+                                issueMsg = "Line range frozen at Ln $topL–$botL"
+                                frozenCount++
+                                lineIssues++
+                            }
+                        }
+                    } else if (pg == 1 && topL > 1) {
+                        gapBefore = topL - 1
+                        gapFrom = 1
+                        gapTo = topL - 1
+                        gapCount++
+                        lineIssues++
+                        if (frameState == "ok") {
+                            frameState = "warning"
+                            issueCode = "line_gap"
+                            issueMsg = "Missing leading lines Ln 1→${topL - 1}"
+                        }
+                    }
+                }
+            }
+
+            if (frameState != "ok") affectedIds.add(fid)
+
+            analyzedChronological.add(
+                CapturedFramePreview(
+                    frameId = fid,
+                    pageIndex = pg,
+                    topLine = topL,
+                    bottomLine = botL,
+                    extractedLineCount = extCnt,
+                    createdAt = createdAt,
+                    deltaSeconds = deltaS,
+                    status = fStatus,
+                    modelUsed = modelUsed,
+                    isWrapFrame = isWrap,
+                    wrapPlaceStamp = placeStamp,
+                    wrapParentLine = if (isWrap) parentLn else 0,
+                    wrapPdFromParent = if (isWrap) pdVal else 0,
+                    wrapSubpage = if (isWrap) (wt?.optInt("wrap_subpage", 0) ?: 0) else 0,
+                    wrapEstCharStart = if (isWrap) (wt?.optInt("est_char_start", 0) ?: 0) else 0,
+                    wrapEstCharEnd = if (isWrap) (wt?.optInt("est_char_end", 0) ?: 0) else 0,
+                    wrapEstTotalChars = if (isWrap) (wt?.optInt("est_total_chars", 0) ?: 0) else 0,
+                    wrapOverlapRows = overlapRows,
+                    textPreviewTop = topAnc.take(120),
+                    textPreviewBottom = botAnc.take(120),
+                    gapBeforeLines = gapBefore,
+                    gapFromLine = gapFrom,
+                    gapToLine = gapTo,
+                    textCaptureStatus = frameState,
+                    textCaptureIssueCode = issueCode,
+                    textCaptureIssue = issueMsg,
+                    thumbnailUrl = "/api/frames/$fid/thumbnail?w=640&h=480&q=78&fmt=webp",
+                    imageUrl = "/api/frames/$fid/image"
+                )
+            )
+            prevObj = f
+            if (curTsMs != null) prevTsMs = curTsMs
+        }
+
+        val newestFirst = analyzedChronological.takeLast(limit).asReversed()
+        val latest = newestFirst.firstOrNull()
+        val trackingMode = when {
+            wrapFramesSeen > 0 && lineFramesSeen > 0 -> "hybrid"
+            wrapFramesSeen > 0 -> "word_wrap"
+            lineFramesSeen > 0 -> "line_number"
+            else -> "idle"
+        }
+        val latestRange = when {
+            latest == null -> ""
+            latest.isWrapFrame -> "Wrap ${latest.wrapPlaceStamp.ifBlank { "L${latest.wrapParentLine}" }}"
+            latest.topLine > 0 -> "Ln ${latest.topLine}–${latest.bottomLine}"
+            else -> ""
+        }
+        val overallStatus = when {
+            latest == null -> "idle"
+            latest.textCaptureStatus == "not_capturing" -> "not_capturing"
+            latest.textCaptureStatus == "warning" || gapCount > 0 || frozenCount > 0 || emptyTextCount > 0 || wrapOverlapLossCount > 0 -> "warning"
+            else -> "ok"
+        }
+        val overallCode = when {
+            latest != null && latest.textCaptureStatus != "ok" -> latest.textCaptureIssueCode
+            gapCount > 0 -> "line_gap"
+            frozenCount > 0 -> if (wrapIssues > 0) "wrap_text_frozen" else "frozen_line_range"
+            emptyTextCount > 0 -> "empty_ocr_text"
+            wrapOverlapLossCount > 0 -> "wrap_overlap_lost"
+            else -> "none"
+        }
+        val overallSummary = when (overallStatus) {
+            "idle" -> "Standby · No image captures yet"
+            "not_capturing" -> latest?.textCaptureIssue?.ifBlank { "Text is not being captured" } ?: "Text is not being captured"
+            "warning" -> latest?.textCaptureIssue?.takeIf { it.isNotBlank() }
+                ?: "$gapCount gap(s) / ${frozenCount + emptyTextCount} capture issue(s) in recent frames"
+            else -> "Capturing text cleanly · ${latestRange.ifBlank { "Ready" }} · 0 gaps"
+        }
+
+        RecentCapturesSnapshot(
+            fetchedAtIso = MonitorEventStore.nowIso(),
+            sessionId = sessionId,
+            totalFramesCount = totalCount,
+            returnedCount = newestFirst.size,
+            newestFrameId = latest?.frameId.orEmpty(),
+            textCaptureHealth = TextCaptureHealth(
+                status = overallStatus,
+                isCapturingText = overallStatus in setOf("ok", "warning"),
+                trackingMode = trackingMode,
+                lineTrackingOk = lineIssues == 0,
+                wrapTrackingOk = wrapIssues == 0,
+                issueCode = overallCode,
+                summary = overallSummary,
+                gapCount = gapCount,
+                frozenCount = frozenCount,
+                emptyTextCount = emptyTextCount,
+                wrapOverlapLossCount = wrapOverlapLossCount,
+                framesChecked = analyzedChronological.size,
+                latestLineRange = latestRange,
+                wrapPlaceStamp = latest?.wrapPlaceStamp.orEmpty(),
+                wrapTopAnchor = latest?.textPreviewTop.orEmpty(),
+                wrapBottomAnchor = latest?.textPreviewBottom.orEmpty(),
+                wrapOverlapRows = latest?.wrapOverlapRows,
+                affectedFrameIds = affectedIds.takeLast(15),
+                latestFrameNotCapturing = latest?.textCaptureStatus == "not_capturing"
+            ),
+            frames = newestFirst
+        )
+    }.getOrNull()
 
     private fun parseStringList(arr: JSONArray?): List<String> {
         if (arr == null) return emptyList()
@@ -503,6 +1018,17 @@ class SmallFlingApiClient {
                 .writeTimeout(5000, TimeUnit.MILLISECONDS)
                 .build()
         }
+
+        private val imageHttpClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(3000, TimeUnit.MILLISECONDS)
+                .readTimeout(8000, TimeUnit.MILLISECONDS)
+                .writeTimeout(5000, TimeUnit.MILLISECONDS)
+                .build()
+        }
+
+        private val thumbBitmapCache = LruCache<String, Bitmap>(28)
+        private val fullResBitmapCache = LruCache<String, Bitmap>(4)
 
         private val wsClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

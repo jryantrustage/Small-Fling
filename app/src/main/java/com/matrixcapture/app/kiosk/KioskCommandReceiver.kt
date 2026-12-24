@@ -98,6 +98,8 @@ class KioskCommandReceiver : BroadcastReceiver() {
                 val delaySeconds = intent.getIntExtra("delay_seconds", 0)
                 val completionPct = intent.getIntExtra("completion_pct", 0)
                 val mapSummary = intent.getStringExtra("map_summary").orEmpty()
+                val textCaptureStatus = intent.getStringExtra("text_capture_status").orEmpty().ifBlank { "idle" }
+                val textCaptureSummary = intent.getStringExtra("text_capture_summary").orEmpty()
 
                 val monitorState = FloatingOverlayService.OverlayMonitorState(
                     sessionId = sessionId,
@@ -128,6 +130,8 @@ class KioskCommandReceiver : BroadcastReceiver() {
                     resolutionBannerUntilMs = if (resBanner.isNotBlank()) System.currentTimeMillis() + 20_000L else 0L,
                     delaySeconds = delaySeconds,
                     mapSummary = mapSummary,
+                    textCaptureStatus = textCaptureStatus,
+                    textCaptureSummary = textCaptureSummary,
                     updatedAtMs = System.currentTimeMillis()
                 )
                 FloatingOverlayService.updateMonitorState(monitorState)
@@ -166,7 +170,7 @@ class KioskCommandReceiver : BroadcastReceiver() {
             ACTION_PIPELINE_STALL_ALERT -> {
                 val sessionId = intent.getStringExtra("session_id").orEmpty().ifBlank { "default" }
                 val sessionName = intent.getStringExtra("session_name").orEmpty().ifBlank { "Primary Session" }
-                val title = intent.getStringExtra("title").orEmpty().ifBlank { "Small-Fling Pipeline Stalled" }
+                val title = intent.getStringExtra("title").orEmpty().ifBlank { "Small Fling Monitor Pipeline Stalled" }
                 val message = intent.getStringExtra("message").orEmpty().ifBlank { "Capture or DAG process advancement delayed." }
                 val rootCause = intent.getStringExtra("root_cause").orEmpty()
                 val stage = intent.getStringExtra("stage").orEmpty()
@@ -480,7 +484,7 @@ class KioskCommandReceiver : BroadcastReceiver() {
                         else -> android.R.drawable.ic_dialog_info
                     }
                     val effTitle = title.ifBlank {
-                        "Small-Fling Status${if (part.isNotBlank()) " ($part)" else ""}"
+                        "Small Fling Monitor${if (part.isNotBlank()) " ($part)" else ""}"
                     }
                     val effShort = message.ifBlank {
                         listOfNotNull(
@@ -702,7 +706,7 @@ class KioskCommandReceiver : BroadcastReceiver() {
         )
         val pct = completionPct.coerceIn(0, 100)
         val header = buildString {
-            append(project.ifBlank { "Small-Fling" })
+            append(project.ifBlank { "Small Fling Monitor" })
             if (part.isNotBlank()) append(" · ").append(part)
             if (status == "COMPLETED") {
                 append(" · Complete")

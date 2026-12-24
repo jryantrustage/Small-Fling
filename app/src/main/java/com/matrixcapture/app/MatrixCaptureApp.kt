@@ -18,17 +18,17 @@ class MatrixCaptureApp : Application() {
         val notificationManager = getSystemService(NotificationManager::class.java) ?: return
         val recorderChannel = NotificationChannel(
             CHANNEL_ID_RECORDER,
-            "MatrixCapture Recorder & Overlay",
+            "Small Fling Monitor HUD & Recorder",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
-            description = "Foreground screen capture & Pixel phone live scan overlay"
+            description = "Foreground screen capture & live Small Fling Monitor floating HUD"
         }
         val alertsChannel = NotificationChannel(
             CHANNEL_ID_ALERTS,
-            "Small-Fling Pipeline Stall Alerts",
+            "Small Fling Monitor Stall Alerts",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "High-priority alerts when image capture or data-driven DAG steps stall vs _map.md"
+            description = "High-priority alerts when image capture, text capture, or DAG steps stall"
             enableVibration(true)
             vibrationPattern = longArrayOf(0, 350, 180, 350, 180, 500)
             enableLights(true)
@@ -37,7 +37,7 @@ class MatrixCaptureApp : Application() {
         }
         val statusChannel = NotificationChannel(
             CHANNEL_ID_STATUS,
-            "Small-Fling Resolutions & Milestones",
+            "Small Fling Monitor Resolutions & Milestones",
             NotificationManager.IMPORTANCE_DEFAULT
         ).apply {
             description = "Alerts when a stall is resolved, specific issues auto-heal, or parts/bundles finish"
@@ -49,7 +49,7 @@ class MatrixCaptureApp : Application() {
         }
         val progressChannel = NotificationChannel(
             CHANNEL_ID_PROGRESS,
-            "Small-Fling Live Process Status",
+            "Small Fling Monitor Live Status",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Quiet live progress card showing current project, part, file, line, and DAG stage"

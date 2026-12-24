@@ -1,5 +1,6 @@
 package com.matrixcapture.app.monitor
 
+import android.graphics.Bitmap
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
@@ -94,6 +96,10 @@ fun SmallFlingMonitorApp(
     onSelectSession: (String) -> Unit,
     onSelectAlertFilter: (String) -> Unit,
     onRefresh: () -> Unit,
+    onRefreshCaptures: () -> Unit,
+    onToggleCapturesPollPaused: () -> Unit,
+    getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
+    loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     onClearLocalAlerts: () -> Unit,
     onSaveCustomHost: (String) -> Unit,
     onTestCustomHost: (String) -> Unit,
@@ -104,6 +110,7 @@ fun SmallFlingMonitorApp(
     val stallCount = remember(state.notifications) {
         state.notifications.count { it.eventKind == "stall" }
     }
+    val textHealthAlert = state.selectedSession.textCaptureHealth.status == "not_capturing"
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
@@ -142,7 +149,26 @@ fun SmallFlingMonitorApp(
                     selected = state.activeTab == MonitorTab.LIVE,
                     onClick = { onSelectTab(MonitorTab.LIVE) },
                     icon = { Icon(Icons.Default.Bolt, contentDescription = "Live Status") },
-                    label = { Text("Live Status", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    label = { Text("Live", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                    colors = navItemColors()
+                )
+                NavigationBarItem(
+                    selected = state.activeTab == MonitorTab.CAPTURES,
+                    onClick = { onSelectTab(MonitorTab.CAPTURES) },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (textHealthAlert) {
+                                    Badge(containerColor = MonitorPalette.Crimson, contentColor = Color.White) {
+                                        Text("!", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                            }
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Image Captures")
+                        }
+                    },
+                    label = { Text("Captures", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
                     colors = navItemColors()
                 )
                 NavigationBarItem(
@@ -178,7 +204,7 @@ fun SmallFlingMonitorApp(
                     label = {
                         val cnt = state.selectedSession.mappedFilesTotal
                         Text(
-                            if (cnt > 0) "Map ($cnt)" else "Map Files",
+                            if (cnt > 0) "Map ($cnt)" else "Map",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -196,8 +222,16 @@ fun SmallFlingMonitorApp(
             when (state.activeTab) {
                 MonitorTab.LIVE -> LiveSessionScreen(
                     state = state,
+                    onOpenCaptures = { onSelectTab(MonitorTab.CAPTURES) },
                     onOpenAlerts = { onSelectTab(MonitorTab.ALERTS) },
                     onOpenMapFiles = { onSelectTab(MonitorTab.MAP_FILES) }
+                )
+                MonitorTab.CAPTURES -> PageFlowCapturesScreen(
+                    state = state,
+                    onRefreshNow = onRefreshCaptures,
+                    onTogglePollPaused = onToggleCapturesPollPaused,
+                    getCachedFrameBitmap = getCachedFrameBitmap,
+                    loadFrameBitmap = loadFrameBitmap
                 )
                 MonitorTab.ALERTS -> AlertsFeedScreen(
                     notifications = state.notifications,
@@ -265,14 +299,16 @@ private fun MonitorTopBar(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    "SMALL-FLING",
+                    "SMALL FLING MONITOR",
                     color = MonitorPalette.TextPrimary,
-                    fontSize = 14.sp,
+                    fontSize = 12.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.5.sp,
+                    letterSpacing = 0.4.sp,
                     maxLines = 1,
-                    softWrap = false
+                    overflow = TextOverflow.Ellipsis,
+                    softWrap = false,
+                    modifier = Modifier.weight(1f, fill = false)
                 )
                 StatusPill(
                     text = state.connectionMode.badge,
@@ -479,6 +515,7 @@ private fun SessionSwitcherBar(
 @Composable
 private fun LiveSessionScreen(
     state: MonitorViewModel.MonitorUiState,
+    onOpenCaptures: () -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenMapFiles: () -> Unit
 ) {
@@ -540,6 +577,15 @@ private fun LiveSessionScreen(
         // 2. Real-Time Project Activity Hero Card (Map capture vs Part capture vs OCR vs Stitch)
         item(key = "activity_hero") {
             ProjectActivityHeroCard(detail = detail)
+        }
+
+        // 2b. Live Text Capture Integrity (Line # + Word-Wrap) + On-Demand PageFlow Launcher
+        item(key = "text_capture_health") {
+            TextCaptureHealthCard(
+                health = detail.textCaptureHealth,
+                capturedFramesCount = detail.capturedFramesCount,
+                onOpenCaptures = onOpenCaptures
+            )
         }
 
         // 3. File on Current Line according to _map.md (File Name + File Type + Path + Line Offset)

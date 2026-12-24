@@ -2051,6 +2051,8 @@ async def push_overlay_status_to_primary(
         "resolution_banner": res_banner[:140],
         "delay_seconds": int(round(float(evaluation.get("delay_seconds") or 0.0))),
         "map_summary": str(evaluation.get("map_summary") or "")[:96],
+        "text_capture_status": str((evaluation.get("text_capture_health") or {}).get("status") or "idle")[:24],
+        "text_capture_summary": str((evaluation.get("text_capture_health") or {}).get("summary") or "")[:140],
         "auto_start": bool(monitor_config.get("auto_start_primary_overlay", True) and (is_running or is_stalled)),
     }
     cmd = build_broadcast_command(ACTION_UPDATE_OVERLAY_STATUS, extras)

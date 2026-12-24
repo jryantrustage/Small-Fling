@@ -1,6 +1,7 @@
 package com.matrixcapture.app.monitor
 
 import android.app.Application
+import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
@@ -26,6 +27,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     private var wsBaseUrl: String = ""
     private var wsSessionId: String = ""
     private var wsRefreshDebounceJob: Job? = null
+    private var capturesPollJob: Job? = null
+    private var isAppInForeground: Boolean = true
     private var lastBackendNotifications: List<NotificationRecord> = emptyList()
 
     init {
@@ -76,6 +79,88 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectTab(tab: MonitorTab) {
         _uiState.update { it.copy(activeTab = tab) }
+        reconcileCapturesPolling()
+    }
+
+    fun setAppInForeground(inForeground: Boolean) {
+        if (isAppInForeground == inForeground) return
+        isAppInForeground = inForeground
+        reconcileCapturesPolling()
+    }
+
+    fun toggleCapturesPollingPaused() {
+        _uiState.update { it.copy(capturesPollPaused = !it.capturesPollPaused) }
+        reconcileCapturesPolling()
+    }
+
+    /**
+     * Strictly lazy on-demand polling for Image Captures:
+     * - Runs ONLY when `activeTab == MonitorTab.CAPTURES`, the app is in the foreground,
+     *   and the user has not paused polling.
+     * - Cancels immediately when navigating to Live / Alerts / Map Files or backgrounding,
+     *   ensuring zero extra network/disk load on the desktop capture process.
+     */
+    private fun reconcileCapturesPolling() {
+        val shouldPoll = _uiState.value.activeTab == MonitorTab.CAPTURES &&
+            isAppInForeground &&
+            !_uiState.value.capturesPollPaused
+
+        if (!shouldPoll) {
+            capturesPollJob?.cancel()
+            capturesPollJob = null
+            _uiState.update { it.copy(capturesPollingActive = false) }
+            return
+        }
+
+        if (capturesPollJob?.isActive == true) return
+        _uiState.update { it.copy(capturesPollingActive = true) }
+        capturesPollJob = viewModelScope.launch {
+            while (isActive) {
+                fetchCapturesOnce(showSpinner = _uiState.value.recentCaptures.frames.isEmpty())
+                delay(CAPTURES_POLL_INTERVAL_MS)
+            }
+        }
+    }
+
+    fun refreshCapturesNow() {
+        viewModelScope.launch {
+            fetchCapturesOnce(showSpinner = true)
+        }
+    }
+
+    private suspend fun fetchCapturesOnce(showSpinner: Boolean) {
+        if (showSpinner) {
+            _uiState.update { it.copy(isLoadingCaptures = true) }
+        }
+        val targetSid = _uiState.value.requestedSessionId ?: _uiState.value.selectedSessionId
+        val result = api.fetchRecentCaptures(targetSid, limit = 30)
+        result.onSuccess { fetched ->
+            val timeLabel = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            _uiState.update { cur ->
+                cur.copy(
+                    isLoadingCaptures = false,
+                    capturesError = null,
+                    capturesLastSyncLabel = timeLabel,
+                    capturesBaseUrl = fetched.baseUrl,
+                    recentCaptures = fetched.snapshot
+                )
+            }
+        }.onFailure { err ->
+            _uiState.update { cur ->
+                cur.copy(
+                    isLoadingCaptures = false,
+                    capturesError = err.message ?: "Unable to fetch recent captures"
+                )
+            }
+        }
+    }
+
+    fun getCachedFrameBitmap(cacheKey: String, fullRes: Boolean = false): Bitmap? =
+        api.getCachedFrameBitmap(cacheKey, fullRes)
+
+    suspend fun loadFrameBitmap(url: String, cacheKey: String, fullRes: Boolean = false): Bitmap? {
+        val base = _uiState.value.capturesBaseUrl.ifBlank { _uiState.value.activeEndpoint }
+        return api.fetchFrameBitmap(base, url, cacheKey, fullRes)
     }
 
     fun selectAlertFilter(filter: String) {
@@ -85,9 +170,18 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     fun selectSession(sessionId: String) {
         val cleaned = sessionId.trim()
         if (cleaned.isBlank()) return
-        _uiState.update { it.copy(requestedSessionId = cleaned, isSwitchingSession = true) }
+        _uiState.update {
+            it.copy(
+                requestedSessionId = cleaned,
+                isSwitchingSession = true,
+                recentCaptures = RecentCapturesSnapshot(sessionId = cleaned)
+            )
+        }
         viewModelScope.launch {
             refreshNow(silent = false)
+            if (_uiState.value.activeTab == MonitorTab.CAPTURES) {
+                fetchCapturesOnce(showSpinner = true)
+            }
             _uiState.update { it.copy(isSwitchingSession = false) }
         }
     }
@@ -99,6 +193,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                 requestedSessionId = req.sessionId ?: it.requestedSessionId
             )
         }
+        reconcileCapturesPolling()
         viewModelScope.launch { refreshNow(silent = false) }
     }
 
@@ -280,6 +375,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        capturesPollJob?.cancel()
         closeWebSocket()
     }
 
@@ -304,10 +400,20 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         val selectedSessionId: String = "default",
         val sessions: List<SessionSummary> = emptyList(),
         val selectedSession: SessionDetail = SessionDetail(),
-        val notifications: List<NotificationRecord> = emptyList()
+        val notifications: List<NotificationRecord> = emptyList(),
+        // Strictly on-demand Image Captures state (only populated/polled while Captures tab is open)
+        val capturesPollingActive: Boolean = false,
+        val capturesPollPaused: Boolean = false,
+        val isLoadingCaptures: Boolean = false,
+        val capturesError: String? = null,
+        val capturesLastSyncLabel: String = "",
+        val capturesBaseUrl: String = "",
+        val recentCaptures: RecentCapturesSnapshot = RecentCapturesSnapshot()
     )
 
     companion object {
+        private const val CAPTURES_POLL_INTERVAL_MS = 5_000L
+
         private val LIVE_REFRESH_EVENTS = setOf(
             "dag_updated",
             "sessions_updated",

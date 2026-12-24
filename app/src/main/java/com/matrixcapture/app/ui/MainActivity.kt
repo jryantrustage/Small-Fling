@@ -62,6 +62,10 @@ class MainActivity : ComponentActivity() {
                     },
                     onSelectAlertFilter = viewModel::selectAlertFilter,
                     onRefresh = { viewModel.refreshNow(silent = false) },
+                    onRefreshCaptures = { viewModel.refreshCapturesNow() },
+                    onToggleCapturesPollPaused = { viewModel.toggleCapturesPollingPaused() },
+                    getCachedFrameBitmap = viewModel::getCachedFrameBitmap,
+                    loadFrameBitmap = viewModel::loadFrameBitmap,
                     onClearLocalAlerts = viewModel::clearLocalAlerts,
                     onSaveCustomHost = viewModel::saveCustomServerHost,
                     onTestCustomHost = viewModel::testCustomServerHost,
@@ -77,9 +81,20 @@ class MainActivity : ComponentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.setAppInForeground(true)
+    }
+
     override fun onResume() {
         super.onResume()
+        viewModel.setAppInForeground(true)
         viewModel.refreshNow(silent = true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.setAppInForeground(false)
     }
 
     private fun handleIncomingIntent(incoming: Intent?) {

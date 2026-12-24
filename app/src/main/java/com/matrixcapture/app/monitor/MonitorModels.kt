@@ -2,6 +2,7 @@ package com.matrixcapture.app.monitor
 
 enum class MonitorTab(val key: String, val label: String) {
     LIVE("live", "Live"),
+    CAPTURES("captures", "Captures"),
     ALERTS("alerts", "Alerts"),
     MAP_FILES("map", "Map Files");
 
@@ -114,6 +115,78 @@ data class DagGroupStatus(
     val stage: String
 )
 
+data class TextCaptureHealth(
+    val status: String = "idle", // ok, warning, not_capturing, idle
+    val isCapturingText: Boolean = true,
+    val trackingMode: String = "idle", // line_number, word_wrap, hybrid, idle
+    val lineTrackingOk: Boolean = true,
+    val wrapTrackingOk: Boolean = true,
+    val issueCode: String = "none",
+    val summary: String = "",
+    val gapCount: Int = 0,
+    val frozenCount: Int = 0,
+    val emptyTextCount: Int = 0,
+    val wrapOverlapLossCount: Int = 0,
+    val framesChecked: Int = 0,
+    val latestLineRange: String = "",
+    val wrapPlaceStamp: String = "",
+    val wrapTopAnchor: String = "",
+    val wrapBottomAnchor: String = "",
+    val wrapOverlapRows: Int? = null,
+    val affectedFrameIds: List<String> = emptyList(),
+    val latestFrameNotCapturing: Boolean = false
+)
+
+data class CapturedFramePreview(
+    val frameId: String,
+    val pageIndex: Int = 0,
+    val topLine: Int = 0,
+    val bottomLine: Int = 0,
+    val extractedLineCount: Int = 0,
+    val createdAt: String = "",
+    val deltaSeconds: Double? = null,
+    val status: String = "captured",
+    val modelUsed: String = "",
+    val isMapFrame: Boolean = false,
+    val isWrapFrame: Boolean = false,
+    val wrapPlaceStamp: String = "",
+    val wrapParentLine: Int = 0,
+    val wrapPdFromParent: Int = 0,
+    val wrapSubpage: Int = 0,
+    val wrapEstCharStart: Int = 0,
+    val wrapEstCharEnd: Int = 0,
+    val wrapEstTotalChars: Int = 0,
+    val wrapOverlapRows: Int? = null,
+    val textPreviewTop: String = "",
+    val textPreviewBottom: String = "",
+    val gapBeforeLines: Int = 0,
+    val gapFromLine: Int = 0,
+    val gapToLine: Int = 0,
+    val textCaptureStatus: String = "ok", // ok, warning, not_capturing
+    val textCaptureIssueCode: String = "none",
+    val textCaptureIssue: String = "",
+    val thumbnailUrl: String = "",
+    val imageUrl: String = ""
+)
+
+data class RecentCapturesSnapshot(
+    val fetchedAtIso: String = "",
+    val sessionId: String = "default",
+    val sessionName: String = "Primary Session",
+    val projectId: String = "",
+    val projectName: String = "",
+    val partLabel: String = "",
+    val partFileName: String = "",
+    val targetTotalLines: Int = 0,
+    val isRunning: Boolean = false,
+    val isMapCaptures: Boolean = false,
+    val totalFramesCount: Int = 0,
+    val returnedCount: Int = 0,
+    val newestFrameId: String = "",
+    val textCaptureHealth: TextCaptureHealth = TextCaptureHealth(),
+    val frames: List<CapturedFramePreview> = emptyList()
+)
+
 data class SessionDetail(
     val sessionId: String = "default",
     val sessionName: String = "Primary Session",
@@ -147,6 +220,7 @@ data class SessionDetail(
     val fileAtLine: MappedFileAtLine = MappedFileAtLine(),
     val mapInfo: MapMetadataInfo = MapMetadataInfo(),
     val dagGroups: List<DagGroupStatus> = emptyList(),
+    val textCaptureHealth: TextCaptureHealth = TextCaptureHealth(),
     val mappedFilesTotal: Int = 0,
     val mappedFiles: List<MappedPartFile> = emptyList()
 )

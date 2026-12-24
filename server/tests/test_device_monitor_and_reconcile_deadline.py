@@ -887,3 +887,276 @@ def test_mobile_dashboard_multi_session_map_capture_and_file_type_at_line():
         dms.reset_monitor_runtime()
 
 
+def test_text_capture_health_detects_line_and_word_wrap_capture_failures():
+    """
+    Verifies precise detection when text is NOT being captured across BOTH:
+      1. Line-number tracking: missing gutter, line gap, frozen duplicate line range, 0 OCR lines.
+      2. Word-wrap text tracking: frozen identical text anchors/viewport hash, empty wrap text,
+         and lost wrap row overlap.
+    """
+    t0 = datetime.now()
+    # 1. Clean line-numbered progression -> ok
+    clean_frames = [
+        {"frame_id": "f1", "page_index": 1, "top_line": 1, "bottom_line": 22, "created_at": t0.isoformat()},
+        {"frame_id": "f2", "page_index": 2, "top_line": 23, "bottom_line": 44, "created_at": (t0 + timedelta(seconds=3)).isoformat()},
+    ]
+    h_ok, d_ok = dms.assess_text_capture_health(clean_frames, is_running=True, capture_expected_now=True)
+    assert h_ok["status"] == "ok"
+    assert h_ok["is_capturing_text"] is True
+    assert h_ok["line_tracking_ok"] is True
+    assert h_ok["gap_count"] == 0
+    assert d_ok["f2"]["delta_seconds"] == 3.0
+
+    # 2. Skipped line gap (22 -> 35) -> warning with exact gap range
+    gap_frames = [
+        {"frame_id": "g1", "page_index": 1, "top_line": 1, "bottom_line": 22, "created_at": t0.isoformat()},
+        {"frame_id": "g2", "page_index": 2, "top_line": 35, "bottom_line": 56, "created_at": (t0 + timedelta(seconds=4)).isoformat()},
+    ]
+    h_gap, d_gap = dms.assess_text_capture_health(gap_frames, is_running=True, capture_expected_now=True)
+    assert h_gap["status"] == "warning"
+    assert h_gap["issue_code"] == "line_gap"
+    assert h_gap["gap_count"] == 1
+    assert h_gap["line_tracking_ok"] is False
+    assert d_gap["g2"]["gap_before_lines"] == 12
+    assert d_gap["g2"]["gap_from_line"] == 23
+    assert d_gap["g2"]["gap_to_line"] == 34
+
+    # 3. Frozen identical line range across consecutive captures -> not_capturing!
+    frozen_ln = [
+        {"frame_id": "fl1", "page_index": 1, "top_line": 100, "bottom_line": 122, "viewport_hash": "abc", "created_at": t0.isoformat()},
+        {"frame_id": "fl2", "page_index": 2, "top_line": 100, "bottom_line": 122, "viewport_hash": "abc", "created_at": (t0 + timedelta(seconds=5)).isoformat()},
+    ]
+    h_fl, _ = dms.assess_text_capture_health(frozen_ln, is_running=True, capture_expected_now=True)
+    assert h_fl["status"] == "not_capturing"
+    assert h_fl["is_capturing_text"] is False
+    assert h_fl["issue_code"] == "frozen_line_range"
+    assert h_fl["latest_frame_not_capturing"] is True
+
+    # 4. Missing gutter line numbers (blank/obstructed non-wrap frame) -> not_capturing!
+    blank_ln = [
+        {"frame_id": "b1", "page_index": 1, "top_line": 1, "bottom_line": 22, "created_at": t0.isoformat()},
+        {"frame_id": "b2", "page_index": 2, "top_line": 0, "bottom_line": 0, "created_at": (t0 + timedelta(seconds=4)).isoformat()},
+    ]
+    h_blank, _ = dms.assess_text_capture_health(blank_ln, is_running=True, capture_expected_now=True)
+    assert h_blank["status"] == "not_capturing"
+    assert h_blank["issue_code"] == "missing_gutter_line"
+
+    # 5. Word-wrap text advancing normally -> ok
+    wrap_ok = [
+        {
+            "frame_id": "w1_wrap",
+            "page_index": 50,
+            "top_line": 8087,
+            "bottom_line": 8087,
+            "viewport_hash": "vh1",
+            "wrap_telemetry": {
+                "is_zero_gutter": True,
+                "parent_line": 8087,
+                "pd_from_parent": 10,
+                "place_stamp": "L8087+PD10",
+                "top_text_anchor": "values, including accumulated dividends",
+                "bottom_text_anchor": "What surrender charges do the policies have?",
+                "stitch_overlap_rows": 3,
+                "continuity_verified": True,
+            },
+            "created_at": t0.isoformat(),
+        },
+        {
+            "frame_id": "w2_wrap",
+            "page_index": 51,
+            "top_line": 8087,
+            "bottom_line": 8087,
+            "viewport_hash": "vh2",
+            "wrap_telemetry": {
+                "is_zero_gutter": True,
+                "parent_line": 8087,
+                "pd_from_parent": 11,
+                "place_stamp": "L8087+PD11",
+                "top_text_anchor": "What surrender charges do the policies have?",
+                "bottom_text_anchor": "Does the new policy provide more insurance?",
+                "stitch_overlap_rows": 2,
+                "continuity_verified": True,
+            },
+            "created_at": (t0 + timedelta(seconds=3)).isoformat(),
+        },
+    ]
+    h_wok, _ = dms.assess_text_capture_health(wrap_ok, is_running=True, capture_expected_now=True)
+    assert h_wok["status"] == "ok"
+    assert h_wok["tracking_mode"] == "word_wrap"
+    assert h_wok["wrap_tracking_ok"] is True
+    assert h_wok["wrap_place_stamp"] == "L8087+PD11"
+
+    # 6. Frozen word-wrap text (same top+bottom text anchors) -> not_capturing!
+    wrap_frozen = [
+        wrap_ok[0],
+        {
+            **wrap_ok[0],
+            "frame_id": "w2_wrap_stuck",
+            "page_index": 51,
+            "viewport_hash": "vh_diff_timestamp_only",
+            "wrap_telemetry": {
+                **wrap_ok[0]["wrap_telemetry"],
+                "pd_from_parent": 11,
+                "place_stamp": "L8087+PD11",
+            },
+            "created_at": (t0 + timedelta(seconds=5)).isoformat(),
+        },
+    ]
+    h_wf, _ = dms.assess_text_capture_health(wrap_frozen, is_running=True, capture_expected_now=True)
+    assert h_wf["status"] == "not_capturing"
+    assert h_wf["issue_code"] == "wrap_text_frozen"
+    assert h_wf["wrap_tracking_ok"] is False
+
+    # 7. Empty word-wrap viewport (0 text rows & empty anchors) -> not_capturing!
+    wrap_empty = [
+        wrap_ok[0],
+        {
+            "frame_id": "w3_wrap_empty",
+            "page_index": 52,
+            "top_line": 8087,
+            "bottom_line": 8087,
+            "extracted_line_count": 0,
+            "wrap_telemetry": {
+                "is_zero_gutter": True,
+                "parent_line": 8087,
+                "pd_from_parent": 12,
+                "place_stamp": "L8087+PD12",
+                "top_text_anchor": "",
+                "bottom_text_anchor": "",
+                "visual_text_lines_count": 0,
+            },
+            "created_at": (t0 + timedelta(seconds=6)).isoformat(),
+        },
+    ]
+    h_we, _ = dms.assess_text_capture_health(wrap_empty, is_running=True, capture_expected_now=True)
+    assert h_we["status"] == "not_capturing"
+    assert h_we["issue_code"] == "wrap_text_empty"
+    assert h_we["wrap_tracking_ok"] is False
+
+
+def test_recent_captures_snapshot_newest_first_and_live_text_not_capturing_stall():
+    """
+    Verifies:
+    1. `get_recent_captures_snapshot` returns newest-first bounded frames with wrap place-stamps,
+       thumbnail/image URLs, deltas, and per-frame text capture integrity.
+    2. `evaluate_data_driven_progress` immediately raises `stall_source='text_not_capturing'`
+       when an active G3 capture produces frozen word-wrap text!
+    """
+    orig_running = state.capture_loop_running
+    orig_frames = dict(state.captured_frames)
+    orig_doc = dict(state.document_lines)
+    orig_tel = dict(state.latest_telemetry)
+    orig_orch = dict(state.orchestration_state)
+    orig_active = state.dag_state.get("current_active_node")
+
+    try:
+        dms.reset_monitor_runtime()
+        fake_proj = {
+            "id": "proj_recent_caps",
+            "bundle_name": "InsuranceApp",
+            "name": "InsuranceApp_part7.md",
+            "part_file_name": "InsuranceApp_part7.md",
+            "part_number": 7,
+            "total_parts": 8,
+            "target_total_lines": 900,
+            "declared_part_chars": 400000,
+            "status": "active",
+        }
+        t0 = datetime.now()
+        frames_db = [
+            {
+                "frame_id": "cap_001",
+                "project_id": "proj_recent_caps",
+                "page_index": 1,
+                "top_line": 1,
+                "bottom_line": 22,
+                "created_at": t0.isoformat(),
+                "status": "captured",
+            },
+            {
+                "frame_id": "cap_002_wrap",
+                "project_id": "proj_recent_caps",
+                "page_index": 2,
+                "top_line": 23,
+                "bottom_line": 23,
+                "viewport_hash": "same_vh_99",
+                "wrap_telemetry": {
+                    "is_zero_gutter": True,
+                    "parent_line": 23,
+                    "pd_from_parent": 1,
+                    "place_stamp": "L23+PD1",
+                    "top_text_anchor": "first wrapped paragraph",
+                    "bottom_text_anchor": "bottom wrapped anchor",
+                },
+                "created_at": (t0 + timedelta(seconds=3)).isoformat(),
+                "status": "captured",
+            },
+            {
+                "frame_id": "cap_003_wrap",
+                "project_id": "proj_recent_caps",
+                "page_index": 3,
+                "top_line": 23,
+                "bottom_line": 23,
+                "viewport_hash": "same_vh_99",
+                "wrap_telemetry": {
+                    "is_zero_gutter": True,
+                    "parent_line": 23,
+                    "pd_from_parent": 2,
+                    "place_stamp": "L23+PD2",
+                    "top_text_anchor": "first wrapped paragraph",
+                    "bottom_text_anchor": "bottom wrapped anchor",
+                },
+                "created_at": (t0 + timedelta(seconds=7)).isoformat(),
+                "status": "captured",
+            },
+        ]
+
+        state.capture_loop_running = True
+        state.dag_state["current_active_node"] = "frame_acquire"
+        state.dag_state["nodes"]["frame_acquire"]["is_active"] = True
+        state.dag_state["nodes"]["frame_acquire"]["status"] = "active"
+        state.captured_frames.clear()
+        for f in frames_db:
+            state.captured_frames[f["frame_id"]] = dict(f)
+        state.latest_telemetry["current_page"] = 3
+        state.latest_telemetry["current_top_line"] = 23
+        state.latest_telemetry["current_bottom_line"] = 23
+
+        with patch("db.get_active_project", return_value=fake_proj), \
+             patch("db.get_project", return_value=fake_proj), \
+             patch("db.get_frames", return_value=frames_db), \
+             patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()):
+
+            snap = dms.get_recent_captures_snapshot(limit=2)
+            assert snap["total_frames_count"] == 3
+            assert snap["returned_count"] == 2
+            # Strictly newest-first!
+            assert snap["frames"][0]["frame_id"] == "cap_003_wrap"
+            assert snap["frames"][1]["frame_id"] == "cap_002_wrap"
+            assert snap["frames"][0]["is_wrap_frame"] is True
+            assert snap["frames"][0]["wrap_place_stamp"] == "L23+PD2"
+            assert snap["frames"][0]["text_capture_status"] == "not_capturing"
+            assert snap["frames"][0]["text_capture_issue_code"] == "wrap_text_frozen"
+            assert "/api/frames/cap_003_wrap/thumbnail" in snap["frames"][0]["thumbnail_url"]
+            assert snap["text_capture_health"]["status"] == "not_capturing"
+
+            ev = dms.evaluate_data_driven_progress(now_mono=3000.0)
+            assert ev["stall_detected"] is True
+            assert ev["stall_source"] == "text_not_capturing"
+            assert "Word-wrap text frozen" in ev["stall_reason"]
+            assert ev["text_capture_health"]["status"] == "not_capturing"
+    finally:
+        state.capture_loop_running = orig_running
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+        state.dag_state["current_active_node"] = orig_active
+        dms.reset_monitor_runtime()
+
+
+
