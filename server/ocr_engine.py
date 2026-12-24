@@ -675,18 +675,21 @@ def is_eof_reached_with_offline_awareness(
     offline_detected: bool = False,
     tail_text: str = "",
     scroll_stalled_at_bottom: bool = False,
+    occluded_allowance: int = 0,
+    max_index_end_line: int = 0,
 ) -> Tuple[bool, str]:
     """
     Evaluates whether the markdown scan has reached the end of the file (EOF) under any of:
       1. Standard EOF: bottom_line >= total_lines
-      2. 'Offline' Editor Overlay EOF: the '[icon] Offline' badge in the bottom-left gutter covers
-         the last ~3 lines (so bottom_line is 1..4 lines short of total_lines, e.g. 32,878 vs 32,881).
-      3. Physical Scroll-Stall EOF: downward scrolling physically stops advancing at bottom_line
-         while the file end marker ('CODESCAN_FILE_END') or bottom-left 'Offline' badge is present,
-         indicating DAG 1's initial total_lines estimate was higher than the actual document length.
+      2. 'Offline' / Cloud-Sync Editor Overlay EOF: the bottom-left '[icon] Offline' pill or round
+         Cloud-Sync badge covers the last 1..4 gutter lines (e.g. Line 1,015 visible while Line 1,016
+         is occluded behind the sync icon after `<!-- CODESCAN_FILE_END -->` on Line 1,014).
+      3. `_map.md` Last-File End + Physical Scroll-Stall EOF: downward scrolling physically stops
+         advancing at/past the last indexed file's `endLine` or with `CODESCAN_FILE_END` / badge visible.
     """
     b = int(bottom_line or 0)
     t = int(total_lines or 0)
+    max_idx = int(max_index_end_line or 0)
     if b <= 0:
         return False, ""
     if t > 0 and b >= t:
@@ -695,19 +698,32 @@ def is_eof_reached_with_offline_awareness(
     has_end_marker = "CODESCAN_FILE_END" in (tail_text or "")
     has_offline_or_badge = bool(
         offline_detected
+        or int(occluded_allowance or 0) > 0
         or _last_gutter_offline_info.get("detected")
         or _last_gutter_offline_info.get("badge_detected")
+        or _last_gutter_offline_info.get("cv_icon_detected")
     )
-    if t > 0 and 1 <= shortfall <= 4 and (has_offline_or_badge or has_end_marker):
+    past_last_indexed_file = bool(max_idx > 0 and b >= max_idx)
+    max_shortfall = max(4, int(occluded_allowance or 0) + 1)
+    if t > 0 and 1 <= shortfall <= max_shortfall and (has_offline_or_badge or has_end_marker or past_last_indexed_file):
+        reason_src = (
+            "'Offline'/Cloud-Sync markdown editor overlay"
+            if has_offline_or_badge
+            else (
+                f"last _map.md file endLine L{max_idx:,} reached"
+                if past_last_indexed_file
+                else "CODESCAN_FILE_END marker reached"
+            )
+        )
         return (
             True,
-            f"Reached last visible line {b:,} of {t:,} ({shortfall} lines short due to 'Offline' markdown editor overlay)",
+            f"Reached last visible line {b:,} of {t:,} ({shortfall} line(s) short due to {reason_src})",
         )
-    if scroll_stalled_at_bottom and (has_offline_or_badge or has_end_marker):
+    if scroll_stalled_at_bottom and (has_offline_or_badge or has_end_marker or past_last_indexed_file):
         if t > 0 and t != b:
             return (
                 True,
-                f"Physical EOF reached at Line {b:,} (downward scroll stalled at file end; correcting DAG 1 total lines from {t:,} to {b:,})",
+                f"Physical EOF reached at Line {b:,} (downward scroll stalled at file end; correcting total lines from {t:,} to {b:,})",
             )
         return True, f"Physical EOF reached at Line {b:,}"
     return False, ""

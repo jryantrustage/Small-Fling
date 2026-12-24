@@ -266,10 +266,16 @@ async def run_decoupled_part_capture_group(
     pid = project_id or state.get_current_project_id() or ""
     proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
     part_hdr_cap = proj.get("part_header") if isinstance(proj.get("part_header"), dict) else {}
+    proj_idx_list = proj.get("codescan_index") if isinstance(proj.get("codescan_index"), list) else []
+    max_idx_end = max(
+        (int(e.get("end_line") or e.get("endLine") or 0) for e in proj_idx_list if isinstance(e, dict)),
+        default=0,
+    )
     target_total_lines = int(
         proj.get("target_total_lines")
         or part_hdr_cap.get("expected_markdown_lines")
         or proj.get("declared_part_lines")
+        or max_idx_end
         or state.latest_telemetry.get("target_total_lines")
         or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines")
         or 0
@@ -827,51 +833,90 @@ async def run_decoupled_part_capture_group(
                         f"[G3 Auto-Resume] {nav_wrap.get('message') or f'Positioned at L{char_track_line}+PD{wrap_pd_from_parent}'}"
                     )
         elif frontier_line > 1:
-            # Normal guttered mid-part resume: ensure editor is parked at `frontier_line` (not Line 1!)
-            resume_tgt = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
-            if target_total_lines > 0:
-                resume_tgt = min(resume_tgt, target_total_lines)
-            pre_snap, pre_img, pre_locked = await _capture_clean_frame()
-            if pre_locked:
-                lockout_protected = True
-                stop_reason = "teams_pin_lockout_protected"
-            elif pre_snap and pre_img is not None:
-                temp_probe_path.write_bytes(pre_snap)
-                pre_probe = await asyncio.to_thread(
-                    probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", "g3_resume_gutter_probe", 0
+            # Pre-loop EOF-already-reached fast path:
+            # If existing frames ALREADY reached EOF (`frontier_line >= target_total_lines - 4`
+            # or `>= max_idx_end`), check whether only internal gaps remain (e.g. L126..127).
+            # Skip redundant EOF re-capturing and jump straight to Step 5 surgical gap-fill -> G4!
+            pre_eof_target = max(target_total_lines, frontier_line)
+            pre_gap_chk = (
+                audit_part_frames_zero_gap(existing_frames, eof_line=pre_eof_target)
+                if (existing_frames and pre_eof_target > 0)
+                else {"gap_count": 1, "gap_ranges": []}
+            )
+            at_or_near_eof_already = bool(
+                target_total_lines > 0
+                and (
+                    frontier_line >= target_total_lines
+                    or (frontier_line >= max(1, target_total_lines - 4) and (max_idx_end <= 0 or frontier_line >= max_idx_end))
                 )
-                pre_top = int(pre_probe.get("top_line") or 0)
-                pre_bot = int(pre_probe.get("bottom_line") or 0)
-                if pre_top <= 0 or pre_top < resume_tgt - 2 or pre_top > frontier_line + 1:
-                    actions_log.append(
-                        f"[G3 Auto-Resume] Navigating gutter from L{pre_top}..L{pre_bot} -> target L{resume_tgt}"
+            )
+            trailing_tail_missing = bool(
+                any(int(g_hi) > frontier_line and (int(g_hi) - int(g_lo) + 1) > 4 for g_lo, g_hi in (pre_gap_chk.get("gap_ranges") or []))
+            )
+            if at_or_near_eof_already and not trailing_tail_missing and not force_recapture:
+                eof_reached = True
+                stop_reason = (
+                    "existing_frames_eof_zero_gaps"
+                    if int(pre_gap_chk.get("gap_count") or 0) == 0
+                    else "existing_frames_reached_eof_pending_gap_fill"
+                )
+                if frontier_line < target_total_lines and frontier_line >= max(1, target_total_lines - 4):
+                    offline_overlay_detected = True
+                actions_log.append(
+                    f"[G3 Auto-Resume] Existing {len(existing_frames)} frames already reached EOF "
+                    f"(Ln {frontier_line:,}/{target_total_lines:,}; gaps={pre_gap_chk.get('gap_ranges') or []}) — proceeding directly to Verify Gate"
+                )
+                resume_navigation_info = {
+                    "method": "eof_already_reached_skip_to_gate",
+                    "frontier_line": frontier_line,
+                    "gap_ranges": pre_gap_chk.get("gap_ranges") or [],
+                }
+            else:
+                # Normal guttered mid-part resume: ensure editor is parked at `frontier_line` (not Line 1!)
+                resume_tgt = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
+                if target_total_lines > 0:
+                    resume_tgt = min(resume_tgt, target_total_lines)
+                pre_snap, pre_img, pre_locked = await _capture_clean_frame()
+                if pre_locked:
+                    lockout_protected = True
+                    stop_reason = "teams_pin_lockout_protected"
+                elif pre_snap and pre_img is not None:
+                    temp_probe_path.write_bytes(pre_snap)
+                    pre_probe = await asyncio.to_thread(
+                        probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", "g3_resume_gutter_probe", 0
                     )
-                    nav_g = await navigate_to_target_top_line(
-                        target_top=resume_tgt,
-                        serial=ser,
-                        display_id=valid_disp_id,
-                        current_top=pre_top or None,
-                        current_bottom=pre_bot or None,
-                        lines_per_page=visible_visual_rows,
-                        use_page_keys=True,
-                        max_attempts=10,
-                        caller_node="part_gutter_align",
-                    )
-                    resume_navigation_info = {
-                        "method": "gutter_target_nav",
-                        "target_top": resume_tgt,
-                        "actual_top": nav_g.get("actual_top"),
-                        "reached": bool(nav_g.get("reached")),
-                    }
-                else:
-                    resume_navigation_info = {
-                        "method": "already_at_frontier",
-                        "target_top": resume_tgt,
-                        "actual_top": pre_top,
-                    }
+                    pre_top = int(pre_probe.get("top_line") or 0)
+                    pre_bot = int(pre_probe.get("bottom_line") or 0)
+                    if pre_top <= 0 or pre_top < resume_tgt - 2 or pre_top > frontier_line + 1:
+                        actions_log.append(
+                            f"[G3 Auto-Resume] Navigating gutter from L{pre_top}..L{pre_bot} -> target L{resume_tgt}"
+                        )
+                        nav_g = await navigate_to_target_top_line(
+                            target_top=resume_tgt,
+                            serial=ser,
+                            display_id=valid_disp_id,
+                            current_top=pre_top or None,
+                            current_bottom=pre_bot or None,
+                            lines_per_page=visible_visual_rows,
+                            use_page_keys=True,
+                            max_attempts=10,
+                            caller_node="part_gutter_align",
+                        )
+                        resume_navigation_info = {
+                            "method": "gutter_target_nav",
+                            "target_top": resume_tgt,
+                            "actual_top": nav_g.get("actual_top"),
+                            "reached": bool(nav_g.get("reached")),
+                        }
+                    else:
+                        resume_navigation_info = {
+                            "method": "already_at_frontier",
+                            "target_top": resume_tgt,
+                            "actual_top": pre_top,
+                        }
 
     for step_iter in range(1, eff_max_pages + 1):
-        if lockout_protected:
+        if eof_reached or lockout_protected:
             break
         if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
             stop_reason = "project_deleted"
@@ -954,18 +999,33 @@ async def run_decoupled_part_capture_group(
 
             # Stall recovery: check orange outer focus ring & caret traversal before tapping inner editor!
             if not vp_changed and snap and cur_img is not None:
-                if target_total_lines > 0 and not char_track_mode and frontier_line >= target_total_lines - 4:
-                    off_chk = detect_offline_editor_overlay(snap, use_ocr=True)
-                    offline_overlay_detected = bool(off_chk.get("detected"))
+                near_eof_or_last_file = bool(
+                    not char_track_mode
+                    and (
+                        (target_total_lines > 0 and frontier_line >= target_total_lines - 4)
+                        or (max_idx_end > 0 and frontier_line >= max_idx_end)
+                    )
+                )
+                if near_eof_or_last_file:
+                    off_chk = await asyncio.to_thread(detect_offline_editor_overlay, snap, True)
+                    offline_overlay_detected = bool(
+                        off_chk.get("detected")
+                        or off_chk.get("badge_detected")
+                        or off_chk.get("cv_icon_detected")
+                    )
                     is_eof_now, eof_rsn = is_eof_reached_with_offline_awareness(
                         bottom_line=frontier_line,
                         total_lines=target_total_lines,
                         offline_detected=offline_overlay_detected,
                         tail_text="",
+                        scroll_stalled_at_bottom=True,
+                        occluded_allowance=int(off_chk.get("occluded_lines_allowance") or 0),
+                        max_index_end_line=max_idx_end,
                     )
-                    if is_eof_now or frontier_line >= target_total_lines:
+                    if is_eof_now or (target_total_lines > 0 and frontier_line >= target_total_lines):
                         eof_reached = True
                         stop_reason = eof_rsn or "eof_reached"
+                        state.orchestration_state["offline_overlay_detected"] = bool(offline_overlay_detected)
                         _set_node_state("arrow_down", {
                             "status": "completed",
                             "is_active": False,
@@ -1009,7 +1069,10 @@ async def run_decoupled_part_capture_group(
             if not vp_changed:
                 stalls += 1
                 if stalls >= 2:
-                    if target_total_lines > 0 and frontier_line >= target_total_lines - 4:
+                    if (
+                        (target_total_lines > 0 and frontier_line >= target_total_lines - 4)
+                        or (max_idx_end > 0 and frontier_line >= max_idx_end)
+                    ):
                         eof_reached = True
                         stop_reason = "offline_or_physical_eof_stall"
                         break
@@ -1111,12 +1174,17 @@ async def run_decoupled_part_capture_group(
         if is_dup:
             duplicates_skipped += 1
             consecutive_dup_pages += 1
-            if target_total_lines > 0 and frontier_line >= target_total_lines - 4:
+            if (
+                (target_total_lines > 0 and frontier_line >= target_total_lines - 4)
+                or (max_idx_end > 0 and frontier_line >= max_idx_end)
+            ):
                 eof_reached = True
                 stop_reason = "duplicate_at_eof"
                 break
             if consecutive_dup_pages >= 2:
-                if target_total_lines <= 0 or frontier_line < target_total_lines - 4:
+                if (target_total_lines <= 0 or frontier_line < target_total_lines - 4) and (
+                    max_idx_end <= 0 or frontier_line < max_idx_end
+                ):
                     if await _recover_mid_part_position("consecutive_duplicate_viewport"):
                         continue
                 stop_reason = "consecutive_duplicate_viewport"
@@ -1617,7 +1685,8 @@ async def run_decoupled_part_capture_group(
         except Exception:
             pass
 
-        # Check EOF reached (exact OR Offline-overlay compensated), refusing false EOF if Line 1 was never covered on a multi-page file!
+        # Check EOF reached (exact OR Offline/Cloud-Sync overlay compensated OR past last _map.md file endLine),
+        # refusing false EOF if Line 1 was never covered on a multi-page file!
         has_valid_start_coverage = bool(
             target_total_lines <= 50
             or (1 in covered_lines)
@@ -1628,15 +1697,29 @@ async def run_decoupled_part_capture_group(
             eof_reached = True
             stop_reason = "target_total_lines_eof_reached"
             break
-        if not is_wrap_cont and has_valid_start_coverage and target_total_lines > 0 and cur_bot >= target_total_lines - 4:
-            off_chk2 = detect_offline_editor_overlay(snap, use_ocr=False)
-            if off_chk2.get("detected"):
-                offline_overlay_detected = True
+        if (
+            not is_wrap_cont
+            and has_valid_start_coverage
+            and target_total_lines > 0
+            and (cur_bot >= target_total_lines - 4 or (max_idx_end > 0 and cur_bot >= max_idx_end))
+        ):
+            off_chk2 = await asyncio.to_thread(detect_offline_editor_overlay, snap, False)
+            off_any2 = bool(
+                off_chk2.get("detected")
+                or off_chk2.get("badge_detected")
+                or off_chk2.get("cv_icon_detected")
+            )
+            if off_any2 or (max_idx_end > 0 and cur_bot >= max_idx_end and cur_bot >= target_total_lines - 2):
+                if off_any2:
+                    offline_overlay_detected = True
+                    state.orchestration_state["offline_overlay_detected"] = True
                 is_eof2, eof_r2 = is_eof_reached_with_offline_awareness(
                     bottom_line=cur_bot,
                     total_lines=target_total_lines,
-                    offline_detected=True,
+                    offline_detected=off_any2,
                     tail_text="",
+                    occluded_allowance=int(off_chk2.get("occluded_lines_allowance") or (1 if max_idx_end > 0 and cur_bot >= max_idx_end else 0)),
+                    max_index_end_line=max_idx_end,
                 )
                 if is_eof2:
                     eof_reached = True
@@ -1686,77 +1769,146 @@ async def run_decoupled_part_capture_group(
                     f"[G3 Verify Gate] Deferring large trailing gap L{g_lo}..L{g_hi} ({g_hi - g_lo + 1} lines) to auto-resume loop"
                 )
                 continue
-            fill_target = max(1, g_lo - 1)
-            try:
-                nav_f = await navigate_to_target_top_line(
-                    target_top=fill_target,
-                    serial=ser,
-                    display_id=valid_disp_id,
-                    lines_per_page=visible_visual_rows,
-                    use_page_keys=True,
-                    max_attempts=10,
-                    caller_node="verification_trigger",
+            # If the ONLY missing lines are the final <= 3 lines at EOF occluded by Offline/Cloud-Sync
+            # icon (and past the last `_map.md` file's `endLine`), no surgical scroll can uncover them.
+            if (
+                eof_reached
+                and g_lo >= max(1, eff_eof - 3)
+                and (offline_overlay_detected or (max_idx_end > 0 and frontier_line >= max_idx_end))
+            ):
+                offline_overlay_detected = True
+                state.orchestration_state["offline_overlay_detected"] = True
+                actions_log.append(
+                    f"[G3 Verify Gate] Accepting EOF-occluded tail L{g_lo}..L{g_hi} (past last file endLine L{max_idx_end:,} / overlay active)"
                 )
-                f_snap = nav_f.get("snapshot_bytes")
-                if not f_snap or len(f_snap) < 1500:
-                    continue
-                temp_probe_path.write_bytes(f_snap)
-                f_probe = await asyncio.to_thread(
-                    probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", f"g3_fill_{g_lo}", len(all_part_frames) + 1
-                )
-                ft = int(f_probe.get("top_line") or nav_f.get("actual_top") or 0)
-                fb = int(f_probe.get("bottom_line") or nav_f.get("actual_bottom") or 0)
-                if ft > 0 and fb >= ft:
-                    now_dt = datetime.now()
-                    now_str = now_dt.strftime("%Y%m%d_%H%M%S_%f")[:19]
-                    fill_fid = f"frame_{ft:05d}_{fb:05d}_{now_str}"
-                    fill_fn = f"{fill_fid}.png"
-                    (state.FRAMES_DIR / fill_fn).write_bytes(f_snap)
-                    fill_im = cv2.imdecode(np.frombuffer(f_snap, np.uint8), cv2.IMREAD_COLOR)
-                    fill_vh = compute_editor_viewport_hash(fill_im) if fill_im is not None else ""
-                    fill_ch = hashlib.sha256(f_snap).hexdigest()
-                    fill_pg = len(all_part_frames) + 1
-                    fill_rec = {
-                        "frame_id": fill_fid,
-                        "project_id": pid,
-                        "filename": fill_fn,
-                        "top_line": ft,
-                        "bottom_line": fb,
-                        "page_index": fill_pg,
-                        "file_size": len(f_snap),
-                        "content_hash": fill_ch,
-                        "viewport_hash": fill_vh,
-                        "status": "captured",
-                        "created_at": now_dt.isoformat(),
-                        "extracted_line_count": 0,
-                        "model_used": "G3 Surgical Gap-Fill",
-                        "arrow_count": 0,
-                    }
-                    state.captured_frames[fill_fid] = fill_rec
-                    all_part_frames.append(fill_rec)
-                    captured_records.append(fill_rec)
-                    surgical_fills_count += 1
-                    if pid:
-                        db.save_frame(
-                            project_id=pid,
-                            frame_id=fill_fid,
-                            filename=fill_fn,
-                            top_line=ft,
-                            bottom_line=fb,
-                            page_index=fill_pg,
-                            file_size=len(f_snap),
-                            status="captured",
-                            extracted_line_count=0,
-                            model_used="G3 Surgical Gap-Fill",
-                            created_at=now_dt.isoformat(),
-                            arrow_count=0,
-                            viewport_hash=fill_vh,
-                            content_hash=fill_ch,
+                continue
+
+            # Multi-attempt adaptive surgical fill: iteratively cover `[rem_lo..g_hi]` (handling
+            # word-wrap offsets and wider multi-screen gaps) and ONLY save frames that actually
+            # cover at least one missing line in `[rem_lo..g_hi]`!
+            rem_lo = int(g_lo)
+            sub_iters = 0
+            while rem_lo <= g_hi and sub_iters < 4:
+                sub_iters += 1
+                candidate_targets = [
+                    max(1, rem_lo - 2),
+                    max(1, rem_lo - 5),
+                    max(1, rem_lo),
+                ]
+                sub_covered_up_to = rem_lo - 1
+                for fill_att_i, fill_target in enumerate(candidate_targets, start=1):
+                    try:
+                        nav_f = await navigate_to_target_top_line(
+                            target_top=fill_target,
+                            serial=ser,
+                            display_id=valid_disp_id,
+                            lines_per_page=visible_visual_rows,
+                            use_page_keys=True,
+                            max_attempts=12,
+                            caller_node="verification_trigger",
                         )
-            except Exception as fill_err:
-                actions_log.append(f"[G3 Verify Gate] Surgical gap fill L{g_lo}..L{g_hi} note: {fill_err}")
+                        f_snap = nav_f.get("snapshot_bytes")
+                        if not f_snap or len(f_snap) < 1500:
+                            continue
+                        temp_probe_path.write_bytes(f_snap)
+                        f_probe = await asyncio.to_thread(
+                            probe_map_gutter_bounds_fast,
+                            str(temp_probe_path),
+                            0,
+                            "",
+                            f"g3_fill_{rem_lo}_a{fill_att_i}",
+                            len(all_part_frames) + 1,
+                        )
+                        ft = int(f_probe.get("top_line") or nav_f.get("actual_top") or 0)
+                        fb = int(f_probe.get("bottom_line") or nav_f.get("actual_bottom") or 0)
+                        if ft <= 0 or fb < ft:
+                            continue
+                        # Verify this frame ACTUALLY covers at least one missing line in `[rem_lo..g_hi]`!
+                        # Prevents saving an unrelated EOF frame (e.g. L1008..1015 when filling L126..127).
+                        covers_target_gap = bool(ft <= g_hi and fb >= rem_lo)
+                        if not covers_target_gap:
+                            actions_log.append(
+                                f"[G3 Verify Gate] Fill attempt {fill_att_i} for L{rem_lo}..L{g_hi} landed off-target at L{ft}..L{fb} — retrying"
+                            )
+                            continue
+                        now_dt = datetime.now()
+                        now_str = now_dt.strftime("%Y%m%d_%H%M%S_%f")[:19]
+                        fill_fid = f"frame_{ft:05d}_{fb:05d}_{now_str}"
+                        fill_fn = f"{fill_fid}.png"
+                        (state.FRAMES_DIR / fill_fn).write_bytes(f_snap)
+                        fill_im = cv2.imdecode(np.frombuffer(f_snap, np.uint8), cv2.IMREAD_COLOR)
+                        fill_vh = compute_editor_viewport_hash(fill_im) if fill_im is not None else ""
+                        fill_ch = hashlib.sha256(f_snap).hexdigest()
+                        fill_pg = max(
+                            len(all_part_frames) + 1,
+                            max((int(af.get("page_index") or 0) for af in all_part_frames), default=0) + 1,
+                        )
+                        fill_rec = {
+                            "frame_id": fill_fid,
+                            "project_id": pid,
+                            "filename": fill_fn,
+                            "top_line": ft,
+                            "bottom_line": fb,
+                            "page_index": fill_pg,
+                            "file_size": len(f_snap),
+                            "content_hash": fill_ch,
+                            "viewport_hash": fill_vh,
+                            "status": "captured",
+                            "created_at": now_dt.isoformat(),
+                            "extracted_line_count": 0,
+                            "model_used": "G3 Surgical Gap-Fill",
+                            "arrow_count": 0,
+                        }
+                        state.captured_frames[fill_fid] = fill_rec
+                        all_part_frames.append(fill_rec)
+                        captured_records.append(fill_rec)
+                        surgical_fills_count += 1
+                        if pid:
+                            db.save_frame(
+                                project_id=pid,
+                                frame_id=fill_fid,
+                                filename=fill_fn,
+                                top_line=ft,
+                                bottom_line=fb,
+                                page_index=fill_pg,
+                                file_size=len(f_snap),
+                                status="captured",
+                                extracted_line_count=0,
+                                model_used="G3 Surgical Gap-Fill",
+                                created_at=now_dt.isoformat(),
+                                arrow_count=0,
+                                viewport_hash=fill_vh,
+                                content_hash=fill_ch,
+                            )
+                        actions_log.append(
+                            f"[G3 Verify Gate] Surgical gap-fill closed L{max(ft, rem_lo)}..L{min(fb, g_hi)} via L{ft}..L{fb} ✔"
+                        )
+                        if ft <= rem_lo <= fb:
+                            sub_covered_up_to = max(sub_covered_up_to, fb)
+                            break
+                        if fb >= g_hi and ft <= g_hi:
+                            # Covered the upper tail of the gap; shrink `g_hi` or continue attempting `rem_lo`
+                            continue
+                    except Exception as fill_err:
+                        actions_log.append(f"[G3 Verify Gate] Surgical gap fill L{rem_lo}..L{g_hi} note: {fill_err}")
+                if sub_covered_up_to >= rem_lo:
+                    rem_lo = sub_covered_up_to + 1
+                else:
+                    break
 
         gap_audit = audit_part_frames_zero_gap(all_part_frames, eof_line=eff_eof)
+
+    # If the ONLY remaining gap lines are the final <= 3 lines at EOF (occluded by Offline/Cloud-Sync
+    # overlay or trailing blank lines after the last `_map.md` file's `endLine`), enable EOF overlay tolerance.
+    if (
+        not offline_overlay_detected
+        and gap_audit["gap_count"] > 0
+        and target_total_lines > 0
+        and all(int(g_lo) >= max(1, eff_eof - 3) for g_lo, _g_hi in (gap_audit.get("gap_ranges") or []))
+        and (eof_reached or (max_idx_end > 0 and max((int(f.get("bottom_line") or 0) for f in all_part_frames), default=0) >= max_idx_end))
+    ):
+        offline_overlay_detected = True
+        state.orchestration_state["offline_overlay_detected"] = True
 
     from services.file_type_stitcher import verify_part_target_assurance
     target_assurance = verify_part_target_assurance(
@@ -1764,6 +1916,12 @@ async def run_decoupled_part_capture_group(
         frames=all_part_frames,
         document_lines=db.get_document_lines(pid) if pid else dict(state.document_lines),
         offline_overlay_detected=offline_overlay_detected,
+    )
+    eff_tol_gate = 4 if offline_overlay_detected else 0
+    frame_eof_reached_ok = bool(
+        (not assure_target)
+        or target_total_lines <= 0
+        or int(target_assurance.get("max_frame_bottom") or 0) >= max(1, int(target_assurance.get("effective_target_lines") or target_total_lines) - eff_tol_gate)
     )
     frame_target_ok = bool(
         (not assure_target)
@@ -1788,17 +1946,21 @@ async def run_decoupled_part_capture_group(
     dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
     sec_per_page = round((dur_ms / 1000.0) / max(1, len(captured_records)), 2)
 
+    gap_preview_str = ", ".join(
+        f"L{lo}" if lo == hi else f"L{lo}–L{hi}"
+        for lo, hi in (gap_audit.get("gap_ranges") or [])[:5]
+    )
     gate_msg = (
         f"G3 0-Gap Gate PASSED ✔ ({len(all_part_frames)} frames cover 1..{gap_audit['eof_line']:,}, "
-        f"0 gaps, {wrapped_pages_captured} wrap cont., {sec_per_page}s/pg) -> Ready for G4 OCR"
+        f"0 gaps, {wrapped_pages_captured} wrap cont., {sec_per_page}s/pg) -> Advancing to G4 OCR"
         if gate_passed
         else (
             "Teams PIN 2992 lockout guard halted G3 capture"
             if lockout_protected
             else (
                 f"G3 Target Line Gate BLOCKED ⛔ (captured up to Ln {target_assurance['max_frame_bottom']:,} < target {target_assurance['effective_target_lines']:,})"
-                if not frame_target_ok
-                else f"G3 0-Gap Gate BLOCKED ⛔ ({gap_audit['gap_count']} gap(s), {gap_audit['missing_lines_count']} missing lines across 1..{gap_audit['eof_line']:,})"
+                if not frame_eof_reached_ok
+                else f"G3 0-Gap Gate BLOCKED ⛔ ({gap_audit['gap_count']} gap(s) [{gap_preview_str}], {gap_audit['missing_lines_count']} missing lines across 1..{gap_audit['eof_line']:,})"
             )
         )
     )

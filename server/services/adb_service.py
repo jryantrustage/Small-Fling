@@ -6164,15 +6164,21 @@ async def navigate_to_target_top_line(
             and near_expected_eof
         )
 
-        # Multi-Situation EOF Detection (after down-arrow verification):
+        # Multi-Situation EOF Detection (ONLY when navigating DOWNWARD toward/past EOF — NEVER when
+        # scrolling UPWARD from EOF to an earlier line such as surgical gap-fill for L125!):
         # 1. Standard EOF: actual_bot >= target_total_lines (e.g. 32,881 / 32,881)
-        # 2. 'Offline' Editor Overlay EOF: actual_bot is 1..4 lines short of target_total_lines
-        #    (specifically 3 lines short, e.g. 32,878 vs 32,881) while the '[icon] Offline' badge
-        #    is covering the bottom 3 gutter lines and down-arrow has been verified.
+        # 2. 'Offline' / Cloud-Sync Editor Overlay EOF: actual_bot is 1..4 lines short of target_total_lines
+        #    while the bottom-left '[icon] Offline' pill or round Cloud-Sync icon covers the last lines.
         # 3. Physical Scroll-Stall EOF: downward scrolling stalls at actual_bot when DAG 1 total_lines
-        #    was inaccurate, automatically correcting DAG 1 total_lines and completing the project.
-        if (
+        #    was inaccurate.
+        navigating_toward_eof = bool(
             target_top > 1
+            and cur_t > 0
+            and target_top >= cur_t
+            and (caller_node != "verification_trigger" or target_top >= max(1, actual_bot - 4))
+        )
+        if (
+            navigating_toward_eof
             and (
                 (target_total_lines > 0 and actual_bot >= target_total_lines - 4 and (total_arrows > 0 or total_page_keys > 0 or actual_bot >= target_total_lines))
                 or scroll_stalled_at_bottom
@@ -6182,7 +6188,11 @@ async def navigate_to_target_top_line(
             offline_info = meta.get("offline_info") or {}
             if not offline_det and (actual_bot < target_total_lines or scroll_stalled_at_bottom):
                 offline_info = await asyncio.to_thread(detect_offline_editor_overlay, img, use_ocr=True)
-                offline_det = bool(offline_info.get("detected") or offline_info.get("badge_detected"))
+                offline_det = bool(
+                    offline_info.get("detected")
+                    or offline_info.get("badge_detected")
+                    or offline_info.get("cv_icon_detected")
+                )
 
             is_eof, eof_reason = is_eof_reached_with_offline_awareness(
                 bottom_line=actual_bot,
@@ -6190,13 +6200,25 @@ async def navigate_to_target_top_line(
                 offline_detected=offline_det,
                 tail_text=tail_lines_txt,
                 scroll_stalled_at_bottom=scroll_stalled_at_bottom,
+                occluded_allowance=int(offline_info.get("occluded_lines_allowance") or 0),
             )
             if is_eof:
-                reconciled = state.reconcile_eof_total_lines_and_complete_project(
-                    actual_eof_line=actual_bot,
-                    eof_reason=eof_reason,
-                )
-                corrected_total = int(reconciled.get("target_total_lines") or actual_bot)
+                is_decoupled_g3_caller = caller_node in (
+                    "verification_trigger",
+                    "part_gutter_align",
+                    "part_wrap_align",
+                    "g3_part_home",
+                ) or not bool(state.document_lines)
+                if is_decoupled_g3_caller:
+                    # In decoupled G3 image capture (before G4 OCR has transcribed lines),
+                    # DO NOT prematurely mark the DB project `status='completed'`!
+                    corrected_total = max(int(actual_bot or 0), int(target_total_lines or 0))
+                else:
+                    reconciled = state.reconcile_eof_total_lines_and_complete_project(
+                        actual_eof_line=actual_bot,
+                        eof_reason=eof_reason,
+                    )
+                    corrected_total = int(reconciled.get("target_total_lines") or actual_bot)
                 occluded_cnt = max(0, corrected_total - actual_bot)
                 state.orchestration_state["cursor_line"] = corrected_total
                 if total_arrows > 0 or total_page_keys > 0:

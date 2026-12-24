@@ -206,6 +206,7 @@ def evaluate_part_and_files_attributes(
     """
     from dag_nodes.markdown_tag_parser_node import (
         normalize_vfs_path,
+        paths_match_with_ocr_tolerance,
         verify_codescan_file_markers_and_metrics,
     )
 
@@ -281,7 +282,18 @@ def evaluate_part_and_files_attributes(
 
         norm_p = normalize_vfs_path(str(vf.get("normalized_path") or vf.get("path") or ""))
         f_idx = int(vf.get("index") or 0)
-        ie = idx_by_norm.get(norm_p.lower()) or (idx_by_num.get(f_idx) if f_idx > 0 else None)
+        ie = idx_by_norm.get(norm_p.lower())
+        if ie is None and norm_p:
+            ie = next(
+                (
+                    cand_ie for cand_ie in idx_entries
+                    if isinstance(cand_ie, dict)
+                    and paths_match_with_ocr_tolerance(norm_p, str(cand_ie.get("normalized_path") or cand_ie.get("path") or ""))
+                ),
+                None,
+            )
+        if ie is None and f_idx > 0:
+            ie = idx_by_num.get(f_idx)
         if ie is not None:
             matched_idx_keys.add((
                 int(ie.get("file_number") or 0),
@@ -337,7 +349,11 @@ def evaluate_part_and_files_attributes(
 
         start_line_matches = (exp_start_ln <= 0) or (tag_start_ln == exp_start_ln)
         end_line_matches = (exp_end_ln <= 0) or (markers_paired and tag_end_ln == exp_end_ln)
-        path_matches = (not exp_norm_path) or (norm_p.lower() == exp_norm_path.lower())
+        path_matches = (
+            (not exp_norm_path)
+            or (norm_p.lower() == exp_norm_path.lower())
+            or paths_match_with_ocr_tolerance(norm_p, exp_norm_path)
+        )
         type_matches = (not exp_type) or (not act_type) or (act_type == exp_type)
 
         sum_code_lines += actual_lines

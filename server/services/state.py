@@ -4169,6 +4169,16 @@ def prune_regressed_frames(exclude_frame_id: Optional[str] = None) -> Dict[str, 
     pruned_ids: List[str] = []
     frontier_top = int(frontier_frame.get("top_line", 0) or 0) if frontier_frame else 0
     frontier_hash = frontier_frame.get("content_hash") if frontier_frame else None
+
+    # Track all lines already covered up through `frontier_idx` so we NEVER prune a
+    # surgical gap-fill frame (or any frame after EOF that closes a missing line range!).
+    covered_before_frontier: set[int] = set()
+    for pf in sorted_f[:frontier_idx + 1]:
+        pt = int(pf.get("top_line", 0) or 0)
+        pb = int(pf.get("bottom_line", 0) or 0)
+        if pt > 0 and pb >= pt:
+            covered_before_frontier.update(range(pt, pb + 1))
+
     for f in sorted_f[frontier_idx + 1:]:
         fid = f.get("frame_id")
         if not fid or fid == exclude_frame_id:
@@ -4181,14 +4191,28 @@ def prune_regressed_frames(exclude_frame_id: Optional[str] = None) -> Dict[str, 
             or "_wrap" in str(fid)
             or (f_top > 0 and f_top == f_bot)
         )
-        # If a frame after the frontier regressed more than 10 lines behind max_bot
-        # OR is an exact duplicate retry of the frontier frame (e.g. repeated EOF captures), prune it
-        if f_bot < max_bot - 10 or (
+        is_surgical_fill = "surgical gap-fill" in str(f.get("model_used") or "").lower()
+        covers_gap_line = bool(
+            f_top > 0
+            and f_bot >= f_top
+            and any(ln not in covered_before_frontier for ln in range(f_top, min(f_bot, max_bot) + 1))
+        )
+        # Preserve surgical gap-fill frames (unless exact duplicate of frontier) and any frame
+        # that fills an uncovered internal gap in `1..max_bot`.
+        is_exact_frontier_dup = bool(
             f_bot == max_bot
             and frontier_top > 0
             and f_top == frontier_top
             and (not is_wrap_cont or (frontier_hash and f.get("content_hash") == frontier_hash))
-        ):
+        )
+        if covers_gap_line or (is_surgical_fill and not is_exact_frontier_dup and f_bot < max_bot):
+            if f_top > 0 and f_bot >= f_top:
+                covered_before_frontier.update(range(f_top, f_bot + 1))
+            continue
+
+        # If a frame after the frontier regressed more than 10 lines behind max_bot
+        # OR is an exact duplicate retry of the frontier frame (e.g. repeated EOF captures), prune it
+        if f_bot < max_bot - 10 or is_exact_frontier_dup:
             pruned_ids.append(fid)
             captured_frames.pop(fid, None)
             try:
@@ -6496,7 +6520,7 @@ def save_persisted_state():
             dirty_lines=dirty_lines_payload,
             deleted_lines=deleted_ln_keys,
             clear_all_lines=clear_all,
-            telemetry=latest_telemetry,
+            telemetry=dict(latest_telemetry),
             token_stats=get_clean_token_stats(),
             vfs_files=vfs_payload,
         )
@@ -6510,7 +6534,7 @@ def save_persisted_state():
 
         if recapture_queue or RECAPTURE_QUEUE_FILE.exists():
             with open(RECAPTURE_QUEUE_FILE, "w", encoding="utf-8") as f:
-                json.dump(recapture_queue, f, indent=2, cls=NumpySafeJSONEncoder)
+                json.dump(list(recapture_queue), f, indent=2, cls=NumpySafeJSONEncoder)
     except Exception as e:
         print(f"Error saving state to SQLite: {e}")
 

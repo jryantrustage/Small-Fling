@@ -672,8 +672,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   };
 
   const loopDiag = dagStatus?.loop_diagnosis;
+  const g3GateBlocked = dagStatus?.dag?.nodes?.verification_trigger?.status === 'error';
   const isProjectCompleted = Boolean(
-    loopDiag &&
+    !g3GateBlocked &&
+      loopDiag &&
       (loopDiag.is_complete ||
         loopDiag.status === 'COMPLETED' ||
         (loopDiag.target_total_lines > 0 && loopDiag.frontier_line >= loopDiag.target_total_lines))

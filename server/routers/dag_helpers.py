@@ -4512,6 +4512,76 @@ async def _execute_dag_group_capture_markdown_impl(serial: Optional[str] = None)
     }
 
 
+def _is_g4_ready_for_g5(g4_res: Optional[Dict[str, Any]]) -> bool:
+    """
+    Returns True when Group G4 (`part_ocr_reproduction`) completed successfully and produced
+    reproduced/stitched markdown lines ready for Group G5 (`post_capture_analyzer`).
+    Ensures minor post-reconciliation character/byte deltas do NOT stall automatic progression
+    to G5 VFS parsing, AST verification, and Sandbox IDE materialization.
+    """
+    if not isinstance(g4_res, dict) or g4_res.get("status") != "success":
+        return False
+    ta = g4_res.get("target_assurance") if isinstance(g4_res.get("target_assurance"), dict) else {}
+    if (
+        g4_res.get("is_complete")
+        or g4_res.get("target_assured")
+        or g4_res.get("all_targets_assured")
+        or ta.get("target_lines_assured")
+        or int(g4_res.get("total_document_lines") or 0) > 0
+    ):
+        return True
+    per_parts = g4_res.get("per_part_results")
+    if isinstance(per_parts, list) and per_parts and int(g4_res.get("parts_failed") or 0) == 0:
+        return any(
+            int(p.get("total_document_lines") or 0) > 0 or bool(p.get("is_complete") or p.get("already_completed"))
+            for p in per_parts
+            if isinstance(p, dict)
+        )
+    return False
+
+
+async def _maybe_handoff_g4_to_g5(
+    *,
+    g4_res: Dict[str, Any],
+    project_id: Optional[str],
+    payload: Optional[Dict[str, Any]] = None,
+    log_prefix: str = "[G4->G5]",
+) -> Optional[Dict[str, Any]]:
+    """
+    Automatically advances from completed Group G4 (`part_ocr_reproduction`) to Group G5
+    (`post_capture_analyzer`: Parse VFS -> Verify AST -> Sandbox IDE) when the
+    `document_assemble -> markdown_tag_parser` connector is enabled and analyzer handoff
+    is not explicitly skipped.
+    """
+    from services.dag_catalog_service import get_scope_config
+
+    payload = payload or {}
+    if payload.get("skip_analyzer") or payload.get("auto_handoff_to_analyzer") is False:
+        return None
+    if not _is_g4_ready_for_g5(g4_res):
+        return None
+    if not state.is_edge_connected("document_assemble", "markdown_tag_parser"):
+        return None
+    eff_pid = str(project_id or g4_res.get("project_id") or state.get_current_project_id() or "")
+    if eff_pid and (state.is_project_id_deleted(eff_pid) or db.get_project(eff_pid) is None):
+        return None
+    try:
+        g5_cfg = get_scope_config("group", "post_capture_analyzer")
+        if not g5_cfg.get("auto_run_on_part_complete", True) and not payload.get("force_analyzer"):
+            return None
+        await emit_dag_telemetry_event(
+            category="SYSTEM",
+            message="✅ G4 OCR & _map.md File Stitching complete -> advancing to G5 Analyzer & Sandbox IDE...",
+            dag="post_capture_analyzer",
+            node_id="markdown_tag_parser",
+            level="success",
+        )
+        return await execute_dag_group_post_capture_analyzer(project_id=eff_pid or None)
+    except Exception as g5_err:
+        print(f"{log_prefix} post-capture analyzer note: {g5_err}")
+        return {"status": "error", "group": "post_capture_analyzer", "error": str(g5_err)}
+
+
 async def execute_dag_group_capture_alignment(
     serial: Optional[str] = None,
     project_id: Optional[str] = None,
@@ -4522,7 +4592,8 @@ async def execute_dag_group_capture_alignment(
     """
     Executes Group G3 (`part_capture_alignment`): Decoupled high-speed part image
     capture + gutter alignment + non-gutter word-wrap alignment + page flip +
-    Pre-OCR 0-Gap Gate. Optionally hands off directly to Group G4 (`part_ocr_reproduction`).
+    Pre-OCR 0-Gap Gate. Automatically hands off to Group G4 (`part_ocr_reproduction`)
+    and then Group G5 (`post_capture_analyzer`) once G3 reaches EOF and passes 0-Gap Gate.
     """
     from services.dag_catalog_service import get_scope_config
     from services.part_decoupled_capture_service import (
@@ -4556,22 +4627,30 @@ async def execute_dag_group_capture_alignment(
             and not payload.get("capture_only")
             and state.is_edge_connected("verification_trigger", "batch_frames_ocr")
         ):
+            await emit_dag_telemetry_event(
+                category="SYSTEM",
+                message="✅ G3 Capture EOF & 0-Gap Gate PASSED -> advancing to G4 OCR & _map.md File Stitching...",
+                dag="part_ocr_reproduction",
+                node_id="batch_frames_ocr",
+                level="success",
+                serial=serial,
+            )
             g4_res = await run_decoupled_part_ocr_reproduction_group(
-                project_id=res.get("project_id") or project_id,
+                project_id=eff_pid or None,
                 clear_existing=bool(payload.get("clear_existing", False)),
                 auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
             )
             res["ocr_reproduction_result"] = g4_res
             res["g4_status"] = g4_res.get("status")
-            if g4_res.get("is_complete") and state.is_edge_connected("document_assemble", "markdown_tag_parser"):
-                try:
-                    g5_cfg = get_scope_config("group", "post_capture_analyzer")
-                    if g5_cfg.get("auto_run_on_part_complete", True) and not payload.get("skip_analyzer"):
-                        res["analyzer_result"] = await execute_dag_group_post_capture_analyzer(
-                            project_id=res.get("project_id") or project_id
-                        )
-                except Exception as g5_err:
-                    print(f"[G3->G4->G5] post-capture analyzer note: {g5_err}")
+            g5_res = await _maybe_handoff_g4_to_g5(
+                g4_res=g4_res,
+                project_id=eff_pid or None,
+                payload=payload,
+                log_prefix="[G3->G4->G5]",
+            )
+            if g5_res is not None:
+                res["analyzer_result"] = g5_res
+                res["g5_status"] = g5_res.get("status")
         return res
 
 
@@ -4582,7 +4661,8 @@ async def execute_dag_group_ocr_reproduction(
     """
     Executes Group G4 (`part_ocr_reproduction`): Decoupled parallel batch OCR scan,
     1:1 row position verify, file type / CODESCAN attribute verification, file-type-specific
-    line stitching, and target-assured markdown reproduction.
+    line stitching, and target-assured markdown reproduction. Automatically hands off to
+    Group G5 (`post_capture_analyzer`) upon completion unless `skip_analyzer=True`.
     Supports `all_bundle_parts=True` to process all captured parts of a bundle in order.
     """
     from services.part_decoupled_capture_service import (
@@ -4596,7 +4676,7 @@ async def execute_dag_group_ocr_reproduction(
     all_parts_flag = bool(payload.get("all_bundle_parts", False))
     with state.track_project_task("dag_ocr_reproduction", project_id=eff_pid or None, bundle_id=bundle_id_arg):
         if all_parts_flag or (bundle_id_arg and not project_id and not payload.get("project_id")):
-            return await run_bundle_all_parts_ocr_and_stitch(
+            g4_res = await run_bundle_all_parts_ocr_and_stitch(
                 bundle_id=str(bundle_id_arg) if bundle_id_arg else None,
                 project_ids=payload.get("project_ids"),
                 clear_existing=bool(payload.get("clear_existing", False)),
@@ -4604,14 +4684,27 @@ async def execute_dag_group_ocr_reproduction(
                 force_reocr=bool(payload.get("force_reocr", False)),
                 config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
             )
-        return await run_decoupled_part_ocr_reproduction_group(
-            project_id=project_id or payload.get("project_id"),
-            frame_ids=payload.get("frame_ids"),
-            clear_existing=bool(payload.get("clear_existing", False)),
-            auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
-            force_reocr=bool(payload.get("force_reocr", False)),
-            config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
+        else:
+            g4_res = await run_decoupled_part_ocr_reproduction_group(
+                project_id=project_id or payload.get("project_id"),
+                frame_ids=payload.get("frame_ids"),
+                clear_existing=bool(payload.get("clear_existing", False)),
+                auto_export_markdown=bool(payload.get("auto_export_markdown", True)),
+                force_reocr=bool(payload.get("force_reocr", False)),
+                config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
+            )
+        g4_res = dict(g4_res) if isinstance(g4_res, dict) else {"status": "error", "raw": g4_res}
+        g5_pid = str(g4_res.get("project_id") or eff_pid or state.get_current_project_id() or "")
+        g5_res = await _maybe_handoff_g4_to_g5(
+            g4_res=g4_res,
+            project_id=g5_pid or None,
+            payload=payload,
+            log_prefix="[G4->G5]",
         )
+        if g5_res is not None:
+            g4_res["analyzer_result"] = g5_res
+            g4_res["g5_status"] = g5_res.get("status")
+        return g4_res
 
 
 async def run_decoupled_continuous_part_worker(
@@ -4776,8 +4869,24 @@ async def run_decoupled_continuous_part_worker(
                 state.sync_resume_frontier_state()
             except Exception:
                 pass
+            # If EOF was already reached and only small internal gap(s) blocked the 0-Gap Gate,
+            # align directly to the first missing gap line instead of jumping back to EOF!
+            gap_override_ln: Optional[int] = None
+            cap_gap_ranges = list(((cap_res.get("gap_audit") or {}).get("gap_ranges")) or [])
+            cap_eff_target = int((cap_res.get("target_assurance") or {}).get("effective_target_lines") or 0)
+            if (
+                cap_gap_ranges
+                and (cap_res.get("eof_reached") or (cap_eff_target > 0 and new_frontier_loop >= max(1, cap_eff_target - 4)))
+            ):
+                first_gap_lo = int(cap_gap_ranges[0][0] or 0)
+                if first_gap_lo > 0 and first_gap_lo < new_frontier_loop:
+                    gap_override_ln = max(1, first_gap_lo - 2)
             try:
-                await align_viewport_for_auto_resume(serial=active_serial, disp_id=target_disp_id)
+                await align_viewport_for_auto_resume(
+                    serial=active_serial,
+                    disp_id=target_disp_id,
+                    override_resume_top_line=gap_override_ln,
+                )
             except Exception as al_e:
                 print(f"[DecoupledWorker] Auto Heal align note: {al_e}")
 
@@ -4952,12 +5061,31 @@ async def run_decoupled_continuous_part_worker(
                             break
 
                     if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
-                        await align_viewport_for_auto_resume(
-                            serial=active_serial,
-                            disp_id=disp_id,
-                            override_resume_top_line=resume_from_line,
+                        from dag_nodes.part_gutter_align_node import audit_part_frames_zero_gap
+                        a_existing_frames = db.get_frames(eff_part_pid) if eff_part_pid else list(state.captured_frames.values())
+                        a_gap_audit = (
+                            audit_part_frames_zero_gap(a_existing_frames, eof_line=max(target_lines_pre, int(resume_info.get("last_bottom_line") or 0)))
+                            if (a_existing_frames and target_lines_pre > 0)
+                            else {"gap_count": 1, "gap_ranges": [], "pre_ocr_gate_passed": False}
                         )
-                        resume_from_line = None
+                        a_at_eof = bool(target_lines_pre > 0 and int(resume_info.get("last_bottom_line") or 0) >= max(1, target_lines_pre - 4))
+                        if a_at_eof and a_gap_audit.get("pre_ocr_gate_passed"):
+                            resume_from_line = None
+                        elif a_at_eof and a_gap_audit.get("gap_ranges"):
+                            first_g_lo = int(a_gap_audit["gap_ranges"][0][0] or 1)
+                            await align_viewport_for_auto_resume(
+                                serial=active_serial,
+                                disp_id=disp_id,
+                                override_resume_top_line=max(1, first_g_lo - 2),
+                            )
+                            resume_from_line = None
+                        else:
+                            await align_viewport_for_auto_resume(
+                                serial=active_serial,
+                                disp_id=disp_id,
+                                override_resume_top_line=resume_from_line,
+                            )
+                            resume_from_line = None
 
                     # Run G3 Capture ONLY (defer G4 OCR until all parts 1..N are captured!), with bounded Auto Heal & Resume
                     cap_only_payload = {
@@ -5009,21 +5137,12 @@ async def run_decoupled_continuous_part_worker(
                         force_reocr=bool(payload.get("force_reocr", False)),
                         config_overrides=payload.get("config") if isinstance(payload.get("config"), dict) else None,
                     )
-                    analyzer_res = None
-                    if (
-                        bundle_ocr_res.get("status") == "success"
-                        and bundle_ocr_res.get("all_targets_assured")
-                        and state.is_edge_connected("document_assemble", "markdown_tag_parser")
-                        and not payload.get("skip_analyzer")
-                    ):
-                        try:
-                            g5_cfg = get_scope_config("group", "post_capture_analyzer")
-                            if g5_cfg.get("auto_run_on_part_complete", True):
-                                analyzer_res = await execute_dag_group_post_capture_analyzer(
-                                    project_id=state.get_current_project_id()
-                                )
-                        except Exception as g5_err:
-                            print(f"[All-Parts G3->G4->G5] post-capture analyzer note: {g5_err}")
+                    analyzer_res = await _maybe_handoff_g4_to_g5(
+                        g4_res=bundle_ocr_res,
+                        project_id=state.get_current_project_id(),
+                        payload=payload,
+                        log_prefix="[All-Parts G3->G4->G5]",
+                    )
 
                     last_result = {
                         "status": bundle_ocr_res.get("status", "success"),
@@ -5109,12 +5228,33 @@ async def run_decoupled_continuous_part_worker(
                             break
 
                     if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
-                        await align_viewport_for_auto_resume(
-                            serial=active_serial,
-                            disp_id=disp_id,
-                            override_resume_top_line=resume_from_line,
+                        from dag_nodes.part_gutter_align_node import audit_part_frames_zero_gap
+                        b_existing_frames = db.get_frames(eff_pid_b) if eff_pid_b else list(state.captured_frames.values())
+                        b_gap_audit = (
+                            audit_part_frames_zero_gap(b_existing_frames, eof_line=max(target_lines_pre, int(resume_info.get("last_bottom_line") or 0)))
+                            if (b_existing_frames and target_lines_pre > 0)
+                            else {"gap_count": 1, "gap_ranges": [], "pre_ocr_gate_passed": False}
                         )
-                        resume_from_line = None
+                        b_at_eof = bool(target_lines_pre > 0 and int(resume_info.get("last_bottom_line") or 0) >= max(1, target_lines_pre - 4))
+                        if b_at_eof and b_gap_audit.get("pre_ocr_gate_passed"):
+                            # Already captured 1..EOF with 0 gaps — skip redundant viewport alignment and proceed straight to G3 gate -> G4 -> G5!
+                            resume_from_line = None
+                        elif b_at_eof and b_gap_audit.get("gap_ranges"):
+                            # EOF already captured, only internal gap(s) remain — align toward the first gap instead of target + 1!
+                            first_g_lo = int(b_gap_audit["gap_ranges"][0][0] or 1)
+                            await align_viewport_for_auto_resume(
+                                serial=active_serial,
+                                disp_id=disp_id,
+                                override_resume_top_line=max(1, first_g_lo - 2),
+                            )
+                            resume_from_line = None
+                        else:
+                            await align_viewport_for_auto_resume(
+                                serial=active_serial,
+                                disp_id=disp_id,
+                                override_resume_top_line=resume_from_line,
+                            )
+                            resume_from_line = None
 
                     last_result = await _run_part_g3_with_auto_resume(
                         target_pid=project_id or state.get_current_project_id() or "",
