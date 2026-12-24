@@ -1121,4 +1121,166 @@ def test_scan_bundle_map_pages_does_not_stop_early_at_provisional_ctrl_end_witho
     assert res["map_frames"][-1]["has_codescan_map_end"] is True
 
 
+def test_delete_prompts_project_clears_all_captures_thumbnails_sqlite_tables_and_folder_artifacts(tmp_path, monkeypatch):
+    """
+    Deleting `prompts` (folder `Analyzer_12-23-05`) MUST purge:
+      - ALL captured frame PNGs (>60 frames, verifying no 60-stem truncation bug!) AND ALL `_384x216.webp` thumbnails
+      - ALL `p0_map_prompts_map_md_pg*.png` + `p0_map_analyzer_12_23_05_*` map captures & thumbnails
+      - ALL `bundle_maps/*_map.json`, `bundle_scan_timelines/`, `bundles/`, `exports/`, `sandbox/<pid>/`, `bundle_folder_manifest.png`
+      - ALL SQLite3 tables (`projects`, `frames`, `document_lines`, `vfs_files`, `project_telemetry`,
+        `project_reference_lines`, `sessions.active_project_id`) for BOTH `prompts` AND any stray row
+        tied to folder `Analyzer_12-23-05`
+      - `project_diagnostics_trace.json` + in-memory `multipart_bundle_state` across sessions
+    While keeping unrelated projects (e.g. `DIXUI_impact` in shared category `ficus-platform`) 100% untouched!
+    """
+    from routers import frames_document as fd, projects as proj_router
+    from services.session_manager import session_manager as sm
+
+    # Isolated SQLite DB + storage dirs in tmp_path
+    storage_dir = tmp_path / "storage"
+    data_dir = storage_dir / "data"
+    frames_dir = storage_dir / "frames"
+    thumbs_dir = tmp_path / "thumbnails"
+    bmaps_dir = data_dir / "bundle_maps"
+    timelines_dir = storage_dir / "bundle_scan_timelines"
+    bundles_dir = storage_dir / "bundles"
+    exports_dir = storage_dir / "exports"
+    sandbox_dir = storage_dir / "sandbox"
+    for d in (data_dir, frames_dir, thumbs_dir, bmaps_dir, timelines_dir, bundles_dir, exports_dir, sandbox_dir):
+        d.mkdir(parents=True, exist_ok=True)
+
+    test_db = data_dir / "test_delete_cleanup.db"
+    monkeypatch.setattr(db, "DB_PATH", test_db)
+    monkeypatch.setattr(db, "FRAMES_DIR", frames_dir)
+    monkeypatch.setattr(db, "STORAGE_FRAMES_DIR", frames_dir)
+    monkeypatch.setattr(db, "THUMBNAILS_DIR", thumbs_dir)
+    monkeypatch.setattr(db, "ALL_FRAMES_DIRS", [frames_dir, thumbs_dir])
+    monkeypatch.setattr(db, "BUNDLES_DIR", bundles_dir)
+    monkeypatch.setattr(db, "EXPORTS_DIR", exports_dir)
+    monkeypatch.setattr(state, "FRAMES_DIR", frames_dir)
+    monkeypatch.setattr(state, "DIAGNOSTICS_TRACE_FILE", data_dir / "project_diagnostics_trace.json")
+    monkeypatch.setattr(state, "_WORKSPACE_MIRROR_TRACE_FILE", tmp_path / "mirror_trace.json")
+    monkeypatch.setattr(state, "RECAPTURE_QUEUE_FILE", data_dir / "recapture_queue.json")
+    monkeypatch.setattr(fd, "THUMBNAILS_DIR", thumbs_dir)
+    import config as _cfg
+    monkeypatch.setattr(_cfg, "STORAGE_DIR", storage_dir)
+
+    db.init_db()
+
+    # 1. Create an unrelated project in generic category `ficus-platform` (MUST SURVIVE!)
+    keep_proj = db.create_project(
+        name="DIXUI_impact_part1",
+        bundle_id="bundle_dixui_impact",
+        bundle_name="DIXUI_impact",
+        part_number=1,
+        total_parts=8,
+        part_file_name="DIXUI_impact_part1.md",
+        category_folder="ficus-platform",
+    )
+    keep_pid = keep_proj["id"]
+    keep_frame_png = frames_dir / "frame_keep_dixui.png"
+    keep_frame_png.write_bytes(b"PNG_KEEP")
+    keep_thumb = thumbs_dir / "frame_keep_dixui_384x216.webp"
+    keep_thumb.write_bytes(b"WEBP_KEEP")
+    db.save_frame(keep_pid, {"frame_id": "frame_keep_dixui", "filename": "frame_keep_dixui.png", "top_line": 1, "bottom_line": 20, "page_index": 1})
+
+    # 2. Create `prompts` project in folder `Analyzer_12-23-05` + a stray row linked to `Analyzer_12-23-05`
+    prompts_proj = db.create_project(
+        name="prompts",
+        bundle_id="bundle_prompts",
+        bundle_name="prompts",
+        part_number=1,
+        total_parts=1,
+        part_file_name="prompts.md",
+        category_folder="Analyzer_12-23-05",
+    )
+    pid = prompts_proj["id"]
+    stray_folder_proj = db.create_project(
+        name="Analyzer_12-23-05",
+        description="Stray folder row from Analyzer_12-23-05",
+        bundle_id="bundle_analyzer_12_23_05",
+        bundle_name="Analyzer_12-23-05",
+        category_folder="Analyzer_12-23-05",
+    )
+    stray_pid = stray_folder_proj["id"]
+
+    # Seed 72 frames (>60 to prove thumbnail cleanup has NO 60-frame cutoff!), document_lines, vfs_files, telemetry, reference_lines, sessions
+    for i in range(1, 73):
+        fid = f"frame_{i:05d}_{i+10:05d}_20261224_010500_{i:03d}"
+        (frames_dir / f"{fid}.png").write_bytes(b"PNG_PROMPTS")
+        (thumbs_dir / f"{fid}_384x216.webp").write_bytes(b"WEBP_PROMPTS")
+        db.save_frame(pid, {"frame_id": fid, "filename": f"{fid}.png", "top_line": i, "bottom_line": i + 10, "page_index": i})
+    db.save_document_lines(pid, {1: {"text": "# prompts", "confidence": 0.99, "frame_id": "frame_00001_00011_20261224_010500_001", "verified": True}})
+    db.save_vfs_files(pid, [{"path": "prompts/a.md", "normalized_path": "prompts/a.md", "ext": ".md", "content": "hi"}])
+    db.save_project_telemetry(pid, {"status_message": "scanning prompts"}, {"total_tokens": 10})
+    db.save_project_reference_lines(pid, {1: "# prompts"})
+    db.save_frame(stray_pid, {"frame_id": "frame_stray_analyzer_1", "filename": "frame_stray_analyzer_1.png", "top_line": 1, "bottom_line": 5, "page_index": 1})
+    (frames_dir / "frame_stray_analyzer_1.png").write_bytes(b"PNG_STRAY")
+    (thumbs_dir / "frame_stray_analyzer_1_384x216.webp").write_bytes(b"WEBP_STRAY")
+    db.upsert_session_row("sess_test_prompts", "Session 2", pid, "pixel_8", "", "2026-12-24T01:00:00", "2026-12-24T01:10:00")
+
+    # Seed map PNGs, map thumbnails, map snapshots, timelines, bundles, exports, sandbox, manifest, trace, recapture queue
+    for pg in range(1, 6):
+        (frames_dir / f"p0_map_prompts_map_md_pg{pg}.png").write_bytes(b"MAP_PNG")
+        (thumbs_dir / f"p0_map_prompts_map_md_pg{pg}_320x256.webp").write_bytes(b"MAP_WEBP")
+    (frames_dir / "p0_map_analyzer_12_23_05_map_md_pg1.png").write_bytes(b"MAP_FOLDER_PNG")
+    (frames_dir / "bundle_folder_manifest.png").write_bytes(b"MANIFEST_PNG")
+    (bmaps_dir / "bundle_prompts_map.json").write_text('{"bundle_id": "bundle_prompts"}', encoding="utf-8")
+    (bmaps_dir / "bundle_analyzer_12_23_05_map.json").write_text('{"bundle_id": "bundle_analyzer_12_23_05"}', encoding="utf-8")
+    (timelines_dir / "bundle_prompts.json").write_text("{}", encoding="utf-8")
+    (bundles_dir / "bundle_prompts").mkdir(parents=True, exist_ok=True)
+    (bundles_dir / "bundle_prompts" / "prompts.md").write_text("md", encoding="utf-8")
+    (exports_dir / "prompts.md").write_text("exported", encoding="utf-8")
+    (sandbox_dir / pid).mkdir(parents=True, exist_ok=True)
+    (sandbox_dir / pid / "a.md").write_text("hi", encoding="utf-8")
+    trace_payload = json.dumps({"project_id": pid, "project_name": "prompts", "bundle_metadata_driver": {"bundle_id": "bundle_prompts", "folder_name": "Analyzer_12-23-05"}})
+    (data_dir / "project_diagnostics_trace.json").write_text(trace_payload, encoding="utf-8")
+    (tmp_path / "mirror_trace.json").write_text(trace_payload, encoding="utf-8")
+    (data_dir / "recapture_queue.json").write_text(json.dumps([{"project_id": pid, "line": 10}, {"project_id": keep_pid, "line": 5}]), encoding="utf-8")
+
+    # Run DELETE /api/projects/{pid}
+    with (
+        patch.object(dh, "stop_background_processes_for_project_deletion", AsyncMock(return_value={"stopped_any": False, "stopped_global": False})),
+        patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)),
+    ):
+        del_res = asyncio.run(proj_router.delete_project(pid))
+
+    assert del_res["status"] == "success"
+
+    # Verify ALL SQLite tables are 100% cleared of both `prompts` AND `Analyzer_12-23-05`
+    with db.get_connection() as conn:
+        for tbl in ("frames", "document_lines", "vfs_files", "project_telemetry", "project_reference_lines"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {tbl} WHERE project_id IN (?, ?);", (pid, stray_pid)).fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM projects WHERE id IN (?, ?);", (pid, stray_pid)).fetchone()[0] == 0
+        sess_row = conn.execute("SELECT active_project_id FROM sessions WHERE id = 'sess_test_prompts';").fetchone()
+        assert sess_row["active_project_id"] == ""
+        # Unrelated project MUST remain intact!
+        assert conn.execute("SELECT COUNT(*) FROM projects WHERE id = ?;", (keep_pid,)).fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM frames WHERE project_id = ?;", (keep_pid,)).fetchone()[0] == 1
+
+    # Verify ALL disk image captures, thumbnails (>60!), maps, exports, sandboxes, and trace files are cleared
+    assert list(frames_dir.glob("frame_*_20261224_010500_*.png")) == []
+    assert list(thumbs_dir.glob("frame_*_20261224_010500_*")) == []
+    assert not (frames_dir / "frame_stray_analyzer_1.png").exists()
+    assert not (thumbs_dir / "frame_stray_analyzer_1_384x216.webp").exists()
+    assert list(frames_dir.glob("p0_map_prompts*")) == []
+    assert list(thumbs_dir.glob("p0_map_prompts*")) == []
+    assert not (frames_dir / "p0_map_analyzer_12_23_05_map_md_pg1.png").exists()
+    assert not (frames_dir / "bundle_folder_manifest.png").exists()
+    assert not (bmaps_dir / "bundle_prompts_map.json").exists()
+    assert not (bmaps_dir / "bundle_analyzer_12_23_05_map.json").exists()
+    assert not (timelines_dir / "bundle_prompts.json").exists()
+    assert not (bundles_dir / "bundle_prompts").exists()
+    assert not (exports_dir / "prompts.md").exists()
+    assert not (sandbox_dir / pid).exists()
+    assert "bundle_prompts" not in (data_dir / "project_diagnostics_trace.json").read_text(encoding="utf-8")
+    assert "bundle_prompts" not in (tmp_path / "mirror_trace.json").read_text(encoding="utf-8")
+    rq_after = json.loads((data_dir / "recapture_queue.json").read_text(encoding="utf-8"))
+    assert [r["project_id"] for r in rq_after] == [keep_pid]
+    # Unrelated project files MUST survive!
+    assert keep_frame_png.exists()
+    assert keep_thumb.exists()
+
+
+
 

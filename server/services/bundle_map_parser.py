@@ -2181,6 +2181,7 @@ def invalidate_bundle_map_summaries_cache() -> None:
     _SUMMARIES_CACHE["key"] = None
     _SUMMARIES_CACHE["ts"] = 0.0
     _SUMMARIES_CACHE["data"] = None
+    _SNAPSHOT_META_CACHE.clear()
     _DISK_MAP_SCAN_CACHE["ts"] = 0.0
 
 

@@ -1324,7 +1324,7 @@ def _get_cached_thumbnail_bytes(
     if thumb_path.exists():
         try:
             t_st = thumb_path.stat()
-            if t_st.st_size > 0 and (source_mtime_ns <= 0 or t_st.st_mtime_ns >= source_mtime_ns):
+            if t_st.st_size > 0 and (source_mtime_ns <= 0 or t_st.st_mtime_ns == source_mtime_ns):
                 return thumb_path.read_bytes()
         except Exception:
             pass
@@ -1348,6 +1348,11 @@ def _get_cached_thumbnail_bytes(
         thumb_bytes = buf.getvalue()
 
     _atomic_write_thumbnail(thumb_path, thumb_bytes, ext)
+    if source_mtime_ns > 0:
+        try:
+            os.utime(thumb_path, ns=(source_mtime_ns, source_mtime_ns))
+        except Exception:
+            pass
     return thumb_bytes
 
 
@@ -1395,7 +1400,7 @@ async def get_frame_thumbnail(
     try:
         if thumb_path.exists():
             t_st = thumb_path.stat()
-            disk_fresh = bool(t_st.st_size > 0 and (source_mtime_ns <= 0 or t_st.st_mtime_ns >= source_mtime_ns))
+            disk_fresh = bool(t_st.st_size > 0 and (source_mtime_ns <= 0 or t_st.st_mtime_ns == source_mtime_ns))
     except Exception:
         disk_fresh = False
 

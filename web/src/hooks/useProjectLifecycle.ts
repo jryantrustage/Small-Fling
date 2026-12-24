@@ -501,9 +501,23 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     });
     if (!ok) return;
 
+    const deletedProjObj = cur.projects.find((pr) => pr.id === id);
+    const deletedBundleId = deletedProjObj?.bundle_id || '';
     const wasActiveBeforeDelete = cur.activeProjectRef.current?.id === id;
     cur.deletedProjectIdsRef.current.add(id);
     setDeletingProjectId(id);
+    if (deletedBundleId) {
+      setSelectedBundleMap((prev) => (prev && prev.bundleId === deletedBundleId ? null : prev));
+      const hasOtherParts = cur.projects.some((pr) => pr.id !== id && pr.bundle_id === deletedBundleId);
+      if (!hasOtherParts) {
+        cur.setBundleMapSummaries((prev) => {
+          if (!prev || !(deletedBundleId in prev)) return prev;
+          const next = { ...prev };
+          delete next[deletedBundleId];
+          return next;
+        });
+      }
+    }
     cur.setProjects((prev) => {
       const remaining = prev.filter((pr) => pr.id !== id);
       if (wasActiveBeforeDelete) {
@@ -569,6 +583,13 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     if (!ok) return;
 
     partIds.forEach((pid) => cur.deletedProjectIdsRef.current.add(pid));
+    setSelectedBundleMap((prev) => (prev && prev.bundleId === bundleId ? null : prev));
+    cur.setBundleMapSummaries((prev) => {
+      if (!prev || !(bundleId in prev)) return prev;
+      const next = { ...prev };
+      delete next[bundleId];
+      return next;
+    });
     const wasActiveInBundle = Boolean(cur.activeProjectRef.current && partIds.includes(cur.activeProjectRef.current.id));
     cur.setProjects((prev) => {
       const remaining = prev.filter((pr) => pr.bundle_id !== bundleId && !partIds.includes(pr.id));

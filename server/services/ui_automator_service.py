@@ -2511,6 +2511,12 @@ async def ocr_and_parse_captured_map_frames(
         f"audit={audit_report['integrity_pct']}% ({audit_report['checks_passed']}/{audit_report['checks_total']}, "
         f"gaps={final_gap_count}, missing={final_missing_lines} ln, stop_gate={stop_gate_reason or 'completed'})"
     )
+    eff_stop_reason = (
+        "codescan_map_end_reached"
+        if (saw_map_end or parsed.get("has_map_end"))
+        and stop_gate_reason in ("", "duplicate_viewport_eof", "duplicate_line_range_eof", "eof_stall")
+        else (stop_gate_reason or ("codescan_map_end_reached" if parsed.get("has_map_end") else "eof"))
+    )
     return {
         **parsed,
         "map_frames": map_frames,
@@ -2534,7 +2540,7 @@ async def ocr_and_parse_captured_map_frames(
         "map_start_line": map_start_line or int(parsed.get("map_start_line") or 0),
         "map_end_line": eff_end_ln,
         "stop_gate_triggered": eff_stop_triggered,
-        "stop_gate_reason": stop_gate_reason or ("codescan_map_end_reached" if parsed.get("has_map_end") else "eof"),
+        "stop_gate_reason": eff_stop_reason,
         "pages_scanned": len(map_frames),
         "audit": audit_report,
         "actions": act_log,

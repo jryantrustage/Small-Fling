@@ -842,6 +842,140 @@ def sync_project_part_markdown_file(project_id: str) -> Optional[Path]:
         pass
     return written_path
 
+_GENERIC_CATEGORY_FOLDERS = frozenset({
+    "",
+    "ficus-platform",
+    "ficus_platform",
+    "ficusplatform",
+    "internal-open-source",
+    "internal_open_source",
+    "internalopensource",
+    "markdowns",
+    "onedrive",
+    "documents",
+    "files",
+    "root",
+    "default",
+    "shared",
+})
+
+
+def _norm_folder_key(raw: Any) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(raw or "").strip().lower())
+
+
+def is_specific_project_folder(folder_name: Any) -> bool:
+    """Returns True when `folder_name` identifies a specific project/export folder (e.g. `Analyzer_12-23-05`),
+    and False for generic shared root categories (e.g. `ficus-platform`, `internal-open-source`)."""
+    raw = str(folder_name or "").strip().lower()
+    norm = _norm_folder_key(raw)
+    if len(norm) < 3:
+        return False
+    if raw in _GENERIC_CATEGORY_FOLDERS or norm in _GENERIC_CATEGORY_FOLDERS:
+        return False
+    return True
+
+
+def find_project_ids_matching_folder_or_bundle(
+    folder_names: Optional[set] = None,
+    bundle_ids: Optional[set] = None,
+    exclude_ids: Optional[set] = None,
+) -> List[str]:
+    """Finds any SQLite `projects` rows tied to the exact deleted `bundle_id`(s) or specific
+    project folder name(s) (e.g. `Analyzer_12-23-05`), never touching unrelated bundles that only
+    share a generic category folder like `ficus-platform`."""
+    spec_folders = {_norm_folder_key(f) for f in (folder_names or set()) if is_specific_project_folder(f)}
+    target_bids = {str(b).strip().lower() for b in (bundle_ids or set()) if str(b or "").strip()}
+    excl = {str(e).strip() for e in (exclude_ids or set()) if str(e or "").strip()}
+    if not spec_folders and not target_bids:
+        return []
+
+    matched: List[str] = []
+    try:
+        rows = _execute(
+            "SELECT id, name, description, bundle_id, bundle_name, part_file_name, "
+            "category_folder, part_header_json, p0_verification_json FROM projects;",
+            fetchall=True,
+        ) or []
+    except sqlite3.OperationalError:
+        return []
+
+    for r in rows:
+        pid = str(r["id"] or "").strip()
+        if not pid or pid in excl:
+            continue
+        bid = str(r["bundle_id"] or "").strip().lower()
+        if bid and bid in target_bids:
+            matched.append(pid)
+            continue
+        if not spec_folders:
+            continue
+        # Check exact normalized match on project-specific folder/name columns or JSON blobs
+        cand_fields = (
+            r["category_folder"],
+            r["bundle_name"],
+            r["name"],
+            r["part_file_name"],
+        )
+        if any(_norm_folder_key(v) in spec_folders for v in cand_fields if v):
+            matched.append(pid)
+            continue
+        blob = " ".join(
+            str(r[col] or "")
+            for col in ("description", "part_header_json", "p0_verification_json")
+        )
+        blob_norm = _norm_folder_key(blob)
+        if blob_norm and any(len(sf) >= 6 and sf in blob_norm for sf in spec_folders):
+            matched.append(pid)
+    return matched
+
+
+def purge_orphaned_sqlite_records() -> Dict[str, int]:
+    """Removes any orphaned rows across all project-scoped SQLite tables (`frames`, `document_lines`,
+    `vfs_files`, `project_telemetry`, `project_reference_lines`), clears stale `sessions.active_project_id`
+    pointers to deleted projects, and removes any orphaned frame PNGs + thumbnails on disk."""
+    removed_counts: Dict[str, int] = {
+        "frames": 0,
+        "document_lines": 0,
+        "vfs_files": 0,
+        "project_telemetry": 0,
+        "project_reference_lines": 0,
+        "sessions_cleared": 0,
+    }
+    orphan_fns: List[str] = []
+    with get_connection() as conn:
+        c = conn.cursor()
+        try:
+            for r in c.execute(
+                "SELECT frame_id, filename FROM frames WHERE project_id NOT IN (SELECT id FROM projects);"
+            ).fetchall():
+                if r["filename"]:
+                    orphan_fns.append(str(r["filename"]))
+                if r["frame_id"]:
+                    orphan_fns.append(f"{r['frame_id']}.png")
+        except sqlite3.OperationalError:
+            pass
+        for tbl in ("frames", "document_lines", "vfs_files", "project_telemetry", "project_reference_lines"):
+            try:
+                cur = c.execute(f"DELETE FROM {tbl} WHERE project_id NOT IN (SELECT id FROM projects);")
+                removed_counts[tbl] = max(0, int(cur.rowcount or 0))
+            except sqlite3.OperationalError:
+                pass
+        try:
+            cur_s = c.execute(
+                "UPDATE sessions SET active_project_id = '' "
+                "WHERE active_project_id IS NOT NULL AND active_project_id != '' "
+                "AND active_project_id NOT IN (SELECT id FROM projects);"
+            )
+            removed_counts["sessions_cleared"] = max(0, int(cur_s.rowcount or 0))
+        except sqlite3.OperationalError:
+            pass
+        conn.commit()
+    if orphan_fns:
+        _remove_frame_files(orphan_fns, None)
+    return removed_counts
+
+
 def delete_bundle_projects(bundle_id: str) -> List[str]:
     import shutil, re
     parts = get_bundle_projects(bundle_id)
@@ -851,12 +985,15 @@ def delete_bundle_projects(bundle_id: str) -> List[str]:
         if pid and delete_project(pid):
             deleted_ids.append(pid)
     if bundle_id:
-        try:
-            b_dir = BUNDLES_DIR / re.sub(r'[<>:"/\\|?*]+', "_", bundle_id)
-            if b_dir.exists():
-                shutil.rmtree(b_dir, ignore_errors=True)
-        except Exception:
-            pass
+        safe_bid = re.sub(r'[<>:"/\\|?*]+', "_", bundle_id)
+        for b_root in (BUNDLES_DIR, Path(__file__).resolve().parent.parent / "storage" / "bundles"):
+            try:
+                b_dir = b_root / safe_bid
+                if b_dir.exists():
+                    shutil.rmtree(b_dir, ignore_errors=True)
+            except Exception:
+                pass
+    purge_orphaned_sqlite_records()
     return deleted_ids
 
 def increment_project_download_count(project_id: str, download_type: str = "project") -> Optional[Dict[str, Any]]:
@@ -1445,8 +1582,15 @@ def _remove_frame_files(filenames: List[str], project_id: Optional[str] = None):
 
     stems = {Path(fn).stem for fn in filenames if fn}
     small_stems = list(stems) if len(stems) <= 60 else []
+    thumb_dim_re = re.compile(r"_\d+x\d+$")
+    removed_any_thumb = False
 
     for fdir in unique_dirs:
+        is_thumb_dir = False
+        try:
+            is_thumb_dir = str(fdir.resolve()).lower() == str(THUMBNAILS_DIR.resolve()).lower()
+        except Exception:
+            is_thumb_dir = False
         # 1. Fast O(1) direct unlinks for known filenames
         for fn in filenames:
             if not fn:
@@ -1472,13 +1616,14 @@ def _remove_frame_files(filenames: List[str], project_id: Optional[str] = None):
                         continue
                     ename = entry.name
                     estem = Path(ename).stem
+                    base_stem = thumb_dim_re.sub("", estem)
                     matched = False
                     if project_id and project_id in ename:
                         matched = True
-                    elif estem in stems:
+                    elif estem in stems or base_stem in stems:
                         matched = True
                     elif estem.startswith("raw_capture_"):
-                        stripped = re.sub(r"^raw_capture_p\d+_", "", estem)
+                        stripped = re.sub(r"^raw_capture_p\d+_", "", base_stem)
                         if stripped in stems:
                             matched = True
                     elif small_stems and any(s in ename for s in small_stems):
@@ -1486,9 +1631,18 @@ def _remove_frame_files(filenames: List[str], project_id: Optional[str] = None):
                     if matched:
                         try:
                             Path(entry.path).unlink(missing_ok=True)
+                            if is_thumb_dir:
+                                removed_any_thumb = True
                         except OSError:
                             pass
         except OSError:
+            pass
+
+    if removed_any_thumb or stems:
+        try:
+            from routers.frames_document import _get_cached_thumbnail_bytes
+            _get_cached_thumbnail_bytes.cache_clear()
+        except Exception:
             pass
 
 def delete_project(project_id: str) -> bool:
@@ -1500,16 +1654,24 @@ def delete_project(project_id: str) -> bool:
             return False
         was_active = bool(row["is_active"])
         try:
-            fns = [r["filename"] for r in c.execute("SELECT filename FROM frames WHERE project_id = ?;", (project_id,)).fetchall()]
+            for r in c.execute("SELECT frame_id, filename FROM frames WHERE project_id = ?;", (project_id,)).fetchall():
+                if r["filename"]:
+                    fns.append(str(r["filename"]))
+                if r["frame_id"]:
+                    fns.append(f"{r['frame_id']}.png")
         except sqlite3.OperationalError:
             fns = []
         
-        # Explicitly clean up related tables to ensure thorough deletion
+        # Explicitly clean up ALL related SQLite tables to guarantee thorough deletion
         for tbl in ("frames", "document_lines", "vfs_files", "project_telemetry", "project_reference_lines"):
             try:
                 c.execute(f"DELETE FROM {tbl} WHERE project_id = ?;", (project_id,))
             except sqlite3.OperationalError:
                 pass
+        try:
+            c.execute("UPDATE sessions SET active_project_id = '' WHERE active_project_id = ?;", (project_id,))
+        except sqlite3.OperationalError:
+            pass
         c.execute("DELETE FROM projects WHERE id = ?;", (project_id,))
 
         if was_active:

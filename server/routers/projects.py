@@ -668,6 +668,9 @@ async def auto_create_project_and_run_full_dag(payload: Optional[Dict[str, Any]]
             detach_project=True,
             reason="Detached active project & aborted previous scan before starting New Project from _map.md",
         )
+    # Explicit user "+ New" action clears prior delete suppression tombstones so a freshly deleted
+    # project (e.g. `prompts` in `Analyzer_12-23-05`) can immediately be scanned cleanly from scratch.
+    state.clear_deleted_bundle_suppression(None)
 
     body["strict_new_project"] = strict_new
     body["protected_project_ids"] = existing_pids
@@ -1055,33 +1058,111 @@ async def activate_project(project_id: str):
     }
 
 
+def _collect_deleted_project_refs(
+    proj_rows: List[Dict[str, Any]],
+    bundle_id: str = "",
+) -> Tuple[set, set]:
+    """Collects `(bundle_refs, specific_folder_names)` from deleted project rows AND matching
+    live `multipart_bundle_state` so `_map.md` captures, thumbnails, exports, timelines,
+    diagnostics trace, and any stray folder-linked SQLite rows (e.g. `Analyzer_12-23-05`) are
+    all purged cleanly without ever touching unrelated projects."""
+    refs: set = set()
+    specific_folders: set = set()
+
+    def _add_ref(val: Any) -> None:
+        s = str(val or "").strip()
+        if s:
+            refs.add(s)
+
+    def _add_folder(val: Any) -> None:
+        s = str(val or "").strip()
+        if s and db.is_specific_project_folder(s):
+            specific_folders.add(s)
+            refs.add(s)
+
+    _add_ref(bundle_id)
+    for p in (proj_rows or []):
+        if not isinstance(p, dict):
+            continue
+        for k in ("name", "bundle_id", "bundle_name", "part_file_name"):
+            _add_ref(p.get(k))
+        _add_folder(p.get("category_folder"))
+        for jkey in ("part_header", "p0_verification"):
+            jobj = p.get(jkey)
+            if isinstance(jobj, dict):
+                _add_ref(jobj.get("map_file_name"))
+                _add_ref(jobj.get("file_name"))
+                _add_folder(jobj.get("folder_name"))
+                _add_folder(jobj.get("base_folder_name"))
+
+    # If live multipart_bundle_state refers to the same bundle/project, pull its folder_name / base_folder_name too!
+    mp = state.multipart_bundle_state if isinstance(state.multipart_bundle_state, dict) else {}
+    mp_cands = [
+        mp.get("bundle_id"),
+        mp.get("base_prefix"),
+        mp.get("map_file_name"),
+        mp.get("active_file_name"),
+        mp.get("folder_name"),
+        mp.get("base_folder_name"),
+    ]
+    if any(
+        mc and r and (str(mc).strip().lower() == r.lower() or state._identifiers_match_same_bundle(mc, r))
+        for mc in mp_cands
+        for r in list(refs)
+    ):
+        _add_ref(mp.get("bundle_id"))
+        _add_ref(mp.get("base_prefix"))
+        _add_ref(mp.get("map_file_name"))
+        _add_folder(mp.get("folder_name"))
+        _add_folder(mp.get("base_folder_name"))
+
+    return refs, specific_folders
+
+
 def _cleanup_deleted_bundle_artifacts(
     *,
     project_ids: set,
     bundle_id: str = "",
     bundle_refs: Optional[set] = None,
+    specific_folders: Optional[set] = None,
     clean_bundle_level_files: bool = True,
     clean_temp_dag_pngs: bool = False,
 ) -> Dict[str, int]:
     """
-    Removes all disk artifacts associated with deleted project(s) / bundle(s):
+    Removes ALL disk artifacts and in-memory caches associated with deleted project(s) / bundle(s):
       - `calib_end_<pid>.png`, `calib_home_<pid>.png`, and `storage/sandbox/<pid>/`
+      - Prunes `recapture_queue.json` and resets `project_diagnostics_trace.json` (both server & mirror)
+        whenever they reference any deleted project, bundle, or specific folder name (e.g. `Analyzer_12-23-05`)
       - When `clean_bundle_level_files` is True (whole bundle deleted or last part deleted):
-        - Matching `p0_map_<slug>_pg*.png` screenshots (ONLY for the deleted bundle stem!)
-        - Matching `bundle_maps/<bundle_id>_map.json` snapshot files
+        - Matching `p0_map_<slug>_pg*.png` screenshots AND cached `p0_map_<slug>_pg*.*` thumbnails
+        - Matching `bundle_maps/<bundle_id>_map.json` snapshot files + in-memory OCR/summary caches
         - Matching `storage/bundle_scan_timelines/<bundle_id>.json` timeline files
+        - Matching `storage/bundles/<bundle_id>/` and `storage/exports/*` artifacts
+        - `bundle_folder_manifest.png`
     """
     import shutil
 
-    removed = {"map_pngs": 0, "map_snapshots": 0, "sandboxes": 0, "timelines": 0, "temp_pngs": 0}
+    removed = {
+        "map_pngs": 0,
+        "map_thumbs": 0,
+        "map_snapshots": 0,
+        "sandboxes": 0,
+        "timelines": 0,
+        "bundles": 0,
+        "exports": 0,
+        "temp_pngs": 0,
+        "trace_reset": 0,
+    }
     raw_refs = set(str(r).strip() for r in (bundle_refs or set()) if r and str(r).strip())
     if bundle_id and str(bundle_id).strip():
         raw_refs.add(str(bundle_id).strip())
+    for sf in (specific_folders or set()):
+        if sf and db.is_specific_project_folder(sf):
+            raw_refs.add(str(sf).strip())
+    pid_strs = {str(p).strip() for p in (project_ids or set()) if str(p or "").strip()}
 
     # 1. Per-project calibration images & sandbox directories
-    for d_pid in project_ids:
-        if not d_pid:
-            continue
+    for d_pid in pid_strs:
         for calib_name in (f"calib_end_{d_pid}.png", f"calib_home_{d_pid}.png"):
             calib_p = state.FRAMES_DIR / calib_name
             if calib_p.exists():
@@ -1090,8 +1171,13 @@ def _cleanup_deleted_bundle_artifacts(
                     removed["temp_pngs"] += 1
                 except OSError:
                     pass
-        for sbox_root in (config.STORAGE_DIR / "sandbox", Path(db.DB_PATH).parent.parent / "storage" / "sandbox", Path(db.DB_PATH).parent / "sandbox"):
-            sb_dir = sbox_root / str(d_pid)
+        for sbox_root in (
+            config.STORAGE_DIR / "sandbox",
+            Path(db.DB_PATH).parent.parent / "storage" / "sandbox",
+            Path(db.DB_PATH).parent / "sandbox",
+            Path(__file__).resolve().parents[2] / "storage" / "sandbox",
+        ):
+            sb_dir = sbox_root / d_pid
             if sb_dir.exists() and sb_dir.is_dir():
                 try:
                     shutil.rmtree(sb_dir, ignore_errors=True)
@@ -1099,8 +1185,11 @@ def _cleanup_deleted_bundle_artifacts(
                 except Exception:
                     pass
 
-    if clean_temp_dag_pngs:
-        for tmp_file in ("dag_node3_capture_temp.png", "dag_node1_end.png", "dag_node2_home.png"):
+    if clean_temp_dag_pngs or clean_bundle_level_files:
+        tmp_names = ["bundle_folder_manifest.png"]
+        if clean_temp_dag_pngs:
+            tmp_names.extend(["dag_node3_capture_temp.png", "dag_node1_end.png", "dag_node2_home.png"])
+        for tmp_file in tmp_names:
             tmp_p = state.FRAMES_DIR / tmp_file
             if tmp_p.exists():
                 try:
@@ -1109,17 +1198,78 @@ def _cleanup_deleted_bundle_artifacts(
                 except OSError:
                     pass
 
-    if not clean_bundle_level_files or not raw_refs:
-        return removed
+    # 1b. Prune deleted project/frame entries from `recapture_queue.json`
+    try:
+        rq_file = getattr(state, "RECAPTURE_QUEUE_FILE", None)
+        if rq_file and Path(rq_file).exists():
+            rq_data = json.loads(Path(rq_file).read_text(encoding="utf-8"))
+            if isinstance(rq_data, list):
+                kept = [
+                    it for it in rq_data
+                    if not (isinstance(it, dict) and str(it.get("project_id") or "") in pid_strs)
+                ]
+                if len(kept) != len(rq_data):
+                    Path(rq_file).write_text(json.dumps(kept, indent=2), encoding="utf-8")
+    except Exception:
+        pass
 
     def _matches_deleted_bundle_stem(cand: str) -> bool:
         c = str(cand or "").strip()
         if not c:
             return False
+        c_norm = db._norm_folder_key(c)
         for r in raw_refs:
             if c.lower() == r.lower() or state._identifiers_match_same_bundle(c, r):
                 return True
+            r_norm = db._norm_folder_key(r)
+            if len(r_norm) >= 5 and len(c_norm) >= 5 and (c_norm == r_norm):
+                return True
         return False
+
+    # 1c. Reset `project_diagnostics_trace.json` (both server storage & workspace mirror) if it references the deleted project/bundle/folder
+    try:
+        trace_paths = [
+            getattr(state, "DIAGNOSTICS_TRACE_FILE", None),
+            getattr(state, "_WORKSPACE_MIRROR_TRACE_FILE", None),
+        ]
+        for tp in trace_paths:
+            if not tp or not Path(tp).exists():
+                continue
+            try:
+                tdata = json.loads(Path(tp).read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if not isinstance(tdata, dict):
+                continue
+            t_pid = str(tdata.get("project_id") or "").strip()
+            t_name = str(tdata.get("project_name") or "").strip()
+            bmd = tdata.get("bundle_metadata_driver") if isinstance(tdata.get("bundle_metadata_driver"), dict) else {}
+            t_refs = [t_name, bmd.get("bundle_id"), bmd.get("name"), bmd.get("bundle_name"), bmd.get("folder_name")]
+            if (t_pid and t_pid in pid_strs) or any(_matches_deleted_bundle_stem(tr) for tr in t_refs if tr):
+                clean_trace = {
+                    "project_id": None,
+                    "project_name": "",
+                    "target_total_lines": 0,
+                    "highest_line_acquired": 0,
+                    "is_completed": False,
+                    "current_status": "IDLE",
+                    "metadata_driver_active": False,
+                    "bundle_metadata_driver": {},
+                    "part_metadata_driver": {},
+                    "codescan_start_traces": [],
+                    "active_codescan_file": None,
+                    "process_accuracy": {},
+                    "stop_and_restart_log": [],
+                    "loop_runs": [],
+                    "lifecycle_events": [],
+                }
+                Path(tp).write_text(json.dumps(clean_trace, indent=2), encoding="utf-8")
+                removed["trace_reset"] += 1
+    except Exception:
+        pass
+
+    if not clean_bundle_level_files or not raw_refs:
+        return removed
 
     # 2. Bundle `_map.json` snapshot(s) in bundle_maps/
     try:
@@ -1173,7 +1323,7 @@ def _cleanup_deleted_bundle_artifacts(
         except OSError:
             pass
 
-    # 3b. Matching cached `p0_map_<slug>_pg<N>_*.webp|jpg|png` thumbnails (prevents stale thumbnails on re-capture!)
+    # 3b. Matching cached `p0_map_<slug>_pg<N>_*.webp|jpg|png` thumbnails + in-memory OCR & thumbnail caches
     try:
         from routers.frames_document import THUMBNAILS_DIR as _THUMBS_DIR, _get_cached_thumbnail_bytes
         if _THUMBS_DIR.exists():
@@ -1188,11 +1338,18 @@ def _cleanup_deleted_bundle_artifacts(
                 if _matches_deleted_bundle_stem(t_slug):
                     try:
                         t_f.unlink()
+                        removed["map_thumbs"] += 1
                         removed_thumb = True
                     except OSError:
                         pass
             if removed_thumb:
                 _get_cached_thumbnail_bytes.cache_clear()
+    except Exception:
+        pass
+    try:
+        from services import map_ocr_engine as _moe
+        with _moe._MAP_FRAME_CACHE_LOCK:
+            _moe._MAP_FRAME_CACHE.clear()
     except Exception:
         pass
 
@@ -1207,6 +1364,35 @@ def _cleanup_deleted_bundle_artifacts(
                         removed["timelines"] += 1
                     except OSError:
                         pass
+
+    # 5. Exported bundles & markdown files in server/storage and workspace storage
+    ws_storage = Path(__file__).resolve().parents[2] / "storage"
+    for b_root in (config.STORAGE_DIR / "bundles", getattr(db, "BUNDLES_DIR", None), ws_storage / "bundles"):
+        if not b_root or not Path(b_root).exists():
+            continue
+        for ent in list(Path(b_root).iterdir()):
+            if (safe_bid and ent.name.lower() == safe_bid.lower()) or _matches_deleted_bundle_stem(ent.stem):
+                try:
+                    if ent.is_dir():
+                        shutil.rmtree(ent, ignore_errors=True)
+                    else:
+                        ent.unlink(missing_ok=True)
+                    removed["bundles"] += 1
+                except OSError:
+                    pass
+    for e_root in (config.STORAGE_DIR / "exports", getattr(db, "EXPORTS_DIR", None), ws_storage / "exports"):
+        if not e_root or not Path(e_root).exists():
+            continue
+        for ent in list(Path(e_root).iterdir()):
+            if _matches_deleted_bundle_stem(ent.stem):
+                try:
+                    if ent.is_dir():
+                        shutil.rmtree(ent, ignore_errors=True)
+                    else:
+                        ent.unlink(missing_ok=True)
+                    removed["exports"] += 1
+                except OSError:
+                    pass
 
     return removed
 
@@ -1323,10 +1509,7 @@ async def delete_project_bundle(bundle_id: str):
     parts = db.get_bundle_projects(bundle_id)
     part_ids = {p.get("id") for p in parts if p.get("id")}
     was_current = bool(state.get_current_project_id() in part_ids)
-    bundle_names_deleted = {
-        str(p.get("bundle_name") or p.get("part_file_name") or p.get("name") or "")
-        for p in parts
-    } | {str(bundle_id)}
+    bundle_names_deleted, specific_folders_deleted = _collect_deleted_project_refs(parts, bundle_id=bundle_id)
     state.mark_bundle_deleted(bundle_names_deleted)
     for pid_m in part_ids:
         state.mark_project_id_deleted(pid_m)
@@ -1341,13 +1524,31 @@ async def delete_project_bundle(bundle_id: str):
         reason=f"Project bundle '{bundle_id}' deleted by user",
     )
 
-    # Re-check bundle parts in case any part was created right before cancellation completed
+    # Re-check bundle parts AND any stray SQLite rows matching the specific folder name (e.g. `Analyzer_12-23-05`)
     for extra_p in db.get_bundle_projects(bundle_id):
         if extra_p.get("id"):
             part_ids.add(extra_p["id"])
             state.mark_project_id_deleted(extra_p["id"])
+    related_folder_pids = db.find_project_ids_matching_folder_or_bundle(
+        folder_names=specific_folders_deleted,
+        bundle_ids={bundle_id},
+        exclude_ids=part_ids,
+    )
+    for rf_pid in related_folder_pids:
+        part_ids.add(rf_pid)
+        state.mark_project_id_deleted(rf_pid)
 
     deleted_ids = db.delete_bundle_projects(bundle_id)
+    for extra_pid in list(part_ids):
+        if extra_pid not in deleted_ids and db.delete_project(extra_pid):
+            deleted_ids.append(extra_pid)
+    orphans_purged = db.purge_orphaned_sqlite_records()
+    try:
+        from services.session_manager import session_manager as _sm_del
+        for d_pid_s in (part_ids | set(deleted_ids)):
+            _sm_del.clear_deleted_project_from_sessions(d_pid_s, deleted_bundle_refs=bundle_names_deleted)
+    except Exception:
+        pass
     from routers.frames_document import clear_ocr_inspect_cache, _doc_payload
     clear_ocr_inspect_cache()
 
@@ -1355,9 +1556,11 @@ async def delete_project_bundle(bundle_id: str):
         project_ids=part_ids | set(deleted_ids),
         bundle_id=bundle_id,
         bundle_refs=bundle_names_deleted,
+        specific_folders=specific_folders_deleted,
         clean_bundle_level_files=True,
         clean_temp_dag_pngs=bool(was_current or stop_res.get("stopped_global")),
     )
+    artifacts_cleaned["sqlite_orphans"] = sum(int(v or 0) for v in orphans_purged.values())
 
     mp_ref_now = (
         state.multipart_bundle_state.get("bundle_id")
@@ -1470,6 +1673,10 @@ async def delete_project(project_id: str):
         or deleted_proj_info.get("name")
         or ""
     )
+    deleted_refs_all, specific_folders_deleted = _collect_deleted_project_refs(
+        [deleted_proj_info] if deleted_proj_info else [],
+        bundle_id=deleted_bundle_id,
+    )
     deleted_part_num = int(deleted_proj_info.get("part_number") or 0)
     state.mark_project_id_deleted(project_id)
     if deleted_bundle_ref and deleted_part_num > 0:
@@ -1480,33 +1687,57 @@ async def delete_project(project_id: str):
         p for p in (db.get_bundle_projects(deleted_bundle_id) if deleted_bundle_id else [])
         if p.get("id") != project_id
     ]
-    if not pre_remaining_in_bundle and (deleted_bundle_ref or deleted_bundle_id):
-        state.mark_bundle_deleted([deleted_bundle_ref, deleted_bundle_id])
+    if not pre_remaining_in_bundle and deleted_refs_all:
+        state.mark_bundle_deleted(deleted_refs_all)
 
     # Stop & await all background tasks BEFORE deleting DB records and resetting runtime state.
     stop_res = await stop_background_processes_for_project_deletion(
         project_ids=[project_id],
         bundle_id=deleted_bundle_id or None,
-        bundle_refs=[r for r in (deleted_bundle_ref, deleted_bundle_id) if r],
+        bundle_refs=list(deleted_refs_all),
         was_current=was_current,
         reason=f"Project '{deleted_proj_info.get('name') or project_id}' deleted by user",
     )
 
+    deleted_pid_set = {project_id}
     db.delete_project(project_id)
+    remaining_in_bundle = db.get_bundle_projects(deleted_bundle_id) if deleted_bundle_id else []
+    if not remaining_in_bundle:
+        # Also remove any stray SQLite project rows associated with the exact same specific folder name (e.g. `Analyzer_12-23-05`)
+        extra_folder_pids = db.find_project_ids_matching_folder_or_bundle(
+            folder_names=specific_folders_deleted,
+            bundle_ids={deleted_bundle_id} if deleted_bundle_id else set(),
+            exclude_ids=deleted_pid_set,
+        )
+        for ef_pid in extra_folder_pids:
+            state.mark_project_id_deleted(ef_pid)
+            if db.delete_project(ef_pid):
+                deleted_pid_set.add(ef_pid)
+        if deleted_refs_all:
+            state.mark_bundle_deleted(deleted_refs_all)
+
+    orphans_purged = db.purge_orphaned_sqlite_records()
+    try:
+        from services.session_manager import session_manager as _sm_del_p
+        for d_pid_s in deleted_pid_set:
+            _sm_del_p.clear_deleted_project_from_sessions(
+                d_pid_s,
+                deleted_bundle_refs=deleted_refs_all if not remaining_in_bundle else None,
+            )
+    except Exception:
+        pass
     from routers.frames_document import clear_ocr_inspect_cache
     clear_ocr_inspect_cache()
 
-    remaining_in_bundle = db.get_bundle_projects(deleted_bundle_id) if deleted_bundle_id else []
-    if not remaining_in_bundle and (deleted_bundle_ref or deleted_bundle_id):
-        state.mark_bundle_deleted([deleted_bundle_ref, deleted_bundle_id])
-
     artifacts_cleaned = _cleanup_deleted_bundle_artifacts(
-        project_ids={project_id},
+        project_ids=deleted_pid_set,
         bundle_id=deleted_bundle_id,
-        bundle_refs={r for r in (deleted_bundle_ref, deleted_bundle_id) if r},
+        bundle_refs=deleted_refs_all,
+        specific_folders=specific_folders_deleted,
         clean_bundle_level_files=bool(not remaining_in_bundle),
         clean_temp_dag_pngs=bool(was_current or stop_res.get("stopped_global")),
     )
+    artifacts_cleaned["sqlite_orphans"] = sum(int(v or 0) for v in orphans_purged.values())
 
     mp_ref_now = (
         state.multipart_bundle_state.get("bundle_id")

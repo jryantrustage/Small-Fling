@@ -878,13 +878,90 @@ class SessionManager:
         items.sort(key=lambda s: (0 if s["is_default"] else 1, s.get("created_at") or ""))
         return items
 
-    def clear_deleted_project_from_sessions(self, project_id: str) -> None:
-        if not project_id:
+    def clear_deleted_project_from_sessions(
+        self,
+        project_id: str,
+        deleted_bundle_refs: Optional[set] = None,
+    ) -> None:
+        refs = {str(r).strip().lower() for r in (deleted_bundle_refs or set()) if str(r or "").strip()}
+        if not project_id and not refs:
             return
+        updated_sids: List[SessionContext] = []
         with self._lock:
             for ctx in self._sessions.values():
-                if ctx.active_project_id == project_id:
+                hit_pid = bool(project_id and ctx.active_project_id == project_id)
+                if project_id and isinstance(ctx.analyzer_workspaces, dict):
+                    ctx.analyzer_workspaces.pop(project_id, None)
+                mp = ctx.multipart_bundle_state if isinstance(ctx.multipart_bundle_state, dict) else {}
+                mp_tokens = {
+                    str(mp.get(k) or "").strip().lower()
+                    for k in ("bundle_id", "base_prefix", "folder_name", "base_folder_name", "map_file_name", "active_file_name")
+                    if str(mp.get(k) or "").strip()
+                }
+                hit_ref = bool(refs and mp_tokens and any(t == r or (len(r) >= 4 and r in t) or (len(t) >= 4 and t in r) for t in mp_tokens for r in refs))
+                trace_pid = str((ctx.project_diagnostics_trace or {}).get("project_id") or "") if isinstance(ctx.project_diagnostics_trace, dict) else ""
+                hit_trace = bool(project_id and trace_pid == project_id)
+
+                if hit_pid:
                     ctx.active_project_id = None
+                    if hasattr(ctx.captured_frames, "clear"):
+                        ctx.captured_frames.clear()
+                    if hasattr(ctx.document_lines, "clear"):
+                        ctx.document_lines.clear()
+                    if isinstance(ctx.recapture_queue, list):
+                        ctx.recapture_queue.clear()
+                    updated_sids.append(ctx)
+
+                if hit_pid or hit_ref:
+                    if isinstance(ctx.multipart_bundle_state, dict):
+                        ctx.multipart_bundle_state.update({
+                            "is_multipart": False,
+                            "bundle_id": None,
+                            "folder_name": "",
+                            "base_folder_name": "",
+                            "category_folder": "",
+                            "base_prefix": "",
+                            "map_file_name": "",
+                            "map_file": None,
+                            "map_files": [],
+                            "bundle_map_schema": None,
+                            "bundle_map_summary": None,
+                            "predetermined_parts": [],
+                            "available_parts": [],
+                            "exported_parts": [],
+                            "bundle_totals": {},
+                            "active_file_name": "",
+                            "last_opened_file": "",
+                            "transition_status": "idle",
+                            "bundle_completed": False,
+                        })
+                    if isinstance(ctx.dag_state, dict):
+                        for nid in ("markdown_file_change", "part_metadata_scan", "map_position_verify", "part_directory_structure", "part_codescan_index"):
+                            nd = (ctx.dag_state.get("nodes") or {}).get(nid)
+                            if isinstance(nd, dict):
+                                nd["error"] = None
+                                nd["telemetry_insight"] = None
+                                nd["bundle_map_summary"] = None
+                                nd["map_file_name"] = ""
+                                nd["p0_parts_summary"] = []
+
+                if hit_pid or hit_ref or hit_trace:
+                    if isinstance(ctx.project_diagnostics_trace, dict):
+                        ctx.project_diagnostics_trace.update({
+                            "project_id": None,
+                            "project_name": "",
+                            "target_total_lines": 0,
+                            "highest_line_acquired": 0,
+                            "is_completed": False,
+                            "current_status": "IDLE",
+                            "bundle_metadata_driver": {},
+                            "part_metadata_driver": {},
+                            "codescan_start_traces": [],
+                            "active_codescan_file": None,
+                        })
+
+        for ctx in updated_sids:
+            self._persist_session_metadata(ctx)
 
     def get_device_lock(self, serial: Optional[str]) -> asyncio.Lock:
         """Per-device asyncio lock so concurrent sessions on distinct devices run in parallel."""

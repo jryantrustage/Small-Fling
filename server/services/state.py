@@ -1296,6 +1296,8 @@ def reset_multipart_and_codescan_state(
         "is_multipart": False,
         "bundle_id": None,
         "folder_name": "",
+        "base_folder_name": "",
+        "category_folder": "",
         "base_prefix": "",
         "map_file_name": "",
         "map_file": None,
@@ -1385,7 +1387,9 @@ def reset_multipart_and_codescan_state(
             p0_n["bundle_map_summary"] = None
             p0_n["map_file_name"] = ""
             p0_n["p0_parts_summary"] = []
-            if p0_n.get("is_active") or p0_n.get("status") in ("active", "running"):
+            p0_n["error"] = None
+            p0_n["telemetry_insight"] = None
+            if p0_n.get("is_active") or p0_n.get("status") in ("active", "running", "error"):
                 p0_n["status"] = "idle"
                 p0_n["is_active"] = False
     doc_node = dag_state.get("nodes", {}).get("document_assemble")
@@ -5584,11 +5588,20 @@ async def activate_or_create_bundle_part_project(
         or (pred_match or {}).get("stack_total_parts")
         or (eff_total_parts if not eff_tech_stack else 0)
     )
+    same_bundle_active = bool(
+        active_proj
+        and (
+            str(active_proj.get("bundle_id") or "").strip() == eff_bundle_id
+            or _identifiers_match_same_bundle(eff_bundle_name, active_proj.get("bundle_name") or active_proj.get("name") or "")
+        )
+    )
     eff_category = str(
         category_folder
         or (pred_match or {}).get("category_folder")
         or multipart_bundle_state.get("category_folder")
-        or active_proj.get("category_folder")
+        or multipart_bundle_state.get("base_folder_name")
+        or multipart_bundle_state.get("folder_name")
+        or (active_proj.get("category_folder") if same_bundle_active else "")
         or ""
     ).strip()
 
