@@ -98,6 +98,7 @@ export interface UseStudioWebSocketParams {
   setDevicePinInput: Dispatch<SetStateAction<string>>;
   setManualPinFeedback: Dispatch<SetStateAction<{ success: boolean; message: string; timestamp: number } | null>>;
   setLiveAnalyzerScores: Dispatch<SetStateAction<OcrAndCorrectionScores | null>>;
+  onLiveStreamActivity?: () => void;
 }
 
 export function useStudioWebSocket(params: UseStudioWebSocketParams) {
@@ -108,6 +109,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let isDisposed = false;
     let wsRetryAttempt = 0;
+    let hasConnectedOnce = false;
 
     const connect = () => {
       if (isDisposed) return;
@@ -122,10 +124,15 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
 
       ws.onopen = () => {
         if (isDisposed) { ws?.close(); return; }
+        const isReconnect = hasConnectedOnce;
+        hasConnectedOnce = true;
         wsRetryAttempt = 0;
         paramsRef.current.setWsConnected(true);
         paramsRef.current.setBackendConnected(true);
-        paramsRef.current.addTelemetryEvent('WS', 'Connected to telemetry stream');
+        paramsRef.current.addTelemetryEvent('WS', isReconnect ? 'Reconnected to telemetry stream (refreshing live video)' : 'Connected to telemetry stream');
+        if (isReconnect) {
+          paramsRef.current.setStreamKey(Date.now());
+        }
       };
 
       ws.onclose = () => {
@@ -149,6 +156,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
           const newF = msg.data?.frame_id ? msg.data : (msg.frame?.frame_id ? msg.frame : null);
 
           if (msg.type === 'new_frame' && newF) {
+            p.onLiveStreamActivity?.();
             const curActivePid = p.activeProjectRef.current?.id;
             if (newF.project_id && curActivePid && newF.project_id !== curActivePid) return;
             p.setFrames((prev) => [...prev.filter((f) => f.frame_id !== newF.frame_id), newF]);
@@ -432,10 +440,24 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               ]);
             }
           } else if (msg.type === 'alignment_status') {
+            p.onLiveStreamActivity?.();
             const d = msg.alignment || msg.data;
             if (d) p.setAlignmentData(d);
             if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));
             if (msg.multipart_state) p.setMultipartState(msg.multipart_state);
+          } else if (msg.type === 'teams_auth_required') {
+            p.addTelemetryEvent(
+              'ERROR',
+              msg.message || 'Microsoft Teams authentication required (press Escape / enter Teams PIN)',
+              msg,
+              'markdown_file_change'
+            );
+            p.setManualPinFeedback({
+              success: false,
+              message: msg.message || 'Microsoft Teams PIN prompt is active — click Teams PIN (2992) or enable Auto-Enter PIN in Settings.',
+              timestamp: Date.now(),
+            });
+            p.setStreamKey(Date.now());
           } else if (msg.type === 'auto_new_project_pipeline_status') {
             if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));
             if (msg.multipart_state) p.setMultipartState(msg.multipart_state);

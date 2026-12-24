@@ -96,7 +96,7 @@ function AppContent() {
 
   // Stream, device & alignment state
   const [streamKey, setStreamKey] = useState(0);
-  const { secondsAgo: inspectorAgoSec } = useAgoTimer(streamKey);
+  const { secondsAgo: inspectorAgoSec, resetTimer: resetInspectorAgoTimer } = useAgoTimer(streamKey);
   const [alignmentData, setAlignmentData] = useState<AlignmentData>({
     is_aligned: false, status: 'checking', reason: 'Connecting to device stream...', file_name: '',
     boxes: {}, classifiers: { issues: [], has_issues: false, issue_count: 0 }, first_line_number: 0, last_line_number: 0,
@@ -310,6 +310,7 @@ function AppContent() {
     setAutoEnterPin: deviceActions.setAutoEnterPin, setSavedDevicePin: deviceActions.setSavedDevicePin,
     setDevicePinInput: deviceActions.setDevicePinInput, setManualPinFeedback: deviceActions.setManualPinFeedback,
     setLiveAnalyzerScores,
+    onLiveStreamActivity: resetInspectorAgoTimer,
   });
 
   // Initial status fetches, shortcuts, keep-alive & lazy-lines auto-follow
@@ -840,6 +841,7 @@ function AppContent() {
               backendConnected={polling.backendConnected}
               streamKey={streamKey}
               onRefreshStream={() => setStreamKey(Date.now())}
+              onStreamActivity={resetInspectorAgoTimer}
               inspectorAgoSec={inspectorAgoSec}
               devDisplayName={devDisplayName}
               deviceInfo={deviceInfo}

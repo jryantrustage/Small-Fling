@@ -1076,9 +1076,16 @@ async def _ensure_teams_authenticated_if_needed(
     Checks if the external display screenshot is showing the Blank White Teams Fingerprint screen (Image 3)
     or the Desktop Mode PIN Prompt (Image 4). When enabled in Settings (config.AUTO_ENTER_PIN),
     sends Escape (if on blank white fingerprint screen) and enters PIN 2992, returning a fresh screenshot.
+    In Safe Mode (AUTO_ENTER_PIN=False), safely sends ONLY Escape (keyevent 111) if a biometric screen
+    is hiding the PIN box (never entering PIN digits) and broadcasts `teams_auth_required`.
     """
     import config
-    from services.adb_service import detect_teams_auth_or_fingerprint_screen_cv, auto_handle_pin_authentication
+    from services import state
+    from services.adb_service import (
+        detect_teams_auth_or_fingerprint_screen_cv,
+        dismiss_teams_biometric_with_escape,
+        auto_handle_pin_authentication,
+    )
     if not serial or "mock" in str(serial).lower():
         return snap_bytes
     if snap_bytes is None:
@@ -1100,7 +1107,116 @@ async def _ensure_teams_authenticated_if_needed(
                 actions.extend(pin_res["actions"])
             await asyncio.sleep(1.0)
             snap_bytes = await capture_external_screenshot(serial, bypass_lock=True)
+        else:
+            if auth_check.get("requires_escape_for_pin") or auth_check.get("auth_subtype") in (
+                "fingerprint_blank_teams",
+                "biometric_prompt_phone",
+            ):
+                await dismiss_teams_biometric_with_escape(
+                    serial=serial,
+                    ext_display_id=disp_id,
+                    subtype=str(auth_check.get("auth_subtype") or "fingerprint_blank_teams"),
+                    use_pin_coords=auth_check.get("use_pin_btn_coords"),
+                    actions=actions,
+                )
+                snap_bytes = await capture_external_screenshot(serial, bypass_lock=True)
+            msg = (
+                "Microsoft Teams requires PIN authentication (Auto-Enter PIN is OFF in Settings → PIN & Security). "
+                "Pressed Escape to reveal the PIN prompt — click 'Teams PIN (2992)' or enable Auto-Enter PIN."
+            )
+            if actions is not None:
+                actions.append(msg)
+            try:
+                await state.ws_manager.broadcast({
+                    "type": "teams_auth_required",
+                    "auth_subtype": auth_check.get("auth_subtype") or "mam_pin_prompt",
+                    "auto_enter_pin": False,
+                    "message": msg,
+                })
+            except Exception:
+                pass
     return snap_bytes
+
+
+async def _ensure_teams_authenticated_deep(
+    serial: str,
+    disp_id: Optional[int],
+    snap_bytes: Optional[bytes] = None,
+    actions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Cross-display Teams biometric/PIN check (Desktop Light/Dark OCR + `dumpsys window` BiometricPrompt +
+    Phone Display #0). Used when a Teams folder tap didn't open the editor or when Dark Mode Teams
+    is silently gated behind a phone/desktop biometric prompt.
+    """
+    import config
+    from services import state
+    from services.adb_service import (
+        detect_auth_screen_type,
+        dismiss_teams_biometric_with_escape,
+        auto_handle_pin_authentication,
+    )
+    if not serial or "mock" in str(serial).lower():
+        return {"auth_detected": False, "safe_mode_blocked": False, "snap_bytes": snap_bytes}
+    img = cv2.imdecode(np.frombuffer(snap_bytes, np.uint8), cv2.IMREAD_COLOR) if snap_bytes else None
+    auth_eval = await detect_auth_screen_type(
+        serial=serial,
+        ext_display_id=disp_id,
+        screen_img=img,
+        check_window_and_phone=True,
+    )
+    if auth_eval.get("auth_type") != "pin":
+        return {"auth_detected": False, "safe_mode_blocked": False, "auth_eval": auth_eval, "snap_bytes": snap_bytes}
+
+    if getattr(config, "AUTO_ENTER_PIN", True):
+        pin_res = await auto_handle_pin_authentication(serial=serial, ext_display_id=disp_id)
+        if actions is not None and pin_res.get("actions"):
+            actions.extend(pin_res["actions"])
+        await asyncio.sleep(1.0)
+        fresh = await capture_external_screenshot(serial, bypass_lock=True)
+        return {
+            "auth_detected": True,
+            "safe_mode_blocked": False,
+            "pin_result": pin_res,
+            "auth_eval": auth_eval,
+            "snap_bytes": fresh or snap_bytes,
+        }
+
+    # Safe Mode: never enter PIN digits, safely dismiss biometric prompt with Escape so Desktop PIN appears!
+    if auth_eval.get("requires_escape_for_pin") or auth_eval.get("auth_subtype") in (
+        "fingerprint_blank_teams",
+        "biometric_prompt_phone",
+    ):
+        await dismiss_teams_biometric_with_escape(
+            serial=serial,
+            ext_display_id=disp_id,
+            subtype=str(auth_eval.get("auth_subtype") or "biometric_prompt_phone"),
+            use_pin_coords=auth_eval.get("use_pin_btn_coords"),
+            actions=actions,
+        )
+    msg = (
+        "Microsoft Teams biometric/PIN prompt is active (Auto-Enter PIN is OFF in Settings → PIN & Security). "
+        "Pressed Escape to display the PIN prompt — click 'Teams PIN (2992)' or enable Auto-Enter PIN."
+    )
+    if actions is not None:
+        actions.append(msg)
+    try:
+        await state.ws_manager.broadcast({
+            "type": "teams_auth_required",
+            "auth_subtype": auth_eval.get("auth_subtype") or "biometric_prompt_phone",
+            "auto_enter_pin": False,
+            "message": msg,
+        })
+    except Exception:
+        pass
+    fresh = await capture_external_screenshot(serial, bypass_lock=True)
+    return {
+        "auth_detected": True,
+        "safe_mode_blocked": True,
+        "message": msg,
+        "auth_eval": auth_eval,
+        "snap_bytes": fresh or snap_bytes,
+    }
 
 
 async def _capture_decoded_frame(
@@ -1927,17 +2043,48 @@ async def open_bundle_map_file_in_teams(
 
     # Verify Teams ACTUALLY left the folder view and opened the Markdown Editor BEFORE calling
     # `prepare_markdown_editor_window` (never tap toolbar coordinates on top of a folder list!).
+    from services.adb_service import detect_teams_auth_or_fingerprint_screen_cv as _detect_auth_cv
     editor_opened = False
     for open_chk_i in range(3):
-        _, img_post = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
+        snap_post, img_post = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
         if img_post is None:
             await asyncio.sleep(0.75)
             continue
         post_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_post)
         if not post_fscan.get("is_folder_view"):
+            # Pure CV/OCR check (Light OR Dark Mode) ensures we didn't land on a Teams PIN prompt!
+            cv_auth_post = await asyncio.to_thread(_detect_auth_cv, img_post, True)
+            if cv_auth_post.get("detected") and cv_auth_post.get("auth_type") == "pin":
+                deep_res = await _ensure_teams_authenticated_deep(ser, disp_id, snap_post, act_log)
+                if deep_res.get("safe_mode_blocked"):
+                    return {
+                        "status": "teams_pin_required_safe_mode",
+                        "success": False,
+                        "already_open": False,
+                        "opened_file_name": "",
+                        "target_map_file_name": target_fn,
+                        "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
+                        "message": str(deep_res.get("message") or f"[Bundle Map] Teams PIN prompt blocked '{target_fn}'"),
+                        "actions": act_log,
+                    }
+                await asyncio.sleep(1.2)
+                continue
             editor_opened = True
             break
         if open_chk_i == 0:
+            # Teams stayed on the folder view after tapping `_map.md` -> check cross-display BiometricPrompt / Intune PIN!
+            deep_tap_res = await _ensure_teams_authenticated_deep(ser, disp_id, snap_post, act_log)
+            if deep_tap_res.get("safe_mode_blocked"):
+                return {
+                    "status": "teams_pin_required_safe_mode",
+                    "success": False,
+                    "already_open": False,
+                    "opened_file_name": "",
+                    "target_map_file_name": target_fn,
+                    "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
+                    "message": str(deep_tap_res.get("message") or f"[Bundle Map] Teams biometric/PIN prompt blocked '{target_fn}'"),
+                    "actions": act_log,
+                }
             # Re-verify live coordinates of `_map.md` in case scroll settled, then retry mouse tap ONCE
             live_recheck = _find_map_in_scan(post_fscan)
             if live_recheck and live_recheck[0].get("tap_coords"):
@@ -2569,6 +2716,81 @@ async def scan_bundle_map_pages(
     valid_disp_id = disp_id if (disp_id and disp_id > 0) else None
     disp_pfx = f"-d {disp_id} " if valid_disp_id else ""
 
+    # HARD PRE-CAPTURE GUARD: Never scan a Teams Folder List or Teams PIN screen as `_map.md`!
+    from services.adb_service import detect_teams_auth_or_fingerprint_screen_cv as _detect_auth_cv_pre
+    _, pre_img = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
+    if pre_img is not None:
+        pre_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, pre_img)
+        if pre_fscan.get("is_folder_view"):
+            guard_msg = (
+                f"[Bundle Map] Aborted scan of '{map_file_name}': Teams is showing the folder list "
+                f"('{pre_fscan.get('folder_name') or 'Folder'}'), not the open Markdown Editor."
+            )
+            act_log.append(guard_msg)
+            return {
+                "success": False,
+                "status": "folder_view_not_editor",
+                "parse_mode": "none",
+                "map_file_name": map_file_name,
+                "tech_stack_folder": tech_stack_folder,
+                "parts": [],
+                "map_frames": [],
+                "map_frames_captured": 0,
+                "map_lines_by_num": {},
+                "ocr_map_lines": [],
+                "stitched_markdown": "",
+                "map_start_line": 0,
+                "map_end_line": 0,
+                "gap_count": 0,
+                "capture_gap_count": 0,
+                "missing_lines_count": 0,
+                "gap_ranges": [],
+                "reposition_count": 0,
+                "surgical_fills_count": 0,
+                "pre_ocr_gate_passed": False,
+                "ocr_blocked_by_gaps": False,
+                "stop_gate_triggered": False,
+                "stop_gate_reason": "folder_view_not_editor",
+                "pages_scanned": 0,
+                "error": guard_msg,
+                "actions": act_log,
+            }
+        pre_auth = await asyncio.to_thread(_detect_auth_cv_pre, pre_img, True)
+        if pre_auth.get("detected") and pre_auth.get("auth_type") in ("pin", "pin_error", "username_password"):
+            auth_msg = (
+                f"[Bundle Map] Aborted scan of '{map_file_name}': Microsoft Teams authentication screen is active "
+                f"({pre_auth.get('details') or pre_auth.get('auth_type')})."
+            )
+            act_log.append(auth_msg)
+            return {
+                "success": False,
+                "status": "teams_pin_required",
+                "parse_mode": "none",
+                "map_file_name": map_file_name,
+                "tech_stack_folder": tech_stack_folder,
+                "parts": [],
+                "map_frames": [],
+                "map_frames_captured": 0,
+                "map_lines_by_num": {},
+                "ocr_map_lines": [],
+                "stitched_markdown": "",
+                "map_start_line": 0,
+                "map_end_line": 0,
+                "gap_count": 0,
+                "capture_gap_count": 0,
+                "missing_lines_count": 0,
+                "gap_ranges": [],
+                "reposition_count": 0,
+                "surgical_fills_count": 0,
+                "pre_ocr_gate_passed": False,
+                "ocr_blocked_by_gaps": False,
+                "stop_gate_triggered": False,
+                "stop_gate_reason": "teams_pin_required",
+                "pages_scanned": 0,
+                "error": auth_msg,
+                "actions": act_log,
+            }
+
     slug = re.sub(r"[^a-z0-9]+", "_", str(map_file_name or "bundle_map").lower()).strip("_") or "bundle_map"
     frames_dir = getattr(state, "FRAMES_DIR", None)
     if frames_dir is not None:
@@ -2834,6 +3056,17 @@ async def scan_bundle_map_pages(
                 stop_gate_reason = "screenshot_stall"
                 break
             continue
+
+        # Page 1 hard folder-view guard: refuse to save a Teams folder list screenshot as p0_map_*_pg1.png!
+        if step_iter == 1:
+            p1_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, cur_img)
+            if p1_fscan.get("is_folder_view"):
+                stop_gate_reason = "folder_view_not_editor"
+                act_log.append(
+                    f"[Bundle Map] Page 1 guard rejected folder list screenshot for '{map_file_name}' "
+                    f"(folder='{p1_fscan.get('folder_name') or ''}')"
+                )
+                break
 
         # If genuinely stalled AFTER passive settle polls (not at EOF), refocus gently once and nudge
         if step_iter > 1 and not vp_changed:

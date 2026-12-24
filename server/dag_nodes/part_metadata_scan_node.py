@@ -272,6 +272,7 @@ class PartMetadataScanNode(BaseDagNode):
         stitched_markdown_chunks: List[str] = []
         ocr_lines_source = "none"
         resolved_parse_mode = ""
+        last_open_failure_msg = ""
 
         # Reset 0c/0d visual states before single-pass hydration
         ds_node_state.update({
@@ -683,8 +684,10 @@ class PartMetadataScanNode(BaseDagNode):
                             actions=actions_log,
                         )
                         if not open_map_res.get("success"):
+                            fail_detail = str(open_map_res.get("message") or open_map_res.get("status") or "Failed to open _map.md")
+                            last_open_failure_msg = fail_detail
                             actions_log.append(
-                                f"[Bundle Map] Could not open '{t_map_fn}': {open_map_res.get('message') or open_map_res.get('status')}"
+                                f"[Bundle Map] Could not open '{t_map_fn}': {fail_detail}"
                             )
                             continue
 
@@ -773,6 +776,8 @@ class PartMetadataScanNode(BaseDagNode):
                         stop_gate_triggered = True
                     if map_scan_res.get("stop_gate_reason"):
                         stop_gate_reason = str(map_scan_res["stop_gate_reason"])
+                    if map_scan_res.get("error") and not map_scan_res.get("parts"):
+                        last_open_failure_msg = str(map_scan_res["error"])
                     if int(map_scan_res.get("map_start_line") or 0) > 0 and map_start_line == 0:
                         map_start_line = int(map_scan_res["map_start_line"])
                     map_end_line = max(map_end_line, int(map_scan_res.get("map_end_line") or 0))
@@ -811,11 +816,13 @@ class PartMetadataScanNode(BaseDagNode):
                 if not payload.get("bundle_id") and not mp_state.get("bundle_id"):
                     bundle_id = f"bundle_{bundle_slug}"
 
-            # If no map parts were parsed, still persist any captured frames/OCR lines & audit diagnostics
-            # so real evidence is never discarded, then report a clean error (no legacy per-part fallback)
+            # If no map parts were parsed, still persist real partial capture evidence ONLY when
+            # (a) it is NOT a rejected folder-view / Teams-PIN error, and
+            # (b) we do NOT overwrite an already-valid parsed map snapshot on disk!
             if not parsed_parts:
                 partial_audit: Optional[Dict[str, Any]] = None
-                if all_map_frames or all_ocr_map_lines:
+                is_non_editor_abort = stop_gate_reason in ("folder_view_not_editor", "teams_pin_required")
+                if (all_map_frames or all_ocr_map_lines) and not is_non_editor_abort:
                     try:
                         from services.map_ocr_engine import validate_bundle_map_integrity
                         from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
@@ -851,47 +858,56 @@ class PartMetadataScanNode(BaseDagNode):
                             maps_dir = Path(db_path_cfg).parent / "bundle_maps"
                             maps_dir.mkdir(parents=True, exist_ok=True)
                             snap_file = maps_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
-                            snap_file.write_text(
-                                json.dumps(
-                                    {
-                                        "bundle_id": bundle_id,
-                                        "bundle_name": str(partial_hdr.get("projectName") or bundle_name),
-                                        "map_file_name": primary_map_file_name,
-                                        "map_files": [primary_map_file_name],
-                                        "captured_at": datetime.now().isoformat(),
-                                        "parse_mode": resolved_parse_mode or "partial_capture_error",
-                                        "ocr_lines_source": ocr_lines_source if ocr_lines_source != "none" else "captured_ocr",
-                                        "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
-                                        "gap_count": max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0)),
-                                        "capture_gap_count": max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0)),
-                                        "missing_lines_count": max(capture_missing_lines, int((partial_audit or {}).get("missing_lines_count") or 0)),
-                                        "gap_ranges": capture_gap_ranges[:40] or list((partial_audit or {}).get("missing_line_ranges") or []),
-                                        "reposition_count": reposition_count,
-                                        "surgical_fills_count": surgical_fills_count,
-                                        "pre_ocr_gate_passed": bool(pre_ocr_gate_passed and not ocr_blocked_by_gaps),
-                                        "ocr_blocked_by_gaps": bool(ocr_blocked_by_gaps),
-                                        "map_size_bytes": len(partial_stitched.encode("utf-8")) if partial_stitched else 0,
-                                        "map_start_line": map_start_line,
-                                        "map_end_line": map_end_line,
-                                        "stop_gate_triggered": stop_gate_triggered,
-                                        "stop_gate_reason": stop_gate_reason or "parse_failed",
-                                        "total_parts": int(partial_schema["totalParts"]),
-                                        "total_project_files": int(partial_schema["totalProjectFiles"]),
-                                        "total_size_bytes": int(partial_schema["totalSizeBytes"]),
-                                        "total_lines": int(partial_schema["totalLines"]),
-                                        "total_chars": int(partial_schema["totalChars"]),
-                                        "map_frames": all_map_frames,
-                                        "ocr_map_lines": all_ocr_map_lines,
-                                        "stitched_markdown": partial_stitched,
-                                        "raw_schema": partial_schema,
-                                        "parts": [],
-                                        "audit": partial_audit,
-                                    },
-                                    indent=2,
-                                ),
-                                encoding="utf-8",
-                            )
-                            invalidate_bundle_map_summaries_cache()
+                            existing_valid_parts = False
+                            if snap_file.exists():
+                                try:
+                                    prev_snap = json.loads(snap_file.read_text(encoding="utf-8"))
+                                    if isinstance(prev_snap, dict) and isinstance(prev_snap.get("parts"), list) and len(prev_snap["parts"]) > 0:
+                                        existing_valid_parts = True
+                                except Exception:
+                                    pass
+                            if not existing_valid_parts:
+                                snap_file.write_text(
+                                    json.dumps(
+                                        {
+                                            "bundle_id": bundle_id,
+                                            "bundle_name": str(partial_hdr.get("projectName") or bundle_name),
+                                            "map_file_name": primary_map_file_name,
+                                            "map_files": [primary_map_file_name],
+                                            "captured_at": datetime.now().isoformat(),
+                                            "parse_mode": resolved_parse_mode or "partial_capture_error",
+                                            "ocr_lines_source": ocr_lines_source if ocr_lines_source != "none" else "captured_ocr",
+                                            "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
+                                            "gap_count": max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0)),
+                                            "capture_gap_count": max(capture_gap_count, int((partial_audit or {}).get("gap_count") or 0)),
+                                            "missing_lines_count": max(capture_missing_lines, int((partial_audit or {}).get("missing_lines_count") or 0)),
+                                            "gap_ranges": capture_gap_ranges[:40] or list((partial_audit or {}).get("missing_line_ranges") or []),
+                                            "reposition_count": reposition_count,
+                                            "surgical_fills_count": surgical_fills_count,
+                                            "pre_ocr_gate_passed": bool(pre_ocr_gate_passed and not ocr_blocked_by_gaps),
+                                            "ocr_blocked_by_gaps": bool(ocr_blocked_by_gaps),
+                                            "map_size_bytes": len(partial_stitched.encode("utf-8")) if partial_stitched else 0,
+                                            "map_start_line": map_start_line,
+                                            "map_end_line": map_end_line,
+                                            "stop_gate_triggered": stop_gate_triggered,
+                                            "stop_gate_reason": stop_gate_reason or "parse_failed",
+                                            "total_parts": int(partial_schema["totalParts"]),
+                                            "total_project_files": int(partial_schema["totalProjectFiles"]),
+                                            "total_size_bytes": int(partial_schema["totalSizeBytes"]),
+                                            "total_lines": int(partial_schema["totalLines"]),
+                                            "total_chars": int(partial_schema["totalChars"]),
+                                            "map_frames": all_map_frames,
+                                            "ocr_map_lines": all_ocr_map_lines,
+                                            "stitched_markdown": partial_stitched,
+                                            "raw_schema": partial_schema,
+                                            "parts": [],
+                                            "audit": partial_audit,
+                                        },
+                                        indent=2,
+                                    ),
+                                    encoding="utf-8",
+                                )
+                                invalidate_bundle_map_summaries_cache()
                     except Exception:
                         pass
 
@@ -903,8 +919,12 @@ class PartMetadataScanNode(BaseDagNode):
                     f"{eff_gap_cnt} gap(s) ({eff_miss_cnt:,} missing line(s)) detected — gap count must be 0 before OCR parsing."
                     if ocr_blocked_by_gaps
                     else (
-                        f"Could not parse consolidated bundle map '{primary_map_file_name}' "
-                        f"(0 parts extracted; verify [project name]_map.md exists and contains <!-- CODESCAN_MAP_START/END -->)"
+                        last_open_failure_msg
+                        if last_open_failure_msg
+                        else (
+                            f"Could not parse consolidated bundle map '{primary_map_file_name}' "
+                            f"(0 parts extracted; verify [project name]_map.md exists and contains <!-- CODESCAN_MAP_START/END -->)"
+                        )
                     )
                 )
                 pms_node.update({

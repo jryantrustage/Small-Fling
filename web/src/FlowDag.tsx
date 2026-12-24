@@ -1523,15 +1523,23 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             ? `${(sumTotalSizeKb / 1024).toFixed(2)} MB`
             : `${sumTotalSizeKb.toFixed(1)} KB`;
 
+        const isMapIncompleteOrError =
+          sumTotalFiles === 0 &&
+          (sumParseMode === 'partial_capture_error' ||
+            sumParseMode === 'blocked_by_gaps' ||
+            sumParseMode === 'none' ||
+            partMetadataNodeState.status === 'error' ||
+            (sumAudit !== null && !sumAudit.passed && sumTotalLines === 0));
+
         return (
         <div className="p0-completion-chips-panel p0-map-summary-panel" data-testid="p0-completion-chips-panel">
           {/* Top Consolidated _map.md Hero Summary Strip */}
           <div className="p0-completion-chips-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span className="p0-map-complete-title" data-testid="p0-map-summary-heading">
-                <Layers size={13} color="#f59e0b" />
+                {isMapIncompleteOrError ? <ShieldAlert size={13} color="#f87171" /> : <Layers size={13} color="#f59e0b" />}
                 <span className="sidebar-map-badge">MAP</span>
-                <span>G1 COMPLETE — {sumMapFileName}</span>
+                <span>{isMapIncompleteOrError ? `G1 INCOMPLETE — ${sumMapFileName}` : `G1 COMPLETE — ${sumMapFileName}`}</span>
               </span>
               <span className="p0-map-stat-pill pill-amber">
                 <Camera size={10} />

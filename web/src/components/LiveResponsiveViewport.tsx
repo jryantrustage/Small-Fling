@@ -23,6 +23,7 @@ export interface LiveResponsiveViewportProps {
   headlessMode?: boolean;
   onToggleHeadlessMode?: () => void;
   paused?: boolean;
+  onStreamActivity?: () => void;
 }
 
 export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
@@ -45,11 +46,15 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
   headlessMode = false,
   onToggleHeadlessMode,
   paused = false,
+  onStreamActivity,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const streamErrorStageRef = useRef<'stream' | 'fallback' | 'halted'>('stream');
   const streamRetryTimerRef = useRef<number | null>(null);
+  const fallbackReconnectTimerRef = useRef<number | null>(null);
+  const isOnStaticFallbackRef = useRef<boolean>(false);
+  const hiddenSinceRef = useRef<number>(0);
 
   const [containerSize, setContainerSize] = useState({ width: 0, height: 0 });
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
@@ -156,7 +161,12 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
       window.clearTimeout(streamRetryTimerRef.current);
       streamRetryTimerRef.current = null;
     }
+    if (fallbackReconnectTimerRef.current !== null) {
+      window.clearTimeout(fallbackReconnectTimerRef.current);
+      fallbackReconnectTimerRef.current = null;
+    }
     streamErrorStageRef.current = 'stream';
+    isOnStaticFallbackRef.current = false;
     const img = imgRef.current;
     if (paused) {
       if (img) {
@@ -172,23 +182,57 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
         window.clearTimeout(streamRetryTimerRef.current);
         streamRetryTimerRef.current = null;
       }
+      if (fallbackReconnectTimerRef.current !== null) {
+        window.clearTimeout(fallbackReconnectTimerRef.current);
+        fallbackReconnectTimerRef.current = null;
+      }
       if (img) {
         img.src = '';
       }
     };
   }, [activeStreamUrl, paused]);
 
+  // Re-bind live MJPEG stream if the browser tab was backgrounded (>= 5s) so stale sockets auto-recover
+  useEffect(() => {
+    const handleVisibility = () => {
+      if (document.hidden) {
+        hiddenSinceRef.current = Date.now();
+        return;
+      }
+      const hiddenMs = hiddenSinceRef.current > 0 ? Date.now() - hiddenSinceRef.current : 0;
+      hiddenSinceRef.current = 0;
+      if (!paused && hiddenMs >= 5000 && imgRef.current && activeStreamUrl) {
+        isOnStaticFallbackRef.current = false;
+        streamErrorStageRef.current = 'stream';
+        const sep = activeStreamUrl.includes('?') ? '&' : '?';
+        imgRef.current.src = `${activeStreamUrl}${sep}_vis=${Date.now()}`;
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
+  }, [activeStreamUrl, paused]);
+
   // Image load handler to capture true stream aspect ratio and resolution
   const handleImageLoad = (e: React.SyntheticEvent<HTMLImageElement>) => {
+    const img = e.currentTarget;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+    }
+    if (isOnStaticFallbackRef.current) {
+      // Loaded a one-shot static fallback JPEG (/api/device/screen).
+      // Keep fallbackReconnectTimerRef running so we automatically upgrade back to the live MJPEG stream!
+      return;
+    }
     streamErrorStageRef.current = 'stream';
     if (streamRetryTimerRef.current !== null) {
       window.clearTimeout(streamRetryTimerRef.current);
       streamRetryTimerRef.current = null;
     }
-    const img = e.currentTarget;
-    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
-      setNaturalSize({ width: img.naturalWidth, height: img.naturalHeight });
+    if (fallbackReconnectTimerRef.current !== null) {
+      window.clearTimeout(fallbackReconnectTimerRef.current);
+      fallbackReconnectTimerRef.current = null;
     }
+    onStreamActivity?.();
   };
 
   // Determine effective resolution and orientation
@@ -913,26 +957,48 @@ export const LiveResponsiveViewport: React.FC<LiveResponsiveViewportProps> = ({
                   if (paused) return;
                   const fb = activeFallbackUrl || fallbackUrl;
                   // Guard against infinite onError retry loops (previously caused 100+ req/s storms on 503):
-                  // try fallbackUrl at most once, then back off gently instead of mutating img.src synchronously.
-                  if (streamErrorStageRef.current === 'stream' && fb && imgEl.src !== fb) {
+                  // try static fallbackUrl at most once, AND schedule an automatic upgrade back to live MJPEG
+                  // so a transient stream drop never leaves the viewport permanently frozen on a static JPEG!
+                  if (streamErrorStageRef.current === 'stream' && fb) {
                     streamErrorStageRef.current = 'fallback';
-                    imgEl.src = fb;
+                    isOnStaticFallbackRef.current = true;
+                    const fbSep = fb.includes('?') ? '&' : '?';
+                    imgEl.src = `${fb}${fbSep}_fb=${Date.now()}`;
+                    if (fallbackReconnectTimerRef.current !== null) {
+                      window.clearTimeout(fallbackReconnectTimerRef.current);
+                    }
+                    fallbackReconnectTimerRef.current = window.setTimeout(() => {
+                      fallbackReconnectTimerRef.current = null;
+                      if (!paused && imgRef.current && (activeStreamUrl || streamUrl)) {
+                        isOnStaticFallbackRef.current = false;
+                        streamErrorStageRef.current = 'stream';
+                        const base = activeStreamUrl || streamUrl;
+                        const sep = base.includes('?') ? '&' : '?';
+                        imgRef.current.src = `${base}${sep}_reconnect=${Date.now()}`;
+                      }
+                    }, 2500);
                     return;
                   }
                   if (streamErrorStageRef.current !== 'halted') {
                     streamErrorStageRef.current = 'halted';
+                    isOnStaticFallbackRef.current = false;
+                    if (fallbackReconnectTimerRef.current !== null) {
+                      window.clearTimeout(fallbackReconnectTimerRef.current);
+                      fallbackReconnectTimerRef.current = null;
+                    }
                     if (streamRetryTimerRef.current !== null) {
                       window.clearTimeout(streamRetryTimerRef.current);
                     }
                     streamRetryTimerRef.current = window.setTimeout(() => {
                       streamRetryTimerRef.current = null;
                       if (!paused && imgRef.current && (activeStreamUrl || streamUrl)) {
+                        isOnStaticFallbackRef.current = false;
                         streamErrorStageRef.current = 'stream';
                         const base = activeStreamUrl || streamUrl;
                         const sep = base.includes('?') ? '&' : '?';
                         imgRef.current.src = `${base}${sep}_retry=${Date.now()}`;
                       }
-                    }, 5000);
+                    }, 4000);
                   }
                 }}
                 style={{

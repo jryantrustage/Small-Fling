@@ -57,6 +57,7 @@ export interface CaptureWorkspacePanesProps {
   backendConnected: boolean;
   streamKey: number;
   onRefreshStream: () => void;
+  onStreamActivity?: () => void;
   inspectorAgoSec: number;
   devDisplayName: string;
   deviceInfo: DeviceInfoData | null;
@@ -116,6 +117,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   backendConnected,
   streamKey,
   onRefreshStream,
+  onStreamActivity,
   inspectorAgoSec,
   devDisplayName,
   deviceInfo,
@@ -513,7 +515,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
         <main className="frame-inspector-panel" style={{ flex: inspectorMaximized ? '1 1 100%' : `${inspectorPercent} 1 0`, minWidth: '220px' }}>
           <div className="panel-header">
             <div className="ui-segmented">
-              <button type="button" className={`ui-segmented-btn ${inspectorMode === 'live' ? 'active' : ''}`} onClick={() => { onChangeInspectorMode('live'); onSwitchLiveMode('desktop'); }} style={{ fontSize: '11px', padding: '3px 8px' }}>
+              <button type="button" className={`ui-segmented-btn ${inspectorMode === 'live' ? 'active' : ''}`} onClick={() => { onChangeInspectorMode('live'); onSwitchLiveMode('desktop'); onRefreshStream(); }} style={{ fontSize: '11px', padding: '3px 8px' }}>
                 <Monitor size={11} /><span>Live Desktop</span>
               </button>
               <button
@@ -725,6 +727,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                     headlessMode={headlessMode}
                     onToggleHeadlessMode={onToggleHeadlessMode}
                     onRefreshStream={onRefreshStream}
+                    onStreamActivity={onStreamActivity}
                     extraOverlay={liveMode === 'desktop' && liveWrapTelemetry ? <ZeroGutterTelemetryOverlay wrapTelemetry={liveWrapTelemetry} /> : null}
                     topCallout={
                       <div className="gutter-line-callout top">
