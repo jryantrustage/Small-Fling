@@ -1049,6 +1049,359 @@ def _build_activity_snapshot(
     }, proc_ln, False)
 
 
+def _normalize_anchor_text(raw: Any) -> str:
+    txt = str(raw or "").strip().lower()
+    if not txt:
+        return ""
+    return " ".join(txt.split())
+
+
+def _parse_iso_epoch_s(iso_str: Any) -> Optional[float]:
+    raw = str(iso_str or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
+def _is_wrap_frame(frame: Dict[str, Any]) -> bool:
+    wt = frame.get("wrap_telemetry")
+    if isinstance(wt, dict) and wt.get("is_zero_gutter"):
+        return True
+    if frame.get("is_wrapped_continuation"):
+        return True
+    fid = str(frame.get("frame_id") or "").lower()
+    if "_wrap" in fid:
+        return True
+    top_l = int(frame.get("top_line") or 0)
+    bot_l = int(frame.get("bottom_line") or 0)
+    return bool(top_l > 0 and top_l == bot_l and isinstance(wt, dict) and (wt.get("pd_from_parent") or wt.get("wrap_subpage")))
+
+
+def _sort_frames_chronological(frames: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    def _key(f: Dict[str, Any]) -> Tuple[int, str, int, str]:
+        pg = int(f.get("page_index") or 0)
+        ts = str(f.get("created_at") or "")
+        top = int(f.get("top_line") or 0)
+        fid = str(f.get("frame_id") or "")
+        return (pg if pg > 0 else 10**9, ts, top, fid)
+    return sorted(frames, key=_key)
+
+
+def assess_text_capture_health(
+    ordered_frames: List[Dict[str, Any]],
+    *,
+    is_running: bool = False,
+    capture_expected_now: bool = False,
+    orch_state: Optional[Dict[str, Any]] = None,
+    sec_since_last_frame: Optional[float] = None,
+    capture_threshold_s: float = 60.0,
+) -> Tuple[Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    """
+    Precisely verifies whether real text is being captured across BOTH:
+      1. Line-number tracking (gutter continuity, leading/skipped line gaps, frozen duplicate
+         line ranges, missing/unreadable gutter, zero-line OCR output).
+      2. Word-wrap text tracking (zero-gutter `wrap_telemetry`: frozen viewport/text anchors,
+         empty/missing wrapped text, and zero-overlap continuity breaks).
+
+    Returns `(aggregate_health_dict, per_frame_diag_by_frame_id)`.
+    """
+    orch = orch_state if isinstance(orch_state, dict) else {}
+    live_char_mode = bool(orch.get("character_tracking_mode"))
+    live_wrap_parent = int(orch.get("live_wrap_parent_line") or 0)
+    live_wrap_pd = int(orch.get("live_wrap_pd_from_parent") or 0)
+    live_wrap_top = str(orch.get("live_wrap_top_anchor") or "").strip()
+    live_wrap_bot = str(orch.get("live_wrap_bottom_anchor") or "").strip()
+
+    per_frame: Dict[str, Dict[str, Any]] = {}
+    tail = ordered_frames[-40:] if len(ordered_frames) > 40 else list(ordered_frames)
+
+    gap_count = 0
+    frozen_count = 0
+    empty_text_count = 0
+    wrap_overlap_loss_count = 0
+    line_frames_seen = 0
+    wrap_frames_seen = 0
+    line_issues_recent = 0
+    wrap_issues_recent = 0
+    affected_ids: List[str] = []
+
+    prev_f: Optional[Dict[str, Any]] = None
+    prev_ts_s: Optional[float] = None
+
+    for idx, f in enumerate(tail):
+        fid = str(f.get("frame_id") or f"idx_{idx}")
+        pg = int(f.get("page_index") or 0)
+        top_l = int(f.get("top_line") or 0)
+        bot_l = int(f.get("bottom_line") or 0)
+        ext_cnt = int(f.get("extracted_line_count") or 0)
+        f_status = str(f.get("status") or "").lower()
+        model_used = str(f.get("model_used") or "").lower()
+        wt = f.get("wrap_telemetry") if isinstance(f.get("wrap_telemetry"), dict) else {}
+        is_wrap = _is_wrap_frame(f)
+        vhash = str(f.get("viewport_hash") or wt.get("viewport_hash") or "").strip()
+        chash = str(f.get("content_hash") or wt.get("content_hash") or "").strip()
+
+        cur_ts_s = _parse_iso_epoch_s(f.get("created_at"))
+        delta_s: Optional[float] = None
+        if cur_ts_s is not None and prev_ts_s is not None:
+            diff = cur_ts_s - prev_ts_s
+            if 0.0 <= diff < 86400.0:
+                delta_s = round(diff, 1)
+
+        frame_state = "ok"
+        issue_code = "none"
+        issue_msg = ""
+        gap_before = 0
+        gap_from = 0
+        gap_to = 0
+
+        if is_wrap:
+            wrap_frames_seen += 1
+            parent_ln = int(wt.get("parent_line") or top_l or live_wrap_parent or 0)
+            pd_val = int(wt.get("pd_from_parent") or 0)
+            stamp = str(wt.get("place_stamp") or (f"L{parent_ln}+PD{pd_val}" if parent_ln > 0 else "WRAP"))
+            top_anc = str(wt.get("top_text_anchor") or "").strip()
+            bot_anc = str(wt.get("bottom_text_anchor") or "").strip()
+            norm_top = _normalize_anchor_text(top_anc)
+            norm_bot = _normalize_anchor_text(bot_anc)
+            vis_rows = wt.get("visual_text_lines_count")
+            overlap_rows = wt.get("stitch_overlap_rows")
+            cont_verified = wt.get("continuity_verified")
+            anc_matched = wt.get("anchor_matched")
+
+            # 1) Empty / missing wrapped text detection
+            explicit_zero_rows = (vis_rows is not None and int(vis_rows) == 0)
+            missing_all_wrap_text = bool(
+                wt.get("is_zero_gutter")
+                and not norm_top
+                and not norm_bot
+                and ext_cnt == 0
+                and not chash
+                and (vis_rows is None or int(vis_rows) == 0)
+            )
+            if explicit_zero_rows or missing_all_wrap_text:
+                frame_state = "not_capturing"
+                issue_code = "wrap_text_empty"
+                issue_msg = f"No word-wrap text captured on {stamp} (empty/unreadable viewport)"
+                empty_text_count += 1
+                wrap_issues_recent += 1
+
+            # 2) Frozen / duplicate word-wrap viewport detection
+            if prev_f is not None and _is_wrap_frame(prev_f):
+                p_wt = prev_f.get("wrap_telemetry") if isinstance(prev_f.get("wrap_telemetry"), dict) else {}
+                p_parent = int(p_wt.get("parent_line") or prev_f.get("top_line") or 0)
+                if p_parent == parent_ln:
+                    p_vhash = str(prev_f.get("viewport_hash") or p_wt.get("viewport_hash") or "").strip()
+                    p_chash = str(prev_f.get("content_hash") or p_wt.get("content_hash") or "").strip()
+                    p_top = _normalize_anchor_text(p_wt.get("top_text_anchor"))
+                    p_bot = _normalize_anchor_text(p_wt.get("bottom_text_anchor"))
+                    same_hash = bool((vhash and p_vhash and vhash == p_vhash) or (chash and p_chash and chash == p_chash))
+                    same_anchors = bool(norm_top and p_top and norm_top == p_top and norm_bot and p_bot and norm_bot == p_bot)
+                    if same_hash or same_anchors:
+                        frame_state = "not_capturing"
+                        issue_code = "wrap_text_frozen"
+                        issue_msg = f"Word-wrap text frozen on {stamp} (identical text/viewport — not advancing)"
+                        frozen_count += 1
+                        wrap_issues_recent += 1
+                    elif frame_state == "ok" and (
+                        cont_verified is False
+                        or (overlap_rows is not None and int(overlap_rows) == 0 and anc_matched is False)
+                    ):
+                        frame_state = "warning"
+                        issue_code = "wrap_overlap_lost"
+                        issue_msg = f"Word-wrap overlap lost on {stamp} (0 matching text rows with previous page)"
+                        wrap_overlap_loss_count += 1
+                        wrap_issues_recent += 1
+        else:
+            line_frames_seen += 1
+            # 1) Missing / unreadable gutter lines on a non-wrap frame
+            if top_l <= 0 and bot_l <= 0:
+                frame_state = "not_capturing"
+                issue_code = "missing_gutter_line"
+                issue_msg = f"No gutter line numbers detected on Pg {pg or idx + 1} (blank/obstructed screen)"
+                empty_text_count += 1
+                line_issues_recent += 1
+            else:
+                # 2) Post-OCR frame with 0 extracted lines
+                ocr_already_ran = (
+                    f_status in ("processed", "verified")
+                    and model_used not in ("", "deferred_fast_capture", "fast_burst", "fast_capture", "capture_only")
+                    and "deferred" not in model_used
+                )
+                if ocr_already_ran and ext_cnt <= 0:
+                    frame_state = "not_capturing"
+                    issue_code = "empty_ocr_text"
+                    issue_msg = f"OCR captured 0 text lines on Pg {pg or idx + 1} (Ln {top_l}–{bot_l})"
+                    empty_text_count += 1
+                    line_issues_recent += 1
+
+                # 3) Line continuity & frozen-range checks against previous frame
+                if prev_f is not None:
+                    p_is_wrap = _is_wrap_frame(prev_f)
+                    p_wt = prev_f.get("wrap_telemetry") if isinstance(prev_f.get("wrap_telemetry"), dict) else {}
+                    p_top = int(prev_f.get("top_line") or 0)
+                    p_bot = int(p_wt.get("parent_line") or prev_f.get("bottom_line") or p_top) if p_is_wrap else int(prev_f.get("bottom_line") or 0)
+
+                    if p_bot > 0 and top_l > p_bot + 1:
+                        gap_before = top_l - p_bot - 1
+                        gap_from = p_bot + 1
+                        gap_to = top_l - 1
+                        gap_count += 1
+                        line_issues_recent += 1
+                        if frame_state == "ok":
+                            frame_state = "warning"
+                            issue_code = "line_gap"
+                            issue_msg = f"Skipped {gap_before} line{'s' if gap_before != 1 else ''}: Ln {gap_from}→{gap_to} missing"
+                    elif not p_is_wrap and p_top > 0 and p_bot > 0 and top_l == p_top and bot_l == p_bot:
+                        p_vhash = str(prev_f.get("viewport_hash") or "").strip()
+                        p_chash = str(prev_f.get("content_hash") or "").strip()
+                        hash_mismatch = bool((vhash and p_vhash and vhash != p_vhash) or (chash and p_chash and chash != p_chash))
+                        if not hash_mismatch:
+                            frame_state = "not_capturing"
+                            issue_code = "frozen_line_range"
+                            issue_msg = f"Line range frozen at Ln {top_l}–{bot_l} across consecutive frames"
+                            frozen_count += 1
+                            line_issues_recent += 1
+                elif pg == 1 and top_l > 1:
+                    gap_before = top_l - 1
+                    gap_from = 1
+                    gap_to = top_l - 1
+                    gap_count += 1
+                    line_issues_recent += 1
+                    if frame_state == "ok":
+                        frame_state = "warning"
+                        issue_code = "line_gap"
+                        issue_msg = f"Missing leading lines Ln 1→{top_l - 1}"
+
+        if frame_state != "ok":
+            affected_ids.append(fid)
+
+        per_frame[fid] = {
+            "text_capture_status": frame_state,
+            "text_capture_issue_code": issue_code,
+            "text_capture_issue": issue_msg,
+            "gap_before_lines": gap_before,
+            "gap_from_line": gap_from,
+            "gap_to_line": gap_to,
+            "delta_seconds": delta_s,
+            "is_wrap_frame": is_wrap,
+        }
+        prev_f = f
+        if cur_ts_s is not None:
+            prev_ts_s = cur_ts_s
+
+    # Determine tracking mode
+    latest_f = tail[-1] if tail else None
+    latest_diag = per_frame.get(str(latest_f.get("frame_id") or f"idx_{len(tail) - 1}")) if latest_f else None
+    latest_is_wrap = bool(latest_f and _is_wrap_frame(latest_f))
+    latest_wt = (latest_f.get("wrap_telemetry") if isinstance(latest_f, dict) and isinstance(latest_f.get("wrap_telemetry"), dict) else {})
+
+    if live_char_mode or latest_is_wrap:
+        tracking_mode = "hybrid" if line_frames_seen > 0 else "word_wrap"
+    elif wrap_frames_seen > 0 and line_frames_seen > 0:
+        tracking_mode = "hybrid"
+    elif line_frames_seen > 0:
+        tracking_mode = "line_number"
+    else:
+        tracking_mode = "idle"
+
+    latest_line_range = ""
+    wrap_place_stamp = ""
+    wrap_top_anchor = live_wrap_top
+    wrap_bottom_anchor = live_wrap_bot
+    wrap_overlap_rows: Optional[int] = None
+
+    if latest_f:
+        l_top = int(latest_f.get("top_line") or 0)
+        l_bot = int(latest_f.get("bottom_line") or 0)
+        if latest_is_wrap:
+            p_ln = int(latest_wt.get("parent_line") or l_top or live_wrap_parent or 0)
+            pd_n = int(latest_wt.get("pd_from_parent") or live_wrap_pd or 0)
+            wrap_place_stamp = str(latest_wt.get("place_stamp") or (f"L{p_ln}+PD{pd_n}" if p_ln > 0 else "WRAP"))
+            latest_line_range = f"Wrap {wrap_place_stamp}"
+            wrap_top_anchor = str(latest_wt.get("top_text_anchor") or wrap_top_anchor or "").strip()[:120]
+            wrap_bottom_anchor = str(latest_wt.get("bottom_text_anchor") or wrap_bottom_anchor or "").strip()[:120]
+            if latest_wt.get("stitch_overlap_rows") is not None:
+                wrap_overlap_rows = int(latest_wt["stitch_overlap_rows"])
+        elif l_top > 0:
+            latest_line_range = f"Ln {l_top:,}–{l_bot:,}" if l_bot >= l_top else f"Ln {l_top:,}"
+    elif live_char_mode and live_wrap_parent > 0:
+        wrap_place_stamp = f"L{live_wrap_parent}+PD{live_wrap_pd}"
+        latest_line_range = f"Wrap {wrap_place_stamp}"
+
+    # Overall status & persistent active-capture alarm flag
+    latest_not_capturing = bool(latest_diag and latest_diag.get("text_capture_status") == "not_capturing")
+    latest_warning = bool(latest_diag and latest_diag.get("text_capture_status") == "warning")
+    capture_timed_out = bool(
+        is_running
+        and capture_expected_now
+        and sec_since_last_frame is not None
+        and float(sec_since_last_frame) >= float(capture_threshold_s)
+    )
+
+    if not tail and not is_running:
+        overall_status = "idle"
+        overall_code = "none"
+        summary = "Standby · No frames captured yet"
+    elif latest_not_capturing:
+        overall_status = "not_capturing"
+        overall_code = str(latest_diag.get("text_capture_issue_code") or "not_capturing")
+        summary = str(latest_diag.get("text_capture_issue") or "Text is not being captured")
+    elif capture_timed_out:
+        overall_status = "not_capturing"
+        overall_code = "capture_stalled"
+        summary = f"No new text captured for {_format_duration_short(float(sec_since_last_frame or 0))} ({latest_line_range or 'active scan'})"
+    elif latest_warning:
+        overall_status = "warning"
+        overall_code = str(latest_diag.get("text_capture_issue_code") or "warning")
+        summary = str(latest_diag.get("text_capture_issue") or "Text continuity warning on latest capture")
+    elif gap_count > 0 or frozen_count > 0 or empty_text_count > 0 or wrap_overlap_loss_count > 0:
+        overall_status = "warning"
+        if gap_count > 0:
+            overall_code = "line_gap"
+            summary = f"Latest advancing ({latest_line_range}), but {gap_count} line gap{'s' if gap_count != 1 else ''} detected in recent captures"
+        elif frozen_count > 0:
+            overall_code = "wrap_text_frozen" if wrap_issues_recent > 0 else "frozen_line_range"
+            summary = f"Latest advancing ({latest_line_range}), with {frozen_count} duplicate/frozen frame{'s' if frozen_count != 1 else ''} earlier"
+        else:
+            overall_code = "wrap_overlap_lost" if wrap_overlap_loss_count > 0 else "empty_ocr_text"
+            summary = f"Latest advancing ({latest_line_range}), with {empty_text_count + wrap_overlap_loss_count} recent capture alert(s)"
+    else:
+        overall_status = "ok"
+        overall_code = "none"
+        mode_tag = f"Word-wrap {wrap_place_stamp}" if (tracking_mode == "word_wrap" and wrap_place_stamp) else (latest_line_range or "Ready")
+        summary = f"Capturing text cleanly · {mode_tag} · 0 gaps"
+
+    line_tracking_ok = bool(line_issues_recent == 0 and overall_code not in ("missing_gutter_line", "empty_ocr_text", "frozen_line_range", "line_gap"))
+    wrap_tracking_ok = bool(wrap_issues_recent == 0 and overall_code not in ("wrap_text_frozen", "wrap_text_empty", "wrap_overlap_lost"))
+
+    aggregate = {
+        "status": overall_status,
+        "is_capturing_text": overall_status in ("ok", "warning"),
+        "tracking_mode": tracking_mode,
+        "line_tracking_ok": line_tracking_ok,
+        "wrap_tracking_ok": wrap_tracking_ok,
+        "issue_code": overall_code,
+        "summary": summary[:200],
+        "gap_count": gap_count,
+        "frozen_count": frozen_count,
+        "empty_text_count": empty_text_count,
+        "wrap_overlap_loss_count": wrap_overlap_loss_count,
+        "frames_checked": len(tail),
+        "latest_line_range": latest_line_range,
+        "wrap_place_stamp": wrap_place_stamp,
+        "wrap_top_anchor": wrap_top_anchor,
+        "wrap_bottom_anchor": wrap_bottom_anchor,
+        "wrap_overlap_rows": wrap_overlap_rows,
+        "affected_frame_ids": affected_ids[-15:],
+        "latest_frame_not_capturing": latest_not_capturing,
+    }
+    return aggregate, per_frame
+
+
 def evaluate_data_driven_progress(
     now_mono: Optional[float] = None,
     *,
@@ -1264,6 +1617,32 @@ def evaluate_data_driven_progress(
         eff_capture_delay_s = max(capture_idle_s, min(float(sec_since_last_frame), run_elapsed_s))
     image_capture_stalled = bool(capture_expected_now and eff_capture_delay_s >= capture_threshold_s)
 
+    # Precise text-capture verification across BOTH line-number continuity and word-wrap text tracking
+    mem_frames_for_pid = [
+        f for f in state.captured_frames.values()
+        if isinstance(f, dict) and (not pid or not f.get("project_id") or f.get("project_id") == pid)
+    ]
+    ordered_mem_frames = _sort_frames_chronological(mem_frames_for_pid)
+    text_capture_health, _ = assess_text_capture_health(
+        ordered_mem_frames,
+        is_running=is_running,
+        capture_expected_now=capture_expected_now,
+        orch_state=state.orchestration_state,
+        sec_since_last_frame=eff_capture_delay_s if capture_expected_now else None,
+        capture_threshold_s=capture_threshold_s,
+    )
+    text_not_capturing_active = bool(
+        capture_expected_now
+        and text_capture_health.get("latest_frame_not_capturing")
+        and text_capture_health.get("issue_code") in (
+            "wrap_text_frozen",
+            "wrap_text_empty",
+            "frozen_line_range",
+            "missing_gutter_line",
+            "empty_ocr_text",
+        )
+    )
+
     # Effective data-driven DAG process stall check (tracks G1..G5 node/stage advancement vs `_map.md`)
     eff_process_delay_s = max(process_idle_s, diag_stall_s)
     process_stalled = bool(
@@ -1274,8 +1653,10 @@ def evaluate_data_driven_progress(
         )
     )
 
-    stall_detected = bool(is_running and (image_capture_stalled or process_stalled))
-    if image_capture_stalled and process_stalled:
+    stall_detected = bool(is_running and (image_capture_stalled or process_stalled or text_not_capturing_active))
+    if text_not_capturing_active and not image_capture_stalled and not process_stalled:
+        stall_source = "text_not_capturing"
+    elif image_capture_stalled and process_stalled:
         stall_source = "both"
     elif image_capture_stalled:
         stall_source = "image_capture"
@@ -1298,10 +1679,17 @@ def evaluate_data_driven_progress(
     )
 
     root_cause = _extract_root_cause_details(diag, dag_nodes, active_group_stage) if stall_detected else ""
+    if text_not_capturing_active and text_capture_health.get("summary"):
+        root_cause = str(text_capture_health["summary"])[:160]
     stall_reason = ""
     if stall_detected:
         dur_str = _format_duration_short(delay_seconds)
-        if stall_source == "both":
+        if stall_source == "text_not_capturing":
+            stall_reason = (
+                f"Text not being captured — {text_capture_health.get('summary')} "
+                f"({project_name} {part_label})"
+            )
+        elif stall_source == "both":
             stall_reason = (
                 f"Capture & DAG process stalled ({dur_str}) on {active_node_label} — "
                 f"{project_name} {part_label} Ln {frontier_line:,}/{map_expected_lines:,}"
@@ -1501,6 +1889,7 @@ def evaluate_data_driven_progress(
         "resolution_banner": active_res_banner,
         "last_resolution_summary": str(monitor_runtime.get("last_resolution_summary") or ""),
         "last_resolution_at_iso": str(monitor_runtime.get("last_resolution_at_iso") or ""),
+        "text_capture_health": text_capture_health,
         "should_alert_secondary": stall_detected,
         "_mapped_files": mapped_files,
     }
@@ -2460,6 +2849,7 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
         "file_at_line": ev_clean.get("file_at_line") or {},
         "map_info": ev_clean.get("map_info") or {},
         "dag_groups": ev_clean.get("dag_groups") or [],
+        "text_capture_health": ev_clean.get("text_capture_health") or {},
         "mapped_files_total": total_mapped_files,
         "mapped_files": mapped_files_out,
     }
@@ -2484,6 +2874,185 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
             "model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
         },
     }
+
+
+def get_recent_captures_snapshot(
+    selected_session_id: Optional[str] = None,
+    limit: int = 30,
+) -> Dict[str, Any]:
+    """
+    On-demand, lightweight endpoint payload for the Pixel 10 Small Fling Monitor PageFlow viewer.
+    Called ONLY when the user explicitly opens the Image Captures section in the app or HUD.
+
+    Returns the most recent `limit` captured frames ordered **newest-first** (index 0 = latest),
+    enriched with:
+      - zero-gutter `wrap_telemetry` place-stamp & anchor text,
+      - exact per-frame line-number + word-wrap text capture integrity diagnostics,
+      - aggregate `text_capture_health`,
+      - lightweight WebP thumbnail URLs and full-res PNG URLs.
+    """
+    from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
+
+    eff_limit = max(1, min(80, int(limit or 30)))
+    req_sid = sanitize_session_id(selected_session_id) if selected_session_id else DEFAULT_SESSION_ID
+
+    tok = set_current_session_id(req_sid)
+    try:
+        ev = evaluate_data_driven_progress(readonly=True)
+        pid = str(ev.get("project_id") or state.get_current_project_id() or "")
+        proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
+        tgt_lines = int(proj.get("target_total_lines") or ev.get("target_total_lines") or 0)
+        decl_chars = int(proj.get("declared_part_chars") or 0)
+
+        raw_frames: List[Dict[str, Any]] = []
+        if pid:
+            try:
+                raw_frames = db.get_frames(pid, include_boxes=False) or []
+            except Exception:
+                raw_frames = []
+        # Merge any very recent in-memory frames not yet flushed or when DB is mocked
+        known_ids = {str(f.get("frame_id") or "") for f in raw_frames}
+        for fid, f_obj in list(state.captured_frames.items()):
+            if not isinstance(f_obj, dict):
+                continue
+            f_pid = str(f_obj.get("project_id") or "")
+            if pid and f_pid and f_pid != pid:
+                continue
+            if fid not in known_ids:
+                raw_frames.append({
+                    k: v for k, v in f_obj.items()
+                    if k not in ("bounding_boxes", "bounding_boxes_json", "token_usage_json")
+                })
+
+        is_map_fallback = False
+        if not raw_frames:
+            # Fallback to G1 `_map.md` frames when scanning map before part frames exist
+            mp = state.multipart_bundle_state or {}
+            bms = mp.get("bundle_map_summary") if isinstance(mp.get("bundle_map_summary"), dict) else {}
+            map_frames = bms.get("map_frames") if isinstance(bms.get("map_frames"), list) else []
+            for idx, mf in enumerate(map_frames):
+                if not isinstance(mf, dict):
+                    continue
+                mfid = str(mf.get("frame_id") or mf.get("filename") or "").replace(".png", "")
+                if not mfid:
+                    continue
+                raw_frames.append({
+                    "frame_id": mfid,
+                    "page_index": int(mf.get("page_index") or (idx + 1)),
+                    "top_line": int(mf.get("top_line") or 0),
+                    "bottom_line": int(mf.get("bottom_line") or 0),
+                    "created_at": str(mf.get("created_at") or ""),
+                    "status": "captured",
+                    "model_used": "map_capture",
+                    "extracted_line_count": int(mf.get("extracted_line_count") or 0),
+                })
+            is_map_fallback = bool(raw_frames)
+
+        ordered = _sort_frames_chronological(raw_frames)
+        total_count = len(ordered)
+
+        # Only enrich the trailing window (+ 1 predecessor for continuity) to keep latency < 5ms
+        win_size = min(total_count, max(eff_limit + 5, 40))
+        window = [dict(f) for f in ordered[-win_size:]] if win_size > 0 else []
+        if window and not is_map_fallback:
+            try:
+                enrich_frames_with_wrap_telemetry(
+                    window,
+                    target_total_lines=tgt_lines,
+                    declared_part_chars=decl_chars,
+                )
+            except Exception:
+                pass
+
+        health, per_frame_diag = assess_text_capture_health(
+            window,
+            is_running=bool(ev.get("is_running")),
+            capture_expected_now=bool(ev.get("capture_expected_now")),
+            orch_state=state.orchestration_state,
+            sec_since_last_frame=ev.get("capture_idle_seconds") if ev.get("capture_expected_now") else None,
+            capture_threshold_s=float(ev.get("capture_threshold_seconds") or 60.0),
+        )
+
+        # Return newest-first slice (index 0 = most recent image capture!)
+        newest_first = list(reversed(window[-eff_limit:]))
+        frames_out: List[Dict[str, Any]] = []
+        for f in newest_first:
+            fid = str(f.get("frame_id") or "")
+            if not fid:
+                continue
+            fdiag = per_frame_diag.get(fid) or {}
+            wt = f.get("wrap_telemetry") if isinstance(f.get("wrap_telemetry"), dict) else {}
+            is_wrap = bool(fdiag.get("is_wrap_frame") or _is_wrap_frame(f))
+            top_l = int(f.get("top_line") or 0)
+            bot_l = int(f.get("bottom_line") or 0)
+            parent_ln = int(wt.get("parent_line") or top_l or 0)
+            pd_val = int(wt.get("pd_from_parent") or 0)
+            place_stamp = str(wt.get("place_stamp") or (f"L{parent_ln}+PD{pd_val}" if (is_wrap and parent_ln > 0) else ""))
+
+            # Lightweight text preview: wrap anchors if wrapped, otherwise first/last verified document lines if present
+            preview_top = str(wt.get("top_text_anchor") or "").strip()[:120]
+            preview_bot = str(wt.get("bottom_text_anchor") or "").strip()[:120]
+            if not preview_top and top_l > 0:
+                dl_top = state.document_lines.get(top_l)
+                if dl_top is not None:
+                    preview_top = str(getattr(dl_top, "text", "") or "").strip()[:120]
+            if not preview_bot and bot_l > 0:
+                dl_bot = state.document_lines.get(bot_l)
+                if dl_bot is not None:
+                    preview_bot = str(getattr(dl_bot, "text", "") or "").strip()[:120]
+
+            frames_out.append({
+                "frame_id": fid,
+                "page_index": int(f.get("page_index") or 0),
+                "top_line": top_l,
+                "bottom_line": bot_l,
+                "extracted_line_count": int(f.get("extracted_line_count") or 0),
+                "created_at": str(f.get("created_at") or ""),
+                "delta_seconds": fdiag.get("delta_seconds"),
+                "status": str(f.get("status") or "captured"),
+                "model_used": str(f.get("model_used") or ""),
+                "is_map_frame": is_map_fallback,
+                "is_wrap_frame": is_wrap,
+                "wrap_place_stamp": place_stamp,
+                "wrap_parent_line": parent_ln if is_wrap else 0,
+                "wrap_pd_from_parent": pd_val if is_wrap else 0,
+                "wrap_subpage": int(wt.get("wrap_subpage") or 0) if is_wrap else 0,
+                "wrap_est_char_start": int(wt.get("est_char_start") or 0) if is_wrap else 0,
+                "wrap_est_char_end": int(wt.get("est_char_end") or 0) if is_wrap else 0,
+                "wrap_est_total_chars": int(wt.get("est_total_chars") or 0) if is_wrap else 0,
+                "wrap_overlap_rows": wt.get("stitch_overlap_rows") if is_wrap else None,
+                "text_preview_top": preview_top,
+                "text_preview_bottom": preview_bot,
+                "gap_before_lines": int(fdiag.get("gap_before_lines") or 0),
+                "gap_from_line": int(fdiag.get("gap_from_line") or 0),
+                "gap_to_line": int(fdiag.get("gap_to_line") or 0),
+                "text_capture_status": str(fdiag.get("text_capture_status") or "ok"),
+                "text_capture_issue_code": str(fdiag.get("text_capture_issue_code") or "none"),
+                "text_capture_issue": str(fdiag.get("text_capture_issue") or ""),
+                "thumbnail_url": f"/api/frames/{fid}/thumbnail?w=640&h=480&q=78&fmt=webp",
+                "image_url": f"/api/frames/{fid}/image",
+            })
+
+        return {
+            "status": "success",
+            "fetched_at_iso": datetime.now().isoformat(),
+            "session_id": req_sid,
+            "session_name": str(ev.get("session_name") or req_sid),
+            "project_id": pid,
+            "project_name": str(ev.get("project_name") or ""),
+            "part_label": str(ev.get("part_label") or ""),
+            "part_file_name": str(ev.get("part_file_name") or ""),
+            "target_total_lines": tgt_lines,
+            "is_running": bool(ev.get("is_running")),
+            "is_map_captures": is_map_fallback,
+            "total_frames_count": total_count,
+            "returned_count": len(frames_out),
+            "newest_frame_id": frames_out[0]["frame_id"] if frames_out else "",
+            "text_capture_health": health,
+            "frames": frames_out,
+        }
+    finally:
+        reset_current_session_id(tok)
 
 
 def update_monitor_config(patch: Dict[str, Any]) -> Dict[str, Any]:

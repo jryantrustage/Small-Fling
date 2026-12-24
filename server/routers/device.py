@@ -1194,6 +1194,20 @@ async def get_mobile_monitor_dashboard(
     return dms.get_mobile_dashboard_snapshot(selected_session_id=target_session_id)
 
 
+@router.get("/api/monitor/recent-captures")
+async def get_mobile_monitor_recent_captures(
+    target_session_id: Optional[str] = Query(None),
+    limit: int = Query(30, ge=1, le=80),
+):
+    """On-demand lightweight recent captures endpoint for Small Fling Monitor PageFlow viewer."""
+    from services import device_monitor_service as dms
+    return await asyncio.to_thread(
+        dms.get_recent_captures_snapshot,
+        selected_session_id=target_session_id,
+        limit=limit,
+    )
+
+
 @router.post("/api/monitor/config")
 async def update_pipeline_monitor_config(req: Request):
     from services import device_monitor_service as dms
