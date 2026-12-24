@@ -2673,17 +2673,17 @@ async def _execute_auto_new_project_full_pipeline_body(
             await _emit_pipeline_status("cancelled", "cancelled", 25, msg)
             return {"status": "cancelled", "stage": "markdown_file_change", "message": msg, "p0": p0_res}
 
-        if p0_res.get("status") in ("error", "already_running"):
-            err_msg = str(p0_res.get("error") or p0_res.get("message") or "Phase 0 bundle detection failed")
+        if p0_res.get("status") in ("error", "already_running") or p0_res.get("map_integrity_passed") is False or p0_res.get("blocked_by_map_gate"):
+            err_msg = str(p0_res.get("error") or p0_res.get("message") or "Phase 0 _map.md 100% integrity gate failed")
             await emit_dag_telemetry_event(
                 category="ERROR",
-                message=f"❌ Auto New Project halted in Phase 0: {err_msg}",
+                message=f"❌ Auto New Project halted in Phase 0 (D2/D3 blocked): {err_msg}",
                 dag="markdown_file_change",
                 level="error",
                 serial=active_serial,
             )
-            await _emit_pipeline_status("markdown_file_change", "error", 20, err_msg, {"error": err_msg, "p0": p0_res})
-            return {"status": "error", "stage": "markdown_file_change", "error": err_msg, "p0": p0_res}
+            await _emit_pipeline_status("markdown_file_change", "error", 20, err_msg, {"error": err_msg, "p0": p0_res, "blocked_by_map_gate": True})
+            return {"status": "error", "stage": "markdown_file_change", "error": err_msg, "blocked_by_map_gate": True, "p0": p0_res}
 
         # Verify bundle / markdown file was freshly detected by THIS Phase 0 run
         # (strictly inspect `p0_res` first — NEVER fall back to an unrelated stale active project in SQLite!)
@@ -3543,20 +3543,39 @@ async def _execute_dag_group_markdown_file_change_locked(
             if bmap_summary.get("map_file_name"):
                 mfc_node["map_file_name"] = bmap_summary["map_file_name"]
 
-        # HARD FAIL-CLOSED G1 GATE:
-        # When Node 0b (`part_metadata_scan`) ran and FAILED to obtain a clean, valid `_map.md`
-        # JSON parse (e.g. JSON syntax error, 0-gap gate blocked, wrong file open, or 0 verified parts),
-        # G1 MUST mark `bundle_map_acquisition` as `error` and return `status="error"` so neither
-        # `auto-create-and-run` nor G1->G2->G3 handoff can EVER jump into G2/G3 on bad map metadata!
+        # HARD FAIL-CLOSED G1 100% INTEGRITY GATE:
+        # When Node 0b (`part_metadata_scan`) ran and FAILED to obtain a 100%-complete, 100%-accurate
+        # `_map.md` capture + OCR + 8/8 audit pass, G1 MUST mark `bundle_map_acquisition` as `error`
+        # and return `status="error"` so neither `auto-create-and-run` nor G1->G2->G3 handoff can EVER
+        # jump into G2 or G3 on incomplete or inaccurate map metadata!
+        pms_res_data = (
+            part_metadata_res.get("data")
+            if isinstance(part_metadata_res, dict) and isinstance(part_metadata_res.get("data"), dict)
+            else (part_metadata_res if isinstance(part_metadata_res, dict) else {})
+        )
+        pms_audit_done = (
+            pms_res_data.get("audit")
+            or pms_node_done.get("audit")
+            or bmap_summary.get("audit")
+        )
+        pms_audit_failed = bool(
+            isinstance(pms_audit_done, dict)
+            and pms_audit_done.get("checks")
+            and not bool(pms_audit_done.get("passed"))
+        )
+        pms_gate_explicit_fail = bool(
+            pms_res_data.get("map_integrity_passed") is False
+            or pms_node_done.get("map_integrity_passed") is False
+            or bmap_summary.get("map_integrity_passed") is False
+        )
         pms_failed = bool(
             will_run_node_0b
+            and not (isinstance(part_metadata_res, dict) and part_metadata_res.get("skipped"))
             and (
                 (isinstance(part_metadata_res, dict) and part_metadata_res.get("status") in ("error", "failed"))
-                or (
-                    isinstance(pms_node_done, dict)
-                    and pms_node_done.get("status") == "error"
-                    and not (isinstance(part_metadata_res, dict) and part_metadata_res.get("skipped"))
-                )
+                or (isinstance(pms_node_done, dict) and pms_node_done.get("status") == "error")
+                or pms_audit_failed
+                or pms_gate_explicit_fail
             )
         )
         if pms_failed:
@@ -3564,12 +3583,18 @@ async def _execute_dag_group_markdown_file_change_locked(
                 (part_metadata_res.get("error") or part_metadata_res.get("message") if isinstance(part_metadata_res, dict) else "")
                 or pms_node_done.get("error")
                 or pms_node_done.get("telemetry_insight")
-                or "G1 _map.md JSON parse failed — halting pipeline before G2/G3"
+                or (
+                    f"G1 _map.md audit {pms_audit_done.get('integrity_pct', 0)}% "
+                    f"({pms_audit_done.get('checks_passed', 0)}/{pms_audit_done.get('checks_total', 8)} checks) — "
+                    f"100% capture & OCR accuracy required before G2/G3"
+                    if pms_audit_failed and isinstance(pms_audit_done, dict)
+                    else "G1 _map.md 100% integrity gate failed — halting pipeline before G2/G3"
+                )
             )
             mfc_group["status"] = "error"
             mfc_group["progress"] = {
                 "percent": 0,
-                "stage": f"❌ G1 Aborted (_map.md parse error): {map_err}",
+                "stage": f"❌ G1 Aborted (D2/D3 blocked): {map_err}",
                 "status": "error",
                 "error": map_err,
             }
@@ -3583,10 +3608,10 @@ async def _execute_dag_group_markdown_file_change_locked(
                         "error": None,
                     })
             state.dag_state["current_active_node"] = None
-            state.latest_telemetry["status_message"] = f"❌ G1 Aborted: {map_err}"
+            state.latest_telemetry["status_message"] = f"❌ G1 Aborted (D2/D3 blocked): {map_err}"
             await emit_dag_telemetry_event(
                 category="ERROR",
-                message=f"❌ G1 Bundle & Map Acquisition aborted (refusing to advance to G2/G3 without clean _map.md JSON): {map_err}",
+                message=f"❌ G1 Bundle & Map Acquisition aborted (refusing to advance to G2/G3 without 100% verified _map.md): {map_err}",
                 dag="bundle_map_acquisition",
                 node_id="part_metadata_scan",
                 level="error",
@@ -3604,6 +3629,9 @@ async def _execute_dag_group_markdown_file_change_locked(
                 "mode": "scan_folder",
                 "error": map_err,
                 "message": map_err,
+                "blocked_by_map_gate": True,
+                "map_integrity_passed": False,
+                "audit": pms_audit_done,
                 "current_part": cur_part,
                 "total_parts": tot_parts,
                 "part_progress_label": part_label,
@@ -3771,6 +3799,140 @@ async def _execute_dag_group_markdown_file_change_locked(
         return {"status": "error", "group": "markdown_file_change", "error": err_str}
 
 
+async def _check_g1_map_integrity_gate_before_downstream(
+    *,
+    project_id: Optional[str],
+    target_group: str,
+    serial: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Centralized hard gate preventing G2 (`initialize`) or G3 (`part_capture_alignment`)
+    from starting whenever the target project's `_map.md` failed G1 or did NOT achieve
+    100% image capture coverage (0 gaps, CODESCAN_MAP_END) + 100% OCR audit (8/8 checks).
+    Returns `None` when cleared to proceed, or an error response dict when blocked.
+    """
+    if isinstance(payload, dict) and bool(payload.get("bypass_map_gate", False)):
+        return None
+
+    proj = (db.get_project(project_id) if project_id else None) or db.get_active_project() or {}
+    bid = str(proj.get("bundle_id") or "").strip()
+    bname = str(proj.get("bundle_name") or proj.get("name") or "").strip()
+    p_ref = bname or bid or str(proj.get("part_file_name") or "").strip()
+
+    # 1. Check live G1 `part_metadata_scan` node state when it belongs to THIS bundle
+    pms_node = (state.dag_state.get("nodes") or {}).get("part_metadata_scan") or {}
+    bmap_sum = pms_node.get("bundle_map_summary") if isinstance(pms_node.get("bundle_map_summary"), dict) else {}
+    pms_ref = str(
+        bmap_sum.get("bundle_id")
+        or bmap_sum.get("bundle_name")
+        or pms_node.get("map_file_name")
+        or ""
+    ).strip()
+    pms_matches_this_bundle = bool(
+        p_ref
+        and pms_ref
+        and (
+            p_ref.lower() == pms_ref.lower()
+            or state._identifiers_match_same_bundle(p_ref, pms_ref)
+        )
+    )
+    if pms_matches_this_bundle:
+        pms_aud = pms_node.get("audit") if isinstance(pms_node.get("audit"), dict) else (bmap_sum.get("audit") if isinstance(bmap_sum.get("audit"), dict) else None)
+        pms_aud_fail = bool(isinstance(pms_aud, dict) and pms_aud.get("checks") and not bool(pms_aud.get("passed")))
+        if (
+            pms_node.get("status") == "error"
+            or pms_node.get("map_integrity_passed") is False
+            or bmap_sum.get("map_integrity_passed") is False
+            or pms_aud_fail
+        ):
+            reason = str(
+                pms_node.get("error")
+                or (pms_node.get("map_integrity_gate") or {}).get("reason")
+                or (
+                    f"Blocked {target_group}: _map.md '{pms_node.get('map_file_name') or pms_ref}' is at "
+                    f"{pms_aud.get('integrity_pct', 0)}% audit ({pms_aud.get('checks_passed', 0)}/{pms_aud.get('checks_total', 8)} checks) — "
+                    f"100% _map.md capture & OCR accuracy required before G2/G3 can run."
+                    if pms_aud_fail and isinstance(pms_aud, dict)
+                    else f"Blocked {target_group}: G1 _map.md scan failed — fix _map.md to 100% accuracy before running G2/G3."
+                )
+            )
+            state.latest_telemetry["status_message"] = f"⛔ {reason}"
+            await emit_dag_telemetry_event(
+                category="ERROR",
+                message=f"⛔ {reason}",
+                dag=target_group,
+                level="error",
+                serial=serial,
+            )
+            await state.ws_manager.broadcast({
+                "type": "dag_updated",
+                "dag": state.dag_state,
+                "telemetry": state.latest_telemetry,
+            })
+            return {
+                "status": "error",
+                "group": target_group,
+                "blocked_by_map_gate": True,
+                "map_integrity_passed": False,
+                "error": reason,
+                "message": reason,
+                "audit": pms_aud,
+            }
+
+    # 2. Check persisted `<bundle_id>_map.json` snapshot on disk for THIS bundle (if one exists)
+    if bid or bname:
+        try:
+            from services.bundle_map_parser import _load_matching_snapshot_json
+            from services.map_ocr_engine import evaluate_map_integrity_gate
+            snap_data, _ = _load_matching_snapshot_json(bid, bname, "")
+            if isinstance(snap_data, dict):
+                snap_audit = snap_data.get("audit") if isinstance(snap_data.get("audit"), dict) else None
+                snap_parts = snap_data.get("parts") if isinstance(snap_data.get("parts"), list) else []
+                snap_tot_parts = int(snap_data.get("total_parts") or len(snap_parts) or 0)
+                gate = evaluate_map_integrity_gate(
+                    snap_audit,
+                    gap_count=int(snap_data.get("gap_count") or snap_data.get("capture_gap_count") or 0),
+                    missing_lines_count=int(snap_data.get("missing_lines_count") or 0),
+                    pre_ocr_gate_passed=bool(snap_data.get("pre_ocr_gate_passed", True)),
+                    ocr_blocked_by_gaps=bool(snap_data.get("ocr_blocked_by_gaps", False)),
+                    stop_gate_triggered=bool(snap_data.get("stop_gate_triggered", False)),
+                    parse_mode=str(snap_data.get("parse_mode") or ""),
+                    verified_parts_count=len(snap_parts),
+                    total_parts=snap_tot_parts,
+                    map_file_name=str(snap_data.get("map_file_name") or f"{bname or bid}_map.md"),
+                )
+                if not gate.get("passed"):
+                    reason = f"Blocked {target_group}: {gate['reason']}"
+                    state.latest_telemetry["status_message"] = f"⛔ {reason}"
+                    await emit_dag_telemetry_event(
+                        category="ERROR",
+                        message=f"⛔ {reason}",
+                        dag=target_group,
+                        level="error",
+                        serial=serial,
+                    )
+                    await state.ws_manager.broadcast({
+                        "type": "dag_updated",
+                        "dag": state.dag_state,
+                        "telemetry": state.latest_telemetry,
+                    })
+                    return {
+                        "status": "error",
+                        "group": target_group,
+                        "blocked_by_map_gate": True,
+                        "map_integrity_passed": False,
+                        "error": reason,
+                        "message": reason,
+                        "audit": snap_audit,
+                        "map_integrity_gate": gate,
+                    }
+        except Exception:
+            pass
+
+    return None
+
+
 async def execute_dag_group_initialize(
     serial: Optional[str] = None,
     project_id: Optional[str] = None,
@@ -3794,6 +3956,14 @@ async def _execute_dag_group_initialize_impl(
         if check_pid and (state.is_project_id_deleted(check_pid) or db.get_project(check_pid) is None):
             return True
         return False
+
+    map_gate_block = await _check_g1_map_integrity_gate_before_downstream(
+        project_id=project_id,
+        target_group="initialize",
+        serial=serial,
+    )
+    if map_gate_block is not None:
+        return map_gate_block
 
     curr_t_init = asyncio.current_task()
     sess_init = _cur_session()
@@ -4676,6 +4846,14 @@ async def execute_dag_group_capture_alignment(
 
     payload = dict(payload or {})
     target_pid = project_id or payload.get("project_id") or state.get_current_project_id() or ""
+    map_gate_block = await _check_g1_map_integrity_gate_before_downstream(
+        project_id=target_pid or None,
+        target_group="part_capture_alignment",
+        serial=serial,
+        payload=payload,
+    )
+    if map_gate_block is not None:
+        return map_gate_block
     with state.track_project_task("dag_capture_alignment", project_id=target_pid or None):
         grp_cfg = get_scope_config("group", "part_capture_alignment")
         res = await run_decoupled_part_capture_group(
@@ -4819,6 +4997,17 @@ async def run_decoupled_continuous_part_worker(
 
     bound_pid = project_id or state.get_current_project_id() or ""
     active_serial = await get_active_adb_serial(serial)
+    map_gate_block = await _check_g1_map_integrity_gate_before_downstream(
+        project_id=bound_pid or None,
+        target_group="part_capture_alignment",
+        serial=active_serial,
+        payload=payload,
+    )
+    if map_gate_block is not None:
+        state.capture_loop_running = False
+        state.orchestration_state["status"] = "HALTED"
+        state.orchestration_state["halt_reason"] = map_gate_block.get("error")
+        return map_gate_block
     is_mock_worker = bool(not active_serial or "mock" in str(active_serial).lower())
     state.capture_loop_running = True
     state.orchestration_state["status"] = "RUNNING"

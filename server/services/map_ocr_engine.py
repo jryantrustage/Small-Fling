@@ -3039,6 +3039,85 @@ def validate_bundle_map_integrity(
     }
 
 
+def evaluate_map_integrity_gate(
+    audit_report: Optional[Dict[str, Any]],
+    *,
+    gap_count: int = 0,
+    missing_lines_count: int = 0,
+    pre_ocr_gate_passed: bool = True,
+    ocr_blocked_by_gaps: bool = False,
+    stop_gate_triggered: bool = False,
+    parse_mode: str = "",
+    verified_parts_count: int = 0,
+    total_parts: int = 0,
+    map_file_name: str = "_map.md",
+) -> Dict[str, Any]:
+    """
+    Hard fail-closed G1 -> G2/G3 readiness gate for `_map.md`:
+    Requires 100% image capture coverage (0 gaps, 0 missing lines), `CODESCAN_MAP_END`
+    stop gate reached, clean full JSON parse across all parts, AND 100% mathematical
+    self-audit pass (`audit.passed == True`, all 8/8 checks passing) before G2 or G3
+    are permitted to run.
+    """
+    reasons: List[str] = []
+    aud = audit_report if isinstance(audit_report, dict) else {}
+    aud_gaps = int(aud.get("gap_count") or 0)
+    aud_miss = int(aud.get("missing_lines_count") or 0)
+    eff_gaps = max(int(gap_count or 0), aud_gaps)
+    eff_miss = max(int(missing_lines_count or 0), aud_miss)
+    cov_pct = float(aud.get("coverage_pct") if aud.get("coverage_pct") is not None else (100.0 if eff_gaps == 0 else 0.0))
+
+    if ocr_blocked_by_gaps or not pre_ocr_gate_passed or eff_gaps > 0 or eff_miss > 0:
+        reasons.append(
+            f"Incomplete _map.md capture ({eff_gaps} gap(s), {eff_miss:,} missing line(s), {cov_pct:.1f}% coverage — 100% required)"
+        )
+    elif aud and cov_pct < 100.0:
+        reasons.append(f"Incomplete _map.md line coverage ({cov_pct:.1f}% < 100.0%)")
+
+    if not stop_gate_triggered:
+        reasons.append("CODESCAN_MAP_END stop gate not reached")
+
+    norm_pm = str(parse_mode or "").strip().lower()
+    if norm_pm in ("none", "partial_parts_recovery", "partial_capture_error", "blocked_by_gaps"):
+        reasons.append(f"Incomplete _map.md JSON parse mode ('{norm_pm}')")
+
+    if int(verified_parts_count or 0) <= 0 or (int(total_parts or 0) > 0 and int(verified_parts_count or 0) < int(total_parts or 0)):
+        reasons.append(f"Only {int(verified_parts_count or 0)}/{int(total_parts or 0)} part(s) verified from _map.md")
+
+    checks = aud.get("checks") if isinstance(aud.get("checks"), list) else []
+    if checks and not bool(aud.get("passed")):
+        cp = int(aud.get("checks_passed") or 0)
+        ct = int(aud.get("checks_total") or len(checks))
+        pct = float(aud.get("integrity_pct") or 0.0)
+        discs = [str(d) for d in (aud.get("discrepancies") or []) if d]
+        disc_tail = f" ({'; '.join(discs[:3])})" if discs else ""
+        reasons.append(f"Audit {pct:.1f}% ({cp}/{ct} checks passed — 100% required){disc_tail}")
+
+    passed = len(reasons) == 0
+    summary = (
+        f"_map.md '{map_file_name}' passed 100% integrity gate (0 gaps, {int(aud.get('checks_passed') or 0)}/{int(aud.get('checks_total') or 0)} audit checks)"
+        if passed
+        else (
+            f"G1 _map.md 100% integrity gate FAILED for '{map_file_name}' — blocking G2/G3: "
+            + " | ".join(reasons)
+        )
+    )
+    return {
+        "passed": passed,
+        "reasons": reasons,
+        "reason": summary,
+        "map_file_name": map_file_name,
+        "gap_count": eff_gaps,
+        "missing_lines_count": eff_miss,
+        "coverage_pct": cov_pct,
+        "stop_gate_triggered": bool(stop_gate_triggered),
+        "audit_passed": bool(aud.get("passed")) if checks else passed,
+        "checks_passed": int(aud.get("checks_passed") or 0),
+        "checks_total": int(aud.get("checks_total") or len(checks)),
+        "integrity_pct": float(aud.get("integrity_pct") or (100.0 if passed else 0.0)),
+    }
+
+
 def reocr_bundle_map_from_captured_frames(
     bundle_id: str,
     bundle_name: str = "",

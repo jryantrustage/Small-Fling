@@ -1528,22 +1528,27 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             : `${sumTotalSizeKb.toFixed(1)} KB`;
 
         const isMapIncompleteOrError =
-          sumTotalFiles === 0 &&
-          (sumParseMode === 'partial_capture_error' ||
-            sumParseMode === 'blocked_by_gaps' ||
-            sumParseMode === 'none' ||
-            partMetadataNodeState.status === 'error' ||
-            (sumAudit !== null && !sumAudit.passed && sumTotalLines === 0));
+          partMetadataNodeState.status === 'error' ||
+          mfcGroupState?.status === 'error' ||
+          sumGapCount > 0 ||
+          sumMissingLines > 0 ||
+          sumParseMode === 'partial_capture_error' ||
+          sumParseMode === 'blocked_by_gaps' ||
+          sumParseMode === 'partial_parts_recovery' ||
+          sumParseMode === 'none' ||
+          (sumAudit !== null && !sumAudit.passed) ||
+          (!sumStopGate && sumMapFrames > 0) ||
+          (sumTotalFiles === 0 && sumTotalLines === 0);
 
         return (
         <div className="p0-completion-chips-panel p0-map-summary-panel" data-testid="p0-completion-chips-panel">
           {/* Top Consolidated _map.md Hero Summary Strip */}
           <div className="p0-completion-chips-header">
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              <span className="p0-map-complete-title" data-testid="p0-map-summary-heading">
+              <span className="p0-map-complete-title" data-testid="p0-map-summary-heading" style={isMapIncompleteOrError ? { color: '#fca5a5' } : undefined}>
                 {isMapIncompleteOrError ? <ShieldAlert size={13} color="#f87171" /> : <Layers size={13} color="#f59e0b" />}
                 <span className="sidebar-map-badge">MAP</span>
-                <span>{isMapIncompleteOrError ? `G1 INCOMPLETE — ${sumMapFileName}` : `G1 COMPLETE — ${sumMapFileName}`}</span>
+                <span>{isMapIncompleteOrError ? `G1 FAILED (D2/D3 BLOCKED) — ${sumMapFileName}` : `G1 COMPLETE — ${sumMapFileName}`}</span>
               </span>
               <span className="p0-map-stat-pill pill-amber">
                 <Camera size={10} />
@@ -1585,19 +1590,19 @@ export const FlowDag: React.FC<FlowDagProps> = ({
               )}
               {sumAudit && (
                 <span
-                  className={`p0-map-stat-pill ${sumAudit.passed ? 'pill-emerald' : 'pill-amber'}`}
+                  className={`p0-map-stat-pill ${sumAudit.passed ? 'pill-emerald' : 'pill-crimson'}`}
                   data-testid="p0-map-audit-pill"
                   title={
                     sumAudit.passed
-                      ? `All ${sumAudit.checks_total} mathematical integrity checks passed`
-                      : `${sumAudit.checks_passed}/${sumAudit.checks_total} checks passed (${sumAudit.missing_lines_count || 0} missing lines)`
+                      ? `All ${sumAudit.checks_total} mathematical integrity checks passed — cleared for G2/G3`
+                      : `G2/G3 BLOCKED: ${sumAudit.checks_passed}/${sumAudit.checks_total} checks passed (${sumAudit.missing_lines_count || 0} missing lines) — 100% _map.md capture & OCR accuracy required`
                   }
                 >
                   {sumAudit.passed ? <ShieldCheck size={10} /> : <ShieldAlert size={10} />}
                   <span>
                     {sumAudit.passed
                       ? `100% VALID (${sumAudit.checks_passed}/${sumAudit.checks_total})`
-                      : `AUDIT ${sumAudit.integrity_pct}% (${sumAudit.checks_passed}/${sumAudit.checks_total})`}
+                      : `AUDIT ${sumAudit.integrity_pct}% (${sumAudit.checks_passed}/${sumAudit.checks_total}) ⛔`}
                   </span>
                 </span>
               )}

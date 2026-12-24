@@ -287,8 +287,48 @@ async def test_part_metadata_scan_reuses_verified_ondisk_map_frames(isolated_pip
         "pre_ocr_gate_passed": True,
         "gap_count": 0,
         "parts": [
-            {"part_number": 1, "total_parts": 2, "file_name": "DIXUI_impact_part1.md", "files_in_part": 1, "declared_lines": 100, "expected_markdown_lines": 102, "directory_structure": {}, "codescan_index": []},
-            {"part_number": 2, "total_parts": 2, "file_name": "DIXUI_impact_part2.md", "files_in_part": 1, "declared_lines": 100, "expected_markdown_lines": 102, "directory_structure": {}, "codescan_index": []},
+            {
+                "part_number": 1,
+                "total_parts": 2,
+                "file_name": "DIXUI_impact_part1.md",
+                "files_in_part": 1,
+                "part_size_bytes": 5120,
+                "declared_lines": 100,
+                "declared_chars": 2000,
+                "expected_markdown_lines": 102,
+                "directory_structure": {
+                    "directories": [
+                        {
+                            "path": "src",
+                            "files": [
+                                {"name": "a.ts", "startLine": 3, "endLine": 102, "code_scan_index": {"#": 1, "path": "DIXUI_impact/src/a.ts", "lines": 100, "bytes": 5120}}
+                            ],
+                        }
+                    ]
+                },
+                "codescan_index": [{"file_number": 1, "path": "DIXUI_impact/src/a.ts", "start_line": 3, "end_line": 102, "lines": 100, "bytes": 5120}],
+            },
+            {
+                "part_number": 2,
+                "total_parts": 2,
+                "file_name": "DIXUI_impact_part2.md",
+                "files_in_part": 1,
+                "part_size_bytes": 5120,
+                "declared_lines": 100,
+                "declared_chars": 2000,
+                "expected_markdown_lines": 102,
+                "directory_structure": {
+                    "directories": [
+                        {
+                            "path": "src",
+                            "files": [
+                                {"name": "b.ts", "startLine": 3, "endLine": 102, "code_scan_index": {"#": 1, "path": "DIXUI_impact/src/b.ts", "lines": 100, "bytes": 5120}}
+                            ],
+                        }
+                    ]
+                },
+                "codescan_index": [{"file_number": 1, "path": "DIXUI_impact/src/b.ts", "start_line": 3, "end_line": 102, "lines": 100, "bytes": 5120}],
+            },
         ],
     }
 

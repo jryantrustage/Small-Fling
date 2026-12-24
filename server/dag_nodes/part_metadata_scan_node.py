@@ -1009,7 +1009,7 @@ class PartMetadataScanNode(BaseDagNode):
             # Compute mathematical integrity audit report on recreated map.json & stitched lines
             audit_report: Optional[Dict[str, Any]] = None
             try:
-                from services.map_ocr_engine import validate_bundle_map_integrity
+                from services.map_ocr_engine import validate_bundle_map_integrity, evaluate_map_integrity_gate
                 audit_report = validate_bundle_map_integrity(
                     recreated_map_json,
                     ocr_map_lines=all_ocr_map_lines,
@@ -1020,6 +1020,7 @@ class PartMetadataScanNode(BaseDagNode):
                 )
             except Exception:
                 audit_report = None
+                evaluate_map_integrity_gate = None
 
             # Derive canonical bundle identity from parsed `_map.md` JSON contents when present (e.g. prompts_map.md -> projectName)
             json_proj_name = str(merged_map.get("project_name") or "").strip()
@@ -1377,6 +1378,37 @@ class PartMetadataScanNode(BaseDagNode):
             final_gap_ranges = list((audit_report or {}).get("missing_line_ranges") or capture_gap_ranges)[:40]
             final_gate_passed = bool(pre_ocr_gate_passed and final_gap_cnt == 0)
 
+            # HARD 100% `_map.md` INTEGRITY GATE:
+            # Never mark G1 complete or allow G2/G3 to run unless 100% of _map.md lines were captured
+            # (0 gaps, CODESCAN_MAP_END reached) AND OCR/JSON mathematical self-audit passed 100% (8/8)!
+            # (Pre-parsed `schema_direct` payloads bypass OCR capture checks since no OCR ran.)
+            if eff_parse_mode == "schema_direct":
+                map_integrity_gate = {
+                    "passed": bool(verified_cnt > 0 and failed_cnt == 0),
+                    "reason": "",
+                    "reasons": [],
+                }
+            elif evaluate_map_integrity_gate is not None:
+                map_integrity_gate = evaluate_map_integrity_gate(
+                    audit_report,
+                    gap_count=final_gap_cnt,
+                    missing_lines_count=final_miss_cnt,
+                    pre_ocr_gate_passed=final_gate_passed,
+                    ocr_blocked_by_gaps=bool(ocr_blocked_by_gaps),
+                    stop_gate_triggered=bool(stop_gate_triggered),
+                    parse_mode=eff_parse_mode,
+                    verified_parts_count=verified_cnt,
+                    total_parts=total_parts,
+                    map_file_name=primary_map_file_name,
+                )
+            else:
+                map_integrity_gate = {
+                    "passed": bool(verified_cnt > 0 and failed_cnt == 0 and final_gate_passed and stop_gate_triggered),
+                    "reason": "",
+                    "reasons": [],
+                }
+            map_integrity_passed = bool(map_integrity_gate.get("passed"))
+
             pos_node_state.update({
                 "status": "completed" if final_gate_passed else "warning",
                 "is_active": False,
@@ -1438,6 +1470,8 @@ class PartMetadataScanNode(BaseDagNode):
                 "total_bundle_chars": sum_chars,
                 "total_retries": total_retries,
                 "audit": audit_report,
+                "map_integrity_passed": map_integrity_passed,
+                "map_integrity_gate": map_integrity_gate,
                 "captured_at": datetime.now().isoformat(),
             }
 
@@ -1508,8 +1542,8 @@ class PartMetadataScanNode(BaseDagNode):
             except Exception as sync_err:
                 actions_log.append(f"[Bundle Map] Target part re-activation note: {sync_err}")
 
-            # Open the target split part (e.g. Part 1 `_part1.md`) in Teams editor so Phase I begins directly on Line 1!
-            if reopen_target and not is_mock:
+            # Open the target split part (e.g. Part 1 `_part1.md`) in Teams editor ONLY when _map.md passed 100% gate!
+            if reopen_target and not is_mock and map_integrity_passed:
                 try:
                     tgt_stack = str(target_entry.get("tech_stack_folder") or "") or None
                     tgt_stack_pno = int(target_entry.get("stack_part_number") or 0) or None
@@ -1529,17 +1563,20 @@ class PartMetadataScanNode(BaseDagNode):
 
             sorted_report = [self._build_part_report_row(pt, total_parts) for pt in hydrated_parts]
             dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
-            all_ok = verified_cnt > 0 and failed_cnt == 0
+            all_ok = bool(verified_cnt > 0 and failed_cnt == 0 and map_integrity_passed)
             summary_msg = (
                 f"Bundle Map Capture ({primary_map_file_name}): hydrated {verified_cnt}/{total_parts} part(s) "
                 f"({resolved_proj_files:,} proj files, {sum_size_kb:,.1f} KB, "
                 f"{sum_lines:,} lines, {sum_chars:,} chars"
                 f"{f', {total_map_frames_captured} map frame(s)' if total_map_frames_captured else ''}"
                 f"{f', {total_retries} retries' if total_retries else ''})"
+                if all_ok
+                else str(map_integrity_gate.get("reason") or "G1 _map.md failed 100% integrity gate")
             )
+            gate_err = None if all_ok else summary_msg
 
             pms_node.update({
-                "status": "completed" if verified_cnt > 0 else "error",
+                "status": "completed" if all_ok else "error",
                 "is_active": False,
                 "triggered": True,
                 "skipped": False,
@@ -1559,6 +1596,9 @@ class PartMetadataScanNode(BaseDagNode):
                 "stop_gate_triggered": stop_gate_triggered,
                 "stop_gate_reason": stop_gate_reason,
                 "parse_mode": eff_parse_mode,
+                "audit": audit_report,
+                "map_integrity_passed": map_integrity_passed,
+                "map_integrity_gate": map_integrity_gate,
                 "bundle_map_summary": bundle_map_summary,
                 "current_scanning_part": target_part,
                 "total_parts": total_parts,
@@ -1569,13 +1609,13 @@ class PartMetadataScanNode(BaseDagNode):
                 "p0_parts_summary": sorted_report,
                 "bundle_totals": bundle_totals,
                 "telemetry_insight": summary_msg,
-                "error": None if verified_cnt > 0 else "No bundle parts hydrated from _map.md",
+                "error": gate_err,
                 "duration_ms": dur_ms,
                 "finished_at": datetime.now().strftime("%H:%M:%S"),
                 "evaluator": {
                     "type": "part_metadata_scan",
                     "passed": all_ok,
-                    "expected": f"Capture & hydrate all {total_parts} part(s) in one pass from consolidated _map.md",
+                    "expected": f"Capture & hydrate all {total_parts} part(s) with 100% coverage & 8/8 audit accuracy from _map.md",
                     "actual": summary_msg,
                 },
             })
@@ -1614,9 +1654,9 @@ class PartMetadataScanNode(BaseDagNode):
 
             return NodeExecutionResult(
                 node_id=self.id,
-                status="success" if verified_cnt > 0 else "error",
+                status="success" if all_ok else "error",
                 message=summary_msg,
-                error=None if verified_cnt > 0 else "No bundle parts hydrated from _map.md",
+                error=gate_err,
                 data={
                     "triggered": True,
                     "skipped": False,
@@ -1627,6 +1667,9 @@ class PartMetadataScanNode(BaseDagNode):
                     "map_frames_captured": max(total_map_frames_captured, len(all_map_frames)),
                     "stitched_lines_count": len(all_ocr_map_lines),
                     "parse_mode": eff_parse_mode,
+                    "audit": audit_report,
+                    "map_integrity_passed": map_integrity_passed,
+                    "map_integrity_gate": map_integrity_gate,
                     "bundle_map_summary": bundle_map_summary,
                     "total_parts": total_parts,
                     "verified_parts_count": verified_cnt,

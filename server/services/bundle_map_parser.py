@@ -1775,7 +1775,6 @@ def discover_map_frames_on_disk(
                         f_sz = 0
                         mtime_iso = ""
                         v_tok = ""
-                    v_q = f"?v={v_tok}" if v_tok else ""
                     v_amp = f"&v={v_tok}" if v_tok else ""
                     matched.append({
                         "page_index": pg_num,
@@ -1783,7 +1782,7 @@ def discover_map_frames_on_disk(
                         "filename": ent.name,
                         "file_path": str(ent),
                         "file_size": f_sz,
-                        "image_url": f"/api/frames/{frame_id}/image{v_q}",
+                        "image_url": f"/api/frames/{frame_id}/image",
                         "thumbnail_url": f"/api/frames/{frame_id}/thumbnail?w=320&h=256&q=80&fmt=webp{v_amp}",
                         "top_line": 0,
                         "bottom_line": 0,
@@ -1953,7 +1952,6 @@ def resolve_bundle_map_artifact(
                     v_tok = f"{int(p_st.st_mtime * 1000)}_{int(p_st.st_size)}"
             except Exception:
                 v_tok = ""
-        v_q = f"?v={v_tok}" if v_tok else ""
         v_amp = f"&v={v_tok}" if v_tok else ""
         map_frames.append({
             "page_index": int(sf.get("page_index") or (df["page_index"] if df else len(map_frames) + 1)),
@@ -1961,7 +1959,7 @@ def resolve_bundle_map_artifact(
             "filename": str(sf.get("filename") or (df["filename"] if df else f"{fid}.png")),
             "file_path": fpath_val,
             "file_size": int(sf.get("file_size") or (df["file_size"] if df else 0)),
-            "image_url": f"/api/frames/{fid}/image{v_q}",
+            "image_url": f"/api/frames/{fid}/image",
             "thumbnail_url": f"/api/frames/{fid}/thumbnail?w=320&h=256&q=80&fmt=webp{v_amp}",
             "top_line": int(sf.get("top_line") or 0),
             "bottom_line": int(sf.get("bottom_line") or 0),

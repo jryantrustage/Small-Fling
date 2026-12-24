@@ -919,8 +919,8 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
                       </div>
                       <div className={`bundle-map-stage-img-wrap ${zoomed ? 'zoomed' : ''}`}>
                         <img
-                          key={`${activeFrame.frame_id}:${activeFrame.image_url}`}
-                          src={`${apiBase}${activeFrame.image_url}`}
+                          key={`${activeFrame.frame_id}:${activeFrame.captured_at || activeFrame.file_size || ''}`}
+                          src={`${apiBase}${activeFrame.image_url}${activeFrame.captured_at ? `${activeFrame.image_url.includes('?') ? '&' : '?'}v=${encodeURIComponent(activeFrame.captured_at)}` : ''}`}
                           alt={`Map capture page ${activeFrame.page_index}`}
                           data-testid="bundle-map-active-image"
                           className="bundle-map-stage-img"

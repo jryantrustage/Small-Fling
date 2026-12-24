@@ -2824,6 +2824,34 @@ async def scan_bundle_map_pages(
                 "error": auth_msg,
                 "actions": act_log,
             }
+        # HARD NON-MAP FILE GUARD (reuses `pre_img` — zero extra screencap!):
+        # Never mistake a non-map code markdown (e.g. `prompts.md` or `*_part1.md`) for `*_map.md`!
+        try:
+            from alignment_engine import detect_teams_markdown_alignment as _det_align_map_guard, is_markdown_map_filename as _is_map_fn_guard
+            pre_align = await asyncio.to_thread(_det_align_map_guard, pre_img)
+            pre_title_fn = str((pre_align or {}).get("file_name") or "").strip()
+            if pre_title_fn and not _is_map_fn_guard(pre_title_fn):
+                wrong_msg = (
+                    f"[Bundle Map] Refused to capture non-map file '{pre_title_fn}' as '{map_file_name}' — "
+                    f"open '{map_file_name}' in Teams first."
+                )
+                act_log.append(wrong_msg)
+                return {
+                    "status": "error",
+                    "success": False,
+                    "error": wrong_msg,
+                    "message": wrong_msg,
+                    "map_file_name": map_file_name,
+                    "opened_file_name": pre_title_fn,
+                    "parts": [],
+                    "map_frames": [],
+                    "map_frames_captured": 0,
+                    "gap_count": 0,
+                    "pre_ocr_gate_passed": False,
+                    "actions": act_log,
+                }
+        except Exception:
+            pass
 
     slug = re.sub(r"[^a-z0-9]+", "_", str(map_file_name or "bundle_map").lower()).strip("_") or "bundle_map"
     frames_dir = getattr(state, "FRAMES_DIR", None)
@@ -2887,47 +2915,6 @@ async def scan_bundle_map_pages(
     # Suppress Android soft IME ONCE upfront instead of on every single scroll step (~300ms saved per page!)
     try:
         await run_adb_shell("settings put secure show_ime_with_hard_keyboard 0", ser, timeout=2.0)
-    except Exception:
-        pass
-
-    # ── HARD NON-MAP FILE GUARD (Before Ctrl+End / Page 1!) ──
-    # Never mistake a non-map code markdown (e.g. `prompts.md` or `*_part1.md`) for `*_map.md`!
-    try:
-        from alignment_engine import detect_teams_markdown_alignment as _det_align_map_guard, is_markdown_map_filename as _is_map_fn_guard
-        _, pre_guard_img = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
-        if pre_guard_img is not None:
-            pre_fchk = await asyncio.to_thread(scan_folder_markdown_files_cv, pre_guard_img)
-            if not pre_fchk.get("is_folder_view"):
-                pre_align = await asyncio.to_thread(_det_align_map_guard, pre_guard_img)
-                pre_title_fn = str(pre_align.get("file_name") or "").strip()
-                if pre_title_fn and not _is_map_fn_guard(pre_title_fn):
-                    wrong_msg = (
-                        f"[Bundle Map] Refused to capture non-map file '{pre_title_fn}' as '{map_file_name}' — "
-                        f"open '{map_file_name}' in Teams first."
-                    )
-                    act_log.append(wrong_msg)
-                    pos_node.update({
-                        "status": "error",
-                        "is_active": False,
-                        "pre_ocr_gate_passed": False,
-                        "error": wrong_msg,
-                        "telemetry_insight": wrong_msg,
-                    })
-                    await _broadcast_pos_state()
-                    return {
-                        "status": "error",
-                        "success": False,
-                        "error": wrong_msg,
-                        "message": wrong_msg,
-                        "map_file_name": map_file_name,
-                        "opened_file_name": pre_title_fn,
-                        "parts": [],
-                        "map_frames": [],
-                        "map_frames_captured": 0,
-                        "gap_count": 0,
-                        "pre_ocr_gate_passed": False,
-                        "actions": act_log,
-                    }
     except Exception:
         pass
 

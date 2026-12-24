@@ -1133,6 +1133,7 @@ def test_delete_prompts_project_clears_all_captures_thumbnails_sqlite_tables_and
       - `project_diagnostics_trace.json` + in-memory `multipart_bundle_state` across sessions
     While keeping unrelated projects (e.g. `DIXUI_impact` in shared category `ficus-platform`) 100% untouched!
     """
+    import json
     from routers import frames_document as fd, projects as proj_router
     from services.session_manager import session_manager as sm
 
@@ -1182,7 +1183,7 @@ def test_delete_prompts_project_clears_all_captures_thumbnails_sqlite_tables_and
     keep_frame_png.write_bytes(b"PNG_KEEP")
     keep_thumb = thumbs_dir / "frame_keep_dixui_384x216.webp"
     keep_thumb.write_bytes(b"WEBP_KEEP")
-    db.save_frame(keep_pid, {"frame_id": "frame_keep_dixui", "filename": "frame_keep_dixui.png", "top_line": 1, "bottom_line": 20, "page_index": 1})
+    db.save_frame(keep_pid, "frame_keep_dixui", "frame_keep_dixui.png", 1, 20, 1)
 
     # 2. Create `prompts` project in folder `Analyzer_12-23-05` + a stray row linked to `Analyzer_12-23-05`
     prompts_proj = db.create_project(
@@ -1209,12 +1210,12 @@ def test_delete_prompts_project_clears_all_captures_thumbnails_sqlite_tables_and
         fid = f"frame_{i:05d}_{i+10:05d}_20261224_010500_{i:03d}"
         (frames_dir / f"{fid}.png").write_bytes(b"PNG_PROMPTS")
         (thumbs_dir / f"{fid}_384x216.webp").write_bytes(b"WEBP_PROMPTS")
-        db.save_frame(pid, {"frame_id": fid, "filename": f"{fid}.png", "top_line": i, "bottom_line": i + 10, "page_index": i})
+        db.save_frame(pid, fid, f"{fid}.png", i, i + 10, i)
     db.save_document_lines(pid, {1: {"text": "# prompts", "confidence": 0.99, "frame_id": "frame_00001_00011_20261224_010500_001", "verified": True}})
     db.save_vfs_files(pid, [{"path": "prompts/a.md", "normalized_path": "prompts/a.md", "ext": ".md", "content": "hi"}])
     db.save_project_telemetry(pid, {"status_message": "scanning prompts"}, {"total_tokens": 10})
     db.save_project_reference_lines(pid, {1: "# prompts"})
-    db.save_frame(stray_pid, {"frame_id": "frame_stray_analyzer_1", "filename": "frame_stray_analyzer_1.png", "top_line": 1, "bottom_line": 5, "page_index": 1})
+    db.save_frame(stray_pid, "frame_stray_analyzer_1", "frame_stray_analyzer_1.png", 1, 5, 1)
     (frames_dir / "frame_stray_analyzer_1.png").write_bytes(b"PNG_STRAY")
     (thumbs_dir / "frame_stray_analyzer_1_384x216.webp").write_bytes(b"WEBP_STRAY")
     db.upsert_session_row("sess_test_prompts", "Session 2", pid, "pixel_8", "", "2026-12-24T01:00:00", "2026-12-24T01:10:00")
@@ -1280,6 +1281,206 @@ def test_delete_prompts_project_clears_all_captures_thumbnails_sqlite_tables_and
     # Unrelated project files MUST survive!
     assert keep_frame_png.exists()
     assert keep_thumb.exists()
+
+
+def test_part_metadata_scan_fails_closed_when_map_audit_below_100_pct_or_has_gaps(tmp_path, monkeypatch):
+    """
+    `PartMetadataScanNode` MUST return `status="error"` and `map_integrity_passed=False`
+    whenever `_map.md` has ANY audit discrepancy (<100% / <8/8 checks) OR any capture line gap,
+    even if parts partially parsed — preventing G1 from ever signaling COMPLETE on a bad map!
+    """
+    import json
+    from dag_nodes.base import DagBlackboard
+    from dag_nodes.part_metadata_scan_node import PartMetadataScanNode
+
+    test_db = tmp_path / "map_gate_audit.db"
+    monkeypatch.setattr(db, "DB_PATH", test_db)
+    db.init_db()
+
+    # Valid JSON structure, EXCEPT totalChars (99999) != partTotalChars (58789) -> 7/8 = 87.5% audit!
+    bad_checksum_schema = {
+        "schemaVersion": "1.0",
+        "projectName": "prompts",
+        "generatedBy": "Analyzer (Platform Scan)",
+        "generatedAt": "2026-12-23T23:27:13.624Z",
+        "totalParts": 1,
+        "totalProjectFiles": 1,
+        "totalSize": "1.0 KB",
+        "totalSizeBytes": 100,
+        "totalPartFileBytes": 100,
+        "totalLines": 10,
+        "totalChars": 99999,
+        "parts": [
+            {
+                "fileName": "prompts.md",
+                "part": "1 of 1",
+                "partIndex": 1,
+                "totalParts": 1,
+                "filesInPart": 1,
+                "partSize": "1.0 KB",
+                "partSizeBytes": 100,
+                "partFileBytes": 100,
+                "partTotalLines": 10,
+                "partTotalChars": 50,
+                "directoryStructure": [
+                    {
+                        "path": "prompts",
+                        "files": [
+                            {
+                                "name": "a.md",
+                                "startLine": 3,
+                                "endLine": 16,
+                                "code_scan_index": {"#": 1, "path": "prompts/a.md", "lines": 10, "bytes": 100},
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+    bad_md = (
+        "# prompts (Bundle Map)\n\n"
+        "<!-- CODESCAN_MAP_START -->\n"
+        "```json\n"
+        + json.dumps(bad_checksum_schema, indent=2)
+        + "\n```\n"
+        "<!-- CODESCAN_MAP_END -->\n"
+    )
+    node = PartMetadataScanNode()
+    with patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)):
+        res = asyncio.run(
+            node.execute_core(
+                DagBlackboard(
+                    active_serial="mock:1234",
+                    payload={
+                        "bundle_name": "prompts",
+                        "bundle_id": "bundle_prompts",
+                        "map_file_name": "prompts_map.md",
+                        "map_markdown": bad_md,
+                        "force_run": True,
+                    },
+                )
+            )
+        )
+
+    assert res.status == "error"
+    assert res.data["map_integrity_passed"] is False
+    assert res.data["audit"]["passed"] is False
+    assert res.data["audit"]["checks_passed"] < res.data["audit"]["checks_total"]
+    assert state.dag_state["nodes"]["part_metadata_scan"]["status"] == "error"
+    assert "blocking G2/G3" in (res.error or "")
+
+
+def test_g2_and_g3_hard_blocked_when_bundle_map_failed_or_audit_below_100_pct(tmp_path, monkeypatch):
+    """
+    When `bundle_prompts_map.json` has `AUDIT 25% (2/8)` (or `gap_count > 0` / failed G1),
+    G2 (`execute_dag_group_initialize`), G3 (`execute_dag_group_capture_alignment`), AND
+    `run_decoupled_continuous_part_worker` MUST ALL refuse to run with `blocked_by_map_gate=True`.
+    Once the `_map.md` snapshot achieves 100% (8/8 checks, 0 gaps, CODESCAN_MAP_END),
+    the gate clears cleanly!
+    """
+    import json
+
+    data_dir = tmp_path / "data"
+    bmaps_dir = data_dir / "bundle_maps"
+    bmaps_dir.mkdir(parents=True, exist_ok=True)
+    test_db = data_dir / "gate_block_test.db"
+    monkeypatch.setattr(db, "DB_PATH", test_db)
+    db.init_db()
+
+    proj = db.create_project(
+        name="prompts",
+        bundle_id="bundle_prompts",
+        bundle_name="prompts",
+        part_number=1,
+        total_parts=1,
+        part_file_name="prompts.md",
+    )
+    pid = proj["id"]
+    snap_path = bmaps_dir / "bundle_prompts_map.json"
+
+    # 1. Bad 25% (2/8) audit snapshot (matching user screenshot!)
+    snap_path.write_text(
+        json.dumps({
+            "bundle_id": "bundle_prompts",
+            "bundle_name": "prompts",
+            "map_file_name": "prompts_map.md",
+            "parse_mode": "ocr_repaired_json",
+            "gap_count": 0,
+            "missing_lines_count": 0,
+            "pre_ocr_gate_passed": True,
+            "stop_gate_triggered": True,
+            "total_parts": 1,
+            "parts": [],
+            "audit": {
+                "passed": False,
+                "integrity_pct": 25.0,
+                "checks_passed": 2,
+                "checks_total": 8,
+                "coverage_pct": 100.0,
+                "gap_count": 0,
+                "missing_lines_count": 0,
+                "discrepancies": ["Parts Completeness: Parsed 0 parts vs declared totalParts=1"],
+                "checks": [{"id": "parts_completeness", "passed": False}],
+            },
+        }),
+        encoding="utf-8",
+    )
+    # Reset live G1 node so disk snapshot gate itself is exercised cleanly
+    state.dag_state.setdefault("nodes", {})["part_metadata_scan"] = {"status": "idle"}
+
+    with (
+        patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="mock:1234")),
+        patch.object(dh, "emit_dag_telemetry_event", AsyncMock(return_value=None)),
+        patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)),
+    ):
+        g2_res = asyncio.run(dh.execute_dag_group_initialize(serial="mock:1234", project_id=pid))
+        g3_res = asyncio.run(dh.execute_dag_group_capture_alignment(serial="mock:1234", project_id=pid))
+        worker_res = asyncio.run(dh.run_decoupled_continuous_part_worker(serial="mock:1234", project_id=pid))
+
+    for r in (g2_res, g3_res, worker_res):
+        assert r["status"] == "error"
+        assert r["blocked_by_map_gate"] is True
+        assert r["map_integrity_passed"] is False
+        assert "25.0%" in r["error"] or "2/8" in r["error"]
+    assert state.capture_loop_running is False
+
+    # 2. Replace with 100% (8/8) passing map snapshot -> gate MUST clear!
+    snap_path.write_text(
+        json.dumps({
+            "bundle_id": "bundle_prompts",
+            "bundle_name": "prompts",
+            "map_file_name": "prompts_map.md",
+            "parse_mode": "ocr_repaired_json",
+            "gap_count": 0,
+            "missing_lines_count": 0,
+            "pre_ocr_gate_passed": True,
+            "stop_gate_triggered": True,
+            "total_parts": 1,
+            "parts": [{"part_number": 1, "file_name": "prompts.md"}],
+            "audit": {
+                "passed": True,
+                "integrity_pct": 100.0,
+                "checks_passed": 8,
+                "checks_total": 8,
+                "coverage_pct": 100.0,
+                "gap_count": 0,
+                "missing_lines_count": 0,
+                "discrepancies": [],
+                "checks": [{"id": "parts_completeness", "passed": True}],
+            },
+        }),
+        encoding="utf-8",
+    )
+    cleared = asyncio.run(
+        dh._check_g1_map_integrity_gate_before_downstream(
+            project_id=pid,
+            target_group="initialize",
+            serial="mock:1234",
+        )
+    )
+    assert cleared is None
+
 
 
 
