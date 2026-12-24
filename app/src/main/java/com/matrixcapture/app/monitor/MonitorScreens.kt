@@ -26,12 +26,14 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
@@ -98,6 +100,11 @@ fun SmallFlingMonitorApp(
     onRefresh: () -> Unit,
     onRefreshCaptures: () -> Unit,
     onToggleCapturesPollPaused: () -> Unit,
+    onBrowseMapCaptures: (String, String, String) -> Unit,
+    onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
+    onFollowLiveCaptures: () -> Unit,
+    onJumpMiniMapIndex: (Int) -> Unit,
+    onRefreshProjectsTree: () -> Unit,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     onClearLocalAlerts: () -> Unit,
@@ -108,8 +115,9 @@ fun SmallFlingMonitorApp(
     var showSettings by remember { mutableStateOf(false) }
 
     val stallCount = remember(state.notifications) {
-        state.notifications.count { it.eventKind == "stall" }
+        state.notifications.count { it.eventKind == "stall" || it.eventKind == "pipeline_halted" }
     }
+    val hasCriticalAlert = state.haltedSessionCount > 0 || state.stalledSessionCount > 0 || stallCount > 0
     val textHealthAlert = state.selectedSession.textCaptureHealth.status == "not_capturing"
 
     Scaffold(
@@ -177,14 +185,14 @@ fun SmallFlingMonitorApp(
                     icon = {
                         BadgedBox(
                             badge = {
-                                if (state.stalledSessionCount > 0 || state.notifications.isNotEmpty()) {
+                                if (state.stalledSessionCount > 0 || state.haltedSessionCount > 0 || state.notifications.isNotEmpty()) {
                                     Badge(
-                                        containerColor = if (state.stalledSessionCount > 0 || stallCount > 0) {
+                                        containerColor = if (hasCriticalAlert) {
                                             MonitorPalette.Crimson
                                         } else {
                                             MonitorPalette.Cyan
                                         },
-                                        contentColor = if (state.stalledSessionCount > 0 || stallCount > 0) Color.White else Color.Black
+                                        contentColor = if (hasCriticalAlert) Color.White else Color.Black
                                     ) {
                                         Text("${state.notifications.size.coerceAtMost(99)}", fontSize = 9.sp, fontWeight = FontWeight.Bold)
                                     }
@@ -200,11 +208,11 @@ fun SmallFlingMonitorApp(
                 NavigationBarItem(
                     selected = state.activeTab == MonitorTab.MAP_FILES,
                     onClick = { onSelectTab(MonitorTab.MAP_FILES) },
-                    icon = { Icon(Icons.Default.Map, contentDescription = "Map Files") },
+                    icon = { Icon(Icons.Default.FolderOpen, contentDescription = "Projects & Map") },
                     label = {
-                        val cnt = state.selectedSession.mappedFilesTotal
+                        val bCnt = state.projectsTree.bundles.size
                         Text(
-                            if (cnt > 0) "Map ($cnt)" else "Map",
+                            if (bCnt > 0) "Projects ($bCnt)" else "Projects",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -223,6 +231,12 @@ fun SmallFlingMonitorApp(
                 MonitorTab.LIVE -> LiveSessionScreen(
                     state = state,
                     onOpenCaptures = { onSelectTab(MonitorTab.CAPTURES) },
+                    onOpenMapCaptures = {
+                        val d = state.selectedSession
+                        val bid = d.bundleId.ifBlank { d.mapInfo.bundleId }
+                        val mfn = d.mapInfo.mapFileName.ifBlank { "${d.projectName}_map.md" }
+                        onBrowseMapCaptures(bid, mfn, mfn)
+                    },
                     onOpenAlerts = { onSelectTab(MonitorTab.ALERTS) },
                     onOpenMapFiles = { onSelectTab(MonitorTab.MAP_FILES) }
                 )
@@ -230,6 +244,11 @@ fun SmallFlingMonitorApp(
                     state = state,
                     onRefreshNow = onRefreshCaptures,
                     onTogglePollPaused = onToggleCapturesPollPaused,
+                    onBrowseMapCaptures = onBrowseMapCaptures,
+                    onBrowsePartCaptures = onBrowsePartCaptures,
+                    onFollowLiveCaptures = onFollowLiveCaptures,
+                    onJumpMiniMapIndex = onJumpMiniMapIndex,
+                    onOpenProjectsBrowser = { onSelectTab(MonitorTab.MAP_FILES) },
                     getCachedFrameBitmap = getCachedFrameBitmap,
                     loadFrameBitmap = loadFrameBitmap
                 )
@@ -243,8 +262,11 @@ fun SmallFlingMonitorApp(
                     },
                     onClearLocal = onClearLocalAlerts
                 )
-                MonitorTab.MAP_FILES -> MapFilesScreen(
-                    detail = state.selectedSession
+                MonitorTab.MAP_FILES -> ProjectsBrowserScreen(
+                    state = state,
+                    onRefreshTree = onRefreshProjectsTree,
+                    onBrowseMapCaptures = onBrowseMapCaptures,
+                    onBrowsePartCaptures = onBrowsePartCaptures
                 )
             }
         }
@@ -289,26 +311,24 @@ private fun MonitorTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
+        Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
                     "SMALL FLING MONITOR",
                     color = MonitorPalette.TextPrimary,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.4.sp,
+                    letterSpacing = 0.1.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    softWrap = false,
-                    modifier = Modifier.weight(1f, fill = false)
+                    softWrap = false
                 )
                 StatusPill(
                     text = state.connectionMode.badge,
@@ -319,13 +339,14 @@ private fun MonitorTopBar(
             val subText = buildString {
                 val nSess = maxOf(state.activeSessionCount, state.sessions.size)
                 append("$nSess Session${if (nSess == 1) "" else "s"}")
+                if (state.haltedSessionCount > 0) append(" · ⛔ ${state.haltedSessionCount} Halted")
                 if (state.runningSessionCount > 0) append(" · ${state.runningSessionCount} Live")
-                if (state.stalledSessionCount > 0) append(" · ${state.stalledSessionCount} Stalled")
+                if (state.stalledSessionCount > state.haltedSessionCount) append(" · ${state.stalledSessionCount - state.haltedSessionCount} Stalled")
                 if (state.lastSyncLabel.isNotBlank()) append(" · ${state.lastSyncLabel}")
             }
             Text(
                 subText,
-                color = if (state.stalledSessionCount > 0) MonitorPalette.Crimson else MonitorPalette.TextSecondary,
+                color = if (state.haltedSessionCount > 0 || state.stalledSessionCount > 0) MonitorPalette.Crimson else MonitorPalette.TextSecondary,
                 fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
@@ -434,23 +455,26 @@ private fun SessionSwitcherBar(
             ) {
                 items(sessions, key = { it.sessionId }) { sess ->
                     val selected = sess.sessionId == selectedSessionId
+                    val isUrgent = sess.isHalted || sess.isStalled
                     val accent = when {
-                        sess.isStalled -> MonitorPalette.Crimson
+                        isUrgent -> MonitorPalette.Crimson
                         sess.isRunning -> MonitorPalette.Emerald
                         sess.status.equals("COMPLETED", ignoreCase = true) -> MonitorPalette.Sky
                         else -> MonitorPalette.TextMuted
                     }
                     val borderCol by animateColorAsState(
                         targetValue = when {
-                            selected && sess.isStalled -> MonitorPalette.Crimson
+                            selected && isUrgent -> MonitorPalette.Crimson
                             selected -> MonitorPalette.Cyan
-                            sess.isStalled -> MonitorPalette.Crimson.copy(alpha = 0.65f)
+                            isUrgent -> MonitorPalette.Crimson.copy(alpha = 0.75f)
                             else -> MonitorPalette.Border
                         },
                         label = "sessionBorder"
                     )
                     val bgCol = if (selected) {
-                        if (sess.isStalled) MonitorPalette.CrimsonSurface else MonitorPalette.SurfaceElevated
+                        if (isUrgent) MonitorPalette.CrimsonSurface else MonitorPalette.SurfaceElevated
+                    } else if (sess.isHalted) {
+                        MonitorPalette.CrimsonSurface.copy(alpha = 0.55f)
                     } else {
                         MonitorPalette.SurfaceInset
                     }
@@ -460,7 +484,7 @@ private fun SessionSwitcherBar(
                             .widthIn(min = 148.dp, max = 220.dp)
                             .clip(RoundedCornerShape(12.dp))
                             .background(bgCol)
-                            .border(if (selected) 1.5.dp else 1.dp, borderCol, RoundedCornerShape(12.dp))
+                            .border(if (selected || sess.isHalted) 1.5.dp else 1.dp, borderCol, RoundedCornerShape(12.dp))
                             .clickable { onSelectSession(sess.sessionId) }
                             .padding(horizontal = 11.dp, vertical = 8.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -469,7 +493,7 @@ private fun SessionSwitcherBar(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            PulsingDot(color = accent, active = sess.isRunning || sess.isStalled)
+                            PulsingDot(color = accent, active = sess.isRunning || isUrgent)
                             Text(
                                 sess.name,
                                 color = MonitorPalette.TextPrimary,
@@ -479,7 +503,15 @@ private fun SessionSwitcherBar(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
-                            if (sess.runningGroupCodes.isNotEmpty()) {
+                            if (sess.isHalted) {
+                                Text(
+                                    "HALTED",
+                                    color = MonitorPalette.Crimson,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            } else if (sess.runningGroupCodes.isNotEmpty()) {
                                 Text(
                                     sess.runningGroupCodes.joinToString("/"),
                                     color = if (sess.isStalled) MonitorPalette.Crimson else MonitorPalette.Cyan,
@@ -491,6 +523,7 @@ private fun SessionSwitcherBar(
                         }
                         val projLbl = sess.projectName.ifBlank { "Standby" }
                         val lineBrief = when {
+                            sess.isHalted -> "⛔ HALTED"
                             sess.currentLine > 0 && sess.totalLines > 0 ->
                                 "Ln ${fmtNum(sess.currentLine)}/${fmtNum(sess.totalLines)}"
                             sess.isStalled -> "STALLED"
@@ -499,7 +532,7 @@ private fun SessionSwitcherBar(
                         }
                         Text(
                             "$projLbl · $lineBrief",
-                            color = if (sess.isStalled) Color(0xFFFCA5A5) else MonitorPalette.TextSecondary,
+                            color = if (isUrgent) Color(0xFFFCA5A5) else MonitorPalette.TextSecondary,
                             fontSize = 10.sp,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
@@ -516,6 +549,7 @@ private fun SessionSwitcherBar(
 private fun LiveSessionScreen(
     state: MonitorViewModel.MonitorUiState,
     onOpenCaptures: () -> Unit,
+    onOpenMapCaptures: () -> Unit,
     onOpenAlerts: () -> Unit,
     onOpenMapFiles: () -> Unit
 ) {
@@ -559,8 +593,12 @@ private fun LiveSessionScreen(
             }
         }
 
-        // 1. Active Stall Alert Hero Banner (if stalled)
-        if (detail.isStalled) {
+        // 1. Severe Pipeline Halted Hero Banner OR Active Stall Alert Banner
+        if (detail.isHalted || detail.status.equals("HALTED", ignoreCase = true)) {
+            item(key = "halted_banner") {
+                ActivePipelineHaltedCard(detail = detail, onOpenAlerts = onOpenAlerts)
+            }
+        } else if (detail.isStalled) {
             item(key = "stall_banner") {
                 ActiveStallCard(detail = detail, onOpenAlerts = onOpenAlerts)
             }
@@ -579,12 +617,14 @@ private fun LiveSessionScreen(
             ProjectActivityHeroCard(detail = detail)
         }
 
-        // 2b. Live Text Capture Integrity (Line # + Word-Wrap) + On-Demand PageFlow Launcher
+        // 2b. Live Text Capture Integrity (Line # + Word-Wrap) + On-Demand CoverFlow Launcher
         item(key = "text_capture_health") {
             TextCaptureHealthCard(
                 health = detail.textCaptureHealth,
                 capturedFramesCount = detail.capturedFramesCount,
-                onOpenCaptures = onOpenCaptures
+                mapFramesCount = detail.mapInfo.mapFramesCaptured,
+                onOpenCaptures = onOpenCaptures,
+                onOpenMapCaptures = if (detail.mapInfo.mapFramesCaptured > 0) onOpenMapCaptures else null
             )
         }
 
@@ -609,6 +649,101 @@ private fun LiveSessionScreen(
                 notifications = recentAlerts,
                 totalCount = state.notifications.size,
                 onOpenAlerts = onOpenAlerts
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivePipelineHaltedCard(detail: SessionDetail, onOpenAlerts: () -> Unit) {
+    val nodeLbl = detail.haltedNodeLabel.ifBlank { detail.activity.dagNodeLabel.ifBlank { "Pipeline" } }
+    val errTxt = detail.haltError.ifBlank { detail.rootCause.ifBlank { detail.stallReason.ifBlank { "DAG flow halted unexpectedly" } } }
+    val actionTxt = detail.haltActionRequired.ifBlank { "Repair & resume the DAG pipeline in Small-Fling" }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF3A0B12)),
+        border = BorderStroke(2.dp, MonitorPalette.Crimson),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = MonitorPalette.Crimson, modifier = Modifier.size(19.dp))
+                    Text(
+                        "SEVERE · PIPELINE HALTED",
+                        color = Color(0xFFFECACA),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                Text(
+                    "ALERTS →",
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    modifier = Modifier.clickable { onOpenAlerts() }
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                MetaTag("NODE: $nodeLbl", MonitorPalette.Crimson)
+                if (detail.partLabel.isNotBlank()) {
+                    MetaTag(detail.partLabel, MonitorPalette.Amber)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .border(1.dp, MonitorPalette.Crimson.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp, vertical = 8.dp)
+            ) {
+                Text(
+                    errTxt,
+                    color = MonitorPalette.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 16.sp
+                )
+            }
+
+            val ctxLine = listOfNotNull(
+                detail.projectName.takeIf { it.isNotBlank() },
+                detail.partFileName.takeIf { it.isNotBlank() },
+                detail.lineLabel.takeIf { it.isNotBlank() }
+            ).joinToString(" · ")
+            if (ctxLine.isNotBlank()) {
+                Text(
+                    ctxLine,
+                    color = Color(0xFFFCA5A5),
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+
+            Text(
+                "Action: $actionTxt",
+                color = Color(0xFFFDE68A),
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
             )
         }
     }
@@ -733,12 +868,14 @@ private fun ResolutionNoteBanner(summary: String, timestampIso: String, onOpenAl
 @Composable
 private fun ProjectActivityHeroCard(detail: SessionDetail) {
     val act = detail.activity
-    val accent = when (act.kind) {
-        "MAP_CAPTURE", "MAP_OCR" -> MonitorPalette.Cyan
-        "PART_CAPTURE" -> MonitorPalette.Emerald
-        "PART_OCR", "PART_STITCH" -> MonitorPalette.Violet
-        "PART_INIT", "RECOVERY" -> MonitorPalette.Amber
-        "ANALYZER", "COMPLETED" -> MonitorPalette.Sky
+    val isHaltedHero = detail.isHalted || detail.status.equals("HALTED", ignoreCase = true) || act.kind == "HALTED"
+    val accent = when {
+        isHaltedHero -> MonitorPalette.Crimson
+        act.kind in setOf("MAP_CAPTURE", "MAP_OCR") -> MonitorPalette.Cyan
+        act.kind == "PART_CAPTURE" -> MonitorPalette.Emerald
+        act.kind in setOf("PART_OCR", "PART_STITCH") -> MonitorPalette.Violet
+        act.kind in setOf("PART_INIT", "RECOVERY") -> MonitorPalette.Amber
+        act.kind in setOf("ANALYZER", "COMPLETED") -> MonitorPalette.Sky
         else -> MonitorPalette.TextSecondary
     }
     val progressFrac = when {
@@ -766,9 +903,9 @@ private fun ProjectActivityHeroCard(detail: SessionDetail) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 StatusPill(
-                    text = act.label.uppercase(),
+                    text = if (isHaltedHero) "PIPELINE HALTED" else act.label.uppercase(),
                     color = accent,
-                    pulsing = detail.isRunning && !detail.isStalled
+                    pulsing = (detail.isRunning && !detail.isStalled) || isHaltedHero
                 )
                 if (act.dagNodeLabel.isNotBlank()) {
                     MetaTag(act.dagNodeLabel, MonitorPalette.Sky)
@@ -825,6 +962,7 @@ private fun ProjectActivityHeroCard(detail: SessionDetail) {
                     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val lineTitle = when {
                             act.currentLine > 0 -> "Line ${fmtNum(act.currentLine)}"
+                            act.totalLines > 0 -> "Line 0"
                             act.currentPage > 0 -> "Page ${act.currentPage}"
                             else -> detail.status
                         }
@@ -1242,7 +1380,7 @@ private fun AlertsFeedScreen(
 ) {
     val filtered = remember(notifications, activeFilter) {
         when (activeFilter) {
-            "stall" -> notifications.filter { it.eventKind == "stall" }
+            "stall" -> notifications.filter { it.eventKind in setOf("stall", "pipeline_halted") }
             "resolved" -> notifications.filter { it.eventKind in setOf("recovered", "issue_resolved", "resumed", "auto_recovering") }
             "milestone" -> notifications.filter { it.eventKind in setOf("milestone", "bundle_complete", "status_test") }
             else -> notifications
@@ -1350,6 +1488,7 @@ private fun NotificationDetailCard(
 ) {
     val accent = notificationAccent(item.eventKind)
     val kindLabel = when (item.eventKind) {
+        "pipeline_halted" -> "⛔ SEVERE · PIPELINE HALTED"
         "stall" -> "STALL ALERT"
         "recovered" -> "STALL RESOLVED"
         "issue_resolved" -> "ISSUE RESOLVED"
@@ -1362,9 +1501,13 @@ private fun NotificationDetailCard(
 
     Card(
         colors = CardDefaults.cardColors(
-            containerColor = if (item.eventKind == "stall") MonitorPalette.CrimsonSurface.copy(alpha = 0.72f) else MonitorPalette.Surface
+            containerColor = if (item.eventKind in setOf("stall", "pipeline_halted")) {
+                MonitorPalette.CrimsonSurface.copy(alpha = if (item.eventKind == "pipeline_halted") 0.92f else 0.72f)
+            } else {
+                MonitorPalette.Surface
+            }
         ),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        border = BorderStroke(if (item.eventKind == "pipeline_halted") 1.5.dp else 1.dp, accent.copy(alpha = if (item.eventKind == "pipeline_halted") 0.95f else 0.45f)),
         shape = RoundedCornerShape(14.dp)
     ) {
         Column(
@@ -1424,6 +1567,25 @@ private fun NotificationDetailCard(
                         "Cause: ${item.rootCause}",
                         color = Color(0xFFFCA5A5),
                         fontSize = 11.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+            }
+
+            if (item.actionRequired.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MonitorPalette.Amber.copy(alpha = 0.14f))
+                        .border(1.dp, MonitorPalette.Amber.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        "Action: ${item.actionRequired}",
+                        color = Color(0xFFFDE68A),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
                         fontFamily = FontFamily.Monospace
                     )
                 }
@@ -1492,25 +1654,71 @@ private fun NotificationDetailCard(
     }
 }
 
+/**
+ * Strictly READ-ONLY Nested Projects -> (`_map.md` + Markdown Parts) -> Files Browser.
+ * Tapping `_map.md`, any Part, or any nested File opens the CoverFlow Captures view directly
+ * on that target/line without EVER modifying the Web UI session or capture/OCR process.
+ */
 @Composable
-private fun MapFilesScreen(detail: SessionDetail) {
-    val mapInfo = detail.mapInfo
-    val activeLine = detail.activity.currentLine
+private fun ProjectsBrowserScreen(
+    state: MonitorViewModel.MonitorUiState,
+    onRefreshTree: () -> Unit,
+    onBrowseMapCaptures: (String, String, String) -> Unit,
+    onBrowsePartCaptures: (String, String, String, Int?) -> Unit
+) {
+    val tree = state.projectsTree
+    val detail = state.selectedSession
+    var query by remember { mutableStateOf("") }
+    var expandedBundles by remember(tree.bundles.size, tree.activeBundleId) {
+        val initial = buildSet {
+            tree.bundles.firstOrNull { it.isActiveInSession }?.bundleId?.let { add(it) }
+                ?: tree.bundles.firstOrNull()?.bundleId?.let { add(it) }
+        }
+        mutableStateOf(initial)
+    }
+    var expandedParts by remember(tree.activeProjectId) {
+        mutableStateOf(if (tree.activeProjectId.isNotBlank()) setOf(tree.activeProjectId) else emptySet())
+    }
+
+    val normQuery = query.trim().lowercase()
+    val filteredBundles = remember(tree.bundles, normQuery) {
+        if (normQuery.isBlank()) tree.bundles
+        else tree.bundles.mapNotNull { b ->
+            val bundleMatches = b.bundleName.lowercase().contains(normQuery) ||
+                b.mapFile.mapFileName.lowercase().contains(normQuery)
+            val matchingParts = b.parts.mapNotNull { p ->
+                val partMatches = p.partFileName.lowercase().contains(normQuery)
+                val matchingFiles = p.files.filter { f ->
+                    f.fileName.lowercase().contains(normQuery) ||
+                        f.filePath.lowercase().contains(normQuery) ||
+                        f.typeLabel.lowercase().contains(normQuery)
+                }
+                when {
+                    partMatches || bundleMatches -> p
+                    matchingFiles.isNotEmpty() -> p.copy(files = matchingFiles)
+                    else -> null
+                }
+            }
+            if (bundleMatches || matchingParts.isNotEmpty()) {
+                b.copy(parts = if (bundleMatches && matchingParts.isEmpty()) b.parts else matchingParts)
+            } else null
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Manifest Header Card
-        item(key = "map_header") {
+        // Read-Only Guarantee Header + Search + Refresh
+        item(key = "tree_header") {
             Card(
                 colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
                 border = BorderStroke(1.dp, MonitorPalette.Border),
                 shape = RoundedCornerShape(14.dp)
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
@@ -1518,155 +1726,503 @@ private fun MapFilesScreen(detail: SessionDetail) {
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            mapInfo.mapFileName.ifBlank { "${detail.projectName}_map.md" },
-                            color = MonitorPalette.Cyan,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
-                        )
-                        mapInfo.auditPassed?.let { passed ->
-                            MetaTag(
-                                if (passed) "AUDIT 100% ✔" else "AUDIT ${mapInfo.auditPct}%",
-                                if (passed) MonitorPalette.Emerald else MonitorPalette.Amber
+                        Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "PROJECTS · PARTS · FILES",
+                                    color = MonitorPalette.Cyan,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                MetaTag("READ-ONLY", MonitorPalette.Sky)
+                            }
+                            Text(
+                                "Browse _map.md, parts & files without altering Web UI capture/OCR.",
+                                color = MonitorPalette.TextSecondary,
+                                fontSize = 10.5.sp
                             )
+                        }
+                        IconButton(onClick = onRefreshTree, modifier = Modifier.size(32.dp)) {
+                            if (state.isLoadingProjectsTree) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(15.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MonitorPalette.Cyan
+                                )
+                            } else {
+                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Projects Tree", tint = MonitorPalette.Cyan, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
 
-                    Row(
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        placeholder = { Text("Filter projects, parts, or files...", fontSize = 12.sp, color = MonitorPalette.TextMuted) },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MonitorPalette.TextMuted, modifier = Modifier.size(16.dp)) },
+                        singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CompactStatTile("PART", detail.partLabel.ifBlank { "Part 1" }, Modifier.weight(1f))
-                        CompactStatTile("FILES", "${detail.mappedFilesTotal}", Modifier.weight(1f))
-                        CompactStatTile(
-                            "PART LINES",
-                            if (mapInfo.expectedPartLines > 0) fmtNum(mapInfo.expectedPartLines) else "—",
-                            Modifier.weight(1f)
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = MonitorPalette.Cyan,
+                            unfocusedBorderColor = MonitorPalette.BorderBright,
+                            focusedTextColor = MonitorPalette.TextPrimary,
+                            unfocusedTextColor = MonitorPalette.TextPrimary
                         )
-                    }
+                    )
                 }
             }
         }
 
-        if (detail.mappedFiles.isEmpty()) {
-            item(key = "empty_map_files") {
+        if (!state.projectsTreeError.isNullOrBlank() && filteredBundles.isEmpty()) {
+            item(key = "tree_err") {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MonitorPalette.CrimsonSurface),
+                    border = BorderStroke(1.dp, MonitorPalette.Crimson.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(
+                        state.projectsTreeError,
+                        color = MonitorPalette.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
+        if (filteredBundles.isEmpty()) {
+            // Graceful fallback to active session's mapped files if tree hasn't loaded yet
+            item(key = "tree_empty") {
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 36.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MonitorPalette.TextMuted, modifier = Modifier.size(34.dp))
-                        Text(
-                            "No `_map.md` files indexed for this session",
-                            color = MonitorPalette.TextPrimary,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Text(
-                            "Once G1 scans and parses `_map.md`, every file, type, and line span appears here.",
-                            color = MonitorPalette.TextMuted,
-                            fontSize = 11.5.sp
-                        )
+                        if (state.isLoadingProjectsTree) {
+                            CircularProgressIndicator(color = MonitorPalette.Cyan, strokeWidth = 2.dp)
+                            Text("Loading nested projects & maps...", color = MonitorPalette.TextSecondary, fontSize = 12.sp)
+                        } else {
+                            Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MonitorPalette.TextMuted, modifier = Modifier.size(34.dp))
+                            Text(
+                                if (normQuery.isNotBlank()) "No matches for \"$query\"" else "No projects found",
+                                color = MonitorPalette.TextPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "Projects, _map.md captures, parts, and indexed files appear here.",
+                                color = MonitorPalette.TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
                 }
             }
         } else {
-            items(detail.mappedFiles, key = { "${it.index}_${it.filePath}" }) { file ->
-                val typeColor = fileCategoryColor(file.category)
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (file.isActive) MonitorPalette.EmeraldSoft.copy(alpha = 0.35f) else MonitorPalette.Surface
-                    ),
-                    border = BorderStroke(
-                        if (file.isActive) 1.5.dp else 1.dp,
-                        if (file.isActive) MonitorPalette.Emerald else MonitorPalette.Border
-                    ),
-                    shape = RoundedCornerShape(12.dp)
+            items(filteredBundles, key = { it.bundleId }) { bundle ->
+                val isBundleExpanded = normQuery.isNotBlank() || bundle.bundleId in expandedBundles
+                ProjectBundleAccordionCard(
+                    bundle = bundle,
+                    isExpanded = isBundleExpanded,
+                    expandedParts = expandedParts,
+                    forceExpandParts = normQuery.isNotBlank(),
+                    activeLine = detail.activity.currentLine,
+                    onToggleBundle = {
+                        expandedBundles = if (bundle.bundleId in expandedBundles) {
+                            expandedBundles - bundle.bundleId
+                        } else {
+                            expandedBundles + bundle.bundleId
+                        }
+                    },
+                    onTogglePart = { pid ->
+                        expandedParts = if (pid in expandedParts) expandedParts - pid else expandedParts + pid
+                    },
+                    onBrowseMapCaptures = onBrowseMapCaptures,
+                    onBrowsePartCaptures = onBrowsePartCaptures
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectBundleAccordionCard(
+    bundle: ProjectBundleNode,
+    isExpanded: Boolean,
+    expandedParts: Set<String>,
+    forceExpandParts: Boolean,
+    activeLine: Int,
+    onToggleBundle: () -> Unit,
+    onTogglePart: (String) -> Unit,
+    onBrowseMapCaptures: (String, String, String) -> Unit,
+    onBrowsePartCaptures: (String, String, String, Int?) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
+        border = BorderStroke(
+            if (bundle.isActiveInSession) 1.5.dp else 1.dp,
+            if (bundle.isActiveInSession) MonitorPalette.Cyan.copy(alpha = 0.7f) else MonitorPalette.Border
+        ),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Bundle Header Row
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onToggleBundle() }
+                    .padding(horizontal = 12.dp, vertical = 11.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = if (bundle.isActiveInSession) MonitorPalette.Cyan else MonitorPalette.TextSecondary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                bundle.bundleName,
+                                color = MonitorPalette.TextPrimary,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (bundle.isActiveInSession) {
+                                MetaTag("ACTIVE", MonitorPalette.Emerald)
+                            }
+                        }
+                        Text(
+                            "${bundle.totalParts} parts · ${fmtNum(bundle.totalFiles)} files · ${fmtNum(bundle.totalCaptures)} cap",
+                            color = MonitorPalette.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+                MetaTag("${fmtNum(bundle.totalCaptures)} CAP", if (bundle.totalCaptures > 0) MonitorPalette.Emerald else MonitorPalette.TextMuted)
+            }
+
+            if (isExpanded) {
+                HorizontalDivider(color = MonitorPalette.Border)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // 1. Nested `_map.md` Row (Tap to open CoverFlow on `_map.md` captures!)
+                    val mf = bundle.mapFile
+                    val mapTitle = mf.mapFileName.ifBlank { "${bundle.bundleName}_map.md" }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MonitorPalette.Amber.copy(alpha = 0.11f))
+                            .border(1.dp, MonitorPalette.Amber.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                onBrowseMapCaptures(
+                                    mf.bundleId.ifBlank { bundle.bundleId },
+                                    mapTitle,
+                                    mapTitle
+                                )
+                            }
+                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f).padding(end = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
+                            Icon(Icons.Default.Map, contentDescription = null, tint = MonitorPalette.Amber, modifier = Modifier.size(16.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    "#${file.index}",
-                                    color = MonitorPalette.TextMuted,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                                Text(
-                                    file.fileName,
-                                    color = MonitorPalette.TextPrimary,
-                                    fontSize = 13.sp,
+                                    mapTitle,
+                                    color = Color(0xFFFEF3C7),
+                                    fontSize = 11.5.sp,
                                     fontWeight = FontWeight.Bold,
                                     fontFamily = FontFamily.Monospace,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            }
-                            if (file.isActive) {
-                                MetaTag(
-                                    if (activeLine > 0) "ACTIVE · LN ${fmtNum(activeLine)}" else "ACTIVE",
-                                    MonitorPalette.Emerald
+                                Text(
+                                    buildString {
+                                        append("${fmtNum(mf.mapFramesCount)} map captures")
+                                        if (mf.mapEofTotalLines > 0) append(" · ${fmtNum(mf.mapEofTotalLines)}L")
+                                        if (mf.auditPassed == true) append(" · 100% ✔")
+                                    },
+                                    color = MonitorPalette.Amber,
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace
                                 )
                             }
                         }
-
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            MetaTag(file.typeLabel.ifBlank { file.fileType }, typeColor)
-                            val span = buildString {
-                                if (file.startLine > 0 && file.endLine >= file.startLine) {
-                                    append("Ln ${fmtNum(file.startLine)}–${fmtNum(file.endLine)}")
-                                }
-                                if (file.declaredLines > 0) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append("${fmtNum(file.declaredLines)}L")
-                                }
-                                if (file.declaredBytes > 0) {
-                                    if (isNotEmpty()) append(" · ")
-                                    append(formatBytesCompact(file.declaredBytes))
-                                }
-                            }
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MonitorPalette.Amber, modifier = Modifier.size(13.dp))
                             Text(
-                                span,
-                                color = MonitorPalette.TextSecondary,
-                                fontSize = 10.5.sp,
+                                "View",
+                                color = MonitorPalette.Amber,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
+                    }
 
-                        if (file.filePath.isNotBlank() && file.filePath != file.fileName) {
-                            Text(
-                                file.filePath,
-                                color = MonitorPalette.TextMuted,
-                                fontSize = 10.sp,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                    // 2. Nested Markdown Parts -> Nested Files
+                    for (part in bundle.parts) {
+                        val isPartExpanded = forceExpandParts || part.projectId in expandedParts
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (part.isActiveInSession) MonitorPalette.SurfaceElevated else MonitorPalette.SurfaceInset
+                                )
+                                .border(
+                                    1.dp,
+                                    if (part.isActiveInSession) MonitorPalette.Cyan.copy(alpha = 0.55f) else MonitorPalette.Border,
+                                    RoundedCornerShape(10.dp)
+                                )
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onTogglePart(part.projectId) }
+                                    .padding(horizontal = 9.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPartExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                                        contentDescription = null,
+                                        tint = MonitorPalette.TextSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Text(
+                                                part.partFileName.ifBlank { "Part ${part.partNumber}/${part.totalParts}" },
+                                                color = MonitorPalette.TextPrimary,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = FontFamily.Monospace,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (part.isActiveInSession) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MonitorPalette.Emerald)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            buildString {
+                                                append("Pt ${part.partNumber}/${part.totalParts}")
+                                                append(" · ${part.filesCount}f")
+                                                if (part.targetTotalLines > 0) append(" · ${fmtNum(part.targetTotalLines)}L")
+                                                append(" · ${fmtNum(part.frameCount)} cap")
+                                            },
+                                            color = MonitorPalette.TextSecondary,
+                                            fontSize = 9.5.sp,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
+                                }
+
+                                // Direct 1-tap jump to this part's CoverFlow captures
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(7.dp))
+                                        .background(
+                                            if (part.frameCount > 0) MonitorPalette.Cyan.copy(alpha = 0.16f)
+                                            else MonitorPalette.Surface
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (part.frameCount > 0) MonitorPalette.Cyan.copy(alpha = 0.55f) else MonitorPalette.Border,
+                                            RoundedCornerShape(7.dp)
+                                        )
+                                        .clickable {
+                                            onBrowsePartCaptures(
+                                                part.projectId,
+                                                bundle.bundleId,
+                                                part.partFileName.ifBlank { "Part ${part.partNumber}" },
+                                                null
+                                            )
+                                        }
+                                        .padding(horizontal = 7.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.PhotoLibrary,
+                                        contentDescription = "Browse part captures",
+                                        tint = if (part.frameCount > 0) MonitorPalette.Cyan else MonitorPalette.TextMuted,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                    Text(
+                                        "${part.frameCount}",
+                                        color = if (part.frameCount > 0) MonitorPalette.Cyan else MonitorPalette.TextMuted,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+
+                            // Nested Files inside this Markdown Part
+                            if (isPartExpanded) {
+                                HorizontalDivider(color = MonitorPalette.Border)
+                                if (part.files.isEmpty()) {
+                                    Text(
+                                        "No indexed files in this part yet.",
+                                        color = MonitorPalette.TextMuted,
+                                        fontSize = 10.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                } else {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        for (file in part.files) {
+                                            val typeColor = fileCategoryColor(file.category)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(
+                                                        if (file.isActive) MonitorPalette.EmeraldSoft.copy(alpha = 0.4f)
+                                                        else MonitorPalette.Surface
+                                                    )
+                                                    .border(
+                                                        1.dp,
+                                                        if (file.isActive) MonitorPalette.Emerald else MonitorPalette.Border,
+                                                        RoundedCornerShape(8.dp)
+                                                    )
+                                                    .clickable {
+                                                        // Jump read-only CoverFlow directly to this file's capture line!
+                                                        onBrowsePartCaptures(
+                                                            part.projectId,
+                                                            bundle.bundleId,
+                                                            "${part.partFileName.ifBlank { "Pt ${part.partNumber}" }} · ${file.fileName}",
+                                                            file.startLine.takeIf { it > 0 }
+                                                        )
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        Text(
+                                                            "#${file.index}",
+                                                            color = MonitorPalette.TextMuted,
+                                                            fontSize = 9.5.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontFamily = FontFamily.Monospace
+                                                        )
+                                                        Text(
+                                                            file.fileName,
+                                                            color = MonitorPalette.TextPrimary,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            fontFamily = FontFamily.Monospace,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        MetaTag(file.extension.ifBlank { file.fileType }, typeColor)
+                                                        val span = buildString {
+                                                            if (file.startLine > 0 && file.endLine >= file.startLine) {
+                                                                append("Ln ${fmtNum(file.startLine)}–${fmtNum(file.endLine)}")
+                                                            }
+                                                            if (file.declaredBytes > 0) {
+                                                                if (isNotEmpty()) append(" · ")
+                                                                append(formatBytesCompact(file.declaredBytes))
+                                                            }
+                                                        }
+                                                        if (span.isNotBlank()) {
+                                                            Text(
+                                                                span,
+                                                                color = MonitorPalette.TextSecondary,
+                                                                fontSize = 9.5.sp,
+                                                                fontFamily = FontFamily.Monospace,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                if (file.isActive) {
+                                                    MetaTag(
+                                                        if (activeLine > 0) "LN ${fmtNum(activeLine)}" else "ACTIVE",
+                                                        MonitorPalette.Emerald
+                                                    )
+                                                } else {
+                                                    Icon(
+                                                        Icons.Default.ChevronRight,
+                                                        contentDescription = "Jump to file capture",
+                                                        tint = MonitorPalette.TextMuted,
+                                                        modifier = Modifier.size(15.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1925,7 +2481,7 @@ private fun fileCategoryIcon(category: String): ImageVector = when (category.low
 }
 
 private fun notificationAccent(kind: String): Color = when (kind.lowercase()) {
-    "stall" -> MonitorPalette.Crimson
+    "stall", "pipeline_halted" -> MonitorPalette.Crimson
     "recovered", "issue_resolved", "bundle_complete" -> MonitorPalette.Emerald
     "auto_recovering" -> MonitorPalette.Amber
     else -> MonitorPalette.Sky

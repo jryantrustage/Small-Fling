@@ -1889,6 +1889,13 @@ async def stop_all_dag_groups(
         wait_timeout_s=wait_timeout_s,
     )
     running_after = sess.get_running_groups()
+    state.orchestration_state.update({
+        "user_stopped_pipeline": True,
+        "pipeline_halted_unexpectedly": False,
+        "halted_node_id": None,
+        "halted_group_id": None,
+        "halted_at_iso": None,
+    })
     state.latest_telemetry["status_message"] = reason
     try:
         await state.ws_manager.broadcast({
@@ -4076,7 +4083,7 @@ async def _execute_dag_group_initialize_impl(
                 return {"status": "error", "group": "initialize", "error": err_map_auto}
         total_lines = int(resume_info.get("target_total_lines") or 0)
         if total_lines <= 0:
-            node1_res = await _call_run_single_dag_node("init_end", {"serial": active_serial})
+            node1_res = await _call_run_single_dag_node("init_end", {"serial": active_serial, "internal_pipeline_step": True})
             total_lines = int(node1_res.get("total_lines") or 0)
             state.sync_resume_frontier_state()
         align_res = await align_viewport_for_auto_resume(serial=active_serial, disp_id=disp_id)
@@ -4244,7 +4251,7 @@ async def _execute_dag_group_initialize_impl(
             state.dag_state["current_active_node"] = None
             return {"status": "cancelled", "group": "initialize", "message": "Initialization cancelled because project was deleted."}
 
-        node1_res = await _call_run_single_dag_node("init_end", {"serial": active_serial})
+        node1_res = await _call_run_single_dag_node("init_end", {"serial": active_serial, "internal_pipeline_step": True})
         total_lines = node1_res.get("total_lines", 0)
 
         if _init_target_deleted(project_id):
@@ -4270,7 +4277,7 @@ async def _execute_dag_group_initialize_impl(
             category="SYSTEM", message=f"DAG 1 • Calibrated {total_lines:,} total lines at EOF ✔. Returning to Line 1...", dag="initialize", serial=active_serial
         )
 
-        node2_res = await _call_run_single_dag_node("reset_home", {"serial": active_serial, "skip_env_heal": True})
+        node2_res = await _call_run_single_dag_node("reset_home", {"serial": active_serial, "skip_env_heal": True, "internal_pipeline_step": True})
         if _init_target_deleted(project_id):
             init_group["status"] = "idle"
             init_group["progress"] = None
@@ -4298,12 +4305,21 @@ async def _execute_dag_group_initialize_impl(
             "percent": 100, "stage": f"Project Initialized Successfully! {total_lines:,} total lines calibrated and Line 1 verified ✔", "status": "completed", "total_lines": total_lines, "verified": True
         }
         capture_group["status"] = "idle"
+        capture_group["progress"] = None
+        for _grp_clr in ("part_capture_alignment", "position_navigation"):
+            _g_obj = state.dag_state.get("groups", {}).get(_grp_clr)
+            if isinstance(_g_obj, dict):
+                _g_obj["status"] = "idle"
+                _g_obj["progress"] = None
         state.dag_state["current_active_group"] = "capture_entire_markdown"
         state.dag_state["current_active_node"] = None
-        state.dag_state["nodes"]["frame_acquire"]["status"] = "idle"
-        state.dag_state["nodes"]["frame_acquire"]["is_active"] = False
+        for _g3_rst in ("frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down", "verification_trigger"):
+            _nd_rst = state.dag_state.get("nodes", {}).get(_g3_rst)
+            if isinstance(_nd_rst, dict):
+                _nd_rst.update({"status": "idle", "is_active": False, "error": None})
         state.latest_telemetry["current_top_line"] = 1
-        state.latest_telemetry["current_page"] = 1
+        state.latest_telemetry["current_bottom_line"] = 0
+        state.latest_telemetry["current_page"] = 0
         state.latest_telemetry["target_total_lines"] = total_lines
         state.latest_telemetry["status_message"] = f"DAG Group 'Initialize' complete: {total_lines:,} total lines ready for capture ✔"
 
@@ -5014,6 +5030,12 @@ async def run_decoupled_continuous_part_worker(
     state.orchestration_state["status"] = "RUNNING"
     state.orchestration_state["manual_attention_required"] = False
     state.orchestration_state["halt_reason"] = None
+    state.orchestration_state["pipeline_halted_unexpectedly"] = False
+    state.orchestration_state["user_stopped_pipeline"] = False
+    state.orchestration_state["scan_aborted"] = False
+    state.orchestration_state["halted_node_id"] = None
+    state.orchestration_state["halted_group_id"] = None
+    state.orchestration_state["halted_at_iso"] = None
     state.orchestration_state["loop_started_mono"] = now_start_mono
     state.orchestration_state["loop_started_project_id"] = bound_pid or None
     state.orchestration_state["active_cycle_progress"] = {
@@ -5024,6 +5046,97 @@ async def run_decoupled_continuous_part_worker(
     }
     last_result: Dict[str, Any] = {"status": "idle"}
     was_cancelled = False
+    worker_cancel_gen_g3 = _cur_session().get_cancel_generation("part_capture_alignment")
+    worker_cancel_gen_g2 = _cur_session().get_cancel_generation("part_initialization")
+
+    async def _run_g2_init_with_auto_repair(
+        *,
+        target_pid: str,
+        target_disp_id: int,
+        part_num: int,
+    ) -> Dict[str, Any]:
+        """
+        Runs G2 (`execute_dag_group_initialize`) during part-switch handoffs with automatic
+        self-repair & seamless resume:
+          - If G2 completes cleanly but an internal preemption spuriously flipped
+            `capture_loop_running=False` while the user did NOT click Stop/Abort, silently
+            restores `capture_loop_running=True`, clears stale `"Preempted by Node ..."` errors,
+            and continues directly into G3 capture without halting the DAG flow.
+          - If G2 fails transiently (e.g. preemption/busy/focus hiccup), auto-heals and retries
+            up to 2 times before reporting an unrecoverable halt.
+        """
+        sess_g2 = _cur_session()
+        max_g2_attempts = 3
+        init_res: Dict[str, Any] = {"status": "error", "error": "G2 initialization did not execute"}
+        for g2_try in range(1, max_g2_attempts + 1):
+            if target_pid and (state.is_project_id_deleted(target_pid) or db.get_project(target_pid) is None):
+                return {"status": "cancelled", "group": "initialize", "message": "Project deleted before G2 init"}
+            if (
+                state.orchestration_state.get("user_stopped_pipeline")
+                or state.orchestration_state.get("scan_aborted")
+                or sess_g2.was_cancelled_since(worker_cancel_gen_g3, "part_capture_alignment")
+                or sess_g2.was_cancelled_since(worker_cancel_gen_g2, "part_initialization")
+            ):
+                return {"status": "cancelled", "group": "initialize", "message": "Stopped by user before G2 init"}
+
+            # Clear any stale active/preempted flags on G3 nodes before G2 init runs
+            for _g3n in ("frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down", "verification_trigger"):
+                _nd_g3 = state.dag_state.get("nodes", {}).get(_g3n)
+                if isinstance(_nd_g3, dict) and (_nd_g3.get("is_active") or _nd_g3.get("status") in ("active", "aborted") or "preempted" in str(_nd_g3.get("error") or "").lower()):
+                    _nd_g3.update({"status": "idle", "is_active": False, "error": None})
+
+            init_res = await execute_dag_group_initialize(
+                serial=active_serial,
+                project_id=target_pid or state.get_current_project_id(),
+                force_reset=False,
+            )
+            user_stopped_now = bool(
+                state.orchestration_state.get("user_stopped_pipeline")
+                or state.orchestration_state.get("scan_aborted")
+                or sess_g2.was_cancelled_since(worker_cancel_gen_g3, "part_capture_alignment")
+                or sess_g2.was_cancelled_since(worker_cancel_gen_g2, "part_initialization")
+                or (target_pid and (state.is_project_id_deleted(target_pid) or db.get_project(target_pid) is None))
+            )
+            if user_stopped_now:
+                return {"status": "cancelled", "group": "initialize", "message": "Stopped by user during G2 init"}
+
+            # Self-repair Case 1: G2 succeeded, but something spuriously cleared capture_loop_running!
+            if init_res.get("status") == "success":
+                if not state.capture_loop_running:
+                    state.capture_loop_running = True
+                    for _g3n in ("frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down", "verification_trigger"):
+                        _nd_g3 = state.dag_state.get("nodes", {}).get(_g3n)
+                        if isinstance(_nd_g3, dict):
+                            _nd_g3.update({"status": "idle", "is_active": False, "error": None})
+                    state.record_diagnostics_trace_event(
+                        event_type="LOOP_AUTO_RECOVERED",
+                        node_id="init_end",
+                        reason=f"Part {part_num} G2 init succeeded after transient loop flag drop — auto-restored capture_loop_running",
+                        recovery_action="Cleared stale preemption error and resumed directly into G3 capture",
+                    )
+                return init_res
+
+            # Self-repair Case 2: Transient G2 failure or preemption -> heal & retry automatically!
+            if init_res.get("status") in ("cancelled", "stopped") or init_res.get("lockout_protected"):
+                return init_res
+            if g2_try >= max_g2_attempts:
+                return init_res
+
+            err_g2 = str(init_res.get("error") or init_res.get("message") or "Transient G2 initialization error")
+            state.capture_loop_running = True
+            state.record_diagnostics_trace_event(
+                event_type="LOOP_AUTO_RECOVERY_STARTED",
+                node_id="init_end",
+                reason=f"Part {part_num} G2 init attempt {g2_try}/{max_g2_attempts} failed ({err_g2[:120]}) — auto-repairing",
+                recovery_action="Clearing preemption state, healing viewport, and retrying G2 -> G3 automatically",
+            )
+            if not is_mock_worker:
+                try:
+                    await auto_fix_viewport(active_serial, target_disp_id)
+                except Exception:
+                    pass
+                await asyncio.sleep(0.45)
+        return init_res
 
     async def _run_part_g3_with_auto_resume(
         *,
@@ -5321,14 +5434,23 @@ async def run_decoupled_continuous_part_worker(
                         )
                     )
                     if needs_g2_init:
-                        init_res = await execute_dag_group_initialize(
-                            serial=active_serial,
-                            project_id=eff_part_pid or state.get_current_project_id(),
-                            force_reset=False,
+                        init_res = await _run_g2_init_with_auto_repair(
+                            target_pid=eff_part_pid or state.get_current_project_id() or "",
+                            target_disp_id=disp_id,
+                            part_num=pno,
                         )
                         if init_res.get("status") in ("error", "failed", "cancelled", "busy") or not state.capture_loop_running:
                             last_result = init_res
                             capture_stage_failed = True
+                            if init_res.get("status") not in ("cancelled", "stopped"):
+                                state.orchestration_state["manual_attention_required"] = True
+                                state.orchestration_state["halt_reason"] = (
+                                    init_res.get("error")
+                                    or init_res.get("message")
+                                    or f"G2 initialization halted on Part {pno}"
+                                )
+                                state.orchestration_state["halted_node_id"] = "init_end"
+                                state.orchestration_state["halted_group_id"] = "part_initialization"
                             break
 
                     if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
@@ -5491,13 +5613,22 @@ async def run_decoupled_continuous_part_worker(
                         )
                     )
                     if needs_init_b:
-                        init_res = await execute_dag_group_initialize(
-                            serial=active_serial,
-                            project_id=project_id or state.get_current_project_id(),
-                            force_reset=False,
+                        init_res = await _run_g2_init_with_auto_repair(
+                            target_pid=project_id or state.get_current_project_id() or "",
+                            target_disp_id=disp_id,
+                            part_num=cur_pno_b,
                         )
                         if init_res.get("status") in ("error", "failed", "cancelled", "busy") or not state.capture_loop_running:
                             last_result = init_res
+                            if init_res.get("status") not in ("cancelled", "stopped"):
+                                state.orchestration_state["manual_attention_required"] = True
+                                state.orchestration_state["halt_reason"] = (
+                                    init_res.get("error")
+                                    or init_res.get("message")
+                                    or f"G2 initialization halted on Part {cur_pno_b}"
+                                )
+                                state.orchestration_state["halted_node_id"] = "init_end"
+                                state.orchestration_state["halted_group_id"] = "part_initialization"
                             break
 
                     if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
@@ -5567,11 +5698,73 @@ async def run_decoupled_continuous_part_worker(
             state.capture_loop_running = False
             state.latest_telemetry["is_pacing"] = False
             state.dag_state["current_active_node"] = None
-            if was_cancelled and (not db.get_active_project() or (bound_pid and state.is_project_id_deleted(bound_pid))):
+            user_stopped_fin = bool(
+                was_cancelled
+                or state.orchestration_state.get("user_stopped_pipeline")
+                or state.orchestration_state.get("scan_aborted")
+                or (bound_pid and state.is_project_id_deleted(bound_pid))
+                or not db.get_active_project()
+            )
+            res_status_fin = str((last_result or {}).get("status") or "").lower()
+            unexpected_halt_fin = bool(
+                not user_stopped_fin
+                and (
+                    res_status_fin in ("error", "failed", "busy")
+                    or state.orchestration_state.get("manual_attention_required")
+                    or bool(state.orchestration_state.get("halt_reason"))
+                )
+            )
+            if user_stopped_fin and (not db.get_active_project() or (bound_pid and state.is_project_id_deleted(bound_pid))):
                 state.orchestration_state["status"] = "IDLE"
+            elif unexpected_halt_fin:
+                halt_msg_fin = str(
+                    state.orchestration_state.get("halt_reason")
+                    or (last_result or {}).get("error")
+                    or (last_result or {}).get("message")
+                    or "Capture pipeline halted unexpectedly before completing"
+                )
+                halted_nid_fin = str(
+                    state.orchestration_state.get("halted_node_id")
+                    or next(
+                        (
+                            nid for nid, nd in (state.dag_state.get("nodes") or {}).items()
+                            if isinstance(nd, dict) and (nd.get("status") in ("error", "failed", "aborted") or nd.get("error"))
+                        ),
+                        "frame_acquire",
+                    )
+                )
+                halted_gid_fin = str(state.orchestration_state.get("halted_group_id") or (last_result or {}).get("group") or "part_capture_alignment")
+                state.orchestration_state.update({
+                    "status": "HALTED",
+                    "pipeline_halted_unexpectedly": True,
+                    "manual_attention_required": True,
+                    "halt_reason": halt_msg_fin,
+                    "halted_node_id": halted_nid_fin,
+                    "halted_group_id": halted_gid_fin,
+                    "halted_at_iso": datetime.now().isoformat(),
+                })
+                state.latest_telemetry["status_message"] = f"⛔ PIPELINE HALTED: {halt_msg_fin[:140]}"
+                try:
+                    state.record_diagnostics_trace_event(
+                        event_type="LOOP_STOPPED",
+                        node_id=halted_nid_fin,
+                        reason=f"PIPELINE HALTED: {halt_msg_fin}",
+                    )
+                except Exception:
+                    pass
+                try:
+                    from services import device_monitor_service as _dms_halt
+                    await _dms_halt.notify_pipeline_halted_immediately(
+                        halt_reason=halt_msg_fin,
+                        halted_node_id=halted_nid_fin,
+                        halted_group_id=halted_gid_fin,
+                    )
+                except Exception as _halt_alert_err:
+                    print(f"[DecoupledWorker] Halt alert dispatch note: {_halt_alert_err}")
             await state.ws_manager.broadcast({
                 "type": "capture_loop_status",
                 "running": False,
+                "halted": unexpected_halt_fin,
                 "result": last_result,
                 "dag": state.dag_state,
                 "telemetry": state.latest_telemetry,

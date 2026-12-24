@@ -182,18 +182,33 @@ object MonitorEventStore {
         rootCause: String = "",
         delaySeconds: Int = 0,
         resolutionSummary: String = "",
-        mapSummary: String = ""
+        mapSummary: String = "",
+        actionRequired: String = ""
     ) {
         initialize(context)
         val prev = _lastBroadcastSession.value
         val parsedNums = parseLineProgress(lineLabel, activityHeadline)
+        val isHalted = status.equals("HALTED", ignoreCase = true) ||
+            stallSource.equals("pipeline_halted", ignoreCase = true)
+        val resolvedStatus = when {
+            isHalted -> "HALTED"
+            status.isNotBlank() -> status
+            isStalled -> "STALLED"
+            isRunning -> "RUNNING"
+            else -> "IDLE"
+        }
         val detail = SessionDetail(
             sessionId = sessionId.ifBlank { prev?.sessionId ?: "default" },
             sessionName = sessionName.ifBlank { prev?.sessionName ?: "Primary Session" },
             isDefault = sessionId.isBlank() || sessionId == "default",
-            status = status.ifBlank { if (isStalled) "STALLED" else if (isRunning) "RUNNING" else "IDLE" },
+            status = resolvedStatus,
             isRunning = isRunning,
-            isStalled = isStalled,
+            isStalled = isStalled || isHalted,
+            isHalted = isHalted,
+            severity = if (isHalted) "critical" else if (isStalled) "error" else "normal",
+            haltedNodeLabel = if (isHalted) dagNode.ifBlank { prev?.haltedNodeLabel ?: "" } else "",
+            haltError = if (isHalted) rootCause.ifBlank { stallReason } else "",
+            haltActionRequired = if (isHalted) actionRequired else "",
             projectName = projectName.ifBlank { prev?.projectName ?: "Small-Fling" },
             partLabel = partLabel.ifBlank { prev?.partLabel ?: "" },
             lineLabel = lineLabel.ifBlank { prev?.lineLabel ?: "" },
@@ -205,6 +220,7 @@ object MonitorEventStore {
             mapSummary = mapSummary.ifBlank { prev?.mapSummary ?: "" },
             activity = ActivitySnapshot(
                 kind = when {
+                    isHalted -> "HALTED"
                     activityHeadline.contains("Map", ignoreCase = true) -> "MAP_CAPTURE"
                     dagNode.contains("OCR", ignoreCase = true) -> "PART_OCR"
                     isRunning -> "PART_CAPTURE"
@@ -212,6 +228,7 @@ object MonitorEventStore {
                     else -> "IDLE"
                 },
                 label = when {
+                    isHalted -> "PIPELINE HALTED"
                     activityHeadline.contains("Map", ignoreCase = true) -> "Map Image Capture"
                     dagNode.contains("OCR", ignoreCase = true) -> "Batch OCR Scan"
                     isRunning -> "Live Pipeline"
@@ -293,6 +310,8 @@ object MonitorEventStore {
                     put("message", n.message)
                     put("rootCause", n.rootCause)
                     put("resolutionSummary", n.resolutionSummary)
+                    put("severity", n.severity)
+                    put("actionRequired", n.actionRequired)
                     put("sessionId", n.sessionId)
                     put("sessionName", n.sessionName)
                     put("projectName", n.projectName)
@@ -326,6 +345,8 @@ object MonitorEventStore {
                 message = o.optString("message", ""),
                 rootCause = o.optString("rootCause", ""),
                 resolutionSummary = o.optString("resolutionSummary", ""),
+                severity = o.optString("severity", "normal"),
+                actionRequired = o.optString("actionRequired", ""),
                 sessionId = o.optString("sessionId", "default"),
                 sessionName = o.optString("sessionName", "Primary Session"),
                 projectName = o.optString("projectName", ""),
@@ -350,6 +371,11 @@ object MonitorEventStore {
         put("status", d.status)
         put("isRunning", d.isRunning)
         put("isStalled", d.isStalled)
+        put("isHalted", d.isHalted)
+        put("severity", d.severity)
+        put("haltedNodeLabel", d.haltedNodeLabel)
+        put("haltError", d.haltError)
+        put("haltActionRequired", d.haltActionRequired)
         put("projectName", d.projectName)
         put("partLabel", d.partLabel)
         put("lineLabel", d.lineLabel)
@@ -380,6 +406,11 @@ object MonitorEventStore {
             status = o.optString("status", "IDLE"),
             isRunning = o.optBoolean("isRunning", false),
             isStalled = o.optBoolean("isStalled", false),
+            isHalted = o.optBoolean("isHalted", false) || o.optString("status", "").equals("HALTED", ignoreCase = true),
+            severity = o.optString("severity", "normal"),
+            haltedNodeLabel = o.optString("haltedNodeLabel", ""),
+            haltError = o.optString("haltError", ""),
+            haltActionRequired = o.optString("haltActionRequired", ""),
             projectName = o.optString("projectName", ""),
             partLabel = o.optString("partLabel", ""),
             lineLabel = o.optString("lineLabel", ""),

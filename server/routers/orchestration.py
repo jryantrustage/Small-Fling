@@ -368,15 +368,21 @@ async def delete_dag_edge(edge_id: str):
     state.dag_state["edges"] = [e for e in state.dag_state.get("edges", []) if e.get("id") != edge_id]
     await state.ws_manager.broadcast({"type": "dag_updated", "dag": state.dag_state})
     return {"status": "success", "removed": edge_id}
-async def abort_running_node(target_node_id: Optional[str] = None, reason: str = "Operation aborted") -> Optional[str]:
+async def abort_running_node(
+    target_node_id: Optional[str] = None,
+    reason: str = "Operation aborted",
+    *,
+    stop_pipeline: bool = True,
+) -> Optional[str]:
     global _current_running_node_task, _current_running_node_id, capture_loop_task
     aborted_node, curr_task = None, asyncio.current_task()
-    cancel_full_pipeline_if_running()
-    if getattr(state, "capture_loop_running", False):
-        state.capture_loop_running = False
-        state.latest_telemetry["is_pacing"] = False
-        if capture_loop_task and capture_loop_task is not curr_task and not capture_loop_task.done():
-            capture_loop_task.cancel()
+    if stop_pipeline:
+        cancel_full_pipeline_if_running()
+        if getattr(state, "capture_loop_running", False):
+            state.capture_loop_running = False
+            state.latest_telemetry["is_pacing"] = False
+            if capture_loop_task and capture_loop_task is not curr_task and not capture_loop_task.done():
+                capture_loop_task.cancel()
     task_to_cancel = _current_running_node_task
     if task_to_cancel and task_to_cancel is not curr_task and not task_to_cancel.done():
         running_id = _current_running_node_id
@@ -390,12 +396,17 @@ async def abort_running_node(target_node_id: Optional[str] = None, reason: str =
             _current_running_node_task = _current_running_node_id = None
     now_str = datetime.now().strftime("%H:%M:%S")
     for nid, nval in state.dag_state.get("nodes", {}).items():
+        if target_node_id is not None and nid != target_node_id:
+            continue
         if nval.get("status") == "active" or nval.get("is_active"):
-            nval.update({"status": "aborted", "is_active": False, "error": reason, "finished_at": now_str})
+            if stop_pipeline:
+                nval.update({"status": "aborted", "is_active": False, "error": reason, "finished_at": now_str})
+            else:
+                nval.update({"status": "completed", "is_active": False, "finished_at": now_str})
             aborted_node = aborted_node or nid
     if state.dag_state.get("current_active_node") == aborted_node:
         state.dag_state["current_active_node"] = None
-    if aborted_node:
+    if aborted_node and stop_pipeline:
         await state.ws_manager.broadcast({"type": "dag_node_aborted", "node_id": aborted_node, "reason": reason, "dag": state.dag_state, "telemetry": state.latest_telemetry})
     return aborted_node
 @router.post("/api/dag/auto-heal")
@@ -440,6 +451,16 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
     global _current_running_node_task, _current_running_node_id
     curr_task = asyncio.current_task()
     allow_concurrent = bool(payload.get("allow_concurrent") or payload.get("pipelined") or payload.get("fast_loop"))
+    # Detect when this node is invoked internally by an active pipeline/part-switch flow
+    # (e.g. G2 `init_end` / `reset_home` called during Part 1 -> Part 2 inside `capture_loop_task`).
+    # Internal pipeline handoffs MUST NEVER kill `capture_loop_running` or stamp stale upstream nodes
+    # with `"Preempted by Node init_end"`.
+    is_internal_step = bool(
+        payload.get("internal_pipeline_step")
+        or allow_concurrent
+        or (capture_loop_task is not None and curr_task is capture_loop_task)
+        or getattr(state, "capture_loop_running", False)
+    )
     if (
         not allow_concurrent
         and not payload.get("force_preempt")
@@ -459,14 +480,21 @@ async def run_single_dag_node(node_id: str, payload: Optional[Dict[str, Any]] = 
             },
         )
     if not allow_concurrent and _current_running_node_task and _current_running_node_task is not curr_task and not _current_running_node_task.done():
-        await abort_running_node(reason=f"Operation aborted: Preempted by Node {target_key}")
+        await abort_running_node(
+            reason=f"Operation aborted: Preempted by Node {target_key}",
+            stop_pipeline=not is_internal_step,
+        )
     if not allow_concurrent:
         for k, v in state.dag_state.get("nodes", {}).items():
             if k != target_key:
                 v["is_active"] = False
                 if v.get("status") == "active":
-                    v["status"] = "aborted"
-                    v["error"] = f"Preempted by Node {target_key}"
+                    if is_internal_step:
+                        v["status"] = "completed"
+                        v["error"] = None
+                    else:
+                        v["status"] = "aborted"
+                        v["error"] = f"Preempted by Node {target_key}"
     start_time, t_start = datetime.now(), time.perf_counter()
     started_at_str = start_time.strftime("%H:%M:%S")
     node.update({"started_at": started_at_str, "started_at_iso": start_time.isoformat(), "finished_at": None, "duration_ms": None, "is_active": True, "status": "active", "error": None, "dag_context": None, "trace_insights": None})
@@ -538,6 +566,24 @@ async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
         state.headless_mode = state.dag_state["headless_mode"] = bool(payload["headless_mode"])
     if getattr(state, "capture_loop_running", False):
         return {"status": "already_running", "message": "Capture loop is already running", "diagnosis": state.get_loop_diagnosis()}
+    # Clear any prior halt / user-stop markers and stale preemption node errors before starting/resuming
+    state.orchestration_state.update({
+        "pipeline_halted_unexpectedly": False,
+        "user_stopped_pipeline": False,
+        "scan_aborted": False,
+        "manual_attention_required": False,
+        "halt_reason": None,
+        "halted_node_id": None,
+        "halted_group_id": None,
+        "halted_at_iso": None,
+    })
+    for _nid_clr in ("init_end", "reset_home", "frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down", "verification_trigger"):
+        _nd_clr = state.dag_state.get("nodes", {}).get(_nid_clr)
+        if isinstance(_nd_clr, dict) and (
+            _nd_clr.get("status") in ("error", "aborted", "failed")
+            or "preempted" in str(_nd_clr.get("error") or "").lower()
+        ):
+            _nd_clr.update({"status": "idle", "is_active": False, "error": None})
     sess = session_manager.get_current_session()
 
     # If the session has NO active project (e.g., new session or after Abort Scan), OR if the user

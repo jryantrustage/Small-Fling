@@ -80,6 +80,135 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     fun selectTab(tab: MonitorTab) {
         _uiState.update { it.copy(activeTab = tab) }
         reconcileCapturesPolling()
+        if (tab == MonitorTab.MAP_FILES || (tab == MonitorTab.CAPTURES && _uiState.value.projectsTree.bundles.isEmpty())) {
+            refreshProjectsTree(silent = _uiState.value.projectsTree.bundles.isNotEmpty())
+        }
+    }
+
+    fun refreshProjectsTree(silent: Boolean = false) {
+        viewModelScope.launch {
+            if (!silent) {
+                _uiState.update { it.copy(isLoadingProjectsTree = true, projectsTreeError = null) }
+            }
+            val targetSid = _uiState.value.requestedSessionId ?: _uiState.value.selectedSessionId
+            val res = api.fetchProjectsTree(targetSid)
+            res.onSuccess { fetched ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingProjectsTree = false,
+                        projectsTreeError = null,
+                        projectsTree = fetched.snapshot
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingProjectsTree = false,
+                        projectsTreeError = err.message ?: "Unable to load projects tree"
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Strictly READ-ONLY browse of `_map.md` captures for any bundle.
+     * Never alters the Web UI session or active capture/OCR process.
+     */
+    fun browseMapCaptures(bundleId: String, mapFileName: String, label: String = "") {
+        val nextTarget = CaptureBrowseTarget(
+            source = "map",
+            bundleId = bundleId.trim(),
+            mapFileName = mapFileName.trim(),
+            label = label.ifBlank { mapFileName.ifBlank { "_map.md" } }
+        )
+        _uiState.update {
+            it.copy(
+                activeTab = MonitorTab.CAPTURES,
+                captureTarget = nextTarget,
+                capturesError = null
+            )
+        }
+        reconcileCapturesPolling()
+        viewModelScope.launch { fetchCapturesOnce(showSpinner = true, bumpFocus = true) }
+    }
+
+    /**
+     * Strictly READ-ONLY browse of any markdown part's captures (optionally jumping straight to
+     * a specific file's `anchorLine`). Never alters the Web UI session or capture/OCR process.
+     */
+    fun browsePartCaptures(
+        projectId: String,
+        bundleId: String = "",
+        label: String = "",
+        anchorLine: Int? = null
+    ) {
+        val nextTarget = CaptureBrowseTarget(
+            source = "part",
+            projectId = projectId.trim(),
+            bundleId = bundleId.trim(),
+            label = label,
+            anchorLine = anchorLine?.takeIf { it > 0 }
+        )
+        _uiState.update {
+            it.copy(
+                activeTab = MonitorTab.CAPTURES,
+                captureTarget = nextTarget,
+                capturesError = null
+            )
+        }
+        reconcileCapturesPolling()
+        viewModelScope.launch { fetchCapturesOnce(showSpinner = true, bumpFocus = true) }
+    }
+
+    /** Returns Captures view to live auto-following of the selected session (still read-only). */
+    fun followLiveSessionCaptures() {
+        _uiState.update {
+            it.copy(
+                captureTarget = CaptureBrowseTarget(source = "auto"),
+                capturesError = null
+            )
+        }
+        reconcileCapturesPolling()
+        viewModelScope.launch { fetchCapturesOnce(showSpinner = true, bumpFocus = true) }
+    }
+
+    /**
+     * Jumps the CoverFlow window to any newest-first index from the interactive Mini-Map.
+     * Only fetches from backend if the chosen capture is outside the currently loaded 36-frame window.
+     */
+    fun jumpCaptureToMiniMapIndex(newestIndex: Int) {
+        val snap = _uiState.value.recentCaptures
+        val total = snap.totalFramesCount
+        if (total <= 0) return
+        val clamped = newestIndex.coerceIn(0, total - 1)
+        val winStart = snap.windowOffset
+        val winEnd = winStart + snap.frames.size
+        if (clamped in winStart until winEnd) {
+            _uiState.update {
+                it.copy(
+                    recentCaptures = it.recentCaptures.copy(focusIndexInWindow = clamped - winStart),
+                    captureFocusNonce = System.nanoTime()
+                )
+            }
+            return
+        }
+        val curT = _uiState.value.captureTarget
+        val effSource = if (curT.source == "auto") snap.source.ifBlank { "part" } else curT.source
+        val targetOffset = (clamped - 18).coerceIn(0, (total - 36).coerceAtLeast(0))
+        val nextTarget = curT.copy(
+            source = effSource,
+            projectId = curT.projectId.ifBlank { snap.projectId },
+            bundleId = curT.bundleId.ifBlank { snap.bundleId },
+            mapFileName = curT.mapFileName.ifBlank { snap.mapFileName },
+            anchorLine = null,
+            offset = targetOffset
+        )
+        _uiState.update { it.copy(captureTarget = nextTarget) }
+        reconcileCapturesPolling()
+        viewModelScope.launch {
+            fetchCapturesOnce(showSpinner = false, bumpFocus = true, requestedNewestIndex = clamped)
+        }
     }
 
     fun setAppInForeground(inForeground: Boolean) {
@@ -103,7 +232,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     private fun reconcileCapturesPolling() {
         val shouldPoll = _uiState.value.activeTab == MonitorTab.CAPTURES &&
             isAppInForeground &&
-            !_uiState.value.capturesPollPaused
+            !_uiState.value.capturesPollPaused &&
+            _uiState.value.captureTarget.isLiveAuto
 
         if (!shouldPoll) {
             capturesPollJob?.cancel()
@@ -116,7 +246,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(capturesPollingActive = true) }
         capturesPollJob = viewModelScope.launch {
             while (isActive) {
-                fetchCapturesOnce(showSpinner = _uiState.value.recentCaptures.frames.isEmpty())
+                fetchCapturesOnce(showSpinner = _uiState.value.recentCaptures.frames.isEmpty(), bumpFocus = false)
                 delay(CAPTURES_POLL_INTERVAL_MS)
             }
         }
@@ -124,25 +254,48 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshCapturesNow() {
         viewModelScope.launch {
-            fetchCapturesOnce(showSpinner = true)
+            fetchCapturesOnce(showSpinner = true, bumpFocus = false)
         }
     }
 
-    private suspend fun fetchCapturesOnce(showSpinner: Boolean) {
+    private suspend fun fetchCapturesOnce(
+        showSpinner: Boolean,
+        bumpFocus: Boolean = false,
+        requestedNewestIndex: Int? = null
+    ) {
         if (showSpinner) {
             _uiState.update { it.copy(isLoadingCaptures = true) }
         }
-        val targetSid = _uiState.value.requestedSessionId ?: _uiState.value.selectedSessionId
-        val result = api.fetchRecentCaptures(targetSid, limit = 30)
+        val curState = _uiState.value
+        val targetSid = curState.requestedSessionId ?: curState.selectedSessionId
+        val fallbackBid = curState.selectedSession.bundleId
+            .ifBlank { curState.selectedSession.mapInfo.bundleId }
+            .ifBlank { curState.projectsTree.bundles.firstOrNull { it.isActiveInSession }?.bundleId.orEmpty() }
+        val fallbackMfn = curState.selectedSession.mapInfo.mapFileName
+        val result = api.fetchRecentCaptures(
+            targetSessionId = targetSid,
+            target = curState.captureTarget,
+            limit = 36,
+            fallbackBundleId = fallbackBid,
+            fallbackMapFileName = fallbackMfn
+        )
         result.onSuccess { fetched ->
             val timeLabel = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+            val rawSnap = fetched.snapshot
+            val adjustedSnap = if (requestedNewestIndex != null && rawSnap.frames.isNotEmpty()) {
+                val idxInWin = (requestedNewestIndex - rawSnap.windowOffset).coerceIn(0, rawSnap.frames.lastIndex)
+                rawSnap.copy(focusIndexInWindow = idxInWin)
+            } else {
+                rawSnap
+            }
             _uiState.update { cur ->
                 cur.copy(
                     isLoadingCaptures = false,
                     capturesError = null,
                     capturesLastSyncLabel = timeLabel,
                     capturesBaseUrl = fetched.baseUrl,
-                    recentCaptures = fetched.snapshot
+                    recentCaptures = adjustedSnap,
+                    captureFocusNonce = if (bumpFocus) System.nanoTime() else cur.captureFocusNonce
                 )
             }
         }.onFailure { err ->
@@ -174,13 +327,17 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             it.copy(
                 requestedSessionId = cleaned,
                 isSwitchingSession = true,
+                captureTarget = CaptureBrowseTarget(source = "auto"),
                 recentCaptures = RecentCapturesSnapshot(sessionId = cleaned)
             )
         }
+        reconcileCapturesPolling()
         viewModelScope.launch {
             refreshNow(silent = false)
             if (_uiState.value.activeTab == MonitorTab.CAPTURES) {
-                fetchCapturesOnce(showSpinner = true)
+                fetchCapturesOnce(showSpinner = true, bumpFocus = true)
+            } else if (_uiState.value.activeTab == MonitorTab.MAP_FILES) {
+                refreshProjectsTree(silent = false)
             }
             _uiState.update { it.copy(isSwitchingSession = false) }
         }
@@ -224,6 +381,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                         activeSessionCount = snap.activeSessionCount,
                         runningSessionCount = snap.runningSessionCount,
                         stalledSessionCount = snap.stalledSessionCount,
+                        haltedSessionCount = snap.haltedSessionCount,
                         selectedSessionId = snap.selectedSessionId,
                         requestedSessionId = snap.selectedSessionId,
                         sessions = snap.sessions,
@@ -285,6 +443,10 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             status = detail.status,
             isRunning = detail.isRunning,
             isStalled = detail.isStalled,
+            isHalted = detail.isHalted || detail.status.equals("HALTED", ignoreCase = true),
+            severity = detail.severity,
+            haltedNodeLabel = detail.haltedNodeLabel,
+            haltError = detail.haltError,
             projectName = detail.projectName,
             partLabel = detail.partLabel,
             activityKind = detail.activity.kind,
@@ -303,6 +465,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                 activeSessionCount = maxOf(1, cur.activeSessionCount),
                 runningSessionCount = if (detail.isRunning) 1 else 0,
                 stalledSessionCount = if (detail.isStalled) 1 else 0,
+                haltedSessionCount = if (detail.isHalted || detail.status.equals("HALTED", ignoreCase = true)) 1 else 0,
                 selectedSessionId = detail.sessionId,
                 sessions = listOf(card),
                 selectedSession = detail
@@ -396,19 +559,25 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         val activeSessionCount: Int = 0,
         val runningSessionCount: Int = 0,
         val stalledSessionCount: Int = 0,
+        val haltedSessionCount: Int = 0,
         val requestedSessionId: String? = null,
         val selectedSessionId: String = "default",
         val sessions: List<SessionSummary> = emptyList(),
         val selectedSession: SessionDetail = SessionDetail(),
         val notifications: List<NotificationRecord> = emptyList(),
-        // Strictly on-demand Image Captures state (only populated/polled while Captures tab is open)
+        // Strictly on-demand Image Captures & Read-Only Projects Tree state
         val capturesPollingActive: Boolean = false,
         val capturesPollPaused: Boolean = false,
         val isLoadingCaptures: Boolean = false,
         val capturesError: String? = null,
         val capturesLastSyncLabel: String = "",
         val capturesBaseUrl: String = "",
-        val recentCaptures: RecentCapturesSnapshot = RecentCapturesSnapshot()
+        val captureTarget: CaptureBrowseTarget = CaptureBrowseTarget(),
+        val captureFocusNonce: Long = 0L,
+        val recentCaptures: RecentCapturesSnapshot = RecentCapturesSnapshot(),
+        val isLoadingProjectsTree: Boolean = false,
+        val projectsTreeError: String? = null,
+        val projectsTree: ProjectsTreeSnapshot = ProjectsTreeSnapshot()
     )
 
     companion object {

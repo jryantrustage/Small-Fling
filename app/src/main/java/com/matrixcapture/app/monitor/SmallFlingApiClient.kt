@@ -41,6 +41,11 @@ class SmallFlingApiClient {
         val baseUrl: String
     )
 
+    data class ProjectsTreeFetchResult(
+        val snapshot: ProjectsTreeSnapshot,
+        val baseUrl: String
+    )
+
     suspend fun fetchMobileDashboard(targetSessionId: String?): Result<DashboardFetchResult> = withContext(Dispatchers.IO) {
         val candidates = buildOrderedCandidates()
         var lastError: Exception = IOException("No reachable Small-Fling server")
@@ -98,24 +103,20 @@ class SmallFlingApiClient {
     }
 
     /**
-     * Fetches the most recent captured frames (newest-first) strictly on demand.
-     * Uses lightweight `/api/monitor/recent-captures` and gracefully falls back on HTTP 404
-     * to `/api/frames?include_boxes=false` with identical client-side line-number + word-wrap
-     * text-capture integrity diagnostics so it works even before a backend restart.
+     * Fetches the strictly read-only nested Projects -> (`_map.md` + Markdown Parts) -> Files tree.
+     * Falls back cleanly to `/api/projects` + `/api/projects/bundle-maps` when the desktop backend
+     * has not yet restarted.
      */
-    suspend fun fetchRecentCaptures(
-        targetSessionId: String?,
-        limit: Int = 30
-    ): Result<CapturesFetchResult> = withContext(Dispatchers.IO) {
-        val effLimit = limit.coerceIn(1, 60)
+    suspend fun fetchProjectsTree(
+        targetSessionId: String?
+    ): Result<ProjectsTreeFetchResult> = withContext(Dispatchers.IO) {
         val effSid = targetSessionId?.trim().takeIf { !it.isNullOrBlank() } ?: "default"
         val candidates = buildOrderedCandidates()
         var lastError: Exception = IOException("No reachable Small Fling server")
 
         for (base in candidates) {
             try {
-                val url = "$base/api/monitor/recent-captures?target_session_id=" +
-                    "${URLEncoder.encode(effSid, "UTF-8")}&limit=$effLimit"
+                val url = "$base/api/monitor/projects-tree?target_session_id=${URLEncoder.encode(effSid, "UTF-8")}"
                 val req = Request.Builder()
                     .url(url)
                     .header("X-Small-Fling-Session", effSid)
@@ -124,7 +125,96 @@ class SmallFlingApiClient {
 
                 httpClient.newCall(req).execute().use { resp ->
                     if (resp.code == 404) {
-                        val fallback = fetchLegacyFramesFallback(base, effSid, effLimit)
+                        val fallback = fetchLegacyProjectsTreeFallback(base, effSid)
+                        if (fallback != null) {
+                            activeBaseUrl = base
+                            return@withContext Result.success(ProjectsTreeFetchResult(fallback, base))
+                        }
+                        lastError = IOException("HTTP 404 from $base")
+                        return@use
+                    }
+                    if (!resp.isSuccessful) {
+                        lastError = IOException("HTTP ${resp.code} from $base")
+                        return@use
+                    }
+                    val body = resp.body?.string().orEmpty()
+                    if (body.isBlank()) {
+                        lastError = IOException("Empty projects-tree response from $base")
+                        return@use
+                    }
+                    val parsed = parseProjectsTreeSnapshot(body)
+                    activeBaseUrl = base
+                    return@withContext Result.success(ProjectsTreeFetchResult(parsed, base))
+                }
+            } catch (ex: Exception) {
+                lastError = ex
+            }
+        }
+        Result.failure(lastError)
+    }
+
+    /**
+     * Fetches captured frames (newest-first) + full Mini-Map strictly on demand and read-only.
+     * Supports `_map.md` captures, arbitrary markdown part captures, file anchor-line jumps,
+     * and Mini-Map window offsets without EVER altering the Web UI session state.
+     */
+    suspend fun fetchRecentCaptures(
+        targetSessionId: String?,
+        target: CaptureBrowseTarget = CaptureBrowseTarget(),
+        limit: Int = 36,
+        fallbackBundleId: String = "",
+        fallbackMapFileName: String = ""
+    ): Result<CapturesFetchResult> = withContext(Dispatchers.IO) {
+        val effLimit = limit.coerceIn(1, 80)
+        val effSid = targetSessionId?.trim().takeIf { !it.isNullOrBlank() } ?: "default"
+        val candidates = buildOrderedCandidates()
+        var lastError: Exception = IOException("No reachable Small Fling server")
+
+        val queryParams = buildString {
+            append("?target_session_id=").append(URLEncoder.encode(effSid, "UTF-8"))
+            append("&limit=").append(effLimit)
+            if (target.offset > 0) append("&offset=").append(target.offset)
+            if (target.source.isNotBlank() && target.source != "auto") {
+                append("&source=").append(URLEncoder.encode(target.source, "UTF-8"))
+            }
+            if (target.projectId.isNotBlank()) {
+                append("&project_id=").append(URLEncoder.encode(target.projectId, "UTF-8"))
+            }
+            if (target.bundleId.isNotBlank()) {
+                append("&bundle_id=").append(URLEncoder.encode(target.bundleId, "UTF-8"))
+            }
+            if (target.mapFileName.isNotBlank()) {
+                append("&map_file_name=").append(URLEncoder.encode(target.mapFileName, "UTF-8"))
+            }
+            if (target.anchorLine != null && target.anchorLine > 0) {
+                append("&anchor_line=").append(target.anchorLine)
+            }
+        }
+
+        for (base in candidates) {
+            try {
+                val url = "$base/api/monitor/recent-captures$queryParams"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("X-Small-Fling-Session", effSid)
+                    .get()
+                    .build()
+
+                httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 404) {
+                        val fallback = if (target.source == "map") {
+                            fetchLegacyMapFramesFallback(
+                                base = base,
+                                sessionId = effSid,
+                                bundleId = target.bundleId.ifBlank { fallbackBundleId },
+                                mapFileName = target.mapFileName.ifBlank { fallbackMapFileName },
+                                limit = effLimit,
+                                offset = target.offset,
+                                anchorLine = target.anchorLine
+                            )
+                        } else {
+                            fetchLegacyFramesFallback(base, effSid, effLimit)
+                        }
                         if (fallback != null) {
                             activeBaseUrl = base
                             return@withContext Result.success(CapturesFetchResult(fallback, base))
@@ -142,6 +232,29 @@ class SmallFlingApiClient {
                         return@use
                     }
                     val parsed = parseRecentCapturesSnapshot(body)
+                    // Compatibility rescue when running against an older backend process that
+                    // ignores `source=map` / returns 0 frames while `_map.md` frames exist!
+                    val effectiveBid = target.bundleId.ifBlank { parsed.bundleId }.ifBlank { fallbackBundleId }
+                    val effectiveMfn = target.mapFileName.ifBlank { parsed.mapFileName }.ifBlank { fallbackMapFileName }
+                    val needsMapFallback = (
+                        (target.source == "map" && !parsed.isMapCaptures) ||
+                            (parsed.frames.isEmpty() && target.source != "part" && effectiveBid.isNotBlank())
+                        )
+                    if (needsMapFallback && effectiveBid.isNotBlank()) {
+                        val mapSnap = fetchLegacyMapFramesFallback(
+                            base = base,
+                            sessionId = effSid,
+                            bundleId = effectiveBid,
+                            mapFileName = effectiveMfn,
+                            limit = effLimit,
+                            offset = target.offset,
+                            anchorLine = target.anchorLine
+                        )
+                        if (mapSnap != null && mapSnap.frames.isNotEmpty()) {
+                            activeBaseUrl = base
+                            return@withContext Result.success(CapturesFetchResult(mapSnap, base))
+                        }
+                    }
                     activeBaseUrl = base
                     return@withContext Result.success(CapturesFetchResult(parsed, base))
                 }
@@ -302,15 +415,28 @@ class SmallFlingApiClient {
         val curLn = ev.optInt("current_bottom_line", ev.optInt("frontier_line", 0))
         val totLn = ev.optInt("target_total_lines", 0)
 
+        val statusVal = ev.optString("status", selSummary?.status ?: "IDLE")
+        val isHaltedLegacy = ev.optBoolean("pipeline_halted", false) ||
+            ev.optBoolean("is_halted", false) ||
+            statusVal.equals("HALTED", ignoreCase = true) ||
+            statusVal.equals("ERROR", ignoreCase = true) ||
+            ev.optString("stall_source", "").equals("pipeline_halted", ignoreCase = true)
+
         val detail = SessionDetail(
             sessionId = chosenSid,
             sessionName = selSummary?.name ?: "Primary Session",
             isDefault = selSummary?.isDefault ?: (chosenSid == "default"),
             wsConnections = selSummary?.wsConnections ?: 0,
             runningGroupCodes = selSummary?.runningGroupCodes ?: emptyList(),
-            status = ev.optString("status", selSummary?.status ?: "IDLE"),
+            status = if (isHaltedLegacy) "HALTED" else statusVal,
             isRunning = ev.optBoolean("is_running", selSummary?.isRunning ?: false),
-            isStalled = ev.optBoolean("stall_detected", false),
+            isStalled = ev.optBoolean("stall_detected", false) || isHaltedLegacy,
+            isHalted = isHaltedLegacy,
+            severity = ev.optString("severity", if (isHaltedLegacy) "critical" else "normal"),
+            haltedNodeId = ev.optString("halted_node_id", ""),
+            haltedNodeLabel = ev.optString("halted_node_label", ev.optString("active_node_label", "")),
+            haltError = ev.optString("halt_error", ev.optString("root_cause", "")),
+            haltActionRequired = ev.optString("halt_action_required", ""),
             projectId = ev.optString("project_id", selSummary?.projectId ?: ""),
             projectName = ev.optString("project_name", selSummary?.projectName ?: ""),
             partNumber = ev.optInt("part_number", 1),
@@ -400,6 +526,10 @@ class SmallFlingApiClient {
                 status = o.optString("status", "IDLE"),
                 isRunning = o.optBoolean("is_running", false),
                 isStalled = o.optBoolean("is_stalled", false),
+                isHalted = o.optBoolean("is_halted", false) || o.optString("status", "").equals("HALTED", ignoreCase = true),
+                severity = o.optString("severity", "normal"),
+                haltedNodeLabel = o.optString("halted_node_label", ""),
+                haltError = o.optString("halt_error", ""),
                 projectId = o.optString("project_id", ""),
                 projectName = o.optString("project_name", ""),
                 partLabel = o.optString("part_label", ""),
@@ -441,6 +571,8 @@ class SmallFlingApiClient {
                 message = msg,
                 rootCause = o.optString("root_cause", ""),
                 resolutionSummary = o.optString("resolution_summary", ""),
+                severity = o.optString("severity", if (kind == "pipeline_halted") "critical" else "normal"),
+                actionRequired = o.optString("action_required", ""),
                 sessionId = o.optString("session_id", "default"),
                 sessionName = o.optString("session_name", "Primary Session"),
                 projectName = o.optString("project_name", ""),
@@ -467,6 +599,7 @@ class SmallFlingApiClient {
             activeSessionCount = root.optInt("active_session_count", sessions.size),
             runningSessionCount = root.optInt("running_session_count", sessions.count { it.isRunning }),
             stalledSessionCount = root.optInt("stalled_session_count", sessions.count { it.isStalled }),
+            haltedSessionCount = root.optInt("halted_session_count", sessions.count { it.isHalted }),
             selectedSessionId = root.optString("selected_session_id", selectedSession.sessionId),
             sessions = sessions,
             selectedSession = selectedSession,
@@ -528,7 +661,14 @@ class SmallFlingApiClient {
             status = o.optString("status", "IDLE"),
             isRunning = o.optBoolean("is_running", false),
             isStalled = o.optBoolean("is_stalled", false),
+            isHalted = o.optBoolean("is_halted", false) || o.optString("status", "").equals("HALTED", ignoreCase = true),
+            severity = o.optString("severity", "normal"),
+            haltedNodeId = o.optString("halted_node_id", ""),
+            haltedNodeLabel = o.optString("halted_node_label", ""),
+            haltError = o.optString("halt_error", ""),
+            haltActionRequired = o.optString("halt_action_required", ""),
             projectId = o.optString("project_id", ""),
+            bundleId = o.optString("bundle_id", mapObj.optString("bundle_id", "")),
             projectName = o.optString("project_name", ""),
             partNumber = o.optInt("part_number", 1),
             totalParts = o.optInt("total_parts", 1),
@@ -581,6 +721,7 @@ class SmallFlingApiClient {
                 matchSource = falObj.optString("match_source", "none")
             ),
             mapInfo = MapMetadataInfo(
+                bundleId = mapObj.optString("bundle_id", o.optString("bundle_id", "")),
                 mapFileName = mapObj.optString("map_file_name", ""),
                 mapEofTotalLines = mapObj.optInt("map_eof_total_lines", 0),
                 mapFramesCaptured = mapObj.optInt("map_frames_captured", 0),
@@ -627,9 +768,277 @@ class SmallFlingApiClient {
         )
     }
 
+    private fun parseProjectsTreeSnapshot(raw: String): ProjectsTreeSnapshot {
+        val root = JSONObject(raw)
+        val bArr = root.optJSONArray("bundles") ?: JSONArray()
+        val bundles = (0 until bArr.length()).mapNotNull { bi ->
+            val bo = bArr.optJSONObject(bi) ?: return@mapNotNull null
+            val mfObj = bo.optJSONObject("map_file")
+            val auditPassed = if (mfObj != null && mfObj.has("audit_passed") && !mfObj.isNull("audit_passed")) {
+                mfObj.optBoolean("audit_passed")
+            } else null
+            val mapNode = ProjectMapNode(
+                bundleId = mfObj?.optString("bundle_id", bo.optString("bundle_id", "")).orEmpty(),
+                bundleName = mfObj?.optString("bundle_name", bo.optString("bundle_name", "")).orEmpty(),
+                mapFileName = mfObj?.optString("map_file_name", "").orEmpty(),
+                mapFramesCount = mfObj?.optInt("map_frames_count", bo.optInt("map_frames_count", 0)) ?: 0,
+                mapEofTotalLines = mfObj?.optInt("map_eof_total_lines", 0) ?: 0,
+                auditPassed = auditPassed,
+                auditPct = mfObj?.optInt("audit_pct", 0) ?: 0
+            )
+            val pArr = bo.optJSONArray("parts") ?: JSONArray()
+            val parts = (0 until pArr.length()).mapNotNull { pi ->
+                val po = pArr.optJSONObject(pi) ?: return@mapNotNull null
+                val fArr = po.optJSONArray("files") ?: JSONArray()
+                val files = (0 until fArr.length()).mapNotNull { fi ->
+                    val fo = fArr.optJSONObject(fi) ?: return@mapNotNull null
+                    MappedPartFile(
+                        index = fo.optInt("index", fi + 1),
+                        fileName = fo.optString("file_name", ""),
+                        filePath = fo.optString("file_path", ""),
+                        extension = fo.optString("extension", ""),
+                        fileType = fo.optString("file_type", ""),
+                        typeLabel = fo.optString("type_label", ""),
+                        category = fo.optString("category", "other"),
+                        startLine = fo.optInt("start_line", 0),
+                        endLine = fo.optInt("end_line", 0),
+                        declaredLines = fo.optInt("declared_lines", 0),
+                        declaredBytes = fo.optInt("declared_bytes", 0),
+                        isActive = fo.optBoolean("is_active", false)
+                    )
+                }
+                ProjectPartNode(
+                    projectId = po.optString("project_id", ""),
+                    bundleId = po.optString("bundle_id", bo.optString("bundle_id", "")),
+                    partNumber = po.optInt("part_number", pi + 1),
+                    totalParts = po.optInt("total_parts", pArr.length().coerceAtLeast(1)),
+                    partFileName = po.optString("part_file_name", ""),
+                    status = po.optString("status", "idle"),
+                    isActiveInSession = po.optBoolean("is_active_in_session", false),
+                    frameCount = po.optInt("frame_count", 0),
+                    targetTotalLines = po.optInt("target_total_lines", 0),
+                    verifiedLinesCount = po.optInt("verified_lines_count", 0),
+                    filesCount = po.optInt("files_count", files.size),
+                    files = files
+                )
+            }
+            ProjectBundleNode(
+                bundleId = bo.optString("bundle_id", "bundle_$bi"),
+                bundleName = bo.optString("bundle_name", "Project"),
+                isActiveInSession = bo.optBoolean("is_active_in_session", false),
+                totalParts = bo.optInt("total_parts", parts.size),
+                totalFiles = bo.optInt("total_files", 0),
+                totalLines = bo.optInt("total_lines", 0),
+                totalPartFrames = bo.optInt("total_part_frames", parts.sumOf { it.frameCount }),
+                mapFramesCount = bo.optInt("map_frames_count", mapNode.mapFramesCount),
+                totalCaptures = bo.optInt("total_captures", parts.sumOf { it.frameCount } + mapNode.mapFramesCount),
+                mapFile = mapNode,
+                parts = parts
+            )
+        }
+        return ProjectsTreeSnapshot(
+            sessionId = root.optString("session_id", "default"),
+            activeProjectId = root.optString("active_project_id", ""),
+            activeBundleId = root.optString("active_bundle_id", ""),
+            bundles = bundles
+        )
+    }
+
+    private fun fetchLegacyProjectsTreeFallback(base: String, sessionId: String): ProjectsTreeSnapshot? = runCatching {
+        val projBody = httpClient.newCall(
+            Request.Builder().url("$base/api/projects").header("X-Small-Fling-Session", sessionId).get().build()
+        ).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+        val bmBody = httpClient.newCall(
+            Request.Builder().url("$base/api/projects/bundle-maps").header("X-Small-Fling-Session", sessionId).get().build()
+        ).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+        if (projBody.isBlank()) return@runCatching null
+
+        val projArr = JSONArray(projBody)
+        val bmRoot = if (bmBody.isNotBlank()) JSONObject(bmBody).optJSONObject("bundle_maps") ?: JSONObject() else JSONObject()
+        val grouped = LinkedHashMap<String, MutableList<JSONObject>>()
+        for (i in 0 until projArr.length()) {
+            val po = projArr.optJSONObject(i) ?: continue
+            val pid = po.optString("id", "")
+            if (pid.isBlank()) continue
+            val bid = po.optString("bundle_id", "").ifBlank { "standalone_$pid" }
+            grouped.getOrPut(bid) { mutableListOf() }.add(po)
+        }
+
+        val bundles = grouped.entries.map { (bid, rawParts) ->
+            rawParts.sortBy { it.optInt("part_number", 1) }
+            val rep = rawParts.first()
+            val bname = rep.optString("bundle_name", rep.optString("name", bid))
+            val bmObj = bmRoot.optJSONObject(bid)
+            val bmAud = bmObj?.optJSONObject("audit")
+            val mapFramesCnt = bmObj?.optInt("map_frames_captured", 0) ?: 0
+            val mapNode = ProjectMapNode(
+                bundleId = bid,
+                bundleName = bname,
+                mapFileName = bmObj?.optString("map_file_name", "${bname}_map.md") ?: "${bname}_map.md",
+                mapFramesCount = mapFramesCnt,
+                mapEofTotalLines = bmObj?.optInt("stitched_lines_count", 0) ?: 0,
+                auditPassed = if (bmAud != null && bmAud.has("passed")) bmAud.optBoolean("passed") else null,
+                auditPct = bmAud?.optDouble("integrity_pct", 0.0)?.toInt() ?: 0
+            )
+            val parts = rawParts.mapIndexed { idx, po ->
+                val csArr = po.optJSONArray("codescan_index") ?: JSONArray()
+                val files = (0 until minOf(csArr.length(), 250)).mapNotNull { fi ->
+                    val fo = csArr.optJSONObject(fi) ?: return@mapNotNull null
+                    val fp = fo.optString("path", fo.optString("file_path", fo.optString("name", "")))
+                    val fn = fo.optString("short_name", fo.optString("name", "")).ifBlank { fp.substringAfterLast('/') }
+                    if (fn.isBlank()) return@mapNotNull null
+                    val ext = fn.substringAfterLast('.', "").let { if (it.isNotBlank() && fn.contains('.')) ".$it" else "" }
+                    MappedPartFile(
+                        index = fo.optInt("index", fo.optInt("#", fi + 1)),
+                        fileName = fn,
+                        filePath = fp.ifBlank { fn },
+                        extension = ext,
+                        fileType = ext.removePrefix(".").uppercase().ifBlank { "FILE" },
+                        typeLabel = if (ext.isNotBlank()) "$ext · ${ext.removePrefix(".").uppercase()}" else "File",
+                        category = if (ext in setOf(".ts", ".tsx", ".js", ".jsx", ".py", ".kt", ".java")) "code" else if (ext == ".json") "data" else if (ext == ".md") "docs" else "other",
+                        startLine = fo.optInt("start_line", fo.optInt("startLine", 0)),
+                        endLine = fo.optInt("end_line", fo.optInt("endLine", 0)),
+                        declaredLines = fo.optInt("lines", 0),
+                        declaredBytes = fo.optInt("bytes", fo.optInt("size_bytes", 0)),
+                        isActive = false
+                    )
+                }
+                ProjectPartNode(
+                    projectId = po.optString("id", ""),
+                    bundleId = bid,
+                    partNumber = po.optInt("part_number", idx + 1),
+                    totalParts = po.optInt("total_parts", rawParts.size),
+                    partFileName = po.optString("part_file_name", po.optString("name", "Part ${idx + 1}")),
+                    status = po.optString("status", "idle"),
+                    isActiveInSession = po.optBoolean("is_active", false),
+                    frameCount = po.optInt("frame_count", 0),
+                    targetTotalLines = po.optInt("target_total_lines", po.optInt("declared_part_lines", 0)),
+                    verifiedLinesCount = po.optInt("verified_line_count", po.optInt("line_count", 0)),
+                    filesCount = maxOf(csArr.length(), po.optInt("declared_file_count", 0)),
+                    files = files
+                )
+            }
+            val partFrames = parts.sumOf { it.frameCount }
+            ProjectBundleNode(
+                bundleId = bid,
+                bundleName = bname,
+                isActiveInSession = parts.any { it.isActiveInSession },
+                totalParts = maxOf(parts.size, bmObj?.optInt("total_parts", 0) ?: 0),
+                totalFiles = maxOf(parts.sumOf { it.filesCount }, bmObj?.optInt("total_project_files", 0) ?: 0),
+                totalLines = maxOf(parts.sumOf { it.targetTotalLines }, bmObj?.optInt("total_lines", 0) ?: 0),
+                totalPartFrames = partFrames,
+                mapFramesCount = mapFramesCnt,
+                totalCaptures = partFrames + mapFramesCnt,
+                mapFile = mapNode,
+                parts = parts
+            )
+        }.sortedWith(compareByDescending<ProjectBundleNode> { it.isActiveInSession }.thenByDescending { it.totalCaptures })
+
+        ProjectsTreeSnapshot(sessionId = sessionId, bundles = bundles)
+    }.getOrNull()
+
+    private fun fetchLegacyMapFramesFallback(
+        base: String,
+        sessionId: String,
+        bundleId: String,
+        mapFileName: String,
+        limit: Int,
+        offset: Int,
+        anchorLine: Int?
+    ): RecentCapturesSnapshot? = runCatching {
+        val qs = if (mapFileName.isNotBlank()) "?map_file_name=${URLEncoder.encode(mapFileName, "UTF-8")}" else ""
+        val url = "$base/api/projects/bundle/${URLEncoder.encode(bundleId, "UTF-8")}/map$qs"
+        val body = httpClient.newCall(
+            Request.Builder().url(url).header("X-Small-Fling-Session", sessionId).get().build()
+        ).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+        if (body.isBlank()) return@runCatching null
+
+        val root = JSONObject(body)
+        val arr = root.optJSONArray("map_frames") ?: JSONArray()
+        val chrono = (0 until arr.length()).mapNotNull { i ->
+            val o = arr.optJSONObject(i) ?: return@mapNotNull null
+            val fid = o.optString("frame_id", "").ifBlank { o.optString("filename", "").removeSuffix(".png") }
+            if (fid.isBlank()) return@mapNotNull null
+            CapturedFramePreview(
+                frameId = fid,
+                pageIndex = o.optInt("page_index", i + 1),
+                topLine = o.optInt("top_line", 0),
+                bottomLine = o.optInt("bottom_line", 0),
+                extractedLineCount = o.optInt("lines_count", 0),
+                createdAt = o.optString("captured_at", ""),
+                status = "captured",
+                modelUsed = "map_capture",
+                isMapFrame = true,
+                textCaptureStatus = "ok",
+                thumbnailUrl = "/api/frames/$fid/thumbnail?w=480&h=360&q=76&fmt=webp",
+                imageUrl = "/api/frames/$fid/image"
+            )
+        }.sortedBy { it.pageIndex }
+
+        val total = chrono.size
+        val newestAll = chrono.asReversed().mapIndexed { idx, f -> f.copy(newestIndex = idx) }
+        val minimap = newestAll.map {
+            CaptureMiniMapEntry(
+                newestIndex = it.newestIndex,
+                pageIndex = it.pageIndex,
+                topLine = it.topLine,
+                bottomLine = it.bottomLine,
+                status = "ok",
+                isWrap = false
+            )
+        }
+        val targetRevIdx = if (anchorLine != null && anchorLine > 0) {
+            newestAll.indexOfFirst { it.topLine > 0 && it.bottomLine >= it.topLine && anchorLine in it.topLine..it.bottomLine }
+                .takeIf { it >= 0 } ?: 0
+        } else {
+            offset.coerceIn(0, (total - 1).coerceAtLeast(0))
+        }
+        val winOff = if (anchorLine != null && anchorLine > 0) {
+            (targetRevIdx - limit / 2).coerceIn(0, (total - limit).coerceAtLeast(0))
+        } else {
+            offset.coerceIn(0, (total - limit).coerceAtLeast(0))
+        }
+        val slice = if (total > 0) newestAll.subList(winOff, minOf(total, winOff + limit)) else emptyList()
+        val focusIdx = (targetRevIdx - winOff).coerceIn(0, (slice.size - 1).coerceAtLeast(0))
+        val mfn = root.optString("map_file_name", mapFileName.ifBlank { "${bundleId}_map.md" })
+        val bname = root.optString("bundle_name", bundleId)
+        val eofLn = root.optInt("map_end_line", root.optJSONArray("ocr_map_lines")?.length() ?: 0)
+
+        RecentCapturesSnapshot(
+            fetchedAtIso = MonitorEventStore.nowIso(),
+            sessionId = sessionId,
+            bundleId = bundleId,
+            projectName = bname,
+            partLabel = "Bundle Map (_map.md)",
+            partFileName = mfn,
+            mapFileName = mfn,
+            source = "map",
+            readOnlyBrowse = true,
+            targetTotalLines = eofLn,
+            isMapCaptures = true,
+            mapFramesCount = total,
+            totalFramesCount = total,
+            windowOffset = winOff,
+            focusIndexInWindow = focusIdx,
+            returnedCount = slice.size,
+            newestFrameId = newestAll.firstOrNull()?.frameId.orEmpty(),
+            textCaptureHealth = TextCaptureHealth(
+                status = if (total > 0) "ok" else "idle",
+                isCapturingText = total > 0,
+                trackingMode = "line_number",
+                summary = if (total > 0) "_map.md · $total captured pages (read-only)" else "No _map.md captures yet",
+                framesChecked = slice.size,
+                latestLineRange = newestAll.firstOrNull()?.let { if (it.topLine > 0) "Ln ${it.topLine}–${it.bottomLine}" else "Pg ${it.pageIndex}" }.orEmpty()
+            ),
+            minimap = minimap,
+            frames = slice
+        )
+    }.getOrNull()
+
     private fun parseRecentCapturesSnapshot(raw: String): RecentCapturesSnapshot {
         val root = JSONObject(raw)
         val arr = root.optJSONArray("frames") ?: JSONArray()
+        val winOff = root.optInt("window_offset", 0)
         val frames = (0 until arr.length()).mapNotNull { i ->
             val f = arr.optJSONObject(i) ?: return@mapNotNull null
             val fid = f.optString("frame_id", "")
@@ -638,6 +1047,7 @@ class SmallFlingApiClient {
             val overlap = if (f.has("wrap_overlap_rows") && !f.isNull("wrap_overlap_rows")) f.optInt("wrap_overlap_rows") else null
             CapturedFramePreview(
                 frameId = fid,
+                newestIndex = f.optInt("newest_index", winOff + i),
                 pageIndex = f.optInt("page_index", 0),
                 topLine = f.optInt("top_line", 0),
                 bottomLine = f.optInt("bottom_line", 0),
@@ -664,25 +1074,47 @@ class SmallFlingApiClient {
                 textCaptureStatus = f.optString("text_capture_status", "ok"),
                 textCaptureIssueCode = f.optString("text_capture_issue_code", "none"),
                 textCaptureIssue = f.optString("text_capture_issue", ""),
-                thumbnailUrl = f.optString("thumbnail_url", "/api/frames/$fid/thumbnail?w=640&h=480&q=78&fmt=webp"),
+                thumbnailUrl = f.optString("thumbnail_url", "/api/frames/$fid/thumbnail?w=480&h=360&q=76&fmt=webp"),
                 imageUrl = f.optString("image_url", "/api/frames/$fid/image")
             )
         }
+        val mmArr = root.optJSONArray("minimap") ?: JSONArray()
+        val minimap = (0 until mmArr.length()).mapNotNull { i ->
+            val m = mmArr.optJSONObject(i) ?: return@mapNotNull null
+            CaptureMiniMapEntry(
+                newestIndex = m.optInt("i", i),
+                pageIndex = m.optInt("pg", 0),
+                topLine = m.optInt("top", 0),
+                bottomLine = m.optInt("bot", 0),
+                status = m.optString("st", "ok"),
+                isWrap = m.optBoolean("w", false)
+            )
+        }
+        val isMap = root.optBoolean("is_map_captures", false)
         return RecentCapturesSnapshot(
             fetchedAtIso = root.optString("fetched_at_iso", ""),
             sessionId = root.optString("session_id", "default"),
             sessionName = root.optString("session_name", "Primary Session"),
             projectId = root.optString("project_id", ""),
+            bundleId = root.optString("bundle_id", ""),
             projectName = root.optString("project_name", ""),
             partLabel = root.optString("part_label", ""),
             partFileName = root.optString("part_file_name", ""),
+            mapFileName = root.optString("map_file_name", ""),
+            source = root.optString("source", if (isMap) "map" else "part"),
+            readOnlyBrowse = root.optBoolean("read_only_browse", false),
             targetTotalLines = root.optInt("target_total_lines", 0),
             isRunning = root.optBoolean("is_running", false),
-            isMapCaptures = root.optBoolean("is_map_captures", false),
+            isMapCaptures = isMap,
+            mapFramesCount = root.optInt("map_frames_count", if (isMap) root.optInt("total_frames_count", frames.size) else 0),
+            partFramesCount = root.optInt("part_frames_count", if (!isMap) root.optInt("total_frames_count", frames.size) else 0),
             totalFramesCount = root.optInt("total_frames_count", frames.size),
+            windowOffset = winOff,
+            focusIndexInWindow = root.optInt("focus_index_in_window", 0),
             returnedCount = root.optInt("returned_count", frames.size),
             newestFrameId = root.optString("newest_frame_id", frames.firstOrNull()?.frameId ?: ""),
             textCaptureHealth = parseTextCaptureHealth(root.optJSONObject("text_capture_health")),
+            minimap = minimap,
             frames = frames
         )
     }
@@ -1027,8 +1459,8 @@ class SmallFlingApiClient {
                 .build()
         }
 
-        private val thumbBitmapCache = LruCache<String, Bitmap>(28)
-        private val fullResBitmapCache = LruCache<String, Bitmap>(4)
+        private val thumbBitmapCache = LruCache<String, Bitmap>(48)
+        private val fullResBitmapCache = LruCache<String, Bitmap>(3)
 
         private val wsClient: OkHttpClient by lazy {
             OkHttpClient.Builder()

@@ -16,6 +16,7 @@ on the primary capture phone (Pixel 8 Display #0).
 import asyncio
 import math
 import os
+import re
 import shlex
 import socket
 import time
@@ -1021,8 +1022,31 @@ def _build_activity_snapshot(
             "dag_node_label": active_node_label,
         }, proc_ln, False)
 
-    # Idle or Completed
+    # Idle, Halted, or Completed
     proc_ln = frontier_line or current_bottom_line
+    if status_str == "HALTED":
+        hl_halt = (
+            f"PIPELINE HALTED · {part_file_name or project_name} ({part_label}) · Line {proc_ln:,} of {map_expected_lines:,}"
+            if map_expected_lines > 0
+            else f"PIPELINE HALTED · {part_file_name or project_name} ({part_label})"
+        )
+        return ({
+            "kind": "HALTED",
+            "label": "PIPELINE HALTED",
+            "headline": hl_halt,
+            "subject_file": part_file_name or map_fn,
+            "top_line": current_top_line,
+            "bottom_line": current_bottom_line,
+            "current_line": proc_ln,
+            "total_lines": map_expected_lines,
+            "percent": int(round(completion_pct)),
+            "current_page": current_page or captured_frames_count,
+            "total_pages": map_expected_frames,
+            "stage_detail": str(active_group_stage or (state.latest_telemetry or {}).get("status_message") or "Pipeline halted — repair & resume required")[:160],
+            "dag_group_code": GROUP_ID_TO_CODE.get(active_group_id, "G3"),
+            "dag_node_label": active_node_label,
+        }, proc_ln, False)
+
     kind_idle = "COMPLETED" if status_str == "COMPLETED" else "IDLE"
     lbl_idle = "Completed" if kind_idle == "COMPLETED" else "Standby"
     if kind_idle == "COMPLETED":
@@ -1402,6 +1426,113 @@ def assess_text_capture_health(
     return aggregate, per_frame
 
 
+def _detect_unexpected_pipeline_halt(
+    *,
+    is_running: bool,
+    is_complete: bool,
+    bundle_completed: bool,
+    was_running_prev: bool,
+    same_monitored_part: bool,
+    orch: Dict[str, Any],
+    diag: Dict[str, Any],
+    dag_nodes: Dict[str, Any],
+    dag_groups: Dict[str, Any],
+    proj: Dict[str, Any],
+    frontier_line: int,
+    map_expected_lines: int,
+    part_label: str,
+    part_file_name: str,
+) -> Tuple[bool, str, str, str, str]:
+    """
+    Detects when the DAG pipeline has unexpectedly HALTED / FAILED (not intentionally stopped by the
+    user and not completed), returning `(is_halted, halted_node_id, halted_node_label, halt_error, halt_context)`.
+    """
+    if is_running or is_complete or bundle_completed:
+        return False, "", "", "", ""
+    if bool(orch.get("user_stopped_pipeline")) or bool(orch.get("scan_aborted")):
+        return False, "", "", "", ""
+
+    pid = str(proj.get("id") or "")
+    has_active_project = bool(pid)
+    # 1. Explicit unexpected halt state recorded by worker / orchestration
+    explicit_halted = bool(
+        orch.get("pipeline_halted_unexpectedly")
+        or str(orch.get("status") or "").upper() in ("HALTED", "ERROR")
+        or (orch.get("manual_attention_required") and str(orch.get("halt_reason") or "").strip())
+    )
+    # 2. Failed/aborted/errored DAG node on an active incomplete project (e.g. `frame_acquire`: "Preempted by Node init_end")
+    failed_nid = ""
+    failed_nerr = ""
+    if has_active_project:
+        for nid in (
+            "frame_acquire",
+            "init_end",
+            "reset_home",
+            "part_gutter_align",
+            "part_wrap_align",
+            "part_gap_backtrack",
+            "arrow_down",
+            "verification_trigger",
+            "batch_frames_ocr",
+            "document_assemble",
+            "markdown_file_change",
+            "part_metadata_scan",
+        ):
+            nd = dag_nodes.get(nid)
+            if not isinstance(nd, dict):
+                continue
+            nst = str(nd.get("status") or "").lower()
+            nerr = str(nd.get("error") or "").strip()
+            if nst in ("error", "failed", "aborted") or nerr:
+                failed_nid = nid
+                failed_nerr = nerr or f"Node '{NODE_FRIENDLY_LABELS.get(nid, nid)}' entered {nst.upper()} state"
+                break
+
+    # 3. Failed DAG group on an active incomplete project
+    failed_gid = ""
+    failed_gerr = ""
+    if has_active_project and not failed_nid:
+        for gid in ("part_capture_alignment", "part_initialization", "part_ocr_reproduction", "bundle_map_acquisition", "post_capture_analyzer"):
+            gobj = dag_groups.get(gid)
+            if not isinstance(gobj, dict):
+                continue
+            gst = str(gobj.get("status") or "").lower()
+            gprog = gobj.get("progress") if isinstance(gobj.get("progress"), dict) else {}
+            gerr = str(gobj.get("error") or gprog.get("error") or "").strip()
+            if gst in ("error", "failed") or gerr:
+                failed_gid = gid
+                failed_gerr = gerr or str(gprog.get("stage") or f"DAG group '{gid}' failed")
+                break
+
+    # 4. Sudden unexpected RUNNING -> IDLE drop mid-part before reaching `_map.md` EOF
+    sudden_drop = bool(
+        was_running_prev
+        and same_monitored_part
+        and has_active_project
+        and map_expected_lines > 0
+        and frontier_line < max(1, map_expected_lines - 4)
+    )
+
+    if not (explicit_halted or failed_nid or failed_gid or sudden_drop):
+        return False, "", "", "", ""
+
+    halted_nid = str(orch.get("halted_node_id") or failed_nid or failed_gid or "frame_acquire")
+    halted_label = NODE_FRIENDLY_LABELS.get(halted_nid, halted_nid)
+    halt_err = str(
+        orch.get("halt_reason")
+        or failed_nerr
+        or failed_gerr
+        or diag.get("halt_reason")
+        or (f"Pipeline exited unexpectedly at Ln {frontier_line:,}/{map_expected_lines:,}" if sudden_drop else "Pipeline halted unexpectedly")
+    ).strip()[:200]
+    ctx = (
+        f"{part_label} ({part_file_name or 'active part'}) · Ln {frontier_line:,}/{map_expected_lines:,} · {halted_label}: {halt_err}"
+        if map_expected_lines > 0
+        else f"{part_label} ({part_file_name or 'active part'}) · {halted_label}: {halt_err}"
+    )
+    return True, halted_nid, halted_label, halt_err, ctx[:220]
+
+
 def evaluate_data_driven_progress(
     now_mono: Optional[float] = None,
     *,
@@ -1537,9 +1668,11 @@ def evaluate_data_driven_progress(
     )
 
     project_part_key = (pid, part_number)
+    was_running_prev = bool(monitor_runtime.get("was_running"))
+    same_monitored_part_pre = (monitor_runtime.get("last_project_part_key") == project_part_key)
     part_switched = bool(
         is_running
-        and monitor_runtime["was_running"]
+        and was_running_prev
         and monitor_runtime.get("last_project_part_key") is not None
         and monitor_runtime.get("last_project_part_key") != project_part_key
     )
@@ -1712,16 +1845,53 @@ def evaluate_data_driven_progress(
         mp.get("bundle_completed")
         or (dag_groups.get("part_ocr_reproduction") or {}).get("bundle_completed")
     )
+    pipeline_halted, halted_node_id, halted_node_label, halt_error, halt_context = _detect_unexpected_pipeline_halt(
+        is_running=is_running,
+        is_complete=bool(diag.get("is_complete")),
+        bundle_completed=bundle_completed,
+        was_running_prev=was_running_prev and not readonly,
+        same_monitored_part=same_monitored_part_pre,
+        orch=state.orchestration_state or {},
+        diag=diag,
+        dag_nodes=dag_nodes,
+        dag_groups=dag_groups,
+        proj=proj,
+        frontier_line=frontier_line,
+        map_expected_lines=map_expected_lines,
+        part_label=part_label,
+        part_file_name=part_file_name,
+    )
+
+    if pipeline_halted:
+        stall_detected = True
+        stall_source = "pipeline_halted"
+        root_cause = halt_error
+        stall_reason = f"SEVERE: Pipeline halted on {halted_node_label} — {halt_error} ({project_name} {part_label} · {part_file_name or 'active part'} · Ln {frontier_line:,}/{map_expected_lines:,})"
+        if not active_node_id:
+            active_node_id = halted_node_id
+            active_node_label = halted_node_label
+
+    severity = "critical" if pipeline_halted else ("error" if stall_detected else "normal")
+    halt_action_required = (
+        "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Small-Fling"
+        if pipeline_halted
+        else ""
+    )
+
     active_res_banner = (
         str(monitor_runtime.get("last_resolution_summary") or "")
-        if (not stall_detected and t_mono < float(monitor_runtime.get("last_resolution_until_mono") or 0.0))
+        if (not stall_detected and not pipeline_halted and t_mono < float(monitor_runtime.get("last_resolution_until_mono") or 0.0))
         else ""
     )
 
     status_str = (
-        "STALLED"
-        if stall_detected
-        else ("RUNNING" if is_running else ("COMPLETED" if (diag.get("is_complete") or bundle_completed) else str(diag.get("status") or "IDLE")))
+        "HALTED"
+        if pipeline_halted
+        else (
+            "STALLED"
+            if stall_detected
+            else ("RUNNING" if is_running else ("COMPLETED" if (diag.get("is_complete") or bundle_completed) else str(diag.get("status") or "IDLE")))
+        )
     )
 
     activity, eff_proc_line, is_map_activity = _build_activity_snapshot(
@@ -1805,30 +1975,50 @@ def evaluate_data_driven_progress(
     pms_node_info = dag_nodes.get("part_metadata_scan") or {}
     bms_info = mp.get("bundle_map_summary") if isinstance(mp.get("bundle_map_summary"), dict) else {}
     audit_info = bms_info.get("audit") if isinstance(bms_info.get("audit"), dict) else {}
+    eff_bundle_id = str(proj.get("bundle_id") or mp.get("bundle_id") or bms_info.get("bundle_id") or "").strip()
+    raw_map_fn = str(
+        pms_node_info.get("map_file_name")
+        or mp.get("map_file_name")
+        or bms_info.get("map_file_name")
+        or ""
+    ).strip()
+    cached_bm_sum = _lookup_cached_bundle_map_summary(eff_bundle_id, project_name, raw_map_fn)
+    cached_bm_audit = cached_bm_sum.get("audit") if isinstance(cached_bm_sum.get("audit"), dict) else {}
+    eff_audit = audit_info or cached_bm_audit
+    eff_map_frames_captured = max(
+        int(pms_node_info.get("map_frames_captured") or 0),
+        int(bms_info.get("map_frames_captured") or 0),
+        int(cached_bm_sum.get("map_frames_captured") or 0),
+    )
+    eff_map_eof_lines = max(
+        int(pms_node_info.get("map_eof_total_lines") or 0),
+        int((dag_nodes.get("map_position_verify") or {}).get("eof_line") or 0),
+        int(bms_info.get("map_eof_total_lines") or 0),
+        int(cached_bm_sum.get("stitched_lines_count") or 0),
+    )
+    eff_audit_pct = int(
+        round(
+            float(
+                eff_audit.get("integrity_pct")
+                or eff_audit.get("score_pct")
+                or eff_audit.get("pass_pct")
+                or 0
+            )
+        )
+    ) if eff_audit else 0
     map_info = {
-        "map_file_name": str(
-            pms_node_info.get("map_file_name")
-            or mp.get("map_file_name")
-            or bms_info.get("map_file_name")
-            or ""
-        ),
-        "map_eof_total_lines": int(
-            pms_node_info.get("map_eof_total_lines")
-            or (dag_nodes.get("map_position_verify") or {}).get("eof_line")
-            or bms_info.get("map_eof_total_lines")
-            or 0
-        ),
-        "map_frames_captured": int(
-            pms_node_info.get("map_frames_captured")
-            or bms_info.get("map_frames_captured")
-            or 0
-        ),
-        "audit_passed": bool(audit_info.get("passed")) if audit_info else None,
-        "audit_pct": int(round(float(audit_info.get("score_pct") or audit_info.get("pass_pct") or 0))) if audit_info else 0,
-        "total_parts": total_parts,
+        "bundle_id": eff_bundle_id or str(cached_bm_sum.get("bundle_id") or ""),
+        "map_file_name": raw_map_fn or str(cached_bm_sum.get("map_file_name") or ""),
+        "map_eof_total_lines": eff_map_eof_lines,
+        "map_frames_captured": eff_map_frames_captured,
+        "audit_passed": bool(eff_audit.get("passed")) if eff_audit else None,
+        "audit_pct": eff_audit_pct,
+        "total_parts": max(total_parts, int(cached_bm_sum.get("total_parts") or 0)),
         "total_files_in_part": len(mapped_files) or map_expected_files,
         "expected_part_lines": map_expected_lines,
     }
+    if is_map_activity and eff_map_frames_captured > captured_frames_count:
+        captured_frames_count = eff_map_frames_captured
 
     dag_groups_summary = _build_dag_groups_summary(dag_groups)
 
@@ -1839,6 +2029,7 @@ def evaluate_data_driven_progress(
         "is_running": is_running,
         "status": status_str,
         "project_id": pid,
+        "bundle_id": map_info["bundle_id"],
         "project_name": project_name,
         "part_number": part_number,
         "total_parts": total_parts,
@@ -1881,6 +2072,14 @@ def evaluate_data_driven_progress(
         "image_capture_stalled": image_capture_stalled,
         "process_stalled": process_stalled,
         "stall_detected": stall_detected,
+        "pipeline_halted": pipeline_halted,
+        "is_halted": pipeline_halted,
+        "severity": severity,
+        "halted_node_id": halted_node_id,
+        "halted_node_label": halted_node_label,
+        "halt_error": halt_error,
+        "halt_context": halt_context,
+        "halt_action_required": halt_action_required,
         "stall_source": stall_source,
         "delay_seconds": delay_seconds,
         "root_cause": root_cause,
@@ -1890,7 +2089,7 @@ def evaluate_data_driven_progress(
         "last_resolution_summary": str(monitor_runtime.get("last_resolution_summary") or ""),
         "last_resolution_at_iso": str(monitor_runtime.get("last_resolution_at_iso") or ""),
         "text_capture_health": text_capture_health,
-        "should_alert_secondary": stall_detected,
+        "should_alert_secondary": bool(stall_detected or pipeline_halted),
         "_mapped_files": mapped_files,
     }
     if not readonly:
@@ -2044,7 +2243,11 @@ async def push_overlay_status_to_primary(
         "status": str(evaluation.get("status") or "IDLE")[:24],
         "is_running": is_running,
         "is_stalled": is_stalled,
-        "flash_red": is_stalled,
+        "is_halted": bool(evaluation.get("pipeline_halted")),
+        "severity": str(evaluation.get("severity") or "normal")[:16],
+        "halted_node": str(evaluation.get("halted_node_label") or "")[:48],
+        "halt_error": str(evaluation.get("halt_error") or "")[:180],
+        "flash_red": bool(is_stalled or evaluation.get("pipeline_halted")),
         "stall_source": str(evaluation.get("stall_source") or "none")[:32],
         "stall_reason": str(evaluation.get("stall_reason") or "")[:180],
         "root_cause": str(evaluation.get("root_cause") or "")[:160],
@@ -2105,24 +2308,33 @@ async def send_stall_alert_to_secondary(
             return {"status": "skipped", "reason": "cooldown_active"}
 
     stall_src = str(evaluation.get("stall_source") or ("manual_test" if force else "data_driven_process"))
+    is_halted_alert = bool(evaluation.get("pipeline_halted") or stall_src == "pipeline_halted")
     delay_s = int(round(float(evaluation.get("delay_seconds") or 0.0)))
     title = (
-        f"Small-Fling Stall Alert ({evaluation.get('part_label') or 'Active'})"
-        if not force
-        else "Small-Fling Test Alert (Matrix Capture)"
+        f"⛔ SEVERE: Pipeline Halted ({evaluation.get('part_label') or 'Active'})"
+        if (is_halted_alert and not force)
+        else (
+            f"Small Fling Stall Alert ({evaluation.get('part_label') or 'Active'})"
+            if not force
+            else "Small Fling Test Alert"
+        )
     )
     body = custom_message or evaluation.get("stall_reason") or (
         f"Data-driven capture check on {evaluation.get('project_name')} {evaluation.get('part_label')} "
         f"({evaluation.get('active_file_name')} · {evaluation.get('line_label')})"
     )
+    ev_kind_out = "pipeline_halted" if (is_halted_alert and not force) else "stall"
+    sev_out = "critical" if is_halted_alert else "error"
 
     extras = {
         "backend_url": detect_local_backend_url(),
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
         "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
+        "event_kind": ev_kind_out,
         "title": title[:96],
         "message": body[:220],
-        "root_cause": str(evaluation.get("root_cause") or "")[:180],
+        "root_cause": str(evaluation.get("halt_error") or evaluation.get("root_cause") or "")[:180],
+        "action_required": str(evaluation.get("halt_action_required") or "")[:160],
         "stage": str(evaluation.get("active_group_stage") or "")[:120],
         "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
         "part_label": str(evaluation.get("part_label") or "Part 1")[:32],
@@ -2131,12 +2343,13 @@ async def send_stall_alert_to_secondary(
         "file_type": str(evaluation.get("active_file_type_label") or "")[:64],
         "activity_headline": str((evaluation.get("activity") or {}).get("headline") or "")[:160],
         "line_label": str(evaluation.get("line_label") or "")[:48],
-        "dag_node": str(evaluation.get("active_node_label") or "")[:48],
+        "dag_node": str(evaluation.get("halted_node_label") or evaluation.get("active_node_label") or "")[:48],
         "stall_source": stall_src[:32],
         "delay_seconds": delay_s,
         "completion_pct": int(round(float(evaluation.get("completion_percent") or 0.0))),
         "map_summary": str(evaluation.get("map_summary") or "")[:96],
-        "severity": "error",
+        "severity": sev_out,
+        "is_halted": is_halted_alert,
         "is_test": bool(force),
     }
     cmd = build_broadcast_command(ACTION_PIPELINE_STALL_ALERT, extras)
@@ -2145,7 +2358,8 @@ async def send_stall_alert_to_secondary(
 
     record = {
         "timestamp_iso": datetime.now().isoformat(),
-        "event_kind": "stall",
+        "event_kind": ev_kind_out,
+        "severity": sev_out,
         "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
         "session_name": str(evaluation.get("session_name") or "Primary Session"),
         "project_name": str(evaluation.get("project_name") or "Small-Fling"),
@@ -2153,13 +2367,14 @@ async def send_stall_alert_to_secondary(
         "file_name": str(evaluation.get("active_file_name") or ""),
         "file_type": str(evaluation.get("active_file_type_label") or ""),
         "line_label": str(evaluation.get("line_label") or ""),
-        "dag_node": str(evaluation.get("active_node_label") or ""),
+        "dag_node": str(evaluation.get("halted_node_label") or evaluation.get("active_node_label") or ""),
         "activity_headline": str((evaluation.get("activity") or {}).get("headline") or ""),
         "secondary_serial": ser,
         "secondary_model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
         "title": title,
         "message": body,
-        "root_cause": str(evaluation.get("root_cause") or ""),
+        "root_cause": str(evaluation.get("halt_error") or evaluation.get("root_cause") or ""),
+        "action_required": str(evaluation.get("halt_action_required") or ""),
         "stall_source": stall_src,
         "delay_seconds": delay_s,
         "is_test": bool(force),
@@ -2643,13 +2858,66 @@ async def detect_and_dispatch_status_updates(
     return dispatched
 
 
+async def notify_pipeline_halted_immediately(
+    *,
+    halt_reason: str,
+    halted_node_id: str = "",
+    halted_group_id: str = "",
+) -> Dict[str, Any]:
+    """
+    Immediately pushes a SEVERE / CRITICAL Pipeline Halted alert to Pixel 10 and flashes
+    Pixel 8 HUD red the moment a DAG pipeline halts unexpectedly (without waiting for poll delay).
+    """
+    if not monitor_config.get("enabled", True):
+        return {"status": "disabled"}
+    ev = evaluate_data_driven_progress()
+    if not ev.get("pipeline_halted"):
+        node_lbl = NODE_FRIENDLY_LABELS.get(halted_node_id, halted_node_id or ev.get("active_node_label") or "Pipeline")
+        ev = {
+            **ev,
+            "status": "HALTED",
+            "pipeline_halted": True,
+            "is_halted": True,
+            "severity": "critical",
+            "halted_node_id": halted_node_id,
+            "halted_node_label": node_lbl,
+            "halt_error": halt_reason,
+            "halt_action_required": "Pipeline stopped unexpectedly — inspect failed node & tap Repair & Resume in Small-Fling",
+            "stall_detected": True,
+            "stall_source": "pipeline_halted",
+            "root_cause": halt_reason,
+            "stall_reason": f"SEVERE: Pipeline halted on {node_lbl} — {halt_reason} ({ev.get('project_name')} {ev.get('part_label')})",
+            "should_alert_secondary": True,
+        }
+        monitor_runtime["last_evaluation"] = ev
+    primary_serial, secondary_dev = await resolve_primary_and_secondary_devices()
+    sec_serial = secondary_dev.get("serial") if secondary_dev else None
+    alert_res = await send_stall_alert_to_secondary(ev, secondary_serial=sec_serial)
+    overlay_res = await push_overlay_status_to_primary(ev, primary_serial=primary_serial, force=True)
+    return {"status": "ok", "alert": alert_res, "overlay": overlay_res}
+
+
 def _pick_monitored_session_id() -> str:
-    """Prefers any actively running session over an idle default session for background monitoring."""
+    """Prefers any running or unexpectedly halted session over an idle default session for background monitoring."""
     try:
         sess_list = session_manager.list_sessions(current_session_id=DEFAULT_SESSION_ID)
         for s in sess_list:
             if s.get("is_any_dag_running") or s.get("capture_loop_running") or s.get("p0_running"):
                 return str(s.get("session_id") or DEFAULT_SESSION_ID)
+        for s in sess_list:
+            sid = str(s.get("session_id") or "")
+            if not sid:
+                continue
+            sobj = session_manager.get_session(sid)
+            if sobj and (
+                (sobj.orchestration_state or {}).get("pipeline_halted_unexpectedly")
+                or str((sobj.orchestration_state or {}).get("status") or "").upper() in ("HALTED", "ERROR")
+                or any(
+                    isinstance(nd, dict) and (nd.get("status") in ("error", "failed", "aborted") or nd.get("error"))
+                    for nd in ((sobj.dag_state or {}).get("nodes") or {}).values()
+                )
+            ):
+                return sid
     except Exception:
         pass
     return DEFAULT_SESSION_ID
@@ -2746,6 +3014,7 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
     full_eval_by_sid: Dict[str, Dict[str, Any]] = {}
     running_count = 0
     stalled_count = 0
+    halted_count = 0
 
     for s_meta in raw_sessions:
         sid = str(s_meta.get("session_id") or DEFAULT_SESSION_ID)
@@ -2756,11 +3025,14 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
             reset_current_session_id(tok)
 
         is_run = bool(ev.get("is_running") or s_meta.get("is_any_dag_running"))
-        is_stl = bool(ev.get("stall_detected"))
+        is_hlt = bool(ev.get("pipeline_halted") or ev.get("status") == "HALTED")
+        is_stl = bool(ev.get("stall_detected") or is_hlt)
         if is_run:
             running_count += 1
         if is_stl:
             stalled_count += 1
+        if is_hlt:
+            halted_count += 1
 
         act = ev.get("activity") or {}
         fal = ev.get("file_at_line") or {}
@@ -2773,6 +3045,10 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
             "status": str(ev.get("status") or "IDLE"),
             "is_running": is_run,
             "is_stalled": is_stl,
+            "is_halted": is_hlt,
+            "severity": str(ev.get("severity") or ("critical" if is_hlt else "normal")),
+            "halted_node_label": str(ev.get("halted_node_label") or ""),
+            "halt_error": str(ev.get("halt_error") or ""),
             "project_id": str(ev.get("project_id") or ""),
             "project_name": str(ev.get("project_name") or s_meta.get("active_project_name") or "No Project"),
             "part_label": str(ev.get("part_label") or ""),
@@ -2787,14 +3063,16 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
             "percent": int(act.get("percent") or 0),
             "active_file_name": str(fal.get("file_name") or ev.get("active_file_name") or ""),
             "active_file_type": str(fal.get("type_label") or ev.get("active_file_type_label") or ""),
-            "dag_node_label": str(ev.get("active_node_label") or "Standby"),
+            "dag_node_label": str(ev.get("halted_node_label") or ev.get("active_node_label") or "Standby"),
             "stall_reason": str(ev.get("stall_reason") or ""),
             "delay_seconds": float(ev.get("delay_seconds") or 0.0),
             "last_active_at": str(s_meta.get("last_active_at") or ""),
         })
 
-    # Choose selected session: explicit valid request -> first stalled -> first running -> default -> first
+    # Choose selected session: explicit valid request -> first halted -> first stalled -> first running -> default -> first
     chosen_sid = req_sid if (req_sid and req_sid in full_eval_by_sid) else None
+    if not chosen_sid:
+        chosen_sid = next((c["session_id"] for c in session_cards if c["is_halted"]), None)
     if not chosen_sid:
         chosen_sid = next((c["session_id"] for c in session_cards if c["is_stalled"]), None)
     if not chosen_sid:
@@ -2827,7 +3105,14 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
         "status": str(ev_clean.get("status") or "IDLE"),
         "is_running": bool(ev_clean.get("is_running")),
         "is_stalled": bool(ev_clean.get("stall_detected")),
+        "is_halted": bool(ev_clean.get("pipeline_halted")),
+        "severity": str(ev_clean.get("severity") or "normal"),
+        "halted_node_id": str(ev_clean.get("halted_node_id") or ""),
+        "halted_node_label": str(ev_clean.get("halted_node_label") or ""),
+        "halt_error": str(ev_clean.get("halt_error") or ""),
+        "halt_action_required": str(ev_clean.get("halt_action_required") or ""),
         "project_id": str(ev_clean.get("project_id") or ""),
+        "bundle_id": str(ev_clean.get("bundle_id") or ""),
         "project_name": str(ev_clean.get("project_name") or ""),
         "part_number": int(ev_clean.get("part_number") or 1),
         "total_parts": int(ev_clean.get("total_parts") or 1),
@@ -2863,6 +3148,7 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
         "active_session_count": len(session_cards),
         "running_session_count": running_count,
         "stalled_session_count": stalled_count,
+        "halted_session_count": halted_count,
         "selected_session_id": chosen_sid,
         "sessions": session_cards,
         "selected_session": selected_detail,
@@ -2878,133 +3164,653 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
     }
 
 
+def _lookup_cached_bundle_map_summary(
+    bundle_id: str = "",
+    bundle_name: str = "",
+    map_file_name: str = "",
+) -> Dict[str, Any]:
+    """Fast (< 5ms cached) lookup of `_map.md` summary metadata (frames count, audit, lines)."""
+    try:
+        from services.bundle_map_parser import list_bundle_map_summaries
+        summaries = list_bundle_map_summaries() or {}
+    except Exception:
+        return {}
+    if not isinstance(summaries, dict) or not summaries:
+        return {}
+
+    bid = str(bundle_id or "").strip()
+    if bid and bid in summaries and isinstance(summaries[bid], dict):
+        return dict(summaries[bid])
+
+    def _norm(s: str) -> str:
+        return re.sub(r"[^a-z0-9]+", "", str(s or "").lower())
+
+    cand_norms = {
+        _norm(x)
+        for x in (
+            bid,
+            re.sub(r"^bundle_", "", bid, flags=re.I),
+            bundle_name,
+            map_file_name,
+            re.sub(r"_?map\.md$", "", map_file_name, flags=re.I),
+        )
+        if _norm(x)
+    }
+    if not cand_norms:
+        return {}
+
+    for sk, sv in summaries.items():
+        if not isinstance(sv, dict):
+            continue
+        sv_norms = {
+            _norm(x)
+            for x in (
+                sk,
+                sv.get("bundle_id"),
+                sv.get("bundle_name"),
+                sv.get("map_file_name"),
+                re.sub(r"_?map\.md$", "", str(sv.get("map_file_name") or ""), flags=re.I),
+            )
+            if _norm(x)
+        }
+        if cand_norms & sv_norms:
+            return dict(sv)
+    return {}
+
+
+def _resolve_map_frames_for_monitor(
+    bundle_id: str = "",
+    bundle_name: str = "",
+    map_file_name: str = "",
+    mp_state: Optional[Dict[str, Any]] = None,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Resolves ALL captured `_map.md` frames (from `resolve_bundle_map_artifact`, live disk
+    `p0_map_*.png` captures during G1, and in-memory `bundle_map_summary`) in a strictly
+    read-only, zero-mutation manner.
+    Returns `(normalized_frames, resolved_map_meta)`.
+    """
+    meta: Dict[str, Any] = {
+        "bundle_id": str(bundle_id or "").strip(),
+        "bundle_name": str(bundle_name or "").strip(),
+        "map_file_name": str(map_file_name or "").strip(),
+        "map_eof_total_lines": 0,
+    }
+    frames_by_id: Dict[str, Dict[str, Any]] = {}
+
+    def _ingest_map_frame(mf: Dict[str, Any], fallback_idx: int) -> None:
+        if not isinstance(mf, dict):
+            return
+        fid = str(mf.get("frame_id") or mf.get("filename") or "").strip().replace(".png", "")
+        if not fid:
+            return
+        pg = int(mf.get("page_index") or fallback_idx)
+        top_l = int(mf.get("top_line") or 0)
+        bot_l = int(mf.get("bottom_line") or 0)
+        l_cnt = int(mf.get("lines_count") or mf.get("extracted_line_count") or (bot_l - top_l + 1 if (top_l > 0 and bot_l >= top_l) else 0))
+        created = str(mf.get("captured_at") or mf.get("created_at") or "")
+        existing = frames_by_id.get(fid)
+        if existing:
+            # Prefer richer metadata when merging snapshot + raw disk entries
+            if top_l > 0 and existing["top_line"] <= 0:
+                existing["top_line"] = top_l
+            if bot_l > 0 and existing["bottom_line"] <= 0:
+                existing["bottom_line"] = bot_l
+            if l_cnt > 0 and existing["extracted_line_count"] <= 0:
+                existing["extracted_line_count"] = l_cnt
+            if created and not existing["created_at"]:
+                existing["created_at"] = created
+            return
+        frames_by_id[fid] = {
+            "frame_id": fid,
+            "page_index": pg,
+            "top_line": top_l,
+            "bottom_line": bot_l,
+            "created_at": created,
+            "status": "captured",
+            "model_used": "map_capture",
+            "extracted_line_count": l_cnt,
+            "is_map_frame": True,
+        }
+
+    # 1. Authoritative snapshot + disk artifact via bundle_map_parser
+    if meta["bundle_id"] or meta["bundle_name"] or meta["map_file_name"]:
+        try:
+            from services.bundle_map_parser import discover_map_frames_on_disk, resolve_bundle_map_artifact
+            art = resolve_bundle_map_artifact(
+                meta["bundle_id"],
+                meta["bundle_name"],
+                meta["map_file_name"],
+            )
+            if isinstance(art, dict):
+                if art.get("map_file_name"):
+                    meta["map_file_name"] = str(art["map_file_name"])
+                if art.get("bundle_id") and not meta["bundle_id"]:
+                    meta["bundle_id"] = str(art["bundle_id"])
+                if art.get("bundle_name") and not meta["bundle_name"]:
+                    meta["bundle_name"] = str(art["bundle_name"])
+                meta["map_eof_total_lines"] = max(
+                    int(art.get("map_end_line") or 0),
+                    len(art.get("ocr_map_lines") or []),
+                )
+                for idx, mf in enumerate(art.get("map_frames") or [], start=1):
+                    _ingest_map_frame(mf, idx)
+
+            # Merge any brand-new live PNGs snapped during an active G1 run before snapshot flush
+            disk_live = discover_map_frames_on_disk(
+                meta["bundle_id"],
+                meta["bundle_name"],
+                meta["map_file_name"],
+            )
+            for idx, df in enumerate(disk_live or [], start=1):
+                _ingest_map_frame(df, idx)
+        except Exception:
+            pass
+
+    # 2. Fallback to in-memory multipart bundle_map_summary (e.g. unit tests / live unpersisted G1)
+    mp_d = mp_state if isinstance(mp_state, dict) else (state.multipart_bundle_state or {})
+    bms = mp_d.get("bundle_map_summary") if isinstance(mp_d.get("bundle_map_summary"), dict) else {}
+    for idx, mf in enumerate(bms.get("map_frames") or [], start=1):
+        _ingest_map_frame(mf, idx)
+
+    out = list(frames_by_id.values())
+    out.sort(key=lambda f: (int(f.get("page_index") or 0), str(f.get("frame_id") or "")))
+    return out, meta
+
+
+def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Strictly READ-ONLY nested Projects -> (`_map.md` + Markdown Parts) -> Files tree
+    for the Pixel 10 Small Fling Monitor.
+    NEVER calls `db.activate_project()` or modifies any session or capture/OCR state.
+    """
+    req_sid = sanitize_session_id(selected_session_id) if selected_session_id else DEFAULT_SESSION_ID
+    tok = set_current_session_id(req_sid)
+    try:
+        ev = evaluate_data_driven_progress(readonly=True)
+        active_pid = str(ev.get("project_id") or "")
+        active_bid = str(ev.get("bundle_id") or "")
+        active_line = int((ev.get("activity") or {}).get("current_line") or ev.get("frontier_line") or 0)
+    finally:
+        reset_current_session_id(tok)
+
+    try:
+        all_projects = db.get_projects() or []
+    except Exception:
+        all_projects = []
+
+    try:
+        from services.bundle_map_parser import list_bundle_map_summaries
+        bm_summaries = list_bundle_map_summaries() or {}
+    except Exception:
+        bm_summaries = {}
+
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for p in all_projects:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").strip()
+        if not pid:
+            continue
+        bid = str(p.get("bundle_id") or "").strip() or f"standalone_{pid}"
+        grouped.setdefault(bid, []).append(p)
+
+    bundles_out: List[Dict[str, Any]] = []
+    for bid, parts_raw in grouped.items():
+        parts_raw.sort(key=lambda r: (int(r.get("part_number") or 1), str(r.get("part_file_name") or r.get("name") or "")))
+        rep = parts_raw[0]
+        bname = str(rep.get("bundle_name") or rep.get("name") or bid).strip()
+        bm_sum = _lookup_cached_bundle_map_summary(
+            "" if bid.startswith("standalone_") else bid,
+            bname,
+            "",
+        )
+        bm_audit = bm_sum.get("audit") if isinstance(bm_sum.get("audit"), dict) else {}
+        eff_bid = str(bm_sum.get("bundle_id") or ("" if bid.startswith("standalone_") else bid) or bid)
+        map_fn = str(bm_sum.get("map_file_name") or (f"{bname}_map.md" if bname else ""))
+        map_frames_cnt = int(bm_sum.get("map_frames_captured") or 0)
+        map_eof_lines = int(bm_sum.get("stitched_lines_count") or 0)
+        audit_passed = bool(bm_audit.get("passed")) if bm_audit else None
+        audit_pct = int(
+            round(float(bm_audit.get("integrity_pct") or bm_audit.get("score_pct") or bm_audit.get("pass_pct") or 0))
+        ) if bm_audit else 0
+
+        is_bundle_active = bool(
+            (active_bid and eff_bid == active_bid)
+            or any(str(p.get("id") or "") == active_pid for p in parts_raw)
+        )
+
+        parts_out: List[Dict[str, Any]] = []
+        total_part_frames = 0
+        total_files = 0
+        total_lines = 0
+        latest_updated = ""
+
+        for p in parts_raw:
+            p_id = str(p.get("id") or "")
+            p_no = int(p.get("part_number") or 1)
+            p_tot = max(int(p.get("total_parts") or 1), len(parts_raw))
+            p_fn = str(p.get("part_file_name") or p.get("name") or f"Part {p_no}").strip()
+            p_frames = int(p.get("frame_count") or 0)
+            p_lines = int(p.get("target_total_lines") or p.get("declared_part_lines") or 0)
+            p_verified = int(p.get("verified_line_count") or p.get("line_count") or 0)
+            p_is_active = bool(active_pid and p_id == active_pid)
+            upd = str(p.get("updated_at") or p.get("created_at") or "")
+            if upd > latest_updated:
+                latest_updated = upd
+
+            raw_cs = p.get("codescan_index") if isinstance(p.get("codescan_index"), list) else []
+            files_out: List[Dict[str, Any]] = []
+            for f_idx, entry in enumerate(raw_cs[:250], start=1):
+                if not isinstance(entry, dict):
+                    continue
+                fp = str(entry.get("path") or entry.get("file_path") or entry.get("name") or "").strip()
+                fn = str(entry.get("short_name") or entry.get("name") or "").strip() or _shorten_file_name(fp)
+                if not fn:
+                    continue
+                tinfo = infer_file_type_info(fp or fn)
+                s_ln = int(entry.get("start_line") or entry.get("expected_start_line") or entry.get("startLine") or 0)
+                e_ln = int(entry.get("end_line") or entry.get("expected_end_line") or entry.get("endLine") or 0)
+                dec_l = int(entry.get("lines") or (e_ln - s_ln + 1 if (s_ln > 0 and e_ln >= s_ln) else 0))
+                dec_b = int(entry.get("bytes") or entry.get("size_bytes") or 0)
+                is_f_act = bool(
+                    p_is_active
+                    and active_line > 0
+                    and s_ln > 0
+                    and (e_ln <= 0 or e_ln >= s_ln)
+                    and s_ln <= active_line <= (e_ln or s_ln + 100000)
+                )
+                files_out.append({
+                    "index": int(entry.get("index") or entry.get("#") or f_idx),
+                    "file_name": fn,
+                    "file_path": fp or fn,
+                    "extension": tinfo["extension"],
+                    "file_type": tinfo["file_type"],
+                    "type_label": tinfo["type_label"],
+                    "category": tinfo["category"],
+                    "start_line": s_ln,
+                    "end_line": e_ln,
+                    "declared_lines": dec_l,
+                    "declared_bytes": dec_b,
+                    "is_active": is_f_act,
+                })
+
+            total_part_frames += p_frames
+            total_files += max(len(raw_cs), int(p.get("declared_file_count") or 0))
+            total_lines += p_lines
+            parts_out.append({
+                "project_id": p_id,
+                "bundle_id": eff_bid,
+                "part_number": p_no,
+                "total_parts": p_tot,
+                "part_file_name": p_fn,
+                "status": str(p.get("status") or "idle"),
+                "is_active_in_session": p_is_active,
+                "frame_count": p_frames,
+                "target_total_lines": p_lines,
+                "verified_lines_count": p_verified,
+                "files_count": max(len(raw_cs), int(p.get("declared_file_count") or 0)),
+                "files": files_out,
+            })
+
+        bundles_out.append({
+            "bundle_id": eff_bid,
+            "bundle_name": bname,
+            "is_active_in_session": is_bundle_active,
+            "total_parts": max(len(parts_out), int(bm_sum.get("total_parts") or 0)),
+            "total_files": max(total_files, int(bm_sum.get("total_project_files") or 0)),
+            "total_lines": max(total_lines, int(bm_sum.get("total_lines") or 0)),
+            "total_part_frames": total_part_frames,
+            "map_frames_count": map_frames_cnt,
+            "total_captures": total_part_frames + map_frames_cnt,
+            "updated_at": latest_updated,
+            "map_file": {
+                "bundle_id": eff_bid,
+                "bundle_name": bname,
+                "map_file_name": map_fn,
+                "map_frames_count": map_frames_cnt,
+                "map_eof_total_lines": map_eof_lines,
+                "audit_passed": audit_passed,
+                "audit_pct": audit_pct,
+            },
+            "parts": parts_out,
+        })
+
+    # Include standalone map snapshots that have captured `_map.md` frames even before parts are hydrated
+    known_bids = {b["bundle_id"] for b in bundles_out}
+    for sbid, sv in bm_summaries.items():
+        if not isinstance(sv, dict) or sbid in known_bids:
+            continue
+        mf_cnt = int(sv.get("map_frames_captured") or 0)
+        if mf_cnt <= 0:
+            continue
+        sb_aud = sv.get("audit") if isinstance(sv.get("audit"), dict) else {}
+        bundles_out.append({
+            "bundle_id": sbid,
+            "bundle_name": str(sv.get("bundle_name") or sbid),
+            "is_active_in_session": bool(active_bid and sbid == active_bid),
+            "total_parts": int(sv.get("total_parts") or 0),
+            "total_files": int(sv.get("total_project_files") or 0),
+            "total_lines": int(sv.get("total_lines") or 0),
+            "total_part_frames": 0,
+            "map_frames_count": mf_cnt,
+            "total_captures": mf_cnt,
+            "updated_at": str(sv.get("captured_at") or ""),
+            "map_file": {
+                "bundle_id": sbid,
+                "bundle_name": str(sv.get("bundle_name") or sbid),
+                "map_file_name": str(sv.get("map_file_name") or f"{sbid}_map.md"),
+                "map_frames_count": mf_cnt,
+                "map_eof_total_lines": int(sv.get("stitched_lines_count") or 0),
+                "audit_passed": bool(sb_aud.get("passed")) if sb_aud else None,
+                "audit_pct": int(round(float(sb_aud.get("integrity_pct") or 0))) if sb_aud else 0,
+            },
+            "parts": [],
+        })
+
+    bundles_out.sort(key=lambda b: (0 if b["is_active_in_session"] else 1, -(b["total_captures"]), b["bundle_name"].lower()))
+
+    return {
+        "status": "success",
+        "session_id": req_sid,
+        "active_project_id": active_pid,
+        "active_bundle_id": active_bid,
+        "bundle_count": len(bundles_out),
+        "bundles": bundles_out,
+    }
+
+
+def _build_captures_minimap(ordered_chronological: List[Dict[str, Any]], is_map: bool) -> List[Dict[str, Any]]:
+    """
+    Produces a compact, high-performance Mini-Map array ordered **newest-first**
+    (`i = 0` is the most recent capture, `i = N-1` is the oldest capture) covering ALL frames
+    so the Pixel 10 app can render an instant interactive capture selector strip without
+    fetching full metadata or bitmaps for hundreds of frames.
+    """
+    n = len(ordered_chronological)
+    if n == 0:
+        return []
+
+    statuses: List[str] = ["ok"] * n
+    is_wraps: List[bool] = [False] * n
+    for idx, f in enumerate(ordered_chronological):
+        is_w = (not is_map) and _is_wrap_frame(f)
+        is_wraps[idx] = is_w
+        top_l = int(f.get("top_line") or 0)
+        bot_l = int(f.get("bottom_line") or 0)
+        if not is_w and top_l <= 0 and bot_l <= 0 and not is_map:
+            statuses[idx] = "err"
+        elif idx > 0:
+            prev = ordered_chronological[idx - 1]
+            p_bot = int(prev.get("bottom_line") or 0)
+            p_top = int(prev.get("top_line") or 0)
+            if not is_w and top_l > 0 and p_bot > 0 and top_l > p_bot + 1:
+                statuses[idx] = "warn"
+            elif not is_w and top_l > 0 and p_top == top_l and p_bot == bot_l and str(f.get("viewport_hash") or "") and f.get("viewport_hash") == prev.get("viewport_hash"):
+                statuses[idx] = "err"
+
+    # Reverse into newest-first index order (i=0 -> newest)
+    out: List[Dict[str, Any]] = []
+    for rev_i in range(n):
+        orig_idx = n - 1 - rev_i
+        f = ordered_chronological[orig_idx]
+        out.append({
+            "i": rev_i,
+            "pg": int(f.get("page_index") or (orig_idx + 1)),
+            "top": int(f.get("top_line") or 0),
+            "bot": int(f.get("bottom_line") or 0),
+            "st": statuses[orig_idx],
+            "w": is_wraps[orig_idx],
+        })
+    return out
+
+
 def get_recent_captures_snapshot(
     selected_session_id: Optional[str] = None,
-    limit: int = 30,
+    limit: int = 36,
+    offset: int = 0,
+    source: str = "auto",
+    project_id: Optional[str] = None,
+    bundle_id: Optional[str] = None,
+    map_file_name: Optional[str] = None,
+    anchor_line: Optional[int] = None,
 ) -> Dict[str, Any]:
     """
-    On-demand, lightweight endpoint payload for the Pixel 10 Small Fling Monitor PageFlow viewer.
-    Called ONLY when the user explicitly opens the Image Captures section in the app or HUD.
+    On-demand, strictly READ-ONLY endpoint payload for the Pixel 10 Small Fling Monitor
+    CoverFlow viewer & Mini-Map selector.
 
-    Returns the most recent `limit` captured frames ordered **newest-first** (index 0 = latest),
-    enriched with:
-      - zero-gutter `wrap_telemetry` place-stamp & anchor text,
-      - exact per-frame line-number + word-wrap text capture integrity diagnostics,
-      - aggregate `text_capture_health`,
-      - lightweight WebP thumbnail URLs and full-res PNG URLs.
+    Supports:
+      - Live session auto-tracking (`source="auto"`): automatically displays `_map.md`
+        captures during G1 OR when the active part has no frames yet, and displays markdown
+        part captures during G3/G4.
+      - Explicit read-only browsing (`source="map"` or `source="part"` with `project_id`,
+        `bundle_id`, `map_file_name`, `anchor_line`, `offset`) across ANY project, `_map.md`,
+        part, or file without EVER mutating the Web UI session's active project or capture/OCR loop.
+      - Frames are ordered **newest-first** (`index 0 = most recent capture`), paired with
+        a lightweight full-range `minimap` for instant CoverFlow jumping.
     """
     from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
 
-    eff_limit = max(1, min(80, int(limit or 30)))
+    eff_limit = max(1, min(80, int(limit or 36)))
+    eff_source = str(source or "auto").strip().lower()
+    if eff_source not in ("auto", "map", "part"):
+        eff_source = "auto"
     req_sid = sanitize_session_id(selected_session_id) if selected_session_id else DEFAULT_SESSION_ID
 
     tok = set_current_session_id(req_sid)
     try:
         ev = evaluate_data_driven_progress(readonly=True)
-        pid = str(ev.get("project_id") or state.get_current_project_id() or "")
-        proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
-        tgt_lines = int(proj.get("target_total_lines") or ev.get("target_total_lines") or 0)
-        decl_chars = int(proj.get("declared_part_chars") or 0)
+        sess_pid = str(ev.get("project_id") or state.get_current_project_id() or "")
+        sess_proj = (db.get_project(sess_pid) if sess_pid else None) or db.get_active_project() or {}
+        sess_activity_kind = str((ev.get("activity") or {}).get("kind") or "IDLE")
+        sess_map_info = ev.get("map_info") if isinstance(ev.get("map_info"), dict) else {}
 
-        raw_frames: List[Dict[str, Any]] = []
-        if pid:
-            try:
-                raw_frames = db.get_frames(pid, include_boxes=False) or []
-            except Exception:
-                raw_frames = []
-        # Merge any very recent in-memory frames not yet flushed or when DB is mocked
-        known_ids = {str(f.get("frame_id") or "") for f in raw_frames}
-        for fid, f_obj in list(state.captured_frames.items()):
-            if not isinstance(f_obj, dict):
-                continue
-            f_pid = str(f_obj.get("project_id") or "")
-            if pid and f_pid and f_pid != pid:
-                continue
-            if fid not in known_ids:
-                raw_frames.append({
-                    k: v for k, v in f_obj.items()
-                    if k not in ("bounding_boxes", "bounding_boxes_json", "token_usage_json")
-                })
+        explicit_pid = str(project_id or "").strip()
+        explicit_bid = str(bundle_id or "").strip()
+        explicit_mfn = str(map_file_name or "").strip()
+        read_only_browse = bool(
+            explicit_pid
+            or explicit_bid
+            or explicit_mfn
+            or eff_source in ("map", "part")
+            or anchor_line is not None
+            or int(offset or 0) > 0
+        )
 
-        is_map_fallback = False
-        if not raw_frames:
-            # Fallback to G1 `_map.md` frames when scanning map before part frames exist
-            mp = state.multipart_bundle_state or {}
-            bms = mp.get("bundle_map_summary") if isinstance(mp.get("bundle_map_summary"), dict) else {}
-            map_frames = bms.get("map_frames") if isinstance(bms.get("map_frames"), list) else []
-            for idx, mf in enumerate(map_frames):
-                if not isinstance(mf, dict):
-                    continue
-                mfid = str(mf.get("frame_id") or mf.get("filename") or "").replace(".png", "")
-                if not mfid:
-                    continue
-                raw_frames.append({
-                    "frame_id": mfid,
-                    "page_index": int(mf.get("page_index") or (idx + 1)),
-                    "top_line": int(mf.get("top_line") or 0),
-                    "bottom_line": int(mf.get("bottom_line") or 0),
-                    "created_at": str(mf.get("created_at") or ""),
-                    "status": "captured",
-                    "model_used": "map_capture",
-                    "extracted_line_count": int(mf.get("extracted_line_count") or 0),
-                })
-            is_map_fallback = bool(raw_frames)
+        target_proj = (db.get_project(explicit_pid) if explicit_pid else None) or sess_proj
+        eff_pid = str(target_proj.get("id") or explicit_pid or sess_pid)
+        eff_bid = str(
+            explicit_bid
+            or target_proj.get("bundle_id")
+            or sess_map_info.get("bundle_id")
+            or ev.get("bundle_id")
+            or ""
+        ).strip()
+        eff_bname = str(
+            target_proj.get("bundle_name")
+            or target_proj.get("name")
+            or ev.get("project_name")
+            or ""
+        ).strip()
+        eff_mfn = str(
+            explicit_mfn
+            or sess_map_info.get("map_file_name")
+            or ""
+        ).strip()
+        tgt_lines = int(target_proj.get("target_total_lines") or ev.get("target_total_lines") or 0)
+        decl_chars = int(target_proj.get("declared_part_chars") or 0)
+
+        def _load_part_frames(pid_val: str) -> List[Dict[str, Any]]:
+            p_frames: List[Dict[str, Any]] = []
+            if pid_val:
+                try:
+                    p_frames = db.get_frames(pid_val, include_boxes=False) or []
+                except Exception:
+                    p_frames = []
+            # Only merge session in-memory frames when inspecting that session's active project
+            if pid_val and pid_val == sess_pid:
+                known_ids = {str(f.get("frame_id") or "") for f in p_frames}
+                for fid, f_obj in list(state.captured_frames.items()):
+                    if not isinstance(f_obj, dict):
+                        continue
+                    f_pid = str(f_obj.get("project_id") or "")
+                    if f_pid and f_pid != pid_val:
+                        continue
+                    if fid not in known_ids:
+                        p_frames.append({
+                            k: v for k, v in f_obj.items()
+                            if k not in ("bounding_boxes", "bounding_boxes_json", "token_usage_json")
+                        })
+            return p_frames
+
+        is_g1_live = sess_activity_kind in ("MAP_CAPTURE", "MAP_OCR")
+        map_frames_list: List[Dict[str, Any]] = []
+        map_meta: Dict[str, Any] = {
+            "bundle_id": eff_bid,
+            "bundle_name": eff_bname,
+            "map_file_name": eff_mfn,
+            "map_eof_total_lines": int(sess_map_info.get("map_eof_total_lines") or 0),
+        }
+        part_frames_list: List[Dict[str, Any]] = []
+        is_map_view = False
+
+        if eff_source == "map":
+            map_frames_list, map_meta = _resolve_map_frames_for_monitor(eff_bid, eff_bname, eff_mfn)
+            raw_frames = map_frames_list
+            is_map_view = True
+            part_frames_count = int(target_proj.get("frame_count") or 0)
+            map_frames_count = len(map_frames_list)
+        elif eff_source == "part" or (explicit_pid and eff_source == "auto"):
+            part_frames_list = _load_part_frames(eff_pid)
+            raw_frames = part_frames_list
+            is_map_view = False
+            part_frames_count = len(part_frames_list)
+            cached_bm = _lookup_cached_bundle_map_summary(eff_bid, eff_bname, eff_mfn)
+            map_frames_count = int(cached_bm.get("map_frames_captured") or sess_map_info.get("map_frames_captured") or 0)
+            if not map_meta["map_file_name"] and cached_bm.get("map_file_name"):
+                map_meta["map_file_name"] = str(cached_bm["map_file_name"])
+        else:
+            # Auto mode: follow live G1 map capture, else active part (falling back to `_map.md` captures if active part has 0 frames yet!)
+            part_frames_list = _load_part_frames(eff_pid)
+            part_frames_count = len(part_frames_list)
+            cached_bm = _lookup_cached_bundle_map_summary(eff_bid, eff_bname, eff_mfn)
+            map_frames_count = max(
+                int(cached_bm.get("map_frames_captured") or 0),
+                int(sess_map_info.get("map_frames_captured") or 0),
+            )
+            if not map_meta["map_file_name"] and cached_bm.get("map_file_name"):
+                map_meta["map_file_name"] = str(cached_bm["map_file_name"])
+
+            if is_g1_live or (part_frames_count == 0 and (map_frames_count > 0 or eff_bid or eff_bname)):
+                map_frames_list, map_meta = _resolve_map_frames_for_monitor(eff_bid, eff_bname, eff_mfn)
+                map_frames_count = max(map_frames_count, len(map_frames_list))
+                if map_frames_list:
+                    raw_frames = map_frames_list
+                    is_map_view = True
+                else:
+                    raw_frames = part_frames_list
+                    is_map_view = False
+            else:
+                raw_frames = part_frames_list
+                is_map_view = False
+
+        if is_map_view and map_meta.get("map_eof_total_lines", 0) > 0:
+            tgt_lines = int(map_meta["map_eof_total_lines"])
 
         ordered = _sort_frames_chronological(raw_frames)
         total_count = len(ordered)
+        minimap = _build_captures_minimap(ordered, is_map=is_map_view)
 
-        # Only enrich the trailing window (+ 1 predecessor for continuity) to keep latency < 5ms
-        win_size = min(total_count, max(eff_limit + 5, 40))
-        window = [dict(f) for f in ordered[-win_size:]] if win_size > 0 else []
-        if window and not is_map_fallback:
+        # Compute newest-first window slice (index 0 = MOST RECENT capture)
+        newest_all = list(reversed(ordered))
+        win_offset = 0
+        focus_idx_in_window = 0
+
+        if total_count > 0:
+            if anchor_line is not None and int(anchor_line) > 0:
+                target_ln = int(anchor_line)
+                best_rev_idx = -1
+                best_dist = 10**9
+                for r_i, f_item in enumerate(newest_all):
+                    tl = int(f_item.get("top_line") or 0)
+                    bl = int(f_item.get("bottom_line") or 0)
+                    if tl > 0 and bl >= tl and tl <= target_ln <= bl:
+                        best_rev_idx = r_i
+                        break
+                    anchor_ref = tl if tl > 0 else bl
+                    if anchor_ref > 0:
+                        d = abs(anchor_ref - target_ln)
+                        if d < best_dist:
+                            best_dist = d
+                            best_rev_idx = r_i
+                if best_rev_idx < 0:
+                    best_rev_idx = 0
+                win_offset = max(0, min(max(0, total_count - eff_limit), best_rev_idx - (eff_limit // 2)))
+                focus_idx_in_window = max(0, min(eff_limit - 1, best_rev_idx - win_offset))
+            else:
+                req_off = max(0, min(total_count - 1, int(offset or 0)))
+                win_offset = max(0, min(max(0, total_count - eff_limit), req_off))
+                focus_idx_in_window = max(0, min(eff_limit - 1, req_off - win_offset))
+
+        selected_newest_slice = newest_all[win_offset : win_offset + eff_limit] if total_count > 0 else []
+        # Include 1 chronological predecessor so gap/frozen-frame detection stays exact on the oldest card of the window
+        orig_end_excl = total_count - win_offset
+        orig_start_incl = max(0, orig_end_excl - len(selected_newest_slice))
+        pred_start = max(0, orig_start_incl - 1)
+        eval_chrono_window = [dict(f) for f in ordered[pred_start:orig_end_excl]] if selected_newest_slice else []
+
+        if eval_chrono_window and not is_map_view:
             try:
                 enrich_frames_with_wrap_telemetry(
-                    window,
+                    eval_chrono_window,
                     target_total_lines=tgt_lines,
                     declared_part_chars=decl_chars,
                 )
             except Exception:
                 pass
 
+        is_viewing_live_target = (not read_only_browse) and (eff_pid == sess_pid or is_g1_live)
         health, per_frame_diag = assess_text_capture_health(
-            window,
-            is_running=bool(ev.get("is_running")),
-            capture_expected_now=bool(ev.get("capture_expected_now")),
-            orch_state=state.orchestration_state,
-            sec_since_last_frame=ev.get("capture_idle_seconds") if ev.get("capture_expected_now") else None,
+            eval_chrono_window,
+            is_running=bool(ev.get("is_running")) if is_viewing_live_target else False,
+            capture_expected_now=bool(ev.get("capture_expected_now")) if is_viewing_live_target else False,
+            orch_state=state.orchestration_state if is_viewing_live_target else {},
+            sec_since_last_frame=(ev.get("capture_idle_seconds") if (is_viewing_live_target and ev.get("capture_expected_now")) else None),
             capture_threshold_s=float(ev.get("capture_threshold_seconds") or 60.0),
         )
 
-        # Return newest-first slice (index 0 = most recent image capture!)
-        newest_first = list(reversed(window[-eff_limit:]))
+        # Map enriched frames by frame_id and emit the requested newest-first slice
+        enriched_by_id = {str(f.get("frame_id") or ""): f for f in eval_chrono_window}
         frames_out: List[Dict[str, Any]] = []
-        for f in newest_first:
-            fid = str(f.get("frame_id") or "")
+        for slice_i, raw_f in enumerate(selected_newest_slice):
+            fid = str(raw_f.get("frame_id") or "")
             if not fid:
                 continue
+            f = enriched_by_id.get(fid, raw_f)
             fdiag = per_frame_diag.get(fid) or {}
             wt = f.get("wrap_telemetry") if isinstance(f.get("wrap_telemetry"), dict) else {}
-            is_wrap = bool(fdiag.get("is_wrap_frame") or _is_wrap_frame(f))
+            is_wrap = (not is_map_view) and bool(fdiag.get("is_wrap_frame") or _is_wrap_frame(f))
             top_l = int(f.get("top_line") or 0)
             bot_l = int(f.get("bottom_line") or 0)
             parent_ln = int(wt.get("parent_line") or top_l or 0)
             pd_val = int(wt.get("pd_from_parent") or 0)
             place_stamp = str(wt.get("place_stamp") or (f"L{parent_ln}+PD{pd_val}" if (is_wrap and parent_ln > 0) else ""))
 
-            # Lightweight text preview: wrap anchors if wrapped, otherwise first/last verified document lines if present
             preview_top = str(wt.get("top_text_anchor") or "").strip()[:120]
             preview_bot = str(wt.get("bottom_text_anchor") or "").strip()[:120]
-            if not preview_top and top_l > 0:
-                dl_top = state.document_lines.get(top_l)
-                if dl_top is not None:
-                    preview_top = str(getattr(dl_top, "text", "") or "").strip()[:120]
-            if not preview_bot and bot_l > 0:
-                dl_bot = state.document_lines.get(bot_l)
-                if dl_bot is not None:
-                    preview_bot = str(getattr(dl_bot, "text", "") or "").strip()[:120]
+            if not is_map_view and eff_pid == sess_pid:
+                if not preview_top and top_l > 0:
+                    dl_top = state.document_lines.get(top_l)
+                    if dl_top is not None:
+                        preview_top = str(getattr(dl_top, "text", "") or "").strip()[:120]
+                if not preview_bot and bot_l > 0:
+                    dl_bot = state.document_lines.get(bot_l)
+                    if dl_bot is not None:
+                        preview_bot = str(getattr(dl_bot, "text", "") or "").strip()[:120]
 
             frames_out.append({
                 "frame_id": fid,
+                "newest_index": win_offset + slice_i,
                 "page_index": int(f.get("page_index") or 0),
                 "top_line": top_l,
                 "bottom_line": bot_l,
@@ -3013,7 +3819,7 @@ def get_recent_captures_snapshot(
                 "delta_seconds": fdiag.get("delta_seconds"),
                 "status": str(f.get("status") or "captured"),
                 "model_used": str(f.get("model_used") or ""),
-                "is_map_frame": is_map_fallback,
+                "is_map_frame": is_map_view,
                 "is_wrap_frame": is_wrap,
                 "wrap_place_stamp": place_stamp,
                 "wrap_parent_line": parent_ln if is_wrap else 0,
@@ -3031,26 +3837,46 @@ def get_recent_captures_snapshot(
                 "text_capture_status": str(fdiag.get("text_capture_status") or "ok"),
                 "text_capture_issue_code": str(fdiag.get("text_capture_issue_code") or "none"),
                 "text_capture_issue": str(fdiag.get("text_capture_issue") or ""),
-                "thumbnail_url": f"/api/frames/{fid}/thumbnail?w=640&h=480&q=78&fmt=webp",
+                "thumbnail_url": f"/api/frames/{fid}/thumbnail?w=480&h=360&q=76&fmt=webp",
                 "image_url": f"/api/frames/{fid}/image",
             })
+
+        part_no_val = int(target_proj.get("part_number") or ev.get("part_number") or 1)
+        tot_parts_val = int(target_proj.get("total_parts") or ev.get("total_parts") or 1)
+        disp_part_label = "Bundle Map (_map.md)" if is_map_view else (
+            f"Part {part_no_val}/{tot_parts_val}" if tot_parts_val > 1 else f"Part {part_no_val}"
+        )
+        disp_file_name = (
+            str(map_meta.get("map_file_name") or eff_mfn or f"{eff_bname}_map.md")
+            if is_map_view
+            else str(target_proj.get("part_file_name") or target_proj.get("name") or ev.get("part_file_name") or "")
+        )
 
         return {
             "status": "success",
             "fetched_at_iso": datetime.now().isoformat(),
             "session_id": req_sid,
             "session_name": str(ev.get("session_name") or req_sid),
-            "project_id": pid,
-            "project_name": str(ev.get("project_name") or ""),
-            "part_label": str(ev.get("part_label") or ""),
-            "part_file_name": str(ev.get("part_file_name") or ""),
+            "project_id": eff_pid,
+            "bundle_id": str(map_meta.get("bundle_id") or eff_bid),
+            "project_name": str(map_meta.get("bundle_name") or eff_bname or ev.get("project_name") or ""),
+            "part_label": disp_part_label,
+            "part_file_name": disp_file_name,
+            "map_file_name": str(map_meta.get("map_file_name") or eff_mfn),
+            "source": "map" if is_map_view else "part",
+            "read_only_browse": read_only_browse,
             "target_total_lines": tgt_lines,
             "is_running": bool(ev.get("is_running")),
-            "is_map_captures": is_map_fallback,
+            "is_map_captures": is_map_view,
+            "map_frames_count": map_frames_count,
+            "part_frames_count": part_frames_count,
             "total_frames_count": total_count,
+            "window_offset": win_offset,
+            "focus_index_in_window": focus_idx_in_window if frames_out else 0,
             "returned_count": len(frames_out),
-            "newest_frame_id": frames_out[0]["frame_id"] if frames_out else "",
+            "newest_frame_id": newest_all[0]["frame_id"] if newest_all else "",
             "text_capture_health": health,
+            "minimap": minimap,
             "frames": frames_out,
         }
     finally:

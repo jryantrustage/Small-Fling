@@ -5110,6 +5110,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 }
 
 .bundle-map-part-accordion {
+  flex-shrink: 0;
   border-radius: 9px;
   border: 1px solid #242f4d;
   background: #0e1426;
@@ -5117,6 +5118,8 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 }
 
 .bundle-map-part-accordion-head {
+  flex-shrink: 0;
+  min-height: 32px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -5181,6 +5184,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 }
 
 .bundle-map-part-accordion-body {
+  flex-shrink: 0;
   padding: 7px 9px;
   border-top: 1px solid #1e2845;
   display: flex;
@@ -5189,6 +5193,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 }
 
 .bundle-map-part-meta-strip {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -5199,12 +5204,14 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 }
 
 .bundle-map-part-dirs {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
 .bundle-map-dir-group {
+  flex-shrink: 0;
   display: flex;
   flex-direction: column;
   gap: 3px;
@@ -5220,6 +5227,7 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
 }
 
 .bundle-map-dir-file {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;

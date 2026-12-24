@@ -351,6 +351,7 @@ def test_device_monitor_data_driven_stall_gating_pixel10_alert_and_pixel8_overla
     asyncio.run(_run())
 
 
+
 def test_device_monitor_resolution_notifications_live_status_and_part_switch_guard():
     """
     Verifies:
@@ -525,6 +526,7 @@ def test_device_monitor_resolution_notifications_live_status_and_part_switch_gua
             dms.reset_monitor_runtime()
 
     asyncio.run(_run())
+
 
 
 def test_g4_batch_frames_ocr_active_progress_does_not_false_stall_and_true_freeze_still_alerts():
@@ -1157,6 +1159,541 @@ def test_recent_captures_snapshot_newest_first_and_live_text_not_capturing_stall
         state.orchestration_state.update(orig_orch)
         state.dag_state["current_active_node"] = orig_active
         dms.reset_monitor_runtime()
+
+
+def test_part_switch_init_end_never_preempts_or_kills_capture_loop_and_auto_repairs():
+    """
+    Regression test for the Part 1 -> Part 2 `"Preempted by Node init_end"` halt bug:
+      1. Invoking `run_single_dag_node("init_end", {"internal_pipeline_step": True})` while
+         `frame_acquire` is still marked `active` and an older node task is in-flight MUST NOT
+         kill `state.capture_loop_running` and MUST NOT stamp `frame_acquire["error"]` with
+         `"Preempted by Node init_end"`.
+      2. During a multi-part transition in `run_decoupled_continuous_part_worker`, if G2
+         (`execute_dag_group_initialize`) hits a transient error on attempt 1 and then drops
+         `capture_loop_running = False` on attempt 2, the worker MUST automatically repair
+         and continue seamlessly into Part 2 G3 capture without halting.
+    """
+    import copy
+    from routers import orchestration as orch
+    from routers import dag_helpers as dh
+    from services import part_decoupled_capture_service as pdcs
+    from dag_nodes.base import NodeExecutionResult
+
+    async def _run():
+        orig_running = state.capture_loop_running
+        orig_dag = copy.deepcopy(state.dag_state)
+        orig_orch = copy.deepcopy(state.orchestration_state)
+        orig_tel = copy.deepcopy(state.latest_telemetry)
+        orig_mp = copy.deepcopy(state.multipart_bundle_state)
+        orig_frames = dict(state.captured_frames)
+        orig_doc = dict(state.document_lines)
+        orig_trace = copy.deepcopy(state.project_diagnostics_trace)
+        orig_node_task = orch._current_running_node_task
+        orig_node_id = orch._current_running_node_id
+        dangling_task = None
+
+        try:
+            # --- Part A: run_single_dag_node("init_end") internal step preemption guard ---
+            state.capture_loop_running = True
+            state.dag_state["current_active_node"] = "frame_acquire"
+            state.dag_state["nodes"]["frame_acquire"].update({
+                "status": "active",
+                "is_active": True,
+                "error": None,
+            })
+
+            dangling_task = asyncio.create_task(asyncio.sleep(30))
+            orch._current_running_node_task = dangling_task
+            orch._current_running_node_id = "frame_acquire"
+
+            fake_exec_res = NodeExecutionResult(
+                node_id="init_end",
+                status="success",
+                message="Calibrated 17,922 lines",
+                data={"total_lines": 17922},
+            )
+
+            with patch.object(orch, "get_active_adb_serial", new=AsyncMock(return_value="mock_serial")), \
+                 patch.object(orch, "resolve_and_enforce_dag_device_environment", new=AsyncMock(return_value={"status": "ok"})), \
+                 patch.object(orch, "detect_external_display_id", new=AsyncMock(return_value=2)), \
+                 patch.object(orch.graph_executor, "run_single_node", new=AsyncMock(return_value=fake_exec_res)), \
+                 patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+                res = await orch.run_single_dag_node(
+                    "init_end",
+                    {"serial": "mock_serial", "internal_pipeline_step": True},
+                )
+
+            assert res["status"] == "success"
+            assert state.capture_loop_running is True, "Internal init_end step must NEVER kill capture_loop_running"
+            fa = state.dag_state["nodes"]["frame_acquire"]
+            assert fa["error"] is None, f"Unexpected preemption error stamped on frame_acquire: {fa}"
+            assert fa["status"] == "completed"
+            assert fa["is_active"] is False
+
+            # --- Part B: Multi-part G2 -> G3 auto-repair on transient failure + stray flag drop ---
+            proj_p1 = {
+                "id": "proj_ins_p1",
+                "bundle_id": "bundle_ins_test",
+                "bundle_name": "InsuranceApp_impact",
+                "name": "InsuranceApp_impact_part1.md",
+                "part_file_name": "InsuranceApp_impact_part1.md",
+                "part_number": 1,
+                "total_parts": 2,
+                "target_total_lines": 500,
+                "frame_count": 25,
+                "status": "completed",
+            }
+            proj_p2 = {
+                "id": "proj_ins_p2",
+                "bundle_id": "bundle_ins_test",
+                "bundle_name": "InsuranceApp_impact",
+                "name": "InsuranceApp_impact_part2.md",
+                "part_file_name": "InsuranceApp_impact_part2.md",
+                "part_number": 2,
+                "total_parts": 2,
+                "target_total_lines": 0,
+                "frame_count": 0,
+                "status": "active",
+            }
+            active_proj_box = [proj_p1]
+            g2_attempts = []
+            g3_calls = []
+
+            async def _fake_mfc_switch(**kwargs):
+                active_proj_box[0] = proj_p2
+                return {"status": "success", "part_number": 2}
+
+            async def _fake_g2_init(**kwargs):
+                g2_attempts.append(len(g2_attempts) + 1)
+                if len(g2_attempts) == 1:
+                    # Attempt 1 simulates transient preemption failure
+                    return {"status": "error", "error": "Preempted by Node init_end"}
+                # Attempt 2 succeeds on device, but simulates a stray capture_loop_running=False drop!
+                proj_p2["target_total_lines"] = 17922
+                state.capture_loop_running = False
+                return {"status": "success", "total_lines": 17922}
+
+            async def _fake_g3_cap(**kwargs):
+                g3_calls.append(kwargs.get("project_id"))
+                proj_p2["frame_count"] = 80
+                return {"status": "success", "eof_reached": True, "total_frames": 80}
+
+            state.capture_loop_running = True
+            state.orchestration_state["user_stopped_pipeline"] = False
+            state.orchestration_state["pipeline_halted_unexpectedly"] = False
+            state.multipart_bundle_state.update({
+                "is_multipart": True,
+                "bundle_id": "bundle_ins_test",
+                "bundle_name": "InsuranceApp_impact",
+                "total_parts": 2,
+                "auto_chain_enabled": True,
+                "predetermined_parts": [
+                    {"part_number": 1, "file_name": "InsuranceApp_impact_part1.md"},
+                    {"part_number": 2, "file_name": "InsuranceApp_impact_part2.md"},
+                ],
+            })
+
+            def _fake_assess(pid):
+                if pid == "proj_ins_p1":
+                    return {"capture_complete": True, "ocr_reproduction_complete": False, "frame_count": 25}
+                return {"capture_complete": False, "ocr_reproduction_complete": False, "frame_count": 0}
+
+            halt_notify_mock = AsyncMock()
+            with patch("db.get_active_project", side_effect=lambda: active_proj_box[0]), \
+                 patch("db.get_project", side_effect=lambda pid: proj_p1 if pid == "proj_ins_p1" else (proj_p2 if pid == "proj_ins_p2" else None)), \
+                 patch("db.get_bundle_projects", return_value=[proj_p1, proj_p2]), \
+                 patch("db.get_frames", return_value=[]), \
+                 patch.object(state, "sync_multipart_state_from_alignment", return_value=dict(state.multipart_bundle_state)), \
+                 patch.object(state, "sync_resume_frontier_state", return_value={"has_existing_progress": False, "target_total_lines": 0, "last_bottom_line": 0}), \
+                 patch.object(state, "prune_regressed_frames", MagicMock()), \
+                 patch.object(state, "is_project_id_deleted", return_value=False), \
+                 patch.object(dh, "_check_g1_map_integrity_gate_before_downstream", new=AsyncMock(return_value=None)), \
+                 patch.object(dh, "get_active_adb_serial", new=AsyncMock(return_value="mock_device")), \
+                 patch.object(pdcs, "assess_part_completion_state", side_effect=_fake_assess), \
+                 patch.object(pdcs, "run_bundle_all_parts_ocr_and_stitch", new=AsyncMock(return_value={"status": "success"})), \
+                 patch.object(dh, "detect_external_display_id", new=AsyncMock(return_value=2)), \
+                 patch.object(dh, "execute_dag_group_markdown_file_change", side_effect=_fake_mfc_switch), \
+                 patch.object(dh, "execute_dag_group_initialize", side_effect=_fake_g2_init), \
+                 patch.object(dh, "execute_dag_group_capture_alignment", side_effect=_fake_g3_cap), \
+                 patch.object(dh, "emit_dag_telemetry_event", new=AsyncMock()), \
+                 patch.object(dms, "notify_pipeline_halted_immediately", new=halt_notify_mock), \
+                 patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+                await dh.run_decoupled_continuous_part_worker(
+                    serial="mock_device",
+                    project_id="proj_ins_p1",
+                    payload={
+                        "capture_all_parts_before_ocr": True,
+                        "skip_completed_parts": True,
+                    },
+                )
+
+            assert len(g2_attempts) == 2, f"Expected G2 to auto-retry once and succeed, got {g2_attempts}"
+            assert g3_calls == ["proj_ins_p2"], f"Expected auto-repaired worker to enter Part 2 G3 capture, got {g3_calls}"
+            assert state.orchestration_state.get("pipeline_halted_unexpectedly") is not True
+            assert halt_notify_mock.await_count == 0, "Auto-repaired transient G2 hiccup should not alert severe halt"
+        finally:
+            if dangling_task and not dangling_task.done():
+                dangling_task.cancel()
+                try:
+                    await dangling_task
+                except BaseException:
+                    pass
+            orch._current_running_node_task = orig_node_task
+            orch._current_running_node_id = orig_node_id
+            state.capture_loop_running = orig_running
+            state.dag_state.clear()
+            state.dag_state.update(orig_dag)
+            state.orchestration_state.clear()
+            state.orchestration_state.update(orig_orch)
+            state.latest_telemetry.clear()
+            state.latest_telemetry.update(orig_tel)
+            state.multipart_bundle_state.clear()
+            state.multipart_bundle_state.update(orig_mp)
+            state.captured_frames.clear()
+            state.captured_frames.update(orig_frames)
+            state.document_lines.clear()
+            state.document_lines.update(orig_doc)
+            state.project_diagnostics_trace.clear()
+            state.project_diagnostics_trace.update(orig_trace)
+
+    asyncio.run(_run())
+
+
+def test_unexpected_pipeline_halt_detects_severe_halted_state_and_alerts_pixel10():
+    """
+    Verifies that when the pipeline halts unexpectedly (e.g. `frame_acquire` has
+    `error="Preempted by Node init_end"` while `is_running=False` and 0/17,922 lines
+    captured on Part 2/8):
+      1. `evaluate_data_driven_progress` reports `status="HALTED"`, `pipeline_halted=True`,
+         `severity="critical"`, `activity["kind"]="HALTED"`, `should_alert_secondary=True`,
+         and identifies `G3.1 Image Capture` + `"Preempted by Node init_end"`.
+      2. `send_stall_alert_to_secondary` sends a SEVERE `pipeline_halted` broadcast to
+         Pixel 10 with `is_halted=true`, `severity=critical`, and `action_required`.
+      3. `get_mobile_dashboard_snapshot` exposes `halted_session_count >= 1`,
+         `selected_session["is_halted"] == True`, and `status == "HALTED"`.
+      4. `push_overlay_status_to_primary` flashes red (`flash_red=true`, `is_halted=true`).
+      5. Setting `user_stopped_pipeline = True` (intentional Stop) suppresses false halt alerts.
+    """
+    import copy
+
+    async def _run():
+        orig_running = state.capture_loop_running
+        orig_frames = dict(state.captured_frames)
+        orig_doc = dict(state.document_lines)
+        orig_tel = copy.deepcopy(state.latest_telemetry)
+        orig_orch = copy.deepcopy(state.orchestration_state)
+        orig_dag = copy.deepcopy(state.dag_state)
+        orig_cfg = dict(dms.monitor_config)
+
+        try:
+            dms.reset_monitor_runtime()
+            dms.update_monitor_config({
+                "enabled": True,
+                "secondary_alerts_enabled": True,
+                "primary_overlay_enabled": True,
+            })
+
+            fake_part2 = {
+                "id": "proj_ins_part2_halt",
+                "bundle_name": "InsuranceApp_impact",
+                "name": "InsuranceApp_impact_part2.md",
+                "part_file_name": "InsuranceApp_impact_part2.md",
+                "part_number": 2,
+                "total_parts": 8,
+                "target_total_lines": 17922,
+                "declared_part_lines": 17922,
+                "status": "active",
+            }
+
+            state.capture_loop_running = False
+            state.captured_frames.clear()
+            state.document_lines.clear()
+            state.latest_telemetry.update({
+                "current_page": 0,
+                "current_top_line": 0,
+                "current_bottom_line": 0,
+                "target_total_lines": 17922,
+                "status_message": "DAG Group 'Initialize' complete: 17,922 total lines ready for capture",
+            })
+            state.orchestration_state["user_stopped_pipeline"] = False
+            state.orchestration_state["pipeline_halted_unexpectedly"] = False
+            state.orchestration_state["halt_reason"] = None
+            state.dag_state["current_active_node"] = None
+            state.dag_state["groups"]["part_initialization"]["status"] = "completed"
+            state.dag_state["groups"]["part_capture_alignment"]["status"] = "idle"
+            state.dag_state["nodes"]["frame_acquire"].update({
+                "status": "idle",
+                "is_active": False,
+                "error": "Preempted by Node init_end",
+            })
+
+            shell_calls = []
+
+            async def _fake_adb_shell(cmd, serial=None, timeout=4.0):
+                shell_calls.append((serial, cmd))
+                return {"status": "ok", "stdout": "Broadcast completed: result=0"}
+
+            with patch("db.get_active_project", return_value=fake_part2), \
+                 patch("db.get_project", return_value=fake_part2), \
+                 patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()), \
+                 patch.object(adb, "run_adb_shell", side_effect=_fake_adb_shell), \
+                 patch.object(state.ws_manager, "broadcast", new=AsyncMock()):
+
+                ev = dms.evaluate_data_driven_progress(now_mono=4000.0)
+                assert ev["pipeline_halted"] is True, f"Expected pipeline_halted=True, got {ev}"
+                assert ev["status"] == "HALTED"
+                assert ev["severity"] == "critical"
+                assert ev["stall_source"] == "pipeline_halted"
+                assert ev["should_alert_secondary"] is True
+                assert ev["halted_node_id"] == "frame_acquire"
+                assert ev["halted_node_label"] == "G3.1 Image Capture"
+                assert "Preempted by Node init_end" in ev["halt_error"]
+                assert ev["activity"]["kind"] == "HALTED"
+                assert ev["activity"]["label"] == "PIPELINE HALTED"
+
+                al = await dms.send_stall_alert_to_secondary(ev, secondary_serial="adb-pixel10")
+                assert al["status"] == "ok"
+                assert al["alert"]["event_kind"] == "pipeline_halted"
+                assert al["alert"]["severity"] == "critical"
+                p10_cmds = [c for ser, c in shell_calls if ser == "adb-pixel10"]
+                assert any(
+                    dms.ACTION_PIPELINE_STALL_ALERT in c
+                    and "--es event_kind pipeline_halted" in c
+                    and "--es severity critical" in c
+                    and "--ez is_halted true" in c
+                    and "SEVERE: Pipeline Halted" in c
+                    for c in p10_cmds
+                ), f"Expected severe pipeline_halted broadcast to Pixel 10, got: {p10_cmds}"
+
+                ov = await dms.push_overlay_status_to_primary(ev, primary_serial="pixel8_ser", force=True)
+                assert ov["status"] == "ok"
+                p8_cmds = [c for ser, c in shell_calls if ser == "pixel8_ser"]
+                assert any(
+                    dms.ACTION_UPDATE_OVERLAY_STATUS in c
+                    and "--ez is_halted true" in c
+                    and "--ez flash_red true" in c
+                    and "--es status HALTED" in c
+                    for c in p8_cmds
+                ), f"Expected red halted HUD broadcast to Pixel 8, got: {p8_cmds}"
+
+                dash = dms.get_mobile_dashboard_snapshot()
+                assert dash["halted_session_count"] >= 1
+                assert dash["selected_session"]["is_halted"] is True
+                assert dash["selected_session"]["status"] == "HALTED"
+                assert dash["selected_session"]["activity"]["kind"] == "HALTED"
+                assert "Preempted by Node init_end" in dash["selected_session"]["halt_error"]
+
+                # Manual Stop button (`user_stopped_pipeline=True`) MUST NOT trigger a false halt alert!
+                state.orchestration_state["user_stopped_pipeline"] = True
+                ev_stopped = dms.evaluate_data_driven_progress(now_mono=4005.0)
+                assert ev_stopped["pipeline_halted"] is False
+                assert ev_stopped["status"] == "IDLE"
+                assert ev_stopped["should_alert_secondary"] is False
+        finally:
+            state.capture_loop_running = orig_running
+            state.captured_frames.clear()
+            state.captured_frames.update(orig_frames)
+            state.document_lines.clear()
+            state.document_lines.update(orig_doc)
+            state.latest_telemetry.clear()
+            state.latest_telemetry.update(orig_tel)
+            state.orchestration_state.clear()
+            state.orchestration_state.update(orig_orch)
+            state.dag_state.clear()
+            state.dag_state.update(orig_dag)
+            dms.monitor_config.clear()
+            dms.monitor_config.update(orig_cfg)
+            dms.reset_monitor_runtime()
+
+    asyncio.run(_run())
+
+
+def test_monitor_map_captures_projects_tree_minimap_and_strict_readonly_browsing():
+    """
+    Verifies:
+      1. `get_monitor_projects_tree()` returns nested bundles -> (`_map.md` + parts) -> files
+         in strictly read-only mode without altering active project or session state.
+      2. `get_recent_captures_snapshot(source="auto")` automatically surfaces `_map.md` captures
+         when the active part has 0 frames yet (fixing false "No images captured") and during G1.
+      3. `get_recent_captures_snapshot(source="map", ...)` returns newest-first `_map.md` frames
+         paired with a full-range `minimap` (`i=0` newest .. `i=N-1` oldest).
+      4. `get_recent_captures_snapshot(source="part", project_id=part1, anchor_line=520)` jumps
+         to the exact frame covering line 520 (`focus_index_in_window`) while leaving the active
+         session on Part 2 completely untouched.
+    """
+    import copy
+    from services import bundle_map_parser as bmp
+
+    orig_running = state.capture_loop_running
+    orig_frames = dict(state.captured_frames)
+    orig_doc = dict(state.document_lines)
+    orig_tel = copy.deepcopy(state.latest_telemetry)
+    orig_orch = copy.deepcopy(state.orchestration_state)
+    orig_dag = copy.deepcopy(state.dag_state)
+
+    try:
+        dms.reset_monitor_runtime()
+        proj_p1 = {
+            "id": "proj_ro_p1",
+            "bundle_id": "bundle_ins_ro",
+            "bundle_name": "InsuranceApp_impact",
+            "name": "InsuranceApp_impact_part1.md",
+            "part_file_name": "InsuranceApp_impact_part1.md",
+            "part_number": 1,
+            "total_parts": 2,
+            "target_total_lines": 1000,
+            "frame_count": 40,
+            "status": "completed",
+            "codescan_index": [
+                {"index": 1, "path": "src/api.yaml", "start_line": 1, "end_line": 499, "lines": 499, "bytes": 12000},
+                {"index": 2, "path": "src/service.ts", "start_line": 500, "end_line": 1000, "lines": 501, "bytes": 18000},
+            ],
+        }
+        proj_p2 = {
+            "id": "proj_ro_p2",
+            "bundle_id": "bundle_ins_ro",
+            "bundle_name": "InsuranceApp_impact",
+            "name": "InsuranceApp_impact_part2.md",
+            "part_file_name": "InsuranceApp_impact_part2.md",
+            "part_number": 2,
+            "total_parts": 2,
+            "target_total_lines": 17922,
+            "frame_count": 0,
+            "status": "active",
+            "codescan_index": [],
+        }
+
+        t0 = datetime.now()
+        p1_frames = [
+            {
+                "frame_id": f"p1_f_{idx:03d}",
+                "project_id": "proj_ro_p1",
+                "page_index": idx,
+                "top_line": (idx - 1) * 25 + 1,
+                "bottom_line": idx * 25,
+                "created_at": (t0 + timedelta(seconds=idx * 2)).isoformat(),
+                "status": "captured",
+            }
+            for idx in range(1, 41)
+        ]
+        fake_map_frames = [
+            {
+                "frame_id": f"p0_map_insuranceapp_impact_map_md_pg{pg}",
+                "page_index": pg,
+                "top_line": (pg - 1) * 22 + 1,
+                "bottom_line": pg * 22,
+                "captured_at": (t0 + timedelta(seconds=pg)).isoformat(),
+                "lines_count": 22,
+            }
+            for pg in range(1, 51)
+        ]
+        fake_summaries = {
+            "bundle_ins_ro": {
+                "bundle_id": "bundle_ins_ro",
+                "bundle_name": "InsuranceApp_impact",
+                "map_file_name": "InsuranceApp_impact_map.md",
+                "map_frames_captured": 50,
+                "stitched_lines_count": 1100,
+                "total_parts": 2,
+                "total_project_files": 2,
+                "total_lines": 18922,
+                "audit": {"passed": True, "integrity_pct": 100.0},
+            }
+        }
+        fake_map_art = {
+            "bundle_id": "bundle_ins_ro",
+            "bundle_name": "InsuranceApp_impact",
+            "map_file_name": "InsuranceApp_impact_map.md",
+            "map_end_line": 1100,
+            "map_frames": fake_map_frames,
+            "ocr_map_lines": [],
+        }
+
+        # Active session is on Part 2 (0 part frames yet!)
+        state.capture_loop_running = False
+        state.captured_frames.clear()
+        state.document_lines.clear()
+        state.dag_state["current_active_node"] = None
+        activate_spy = MagicMock()
+
+        def _fake_get_project(pid):
+            return proj_p1 if pid == "proj_ro_p1" else (proj_p2 if pid == "proj_ro_p2" else None)
+
+        def _fake_get_frames(pid, include_boxes=False):
+            return list(p1_frames) if pid == "proj_ro_p1" else []
+
+        with patch("db.get_active_project", return_value=proj_p2), \
+             patch("db.get_project", side_effect=_fake_get_project), \
+             patch("db.get_projects", return_value=[proj_p1, proj_p2]), \
+             patch("db.get_frames", side_effect=_fake_get_frames), \
+             patch("db.activate_project", activate_spy), \
+             patch.object(bmp, "list_bundle_map_summaries", return_value=fake_summaries), \
+             patch.object(bmp, "resolve_bundle_map_artifact", return_value=fake_map_art), \
+             patch.object(bmp, "discover_map_frames_on_disk", return_value=[]), \
+             patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()):
+
+            # 1. Nested Projects Tree shows bundle -> _map.md (50) + Part 1 (40, 2 files) + Part 2 (0)
+            tree = dms.get_monitor_projects_tree()
+            assert tree["bundle_count"] == 1
+            b0 = tree["bundles"][0]
+            assert b0["bundle_id"] == "bundle_ins_ro"
+            assert b0["map_frames_count"] == 50
+            assert b0["total_part_frames"] == 40
+            assert b0["total_captures"] == 90
+            assert b0["map_file"]["map_file_name"] == "InsuranceApp_impact_map.md"
+            assert b0["map_file"]["audit_passed"] is True
+            assert len(b0["parts"]) == 2
+            assert b0["parts"][0]["frame_count"] == 40
+            assert len(b0["parts"][0]["files"]) == 2
+            assert b0["parts"][0]["files"][1]["file_name"] == "service.ts"
+            assert b0["parts"][0]["files"][1]["start_line"] == 500
+
+            # 2. Auto captures when Part 2 has 0 frames automatically surfaces the 50 `_map.md` frames (newest-first!)
+            auto_snap = dms.get_recent_captures_snapshot(source="auto", limit=20)
+            assert auto_snap["is_map_captures"] is True
+            assert auto_snap["source"] == "map"
+            assert auto_snap["total_frames_count"] == 50
+            assert auto_snap["map_frames_count"] == 50
+            assert len(auto_snap["frames"]) == 20
+            assert auto_snap["frames"][0]["page_index"] == 50  # index 0 = MOST RECENT
+            assert auto_snap["frames"][0]["newest_index"] == 0
+            assert len(auto_snap["minimap"]) == 50
+            assert auto_snap["minimap"][0]["pg"] == 50
+            assert auto_snap["minimap"][-1]["pg"] == 1
+
+            # 3. Read-only browse of Part 1 jumping to `service.ts` anchor_line=520 (Pg 21: Ln 501..525)
+            p1_jump = dms.get_recent_captures_snapshot(
+                source="part",
+                project_id="proj_ro_p1",
+                anchor_line=520,
+                limit=10,
+            )
+            assert p1_jump["is_map_captures"] is False
+            assert p1_jump["read_only_browse"] is True
+            assert p1_jump["project_id"] == "proj_ro_p1"
+            assert p1_jump["total_frames_count"] == 40
+            assert len(p1_jump["minimap"]) == 40
+            focused = p1_jump["frames"][p1_jump["focus_index_in_window"]]
+            assert focused["page_index"] == 21
+            assert focused["top_line"] <= 520 <= focused["bottom_line"]
+
+            # 4. Strict Read-Only Guarantee: NEVER activated another project!
+            assert activate_spy.call_count == 0
+    finally:
+        state.capture_loop_running = orig_running
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+        state.dag_state.clear()
+        state.dag_state.update(orig_dag)
+        dms.reset_monitor_runtime()
+
+
 
 
 

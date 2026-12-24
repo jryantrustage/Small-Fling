@@ -1194,17 +1194,41 @@ async def get_mobile_monitor_dashboard(
     return dms.get_mobile_dashboard_snapshot(selected_session_id=target_session_id)
 
 
+@router.get("/api/monitor/projects-tree")
+async def get_mobile_monitor_projects_tree(
+    target_session_id: Optional[str] = Query(None),
+):
+    """Strictly read-only nested Projects -> (`_map.md` + Parts) -> Files tree for Small Fling Monitor."""
+    from services import device_monitor_service as dms
+    return await asyncio.to_thread(
+        dms.get_monitor_projects_tree,
+        selected_session_id=target_session_id,
+    )
+
+
 @router.get("/api/monitor/recent-captures")
 async def get_mobile_monitor_recent_captures(
     target_session_id: Optional[str] = Query(None),
-    limit: int = Query(30, ge=1, le=80),
+    limit: int = Query(36, ge=1, le=80),
+    offset: int = Query(0, ge=0),
+    source: str = Query("auto"),
+    project_id: Optional[str] = Query(None),
+    bundle_id: Optional[str] = Query(None),
+    map_file_name: Optional[str] = Query(None),
+    anchor_line: Optional[int] = Query(None, ge=1),
 ):
-    """On-demand lightweight recent captures endpoint for Small Fling Monitor PageFlow viewer."""
+    """On-demand strictly read-only CoverFlow captures & Mini-Map endpoint for Small Fling Monitor."""
     from services import device_monitor_service as dms
     return await asyncio.to_thread(
         dms.get_recent_captures_snapshot,
         selected_session_id=target_session_id,
         limit=limit,
+        offset=offset,
+        source=source,
+        project_id=project_id,
+        bundle_id=bundle_id,
+        map_file_name=map_file_name,
+        anchor_line=anchor_line,
     )
 
 

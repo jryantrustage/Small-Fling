@@ -4,7 +4,7 @@ enum class MonitorTab(val key: String, val label: String) {
     LIVE("live", "Live"),
     CAPTURES("captures", "Captures"),
     ALERTS("alerts", "Alerts"),
-    MAP_FILES("map", "Map Files");
+    MAP_FILES("map", "Projects");
 
     companion object {
         fun fromKey(raw: String?): MonitorTab =
@@ -26,6 +26,10 @@ data class SessionSummary(
     val status: String = "IDLE",
     val isRunning: Boolean = false,
     val isStalled: Boolean = false,
+    val isHalted: Boolean = false,
+    val severity: String = "normal",
+    val haltedNodeLabel: String = "",
+    val haltError: String = "",
     val projectId: String = "",
     val projectName: String = "",
     val partLabel: String = "",
@@ -96,6 +100,7 @@ data class MappedPartFile(
 )
 
 data class MapMetadataInfo(
+    val bundleId: String = "",
     val mapFileName: String = "",
     val mapEofTotalLines: Int = 0,
     val mapFramesCaptured: Int = 0,
@@ -137,8 +142,77 @@ data class TextCaptureHealth(
     val latestFrameNotCapturing: Boolean = false
 )
 
+data class CaptureMiniMapEntry(
+    val newestIndex: Int,
+    val pageIndex: Int = 0,
+    val topLine: Int = 0,
+    val bottomLine: Int = 0,
+    val status: String = "ok", // ok, warn, err
+    val isWrap: Boolean = false
+)
+
+data class CaptureBrowseTarget(
+    val source: String = "auto", // auto, map, part
+    val projectId: String = "",
+    val bundleId: String = "",
+    val mapFileName: String = "",
+    val label: String = "",
+    val anchorLine: Int? = null,
+    val offset: Int = 0
+) {
+    val isLiveAuto: Boolean
+        get() = source == "auto" && projectId.isBlank() && bundleId.isBlank() && mapFileName.isBlank() && anchorLine == null && offset == 0
+}
+
+data class ProjectMapNode(
+    val bundleId: String = "",
+    val bundleName: String = "",
+    val mapFileName: String = "",
+    val mapFramesCount: Int = 0,
+    val mapEofTotalLines: Int = 0,
+    val auditPassed: Boolean? = null,
+    val auditPct: Int = 0
+)
+
+data class ProjectPartNode(
+    val projectId: String,
+    val bundleId: String = "",
+    val partNumber: Int = 1,
+    val totalParts: Int = 1,
+    val partFileName: String = "",
+    val status: String = "idle",
+    val isActiveInSession: Boolean = false,
+    val frameCount: Int = 0,
+    val targetTotalLines: Int = 0,
+    val verifiedLinesCount: Int = 0,
+    val filesCount: Int = 0,
+    val files: List<MappedPartFile> = emptyList()
+)
+
+data class ProjectBundleNode(
+    val bundleId: String,
+    val bundleName: String,
+    val isActiveInSession: Boolean = false,
+    val totalParts: Int = 1,
+    val totalFiles: Int = 0,
+    val totalLines: Int = 0,
+    val totalPartFrames: Int = 0,
+    val mapFramesCount: Int = 0,
+    val totalCaptures: Int = 0,
+    val mapFile: ProjectMapNode = ProjectMapNode(),
+    val parts: List<ProjectPartNode> = emptyList()
+)
+
+data class ProjectsTreeSnapshot(
+    val sessionId: String = "default",
+    val activeProjectId: String = "",
+    val activeBundleId: String = "",
+    val bundles: List<ProjectBundleNode> = emptyList()
+)
+
 data class CapturedFramePreview(
     val frameId: String,
+    val newestIndex: Int = 0,
     val pageIndex: Int = 0,
     val topLine: Int = 0,
     val bottomLine: Int = 0,
@@ -174,16 +248,25 @@ data class RecentCapturesSnapshot(
     val sessionId: String = "default",
     val sessionName: String = "Primary Session",
     val projectId: String = "",
+    val bundleId: String = "",
     val projectName: String = "",
     val partLabel: String = "",
     val partFileName: String = "",
+    val mapFileName: String = "",
+    val source: String = "part", // map or part
+    val readOnlyBrowse: Boolean = false,
     val targetTotalLines: Int = 0,
     val isRunning: Boolean = false,
     val isMapCaptures: Boolean = false,
+    val mapFramesCount: Int = 0,
+    val partFramesCount: Int = 0,
     val totalFramesCount: Int = 0,
+    val windowOffset: Int = 0,
+    val focusIndexInWindow: Int = 0,
     val returnedCount: Int = 0,
     val newestFrameId: String = "",
     val textCaptureHealth: TextCaptureHealth = TextCaptureHealth(),
+    val minimap: List<CaptureMiniMapEntry> = emptyList(),
     val frames: List<CapturedFramePreview> = emptyList()
 )
 
@@ -196,7 +279,14 @@ data class SessionDetail(
     val status: String = "IDLE",
     val isRunning: Boolean = false,
     val isStalled: Boolean = false,
+    val isHalted: Boolean = false,
+    val severity: String = "normal",
+    val haltedNodeId: String = "",
+    val haltedNodeLabel: String = "",
+    val haltError: String = "",
+    val haltActionRequired: String = "",
     val projectId: String = "",
+    val bundleId: String = "",
     val projectName: String = "",
     val partNumber: Int = 1,
     val totalParts: Int = 1,
@@ -234,6 +324,8 @@ data class NotificationRecord(
     val message: String,
     val rootCause: String = "",
     val resolutionSummary: String = "",
+    val severity: String = "normal",
+    val actionRequired: String = "",
     val sessionId: String = "default",
     val sessionName: String = "Primary Session",
     val projectName: String = "",
@@ -256,6 +348,7 @@ data class MobileDashboardSnapshot(
     val activeSessionCount: Int = 0,
     val runningSessionCount: Int = 0,
     val stalledSessionCount: Int = 0,
+    val haltedSessionCount: Int = 0,
     val selectedSessionId: String = "default",
     val sessions: List<SessionSummary> = emptyList(),
     val selectedSession: SessionDetail = SessionDetail(),

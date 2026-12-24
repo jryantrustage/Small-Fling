@@ -2664,6 +2664,17 @@ async def run_decoupled_part_capture_group(
         "duration_ms": dur_ms,
         "finished_at": datetime.now().strftime("%H:%M:%S"),
     })
+    # Ensure NO sibling G3 capture node (especially `frame_acquire`) remains `status="active"`
+    # after Part N finishes so switching to Part N+1 G2 (`init_end`) can NEVER see a dangling active node.
+    for _g3_fin in ("frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down"):
+        _nd_fin = state.dag_state.get("nodes", {}).get(_g3_fin)
+        if isinstance(_nd_fin, dict):
+            _cur_st = str(_nd_fin.get("status") or "idle")
+            _new_st = "completed" if (gate_passed and _cur_st in ("active", "running", "completed")) else ("idle" if _cur_st in ("active", "running") else _cur_st)
+            _upd_fin: Dict[str, Any] = {"is_active": False, "status": _new_st}
+            if gate_passed:
+                _upd_fin["error"] = None
+            _nd_fin.update(_upd_fin)
     _set_group_status("part_capture_alignment", "completed" if gate_passed else "error", {
         "percent": 100 if gate_passed else int(gap_audit["coverage_pct"]),
         "stage": gate_msg,

@@ -49,6 +49,12 @@ interface MonitorStatusSnapshot {
     capture_threshold_seconds: number;
     dag_step_threshold_seconds: number;
     stall_detected: boolean;
+    pipeline_halted?: boolean;
+    is_halted?: boolean;
+    severity?: string;
+    halted_node_label?: string;
+    halt_error?: string;
+    halt_action_required?: string;
     stall_source: string;
     stall_reason: string;
     root_cause?: string;
@@ -207,7 +213,8 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
   const sec = snap?.secondary_device;
   const ev = snap?.evaluation;
   const cfg = snap?.config;
-  const isStalled = Boolean(ev?.stall_detected);
+  const isHalted = Boolean(ev?.pipeline_halted || ev?.is_halted || ev?.status === 'HALTED');
+  const isStalled = Boolean(ev?.stall_detected || isHalted);
   const alertsArmed = Boolean(cfg?.secondary_alerts_enabled && sec?.connected);
 
   return (
@@ -258,7 +265,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
         ) : (
           <BellOff size={11} color="#94a3b8" />
         )}
-        <span>{isStalled ? 'STALL ALERT' : 'P10 · HUD'}</span>
+        <span>{isHalted ? 'PIPELINE HALTED' : isStalled ? 'STALL ALERT' : 'P10 · HUD'}</span>
       </button>
 
       {open && (
@@ -322,7 +329,9 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
                 <span style={{ color: isStalled ? '#fca5a5' : '#34d399' }}>
                   {ev.project_name} · {ev.part_label}
                 </span>
-                <span style={{ color: '#60a5fa' }}>{ev.active_node_label}</span>
+                <span style={{ color: isHalted ? '#f87171' : '#60a5fa' }}>
+                  {isHalted ? `⛔ HALTED · ${ev.halted_node_label || ev.active_node_label}` : ev.active_node_label}
+                </span>
               </div>
               <div style={{ color: '#cbd5e1', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                 File: {ev.active_file_name || '—'}
@@ -447,7 +456,7 @@ export const DeviceMonitorPill: React.FC<DeviceMonitorPillProps> = ({ apiBase })
                   const kind = item.event_kind || 'stall';
                   const isGood = kind === 'recovered' || kind === 'issue_resolved' || kind === 'bundle_complete';
                   const isWarn = kind === 'auto_recovering';
-                  const isStall = kind === 'stall';
+                  const isStall = kind === 'stall' || kind === 'pipeline_halted';
                   const borderCol = isGood
                     ? 'rgba(52, 211, 153, 0.35)'
                     : isWarn

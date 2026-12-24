@@ -139,6 +139,10 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         val status: String = "IDLE",
         val isRunning: Boolean = false,
         val isStalled: Boolean = false,
+        val isHalted: Boolean = false,
+        val severity: String = "normal",
+        val haltedNode: String = "",
+        val haltError: String = "",
         val flashRed: Boolean = false,
         val stallSource: String = "none",
         val stallReason: String = "",
@@ -403,7 +407,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
             lineLabel: String,
             dagNode: String,
             stallSource: String,
-            delaySeconds: Int
+            delaySeconds: Int,
+            isHalted: Boolean = false
         ) {
             val prev = remoteMonitorState.value ?: OverlayMonitorState()
             remoteMonitorState.value = prev.copy(
@@ -412,11 +417,15 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
                 fileName = fileName.ifBlank { prev.fileName },
                 lineLabel = lineLabel.ifBlank { prev.lineLabel },
                 dagNode = dagNode.ifBlank { prev.dagNode },
-                status = "STALLED",
-                isRunning = true,
+                status = if (isHalted) "HALTED" else "STALLED",
+                isRunning = !isHalted,
                 isStalled = true,
+                isHalted = isHalted,
+                severity = if (isHalted) "critical" else "error",
+                haltedNode = if (isHalted) dagNode else "",
+                haltError = if (isHalted) message.ifBlank { title } else "",
                 flashRed = true,
-                stallSource = stallSource.ifBlank { "data_driven_process" },
+                stallSource = stallSource.ifBlank { if (isHalted) "pipeline_halted" else "data_driven_process" },
                 stallReason = message.ifBlank { title },
                 delaySeconds = delaySeconds,
                 updatedAtMs = System.currentTimeMillis()
@@ -428,6 +437,10 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
             val now = System.currentTimeMillis()
             remoteMonitorState.value = prev.copy(
                 isStalled = false,
+                isHalted = false,
+                severity = "normal",
+                haltedNode = "",
+                haltError = "",
                 flashRed = false,
                 stallSource = "none",
                 stallReason = "",
@@ -494,9 +507,13 @@ private fun RefinedStatusHudCard(
     val sessionId = sel?.sessionId?.takeIf { it.isNotBlank() } ?: pushed?.sessionId ?: "default"
     val sessionName = sel?.sessionName?.takeIf { it.isNotBlank() } ?: pushed?.sessionName ?: "Primary Session"
 
-    val isStalled = (sel?.isStalled == true) || (pushedFresh && (pushed?.isStalled == true || pushed?.flashRed == true))
-    val isRunning = (sel?.isRunning == true) || (pushedFresh && pushed?.isRunning == true)
+    val isHalted = (sel?.isHalted == true) ||
+        (sel?.status?.equals("HALTED", ignoreCase = true) == true) ||
+        (pushedFresh && (pushed?.isHalted == true || pushed?.status?.equals("HALTED", ignoreCase = true) == true))
+    val isStalled = isHalted || (sel?.isStalled == true) || (pushedFresh && (pushed?.isStalled == true || pushed?.flashRed == true))
+    val isRunning = !isHalted && ((sel?.isRunning == true) || (pushedFresh && pushed?.isRunning == true))
     val statusText = when {
+        isHalted -> "HALTED"
         isStalled -> "STALLED"
         sel?.status?.isNotBlank() == true -> sel.status.uppercase()
         pushedFresh && !pushed?.status.isNullOrBlank() -> pushed!!.status.uppercase()
@@ -573,7 +590,9 @@ private fun RefinedStatusHudCard(
     val stallReason = sel?.stallReason?.takeIf { it.isNotBlank() }
         ?: pushed?.stallReason?.takeIf { it.isNotBlank() }
         ?: ""
-    val rootCause = sel?.rootCause?.takeIf { it.isNotBlank() }
+    val rootCause = sel?.haltError?.takeIf { it.isNotBlank() }
+        ?: sel?.rootCause?.takeIf { it.isNotBlank() }
+        ?: pushed?.haltError?.takeIf { it.isNotBlank() }
         ?: pushed?.rootCause?.takeIf { it.isNotBlank() }
         ?: ""
     val delaySec = maxOf(sel?.delaySeconds?.toInt() ?: 0, pushed?.delaySeconds ?: 0)
@@ -812,6 +831,7 @@ private fun RefinedStatusHudCard(
                     val primaryLineText = when {
                         currentLine > 0 && totalLines > 0 ->
                             "Line ${fmtHudNum(currentLine)} of ${fmtHudNum(totalLines)}"
+                        totalLines > 0 -> "Line 0 of ${fmtHudNum(totalLines)}"
                         currentLine > 0 -> "Line ${fmtHudNum(currentLine)}"
                         !pushed?.lineLabel.isNullOrBlank() -> pushed!!.lineLabel
                         else -> statusText
@@ -1052,11 +1072,12 @@ private fun RefinedStatusHudCard(
 
             // Flashing Red Stall Banner (always visible when stalled; tap opens Alerts tab!)
             if (isStalled) {
-                val badgeHeader = when (stallSource) {
-                    "text_not_capturing" -> "TEXT NOT CAPTURING"
-                    "image_capture" -> "STALL: IMAGE CAPTURE (${delaySec}s)"
-                    "data_driven_process" -> "STALL: DAG STEP (${delaySec}s)"
-                    "both" -> "STALL: CAPTURE & PROCESS (${delaySec}s)"
+                val badgeHeader = when {
+                    isHalted || stallSource == "pipeline_halted" -> "⛔ SEVERE: PIPELINE HALTED"
+                    stallSource == "text_not_capturing" -> "TEXT NOT CAPTURING"
+                    stallSource == "image_capture" -> "STALL: IMAGE CAPTURE (${delaySec}s)"
+                    stallSource == "data_driven_process" -> "STALL: DAG STEP (${delaySec}s)"
+                    stallSource == "both" -> "STALL: CAPTURE & PROCESS (${delaySec}s)"
                     else -> "STALLED${if (delaySec > 0) " (${delaySec}s)" else ""}"
                 }
                 Column(

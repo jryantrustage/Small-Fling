@@ -122,6 +122,10 @@ class KioskCommandReceiver : BroadcastReceiver() {
                     status = status,
                     isRunning = isRunning,
                     isStalled = isStalled,
+                    isHalted = intent.getBooleanExtra("is_halted", status.equals("HALTED", ignoreCase = true)),
+                    severity = intent.getStringExtra("severity").orEmpty().ifBlank { "normal" },
+                    haltedNode = intent.getStringExtra("halted_node").orEmpty(),
+                    haltError = intent.getStringExtra("halt_error").orEmpty(),
                     flashRed = intent.getBooleanExtra("flash_red", false),
                     stallSource = stallSource,
                     stallReason = stallReason,
@@ -170,7 +174,15 @@ class KioskCommandReceiver : BroadcastReceiver() {
             ACTION_PIPELINE_STALL_ALERT -> {
                 val sessionId = intent.getStringExtra("session_id").orEmpty().ifBlank { "default" }
                 val sessionName = intent.getStringExtra("session_name").orEmpty().ifBlank { "Primary Session" }
-                val title = intent.getStringExtra("title").orEmpty().ifBlank { "Small Fling Monitor Pipeline Stalled" }
+                val eventKind = intent.getStringExtra("event_kind").orEmpty().ifBlank {
+                    if (intent.getBooleanExtra("is_halted", false)) "pipeline_halted" else "stall"
+                }
+                val isHaltedAlert = intent.getBooleanExtra("is_halted", false) || eventKind == "pipeline_halted"
+                val severity = intent.getStringExtra("severity").orEmpty().ifBlank { if (isHaltedAlert) "critical" else "error" }
+                val actionRequired = intent.getStringExtra("action_required").orEmpty()
+                val title = intent.getStringExtra("title").orEmpty().ifBlank {
+                    if (isHaltedAlert) "⛔ SEVERE: Pipeline Halted" else "Small Fling Monitor Pipeline Stalled"
+                }
                 val message = intent.getStringExtra("message").orEmpty().ifBlank { "Capture or DAG process advancement delayed." }
                 val rootCause = intent.getStringExtra("root_cause").orEmpty()
                 val stage = intent.getStringExtra("stage").orEmpty()
@@ -193,6 +205,9 @@ class KioskCommandReceiver : BroadcastReceiver() {
                     if (rootCause.isNotBlank() && !message.contains(rootCause, ignoreCase = true)) {
                         append("\nRoot Cause: ").append(rootCause)
                     }
+                    if (actionRequired.isNotBlank()) {
+                        append("\nAction: ").append(actionRequired)
+                    }
                     if (stage.isNotBlank() && !message.contains(stage, ignoreCase = true)) {
                         append("\nStage: ").append(stage)
                     }
@@ -205,7 +220,7 @@ class KioskCommandReceiver : BroadcastReceiver() {
                         },
                         line.takeIf { it.isNotBlank() }?.let { "Line: $it" },
                         dagNode.takeIf { it.isNotBlank() }?.let { "Node: $it" },
-                        stallSource.takeIf { it.isNotBlank() && it != "none" }?.let { "Source: $it (${delaySeconds}s)" },
+                        stallSource.takeIf { it.isNotBlank() && it != "none" }?.let { "Source: $it" + if (delaySeconds > 0) " (${delaySeconds}s)" else "" },
                         mapSummary.takeIf { it.isNotBlank() }
                     )
                     if (metaParts.isNotEmpty()) {
@@ -215,17 +230,19 @@ class KioskCommandReceiver : BroadcastReceiver() {
                 }
 
                 val nowMs = System.currentTimeMillis()
-                val eventId = "stall_$nowMs"
+                val eventId = "${eventKind}_$nowMs"
                 MonitorEventStore.recordNotification(
                     context,
                     NotificationRecord(
                         id = eventId,
                         timestampIso = MonitorEventStore.nowIso(),
                         timestampMs = nowMs,
-                        eventKind = "stall",
+                        eventKind = eventKind,
                         title = title,
                         message = message,
                         rootCause = rootCause,
+                        severity = severity,
+                        actionRequired = actionRequired,
                         sessionId = sessionId,
                         sessionName = sessionName,
                         projectName = project,
@@ -254,15 +271,16 @@ class KioskCommandReceiver : BroadcastReceiver() {
                     dagNode = dagNode,
                     stage = stage,
                     activityHeadline = activityHeadline,
-                    status = "STALLED",
+                    status = if (isHaltedAlert) "HALTED" else "STALLED",
                     completionPct = completionPct,
-                    isRunning = true,
+                    isRunning = !isHaltedAlert,
                     isStalled = true,
                     stallSource = stallSource,
                     stallReason = message,
                     rootCause = rootCause,
                     delaySeconds = delaySeconds,
-                    mapSummary = mapSummary
+                    mapSummary = mapSummary,
+                    actionRequired = actionRequired
                 )
 
                 postStallAlertNotification(context, title, message, details, sessionId, eventId)
@@ -275,7 +293,8 @@ class KioskCommandReceiver : BroadcastReceiver() {
                     lineLabel = line,
                     dagNode = dagNode,
                     stallSource = stallSource,
-                    delaySeconds = delaySeconds
+                    delaySeconds = delaySeconds,
+                    isHalted = isHaltedAlert
                 )
             }
 
