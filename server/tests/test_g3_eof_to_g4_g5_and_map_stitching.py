@@ -871,22 +871,22 @@ def test_open_bundle_map_and_scan_reject_single_file_prompts_md(monkeypatch):
     assert res_open["status"] == "wrong_file_opened"
     assert res_open["opened_file_name"] == "prompts.md"
 
-    # 2. `scan_bundle_map_pages_decoupled`: if `prompts.md` is open in Teams, MUST refuse before Ctrl+End!
+    # 2. `scan_bundle_map_pages`: if `prompts.md` is open in Teams, MUST refuse before Ctrl+End!
     with (
         patch.object(uas, "get_active_adb_serial", AsyncMock(return_value="192.168.86.98:38333")),
         patch.object(uas, "detect_external_display_id", AsyncMock(return_value=2)),
         patch.object(uas, "run_adb_shell", AsyncMock(return_value="")),
         patch.object(uas, "_capture_decoded_frame", AsyncMock(return_value=(dummy_png, dummy_img))),
         patch.object(uas, "scan_folder_markdown_files_cv", return_value={"is_folder_view": False, "files": []}),
+        patch.object(adb_service, "detect_teams_auth_or_fingerprint_screen_cv", return_value={"detected": False}),
         patch("alignment_engine.detect_teams_markdown_alignment", return_value={"file_name": "prompts.md", "is_map_file": False}),
         patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)),
     ):
         res_scan = asyncio.run(
-            uas.scan_bundle_map_pages_decoupled(
+            uas.scan_bundle_map_pages(
                 serial="192.168.86.98:38333",
                 display_id=2,
                 map_file_name="prompts_map.md",
-                ensure_editor_ready=False,
             )
         )
 
@@ -946,5 +946,179 @@ def test_mode_b_always_runs_g2_initialize_on_uninitialized_part_even_when_target
 
     assert res["status"] == "success"
     assert timeline == [("g2_init", pid), ("g3_capture", pid)]
+
+
+def test_thumbnail_cache_invalidates_when_p0_map_png_is_overwritten(tmp_path, monkeypatch):
+    """
+    Re-capturing a `_map.md` file reuses the same `p0_map_<slug>_pg<N>.png` filename.
+    `_get_cached_thumbnail_bytes` & `/api/frames/{id}/thumbnail` MUST invalidate both disk
+    and in-memory caches whenever the source PNG mtime changes, and send `no-cache` for
+    unversioned `p0_map_*` URLs so the browser never displays stale captures from an older run.
+    """
+    import os
+    from routers import frames_document as fd
+
+    frames_dir = tmp_path / "frames"
+    thumbs_dir = tmp_path / "thumbs"
+    frames_dir.mkdir()
+    thumbs_dir.mkdir()
+
+    fid = "p0_map_prompts_map_md_pg5"
+    src_png = frames_dir / f"{fid}.png"
+
+    # Run 1: solid red PNG
+    red = np.zeros((160, 200, 3), dtype=np.uint8)
+    red[:, :] = (0, 0, 220)
+    ok1, buf1 = cv2.imencode(".png", red)
+    assert ok1
+    src_png.write_bytes(buf1.tobytes())
+    os.utime(src_png, (1700000000, 1700000000))
+
+    monkeypatch.setattr(fd, "THUMBNAILS_DIR", thumbs_dir)
+    monkeypatch.setattr(fd, "_get_frame_path", lambda frame_id, filename=None: src_png)
+    fd._get_cached_thumbnail_bytes.cache_clear()
+
+    resp1 = asyncio.run(fd.get_frame_thumbnail(fid, request=None, w=100, h=80, q=80, fmt="webp", v=None))
+    assert resp1.status_code == 200
+    assert "no-cache" in resp1.headers["Cache-Control"]
+    etag1 = resp1.headers["ETag"]
+    bytes1 = resp1.body
+
+    # Run 2: overwrite same `p0_map_..._pg5.png` with solid green PNG and newer mtime
+    green = np.zeros((160, 200, 3), dtype=np.uint8)
+    green[:, :] = (0, 220, 0)
+    ok2, buf2 = cv2.imencode(".png", green)
+    assert ok2
+    src_png.write_bytes(buf2.tobytes())
+    os.utime(src_png, (1700000500, 1700000500))
+
+    resp2 = asyncio.run(fd.get_frame_thumbnail(fid, request=None, w=100, h=80, q=80, fmt="webp", v=None))
+    assert resp2.status_code == 200
+    assert resp2.headers["ETag"] != etag1
+    assert resp2.body != bytes1
+
+
+def test_scan_bundle_map_pages_does_not_stop_early_at_provisional_ctrl_end_without_map_end(tmp_path, monkeypatch):
+    """
+    If upfront `Ctrl+End` calibration stops prematurely (e.g. Line 77 with `has_codescan_map_end=False`),
+    `scan_bundle_map_pages` MUST verify the candidate bottom frame with `scan_map_frame_fast`,
+    refuse to break early when `CODESCAN_MAP_END` is absent, and continue scrolling until Line 89
+    where `ODESCAN_MAP_END -->` is captured — setting `has_codescan_map_end=True` on Pg 5!
+    """
+    from services import ui_automator_service as uas
+
+    monkeypatch.setattr(state, "FRAMES_DIR", tmp_path)
+    monkeypatch.setattr(state, "was_bundle_deleted_since", lambda *a, **kw: False)
+
+    # Create 5 distinct synthetic PNG frames
+    frames_bytes = []
+    frames_imgs = []
+    for i in range(5):
+        img = np.zeros((120, 160, 3), dtype=np.uint8)
+        img[:, :] = (20 + i * 35, 30, 40)
+        ok, buf = cv2.imencode(".png", img)
+        assert ok
+        frames_bytes.append(buf.tobytes())
+        frames_imgs.append(img)
+
+    # Probe ranges: Pg1=1..23, Pg2=23..44, Pg3=44..64, Pg4=63..77 (provisional Ctrl+End!), Pg5=68..89 (true EOF!)
+    page_ranges = [(1, 23), (23, 44), (44, 64), (63, 77), (68, 89)]
+    cap_state = {"idx": 0}
+
+    async def fake_cap_dec(ser, disp_id, actions=None, ensure_auth=True):
+        # First 2 calls are pre-capture guards -> return Pg 1 image
+        idx = min(cap_state["idx"], len(frames_bytes) - 1)
+        return frames_bytes[idx], frames_imgs[idx]
+
+    async def fake_dispatch_step(**kwargs):
+        cap_state["idx"] = min(cap_state["idx"] + 1, len(frames_bytes) - 1)
+        return {"ok": True}
+
+    def fake_probe_bounds(img_or_path, fallback_top=0, title_name="", fid="", pg_idx=0):
+        idx = min(max(0, pg_idx - 1), len(page_ranges) - 1)
+        tl, bl = page_ranges[idx]
+        return {
+            "top_line": tl,
+            "safe_bottom_line": bl,
+            "bottom_line": bl,
+            "visible_visual_rows": 22,
+            "caret_zone": "bottom",
+            "caret_row_idx": 21,
+            "gutter_map": [(300.0, tl), (860.0, bl)],
+            "pitch_y": 27.0,
+            "top_row_y": 300.0,
+        }
+
+    def fake_scan_fast(img_or_path, fallback_top=0, title_name="", fid="", pg_idx=0):
+        idx = min(max(0, pg_idx - 1), len(page_ranges) - 1)
+        tl, bl = page_ranges[idx]
+        rows = []
+        for ln in range(tl, bl + 1):
+            if ln == 7:
+                txt = "<!-- CODESCAN_MAP_START -->"
+            elif ln == 89:
+                txt = "      ODESCAN_MAP_END -->"
+            else:
+                txt = f"line {ln}"
+            rows.append({"line_number": ln, "text": txt, "confidence": 0.99, "is_bottom_clipped": False})
+        return {
+            "top_line": tl,
+            "safe_bottom_line": bl,
+            "bottom_line": bl,
+            "logical_rows": rows,
+            "has_codescan_map_start": tl <= 7 <= bl,
+            "codescan_map_start_line": 7 if tl <= 7 <= bl else 0,
+            "has_codescan_map_end": tl <= 89 <= bl,
+            "codescan_map_end_line": 89 if tl <= 89 <= bl else 0,
+            "detected_title_bar_file_name": "prompts_map.md",
+        }
+
+    with (
+        patch.object(uas, "get_active_adb_serial", AsyncMock(return_value="192.168.86.98:38333")),
+        patch.object(uas, "detect_external_display_id", AsyncMock(return_value=2)),
+        patch.object(uas, "run_adb_shell", AsyncMock(return_value="")),
+        patch.object(uas, "dismiss_keyboard", AsyncMock(return_value=None)),
+        patch.object(uas, "get_display_dimensions", AsyncMock(return_value=(1280, 1024))),
+        patch.object(uas, "direct_hid_to_display", AsyncMock(return_value=None)),
+        patch.object(uas, "_capture_decoded_frame", AsyncMock(side_effect=fake_cap_dec)),
+        patch.object(uas, "scan_folder_markdown_files_cv", return_value={"is_folder_view": False, "files": []}),
+        patch.object(adb_service, "detect_teams_auth_or_fingerprint_screen_cv", return_value={"detected": False}),
+        patch("alignment_engine.detect_teams_markdown_alignment", return_value={"file_name": "prompts_map.md", "is_map_file": True}),
+        patch.object(
+            uas,
+            "calibrate_map_eof_via_ctrl_end",
+            AsyncMock(return_value={
+                "eof_line": 77,
+                "top_line": 56,
+                "bottom_line": 77,
+                "has_codescan_map_end": False,
+                "offline_overlay_detected": False,
+                "eof_probe_method": "gutter_direct",
+                "logical_rows": [],
+            }),
+        ),
+        patch.object(uas, "dispatch_accelerated_viewport_step", AsyncMock(side_effect=fake_dispatch_step)),
+        patch("ocr_engine.editor_viewport_changed", return_value=(True, 10.0)),
+        patch("services.map_ocr_engine.probe_map_gutter_bounds_fast", side_effect=fake_probe_bounds),
+        patch("services.map_ocr_engine.scan_map_frame_fast", side_effect=fake_scan_fast),
+        patch("services.map_ocr_engine.compute_map_viewport_hash", side_effect=lambda im: f"hash_{int(im[0, 0, 0])}"),
+        patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)),
+    ):
+        res = asyncio.run(
+            uas.scan_bundle_map_pages(
+                serial="192.168.86.98:38333",
+                display_id=2,
+                map_file_name="prompts_map.md",
+                max_pages=10,
+            )
+        )
+
+    assert res["map_frames_captured"] == 5
+    assert res["map_end_line"] == 89
+    assert res["stop_gate_triggered"] is True
+    assert res["stop_gate_reason"] == "codescan_map_end_reached"
+    assert res["map_frames"][-1]["bottom_line"] == 89
+    assert res["map_frames"][-1]["has_codescan_map_end"] is True
+
 
 
