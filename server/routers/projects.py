@@ -638,6 +638,7 @@ async def auto_create_project_and_run_full_dag(payload: Optional[Dict[str, Any]]
     from routers.dag_helpers import (
         abort_active_scan,
         execute_auto_new_project_full_pipeline,
+        is_auto_new_project_pipeline_running,
         is_full_pipeline_running,
         launch_auto_new_project_full_pipeline_background,
     )
@@ -646,7 +647,10 @@ async def auto_create_project_and_run_full_dag(payload: Optional[Dict[str, Any]]
     abort_first = bool(body.get("abort_active_scan", True))
     strict_new = bool(body.get("strict_new_project", True))
 
-    if is_full_pipeline_running() and not abort_first:
+    if (
+        (is_auto_new_project_pipeline_running() and not bool(body.get("force_restart_pipeline", False)))
+        or (is_full_pipeline_running() and not abort_first)
+    ):
         return {
             "status": "already_running",
             "pipeline": "auto_new_project_full_dag",

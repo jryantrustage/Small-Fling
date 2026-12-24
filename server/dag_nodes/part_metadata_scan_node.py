@@ -132,8 +132,18 @@ class PartMetadataScanNode(BaseDagNode):
         first_explicit_map_fn = str(
             payload.get("map_file_name")
             or ((payload.get("map_file") or {}).get("file_name") if isinstance(payload.get("map_file"), dict) else "")
+            or (
+                (payload.get("map_files")[0].get("file_name") if isinstance(payload.get("map_files")[0], dict) else str(payload.get("map_files")[0]))
+                if isinstance(payload.get("map_files"), list) and payload.get("map_files")
+                else ""
+            )
             or mp_state.get("map_file_name")
             or ((mp_state.get("map_file") or {}).get("file_name") if isinstance(mp_state.get("map_file"), dict) else "")
+            or (
+                (mp_state.get("map_files")[0].get("file_name") if isinstance(mp_state.get("map_files")[0], dict) else str(mp_state.get("map_files")[0]))
+                if isinstance(mp_state.get("map_files"), list) and mp_state.get("map_files")
+                else ""
+            )
             or ""
         )
         strict_new_project = bool(payload.get("strict_new_project", False))
@@ -313,14 +323,21 @@ class PartMetadataScanNode(BaseDagNode):
         try:
             # ── SOURCE 1: Pre-parsed map_schema dict ─────────────────────────
             if isinstance(payload.get("map_schema"), dict):
-                raw_schema = dict(payload["map_schema"])
+                from services.bundle_map_parser import _coerce_single_file_map_schema
+                raw_schema_in = dict(payload["map_schema"])
+                coerced_direct = _coerce_single_file_map_schema(
+                    raw_schema_in,
+                    map_file_name=str(payload.get("map_file_name") or first_explicit_map_fn or ""),
+                )
+                raw_schema = coerced_direct if coerced_direct is not None else raw_schema_in
                 if isinstance(raw_schema.get("parts"), list) and raw_schema["parts"]:
                     # Check whether parts are already normalized or raw Analyzer schema objects
                     first_pt = raw_schema["parts"][0]
-                    if isinstance(first_pt, dict) and "directoryStructure" in first_pt:
+                    if isinstance(first_pt, dict) and ("directoryStructure" in first_pt or "fileName" in first_pt):
                         m_fn = str(
                             payload.get("map_file_name")
                             or raw_schema.get("map_file_name")
+                            or first_explicit_map_fn
                             or derive_bundle_map_filename(str(raw_schema.get("projectName") or bundle_name))
                         )
                         norm_parts = [
@@ -471,6 +488,11 @@ class PartMetadataScanNode(BaseDagNode):
                         stacks_seen.append(st_s)
 
                 bundle_norm_key = normalize_folder_match_key(bundle_name)
+                pred_file_keys = [
+                    normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", str(ep.get("file_name") or ""), flags=re.IGNORECASE))
+                    for ep in existing_pred
+                    if ep.get("file_name")
+                ]
                 explicit_payload_maps = bool(
                     payload.get("map_files") or payload.get("map_file") or payload.get("map_file_name")
                 )
@@ -482,7 +504,8 @@ class PartMetadataScanNode(BaseDagNode):
                         continue
                     if not explicit_payload_maps and bundle_norm_key and bundle_norm_key != "bundle":
                         fn_norm_key = normalize_folder_match_key(fn_dm)
-                        if bundle_norm_key not in fn_norm_key and (not st_dm or st_dm not in stacks_seen):
+                        matches_pred = any(pk and pk in fn_norm_key for pk in pred_file_keys)
+                        if bundle_norm_key not in fn_norm_key and not matches_pred and (not st_dm or st_dm not in stacks_seen):
                             continue
                     valid_discovered_maps.append({
                         "file_name": fn_dm,
@@ -1066,7 +1089,12 @@ class PartMetadataScanNode(BaseDagNode):
             hydrated_parts: List[Dict[str, Any]] = []
             for mp_pt in parsed_parts:
                 pno = int(mp_pt.get("part_number") or (len(hydrated_parts) + 1))
-                p_fn = str(mp_pt.get("file_name") or f"{bundle_name}_part{pno}.md")
+                folder_fallback_fn = str((folder_by_pno.get(pno) or {}).get("file_name") or "").strip()
+                p_fn = str(
+                    mp_pt.get("file_name")
+                    or folder_fallback_fn
+                    or (f"{bundle_name}.md" if total_parts <= 1 else f"{bundle_name}_part{pno}.md")
+                )
                 base_folder_pt = dict(folder_by_fn.get(p_fn.lower()) or folder_by_pno.get(pno) or {})
                 merged_pt = {
                     **base_folder_pt,
@@ -1133,7 +1161,7 @@ class PartMetadataScanNode(BaseDagNode):
             available_parts = [int(p["part_number"]) for p in hydrated_parts]
             target_part = current_part if current_part in available_parts else available_parts[0]
             target_entry = next((p for p in hydrated_parts if int(p["part_number"]) == target_part), hydrated_parts[0])
-            target_fn = str(target_entry.get("file_name") or f"{bundle_name}_part{target_part}.md")
+            target_fn = str(target_entry.get("file_name") or (f"{bundle_name}.md" if total_parts <= 1 else f"{bundle_name}_part{target_part}.md"))
             tech_stack_folders = list(merged_map.get("tech_stack_folders") or [])
             if not tech_stack_folders:
                 for p in hydrated_parts:

@@ -868,6 +868,15 @@ def normalize_map_part_entry(
         or ""
     ).strip()
 
+    default_single_stem = (
+        re.sub(r"[_\-\s]+map(?:\.(?:md|markdown))?$", "", Path(map_file_name).name, flags=re.IGNORECASE).strip(" _-.")
+        if map_file_name
+        else ""
+    ) or base_prefix or "Bundle"
+    resolved_file_name = file_name or (
+        f"{default_single_stem}.md" if total_parts <= 1 else f"{base_prefix or 'Bundle'}_part{part_index}.md"
+    )
+
     normalized: Dict[str, Any] = {
         "part_number": part_index,
         "stack_part_number": part_index,
@@ -875,7 +884,7 @@ def normalize_map_part_entry(
         "total_parts": total_parts,
         "part_label": part_str or f"{part_index} of {total_parts}",
         "scope_label": f"MD {part_index} / {total_parts}",
-        "file_name": file_name or f"{base_prefix or 'Bundle'}_part{part_index}.md",
+        "file_name": resolved_file_name,
         "base_prefix": base_prefix,
         "file_part_tag": f"part{part_index}",
         "part_title_tag": f"(Part {part_index} of {total_parts})",
@@ -941,6 +950,173 @@ def normalize_map_part_entry(
         "error": corr["error"],
     }
     return normalized
+
+
+def _coerce_single_file_map_schema(
+    cand: Any,
+    map_file_name: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Accepts BOTH multi-part `parts: [...]` schemas AND single-markdown ("no parts")
+    `_map.md` JSON payloads where:
+      - `parts` is a 1-element list (optionally omitting `partIndex` / `part` / `totalParts`), OR
+      - `parts` is omitted / empty, and `directoryStructure`, `files`, or `code_scan_index`
+        lives directly at the top level of the JSON object!
+    Normalizes any single-file ("no parts") object into a canonical 1-part schema so all
+    downstream validators, sidebar hydrators, and audit checks work identically.
+    """
+    if not isinstance(cand, dict):
+        return None
+
+    map_stem = (
+        re.sub(r"[_\-\s]+map(?:\.(?:md|markdown))?$", "", Path(map_file_name).name, flags=re.IGNORECASE).strip(" _-.")
+        if map_file_name
+        else ""
+    )
+
+    def _derive_single_filename(obj: Dict[str, Any]) -> str:
+        for k in ("fileName", "file_name", "outputFile", "output_file", "markdownFile", "markdown_file", "sourceFile", "source_file"):
+            v = str(obj.get(k) or "").strip()
+            if v:
+                return v if v.lower().endswith((".md", ".markdown")) else f"{v}.md"
+        stem = map_stem or str(obj.get("projectName") or obj.get("project_name") or "").strip() or "document"
+        return stem if stem.lower().endswith((".md", ".markdown")) else f"{stem}.md"
+
+    def _group_flat_files_to_dir_struct(raw_files_list: List[Any]) -> List[Dict[str, Any]]:
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for idx_f, entry in enumerate(raw_files_list, start=1):
+            if not isinstance(entry, dict):
+                continue
+            csi_raw = entry.get("code_scan_index") or entry.get("codeScanIndex")
+            csi = dict(csi_raw) if isinstance(csi_raw, dict) else {}
+            raw_path = str(csi.get("path") or entry.get("path") or entry.get("filePath") or entry.get("name") or "").strip()
+            norm_p = _normalize_vfs_path_local(raw_path)
+            short_nm = str(entry.get("name") or (Path(norm_p).name if norm_p else raw_path)).strip()
+            if not short_nm and not norm_p:
+                continue
+            dir_p = str(entry.get("dirPath") or entry.get("dir_path") or "").strip()
+            if not dir_p:
+                parent_s = str(Path(norm_p).parent).replace("\\", "/") if "/" in norm_p else "Root"
+                dir_p = "Root" if parent_s in ("", ".") else parent_s
+            sl = _safe_int(entry.get("startLine", entry.get("start_line")), 0)
+            el = _safe_int(entry.get("endLine", entry.get("end_line")), 0)
+            fnum = _safe_int(csi.get("#", entry.get("#", entry.get("index", entry.get("file_number")))), idx_f)
+            flines = _safe_int(csi.get("lines", entry.get("lines")), 0)
+            fbytes = _safe_int(csi.get("bytes", csi.get("size", entry.get("bytes", entry.get("size")))), 0)
+            grouped.setdefault(dir_p, []).append({
+                "name": short_nm,
+                "startLine": sl,
+                "endLine": el,
+                "code_scan_index": {
+                    "#": fnum,
+                    "path": raw_path or norm_p,
+                    "lines": flines,
+                    "bytes": fbytes,
+                },
+            })
+        return [{"path": dp, "files": fl} for dp, fl in grouped.items()]
+
+    raw_parts = cand.get("parts")
+    if isinstance(raw_parts, list) and len(raw_parts) > 0:
+        out = dict(cand)
+        tot_p = max(_safe_int(out.get("totalParts", out.get("total_parts")), 0), len(raw_parts))
+        fixed_parts: List[Dict[str, Any]] = []
+        for idx_p, pt in enumerate(raw_parts, start=1):
+            if not isinstance(pt, dict):
+                continue
+            pt_cp = dict(pt)
+            if not pt_cp.get("fileName") and not pt_cp.get("file_name") and tot_p == 1:
+                pt_cp["fileName"] = _derive_single_filename(out)
+            if _safe_int(pt_cp.get("partIndex", pt_cp.get("part_index")), 0) <= 0:
+                pt_cp["partIndex"] = idx_p
+            if _safe_int(pt_cp.get("totalParts", pt_cp.get("total_parts")), 0) <= 0:
+                pt_cp["totalParts"] = tot_p
+            if not pt_cp.get("part"):
+                pt_cp["part"] = f"{pt_cp['partIndex']} of {pt_cp['totalParts']}"
+            if pt_cp.get("directoryStructure") is None and pt_cp.get("directory_structure") is None:
+                flat_src = pt_cp.get("files") or pt_cp.get("code_scan_index") or pt_cp.get("codescan_index")
+                if isinstance(flat_src, list) and flat_src:
+                    pt_cp["directoryStructure"] = _group_flat_files_to_dir_struct(flat_src)
+            fixed_parts.append(pt_cp)
+        if fixed_parts:
+            out["totalParts"] = max(tot_p, len(fixed_parts))
+            out["parts"] = fixed_parts
+            return out
+        return None
+
+    # Flat single-markdown ("no parts") JSON schema: no `parts` array (or empty `parts`),
+    # with `directoryStructure` / `files` / `code_scan_index` directly at top level.
+    raw_dirs = cand.get("directoryStructure")
+    if raw_dirs is None:
+        raw_dirs = cand.get("directory_structure")
+    dir_struct_list: List[Dict[str, Any]] = [d for d in (raw_dirs or []) if isinstance(d, dict)] if isinstance(raw_dirs, list) else []
+
+    if not dir_struct_list:
+        for flat_key in ("files", "code_scan_index", "codescan_index", "codeScanIndex"):
+            flat_val = cand.get(flat_key)
+            if isinstance(flat_val, list) and flat_val:
+                dir_struct_list = _group_flat_files_to_dir_struct(flat_val)
+                break
+
+    has_single_file_signals = bool(
+        dir_struct_list
+        or cand.get("fileName")
+        or cand.get("file_name")
+        or cand.get("outputFile")
+        or cand.get("markdownFile")
+        or (cand.get("projectName") and any(cand.get(k) for k in ("totalProjectFiles", "totalLines", "totalSizeBytes", "filesInPart")))
+    )
+    if not has_single_file_signals:
+        return None
+
+    single_fn = _derive_single_filename(cand)
+    flattened_files_cnt = sum(len(d.get("files") or []) for d in dir_struct_list)
+    files_cnt = _safe_int(
+        cand.get("filesInPart", cand.get("totalProjectFiles", cand.get("totalFiles", cand.get("files_in_part")))),
+        0,
+    ) or flattened_files_cnt
+    size_bytes = _safe_int(
+        cand.get("partSizeBytes", cand.get("totalSizeBytes", cand.get("sizeBytes", cand.get("total_size_bytes")))),
+        0,
+    )
+    file_bytes = _safe_int(
+        cand.get("partFileBytes", cand.get("totalPartFileBytes", cand.get("fileBytes"))),
+        0,
+    ) or size_bytes
+    size_label = str(cand.get("partSize") or cand.get("totalSize") or (_format_size_kb_label(size_bytes) if size_bytes > 0 else "")).strip()
+    tot_lines = _safe_int(cand.get("partTotalLines", cand.get("totalLines", cand.get("total_lines"))), 0)
+    tot_chars = _safe_int(cand.get("partTotalChars", cand.get("totalChars", cand.get("total_chars"))), 0)
+    proj_name = str(cand.get("projectName") or cand.get("project_name") or map_stem or re.sub(r"\.(?:md|markdown)$", "", single_fn, flags=re.IGNORECASE)).strip()
+
+    single_part_obj: Dict[str, Any] = {
+        "fileName": single_fn,
+        "part": "1 of 1",
+        "partIndex": 1,
+        "totalParts": 1,
+        "filesInPart": files_cnt,
+        "totalProjectFiles": files_cnt,
+        "partSize": size_label,
+        "partSizeBytes": size_bytes,
+        "partFileBytes": file_bytes,
+        "partTotalLines": tot_lines,
+        "partTotalChars": tot_chars,
+        "directoryStructure": dir_struct_list,
+    }
+    return {
+        **cand,
+        "schemaVersion": str(cand.get("schemaVersion") or "1.0"),
+        "projectName": proj_name,
+        "generatedBy": str(cand.get("generatedBy") or "Analyzer"),
+        "generatedAt": str(cand.get("generatedAt") or ""),
+        "totalParts": 1,
+        "totalProjectFiles": files_cnt,
+        "totalSize": size_label,
+        "totalSizeBytes": size_bytes,
+        "totalPartFileBytes": file_bytes,
+        "totalLines": tot_lines,
+        "totalChars": tot_chars,
+        "parts": [single_part_obj],
+    }
 
 
 def parse_bundle_map_markdown(
@@ -1032,11 +1208,12 @@ def parse_bundle_map_markdown(
     ocr_repaired = False
 
     if raw_json_block:
-        # 1. Strict JSON parse
+        # 1. Strict JSON parse (supports both multi-part `parts: [...]` and flat single-file "no parts" schemas)
         try:
             cand = json.loads(raw_json_block)
-            if isinstance(cand, dict) and isinstance(cand.get("parts"), list):
-                parsed_schema = cand
+            coerced = _coerce_single_file_map_schema(cand, map_file_name=map_file_name)
+            if coerced is not None:
+                parsed_schema = coerced
                 parse_mode = "strict_json"
         except Exception as e1:
             parse_error = str(e1)
@@ -1047,8 +1224,9 @@ def parse_bundle_map_markdown(
             if repaired_txt:
                 try:
                     cand2 = json.loads(repaired_txt)
-                    if isinstance(cand2, dict) and isinstance(cand2.get("parts"), list):
-                        parsed_schema = cand2
+                    coerced2 = _coerce_single_file_map_schema(cand2, map_file_name=map_file_name)
+                    if coerced2 is not None:
+                        parsed_schema = coerced2
                         parse_mode = "ocr_repaired_json"
                         ocr_repaired = True
                         parse_error = None

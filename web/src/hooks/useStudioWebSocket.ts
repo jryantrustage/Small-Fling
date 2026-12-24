@@ -249,6 +249,10 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               }
             } else {
               const isDifferentProject = msg.type === 'project_switched' || (msg.project?.id && msg.project.id !== p.activeProjectRef.current?.id);
+              if (Array.isArray(msg.projects)) {
+                msg.projects.forEach((pr: any) => { if (pr?.id) p.deletedProjectIdsRef.current.delete(pr.id); });
+                p.setProjects(msg.projects.filter((item: any) => item && !p.deletedProjectIdsRef.current.has(item.id)));
+              }
               p.setActiveProject(msg.project || null);
               if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));
               if (msg.multipart_state) p.setMultipartState((prev) => ({ ...prev, ...msg.multipart_state }));

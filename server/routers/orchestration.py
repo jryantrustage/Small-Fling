@@ -533,12 +533,92 @@ async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
     global capture_loop_task
     from services.dag_catalog_service import get_scope_config
     from services.session_manager import DEFAULT_SESSION_ID, get_current_session_id, session_manager
-    payload = payload or {}
+    payload = dict(payload or {})
     if "headless_mode" in payload:
         state.headless_mode = state.dag_state["headless_mode"] = bool(payload["headless_mode"])
     if getattr(state, "capture_loop_running", False):
         return {"status": "already_running", "message": "Capture loop is already running", "diagnosis": state.get_loop_diagnosis()}
     sess = session_manager.get_current_session()
+
+    # If the session has NO active project (e.g., new session or after Abort Scan), OR if the user
+    # triggered a fresh Run Pipeline while an empty/0-frame project is selected and the live Teams
+    # desktop display is currently showing a folder view with a DIFFERENT bundle / `_map.md` (e.g.
+    # single-file `prompts.md` + `prompts_map.md`), automatically launch the full G1 -> G5 pipeline
+    # so `_map.md` is read and the new project is created without corrupting existing projects!
+    active_proj_now = db.get_active_project()
+    should_route_to_new_project_pipeline = active_proj_now is None and not payload.get("project_id")
+    if (
+        not should_route_to_new_project_pipeline
+        and active_proj_now is not None
+        and not payload.get("skip_folder_auto_detect")
+        and (
+            bool(payload.get("force_fresh_run"))
+            or (int(active_proj_now.get("frame_count") or 0) == 0 and int(active_proj_now.get("line_count") or 0) == 0)
+        )
+    ):
+        try:
+            active_ser_chk = await get_active_adb_serial(payload.get("serial"))
+            if active_ser_chk and "mock" not in str(active_ser_chk).lower():
+                import cv2, numpy as np
+                from services.ui_automator_service import scan_folder_markdown_files_cv
+                live_snap = await capture_external_screenshot(active_ser_chk, max_cache_age_s=1.0, bypass_lock=True)
+                if live_snap and len(live_snap) > 2000:
+                    live_img = cv2.imdecode(np.frombuffer(live_snap, np.uint8), cv2.IMREAD_COLOR)
+                    if live_img is not None:
+                        live_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, live_img)
+                        if live_fscan.get("is_folder_view") and (live_fscan.get("map_file") or live_fscan.get("predetermined_parts")):
+                            det_ref = (
+                                live_fscan.get("parent_bundle_name")
+                                or live_fscan.get("base_prefix")
+                                or (live_fscan.get("map_file") or {}).get("base_prefix")
+                                or ""
+                            )
+                            act_ref = (
+                                active_proj_now.get("bundle_name")
+                                or active_proj_now.get("bundle_id")
+                                or active_proj_now.get("part_file_name")
+                                or active_proj_now.get("name")
+                                or ""
+                            )
+                            if det_ref and act_ref and not state._identifiers_match_same_bundle(det_ref, act_ref):
+                                should_route_to_new_project_pipeline = True
+        except Exception:
+            pass
+
+    if should_route_to_new_project_pipeline:
+        from routers.dag_helpers import (
+            abort_active_scan,
+            is_full_pipeline_running,
+            launch_auto_new_project_full_pipeline_background,
+        )
+        if is_full_pipeline_running():
+            return {
+                "status": "already_running",
+                "pipeline": "auto_new_project_full_dag",
+                "running": True,
+                "message": "Full DAG pipeline is already running.",
+            }
+        existing_projs = db.get_projects()
+        existing_pids = [str(p["id"]) for p in existing_projs if p.get("id")]
+        existing_bids = list({str(p["bundle_id"]) for p in existing_projs if p.get("bundle_id")})
+        if active_proj_now is not None:
+            await abort_active_scan(
+                detach_project=True,
+                reason="Detected new bundle folder in Teams on Run Pipeline — detached previous project cleanly",
+            )
+        auto_body = {
+            **payload,
+            "strict_new_project": True,
+            "protected_project_ids": existing_pids,
+            "protected_bundle_ids": existing_bids,
+        }
+        return launch_auto_new_project_full_pipeline_background(
+            serial=payload.get("serial"),
+            display_id=payload.get("display_id"),
+            headless_mode=payload.get("headless_mode") if "headless_mode" in payload else None,
+            payload=auto_body,
+        )
+
     sess.clear_group_cancel("part_capture_alignment")
     state.orchestration_state["scan_aborted"] = False
     state.orchestration_state["manual_attention_required"] = False

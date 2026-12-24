@@ -1554,6 +1554,20 @@ def is_p0_group_running() -> bool:
     )
 
 
+def is_auto_new_project_pipeline_running() -> bool:
+    """True strictly when an `auto_new_project_full_dag` pipeline is already executing in this session."""
+    sess = _cur_session()
+    if sess.is_full_pipeline_active():
+        return True
+    if not _is_default_session():
+        return False
+    return bool(
+        _FULL_PIPELINE_LOCK.locked()
+        or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
+        or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
+    )
+
+
 def is_full_pipeline_running() -> bool:
     sess = _cur_session()
     sess_running = bool(
@@ -2504,6 +2518,8 @@ async def execute_auto_new_project_full_pipeline(
 
     async with fp_lock:
         curr_t = asyncio.current_task()
+        pipeline_started_at = time.monotonic()
+        sess.clear_all_cancel()
         sess.full_pipeline_cancel_requested = False
         sess.full_pipeline_active_task = curr_t
         sess.full_pipeline_context.clear()
@@ -2543,7 +2559,7 @@ async def execute_auto_new_project_full_pipeline(
                 return True
             if target_pid and (state.is_project_id_deleted(target_pid) or db.get_project(target_pid) is None):
                 return True
-            if target_ref and state.is_bundle_deleted_suppressed(target_ref):
+            if target_ref and state.was_bundle_deleted_since(target_ref, pipeline_started_at):
                 return True
             return False
 
@@ -2652,7 +2668,7 @@ async def _execute_auto_new_project_full_pipeline_body(
             payload=p0_payload,
         )
 
-        if _FULL_PIPELINE_CANCEL_REQUESTED:
+        if _is_pipeline_aborted_or_deleted():
             msg = "Auto New Project pipeline cancelled during Phase 0."
             await _emit_pipeline_status("cancelled", "cancelled", 25, msg)
             return {"status": "cancelled", "stage": "markdown_file_change", "message": msg, "p0": p0_res}
@@ -2744,11 +2760,15 @@ async def _execute_auto_new_project_full_pipeline_body(
         active_pid_bound = str((active_proj or {}).get("id") or "").strip()
         active_bid_bound = str((active_proj or {}).get("bundle_id") or "").strip()
         active_bname_bound = str((active_proj or {}).get("bundle_name") or detected_bundle_name or (active_proj or {}).get("name") or "").strip()
-        _FULL_PIPELINE_CONTEXT.update({
+        _cur_s_fp = _cur_session()
+        _fp_ctx_upd = {
             "project_id": active_pid_bound,
             "bundle_id": active_bid_bound,
             "bundle_name": active_bname_bound,
-        })
+        }
+        _cur_s_fp.full_pipeline_context.update(_fp_ctx_upd)
+        if _is_default_session():
+            _FULL_PIPELINE_CONTEXT.update(_fp_ctx_upd)
         state.update_project_task_context(
             project_id=active_pid_bound or None,
             bundle_id=active_bid_bound or None,
@@ -2869,7 +2889,7 @@ async def _execute_auto_new_project_full_pipeline_body(
                 "status": "mock",
                 "success": True,
                 "part_number": target_part,
-                "opened_file_name": target_fn or f"{resolved_bundle_name}_part{target_part}.md",
+                "opened_file_name": target_fn or (f"{resolved_bundle_name}.md" if target_total_parts <= 1 else f"{resolved_bundle_name}_part{target_part}.md"),
             }
 
         if _is_pipeline_aborted_or_deleted(target_pid=active_pid_bound, target_ref=resolved_bundle_name or active_bid_bound):
@@ -3297,6 +3317,13 @@ async def _execute_dag_group_markdown_file_change_locked(
         # Default: mode == 'scan_folder'
         # Step 0: Detect bundle name, consolidated `_map.md` file(s), and full 1..N `_part#.md` folder queue.
         # Single-pass `_map.md` capture & hydration of ALL parts runs in Node 0b -> 0c -> 0d.
+        prev_active_proj_scan = db.get_active_project() or {}
+        prev_active_pid_scan = str(prev_active_proj_scan.get("id") or "")
+        if "protected_project_ids" not in payload:
+            try:
+                payload["protected_project_ids"] = [str(p["id"]) for p in db.get_projects() if p.get("id")]
+            except Exception:
+                payload["protected_project_ids"] = []
         should_inspect_parts = bool(payload.get("inspect_part_contents", True))
         will_run_node_0b = bool(should_inspect_parts and state.is_edge_connected("markdown_file_change", "part_metadata_scan"))
         scan_res = await predetermine_bundle_from_folder_screenshot(
@@ -3526,6 +3553,15 @@ async def _execute_dag_group_markdown_file_change_locked(
         updated_projects = db.get_projects()
         active_proj_now = db.get_active_project()
         if active_proj_now:
+            if str(active_proj_now.get("id") or "") != prev_active_pid_scan:
+                await state.ws_manager.broadcast({
+                    "type": "project_switched",
+                    "project": active_proj_now,
+                    "projects": updated_projects,
+                    "dag": state.dag_state,
+                    "telemetry": state.latest_telemetry,
+                    "multipart_state": mp_state,
+                })
             await state.ws_manager.broadcast({
                 "type": "project_updated",
                 "project": active_proj_now,
@@ -3544,7 +3580,7 @@ async def _execute_dag_group_markdown_file_change_locked(
         })
 
         init_res = None
-        if handoff_to_init and not _P0_CANCEL_REQUESTED and state.is_edge_connected("markdown_file_change", "init_end"):
+        if handoff_to_init and not _cur_session().p0_cancel_requested and state.is_edge_connected("markdown_file_change", "init_end"):
             init_pid = (active_proj_now or {}).get("id")
             if not (init_pid and (state.is_project_id_deleted(init_pid) or db.get_project(init_pid) is None)):
                 init_res = await execute_dag_group_initialize(

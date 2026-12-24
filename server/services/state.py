@@ -5538,7 +5538,7 @@ async def activate_or_create_bundle_part_project(
     eff_file_name = normalize_bundle_identifier_ocr(
         file_name
         or (pred_match or {}).get("file_name")
-        or f"{eff_bundle_name}_part{target_part}.md"
+        or (f"{eff_bundle_name}.md" if eff_total_parts <= 1 else f"{eff_bundle_name}_part{target_part}.md")
     )
     if not eff_file_name.lower().endswith(".md"):
         eff_file_name = f"{eff_file_name}.md"
@@ -5661,9 +5661,15 @@ async def activate_or_create_bundle_part_project(
         # Create and activate a dedicated SQLite project row for target_part (preserving sibling parts' data!)
         clean_proj_name = re.sub(r"\.(md|markdown)$", "", eff_file_name, flags=re.IGNORECASE)
         stack_tag = f" [{eff_tech_stack}]" if eff_tech_stack else ""
+        is_single_no_parts = bool(eff_total_parts <= 1 and not re.search(r"part[_\-\s]*\d+", eff_file_name, re.IGNORECASE))
+        proj_desc = (
+            f"Single-File Bundle{stack_tag} ({eff_file_name})"
+            if is_single_no_parts
+            else f"Multi-Part Bundle Part {target_part}/{eff_total_parts}{stack_tag} ({eff_file_name})"
+        )
         created = db.create_project(
             name=clean_proj_name,
-            description=f"Multi-Part Bundle Part {target_part}/{eff_total_parts}{stack_tag} ({eff_file_name})",
+            description=proj_desc,
             target_total_lines=0,
             device_model=active_proj.get("device_model", "pixel_8"),
             device_name=active_proj.get("device_name", ""),
@@ -5701,7 +5707,8 @@ async def activate_or_create_bundle_part_project(
         pass
     load_persisted_state()
 
-    multipart_bundle_state["is_multipart"] = True
+    multipart_bundle_state["is_multipart"] = bool(eff_total_parts > 1)
+    multipart_bundle_state["bundle_id"] = eff_bundle_id
     multipart_bundle_state["base_prefix"] = eff_bundle_name
     multipart_bundle_state["current_part"] = target_part
     multipart_bundle_state["total_parts"] = eff_total_parts
@@ -6316,6 +6323,7 @@ def load_persisted_state():
         captured_frames._suppress_tracking = True
         try:
             if p and pid:
+                orchestration_state["scan_aborted"] = False
                 lines_db = db.get_document_lines(pid)
                 document_lines.clear()
                 for k, v in lines_db.items():

@@ -434,7 +434,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          project_id: activeProjectId,
+          project_id: groupCode === 'G1' ? undefined : activeProjectId,
           serial: activeDeviceSerial,
           mode: groupCode === 'G1' ? 'scan_folder' : undefined,
           async_run: groupCode === 'G1' ? true : undefined,

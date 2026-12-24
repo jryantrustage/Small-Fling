@@ -2297,6 +2297,8 @@ def verify_codescan_file_markers_and_metrics(
             idx += 1
             fence_open_ln = tag_start_ln
             fence_was_repaired = False
+            open_fence_len = 3
+            is_embedded_markdown = str(parsed_attrs.get("ext") or "").lower() in (".md", ".markdown", ".mdx")
             _exp_lines_for_fence = int(parsed_attrs.get("expected_lines") or 0)
             _exp_end_for_fence = int(parsed_attrs.get("expected_end_line") or 0)
             _exp_start_for_fence = int(parsed_attrs.get("expected_start_line") or 0)
@@ -2317,15 +2319,20 @@ def verify_codescan_file_markers_and_metrics(
                 )
                 if m_fence_std:
                     fence_open_ln = idx + 1
+                    m_bt_cnt = re.match(r"^(`{3,})", fence_cand)
+                    open_fence_len = len(m_bt_cnt.group(1)) if m_bt_cnt else 3
                     idx += 1
                 elif m_fence_res or is_dim_blank_open_fence:
                     fence_open_ln = idx + 1
+                    m_bt_res = re.match(r"^(`{3,})", fence_cand)
+                    if m_bt_res:
+                        open_fence_len = len(m_bt_res.group(1))
                     lang_tok = (
                         ((m_fence_res.group(1) or m_fence_res.group(2) or "").lower())
                         if m_fence_res
                         else (parsed_attrs.get("ext") or "").lstrip(".").lower()
                     )
-                    canonical_fence = f"```{lang_tok}"
+                    canonical_fence = f"{'`' * open_fence_len}{lang_tok}"
                     if self_heal and fence_cand != canonical_fence:
                         md_lines[idx] = canonical_fence
                         fence_was_repaired = True
@@ -2342,6 +2349,30 @@ def verify_codescan_file_markers_and_metrics(
                             "frame_id": "",
                         })
                     idx += 1
+
+            def _has_later_codescan_end_before_next_start(from_idx: int) -> bool:
+                """Looks ahead inside the current block to confirm whether an explicit
+                `<!-- CODESCAN_FILE_END -->` appears before any subsequent `CODESCAN_FILE_START`.
+                Prevents inner markdown headings (`### 1. Step`) or nested code fences (` ``` `)
+                inside embedded `.md` files from prematurely truncating the file."""
+                for la_i in range(from_idx, total_md_lines):
+                    la_s = md_lines[la_i].strip()
+                    if not la_s:
+                        continue
+                    if "codescan" in la_s.lower() or la_s.startswith("<"):
+                        if CODESCAN_END_RESILIENT_RE.match(la_s):
+                            return True
+                        if CODESCAN_START_RESILIENT_RE.match(la_s):
+                            return False
+                return False
+
+            def _next_nonempty_is_codescan_start(from_idx: int) -> bool:
+                for la_i in range(from_idx, min(total_md_lines, from_idx + 4)):
+                    la_s = md_lines[la_i].strip()
+                    if not la_s:
+                        continue
+                    return bool(CODESCAN_START_RESILIENT_RE.match(la_s))
+                return False
 
             # Collect code lines until closing ``` or CODESCAN_FILE_END or next file block
             code_lines: List[str] = []
@@ -2386,16 +2417,33 @@ def verify_codescan_file_markers_and_metrics(
                         idx += 1
                         break
 
-                    # Check if we hit next file header, next CODESCAN_FILE_START, or a new multi-part bundle boundary header
+                    # Check if we hit next file header, next CODESCAN_FILE_START, or a new multi-part bundle boundary header.
+                    # For embedded `.md` files (which routinely contain numbered headings like `## 1. Role` or
+                    # `### 1. Instructions`), ONLY treat a heading as the next Analyzer file header when it is
+                    # followed by `<!-- CODESCAN_FILE_START` (or when no later `CODESCAN_FILE_END` exists).
+                    is_next_header_boundary = bool(
+                        first_ch == "#"
+                        and HEADER_FILE_RE.match(cur_strip)
+                        and (
+                            not is_embedded_markdown
+                            or _next_nonempty_is_codescan_start(idx + 1)
+                            or not _has_later_codescan_end_before_next_start(idx + 1)
+                        )
+                    )
                     if (
-                        (first_ch == "#" and HEADER_FILE_RE.match(cur_strip))
+                        is_next_header_boundary
                         or (cur_is_tag and CODESCAN_START_RESILIENT_RE.match(cur_strip))
                         or (
                             first_ch == "#"
                             and _RE_PART_TITLE_HDR.match(cur_strip)
                             and "(Part " in cur_strip
+                            and (not is_embedded_markdown or not _has_later_codescan_end_before_next_start(idx + 1))
                         )
-                        or (first_ch == ">" and _RE_GENERATED_BY.search(cur_strip))
+                        or (
+                            first_ch == ">"
+                            and _RE_GENERATED_BY.search(cur_strip)
+                            and (not is_embedded_markdown or not _has_later_codescan_end_before_next_start(idx + 1))
+                        )
                     ):
                         tag_end_ln = cur_ln - 1
                         has_explicit_end_marker = False
@@ -2405,9 +2453,20 @@ def verify_codescan_file_markers_and_metrics(
                     is_close_fence_std = bool(first_ch == "`" and CODE_FENCE_CLOSE_RE.match(cur_strip))
                     is_close_fence_res = bool(not is_close_fence_std and CODE_FENCE_CLOSE_RESILIENT_RE.match(cur_strip))
                     if is_close_fence_std or is_close_fence_res:
+                        cur_bt_len = len(cur_strip) if (is_close_fence_std and set(cur_strip) == {"`"}) else 3
                         next_strip = md_lines[idx + 1].strip() if (idx + 1) < total_md_lines else ""
-                        if (
-                            CODESCAN_END_RESILIENT_RE.match(next_strip)
+                        next_is_end_tag = bool(CODESCAN_END_RESILIENT_RE.match(next_strip))
+                        # For embedded `.md` files (or 4+-backtick outer fences): a nested inner fence
+                        # (` ``` ` inside ````md ... ```` OR before a later `<!-- CODESCAN_FILE_END -->`)
+                        # MUST remain part of the reproduced `.md` content, NOT close the file early!
+                        fence_len_ok = bool(not is_close_fence_std or cur_bt_len >= open_fence_len or next_is_end_tag)
+                        has_later_end = bool(
+                            not next_is_end_tag
+                            and (is_embedded_markdown or open_fence_len >= 4)
+                            and _has_later_codescan_end_before_next_start(idx + 1)
+                        )
+                        if fence_len_ok and not has_later_end and (
+                            next_is_end_tag
                             or (
                                 is_close_fence_std
                                 and (
@@ -2420,13 +2479,13 @@ def verify_codescan_file_markers_and_metrics(
                         ):
                             fence_close_ln = cur_ln
                             if is_close_fence_res and self_heal:
-                                md_lines[idx] = "```"
+                                md_lines[idx] = "`" * open_fence_len
                                 fence_was_repaired = True
                                 repaired_tags.append({
                                     "line_number": cur_ln,
                                     "tag_type": "CODE_FENCE_CLOSE",
                                     "original_text": cur_strip,
-                                    "repaired_text": "```",
+                                    "repaired_text": "`" * open_fence_len,
                                     "frame_id": "",
                                 })
                             idx += 1

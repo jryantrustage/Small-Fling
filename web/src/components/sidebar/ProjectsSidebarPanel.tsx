@@ -744,8 +744,9 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             const pLines = p.declared_lines || p.declared_part_lines || p.total_lines || p.line_count || 0;
             const pFiles = singleCodescanIndex.length || p.files_in_part || p.declared_files_in_part || 0;
             const pSizeShort = formatBundleSizeUltra(p.part_size_bytes || p.declared_part_size_bytes, p.part_size_kb || p.declared_part_size_kb);
-            const singleMapSummary = resolveMapSummaryForBundle(p.id, p.name);
-            const isSingleMapSelected = selectedBundleMap?.bundleId === p.id;
+            const singleMapSummary = resolveMapSummaryForBundle(p.bundle_id || p.id, p.name);
+            const resolvedSingleMapBundleId = singleMapSummary?.bundle_id || p.bundle_id || p.id;
+            const isSingleMapSelected = selectedBundleMap?.bundleId === resolvedSingleMapBundleId || selectedBundleMap?.bundleId === p.id;
 
             return (
               <div key={p.id} className={`sidebar-bundle-card sidebar-single-card ${isSingleActive ? 'active' : ''}`} data-testid="project-card" onClick={() => onSwitchProject(p.id)}>
@@ -792,13 +793,14 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
 
                 {singleMapSummary && (
                   <SidebarMapFileCard
-                    bundleId={p.id}
+                    bundleId={resolvedSingleMapBundleId}
                     bundleName={p.name}
                     mapFileName={singleMapSummary.map_file_name}
                     isSelected={isSingleMapSelected}
                     totalFiles={singleMapSummary.total_project_files || pFiles}
                     totalLines={singleMapSummary.total_lines || pLines}
                     mapSizeLabel={formatSizeKb(singleMapSummary.map_size_kb, singleMapSummary.map_size_bytes)}
+                    mapFramesCount={singleMapSummary.map_frames_captured}
                     onSelect={onSelectBundleMap}
                   />
                 )}

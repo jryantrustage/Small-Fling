@@ -749,7 +749,6 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
           mode: 'scan_folder',
           async_run: true,
           serial: activeSer,
-          project_id: cur.activeProject?.id,
           reopen_editor: reopenEditor,
           reopen_target_part: false,
           force_rescan: true,

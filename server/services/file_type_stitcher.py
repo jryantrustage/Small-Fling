@@ -378,19 +378,21 @@ def resolve_line_file_type_map(
             }
             continue
 
-        # File heading (`### N. \`path/to/file.ext\``)
-        hdr = parse_file_heading_line(s)
-        if hdr and hdr.get("path"):
-            pending_heading_path = str(hdr["path"]).strip()
-            line_map[ln] = {
-                "file_type": "markdown",
-                "ext": ".md",
-                "file_path": pending_heading_path,
-                "is_wrapper_line": True,
-                "is_fence_line": False,
-                "source": "file_heading",
-            }
-            continue
+        # File heading (`### N. \`path/to/file.ext\``) — never match headings inside an open file block
+        # (especially embedded `.md` files containing numbered headings like `### 1. Step One`)!
+        if not in_file_block:
+            hdr = parse_file_heading_line(s)
+            if hdr and hdr.get("path"):
+                pending_heading_path = str(hdr["path"]).strip()
+                line_map[ln] = {
+                    "file_type": "markdown",
+                    "ext": ".md",
+                    "file_path": pending_heading_path,
+                    "is_wrapper_line": True,
+                    "is_fence_line": False,
+                    "source": "file_heading",
+                }
+                continue
 
         # CODESCAN_FILE_START marker
         if CODESCAN_START_RESILIENT_RE.search(s):
@@ -436,15 +438,25 @@ def resolve_line_file_type_map(
             continue
 
         # Fenced code block delimiter (```lang, ```, OR Teams Dark Mode low-contrast opening fence like `'json` / `json` right after CODESCAN_FILE_START,
-        # OR broken closing fence like `'''` / `~~~` right before CODESCAN_FILE_END)
-        m_f = _FENCE_OPEN_RE.match(s) or _BROKEN_FENCE_RE.match(s)
+        # OR broken closing fence like `'''` / `~~~` right before CODESCAN_FILE_END).
+        # Inside embedded `.md` files (`active_file_type == "markdown"`), preserve nested code fences verbatim:
+        # only treat the line right after CODESCAN_FILE_START as outer open fence and the line right before
+        # CODESCAN_FILE_END as outer close fence!
+        is_inner_md_body = bool(
+            in_file_block
+            and active_file_type == "markdown"
+            and in_code_fence
+            and not CODESCAN_END_RESILIENT_RE.search(next_s)
+        )
+        m_f = None if is_inner_md_body else (_FENCE_OPEN_RE.match(s) or _BROKEN_FENCE_RE.match(s))
         m_faint_open = (
             _FAINT_OPEN_FENCE_LANG_RE.match(s)
-            if (not m_f and just_saw_codescan_start and in_file_block and not in_code_fence)
+            if (not is_inner_md_body and not m_f and just_saw_codescan_start and in_file_block and not in_code_fence)
             else None
         )
         is_broken_close_before_end = bool(
-            not m_f
+            not is_inner_md_body
+            and not m_f
             and not m_faint_open
             and in_file_block
             and in_code_fence

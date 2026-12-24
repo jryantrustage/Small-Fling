@@ -10,6 +10,7 @@ Provides high-precision, display-aware touch interaction for Android / Teams Mar
 import asyncio
 from datetime import datetime
 import re
+import time
 import xml.etree.ElementTree as ET
 from typing import Optional, Tuple, Dict, Any, List
 import cv2
@@ -956,6 +957,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
     part_files = [best_by_part[k] for k in sorted(best_by_part.keys())]
     if not part_files and part_candidate_files:
         for idx, f_item in enumerate(part_candidate_files, start=1):
+            f_item["part_number"] = idx
             f_copy = dict(f_item)
             f_copy["part_number"] = idx
             part_files.append(f_copy)
@@ -3689,7 +3691,14 @@ async def open_specific_bundle_part_in_teams(
                 not mp_now.get("is_map_file")
                 and target_file_name
                 and cur_file
-                and target_file_name.strip().lower() == cur_file.strip().lower()
+                and (
+                    target_file_name.strip().lower() == cur_file.strip().lower()
+                    or (
+                        normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", target_file_name, flags=re.IGNORECASE))
+                        == normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", cur_file, flags=re.IGNORECASE))
+                        and bool(normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", cur_file, flags=re.IGNORECASE)))
+                    )
+                )
             )
             same_by_part = bool(
                 not mp_now.get("is_map_file")
@@ -4088,7 +4097,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
 
         initial_target_fn = next(
             (p.get("file_name") for p in predetermined_parts if int(p.get("part_number") or 0) == part_to_open),
-            f"{eff_prefix}_part{part_to_open}.md",
+            f"{eff_prefix}.md" if eff_tot <= 1 else f"{eff_prefix}_part{part_to_open}.md",
         )
         if _pred_sess.was_cancelled_since(_pred_cancel_gen, "bundle_map_acquisition") or not state.clear_deleted_bundle_suppression(eff_prefix or bundle_id, run_started_at=run_started_at):
             raise asyncio.CancelledError(f"Bundle Detect cancelled or bundle '{eff_prefix or bundle_id}' deleted during scan")
@@ -4193,7 +4202,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             (p for p in predetermined_parts if p["part_number"] == part_to_open),
             predetermined_parts[0],
         )
-        target_fn = target_entry.get("file_name") or f"{eff_prefix}_part{part_to_open}.md"
+        target_fn = target_entry.get("file_name") or (f"{eff_prefix}.md" if eff_tot <= 1 else f"{eff_prefix}_part{part_to_open}.md")
 
         state.multipart_bundle_state.update({
             "is_multipart": is_multi_final,
@@ -4219,9 +4228,10 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
         })
 
         # Activate the target uncompleted part project in SQLite and persist known folder metadata.
-        # When `strict_new_project=True` AND a `_map.md` file was discovered AND we're about to run Node 0b
-        # (`reopen_editor=False`), defer SQLite project creation until Node 0b parses the authoritative `_map.md` JSON!
-        defer_db_to_map_json = bool(strict_new_project and discovered_map_file and not reopen_editor)
+        # When a `_map.md` file was discovered AND we're about to run Node 0b (`reopen_editor=False`)
+        # for a new or different bundle (`strict_new_project=True` or `not active_matches_bundle`),
+        # defer SQLite project creation until Node 0b parses the authoritative `_map.md` JSON!
+        defer_db_to_map_json = bool((strict_new_project or not active_matches_bundle) and discovered_map_file and not reopen_editor)
         if not defer_db_to_map_json:
             try:
                 act_res = await state.activate_or_create_bundle_part_project(
@@ -4448,25 +4458,43 @@ async def select_and_open_next_markdown_part(
         predetermined = [by_part[k] for k in sorted(by_part.keys())]
         state.multipart_bundle_state["predetermined_parts"] = predetermined
 
-    def _matches_target_file(f_entry: Dict[str, Any]) -> bool:
-        # Never tap a consolidated `_map.md` file when opening a split code part!
-        if f_entry.get("is_map_file") or is_markdown_map_filename(str(f_entry.get("file_name") or "")):
+    def _matches_target_file(f_entry: Dict[str, Any], pool: Optional[List[Dict[str, Any]]] = None) -> bool:
+        # Never tap a consolidated `_map.md` file when opening a split or single code markdown file!
+        fn_str = str(f_entry.get("file_name") or "").strip()
+        if f_entry.get("is_map_file") or is_markdown_map_filename(fn_str):
             return False
-        if target_file_name and str(f_entry.get("file_name") or "").strip().lower() == target_file_name.strip().lower():
-            return True
+        if target_file_name and fn_str:
+            if fn_str.lower() == target_file_name.strip().lower():
+                return True
+            fn_stem_key = normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", fn_str, flags=re.IGNORECASE))
+            tgt_stem_key = normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", target_file_name, flags=re.IGNORECASE))
+            if fn_stem_key and tgt_stem_key and fn_stem_key == tgt_stem_key:
+                return True
         if target_stack_key:
             f_stack = normalize_folder_match_key(
                 f_entry.get("tech_stack_folder")
-                or split_bundle_and_tech_stack(f_entry.get("file_name") or "").get("tech_stack_folder")
+                or split_bundle_and_tech_stack(fn_str).get("tech_stack_folder")
                 or ""
             )
             if f_stack and f_stack != target_stack_key:
                 return False
-        return int(f_entry.get("part_number") or 0) == folder_target_part
+        if int(f_entry.get("part_number") or 0) == folder_target_part:
+            return True
+        # Single-file ("no parts") fallback: if requesting Part 1 and there is exactly 1 non-map .md file
+        # visible in this folder (e.g. `prompts.md` alongside `prompts_map.md`), match it directly!
+        if folder_target_part == 1 and not target_stack_key:
+            check_pool = pool if pool is not None else files
+            non_map_pool = [
+                x for x in check_pool
+                if not x.get("is_map_file") and not is_markdown_map_filename(str(x.get("file_name") or ""))
+            ]
+            if len(non_map_pool) == 1 and non_map_pool[0] is f_entry:
+                return True
+        return False
 
     # Step 2: Locate the target part LIVE on the folder screen (NEVER tap stale predetermined tap_coords
     # when the folder list may have scrolled — tapping stale (x,y) opens the wrong part file!)
-    candidates = [f for f in files if _matches_target_file(f)]
+    candidates = [f for f in files if _matches_target_file(f, files)]
 
     if not candidates and ser and "mock" not in str(ser).lower():
         # Actively scroll folder list DOWN (up to 4 swipes), then UP (up to 6 swipes) until target part is visible LIVE
@@ -4481,7 +4509,7 @@ async def select_and_open_next_markdown_part(
         live_matches, _, s_dir = await _scroll_folder_until_match(
             ser,
             disp_id,
-            lambda sc: [f for f in (sc.get("files") or []) if _matches_target_file(f)],
+            lambda sc: [f for f in (sc.get("files") or []) if _matches_target_file(f, list(sc.get("files") or []))],
             actions,
             max_down=4,
             max_up=6,
