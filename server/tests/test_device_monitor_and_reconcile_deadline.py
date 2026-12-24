@@ -704,3 +704,186 @@ def test_g4_batch_frames_ocr_active_progress_does_not_false_stall_and_true_freez
         dms.monitor_config.update(orig_cfg)
         dms.reset_monitor_runtime()
 
+
+def test_mobile_dashboard_multi_session_map_capture_and_file_type_at_line():
+    """
+    Verifies GET /api/monitor/mobile-dashboard payload (`get_mobile_dashboard_snapshot`):
+      1. Reports exact active/running session counts across concurrent sessions and allows
+         switching cleanly via `selected_session_id`.
+      2. During G1 map capture, surfaces exact map capture line progress
+         (e.g. 'Map Image Capture · InsuranceApp_map.md · Line 232 of 3,434').
+      3. During part capture/OCR, resolves the exact file name, path, extension, human-readable
+         file type ('.tsx · TypeScript React', '.md · Markdown'), line span, and relative in-file
+         line offset from `_map.md` (`codescan_index`), plus highlights the active file in `mapped_files`.
+    """
+    import copy
+    import services.state as state
+    import services.device_monitor_service as dms
+    from services.session_manager import (
+        DEFAULT_SESSION_ID,
+        reset_current_session_id,
+        session_manager,
+        set_current_session_id,
+    )
+
+    orig_running = state.capture_loop_running
+    orig_frames = dict(state.captured_frames)
+    orig_doc = dict(state.document_lines)
+    orig_tel = dict(state.latest_telemetry)
+    orig_dag = copy.deepcopy(state.dag_state)
+    orig_mp = copy.deepcopy(state.multipart_bundle_state)
+    orig_orch = copy.deepcopy(state.orchestration_state)
+    sess2_id = None
+
+    try:
+        dms.reset_monitor_runtime()
+
+        # Session 1 (default): G1 Map Image Capture at Line 232 of 3,434
+        proj_map = {
+            "id": "proj_map_sess1",
+            "bundle_name": "InsuranceApp_impact",
+            "name": "InsuranceApp_impact_map.md",
+            "part_file_name": "InsuranceApp_impact_part1.md",
+            "part_number": 1,
+            "total_parts": 8,
+            "target_total_lines": 8625,
+            "status": "active",
+        }
+        state.capture_loop_running = False
+        state.dag_state["current_active_node"] = "part_metadata_scan"
+        state.dag_state["nodes"]["part_metadata_scan"].update({
+            "is_active": True,
+            "status": "active",
+            "map_file_name": "InsuranceApp_impact_map.md",
+            "map_frames_captured": 12,
+            "map_current_page": 12,
+            "map_current_top_line": 211,
+            "map_current_bottom_line": 232,
+            "map_eof_total_lines": 3434,
+            "telemetry_insight": "Capturing 'InsuranceApp_impact_map.md': Page 12 (Ln 232/3,434)",
+        })
+        state.dag_state["groups"]["bundle_map_acquisition"]["status"] = "running"
+        state.dag_state["groups"]["bundle_map_acquisition"]["progress"] = {
+            "percent": 22,
+            "stage": "[0b Map Capture] Capturing 'InsuranceApp_impact_map.md' Pg 12 (Ln 232/3,434)...",
+            "status": "running",
+        }
+
+        # Session 2: G3 Part Image Capture on Line 415 -> inside `ContextTokenSlicerModal.tsx` (TypeScript React)
+        sess2 = session_manager.create_new_session(name="Session 2", active_project_id="proj_part_sess2")
+        sess2_id = sess2.session_id
+        proj_part2 = {
+            "id": "proj_part_sess2",
+            "bundle_name": "DIXUI_impact",
+            "name": "DIXUI_impact_part2.md",
+            "part_file_name": "DIXUI_impact_part2.md",
+            "part_number": 2,
+            "total_parts": 8,
+            "target_total_lines": 1200,
+            "declared_part_lines": 1200,
+            "status": "active",
+            "codescan_index": [
+                {
+                    "path": "src/docs/overview.md",
+                    "start_line": 1,
+                    "end_line": 250,
+                    "lines": 250,
+                    "bytes": 9200,
+                },
+                {
+                    "path": "src/components/ContextTokenSlicerModal.tsx",
+                    "start_line": 251,
+                    "end_line": 700,
+                    "lines": 450,
+                    "bytes": 18400,
+                },
+                {
+                    "path": "src/styles/theme.css",
+                    "start_line": 701,
+                    "end_line": 1200,
+                    "lines": 500,
+                    "bytes": 11200,
+                },
+            ],
+        }
+
+        tok2 = set_current_session_id(sess2_id)
+        try:
+            state.capture_loop_running = True
+            state.dag_state["current_active_node"] = "frame_acquire"
+            state.dag_state["nodes"]["frame_acquire"]["is_active"] = True
+            state.dag_state["nodes"]["frame_acquire"]["status"] = "active"
+            state.dag_state["groups"]["part_capture_alignment"]["status"] = "running"
+            state.latest_telemetry["current_page"] = 19
+            state.latest_telemetry["current_top_line"] = 394
+            state.latest_telemetry["current_bottom_line"] = 415
+            state.captured_frames["f_19"] = {
+                "frame_id": "f_19",
+                "page_index": 19,
+                "top_line": 394,
+                "bottom_line": 415,
+                "created_at": datetime.now().isoformat(),
+            }
+        finally:
+            reset_current_session_id(tok2)
+
+        def _fake_active_proj():
+            from services.session_manager import get_current_session_id
+            return proj_part2 if get_current_session_id() == sess2_id else proj_map
+
+        with patch("db.get_active_project", side_effect=_fake_active_proj), \
+             patch("db.get_project", side_effect=lambda pid: proj_part2 if pid == "proj_part_sess2" else proj_map), \
+             patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()):
+
+            # 1. Inspect default session -> Map Image Capture Line 232 of 3,434
+            dash1 = dms.get_mobile_dashboard_snapshot(selected_session_id=DEFAULT_SESSION_ID)
+            assert dash1["active_session_count"] >= 2
+            assert dash1["running_session_count"] >= 2
+            assert dash1["selected_session_id"] == DEFAULT_SESSION_ID
+            act1 = dash1["selected_session"]["activity"]
+            assert act1["kind"] == "MAP_CAPTURE"
+            assert act1["current_line"] == 232
+            assert act1["total_lines"] == 3434
+            assert "Line 232 of 3,434" in act1["headline"]
+            assert dash1["selected_session"]["file_at_line"]["file_name"] == "InsuranceApp_impact_map.md"
+            assert "Bundle Map" in dash1["selected_session"]["file_at_line"]["type_label"]
+
+            # 2. Switch to Session 2 -> Part Image Capture on Line 415 -> ContextTokenSlicerModal.tsx (TypeScript React)
+            dash2 = dms.get_mobile_dashboard_snapshot(selected_session_id=sess2_id)
+            assert dash2["selected_session_id"] == sess2_id
+            act2 = dash2["selected_session"]["activity"]
+            assert act2["kind"] == "PART_CAPTURE"
+            assert act2["current_line"] == 415
+            assert act2["total_lines"] == 1200
+            fal2 = dash2["selected_session"]["file_at_line"]
+            assert fal2["file_name"] == "ContextTokenSlicerModal.tsx"
+            assert fal2["extension"] == ".tsx"
+            assert fal2["file_type"] == "TypeScript React"
+            assert fal2["type_label"] == ".tsx · TypeScript React"
+            assert fal2["start_line"] == 251 and fal2["end_line"] == 700
+            assert fal2["file_line_offset"] == 165  # 415 - 251 + 1
+            assert fal2["file_index"] == 2 and fal2["total_files_in_part"] == 3
+            mapped = dash2["selected_session"]["mapped_files"]
+            assert len(mapped) == 3
+            assert mapped[1]["is_active"] is True
+            assert mapped[0]["file_type"] == "Markdown"
+            assert mapped[2]["file_type"] == "CSS"
+    finally:
+        if sess2_id:
+            session_manager.remove_session(sess2_id)
+        state.capture_loop_running = orig_running
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+        state.dag_state.clear()
+        state.dag_state.update(orig_dag)
+        state.multipart_bundle_state.clear()
+        state.multipart_bundle_state.update(orig_mp)
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+        dms.reset_monitor_runtime()
+
+

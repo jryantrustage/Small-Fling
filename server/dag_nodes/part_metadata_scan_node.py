@@ -711,20 +711,38 @@ class PartMetadataScanNode(BaseDagNode):
 
                         async def _on_map_page(frame_meta: Dict[str, Any], line_cnt: int, saw_end: bool, _mfn: str = opened_map_fn) -> None:
                             pg_i = int(frame_meta.get("page_index") or 1)
+                            top_m = int(frame_meta.get("top_line") or 0)
+                            bot_m = int(frame_meta.get("bottom_line") or line_cnt or 0)
+                            pos_n = (state.dag_state.get("nodes") or {}).get("map_position_verify") or {}
+                            eof_m = max(
+                                int(pos_n.get("eof_line") or 0),
+                                int(pms_node.get("map_eof_total_lines") or 0),
+                                bot_m if saw_end else 0,
+                            )
+                            pct_m = (
+                                min(70, max(15, int(15 + (bot_m / max(1, eof_m)) * 55)))
+                                if eof_m > 0
+                                else min(70, 20 + int(pg_i * 0.25))
+                            )
+                            line_str = f"Ln {bot_m:,}/{eof_m:,}" if eof_m > 0 else f"{line_cnt:,} lines"
                             pms_node.update({
                                 "map_file_name": _mfn,
                                 "map_frames_captured": total_map_frames_captured + pg_i,
+                                "map_current_page": pg_i,
+                                "map_current_top_line": top_m,
+                                "map_current_bottom_line": bot_m,
+                                "map_eof_total_lines": eof_m,
                                 "telemetry_insight": (
-                                    f"Capturing '{_mfn}': Page {pg_i} ({line_cnt} lines"
+                                    f"Capturing '{_mfn}': Page {pg_i} ({line_str}"
                                     f"{' · CODESCAN_MAP_END ✔' if saw_end else ''})"
                                 ),
                             })
                             if isinstance(mfc_grp, dict):
                                 mfc_grp["progress"] = {
-                                    "percent": min(70, 20 + int(pg_i * 0.25)),
-                                    "stage": f"[0b Map Capture] Capturing '{_mfn}' Pg {pg_i} ({line_cnt} lines)...",
-                                    "current": pg_i,
-                                    "total": max(pg_i, 1),
+                                    "percent": pct_m,
+                                    "stage": f"[0b Map Capture] Capturing '{_mfn}' Pg {pg_i} ({line_str})...",
+                                    "current": bot_m if eof_m > 0 else pg_i,
+                                    "total": eof_m if eof_m > 0 else max(pg_i, 1),
                                     "status": "running",
                                 }
                             try:

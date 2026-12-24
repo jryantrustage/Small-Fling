@@ -1183,6 +1183,17 @@ async def get_pipeline_monitor_status(refresh_devices: bool = Query(False)):
     return dms.get_monitor_status_snapshot()
 
 
+@router.get("/api/monitor/mobile-dashboard")
+async def get_mobile_monitor_dashboard(
+    target_session_id: Optional[str] = Query(None),
+    refresh_devices: bool = Query(False),
+):
+    from services import device_monitor_service as dms
+    if refresh_devices or not dms.monitor_runtime.get("primary_serial"):
+        await dms.resolve_primary_and_secondary_devices()
+    return dms.get_mobile_dashboard_snapshot(selected_session_id=target_session_id)
+
+
 @router.post("/api/monitor/config")
 async def update_pipeline_monitor_config(req: Request):
     from services import device_monitor_service as dms

@@ -15,7 +15,9 @@ on the primary capture phone (Pixel 8 Display #0).
 
 import asyncio
 import math
+import os
 import shlex
+import socket
 import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
@@ -23,6 +25,15 @@ from typing import Any, Dict, List, Optional, Tuple
 import db
 from services import adb_service as adb
 from services import state
+from services.session_manager import (
+    DEFAULT_SESSION_ID,
+    GROUP_ID_TO_CODE,
+    get_current_session_id,
+    reset_current_session_id,
+    sanitize_session_id,
+    session_manager,
+    set_current_session_id,
+)
 
 MATRIX_CAPTURE_RECEIVER = "com.matrixcapture.app/.kiosk.KioskCommandReceiver"
 ACTION_UPDATE_OVERLAY_STATUS = "com.matrixcapture.app.action.UPDATE_OVERLAY_STATUS"
@@ -179,6 +190,393 @@ def _shorten_file_name(path_str: str) -> str:
     return parts[-1] or raw
 
 
+_FILE_TYPE_BY_EXT: Dict[str, Tuple[str, str]] = {
+    ".tsx": ("TypeScript React", "code"),
+    ".ts": ("TypeScript", "code"),
+    ".jsx": ("JavaScript React", "code"),
+    ".js": ("JavaScript", "code"),
+    ".mjs": ("ES Module JS", "code"),
+    ".cjs": ("CommonJS", "code"),
+    ".py": ("Python", "code"),
+    ".cs": ("C#", "code"),
+    ".csproj": ("C# Project", "config"),
+    ".sln": ("Visual Studio Solution", "config"),
+    ".java": ("Java", "code"),
+    ".kt": ("Kotlin", "code"),
+    ".kts": ("Kotlin Script", "config"),
+    ".go": ("Go", "code"),
+    ".rs": ("Rust", "code"),
+    ".cpp": ("C++", "code"),
+    ".cc": ("C++", "code"),
+    ".c": ("C", "code"),
+    ".h": ("C/C++ Header", "code"),
+    ".hpp": ("C++ Header", "code"),
+    ".swift": ("Swift", "code"),
+    ".rb": ("Ruby", "code"),
+    ".php": ("PHP", "code"),
+    ".dart": ("Dart", "code"),
+    ".vue": ("Vue SFC", "code"),
+    ".svelte": ("Svelte", "code"),
+    ".md": ("Markdown", "docs"),
+    ".mdx": ("MDX Document", "docs"),
+    ".txt": ("Plain Text", "docs"),
+    ".rst": ("reStructuredText", "docs"),
+    ".json": ("JSON", "data"),
+    ".jsonc": ("JSON with Comments", "config"),
+    ".yaml": ("YAML", "config"),
+    ".yml": ("YAML", "config"),
+    ".toml": ("TOML", "config"),
+    ".ini": ("INI Config", "config"),
+    ".env": ("Environment Config", "config"),
+    ".xml": ("XML", "markup"),
+    ".html": ("HTML", "markup"),
+    ".htm": ("HTML", "markup"),
+    ".svg": ("SVG Vector", "markup"),
+    ".css": ("CSS", "style"),
+    ".scss": ("SCSS", "style"),
+    ".sass": ("Sass", "style"),
+    ".less": ("Less", "style"),
+    ".sql": ("SQL", "data"),
+    ".graphql": ("GraphQL", "data"),
+    ".gql": ("GraphQL", "data"),
+    ".proto": ("Protocol Buffers", "data"),
+    ".csv": ("CSV Data", "data"),
+    ".ps1": ("PowerShell", "script"),
+    ".psm1": ("PowerShell Module", "script"),
+    ".sh": ("Shell Script", "script"),
+    ".bash": ("Bash Script", "script"),
+    ".bat": ("Batch Script", "script"),
+    ".cmd": ("Windows Script", "script"),
+    ".gradle": ("Gradle Script", "config"),
+    ".dockerfile": ("Dockerfile", "config"),
+    ".lock": ("Lockfile", "config"),
+    ".gitignore": ("Git Ignore", "config"),
+    ".editorconfig": ("EditorConfig", "config"),
+}
+
+_SPECIAL_FILENAMES: Dict[str, Tuple[str, str, str]] = {
+    "dockerfile": ("Dockerfile", "Dockerfile", "config"),
+    "makefile": ("Makefile", "Makefile", "script"),
+    "jenkinsfile": ("Jenkinsfile", "Jenkins Pipeline", "script"),
+    "procfile": ("Procfile", "Procfile", "config"),
+    ".gitignore": (".gitignore", "Git Ignore", "config"),
+    ".env": (".env", "Environment Config", "config"),
+    "package.json": (".json", "Node Package Manifest", "config"),
+    "tsconfig.json": (".json", "TypeScript Config", "config"),
+    "pyproject.toml": (".toml", "Python Project Config", "config"),
+    "requirements.txt": (".txt", "Python Dependencies", "config"),
+    "build.gradle": (".gradle", "Gradle Build", "config"),
+    "build.gradle.kts": (".kts", "Gradle Kotlin Build", "config"),
+    "settings.gradle.kts": (".kts", "Gradle Settings", "config"),
+}
+
+_BACKEND_URL_CACHE: Dict[str, Any] = {"url": "", "ts": 0.0}
+_ADB_REVERSE_CACHE: Dict[str, float] = {}
+
+
+def detect_local_backend_url(force_refresh: bool = False) -> str:
+    """Auto-detects this host PC's LAN URL (e.g. http://192.168.86.97:8000) for mobile clients."""
+    explicit = str(os.environ.get("SMALL_FLING_PUBLIC_URL") or "").strip().rstrip("/")
+    if explicit:
+        return explicit
+    now_t = time.monotonic()
+    if not force_refresh and _BACKEND_URL_CACHE["url"] and (now_t - float(_BACKEND_URL_CACHE["ts"])) < 60.0:
+        return str(_BACKEND_URL_CACHE["url"])
+    port = str(os.environ.get("SMALL_FLING_PORT") or os.environ.get("PORT") or "8000").strip()
+    lan_ip = "127.0.0.1"
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.connect(("8.8.8.8", 80))
+            cand = sock.getsockname()[0]
+            if cand and not cand.startswith("127."):
+                lan_ip = cand
+        finally:
+            sock.close()
+    except Exception:
+        try:
+            cand = socket.gethostbyname(socket.gethostname())
+            if cand and not cand.startswith("127."):
+                lan_ip = cand
+        except Exception:
+            pass
+    url = f"http://{lan_ip}:{port}"
+    _BACKEND_URL_CACHE["url"] = url
+    _BACKEND_URL_CACHE["ts"] = now_t
+    return url
+
+
+async def ensure_secondary_adb_reverse(secondary_serial: Optional[str], port: int = 8000) -> bool:
+    """Ensures `adb -s <serial> reverse tcp:8000 tcp:8000` so Pixel 10 can reach backend via 127.0.0.1:8000."""
+    ser = str(secondary_serial or "").strip()
+    if not ser or "mock" in ser.lower():
+        return False
+    now_m = time.monotonic()
+    last_ok = _ADB_REVERSE_CACHE.get(ser, 0.0)
+    if last_ok > 0.0 and (now_m - last_ok) < 120.0:
+        return True
+    try:
+        adb_bin = getattr(adb, "ADB_BIN", None) or "adb"
+        proc = await asyncio.create_subprocess_exec(
+            str(adb_bin),
+            "-s",
+            ser,
+            "reverse",
+            f"tcp:{int(port)}",
+            f"tcp:{int(port)}",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(proc.communicate(), timeout=2.5)
+        if proc.returncode == 0:
+            _ADB_REVERSE_CACHE[ser] = now_m
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def infer_file_type_info(path_str: str) -> Dict[str, str]:
+    """Infers structured extension, human-readable file type, category, and display badge."""
+    short = _shorten_file_name(path_str)
+    low = short.lower()
+    if not low:
+        return {
+            "extension": "",
+            "file_type": "Unknown",
+            "category": "other",
+            "type_label": "Unknown",
+        }
+    if low in _SPECIAL_FILENAMES:
+        ext, ftype, cat = _SPECIAL_FILENAMES[low]
+        lbl = f"{ext} · {ftype}" if ext.startswith(".") else ftype
+        return {"extension": ext, "file_type": ftype, "category": cat, "type_label": lbl}
+    if low.endswith("_map.md") or low == "map.md":
+        return {
+            "extension": ".md",
+            "file_type": "Bundle Map Markdown",
+            "category": "docs",
+            "type_label": ".md · Bundle Map",
+        }
+    if ".d.ts" in low and low.endswith(".d.ts"):
+        return {
+            "extension": ".d.ts",
+            "file_type": "TypeScript Declaration",
+            "category": "code",
+            "type_label": ".d.ts · TypeScript Declaration",
+        }
+    dot_idx = low.rfind(".")
+    ext = low[dot_idx:] if dot_idx > 0 else ""
+    if ext in _FILE_TYPE_BY_EXT:
+        ftype, cat = _FILE_TYPE_BY_EXT[ext]
+        return {
+            "extension": ext,
+            "file_type": ftype,
+            "category": cat,
+            "type_label": f"{ext} · {ftype}",
+        }
+    if ext:
+        clean_ext = ext.lstrip(".").upper()
+        return {
+            "extension": ext,
+            "file_type": f"{clean_ext} File",
+            "category": "other",
+            "type_label": f"{ext} · {clean_ext} File",
+        }
+    return {
+        "extension": "",
+        "file_type": "File",
+        "category": "other",
+        "type_label": "File",
+    }
+
+
+def _collect_part_codescan_index(
+    proj: Dict[str, Any],
+    tel: Dict[str, Any],
+    mp: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Returns the authoritative `_map.md` codescan_index list for the active part."""
+    # Prioritize the active project's persisted codescan_index so stale telemetry from another
+    # project never overrides the active project's `_map.md` file list.
+    for candidate in (
+        proj.get("codescan_index"),
+        tel.get("codescan_index"),
+        state.orchestration_state.get("codescan_index"),
+    ):
+        if isinstance(candidate, list) and candidate:
+            return candidate
+    # Fallback to bundle_map_schema / bundle_map_summary matching this part number or filename
+    part_num = int(proj.get("part_number") or mp.get("current_part") or 1)
+    part_fn = str(proj.get("part_file_name") or proj.get("name") or "").strip().lower()
+    for src in (mp.get("bundle_map_schema"), mp.get("bundle_map_summary")):
+        if not isinstance(src, dict):
+            continue
+        parts_list = src.get("parts") or []
+        if not isinstance(parts_list, list):
+            continue
+        for pt in parts_list:
+            if not isinstance(pt, dict):
+                continue
+            pt_n = int(pt.get("part_number") or 0)
+            pt_fn = str(pt.get("file_name") or "").strip().lower()
+            if (part_fn and pt_fn and (pt_fn == part_fn or pt_fn.replace(".md", "") == part_fn.replace(".md", ""))) or (
+                pt_n > 0 and pt_n == part_num
+            ):
+                idx = pt.get("codescan_index") or pt.get("files") or []
+                if isinstance(idx, list) and idx:
+                    return idx
+    return []
+
+
+def resolve_mapped_file_details(
+    proj: Dict[str, Any],
+    active_line: int,
+    tel: Dict[str, Any],
+    dag_nodes: Dict[str, Any],
+    mp: Optional[Dict[str, Any]] = None,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """
+    Resolves BOTH:
+      1. `file_at_line`: exact file name, path, file type/extension, line span, and relative
+         in-file line offset for `active_line` according to `_map.md` (with live marker fallback).
+      2. `mapped_files`: normalized ordered list of all files in the active part from `_map.md`.
+    """
+    mp_eff = mp if isinstance(mp, dict) else (state.multipart_bundle_state or {})
+    cs_index = _collect_part_codescan_index(proj, tel, mp_eff)
+    mapped_files: List[Dict[str, Any]] = []
+    matched_idx = -1
+    nearest_idx = -1
+
+    for pos_i, entry in enumerate(cs_index):
+        if not isinstance(entry, dict):
+            continue
+        full_p = str(
+            entry.get("path")
+            or entry.get("file_path")
+            or entry.get("normalized_path")
+            or entry.get("name")
+            or ""
+        ).strip()
+        short_p = str(entry.get("short_name") or entry.get("name") or "").strip()
+        if not short_p or "/" in short_p or "\\" in short_p:
+            short_p = _shorten_file_name(full_p or short_p)
+        if not short_p:
+            continue
+        s_ln = int(entry.get("start_line") or entry.get("expected_start_line") or entry.get("startLine") or 0)
+        e_ln = int(entry.get("end_line") or entry.get("expected_end_line") or entry.get("endLine") or 0)
+        dec_lines = int(entry.get("lines") or entry.get("declared_lines") or entry.get("line_count") or 0)
+        if dec_lines <= 0 and s_ln > 0 and e_ln >= s_ln:
+            dec_lines = e_ln - s_ln + 1
+        dec_bytes = int(entry.get("bytes") or entry.get("declared_bytes") or entry.get("size_bytes") or 0)
+        tinfo = infer_file_type_info(full_p or short_p)
+        item_idx = len(mapped_files)
+        mapped_files.append({
+            "index": item_idx + 1,
+            "file_name": short_p,
+            "file_path": full_p or short_p,
+            "extension": tinfo["extension"],
+            "file_type": tinfo["file_type"],
+            "type_label": tinfo["type_label"],
+            "category": tinfo["category"],
+            "start_line": s_ln,
+            "end_line": e_ln,
+            "declared_lines": dec_lines,
+            "declared_bytes": dec_bytes,
+            "is_active": False,
+        })
+        if active_line > 0 and s_ln > 0:
+            if s_ln <= active_line <= (e_ln if e_ln >= s_ln else s_ln + max(dec_lines, 100000)):
+                matched_idx = item_idx
+            elif s_ln <= active_line:
+                nearest_idx = item_idx
+
+    total_files = len(mapped_files)
+    pick_idx = matched_idx if matched_idx >= 0 else nearest_idx
+
+    # If exact line-span match in `_map.md`, prioritize it (strictly data-driven from `_map.md`)
+    if pick_idx >= 0 and pick_idx < total_files:
+        chosen = mapped_files[pick_idx]
+        chosen["is_active"] = True
+        s_ln = int(chosen["start_line"] or 0)
+        e_ln = int(chosen["end_line"] or 0)
+        dec_lines = int(chosen["declared_lines"] or 0)
+        file_line_off = max(1, active_line - s_ln + 1) if (active_line > 0 and s_ln > 0) else 0
+        if dec_lines > 0 and file_line_off > dec_lines:
+            file_line_off = dec_lines
+        return {
+            "file_name": chosen["file_name"],
+            "file_path": chosen["file_path"],
+            "extension": chosen["extension"],
+            "file_type": chosen["file_type"],
+            "type_label": chosen["type_label"],
+            "category": chosen["category"],
+            "start_line": s_ln,
+            "end_line": e_ln,
+            "file_line_offset": file_line_off,
+            "declared_lines": dec_lines,
+            "declared_bytes": int(chosen["declared_bytes"] or 0),
+            "file_index": chosen["index"],
+            "total_files_in_part": total_files,
+            "match_source": "map_index" if matched_idx >= 0 else "map_nearest",
+        }, mapped_files
+
+    # Fallback to live detected file marker
+    fmd = dag_nodes.get("file_marker_detect") or {}
+    for candidate in (
+        fmd.get("active_file_marker"),
+        tel.get("active_file_marker"),
+        tel.get("active_codescan_file"),
+        (tel.get("capture_telemetry") or {}).get("active_codescan_file"),
+    ):
+        if isinstance(candidate, dict):
+            full_p = str(candidate.get("path") or candidate.get("normalized_path") or "").strip()
+            short_p = str(candidate.get("short_name") or "").strip() or _shorten_file_name(full_p)
+            if short_p:
+                tinfo = infer_file_type_info(full_p or short_p)
+                s_ln = int(candidate.get("start_line") or 0)
+                e_ln = int(candidate.get("end_line") or 0)
+                dec_lines = int(candidate.get("lines") or (e_ln - s_ln + 1 if s_ln > 0 and e_ln >= s_ln else 0))
+                file_line_off = max(1, active_line - s_ln + 1) if (active_line > 0 and s_ln > 0) else 0
+                return {
+                    "file_name": short_p,
+                    "file_path": full_p or short_p,
+                    "extension": tinfo["extension"],
+                    "file_type": tinfo["file_type"],
+                    "type_label": tinfo["type_label"],
+                    "category": tinfo["category"],
+                    "start_line": s_ln,
+                    "end_line": e_ln,
+                    "file_line_offset": file_line_off,
+                    "declared_lines": dec_lines,
+                    "declared_bytes": int(candidate.get("bytes") or 0),
+                    "file_index": 0,
+                    "total_files_in_part": total_files,
+                    "match_source": "live_marker",
+                }, mapped_files
+
+    # Final fallback: part markdown filename itself
+    part_fn = str(proj.get("part_file_name") or proj.get("name") or "").strip()
+    short_part = _shorten_file_name(part_fn)
+    tinfo = infer_file_type_info(part_fn or "part.md")
+    return {
+        "file_name": short_part,
+        "file_path": part_fn,
+        "extension": tinfo["extension"],
+        "file_type": tinfo["file_type"],
+        "type_label": tinfo["type_label"],
+        "category": tinfo["category"],
+        "start_line": 1 if short_part else 0,
+        "end_line": int(proj.get("target_total_lines") or 0),
+        "file_line_offset": active_line if active_line > 0 else 0,
+        "declared_lines": int(proj.get("target_total_lines") or 0),
+        "declared_bytes": 0,
+        "file_index": 0,
+        "total_files_in_part": total_files,
+        "match_source": "part_markdown" if short_part else "none",
+    }, mapped_files
+
+
 def _resolve_active_file_from_map(
     proj: Dict[str, Any],
     frontier_line: int,
@@ -312,7 +710,348 @@ def _is_pipeline_running_flags() -> Tuple[bool, bool, bool, bool]:
     return cap_running, auto_running, p0_running, rescan_running
 
 
-def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str, Any]:
+def _build_dag_groups_summary(dag_groups: Dict[str, Any]) -> List[Dict[str, Any]]:
+    specs = (
+        ("bundle_map_acquisition", "G1", "Map"),
+        ("part_initialization", "G2", "Init"),
+        ("part_capture_alignment", "G3", "Capture"),
+        ("part_ocr_reproduction", "G4", "OCR & Stitch"),
+        ("post_capture_analyzer", "G5", "Analyzer"),
+        ("troubleshooting", "R", "Recovery"),
+    )
+    out: List[Dict[str, Any]] = []
+    for gid, code, label in specs:
+        g_obj = dag_groups.get(gid) if isinstance(dag_groups, dict) else None
+        g_dict = g_obj if isinstance(g_obj, dict) else {}
+        st = str(g_dict.get("status") or "idle").lower()
+        prog = g_dict.get("progress") if isinstance(g_dict.get("progress"), dict) else {}
+        pct = int(prog.get("percent") or (100 if st in ("completed", "done") else 0))
+        stage = str(prog.get("stage") or "")
+        if gid == "troubleshooting" and st not in ("active", "running", "error"):
+            continue
+        out.append({
+            "id": gid,
+            "code": code,
+            "label": label,
+            "status": st,
+            "percent": max(0, min(100, pct)),
+            "stage": stage[:140],
+        })
+    return out
+
+
+def _build_activity_snapshot(
+    *,
+    is_running: bool,
+    status_str: str,
+    active_group_id: str,
+    active_node_id: Optional[str],
+    active_node_label: str,
+    active_group_stage: str,
+    active_group_percent: int,
+    project_name: str,
+    part_label: str,
+    part_file_name: str,
+    current_page: int,
+    current_top_line: int,
+    current_bottom_line: int,
+    frontier_line: int,
+    map_expected_lines: int,
+    map_expected_frames: int,
+    captured_frames_count: int,
+    verified_lines_count: int,
+    completion_pct: float,
+    rescan_running: bool,
+    rescan_prog: Dict[str, Any],
+    dag_nodes: Dict[str, Any],
+    mp: Dict[str, Any],
+) -> Tuple[Dict[str, Any], int, bool]:
+    """
+    Computes:
+      - structured `activity` dict explaining *exactly* what is happening right now
+        (e.g. 'Map Image Capture · prompts_map.md · Line 232 of 3,434' or
+        'Batch OCR · prompts.md · Frame 25/72 · Line 387 of 1,016'),
+      - `effective_processing_line` to look up the active mapped file in `_map.md`,
+      - `is_map_activity` flag (True during G1 map capture / map OCR).
+    """
+    pms_node = dag_nodes.get("part_metadata_scan") or {}
+    pos_node = dag_nodes.get("map_position_verify") or {}
+    mfc_node = dag_nodes.get("markdown_file_change") or {}
+    bms = mp.get("bundle_map_summary") if isinstance(mp.get("bundle_map_summary"), dict) else {}
+
+    map_fn = str(
+        pms_node.get("map_file_name")
+        or mp.get("map_file_name")
+        or bms.get("map_file_name")
+        or (f"{project_name}_map.md" if project_name and project_name != "Small-Fling" else "_map.md")
+    ).strip()
+    map_top = int(pms_node.get("map_current_top_line") or pos_node.get("current_top_line") or 0)
+    map_bot = int(pms_node.get("map_current_bottom_line") or pos_node.get("current_bottom_line") or 0)
+    map_eof = int(
+        pms_node.get("map_eof_total_lines")
+        or pos_node.get("eof_line")
+        or bms.get("map_eof_total_lines")
+        or bms.get("map_end_line")
+        or 0
+    )
+    map_pg = int(pms_node.get("map_current_page") or pms_node.get("map_frames_captured") or 0)
+    map_ocr_done = int(pms_node.get("ocr_frames_processed") or 0)
+    map_ocr_total = int(pms_node.get("ocr_frames_total") or pms_node.get("map_frames_captured") or 0)
+
+    is_g1 = bool(
+        active_group_id == "bundle_map_acquisition"
+        or active_node_id in (
+            "markdown_file_change",
+            "part_metadata_scan",
+            "map_position_verify",
+            "part_directory_structure",
+            "part_codescan_index",
+        )
+    )
+    is_g2 = bool(
+        active_group_id == "part_initialization"
+        or active_node_id in ("init_end", "reset_home")
+    )
+    is_g4 = bool(
+        rescan_running
+        or active_group_id == "part_ocr_reproduction"
+        or active_node_id in ("batch_frames_ocr", "local_ai_ocr", "frame_ocr", "file_marker_detect", "document_assemble")
+    )
+    is_g5 = bool(
+        active_group_id == "post_capture_analyzer"
+        or active_node_id in ("markdown_tag_parser", "ast_compiler_validator", "sandbox_ide")
+    )
+    is_recovery = bool(active_node_id == "troubleshoot_recovery" or active_group_id == "troubleshooting")
+
+    if is_recovery:
+        stage_d = active_group_stage or str((dag_nodes.get("troubleshoot_recovery") or {}).get("reason") or "Running automated recovery")
+        proc_line = current_bottom_line or frontier_line
+        return ({
+            "kind": "RECOVERY",
+            "label": "Auto-Recovery",
+            "headline": f"Recovery Detour · {part_file_name or project_name} · Ln {proc_line:,}" if proc_line > 0 else f"Recovery Detour · {project_name}",
+            "subject_file": part_file_name or map_fn,
+            "top_line": current_top_line,
+            "bottom_line": current_bottom_line,
+            "current_line": proc_line,
+            "total_lines": map_expected_lines,
+            "percent": int(round(completion_pct)),
+            "current_page": current_page,
+            "total_pages": map_expected_frames,
+            "stage_detail": stage_d[:160],
+            "dag_group_code": "R",
+            "dag_node_label": active_node_label,
+        }, proc_line, False)
+
+    if is_running and is_g1:
+        if map_ocr_done > 0 and map_ocr_total > 0 and (
+            "ocr" in active_group_stage.lower() or "ocr" in str(pms_node.get("telemetry_insight") or "").lower()
+        ):
+            pct_v = int(round((map_ocr_done / max(1, map_ocr_total)) * 100.0))
+            return ({
+                "kind": "MAP_OCR",
+                "label": "Map OCR & Parse",
+                "headline": f"Map OCR · {map_fn} · Frame {map_ocr_done}/{map_ocr_total} ({pct_v}%)",
+                "subject_file": map_fn,
+                "top_line": map_top,
+                "bottom_line": map_bot,
+                "current_line": map_bot or map_eof,
+                "total_lines": map_eof,
+                "percent": pct_v,
+                "current_page": map_ocr_done,
+                "total_pages": map_ocr_total,
+                "stage_detail": (str(pms_node.get("telemetry_insight") or "") or active_group_stage)[:160],
+                "dag_group_code": "G1",
+                "dag_node_label": active_node_label,
+            }, map_bot, True)
+        pct_m = (
+            int(round(min(100.0, (map_bot / max(1, map_eof)) * 100.0)))
+            if (map_bot > 0 and map_eof > 0)
+            else max(0, min(100, active_group_percent))
+        )
+        if map_bot > 0 and map_eof > 0:
+            hl = f"Map Image Capture · {map_fn} · Line {map_bot:,} of {map_eof:,}"
+        elif map_bot > 0:
+            hl = f"Map Image Capture · {map_fn} · Line {map_bot:,}"
+        elif map_pg > 0:
+            hl = f"Map Image Capture · {map_fn} · Page {map_pg}"
+        else:
+            hl = f"Detecting Bundle & Map · {map_fn}"
+        stage_d = (
+            str(pms_node.get("telemetry_insight") or "")
+            or str(pos_node.get("telemetry_insight") or "")
+            or str(mfc_node.get("telemetry_insight") or "")
+            or active_group_stage
+        )
+        return ({
+            "kind": "MAP_CAPTURE",
+            "label": "Map Image Capture",
+            "headline": hl,
+            "subject_file": map_fn,
+            "top_line": map_top,
+            "bottom_line": map_bot,
+            "current_line": map_bot,
+            "total_lines": map_eof,
+            "percent": pct_m,
+            "current_page": map_pg,
+            "total_pages": 0,
+            "stage_detail": stage_d[:160],
+            "dag_group_code": "G1",
+            "dag_node_label": active_node_label,
+        }, map_bot, True)
+
+    if is_running and is_g2:
+        stage_d = active_group_stage or f"Calibrating EOF & returning to Line 1 ({part_file_name or project_name})"
+        return ({
+            "kind": "PART_INIT",
+            "label": "Part Calibration",
+            "headline": f"Calibrating EOF · {part_file_name or project_name}" + (f" ({map_expected_lines:,} lines)" if map_expected_lines > 0 else ""),
+            "subject_file": part_file_name or project_name,
+            "top_line": current_top_line,
+            "bottom_line": current_bottom_line,
+            "current_line": frontier_line or current_bottom_line,
+            "total_lines": map_expected_lines,
+            "percent": max(0, min(100, active_group_percent)),
+            "current_page": current_page,
+            "total_pages": map_expected_frames,
+            "stage_detail": stage_d[:160],
+            "dag_group_code": "G2",
+            "dag_node_label": active_node_label,
+        }, frontier_line or current_bottom_line, False)
+
+    if is_running and is_g4:
+        bfo = dag_nodes.get("batch_frames_ocr") or {}
+        if rescan_running or active_node_id == "batch_frames_ocr":
+            r_idx = int(rescan_prog.get("current_index") or bfo.get("frames_processed") or 0)
+            r_tot = int(rescan_prog.get("total_frames") or bfo.get("total_frames") or captured_frames_count or 0)
+            r_top = int(rescan_prog.get("current_top_line") or 0)
+            r_bot = int(rescan_prog.get("current_bottom_line") or 0)
+            proc_ln = r_bot or r_top or verified_lines_count or frontier_line
+            pct_r = int(round((r_idx / max(1, r_tot)) * 100.0)) if r_tot > 0 else max(0, min(100, active_group_percent))
+            ln_suffix = (
+                f" · Line {proc_ln:,} of {map_expected_lines:,}"
+                if (proc_ln > 0 and map_expected_lines > 0)
+                else (f" · Line {proc_ln:,}" if proc_ln > 0 else "")
+            )
+            hl = f"Batch OCR · {part_file_name or project_name} · Frame {r_idx}/{r_tot}{ln_suffix}" if r_tot > 0 else f"Batch OCR · {part_file_name or project_name}{ln_suffix}"
+            stage_d = (
+                str(rescan_prog.get("status_message") or "")
+                or str(bfo.get("telemetry_insight") or "")
+                or active_group_stage
+            )
+            return ({
+                "kind": "PART_OCR",
+                "label": "Batch OCR Scan",
+                "headline": hl,
+                "subject_file": part_file_name or project_name,
+                "top_line": r_top or current_top_line,
+                "bottom_line": r_bot or current_bottom_line,
+                "current_line": proc_ln,
+                "total_lines": map_expected_lines,
+                "percent": pct_r,
+                "current_page": r_idx,
+                "total_pages": r_tot,
+                "stage_detail": stage_d[:160],
+                "dag_group_code": "G4",
+                "dag_node_label": active_node_label,
+            }, proc_ln, False)
+
+        proc_ln = verified_lines_count or frontier_line
+        hl = f"Stitch & Verify · {part_file_name or project_name} · {verified_lines_count:,}/{map_expected_lines:,} lines" if map_expected_lines > 0 else f"Stitch & Verify · {part_file_name or project_name}"
+        return ({
+            "kind": "PART_STITCH",
+            "label": "Verify & Stitch",
+            "headline": hl,
+            "subject_file": part_file_name or project_name,
+            "top_line": current_top_line,
+            "bottom_line": current_bottom_line,
+            "current_line": proc_ln,
+            "total_lines": map_expected_lines,
+            "percent": max(0, min(100, active_group_percent or int(round(completion_pct)))),
+            "current_page": captured_frames_count,
+            "total_pages": map_expected_frames or captured_frames_count,
+            "stage_detail": (active_group_stage or f"{active_node_label} · {verified_lines_count:,} verified lines")[:160],
+            "dag_group_code": "G4",
+            "dag_node_label": active_node_label,
+        }, proc_ln, False)
+
+    if is_running and is_g5:
+        proc_ln = verified_lines_count or frontier_line
+        return ({
+            "kind": "ANALYZER",
+            "label": "Analyzer & AST",
+            "headline": f"Analyzer & AST · {project_name} · {active_node_label}",
+            "subject_file": part_file_name or project_name,
+            "top_line": current_top_line,
+            "bottom_line": current_bottom_line,
+            "current_line": proc_ln,
+            "total_lines": map_expected_lines,
+            "percent": max(0, min(100, active_group_percent)),
+            "current_page": captured_frames_count,
+            "total_pages": map_expected_frames or captured_frames_count,
+            "stage_detail": (active_group_stage or active_node_label)[:160],
+            "dag_group_code": "G5",
+            "dag_node_label": active_node_label,
+        }, proc_ln, False)
+
+    if is_running:
+        proc_ln = current_bottom_line or frontier_line
+        if proc_ln > 0 and map_expected_lines > 0:
+            hl = f"Part Image Capture · {part_file_name or project_name} ({part_label}) · Line {proc_ln:,} of {map_expected_lines:,}"
+        elif proc_ln > 0:
+            hl = f"Part Image Capture · {part_file_name or project_name} · Line {proc_ln:,}"
+        else:
+            hl = f"Part Image Capture · {part_file_name or project_name}"
+        return ({
+            "kind": "PART_CAPTURE",
+            "label": "Part Image Capture",
+            "headline": hl,
+            "subject_file": part_file_name or project_name,
+            "top_line": current_top_line,
+            "bottom_line": current_bottom_line,
+            "current_line": proc_ln,
+            "total_lines": map_expected_lines,
+            "percent": int(round(completion_pct)),
+            "current_page": current_page or captured_frames_count,
+            "total_pages": map_expected_frames,
+            "stage_detail": (active_group_stage or f"{active_node_label} · Pg {current_page or captured_frames_count}")[:160],
+            "dag_group_code": "G3",
+            "dag_node_label": active_node_label,
+        }, proc_ln, False)
+
+    # Idle or Completed
+    proc_ln = frontier_line or current_bottom_line
+    kind_idle = "COMPLETED" if status_str == "COMPLETED" else "IDLE"
+    lbl_idle = "Completed" if kind_idle == "COMPLETED" else "Standby"
+    if kind_idle == "COMPLETED":
+        hl_idle = f"Completed · {part_file_name or project_name} · {proc_ln:,}/{map_expected_lines or proc_ln:,} lines"
+    elif part_file_name:
+        hl_idle = f"Standby · {part_file_name}" + (f" · Line {proc_ln:,} of {map_expected_lines:,}" if (proc_ln > 0 and map_expected_lines > 0) else "")
+    else:
+        hl_idle = "Standby · No active scan running"
+    return ({
+        "kind": kind_idle,
+        "label": lbl_idle,
+        "headline": hl_idle,
+        "subject_file": part_file_name or map_fn,
+        "top_line": current_top_line,
+        "bottom_line": current_bottom_line,
+        "current_line": proc_ln,
+        "total_lines": map_expected_lines,
+        "percent": int(round(completion_pct)),
+        "current_page": current_page or captured_frames_count,
+        "total_pages": map_expected_frames,
+        "stage_detail": str(active_group_stage or (state.latest_telemetry or {}).get("status_message") or "Ready")[:160],
+        "dag_group_code": GROUP_ID_TO_CODE.get(active_group_id, ""),
+        "dag_node_label": active_node_label,
+    }, proc_ln, False)
+
+
+def evaluate_data_driven_progress(
+    now_mono: Optional[float] = None,
+    *,
+    readonly: bool = False,
+) -> Dict[str, Any]:
     """
     Evaluates live capture and DAG advancement against `_map.md` expectations.
     Tracks BOTH:
@@ -320,6 +1059,10 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
       2. Overall data-driven DAG process advancement (`process_stalled`)
     """
     t_mono = time.monotonic() if now_mono is None else float(now_mono)
+    cur_sid = get_current_session_id()
+    cur_sess = session_manager.get_session(cur_sid)
+    cur_sess_name = cur_sess.name if cur_sess else ("Primary Session" if cur_sid == DEFAULT_SESSION_ID else cur_sid)
+
     diag = state.get_loop_diagnosis()
     proj = db.get_active_project() or {}
     tel = state.latest_telemetry or {}
@@ -339,7 +1082,7 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
     active_group_id = ""
     active_group_stage = ""
     active_group_percent = 0
-    for gid in ("part_ocr_reproduction", "part_capture_alignment", "bundle_map_acquisition", "part_initialization", "post_capture_analyzer"):
+    for gid in ("part_ocr_reproduction", "part_capture_alignment", "bundle_map_acquisition", "part_initialization", "post_capture_analyzer", "troubleshooting"):
         g_obj = dag_groups.get(gid) or {}
         if g_obj.get("status") in ("active", "running"):
             active_group_id = gid
@@ -374,20 +1117,24 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
     last_frame_id = str(diag.get("last_frame_id") or "")
     sec_since_last_frame = diag.get("seconds_since_last_frame")
 
-    # `_map.md` data-driven expectations
+    # `_map.md` data-driven expectations (guard `part_hdr` against stale metadata from a prior project)
+    part_hdr_matches = bool(
+        isinstance(part_hdr, dict)
+        and part_hdr
+        and (
+            not part_file_name
+            or not part_hdr.get("file_name")
+            or str(part_hdr.get("file_name")).strip().lower() == part_file_name.lower()
+        )
+    )
     map_expected_lines = int(
-        part_hdr.get("expected_markdown_lines")
+        (part_hdr.get("expected_markdown_lines") if part_hdr_matches else 0)
         or proj.get("declared_part_lines")
         or proj.get("target_total_lines")
         or diag.get("target_total_lines")
         or 0
     )
-    cs_index = (
-        tel.get("codescan_index")
-        or state.orchestration_state.get("codescan_index")
-        or proj.get("codescan_index")
-        or []
-    )
+    cs_index = _collect_part_codescan_index(proj, tel, mp)
     map_expected_files = int(
         (dag_nodes.get("file_marker_detect") or {}).get("files_in_part")
         or (tel.get("current_scan_page") or {}).get("files_in_part")
@@ -398,8 +1145,8 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
     map_expected_frames = int(math.ceil(map_expected_lines / float(viewport_lines))) if map_expected_lines > 0 else 0
     completion_pct = float(diag.get("completion_percent") or 0.0)
 
-    active_file_short, active_file_path = _resolve_active_file_from_map(proj, frontier_line or current_bottom_line, tel, dag_nodes)
     active_node_label = NODE_FRIENDLY_LABELS.get(str(active_node_id or ""), str(active_node_id or "Standby"))
+    rescan_prog = _get_rescan_progress_dict()
 
     g3_cfg = (dag_groups.get("part_capture_alignment") or {}).get("config") or {}
     exec_mode = str(g3_cfg.get("execution_mode") or "decoupled_burst")
@@ -410,7 +1157,6 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
     )
     dag_step_threshold_s = float(monitor_config.get("dag_step_delay_threshold_s", 120.0) or 120.0)
 
-    rescan_prog = _get_rescan_progress_dict()
     rescan_idx = int(rescan_prog.get("current_index") or 0)
     rescan_ocr_done = int(rescan_prog.get("ocr_scanned_count") or 0)
     bfo_frames_done = int((dag_nodes.get("batch_frames_ocr") or {}).get("frames_processed") or 0)
@@ -439,40 +1185,47 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         and monitor_runtime.get("last_project_part_key") != project_part_key
     )
 
-    if is_running and (not monitor_runtime["was_running"] or part_switched):
-        # Fresh run/resume OR transition to a new part in the bundle: reset watermarks cleanly
-        # so prior idle/overnight timestamps from another part never trigger false stalls.
-        monitor_runtime["was_running"] = True
-        monitor_runtime["run_started_mono"] = t_mono
-        monitor_runtime["last_project_part_key"] = project_part_key
-        monitor_runtime["last_capture_sig"] = capture_sig
-        monitor_runtime["last_capture_advance_mono"] = t_mono
-        monitor_runtime["last_process_sig"] = process_sig
-        monitor_runtime["last_process_advance_mono"] = t_mono
-    elif not is_running:
-        monitor_runtime["was_running"] = False
-        monitor_runtime["last_project_part_key"] = project_part_key
-        monitor_runtime["last_capture_sig"] = capture_sig
-        monitor_runtime["last_process_sig"] = process_sig
-    else:
-        monitor_runtime["last_project_part_key"] = project_part_key
-        if capture_sig != monitor_runtime["last_capture_sig"]:
+    if not readonly:
+        if is_running and (not monitor_runtime["was_running"] or part_switched):
+            # Fresh run/resume OR transition to a new part in the bundle: reset watermarks cleanly
+            # so prior idle/overnight timestamps from another part never trigger false stalls.
+            monitor_runtime["was_running"] = True
+            monitor_runtime["run_started_mono"] = t_mono
+            monitor_runtime["last_project_part_key"] = project_part_key
             monitor_runtime["last_capture_sig"] = capture_sig
             monitor_runtime["last_capture_advance_mono"] = t_mono
-        if process_sig != monitor_runtime["last_process_sig"]:
             monitor_runtime["last_process_sig"] = process_sig
             monitor_runtime["last_process_advance_mono"] = t_mono
-        elif (
-            rescan_running
-            and isinstance(rescan_last_pm, (int, float))
-            and float(rescan_last_pm) > float(monitor_runtime["last_process_advance_mono"] or 0.0)
-            and float(rescan_last_pm) <= t_mono
-        ):
-            monitor_runtime["last_process_advance_mono"] = float(rescan_last_pm)
+        elif not is_running:
+            monitor_runtime["was_running"] = False
+            monitor_runtime["last_project_part_key"] = project_part_key
+            monitor_runtime["last_capture_sig"] = capture_sig
+            monitor_runtime["last_process_sig"] = process_sig
+        else:
+            monitor_runtime["last_project_part_key"] = project_part_key
+            if capture_sig != monitor_runtime["last_capture_sig"]:
+                monitor_runtime["last_capture_sig"] = capture_sig
+                monitor_runtime["last_capture_advance_mono"] = t_mono
+            if process_sig != monitor_runtime["last_process_sig"]:
+                monitor_runtime["last_process_sig"] = process_sig
+                monitor_runtime["last_process_advance_mono"] = t_mono
+            elif (
+                rescan_running
+                and isinstance(rescan_last_pm, (int, float))
+                and float(rescan_last_pm) > float(monitor_runtime["last_process_advance_mono"] or 0.0)
+                and float(rescan_last_pm) <= t_mono
+            ):
+                monitor_runtime["last_process_advance_mono"] = float(rescan_last_pm)
 
-    capture_idle_s = max(0.0, t_mono - float(monitor_runtime["last_capture_advance_mono"] or t_mono)) if is_running else 0.0
-    process_idle_s = max(0.0, t_mono - float(monitor_runtime["last_process_advance_mono"] or t_mono)) if is_running else 0.0
-    run_elapsed_s = max(0.0, t_mono - float(monitor_runtime["run_started_mono"] or t_mono)) if is_running else 0.0
+    same_monitored_part = (monitor_runtime.get("last_project_part_key") == project_part_key)
+    if readonly and not same_monitored_part:
+        capture_idle_s = 0.0
+        process_idle_s = 0.0
+        run_elapsed_s = float(diag.get("stall_seconds") or 0.0) if diag.get("is_stalled") else 0.0
+    else:
+        capture_idle_s = max(0.0, t_mono - float(monitor_runtime["last_capture_advance_mono"] or t_mono)) if is_running else 0.0
+        process_idle_s = max(0.0, t_mono - float(monitor_runtime["last_process_advance_mono"] or t_mono)) if is_running else 0.0
+        run_elapsed_s = max(0.0, t_mono - float(monitor_runtime["run_started_mono"] or t_mono)) if is_running else 0.0
 
     # Also incorporate persisted diagnosis stall age when backend was already mid-stall,
     # bounded by run_elapsed_s during the initial part-switch/resume grace window so stale
@@ -577,18 +1330,118 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         else ("RUNNING" if is_running else ("COMPLETED" if (diag.get("is_complete") or bundle_completed) else str(diag.get("status") or "IDLE")))
     )
 
-    line_label = (
-        f"Ln {current_top_line:,}–{current_bottom_line:,} / {map_expected_lines:,}"
-        if (current_top_line > 0 and current_bottom_line >= current_top_line and map_expected_lines > 0)
-        else (
-            f"Ln {frontier_line:,} / {map_expected_lines:,}"
-            if map_expected_lines > 0
-            else f"Ln {frontier_line:,}"
-        )
+    activity, eff_proc_line, is_map_activity = _build_activity_snapshot(
+        is_running=is_running,
+        status_str=status_str,
+        active_group_id=active_group_id,
+        active_node_id=active_node_id,
+        active_node_label=active_node_label,
+        active_group_stage=active_group_stage,
+        active_group_percent=active_group_percent,
+        project_name=project_name,
+        part_label=part_label,
+        part_file_name=part_file_name,
+        current_page=current_page,
+        current_top_line=current_top_line,
+        current_bottom_line=current_bottom_line,
+        frontier_line=frontier_line,
+        map_expected_lines=map_expected_lines,
+        map_expected_frames=map_expected_frames,
+        captured_frames_count=captured_frames_count,
+        verified_lines_count=verified_lines_count,
+        completion_pct=completion_pct,
+        rescan_running=rescan_running,
+        rescan_prog=rescan_prog,
+        dag_nodes=dag_nodes,
+        mp=mp,
     )
+
+    if is_map_activity:
+        map_subj = str(activity.get("subject_file") or "_map.md")
+        file_at_line = {
+            "file_name": _shorten_file_name(map_subj),
+            "file_path": map_subj,
+            "extension": ".md",
+            "file_type": "Bundle Map Markdown",
+            "type_label": ".md · Bundle Map",
+            "category": "docs",
+            "start_line": 1,
+            "end_line": int(activity.get("total_lines") or 0),
+            "file_line_offset": int(activity.get("current_line") or 0),
+            "declared_lines": int(activity.get("total_lines") or 0),
+            "declared_bytes": 0,
+            "file_index": 0,
+            "total_files_in_part": map_expected_files,
+            "match_source": "map_markdown",
+        }
+        _, mapped_files = resolve_mapped_file_details(proj, 0, tel, dag_nodes, mp)
+    else:
+        file_at_line, mapped_files = resolve_mapped_file_details(
+            proj,
+            eff_proc_line or frontier_line or current_bottom_line,
+            tel,
+            dag_nodes,
+            mp,
+        )
+
+    active_file_short = str(file_at_line.get("file_name") or part_file_name or "")
+    active_file_path = str(file_at_line.get("file_path") or part_file_name or "")
+
+    act_top = int(activity.get("top_line") or 0)
+    act_bot = int(activity.get("bottom_line") or 0)
+    act_cur = int(activity.get("current_line") or 0)
+    act_tot = int(activity.get("total_lines") or 0)
+    if is_map_activity:
+        line_label = (
+            f"Map Ln {act_cur:,} / {act_tot:,}"
+            if (act_cur > 0 and act_tot > 0)
+            else (f"Map Ln {act_cur:,}" if act_cur > 0 else f"Map Pg {int(activity.get('current_page') or 0)}")
+        )
+    else:
+        line_label = (
+            f"Ln {act_top:,}–{act_bot:,} / {act_tot:,}"
+            if (act_top > 0 and act_bot >= act_top and act_tot > 0)
+            else (
+                f"Ln {act_cur:,} / {act_tot:,}"
+                if act_tot > 0
+                else f"Ln {act_cur:,}"
+            )
+        )
+
+    pms_node_info = dag_nodes.get("part_metadata_scan") or {}
+    bms_info = mp.get("bundle_map_summary") if isinstance(mp.get("bundle_map_summary"), dict) else {}
+    audit_info = bms_info.get("audit") if isinstance(bms_info.get("audit"), dict) else {}
+    map_info = {
+        "map_file_name": str(
+            pms_node_info.get("map_file_name")
+            or mp.get("map_file_name")
+            or bms_info.get("map_file_name")
+            or ""
+        ),
+        "map_eof_total_lines": int(
+            pms_node_info.get("map_eof_total_lines")
+            or (dag_nodes.get("map_position_verify") or {}).get("eof_line")
+            or bms_info.get("map_eof_total_lines")
+            or 0
+        ),
+        "map_frames_captured": int(
+            pms_node_info.get("map_frames_captured")
+            or bms_info.get("map_frames_captured")
+            or 0
+        ),
+        "audit_passed": bool(audit_info.get("passed")) if audit_info else None,
+        "audit_pct": int(round(float(audit_info.get("score_pct") or audit_info.get("pass_pct") or 0))) if audit_info else 0,
+        "total_parts": total_parts,
+        "total_files_in_part": len(mapped_files) or map_expected_files,
+        "expected_part_lines": map_expected_lines,
+    }
+
+    dag_groups_summary = _build_dag_groups_summary(dag_groups)
 
     evaluation = {
         "evaluated_at_iso": datetime.now().isoformat(),
+        "session_id": cur_sid,
+        "session_name": cur_sess_name,
         "is_running": is_running,
         "status": status_str,
         "project_id": pid,
@@ -599,13 +1452,21 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         "part_file_name": part_file_name,
         "active_file_name": active_file_short or part_file_name,
         "active_file_path": active_file_path or part_file_name,
-        "current_page": current_page,
-        "current_top_line": current_top_line,
-        "current_bottom_line": current_bottom_line,
+        "active_file_extension": str(file_at_line.get("extension") or ""),
+        "active_file_type": str(file_at_line.get("file_type") or ""),
+        "active_file_type_label": str(file_at_line.get("type_label") or ""),
+        "file_at_line": file_at_line,
+        "activity": activity,
+        "map_info": map_info,
+        "dag_groups": dag_groups_summary,
+        "current_page": int(activity.get("current_page") or current_page),
+        "current_top_line": act_top or current_top_line,
+        "current_bottom_line": act_bot or current_bottom_line,
         "frontier_line": frontier_line,
-        "target_total_lines": map_expected_lines,
+        "processing_line": act_cur,
+        "target_total_lines": act_tot or map_expected_lines,
         "line_label": line_label,
-        "completion_percent": completion_pct,
+        "completion_percent": float(activity.get("percent") if is_map_activity else completion_pct),
         "captured_frames_count": captured_frames_count,
         "verified_lines_count": verified_lines_count,
         "active_node_id": active_node_id,
@@ -615,7 +1476,7 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         "active_group_percent": active_group_percent,
         "execution_mode": exec_mode,
         "map_expected_lines": map_expected_lines,
-        "map_expected_files": map_expected_files,
+        "map_expected_files": len(mapped_files) or map_expected_files,
         "map_expected_frames": map_expected_frames,
         "map_summary": map_summary,
         "capture_expected_now": capture_expected_now,
@@ -635,8 +1496,10 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         "last_resolution_summary": str(monitor_runtime.get("last_resolution_summary") or ""),
         "last_resolution_at_iso": str(monitor_runtime.get("last_resolution_at_iso") or ""),
         "should_alert_secondary": stall_detected,
+        "_mapped_files": mapped_files,
     }
-    monitor_runtime["last_evaluation"] = evaluation
+    if not readonly:
+        monitor_runtime["last_evaluation"] = evaluation
     return evaluation
 
 
@@ -765,10 +1628,16 @@ async def push_overlay_status_to_primary(
             return {"status": "skipped", "reason": "throttled"}
 
     extras = {
+        "backend_url": detect_local_backend_url(),
+        "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
+        "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
         "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
         "part_label": str(evaluation.get("part_label") or "Part 1")[:32],
         "part_file_name": str(evaluation.get("part_file_name") or "")[:96],
         "file_name": str(evaluation.get("active_file_name") or "")[:96],
+        "file_path": str(evaluation.get("active_file_path") or "")[:160],
+        "file_type": str(evaluation.get("active_file_type_label") or "")[:64],
+        "activity_headline": str((evaluation.get("activity") or {}).get("headline") or "")[:160],
         "line_label": str(evaluation.get("line_label") or "Ready")[:48],
         "current_page": int(evaluation.get("current_page") or 0),
         "current_top_line": int(evaluation.get("current_top_line") or 0),
@@ -851,6 +1720,9 @@ async def send_stall_alert_to_secondary(
     )
 
     extras = {
+        "backend_url": detect_local_backend_url(),
+        "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
+        "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
         "title": title[:96],
         "message": body[:220],
         "root_cause": str(evaluation.get("root_cause") or "")[:180],
@@ -858,6 +1730,9 @@ async def send_stall_alert_to_secondary(
         "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
         "part_label": str(evaluation.get("part_label") or "Part 1")[:32],
         "file_name": str(evaluation.get("active_file_name") or "")[:96],
+        "file_path": str(evaluation.get("active_file_path") or "")[:160],
+        "file_type": str(evaluation.get("active_file_type_label") or "")[:64],
+        "activity_headline": str((evaluation.get("activity") or {}).get("headline") or "")[:160],
         "line_label": str(evaluation.get("line_label") or "")[:48],
         "dag_node": str(evaluation.get("active_node_label") or "")[:48],
         "stall_source": stall_src[:32],
@@ -874,6 +1749,15 @@ async def send_stall_alert_to_secondary(
     record = {
         "timestamp_iso": datetime.now().isoformat(),
         "event_kind": "stall",
+        "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
+        "session_name": str(evaluation.get("session_name") or "Primary Session"),
+        "project_name": str(evaluation.get("project_name") or "Small-Fling"),
+        "part_label": str(evaluation.get("part_label") or "Part 1"),
+        "file_name": str(evaluation.get("active_file_name") or ""),
+        "file_type": str(evaluation.get("active_file_type_label") or ""),
+        "line_label": str(evaluation.get("line_label") or ""),
+        "dag_node": str(evaluation.get("active_node_label") or ""),
+        "activity_headline": str((evaluation.get("activity") or {}).get("headline") or ""),
         "secondary_serial": ser,
         "secondary_model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
         "title": title,
@@ -984,6 +1868,9 @@ async def send_recovery_clear_to_secondary(
         return {"status": "skipped", "reason": "no_secondary_device", "resolution_summary": res_summary}
 
     extras = {
+        "backend_url": detect_local_backend_url(),
+        "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
+        "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
         "title": title[:96],
         "message": msg[:220],
         "original_root_cause": resolved_cause[:180],
@@ -992,6 +1879,9 @@ async def send_recovery_clear_to_secondary(
         "project_name": str(evaluation.get("project_name") or "Small-Fling")[:80],
         "part_label": part_lbl[:32],
         "file_name": str(evaluation.get("active_file_name") or "")[:96],
+        "file_path": str(evaluation.get("active_file_path") or "")[:160],
+        "file_type": str(evaluation.get("active_file_type_label") or "")[:64],
+        "activity_headline": str((evaluation.get("activity") or {}).get("headline") or "")[:160],
         "line_label": str(evaluation.get("line_label") or "")[:48],
         "dag_node": str(evaluation.get("active_node_label") or "Running")[:48],
         "stage": str(evaluation.get("active_group_stage") or "")[:120],
@@ -1008,6 +1898,15 @@ async def send_recovery_clear_to_secondary(
     record = {
         "timestamp_iso": datetime.now().isoformat(),
         "event_kind": "recovered",
+        "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
+        "session_name": str(evaluation.get("session_name") or "Primary Session"),
+        "project_name": str(evaluation.get("project_name") or "Small-Fling"),
+        "part_label": part_lbl,
+        "file_name": str(evaluation.get("active_file_name") or ""),
+        "file_type": str(evaluation.get("active_file_type_label") or ""),
+        "line_label": str(evaluation.get("line_label") or ""),
+        "dag_node": str(evaluation.get("active_node_label") or ""),
+        "activity_headline": str((evaluation.get("activity") or {}).get("headline") or ""),
         "secondary_serial": ser,
         "secondary_model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
         "title": title,
@@ -1074,6 +1973,9 @@ async def send_status_update_to_secondary(
     eff_msg = message or f"{dag_node} · {active_file} · {line_lbl}".strip(" ·")
 
     extras = {
+        "backend_url": detect_local_backend_url(),
+        "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID)[:64],
+        "session_name": str(evaluation.get("session_name") or "Primary Session")[:64],
         "event_kind": str(event_kind or "progress")[:32],
         "alert_user": bool(alert_user),
         "title": eff_title[:96],
@@ -1083,6 +1985,9 @@ async def send_status_update_to_secondary(
         "project_name": proj_name[:80],
         "part_label": part_lbl[:32],
         "file_name": active_file[:96],
+        "file_path": str(evaluation.get("active_file_path") or "")[:160],
+        "file_type": str(evaluation.get("active_file_type_label") or "")[:64],
+        "activity_headline": str((evaluation.get("activity") or {}).get("headline") or "")[:160],
         "line_label": line_lbl[:48],
         "dag_node": dag_node[:48],
         "stage": str(evaluation.get("active_group_stage") or "")[:120],
@@ -1101,6 +2006,15 @@ async def send_status_update_to_secondary(
         record = {
             "timestamp_iso": datetime.now().isoformat(),
             "event_kind": event_kind,
+            "session_id": str(evaluation.get("session_id") or DEFAULT_SESSION_ID),
+            "session_name": str(evaluation.get("session_name") or "Primary Session"),
+            "project_name": proj_name,
+            "part_label": part_lbl,
+            "file_name": active_file,
+            "file_type": str(evaluation.get("active_file_type_label") or ""),
+            "line_label": line_lbl,
+            "dag_node": dag_node,
+            "activity_headline": str((evaluation.get("activity") or {}).get("headline") or ""),
             "secondary_serial": ser,
             "secondary_model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
             "title": eff_title,
@@ -1332,31 +2246,51 @@ async def detect_and_dispatch_status_updates(
     return dispatched
 
 
+def _pick_monitored_session_id() -> str:
+    """Prefers any actively running session over an idle default session for background monitoring."""
+    try:
+        sess_list = session_manager.list_sessions(current_session_id=DEFAULT_SESSION_ID)
+        for s in sess_list:
+            if s.get("is_any_dag_running") or s.get("capture_loop_running") or s.get("p0_running"):
+                return str(s.get("session_id") or DEFAULT_SESSION_ID)
+    except Exception:
+        pass
+    return DEFAULT_SESSION_ID
+
+
 async def run_monitor_tick() -> Dict[str, Any]:
     """Executes one evaluation + Pixel 8 overlay push + gated Pixel 10 stall/resolution/status cycle."""
     if not monitor_config.get("enabled", True):
         return {"status": "disabled"}
 
-    evaluation = evaluate_data_driven_progress()
-    primary_serial, secondary_dev = await resolve_primary_and_secondary_devices()
-    sec_serial = secondary_dev.get("serial") if secondary_dev else None
+    target_sid = _pick_monitored_session_id()
+    tok = set_current_session_id(target_sid)
+    try:
+        evaluation = evaluate_data_driven_progress()
+        primary_serial, secondary_dev = await resolve_primary_and_secondary_devices()
+        sec_serial = secondary_dev.get("serial") if secondary_dev else None
+        if sec_serial:
+            await ensure_secondary_adb_reverse(sec_serial)
 
-    alert_res: Dict[str, Any] = {"status": "skipped", "reason": "healthy"}
-    status_updates: List[Dict[str, Any]] = []
-    if evaluation.get("should_alert_secondary"):
-        alert_res = await send_stall_alert_to_secondary(evaluation, secondary_serial=sec_serial)
-    else:
-        if monitor_runtime.get("alert_active"):
-            alert_res = await send_recovery_clear_to_secondary(evaluation, secondary_serial=sec_serial)
-            # Refresh evaluation so Pixel 8 overlay picks up the new resolution_banner right away
-            evaluation = evaluate_data_driven_progress()
-        status_updates = await detect_and_dispatch_status_updates(evaluation, secondary_serial=sec_serial)
+        alert_res: Dict[str, Any] = {"status": "skipped", "reason": "healthy"}
+        status_updates: List[Dict[str, Any]] = []
+        if evaluation.get("should_alert_secondary"):
+            alert_res = await send_stall_alert_to_secondary(evaluation, secondary_serial=sec_serial)
+        else:
+            if monitor_runtime.get("alert_active"):
+                alert_res = await send_recovery_clear_to_secondary(evaluation, secondary_serial=sec_serial)
+                # Refresh evaluation so Pixel 8 overlay picks up the new resolution_banner right away
+                evaluation = evaluate_data_driven_progress()
+            status_updates = await detect_and_dispatch_status_updates(evaluation, secondary_serial=sec_serial)
 
-    overlay_res = await push_overlay_status_to_primary(evaluation, primary_serial=primary_serial)
+        overlay_res = await push_overlay_status_to_primary(evaluation, primary_serial=primary_serial)
+    finally:
+        reset_current_session_id(tok)
 
+    ev_public = {k: v for k, v in evaluation.items() if k != "_mapped_files"}
     return {
         "status": "ok",
-        "evaluation": evaluation,
+        "evaluation": ev_public,
         "primary_serial": primary_serial,
         "secondary_serial": sec_serial,
         "overlay": overlay_res,
@@ -1367,9 +2301,11 @@ async def run_monitor_tick() -> Dict[str, Any]:
 
 def get_monitor_status_snapshot() -> Dict[str, Any]:
     ev = evaluate_data_driven_progress()
+    ev_public = {k: v for k, v in ev.items() if k != "_mapped_files"}
     return {
         "status": "success",
         "config": dict(monitor_config),
+        "backend_url": detect_local_backend_url(),
         "primary_device": {
             "serial": monitor_runtime.get("primary_serial"),
             "overlay_enabled": bool(monitor_config.get("primary_overlay_enabled", True)),
@@ -1387,8 +2323,160 @@ def get_monitor_status_snapshot() -> Dict[str, Any]:
             "summary": str(monitor_runtime.get("last_resolution_summary") or ""),
             "timestamp_iso": str(monitor_runtime.get("last_resolution_at_iso") or ""),
         },
-        "evaluation": ev,
+        "evaluation": ev_public,
         "recent_alerts": list(reversed(monitor_runtime.get("alert_history") or []))[:15],
+    }
+
+
+def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Returns a complete real-time multi-session dashboard payload for the Pixel 10
+    Small-Fling Companion Monitor app:
+      - Active session count, running count, stalled count
+      - Compact live summary cards for every active session (enabling instant switching)
+      - Full live telemetry for the selected session:
+          * Exact project activity (e.g., Map Image Capture Line 232 of 3,434, Part Capture, Batch OCR)
+          * Part/Markdown line currently being processed
+          * Exact file name, path, file type/extension, line span, and in-file line offset from `_map.md`
+          * Ordered `_map.md` files list for the active part (highlighting the active file)
+          * G1..G5 DAG group progress strip
+      - Recent notifications feed (stalls, resolutions, auto-heals, milestones)
+    """
+    req_sid = sanitize_session_id(selected_session_id) if selected_session_id else None
+    raw_sessions = session_manager.list_sessions(current_session_id=req_sid or DEFAULT_SESSION_ID)
+
+    session_cards: List[Dict[str, Any]] = []
+    full_eval_by_sid: Dict[str, Dict[str, Any]] = {}
+    running_count = 0
+    stalled_count = 0
+
+    for s_meta in raw_sessions:
+        sid = str(s_meta.get("session_id") or DEFAULT_SESSION_ID)
+        tok = set_current_session_id(sid)
+        try:
+            ev = evaluate_data_driven_progress(readonly=True)
+        finally:
+            reset_current_session_id(tok)
+
+        is_run = bool(ev.get("is_running") or s_meta.get("is_any_dag_running"))
+        is_stl = bool(ev.get("stall_detected"))
+        if is_run:
+            running_count += 1
+        if is_stl:
+            stalled_count += 1
+
+        act = ev.get("activity") or {}
+        fal = ev.get("file_at_line") or {}
+        full_eval_by_sid[sid] = ev
+
+        session_cards.append({
+            "session_id": sid,
+            "name": str(s_meta.get("name") or sid),
+            "is_default": bool(s_meta.get("is_default")),
+            "status": str(ev.get("status") or "IDLE"),
+            "is_running": is_run,
+            "is_stalled": is_stl,
+            "project_id": str(ev.get("project_id") or ""),
+            "project_name": str(ev.get("project_name") or s_meta.get("active_project_name") or "No Project"),
+            "part_label": str(ev.get("part_label") or ""),
+            "part_file_name": str(ev.get("part_file_name") or ""),
+            "running_group_codes": list(s_meta.get("running_group_codes") or []),
+            "ws_connections": int(s_meta.get("ws_connections") or 0),
+            "activity_kind": str(act.get("kind") or "IDLE"),
+            "activity_label": str(act.get("label") or "Standby"),
+            "activity_headline": str(act.get("headline") or ""),
+            "current_line": int(act.get("current_line") or 0),
+            "total_lines": int(act.get("total_lines") or 0),
+            "percent": int(act.get("percent") or 0),
+            "active_file_name": str(fal.get("file_name") or ev.get("active_file_name") or ""),
+            "active_file_type": str(fal.get("type_label") or ev.get("active_file_type_label") or ""),
+            "dag_node_label": str(ev.get("active_node_label") or "Standby"),
+            "stall_reason": str(ev.get("stall_reason") or ""),
+            "delay_seconds": float(ev.get("delay_seconds") or 0.0),
+            "last_active_at": str(s_meta.get("last_active_at") or ""),
+        })
+
+    # Choose selected session: explicit valid request -> first stalled -> first running -> default -> first
+    chosen_sid = req_sid if (req_sid and req_sid in full_eval_by_sid) else None
+    if not chosen_sid:
+        chosen_sid = next((c["session_id"] for c in session_cards if c["is_stalled"]), None)
+    if not chosen_sid:
+        chosen_sid = next((c["session_id"] for c in session_cards if c["is_running"]), None)
+    if not chosen_sid:
+        chosen_sid = DEFAULT_SESSION_ID if DEFAULT_SESSION_ID in full_eval_by_sid else (
+            session_cards[0]["session_id"] if session_cards else DEFAULT_SESSION_ID
+        )
+
+    sel_ev = full_eval_by_sid.get(chosen_sid) or {}
+    sel_card = next((c for c in session_cards if c["session_id"] == chosen_sid), {})
+    mapped_files_raw = list(sel_ev.get("_mapped_files") or [])
+    # Cap huge parts gracefully to 120 items centered around the active file while reporting full count
+    total_mapped_files = len(mapped_files_raw)
+    if total_mapped_files > 120:
+        act_pos = next((i for i, f in enumerate(mapped_files_raw) if f.get("is_active")), 0)
+        lo = max(0, act_pos - 40)
+        hi = min(total_mapped_files, lo + 120)
+        mapped_files_out = mapped_files_raw[lo:hi]
+    else:
+        mapped_files_out = mapped_files_raw
+
+    ev_clean = {k: v for k, v in sel_ev.items() if k != "_mapped_files"}
+    selected_detail = {
+        "session_id": chosen_sid,
+        "session_name": str(sel_card.get("name") or sel_ev.get("session_name") or chosen_sid),
+        "is_default": bool(sel_card.get("is_default")),
+        "ws_connections": int(sel_card.get("ws_connections") or 0),
+        "running_group_codes": list(sel_card.get("running_group_codes") or []),
+        "status": str(ev_clean.get("status") or "IDLE"),
+        "is_running": bool(ev_clean.get("is_running")),
+        "is_stalled": bool(ev_clean.get("stall_detected")),
+        "project_id": str(ev_clean.get("project_id") or ""),
+        "project_name": str(ev_clean.get("project_name") or ""),
+        "part_number": int(ev_clean.get("part_number") or 1),
+        "total_parts": int(ev_clean.get("total_parts") or 1),
+        "part_label": str(ev_clean.get("part_label") or ""),
+        "part_file_name": str(ev_clean.get("part_file_name") or ""),
+        "line_label": str(ev_clean.get("line_label") or ""),
+        "captured_frames_count": int(ev_clean.get("captured_frames_count") or 0),
+        "verified_lines_count": int(ev_clean.get("verified_lines_count") or 0),
+        "execution_mode": str(ev_clean.get("execution_mode") or ""),
+        "stall_source": str(ev_clean.get("stall_source") or "none"),
+        "stall_reason": str(ev_clean.get("stall_reason") or ""),
+        "root_cause": str(ev_clean.get("root_cause") or ""),
+        "delay_seconds": float(ev_clean.get("delay_seconds") or 0.0),
+        "capture_idle_seconds": float(ev_clean.get("capture_idle_seconds") or 0.0),
+        "process_idle_seconds": float(ev_clean.get("process_idle_seconds") or 0.0),
+        "resolution_banner": str(ev_clean.get("resolution_banner") or ""),
+        "last_resolution_summary": str(ev_clean.get("last_resolution_summary") or ""),
+        "last_resolution_at_iso": str(ev_clean.get("last_resolution_at_iso") or ""),
+        "map_summary": str(ev_clean.get("map_summary") or ""),
+        "activity": ev_clean.get("activity") or {},
+        "file_at_line": ev_clean.get("file_at_line") or {},
+        "map_info": ev_clean.get("map_info") or {},
+        "dag_groups": ev_clean.get("dag_groups") or [],
+        "mapped_files_total": total_mapped_files,
+        "mapped_files": mapped_files_out,
+    }
+
+    return {
+        "status": "success",
+        "server_time_iso": datetime.now().isoformat(),
+        "backend_url": detect_local_backend_url(),
+        "active_session_count": len(session_cards),
+        "running_session_count": running_count,
+        "stalled_session_count": stalled_count,
+        "selected_session_id": chosen_sid,
+        "sessions": session_cards,
+        "selected_session": selected_detail,
+        "notifications": list(reversed(monitor_runtime.get("alert_history") or []))[:40],
+        "primary_device": {
+            "serial": monitor_runtime.get("primary_serial"),
+        },
+        "secondary_device": {
+            "connected": bool(monitor_runtime.get("secondary_connected")),
+            "serial": monitor_runtime.get("secondary_serial"),
+            "model": monitor_runtime.get("secondary_model") or monitor_config.get("secondary_device_model"),
+        },
     }
 
 

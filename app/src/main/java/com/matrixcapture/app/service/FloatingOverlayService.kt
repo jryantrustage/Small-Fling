@@ -302,7 +302,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     companion object {
         private const val TAG = "FloatingOverlayService"
         private const val PREFS_NAME = "matrix_capture_prefs"
-        private const val DEFAULT_SERVER_HOST = "192.168.86.83:8000"
+        private const val DEFAULT_SERVER_HOST = "192.168.86.97:8000"
         private const val WAKE_LOCK_TIMEOUT_MS = 60L * 60L * 1000L
         const val LOCAL_IMAGE_STALL_MS = 120_000L
         const val LOCAL_PROCESS_STALL_MS = 150_000L
