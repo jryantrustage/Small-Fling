@@ -525,3 +525,182 @@ def test_device_monitor_resolution_notifications_live_status_and_part_switch_gua
             dms.reset_monitor_runtime()
 
     asyncio.run(_run())
+
+
+def test_g4_batch_frames_ocr_active_progress_does_not_false_stall_and_true_freeze_still_alerts():
+    """
+    Regression test for G4.1 (`batch_frames_ocr`) false stall alert during long multi-frame
+    RapidOCR runs (e.g. 72 frames taking >3-5 minutes after G3 finishes):
+      1. Active frame-by-frame OCR progress (`sequential_rescan_progress`,
+         `active_cycle_progress`, `headless_telemetry_session`, `batch_frames_ocr`) MUST
+         keep both `state.get_loop_diagnosis()` and `dms.evaluate_data_driven_progress()`
+         free of false stalls, and post-capture `capture_idle_seconds` MUST stay 0.0.
+      2. A genuine OCR freeze (200s with zero progress updates) MUST still trigger
+         `stall_detected=True` (`process_stalled=True`, `image_capture_stalled=False`).
+    """
+    import copy
+    import time
+    from datetime import datetime, timedelta
+    import services.state as state
+    import services.device_monitor_service as dms
+
+    orig_running = state.capture_loop_running
+    orig_rescan_running = getattr(state, "is_sequential_rescan_running", False)
+    orig_rescan_prog = copy.deepcopy(getattr(state, "sequential_rescan_progress", {}))
+    orig_frames = dict(state.captured_frames)
+    orig_doc = dict(state.document_lines)
+    orig_tel = dict(state.latest_telemetry)
+    orig_orch = copy.deepcopy(state.orchestration_state)
+    orig_hts = copy.deepcopy(state.headless_telemetry_session)
+    orig_dag = copy.deepcopy(state.dag_state)
+    orig_trace = copy.deepcopy(state.project_diagnostics_trace)
+    orig_cfg = dict(dms.monitor_config)
+
+    try:
+        dms.reset_monitor_runtime()
+        dms.monitor_config["capture_delay_threshold_burst_s"] = 60.0
+        dms.monitor_config["dag_step_delay_threshold_s"] = 120.0
+
+        mono_clock = [5000.0]
+        stale_330s_iso = (datetime.now() - timedelta(seconds=330)).isoformat()
+        proj_prompts = {
+            "id": "proj_prompts_g4",
+            "bundle_name": "prompts",
+            "name": "prompts.md",
+            "part_file_name": "prompts.md",
+            "part_number": 1,
+            "total_parts": 1,
+            "target_total_lines": 1016,
+            "declared_part_lines": 1016,
+            "status": "active",
+        }
+
+        state.capture_loop_running = True
+        state.is_sequential_rescan_running = True
+        state.captured_frames.clear()
+        state.captured_frames["f_72"] = {
+            "frame_id": "f_72",
+            "page_index": 72,
+            "top_line": 995,
+            "bottom_line": 1015,
+            "created_at": stale_330s_iso,
+        }
+        state.document_lines.clear()
+        for ln in range(1, 519):
+            state.document_lines[ln] = state.MasterLine(f"line {ln}", line_number=ln)
+
+        state.latest_telemetry["current_page"] = 72
+        state.latest_telemetry["current_top_line"] = 995
+        state.latest_telemetry["current_bottom_line"] = 1015
+        state.project_diagnostics_trace.clear()
+        state.project_diagnostics_trace["project_id"] = "proj_prompts_g4"
+
+        state.dag_state["current_active_node"] = "batch_frames_ocr"
+        state.dag_state["nodes"]["batch_frames_ocr"].update({
+            "is_active": True,
+            "status": "active",
+            "started_at_iso": stale_330s_iso,
+            "frames_processed": 25,
+            "total_frames": 72,
+            "progress_percent": 34.7,
+        })
+        state.dag_state["groups"]["part_ocr_reproduction"]["status"] = "running"
+        state.dag_state["groups"]["part_ocr_reproduction"]["progress"] = {
+            "percent": 26,
+            "stage": "G4.1 · OCR Scan 25/72 (35% · 518 lines)...",
+            "status": "running",
+        }
+
+        state.headless_telemetry_session.clear()
+        state.headless_telemetry_session.update({
+            "is_active": True,
+            "status": "RUNNING",
+            "start_time": time.time() - 330.0,
+            "last_update_time": time.time() - 3.0,
+            "last_progress_mono": mono_clock[0] - 3.0,
+            "total_frames": 72,
+        })
+        state.sequential_rescan_progress = {
+            "is_running": True,
+            "current_index": 25,
+            "ocr_scanned_count": 26,
+            "total_frames": 72,
+            "last_progress_mono": mono_clock[0] - 3.0,
+            "status_message": "Rescanned Frame 25/72 (Lines 368..387)",
+        }
+        state.orchestration_state["active_cycle_progress"] = {
+            "current_node": "batch_frames_ocr",
+            "completed_nodes": [],
+            "last_progress_mono": mono_clock[0] - 3.0,
+            "cycle_started_mono": mono_clock[0] - 330.0,
+            "frames_processed": 25,
+            "total_frames": 72,
+        }
+
+        with patch("db.get_active_project", return_value=proj_prompts), \
+             patch.object(state, "ensure_diagnostics_trace_backfilled", MagicMock()), \
+             patch.object(state.time, "monotonic", side_effect=lambda: mono_clock[0]):
+
+            # 1. Initial tick at 5m 30s into G4 OCR with live frame-by-frame progress -> NO false stall
+            diag1 = state.get_loop_diagnosis()
+            assert diag1["is_stalled"] is False, f"Unexpected diagnosis false stall: {diag1}"
+            ev1 = dms.evaluate_data_driven_progress(now_mono=mono_clock[0])
+            assert ev1["stall_detected"] is False, f"Unexpected monitor false stall: {ev1}"
+            assert ev1["image_capture_stalled"] is False
+            assert ev1["capture_idle_seconds"] == 0.0
+            assert ev1["process_stalled"] is False
+
+            # 2. Advance past dag_step_threshold_s (120s) while RapidOCR keeps finishing frames -> STILL NO false stall
+            for step_delta, idx_val, ocr_val in ((70.0, 32, 34), (70.0, 40, 42)):
+                mono_clock[0] += step_delta
+                state.sequential_rescan_progress["current_index"] = idx_val
+                state.sequential_rescan_progress["ocr_scanned_count"] = ocr_val
+                state.sequential_rescan_progress["last_progress_mono"] = mono_clock[0] - 2.0
+                state.orchestration_state["active_cycle_progress"]["last_progress_mono"] = mono_clock[0] - 2.0
+                state.orchestration_state["active_cycle_progress"]["frames_processed"] = idx_val
+                state.headless_telemetry_session["last_progress_mono"] = mono_clock[0] - 2.0
+                state.dag_state["nodes"]["batch_frames_ocr"]["frames_processed"] = idx_val
+
+                diag_step = state.get_loop_diagnosis()
+                assert diag_step["is_stalled"] is False, f"False stall during active OCR at frame {idx_val}: {diag_step}"
+                ev_step = dms.evaluate_data_driven_progress(now_mono=mono_clock[0])
+                assert ev_step["stall_detected"] is False, f"False monitor stall at frame {idx_val}: {ev_step}"
+                assert ev_step["image_capture_stalled"] is False
+                assert ev_step["capture_idle_seconds"] == 0.0
+                assert ev_step["process_stalled"] is False
+
+            # 3. Genuine OCR hang: advance clock by 200s with ZERO progress updates -> MUST detect real stall!
+            mono_clock[0] += 200.0
+            state.headless_telemetry_session["last_update_time"] = time.time() - 205.0
+
+            diag_frozen = state.get_loop_diagnosis()
+            assert diag_frozen["is_stalled"] is True, f"Missed genuine OCR hang in diagnosis: {diag_frozen}"
+            assert diag_frozen["stalled_node"] == "batch_frames_ocr"
+
+            ev_frozen = dms.evaluate_data_driven_progress(now_mono=mono_clock[0])
+            assert ev_frozen["stall_detected"] is True, f"Missed genuine OCR hang in monitor: {ev_frozen}"
+            assert ev_frozen["process_stalled"] is True
+            assert ev_frozen["image_capture_stalled"] is False
+            assert ev_frozen["capture_idle_seconds"] == 0.0
+    finally:
+        state.capture_loop_running = orig_running
+        state.is_sequential_rescan_running = orig_rescan_running
+        state.sequential_rescan_progress = orig_rescan_prog
+        state.captured_frames.clear()
+        state.captured_frames.update(orig_frames)
+        state.document_lines.clear()
+        state.document_lines.update(orig_doc)
+        state.latest_telemetry.clear()
+        state.latest_telemetry.update(orig_tel)
+        state.orchestration_state.clear()
+        state.orchestration_state.update(orig_orch)
+        state.headless_telemetry_session.clear()
+        state.headless_telemetry_session.update(orig_hts)
+        state.dag_state.clear()
+        state.dag_state.update(orig_dag)
+        state.project_diagnostics_trace.clear()
+        state.project_diagnostics_trace.update(orig_trace)
+        dms.monitor_config.clear()
+        dms.monitor_config.update(orig_cfg)
+        dms.reset_monitor_runtime()
+

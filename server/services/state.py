@@ -3523,6 +3523,8 @@ def update_headless_telemetry_session(
     now = time.time()
     elapsed = max(0.1, now - headless_telemetry_session.get("start_time", now))
     headless_telemetry_session["elapsed_seconds"] = round(elapsed, 1)
+    headless_telemetry_session["last_update_time"] = now
+    headless_telemetry_session["last_progress_mono"] = time.monotonic()
 
     if top_line is not None and top_line > 0:
         headless_telemetry_session["current_top_line"] = top_line
@@ -4671,11 +4673,24 @@ def get_loop_diagnosis() -> Dict[str, Any]:
                     if ev_ms:
                         activity_ages.append(max(0.0, (now_ms - int(ev_ms)) / 1000.0))
                     break
-        if headless_telemetry_session.get("is_active") and headless_telemetry_session.get("start_time"):
-            try:
-                activity_ages.append(max(0.0, time.time() - float(headless_telemetry_session["start_time"])))
-            except Exception:
-                pass
+        if headless_telemetry_session.get("is_active"):
+            hts_last_pm = headless_telemetry_session.get("last_progress_mono")
+            hts_last_ts = headless_telemetry_session.get("last_update_time") or headless_telemetry_session.get("start_time")
+            if isinstance(hts_last_pm, (int, float)) and hts_last_pm > 0:
+                mono_hts = time.monotonic() - float(hts_last_pm)
+                if mono_hts >= 0.0:
+                    activity_ages.append(mono_hts)
+            elif hts_last_ts:
+                try:
+                    activity_ages.append(max(0.0, time.time() - float(hts_last_ts)))
+                except Exception:
+                    pass
+        if isinstance(sequential_rescan_progress, dict) and sequential_rescan_progress.get("is_running"):
+            sr_pm = sequential_rescan_progress.get("last_progress_mono")
+            if isinstance(sr_pm, (int, float)) and sr_pm > 0:
+                sr_age = time.monotonic() - float(sr_pm)
+                if sr_age >= 0.0:
+                    activity_ages.append(sr_age)
         acp = orchestration_state.get("active_cycle_progress")
         if isinstance(acp, dict):
             last_pm = acp.get("last_progress_mono")

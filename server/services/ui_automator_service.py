@@ -2752,7 +2752,7 @@ async def scan_bundle_map_pages(
 
     # HARD PRE-CAPTURE GUARD: Never scan a Teams Folder List or Teams PIN screen as `_map.md`!
     from services.adb_service import detect_teams_auth_or_fingerprint_screen_cv as _detect_auth_cv_pre
-    _, pre_img = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
+    pre_snap, pre_img = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
     if pre_img is not None:
         pre_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, pre_img)
         if pre_fscan.get("is_folder_view"):
@@ -3080,7 +3080,10 @@ async def scan_bundle_map_pages(
         deferred_eof_overshoot: Optional[Dict[str, Any]] = None
 
         if step_iter == 1:
-            snap, cur_img = await _capture_and_decode()
+            if not probe_eof_via_ctrl_end and pre_snap and pre_img is not None:
+                snap, cur_img = pre_snap, pre_img
+            else:
+                snap, cur_img = await _capture_and_decode()
             vp_changed = True
         else:
             # Target: place previous page's `safe_bottom_line` (`frontier_line`) ON TOP of this page!

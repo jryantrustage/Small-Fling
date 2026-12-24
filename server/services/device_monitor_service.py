@@ -287,9 +287,20 @@ def _latest_trace_resolution_after(since_iso: str = "") -> Optional[Dict[str, An
     return None
 
 
+def _get_rescan_progress_dict() -> Dict[str, Any]:
+    prog = getattr(state, "sequential_rescan_progress", None)
+    if isinstance(prog, dict) and prog:
+        return prog
+    legacy = getattr(state, "sequential_rescan_status", None)
+    return legacy if isinstance(legacy, dict) else {}
+
+
 def _is_pipeline_running_flags() -> Tuple[bool, bool, bool, bool]:
     cap_running = bool(getattr(state, "capture_loop_running", False))
-    rescan_running = bool((getattr(state, "sequential_rescan_status", None) or {}).get("is_running", False))
+    rescan_running = bool(
+        getattr(state, "is_sequential_rescan_running", False)
+        or _get_rescan_progress_dict().get("is_running", False)
+    )
     p0_running = False
     auto_running = False
     try:
@@ -399,7 +410,11 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
     )
     dag_step_threshold_s = float(monitor_config.get("dag_step_delay_threshold_s", 120.0) or 120.0)
 
-    rescan_idx = int((getattr(state, "sequential_rescan_status", None) or {}).get("current_index") or 0)
+    rescan_prog = _get_rescan_progress_dict()
+    rescan_idx = int(rescan_prog.get("current_index") or 0)
+    rescan_ocr_done = int(rescan_prog.get("ocr_scanned_count") or 0)
+    bfo_frames_done = int((dag_nodes.get("batch_frames_ocr") or {}).get("frames_processed") or 0)
+    rescan_last_pm = rescan_prog.get("last_progress_mono")
     capture_sig = (pid, captured_frames_count, last_frame_id, frontier_line)
     process_sig = (
         pid,
@@ -411,6 +426,8 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         captured_frames_count,
         verified_lines_count,
         rescan_idx,
+        rescan_ocr_done,
+        bfo_frames_done,
         frontier_line,
     )
 
@@ -445,6 +462,13 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         if process_sig != monitor_runtime["last_process_sig"]:
             monitor_runtime["last_process_sig"] = process_sig
             monitor_runtime["last_process_advance_mono"] = t_mono
+        elif (
+            rescan_running
+            and isinstance(rescan_last_pm, (int, float))
+            and float(rescan_last_pm) > float(monitor_runtime["last_process_advance_mono"] or 0.0)
+            and float(rescan_last_pm) <= t_mono
+        ):
+            monitor_runtime["last_process_advance_mono"] = float(rescan_last_pm)
 
     capture_idle_s = max(0.0, t_mono - float(monitor_runtime["last_capture_advance_mono"] or t_mono)) if is_running else 0.0
     process_idle_s = max(0.0, t_mono - float(monitor_runtime["last_process_advance_mono"] or t_mono)) if is_running else 0.0
@@ -474,8 +498,9 @@ def evaluate_data_driven_progress(now_mono: Optional[float] = None) -> Dict[str,
         and (map_expected_lines <= 0 or frontier_line < max(1, map_expected_lines - 3))
     )
 
-    # Effective capture stall check (respects `_map.md` target lines + execution mode cadence)
-    eff_capture_delay_s = capture_idle_s
+    # Effective capture stall check (respects `_map.md` target lines + execution mode cadence;
+    # suppressed cleanly in post-capture phases like G4 OCR where no new screenshots are expected!)
+    eff_capture_delay_s = capture_idle_s if capture_expected_now else 0.0
     if capture_expected_now and sec_since_last_frame is not None and run_elapsed_s >= capture_threshold_s:
         eff_capture_delay_s = max(capture_idle_s, min(float(sec_since_last_frame), run_elapsed_s))
     image_capture_stalled = bool(capture_expected_now and eff_capture_delay_s >= capture_threshold_s)

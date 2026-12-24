@@ -1405,15 +1405,26 @@ async def _sequential_rescan_all_frames_task_impl(
     if clear_existing:
         state.document_lines.clear()
 
+    now_rescan_mono = time.monotonic()
     state.sequential_rescan_progress = {
         "is_running": True,
         "current_index": 0,
+        "ocr_scanned_count": 0,
         "total_frames": total_frames,
         "current_frame_id": None,
         "current_top_line": 0,
         "current_bottom_line": 0,
         "total_verified_lines": len(state.document_lines),
+        "last_progress_mono": now_rescan_mono,
         "status_message": f"Starting sequential rescan across {total_frames} frame(s)..."
+    }
+    state.orchestration_state["active_cycle_progress"] = {
+        "current_node": "batch_frames_ocr",
+        "completed_nodes": [],
+        "last_progress_mono": now_rescan_mono,
+        "cycle_started_mono": now_rescan_mono,
+        "frames_processed": 0,
+        "total_frames": total_frames,
     }
 
     if hasattr(state, "ws_manager") and state.ws_manager:
@@ -1450,16 +1461,26 @@ async def _sequential_rescan_all_frames_task_impl(
             if ipath and ipath.exists():
                 resolved_frames.append((idx, finfo, str(fid), ipath))
 
-        # Bounded concurrency pool (Semaphore(4)) to pre-scan frame images in batches of 16 while preserving strict frame order
+        # Bounded concurrency pool (Semaphore(4)) to pre-scan frame images in batches of 8 while preserving strict frame order
         scan_sem = asyncio.Semaphore(4)
-        batch_size = 16
+        batch_size = 8
         last_ws_broadcast_mono = 0.0
+        ocr_scanned_counter = 0
 
         async def _bounded_worker_scan(img_p: Path) -> Tuple[Optional[Dict[str, Any]], float, Optional[Exception]]:
+            nonlocal ocr_scanned_counter
             async with scan_sem:
                 t0_f = time.perf_counter()
                 try:
                     res_f = await asyncio.to_thread(worker_scan_image, str(img_p))
+                    ocr_scanned_counter += 1
+                    pm_now = time.monotonic()
+                    state.sequential_rescan_progress["ocr_scanned_count"] = ocr_scanned_counter
+                    state.sequential_rescan_progress["last_progress_mono"] = pm_now
+                    acp_cur = state.orchestration_state.get("active_cycle_progress")
+                    if isinstance(acp_cur, dict):
+                        acp_cur["last_progress_mono"] = pm_now
+                        acp_cur["ocr_scanned_count"] = ocr_scanned_counter
                     return res_f, round((time.perf_counter() - t0_f) * 1000, 1), None
                 except Exception as ex_f:
                     return None, round((time.perf_counter() - t0_f) * 1000, 1), ex_f
@@ -1642,14 +1663,44 @@ async def _sequential_rescan_all_frames_task_impl(
                 processed_count += 1
                 total_lines_rescanned += len(rescanned)
 
+                pm_merge = time.monotonic()
+                pct_done = round(100.0 * (idx + 1) / max(1, total_frames), 1)
+                rescan_status_msg = (
+                    f"Rescanned Frame {idx + 1}/{total_frames} (Lines {top_l}..{bot_l}) • Total {len(state.document_lines)} Lines"
+                )
                 state.sequential_rescan_progress.update({
                     "current_index": idx + 1,
                     "current_frame_id": fid,
                     "current_top_line": top_l,
                     "current_bottom_line": bot_l,
                     "total_verified_lines": len(state.document_lines),
-                    "status_message": f"Rescanned Frame {idx + 1}/{total_frames} (Lines {top_l}..{bot_l}) • Total {len(state.document_lines)} Lines"
+                    "last_progress_mono": pm_merge,
+                    "status_message": rescan_status_msg,
                 })
+                acp_cur = state.orchestration_state.get("active_cycle_progress")
+                if isinstance(acp_cur, dict):
+                    acp_cur.update({
+                        "current_node": "batch_frames_ocr",
+                        "last_progress_mono": pm_merge,
+                        "frames_processed": idx + 1,
+                        "total_frames": total_frames,
+                    })
+                bfo_node = (state.dag_state.get("nodes") or {}).get("batch_frames_ocr")
+                if isinstance(bfo_node, dict) and (bfo_node.get("is_active") or bfo_node.get("status") == "active"):
+                    bfo_node.update({
+                        "frames_processed": idx + 1,
+                        "total_frames": total_frames,
+                        "total_verified_lines": len(state.document_lines),
+                        "progress_percent": pct_done,
+                        "telemetry_insight": rescan_status_msg,
+                    })
+                g4_grp = (state.dag_state.get("groups") or {}).get("part_ocr_reproduction")
+                if isinstance(g4_grp, dict) and g4_grp.get("status") in ("active", "running"):
+                    g4_grp["progress"] = {
+                        "percent": max(5, min(65, int(round(5 + 0.60 * pct_done)))),
+                        "stage": f"G4.1 · OCR Scan {idx + 1}/{total_frames} ({pct_done:.0f}% · {len(state.document_lines):,} lines)...",
+                        "status": "running",
+                    }
 
                 state.update_headless_telemetry_session(
                     top_line=top_l,

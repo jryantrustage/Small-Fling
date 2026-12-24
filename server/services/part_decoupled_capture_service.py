@@ -2103,8 +2103,24 @@ async def run_decoupled_part_ocr_reproduction_group(
     state.latest_telemetry["phase"] = "DAG_DECOUPLED_OCR_REPRODUCE"
 
     # ── STEP 1: OCR SCAN (`batch_frames_ocr`) ──
+    now_g4_start_iso = datetime.now().isoformat()
+    now_g4_start_mono = time.monotonic()
     state.dag_state["current_active_node"] = "batch_frames_ocr"
-    _set_node_state("batch_frames_ocr", {"status": "active", "is_active": True, "error": None})
+    _set_node_state("batch_frames_ocr", {
+        "status": "active",
+        "is_active": True,
+        "error": None,
+        "started_at": datetime.now().strftime("%H:%M:%S"),
+        "started_at_iso": now_g4_start_iso,
+        "frames_processed": 0,
+        "progress_percent": 0.0,
+    })
+    state.orchestration_state["active_cycle_progress"] = {
+        "current_node": "batch_frames_ocr",
+        "completed_nodes": [],
+        "last_progress_mono": now_g4_start_mono,
+        "cycle_started_mono": now_g4_start_mono,
+    }
     await _broadcast_dag_update("batch_frames_ocr")
 
     eff_clear = bool(clear_existing or bfo_cfg.get("clear_existing", False))
