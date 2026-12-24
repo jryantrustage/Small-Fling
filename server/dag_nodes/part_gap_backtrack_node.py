@@ -73,7 +73,7 @@ async def execute_gutter_gap_backtrack(
     eff_vr = max(12, int(visible_visual_rows or 22))
     max_att = max(1, int(max_up_arrow_attempts or 8))
 
-    def _is_aligned(t_ln: int, sb_ln: int, b_ln: int) -> bool:
+    def _is_zero_gap_valid(t_ln: int, sb_ln: int, b_ln: int) -> bool:
         return bool(
             t_ln > 0
             and t_ln <= frontier_line + 1
@@ -84,8 +84,22 @@ async def execute_gutter_gap_backtrack(
             )
         )
 
+    def _is_aligned(t_ln: int, sb_ln: int, b_ln: int, *, strict_top: bool = False) -> bool:
+        if not _is_zero_gap_valid(t_ln, sb_ln, b_ln):
+            return False
+        if not strict_top:
+            return True
+        if target_total_lines > 0 and b_ln >= max(1, target_total_lines - 2):
+            return True
+        # Precision placement: place `prev_safe_bottom + 1` (`rep_target`) cleanly on the very top line (0..1 line cushion)
+        return bool(t_ln >= max(1, rep_target - 1))
+
+    last_valid_snapshot: Optional[Tuple[bytes, np.ndarray, Dict[str, Any], int, int, int, str]] = None
+
     for att in range(1, max_att + 1):
-        if _is_aligned(rep_top, rep_sbot, rep_bot):
+        if _is_zero_gap_valid(rep_top, rep_sbot, rep_bot):
+            last_valid_snapshot = (rep_snap, rep_img, rep_probe, rep_top, rep_sbot, rep_bot, rep_caret)
+        if _is_aligned(rep_top, rep_sbot, rep_bot, strict_top=(att < max_att)):
             repositioned_ok = True
             break
         attempts_used = att
@@ -126,7 +140,8 @@ async def execute_gutter_gap_backtrack(
                 rep_caret = "top"
                 rep_caret_idx = None
         else:
-            # Overshot too far upward (`rep_sbot <= frontier_line`) — trim gently downward without re-skipping!
+            # Backed up above `rep_target` (`rep_top < rep_target - 1`) — trim gently downward to place
+            # `prev_safe_bottom + 1` cleanly at visual row 0 without re-skipping!
             lines_dn = max(1, rep_target - max(1, rep_top))
             vis_dn = compute_visual_rows_to_target(rep_probe or {}, rep_target, fallback_rows=lines_dn)
             if rep_caret_idx is not None:
@@ -155,7 +170,11 @@ async def execute_gutter_gap_backtrack(
             rep_caret = str(rep_probe["caret_zone"])
         rep_caret_idx = rep_probe.get("caret_row_idx")
 
-    if not repositioned_ok and _is_aligned(rep_top, rep_sbot, rep_bot):
+    if not repositioned_ok and _is_zero_gap_valid(rep_top, rep_sbot, rep_bot):
+        repositioned_ok = True
+    elif not repositioned_ok and last_valid_snapshot is not None:
+        # Never discard a verified zero-gap frame if the final precision down-trim slightly overshot!
+        rep_snap, rep_img, rep_probe, rep_top, rep_sbot, rep_bot, rep_caret = last_valid_snapshot
         repositioned_ok = True
 
     if not repositioned_ok:

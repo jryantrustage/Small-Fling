@@ -1271,17 +1271,16 @@ async def run_decoupled_part_capture_group(
 
         # FRESH-PART LINE-1 HOME GUARD:
         # When starting a brand-new capture (step_iter == 1, 0 existing frames, frontier == 0)
-        # and the viewport is still parked deep in the file (e.g. EOF `L4028..L4050` after
-        # `init_end` when `Ctrl+Home` lost focus), NEVER save `4028..4050` as Page 1 or falsely
-        # declare `target_total_lines_eof_reached`! Force return to Line 1 first.
+        # Page 1 MUST strictly begin on Line 1 (`cur_top == 1`)! Never allow Line 2..5 or EOF
+        # to be saved as Page 1 (which would skip lines at the very start of the part).
         if (
             step_iter == 1
             and len(existing_frames) == 0
             and frontier_line == 0
-            and cur_top > 5
+            and cur_top > 1
         ):
             actions_log.append(
-                f"[G3 Home Guard] Fresh capture opened at Ln {cur_top}..{cur_bot} (> Ln 5) — forcing Ctrl+Home to Line 1 before Page 1!"
+                f"[G3 Home Guard] Fresh capture opened at Ln {cur_top}..{cur_bot} (> Ln 1) — forcing Ctrl+Home to Line 1 before Page 1!"
             )
             if not is_mock:
                 from services.adb_service import send_hid_keycombination
@@ -1309,18 +1308,18 @@ async def run_decoupled_part_capture_group(
                             1,
                         )
                         ht = int(h_probe.get("top_line") or 0)
-                        if 0 < ht <= 5:
+                        if ht == 1:
                             snap, cur_img, cur_probe = h_snap, h_img, h_probe
                             cur_top = ht
                             cur_safe_bot = int(h_probe.get("safe_bottom_line") or h_probe.get("bottom_line") or ht)
                             cur_bot = int(h_probe.get("bottom_line") or cur_safe_bot)
                             content_hash = hashlib.sha256(snap).hexdigest()
                             vp_hash = compute_editor_viewport_hash(cur_img)
-                            actions_log.append(f"[G3 Home Guard] Verified return to Line 1 (L{cur_top}..L{cur_bot}) on attempt {home_att}")
+                            actions_log.append(f"[G3 Home Guard] Verified exact return to Line 1 (L{cur_top}..L{cur_bot}) on attempt {home_att}")
                             break
                 if lockout_protected:
                     break
-                if cur_top > 5:
+                if cur_top > 1:
                     nav_home = await navigate_to_target_top_line(
                         target_top=1,
                         serial=ser,
@@ -1346,14 +1345,14 @@ async def run_decoupled_part_capture_group(
                                 1,
                             )
                             ht = int(h_probe.get("top_line") or nav_home.get("actual_top") or 0)
-                            if 0 < ht <= 5:
+                            if ht == 1:
                                 snap, cur_img, cur_probe = h_snap, h_img, h_probe
                                 cur_top = ht
                                 cur_safe_bot = int(h_probe.get("safe_bottom_line") or h_probe.get("bottom_line") or ht)
                                 cur_bot = int(h_probe.get("bottom_line") or cur_safe_bot)
                                 content_hash = hashlib.sha256(snap).hexdigest()
                                 vp_hash = compute_editor_viewport_hash(cur_img)
-            if cur_top > 5:
+            if cur_top > 1:
                 stop_reason = "not_at_line_1_on_fresh_capture"
                 actions_log.append(
                     f"[G3 Home Guard] Halting fresh capture: editor remained at Ln {cur_top}..{cur_bot} instead of Line 1"
@@ -1377,29 +1376,36 @@ async def run_decoupled_part_capture_group(
                     f"bias={calibrator.step_bias:+d}, vp_rows={calibrator.calibrated_viewport_rows})"
                 )
 
-            # Conservative 1-step micro-trim on large undershoots (>3 lines below target, well above EOF)
-            # so `prev_safe_bottom + 1` stays crisply positioned near row 0 without risking overshoot.
+            # Precision pre-save top-line alignment: whenever `prev_safe_bottom + 1` (`planned_target_top`)
+            # sits below visual row 0 (`cur_top < planned_target_top - 1`, well above EOF), gently trim
+            # downward so `prev_safe_bottom + 1` is cleanly positioned at the very top line BEFORE saving!
+            # Strictly guarded: if any micro-trim overshoots `frontier_line + 1`, Step 4A immediately
+            # backtracks via Up-Arrows so ZERO gaps can ever be saved!
             if (
                 not is_mock
-                and 0 < cur_top < planned_target_top - 3
+                and 0 < cur_top < planned_target_top - 1
                 and cur_top >= last_saved_top
                 and (target_total_lines <= 0 or cur_bot < target_total_lines - 2)
             ):
-                trim_arrows = max(1, min(6, (planned_target_top - cur_top) - 1))
-                await _dispatch_arrows(trim_arrows)
-                last_arrow_count += trim_arrows
-                t_snap, t_img, t_moved = await _wait_for_viewport_settle(cur_img)
-                if lockout_protected:
-                    stop_reason = "teams_pin_lockout_protected"
-                    break
-                if t_snap and t_img is not None and t_moved:
+                for trim_pass in range(2):
+                    if cur_top >= planned_target_top - 1 or cur_top <= 0:
+                        break
+                    trim_arrows = max(1, min(6, (planned_target_top - cur_top)))
+                    await _dispatch_arrows(trim_arrows)
+                    last_arrow_count += trim_arrows
+                    t_snap, t_img, t_moved = await _wait_for_viewport_settle(cur_img)
+                    if lockout_protected:
+                        stop_reason = "teams_pin_lockout_protected"
+                        break
+                    if not t_snap or t_img is None or not t_moved:
+                        break
                     temp_probe_path.write_bytes(t_snap)
                     t_probe = await asyncio.to_thread(
                         probe_map_gutter_bounds_fast,
                         str(temp_probe_path),
                         0,
                         "",
-                        f"g3_trim_{step_iter}",
+                        f"g3_trim_{step_iter}_{trim_pass}",
                         step_iter,
                     )
                     t_top = int(t_probe.get("top_line") or 0)
@@ -1412,8 +1418,12 @@ async def run_decoupled_part_capture_group(
                         vp_hash = compute_editor_viewport_hash(cur_img)
                         caret_pos = str(cur_probe.get("caret_zone") or "bottom")
                         actions_log.append(
-                            f"[G3 Calibrator] Undershoot micro-trim +{trim_arrows} arrows -> L{cur_top}..L{cur_safe_bot} (target L{planned_target_top})"
+                            f"[G3 Pre-Save Top Align] Micro-trim +{trim_arrows} arrows -> L{cur_top}..L{cur_safe_bot} (target top L{planned_target_top})"
                         )
+                        if cur_top >= planned_target_top:
+                            break
+                if lockout_protected:
+                    break
 
         g_eval = evaluate_gutter_continuity(
             cur_top=cur_top,
@@ -1426,10 +1436,10 @@ async def run_decoupled_part_capture_group(
         )
 
         # ── STEP 4A: MANDATORY ZERO-SKIP GAP BACKTRACK (`part_gap_backtrack`) FOR GUTTER SKIPS ──
-        # CRITICAL ZERO-SKIP INVARIANT: Check EVERY guttered page (`cur_top > 0`), INCLUDING when
-        # transitioning out of `char_track_mode`! Never allow `char_track_mode` to bypass gap rollback!
+        # CRITICAL ZERO-SKIP INVARIANT: Check EVERY guttered page (`cur_top > 0`, INCLUDING step_iter == 1
+        # on Resume AND when transitioning out of `char_track_mode`!). Never save a gapped frame!
         page_backtracked_this_iter = False
-        if step_iter > 1 and cur_top > 0 and g_eval["gap_detected"]:
+        if cur_top > 0 and frontier_line > 0 and g_eval["gap_detected"]:
             page_backtracked_this_iter = True
             reposition_count += 1
             backtrack_events_count += 1
@@ -1656,11 +1666,12 @@ async def run_decoupled_part_capture_group(
             is_wrap_cont = bool(wrap_res["is_wrapped_continuation"])
 
             # ── STEP 4B: MANDATORY ZERO-SKIP GAP BACKTRACK (`part_gap_backtrack`) FOR WRAP ANCHOR SKIPS ──
-            # For 0-gutter wrapped continuations, verify `bottom_text + 1` (`target_top_text_anchor`)
-            # is visibly present at row >= 0; if skipped, immediately backtrack via `part_gap_backtrack`!
+            # For EVERY 0-gutter wrapped continuation (including Resume on step_iter == 1!), verify
+            # `bottom_text + 1` (`target_top_text_anchor`) is cleanly positioned at visual row 0..1
+            # BEFORE saving! If skipped (`w_k < 0` or missing), immediately backtrack via Up-Arrows;
+            # if undershot (`w_k > 1`), trim Down gently to place `bottom_text + 1` at row 0!
             if (
-                step_iter > 1
-                and is_wrap_cont
+                is_wrap_cont
                 and not is_mock
                 and (prev_wrap_bottom_anchor or prev_wrap_target_top_anchor or prev_wrap_anchor_window)
             ):
@@ -1675,6 +1686,38 @@ async def run_decoupled_part_capture_group(
                 w_rows_seen = len(loc_w.get("visual_rows") or [])
                 w_found = bool(loc_w.get("found"))
                 w_k = int(loc_w.get("target_top_row_idx") or 0) if loc_w.get("target_top_row_idx") is not None else -1
+                # Pre-save wrap undershoot trim: if `bottom_text + 1` sits at row 2..8 below the top,
+                # gently trim Down to bring it to visual row 0..1 (strictly rolling back if it overshoots < 0!)
+                if w_found and 2 <= w_k <= 8:
+                    prev_good_wrap = (snap, cur_img, content_hash, vp_hash, caret_pos)
+                    trim_w = min(6, w_k)
+                    await _dispatch_arrows(trim_w)
+                    tw_snap, tw_img, tw_moved = await _wait_for_viewport_settle(cur_img)
+                    if not lockout_protected and tw_snap and tw_img is not None and tw_moved:
+                        tw_loc = await asyncio.to_thread(
+                            locate_character_anchor_row,
+                            tw_img,
+                            prev_wrap_bottom_anchor,
+                            prev_wrap_target_top_anchor,
+                            prev_wrap_anchor_window,
+                            dpi_factor=dpi_factor,
+                        )
+                        tw_found = bool(tw_loc.get("found"))
+                        tw_k = int(tw_loc.get("target_top_row_idx") or 0) if tw_loc.get("target_top_row_idx") is not None else -1
+                        if tw_found and 0 <= tw_k < w_k:
+                            snap, cur_img = tw_snap, tw_img
+                            content_hash = hashlib.sha256(snap).hexdigest()
+                            vp_hash = compute_editor_viewport_hash(cur_img)
+                            loc_w, w_found, w_k = tw_loc, tw_found, tw_k
+                            w_rows_seen = len(loc_w.get("visual_rows") or [])
+                            actions_log.append(
+                                f"[G3 Wrap Top Align] Trimmed +{trim_w} rows -> bottom_text+1 now at visual row {w_k}"
+                            )
+                        else:
+                            # Trim overshot past row 0 -> immediately step back Up to preserve zero-skip continuity!
+                            await _dispatch_arrows(-trim_w)
+                            await _wait_for_viewport_settle(tw_img)
+                            snap, cur_img, content_hash, vp_hash, caret_pos = prev_good_wrap
                 w_has_strong_ref = bool(prev_wrap_target_top_anchor or any(s for s in prev_wrap_anchor_window if s))
                 w_overshot = bool(
                     (w_found and w_k < 0)
@@ -1917,6 +1960,37 @@ async def run_decoupled_part_capture_group(
         if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
             stop_reason = "project_deleted"
             break
+
+        # ── FINAL UNBYPASSABLE PRE-SAVE ZERO-GAP INVARIANT ──
+        # Mathematically guarantees NO image with skipped lines can EVER be written to disk or SQLite:
+        #   - Fresh Page 1 (`frontier_line == 0`): `cur_top` MUST equal 1!
+        #   - Subsequent guttered page (`frontier_line > 0`): `cur_top` MUST be <= `frontier_line + 1`!
+        if not is_wrap_cont and (require_zero_gaps or bt_halt_unclosed):
+            if frontier_line == 0 and len(existing_frames) == 0 and cur_top > 1:
+                stop_reason = f"pre_save_top_not_line_1_got_L{cur_top}"
+                err_pre = f"[G3 Pre-Save Gate] BLOCKED ⛔ Refusing to save Page 1 starting at Ln {cur_top} instead of Line 1!"
+                actions_log.append(err_pre)
+                _set_node_state("part_gutter_align", {"status": "error", "is_active": False, "error": err_pre, "telemetry_insight": err_pre})
+                break
+            if frontier_line > 0 and cur_top > frontier_line + 1:
+                g_lo_pre = frontier_line + 1
+                g_hi_pre = cur_top - 1
+                stop_reason = f"unclosed_capture_gap_L{g_lo_pre}_to_L{g_hi_pre}"
+                err_pre = (
+                    f"[G3 Pre-Save Gate] BLOCKED ⛔ Refusing to save gapped frame L{cur_top}..L{cur_bot} "
+                    f"(missing L{g_lo_pre}..L{g_hi_pre} after frontier Ln {frontier_line})"
+                )
+                actions_log.append(err_pre)
+                _set_node_state("part_gap_backtrack", {
+                    "status": "error",
+                    "is_active": False,
+                    "skip_detected": True,
+                    "recovered": False,
+                    "gap_range": [g_lo_pre, g_hi_pre],
+                    "error": err_pre,
+                    "telemetry_insight": err_pre,
+                })
+                break
 
         # Credit ONLY clearly visible gutter lines above the Offline icon (`cur_safe_bot`) on non-EOF
         # frames so lines hidden behind the Offline icon are never counted as captured until they appear

@@ -799,3 +799,166 @@ def test_navigate_to_target_top_line_uses_fast_gutter_probe_on_desktop_frames(is
     assert nav_res["actual_top"] == 7026
 
 
+def test_calibrator_deducts_offline_rows_when_caret_pinned_at_bottom_row():
+    """
+    Reproduces LifeProductConfig Part 1 Pg 6 (`top=104, safe_bot=125, raw_bot=127, vis_rows=24,
+    caret_row_idx=23`): when caret is already sitting on the Offline-occluded bottom row 23 (2 lines
+    below safe_bot), plan_arrows deducts 2 rows -> 20 arrows instead of 22, eliminating the +2 skip!
+    """
+    cal = PagingDistanceCalibrator(initial_viewport_rows=24)
+    probe_pg6 = {
+        "top_line": 104,
+        "safe_bottom_line": 125,
+        "last_visible_gutter_line": 125,
+        "bottom_line": 127,
+        "visible_visual_rows": 24,
+        "next_top_visual_row_idx": 22,
+        "caret_row_idx": 23,
+        "caret_zone": "bottom",
+        "gutter_map": [(308.0 + i * 27.0, 104 + i) for i in range(22)],
+        "pitch_y": 27.0,
+        "top_row_y": 308.0,
+    }
+    arrows, plan = cal.plan_arrows(probe_pg6, 126, caret_pos="bottom")
+    assert arrows == 20
+    assert plan["traverse_down"] == -2
+
+
+def test_g3_fresh_capture_refuses_to_save_page1_starting_past_line_1(isolated_db_env):
+    """
+    Fresh capture MUST strictly begin at Line 1 (`cur_top == 1`). Even `cur_top == 3`
+    MUST be rejected (never saved as Page 1!) if Home rewind fails to reach Line 1.
+    """
+    proj = db.create_project("StrictLine1Part", description="Part 1 of 1", target_total_lines=50)
+    pid = proj["id"]
+    db.activate_project(pid)
+    state.latest_telemetry["target_total_lines"] = 50
+
+    png_a = _make_distinct_dark_png(71)
+    stuck_probe = {
+        "ok": True,
+        "top_line": 3,
+        "safe_bottom_line": 24,
+        "bottom_line": 26,
+        "visible_visual_rows": 24,
+        "next_top_visual_row_idx": 22,
+        "is_zero_gutter_dark_editor": False,
+        "caret_zone": "top",
+        "gutter_map": [(308.0 + i * 27.0, 3 + i) for i in range(22)],
+        "pitch_y": 27.0,
+        "top_row_y": 308.0,
+    }
+
+    with ExitStack() as stack:
+        stack.enter_context(patch("services.adb_service.get_active_adb_serial", new=AsyncMock(return_value="pixel8_live_serial")))
+        stack.enter_context(patch("services.adb_service.detect_external_display_id", new=AsyncMock(return_value=2)))
+        stack.enter_context(patch("services.adb_service.fetch_current_display_dpi_factor", new=AsyncMock(return_value=(1.0, 220))))
+        stack.enter_context(patch("services.adb_service.run_adb_shell", new=AsyncMock(return_value="")))
+        stack.enter_context(patch("services.adb_service.dismiss_keyboard", new=AsyncMock()))
+        stack.enter_context(patch("services.adb_service.send_hid_keycombination", new=AsyncMock()))
+        stack.enter_context(patch("services.adb_service.capture_external_screenshot", new=AsyncMock(return_value=png_a)))
+        stack.enter_context(patch("services.adb_service.resolve_and_dismiss_mini_modals", new=AsyncMock(return_value={"detected": False})))
+        stack.enter_context(patch("services.adb_service._detect_floating_teams_window_cv", return_value=None))
+        stack.enter_context(patch("services.adb_service.detect_teams_auth_or_fingerprint_screen_cv", return_value={"detected": False}))
+        stack.enter_context(patch("services.adb_service.navigate_to_target_top_line", new=AsyncMock(return_value={"reached": False, "actual_top": 3, "snapshot_bytes": png_a})))
+        stack.enter_context(patch("services.ui_automator_service.ensure_target_part_file_open_for_capture", new=AsyncMock(return_value={"ok": True, "switched": False})))
+        stack.enter_context(patch("alignment_engine.detect_teams_markdown_alignment", return_value={"file_name": "StrictLine1Part.md", "is_map_file": False}))
+        stack.enter_context(patch("services.map_ocr_engine.probe_map_gutter_bounds_fast", return_value=dict(stuck_probe)))
+        stack.enter_context(patch("asyncio.sleep", new=AsyncMock()))
+
+        res = asyncio.run(pdcs.run_decoupled_part_capture_group(serial="pixel8_live_serial", project_id=pid, display_id=2))
+
+    assert res["frames_captured_this_run"] == 0
+    assert len(db.get_frames(pid)) == 0
+    assert res["stop_reason"] == "not_at_line_1_on_fresh_capture"
+
+
+def test_g3_resume_step1_enforces_pre_save_backtrack_and_trims_undershoot_to_bottom_plus_one(isolated_db_env):
+    """
+    Verifies TWO strict pre-save invariants:
+      1. On Resume `step_iter == 1` (frontier=20), landing at L23 (skipping L21..L22) triggers
+         mandatory `part_gap_backtrack` BEFORE saving -> restores L21 on the very top line!
+      2. On Page 3 (`prev_safe_bottom = 40`, expected top `L41`), undershooting to `L38` triggers
+         pre-save micro-trim (+3 arrows) BEFORE saving -> places exact `L41` on the very top line!
+    """
+    proj = db.create_project("ResumeStrictAlignPart", description="Part 1 of 1", target_total_lines=60)
+    pid = proj["id"]
+    db.activate_project(pid)
+    state.latest_telemetry["target_total_lines"] = 60
+
+    # Pre-seed Page 1 (L1..L20) in DB + memory so G3 enters Resume mode (`frontier_line = 20`)
+    f1 = {
+        "frame_id": "frame_00001_00020_seed",
+        "project_id": pid,
+        "filename": "frame_00001_00020_seed.png",
+        "top_line": 1,
+        "bottom_line": 20,
+        "page_index": 1,
+        "file_size": 2000,
+        "status": "captured",
+        "extracted_line_count": 0,
+        "model_used": "G3 Decoupled Fast Capture",
+    }
+    db.save_frame(**f1)
+    state.captured_frames[f1["frame_id"]] = f1
+
+    png_seq = [_make_distinct_dark_png(81 + i) for i in range(10)]
+    cap_i = {"n": 0}
+    arrows_sent = []
+    # Probe sequence:
+    #   0) Pre-loop resume check sees L23 (off-target) -> runs navigate_to_target_top_line (returns L23!)
+    #   1) Resume step_iter=1 probes L23..L42 (gap L21..L22!) -> triggers mandatory `part_gap_backtrack`!
+    #   2) Backtrack Up-Arrow restores exact L21..L40 (safe_bot=40) -> SAVED as Pg 2!
+    #   3) Flip to Pg 3 undershoots to L38..L57 (expected L41!) -> triggers pre-save micro-trim (+3)!
+    #   4) After micro-trim -> exact L41..L60 (EOF!) -> SAVED as Pg 3!
+    probe_seq = [
+        {"ok": True, "top_line": 23, "safe_bottom_line": 42, "bottom_line": 44, "visible_visual_rows": 24, "next_top_visual_row_idx": 20, "is_zero_gutter_dark_editor": False, "caret_zone": "bottom", "gutter_map": [(308.0 + i * 27.0, 23 + i) for i in range(20)], "pitch_y": 27.0, "top_row_y": 308.0},
+        {"ok": True, "top_line": 23, "safe_bottom_line": 42, "bottom_line": 44, "visible_visual_rows": 24, "next_top_visual_row_idx": 20, "is_zero_gutter_dark_editor": False, "caret_zone": "bottom", "gutter_map": [(308.0 + i * 27.0, 23 + i) for i in range(20)], "pitch_y": 27.0, "top_row_y": 308.0},
+        {"ok": True, "top_line": 21, "safe_bottom_line": 40, "bottom_line": 42, "visible_visual_rows": 24, "next_top_visual_row_idx": 20, "is_zero_gutter_dark_editor": False, "caret_zone": "top", "gutter_map": [(308.0 + i * 27.0, 21 + i) for i in range(20)], "pitch_y": 27.0, "top_row_y": 308.0},
+        {"ok": True, "top_line": 38, "safe_bottom_line": 57, "bottom_line": 57, "visible_visual_rows": 24, "next_top_visual_row_idx": 20, "is_zero_gutter_dark_editor": False, "caret_zone": "bottom", "gutter_map": [(308.0 + i * 27.0, 38 + i) for i in range(20)], "pitch_y": 27.0, "top_row_y": 308.0},
+        {"ok": True, "top_line": 41, "safe_bottom_line": 60, "bottom_line": 60, "visible_visual_rows": 20, "next_top_visual_row_idx": 20, "is_zero_gutter_dark_editor": False, "caret_zone": "bottom", "gutter_map": [(308.0 + i * 27.0, 41 + i) for i in range(20)], "pitch_y": 27.0, "top_row_y": 308.0},
+    ]
+    pr_i = {"n": 0}
+
+    async def fake_cap(*a, **kw):
+        idx = min(cap_i["n"], len(png_seq) - 1)
+        cap_i["n"] += 1
+        return png_seq[idx]
+
+    def fake_probe(*a, **kw):
+        idx = min(pr_i["n"], len(probe_seq) - 1)
+        pr_i["n"] += 1
+        return dict(probe_seq[idx])
+
+    async def fake_dispatch(delta_lines, **kw):
+        arrows_sent.append(int(delta_lines))
+        return {"ok": True}
+
+    with ExitStack() as stack:
+        stack.enter_context(patch("services.adb_service.get_active_adb_serial", new=AsyncMock(return_value="pixel8_live_serial")))
+        stack.enter_context(patch("services.adb_service.detect_external_display_id", new=AsyncMock(return_value=2)))
+        stack.enter_context(patch("services.adb_service.fetch_current_display_dpi_factor", new=AsyncMock(return_value=(1.0, 220))))
+        stack.enter_context(patch("services.adb_service.run_adb_shell", new=AsyncMock(return_value="")))
+        stack.enter_context(patch("services.adb_service.dismiss_keyboard", new=AsyncMock()))
+        stack.enter_context(patch("services.adb_service.capture_external_screenshot", new=fake_cap))
+        stack.enter_context(patch("services.adb_service.resolve_and_dismiss_mini_modals", new=AsyncMock(return_value={"detected": False})))
+        stack.enter_context(patch("services.adb_service._detect_floating_teams_window_cv", return_value=None))
+        stack.enter_context(patch("services.adb_service.detect_teams_auth_or_fingerprint_screen_cv", return_value={"detected": False}))
+        stack.enter_context(patch("services.adb_service.dispatch_accelerated_viewport_step", side_effect=fake_dispatch))
+        stack.enter_context(patch("services.adb_service.navigate_to_target_top_line", new=AsyncMock(return_value={"reached": False, "actual_top": 23, "snapshot_bytes": png_seq[0]})))
+        stack.enter_context(patch("services.ui_automator_service.ensure_target_part_file_open_for_capture", new=AsyncMock(return_value={"ok": True, "switched": False})))
+        stack.enter_context(patch("alignment_engine.detect_teams_markdown_alignment", return_value={"file_name": "ResumeStrictAlignPart.md", "is_map_file": False}))
+        stack.enter_context(patch("services.map_ocr_engine.probe_map_gutter_bounds_fast", side_effect=fake_probe))
+        stack.enter_context(patch("asyncio.sleep", new=AsyncMock()))
+
+        res = asyncio.run(pdcs.run_decoupled_part_capture_group(serial="pixel8_live_serial", project_id=pid, display_id=2))
+
+    assert res["status"] == "success"
+    assert res["pre_ocr_gate_passed"] is True
+    saved = sorted(db.get_frames(pid), key=lambda x: x["page_index"])
+    assert [(f["top_line"], f["bottom_line"]) for f in saved] == [(1, 20), (21, 40), (41, 60)]
+    # Verified BOTH Up-Arrow backtrack on Resume step 1 AND +3 micro-trim on Page 3 undershoot!
+    assert any(a < 0 for a in arrows_sent)
+    assert 3 in arrows_sent
+
+

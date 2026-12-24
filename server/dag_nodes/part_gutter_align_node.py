@@ -96,9 +96,17 @@ class PagingDistanceCalibrator:
         self.last_planned_vis_scroll = vis_scroll
 
         c_idx = probe.get("caret_row_idx")
+        safe_bot_p = int(probe.get("safe_bottom_line") or probe.get("last_visible_gutter_line") or 0)
+        raw_bot_p = int(probe.get("bottom_line") or safe_bot_p)
         if c_idx is not None:
             # Leave a 1-row cushion for editor bottom scroll-padding so caret traversal never overshoots.
-            traverse_down = max(0, (eff_vr - 2) - int(c_idx))
+            # When the caret is already pinned on the very bottom row below `safe_bot_p` (e.g. row 23
+            # behind the Offline pill while `safe_bot` is row 21), deduct the rows below `safe_bot_p`
+            # so CodeMirror's scroll margin lands directly on `safe_bot_p + 1` without a +2 skip!
+            if int(c_idx) >= eff_vr - 1 and safe_bot_p > 0 and raw_bot_p > safe_bot_p:
+                traverse_down = -min(2, raw_bot_p - safe_bot_p)
+            else:
+                traverse_down = max(0, (eff_vr - 2) - int(c_idx))
             caret_source = "detected"
         elif caret_pos == "middle":
             traverse_down = max(0, (eff_vr // 2) - 1)

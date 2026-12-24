@@ -142,6 +142,7 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     return { frameTimestampsMs: tsList, delayFrameIndices: delays };
   }, [frames]);
   const [delayCursor, setDelayCursor] = useState(0);
+  const [gapCursor, setGapCursor] = useState(0);
 
   // Compute virtual height & scaling factor so even 50,000+ frames map 0..100% across a single scrollbar drag
   const rawTotalHeight = totalCount * activeRowHeight;
@@ -538,6 +539,40 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     return merged;
   }, [frames]);
 
+  const { trueGapsList, totalMissingGapLines } = useMemo(() => {
+    const gaps: Array<{ lo: number; hi: number; frameIdx: number }> = [];
+    if (mergedCoveredIntervals.length === 0) {
+      return { trueGapsList: gaps, totalMissingGapLines: 0 };
+    }
+    const findAnchorFrameIdx = (afterLine: number): number => {
+      let bestIdx = 0;
+      let bestDist = Number.MAX_SAFE_INTEGER;
+      for (let i = 0; i < frames.length; i++) {
+        const tl = Number(frames[i]?.top_line || 0);
+        if (tl >= afterLine) {
+          const d = tl - afterLine;
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+      }
+      return bestIdx;
+    };
+    if (mergedCoveredIntervals[0][0] > 1) {
+      gaps.push({ lo: 1, hi: mergedCoveredIntervals[0][0] - 1, frameIdx: 0 });
+    }
+    for (let i = 1; i < mergedCoveredIntervals.length; i++) {
+      const prevEnd = mergedCoveredIntervals[i - 1][1];
+      const nextStart = mergedCoveredIntervals[i][0];
+      if (nextStart > prevEnd + 1) {
+        gaps.push({ lo: prevEnd + 1, hi: nextStart - 1, frameIdx: findAnchorFrameIdx(nextStart) });
+      }
+    }
+    const missingTotal = gaps.reduce((acc, g) => acc + (g.hi - g.lo + 1), 0);
+    return { trueGapsList: gaps, totalMissingGapLines: missingTotal };
+  }, [mergedCoveredIntervals, frames]);
+
   const findUncoveredRange = useCallback(
     (lo: number, hi: number): [number, number] | null => {
       if (lo > hi || mergedCoveredIntervals.length === 0) return lo <= hi ? [lo, hi] : null;
@@ -837,6 +872,67 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
             </button>
           </div>
 
+          {totalCount > 0 && (
+            trueGapsList.length > 0 ? (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  padding: '2px 7px',
+                  borderRadius: '4px',
+                  background: 'rgba(245, 158, 11, 0.16)',
+                  border: '1px solid rgba(245, 158, 11, 0.5)',
+                  fontSize: '9.5px',
+                  fontFamily: 'var(--font-mono, monospace)',
+                  color: '#fde68a',
+                  cursor: 'pointer',
+                }}
+                data-testid="frame-gap-jumper"
+                title="Click to jump directly to each missing line gap across all captured frames"
+                onClick={() => {
+                  const nextPos = gapCursor % trueGapsList.length;
+                  const target = trueGapsList[nextPos];
+                  setGapCursor((nextPos + 1) % trueGapsList.length);
+                  scrollToFrameIndex(target.frameIdx, false, 'center');
+                  const fTarget = frames[target.frameIdx];
+                  if (fTarget) onSelectFrame(fTarget);
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <AlertCircle size={10} color="#fbbf24" />
+                  <span>
+                    {trueGapsList.length} Gap{trueGapsList.length === 1 ? '' : 's'} ({totalMissingGapLines}L · L{trueGapsList[0].lo}–{trueGapsList[0].hi})
+                  </span>
+                </span>
+                <span style={{ fontSize: '9px', color: '#fef3c7', fontWeight: 700, flexShrink: 0 }}>
+                  Jump →
+                </span>
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  padding: '2px 7px',
+                  borderRadius: '4px',
+                  background: 'rgba(16, 185, 129, 0.12)',
+                  border: '1px solid rgba(16, 185, 129, 0.35)',
+                  fontSize: '9.5px',
+                  fontFamily: 'var(--font-mono, monospace)',
+                  color: '#6ee7b7',
+                }}
+                data-testid="frame-zero-gap-badge"
+                title="All captured line ranges are 100% contiguous with zero missing lines"
+              >
+                <span style={{ fontWeight: 700 }}>✓ 0 Line Gaps (100% Contiguous)</span>
+              </div>
+            )
+          )}
+
           {delayFrameIndices.length > 0 && (
             <div
               style={{
@@ -952,14 +1048,24 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
               const isSurgicalGapFill = Boolean(
                 String(f.model_used || '').toLowerCase().includes('gap-fill')
               );
+              const leadingStartGap: [number, number] | null =
+                idx === 0 && f.top_line > 1 ? findUncoveredRange(1, f.top_line - 1) : null;
               const uncoveredGap =
-                !isSurgicalGapFill &&
-                prevFrame &&
+                leadingStartGap ||
+                (prevFrame &&
                 prevFrame.bottom_line > 0 &&
                 f.top_line > prevFrame.bottom_line + 1
                   ? findUncoveredRange(prevFrame.bottom_line + 1, f.top_line - 1)
-                  : null;
+                  : null);
               const hasGap = uncoveredGap !== null;
+              const nonSeqJumpLines =
+                !hasGap &&
+                isSurgicalGapFill &&
+                prevFrame &&
+                prevFrame.bottom_line > 0 &&
+                f.top_line > prevFrame.bottom_line + 1
+                  ? f.top_line - prevFrame.bottom_line - 1
+                  : 0;
               const isSelected = selectedFrameIds.has(f.frame_id);
               const isVeryFirstFrame = idx === 0;
               const displayPageNum =
@@ -1009,12 +1115,16 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
                       style={{
                         padding: '1px 6px',
                         fontSize: '9.5px',
-                        background: 'rgba(16, 185, 129, 0.14)',
-                        borderColor: 'rgba(16, 185, 129, 0.4)',
-                        color: '#6ee7b7',
+                        background: 'rgba(56, 189, 248, 0.12)',
+                        borderColor: 'rgba(56, 189, 248, 0.4)',
+                        color: '#7dd3fc',
                       }}
+                      title="Out-of-order surgical gap-fill capture (lines between adjacent gap-fill cards were captured on earlier pages)"
                     >
-                      <span>Gap-Fill ✔ Ln {f.top_line}–{f.bottom_line}</span>
+                      <span>
+                        Gap-Fill Ln {f.top_line}–{f.bottom_line}
+                        {nonSeqJumpLines > 0 ? ` (out-of-order +${nonSeqJumpLines}L)` : ''}
+                      </span>
                     </div>
                   )}
                   <LazyFrameCard

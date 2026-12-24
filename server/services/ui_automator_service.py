@@ -3253,8 +3253,8 @@ async def scan_bundle_map_pages(
                     f"(err={map_cal_obs['error_lines']:+d}, arrows={last_map_arrows}, bias={map_calibrator.step_bias:+d})"
                 )
 
-        # Page 1 must start at Line 1 (if editor opened mid-file, rewind to Line 1 before saving Page 1!)
-        if step_iter == 1 and cur_top > 2 and not cur_probe.get("has_codescan_map_start"):
+        # Page 1 must strictly start at Line 1 (if editor opened at Ln >= 2, rewind to Line 1 before saving Page 1!)
+        if step_iter == 1 and cur_top > 1 and not cur_probe.get("has_codescan_map_start"):
             for _rw in range(6):
                 try:
                     await _focus_editor_body()
@@ -3279,11 +3279,48 @@ async def scan_bundle_map_pages(
                     cur_safe_bot = int(cur_probe.get("safe_bottom_line") or cur_probe.get("bottom_line") or 0)
                     cur_bot = int(cur_probe.get("bottom_line") or cur_safe_bot)
                     caret_pos = "top"
-                    if cur_top <= 2 or cur_probe.get("has_codescan_map_start"):
-                        act_log.append(f"[Bundle Map] Rewound '{resolved_title_name or map_file_name}' to Ln {cur_top} before capture")
+                    if cur_top == 1 or cur_probe.get("has_codescan_map_start"):
+                        act_log.append(f"[Bundle Map] Rewound '{resolved_title_name or map_file_name}' to exact Ln {cur_top} before capture")
                         break
                 except Exception:
                     break
+
+        # Pre-save exact top-line precision trim on undershoots (`cur_top < frontier_line`):
+        # gently trim downward so `prev_safe_bottom + 1` sits cleanly on the very top line BEFORE saving!
+        # (Any overshoot is immediately caught by the zero-gap Up-Arrow guard right below.)
+        if (
+            step_iter > 1
+            and frontier_line > 0
+            and 0 < cur_top < frontier_line
+            and not cur_probe.get("has_codescan_map_end")
+            and (target_map_eof_line <= 0 or cur_bot < target_map_eof_line - 2)
+        ):
+            trim_map = max(1, min(5, (frontier_line + 1) - cur_top))
+            await _dispatch_arrows(trim_map)
+            tm_snap, tm_img, tm_moved = await _wait_for_viewport_settle(cur_img, initial_delay=0.25, max_passive_polls=2)
+            if tm_snap and tm_img is not None and tm_moved:
+                tm_fid, tm_fp_str, tm_fp_path = _save_temp_png(cand_pg_num, tm_snap)
+                tm_probe = await _probe_frame(
+                    tm_snap, tm_img, fallback_top=0, frame_id_hint=tm_fid, file_path_hint=tm_fp_str, page_idx_hint=cand_pg_num
+                )
+                tm_top = int(tm_probe.get("top_line") or 0)
+                tm_sbot = int(tm_probe.get("safe_bottom_line") or tm_probe.get("bottom_line") or 0)
+                tm_bot = int(tm_probe.get("bottom_line") or tm_sbot)
+                if 0 < tm_top <= frontier_line + 1:
+                    snap, cur_img, cur_probe = tm_snap, tm_img, tm_probe
+                    cur_top, cur_safe_bot, cur_bot = tm_top, tm_sbot, tm_bot
+                    cur_vp_hash = compute_map_viewport_hash(cur_img)
+                    frame_id, frame_path_str, saved_fp = tm_fid, tm_fp_str, tm_fp_path
+                    caret_pos = str(cur_probe.get("caret_zone") or "bottom")
+                    act_log.append(
+                        f"[0p Map Pre-Save Top Align] Micro-trim +{trim_map} arrows -> L{cur_top}..L{cur_safe_bot} (target top L{frontier_line + 1})"
+                    )
+                elif tm_top > frontier_line + 1:
+                    # Trim overshot -> let zero-gap guard immediately roll back to exact `frontier_line + 1`!
+                    snap, cur_img, cur_probe = tm_snap, tm_img, tm_probe
+                    cur_top, cur_safe_bot, cur_bot = tm_top, tm_sbot, tm_bot
+                    cur_vp_hash = compute_map_viewport_hash(cur_img)
+                    frame_id, frame_path_str, saved_fp = tm_fid, tm_fp_str, tm_fp_path
 
         # ── IMMEDIATE GAP DETECTOR & CLOSED-LOOP ARROW-UP REPOSITION (`0p Pos`) ──
         # ZERO-GAP INVARIANT: On every page > 1, `cur_top` MUST be <= `frontier_line + 1`!
@@ -3518,6 +3555,24 @@ async def scan_bundle_map_pages(
                 )
                 break
             continue
+
+        # ── FINAL UNBYPASSABLE PRE-SAVE ZERO-GAP INVARIANT (G1 _map.md) ──
+        if (frontier_line == 0 and cur_top > 1 and not cur_probe.get("has_codescan_map_start")) or (
+            frontier_line > 0 and cur_top > frontier_line + 1
+        ):
+            if saved_fp is not None:
+                try:
+                    saved_fp.unlink(missing_ok=True)
+                except Exception:
+                    pass
+            g_lo_m = 1 if frontier_line == 0 else (frontier_line + 1)
+            g_hi_m = max(g_lo_m, cur_top - 1)
+            stop_gate_reason = f"unclosed_map_gap_L{g_lo_m}_to_L{g_hi_m}"
+            unclosed_map_gap_range = [g_lo_m, g_hi_m]
+            act_log.append(
+                f"[0p Map Pre-Save Gate] BLOCKED ⛔ Refusing to save map frame L{cur_top}..L{cur_bot} with unclosed gap L{g_lo_m}..L{g_hi_m}!"
+            )
+            break
 
         # Accept verified frame!
         consecutive_dup_pages = 0
