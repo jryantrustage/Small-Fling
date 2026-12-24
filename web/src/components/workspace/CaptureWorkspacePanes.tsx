@@ -217,6 +217,8 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   const [showLinesWindowBar, setShowLinesWindowBar] = useState(false);
   const [jumpingToWrapFrameId, setJumpingToWrapFrameId] = useState<string | null>(null);
   const [wrapJumpFeedback, setWrapJumpFeedback] = useState<string | null>(null);
+  const [failedSingleFrameId, setFailedSingleFrameId] = useState<string | null>(null);
+  const [singleFrameRetryNonce, setSingleFrameRetryNonce] = useState<number>(0);
 
   const latestFrame = sortedFrames.length > 0 ? sortedFrames[sortedFrames.length - 1] : null;
   const liveWrapTelemetry =
@@ -821,17 +823,69 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                   </div>
                 </div>
                 <div className="source-image-wrapper fit" onDoubleClick={() => onOpenInlineOcrInspector(activeFrame.frame_id)} style={{ cursor: 'pointer' }} title="Double-click frame to open OCR Full Inspector inline">
-                  <div style={{ position: 'relative', display: 'inline-block', lineHeight: 0, maxWidth: '100%', maxHeight: '100%' }}>
-                    <img key={`frame_img_${activeFrame.frame_id}`} src={`${apiBase}/api/frames/${activeFrame.frame_id}/image?t=${encodeURIComponent(activeFrame.created_at || '')}`} alt={activeFrame.frame_id} />
-                    {activeFrame.wrap_telemetry?.is_zero_gutter && <ZeroGutterTelemetryOverlay wrapTelemetry={activeFrame.wrap_telemetry} />}
-                    {frameBoundingBoxes[activeFrame.frame_id] && (
-                      <svg className="bbox-svg-overlay" viewBox="0 0 1920 1080" preserveAspectRatio="none">
-                        {frameBoundingBoxes[activeFrame.frame_id].first_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].first_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].first_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].first_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].first_line!.height} className="bbox-rect-green" />}
-                        {frameBoundingBoxes[activeFrame.frame_id].last_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].last_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].last_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].last_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].last_line!.height} className="bbox-rect-red" />}
-                        {frameBoundingBoxes[activeFrame.frame_id].wrapped_lines?.map((wb, i) => <rect key={i} x={wb.x} y={wb.y} width={wb.width} height={wb.height} className="bbox-rect-yellow" />)}
-                      </svg>
-                    )}
-                  </div>
+                  {failedSingleFrameId === activeFrame.frame_id ? (
+                    <div
+                      data-testid="single-frame-missing-image"
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '10px',
+                        padding: '28px 24px',
+                        maxWidth: '520px',
+                        borderRadius: '10px',
+                        background: 'rgba(15, 23, 42, 0.85)',
+                        border: '1px solid rgba(248, 81, 73, 0.35)',
+                        textAlign: 'center',
+                        fontFamily: 'var(--font-mono)',
+                      }}
+                    >
+                      <Camera size={28} color="#f85149" />
+                      <div style={{ fontSize: '12px', fontWeight: 700, color: '#f8fafc' }}>
+                        Source PNG not found on disk (HTTP 404)
+                      </div>
+                      <div style={{ fontSize: '10.5px', color: '#94a3b8', wordBreak: 'break-all' }}>
+                        {activeFrame.filename || `${activeFrame.frame_id}.png`}
+                      </div>
+                      <div style={{ fontSize: '10.5px', color: '#cbd5e1', lineHeight: 1.5 }}>
+                        Pg {activeFramePageNum} · Ln {activeFrame.top_line}→{activeFrame.bottom_line}. The frame metadata is present in SQLite, but the PNG file is missing from <code>server/storage/frames/</code>.
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-outline"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setFailedSingleFrameId(null);
+                          setSingleFrameRetryNonce((n) => n + 1);
+                        }}
+                        style={{ padding: '4px 12px', fontSize: '11px', color: '#58a6ff', borderColor: 'rgba(88, 166, 255, 0.45)' }}
+                      >
+                        <RefreshCw size={11} />
+                        <span>Retry Load</span>
+                      </button>
+                    </div>
+                  ) : (
+                    <div style={{ position: 'relative', display: 'inline-block', lineHeight: 0, maxWidth: '100%', maxHeight: '100%' }}>
+                      <img
+                        key={`frame_img_${activeFrame.frame_id}_${singleFrameRetryNonce}`}
+                        src={`${apiBase}/api/frames/${activeFrame.frame_id}/image?t=${encodeURIComponent(activeFrame.created_at || '')}&r=${singleFrameRetryNonce}`}
+                        alt={activeFrame.frame_id}
+                        onLoad={() => {
+                          if (failedSingleFrameId === activeFrame.frame_id) setFailedSingleFrameId(null);
+                        }}
+                        onError={() => setFailedSingleFrameId(activeFrame.frame_id)}
+                      />
+                      {activeFrame.wrap_telemetry?.is_zero_gutter && <ZeroGutterTelemetryOverlay wrapTelemetry={activeFrame.wrap_telemetry} />}
+                      {frameBoundingBoxes[activeFrame.frame_id] && (
+                        <svg className="bbox-svg-overlay" viewBox="0 0 1920 1080" preserveAspectRatio="none">
+                          {frameBoundingBoxes[activeFrame.frame_id].first_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].first_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].first_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].first_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].first_line!.height} className="bbox-rect-green" />}
+                          {frameBoundingBoxes[activeFrame.frame_id].last_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].last_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].last_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].last_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].last_line!.height} className="bbox-rect-red" />}
+                          {frameBoundingBoxes[activeFrame.frame_id].wrapped_lines?.map((wb, i) => <rect key={i} x={wb.x} y={wb.y} width={wb.width} height={wb.height} className="bbox-rect-yellow" />)}
+                        </svg>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="gutter-line-callout bottom" style={{ justifyContent: 'space-between' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>

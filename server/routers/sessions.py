@@ -1,0 +1,167 @@
+"""
+REST API for managing concurrent Small-Fling browser sessions.
+
+Supports listing all active sessions, starting new isolated sessions, renaming /
+switching a session's active project or device, stopping all pipelines in a
+specific session, and terminating sessions cleanly.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, Optional
+
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel
+
+import db
+from services import state
+from services.session_manager import (
+    DEFAULT_SESSION_ID,
+    get_current_session_id,
+    reset_current_session_id,
+    sanitize_session_id,
+    session_manager,
+    set_current_session_id,
+)
+
+router = APIRouter(tags=["Sessions"])
+
+
+class SessionCreateRequest(BaseModel):
+    name: Optional[str] = None
+    active_project_id: Optional[str] = None
+    device_model: Optional[str] = None
+    device_serial: Optional[str] = None
+
+
+class SessionUpdateRequest(BaseModel):
+    name: Optional[str] = None
+    active_project_id: Optional[str] = None
+    device_model: Optional[str] = None
+    device_serial: Optional[str] = None
+
+
+async def _broadcast_sessions_updated() -> None:
+    try:
+        sessions = session_manager.list_sessions()
+        await state.ws_manager.broadcast_all({
+            "type": "sessions_updated",
+            "sessions": sessions,
+        })
+    except Exception:
+        pass
+
+
+@router.get("/api/sessions")
+async def list_sessions_endpoint():
+    cur_sid = get_current_session_id()
+    session_manager.get_or_create_session(cur_sid, touch=True)
+    sessions = session_manager.list_sessions(current_session_id=cur_sid)
+    return {
+        "status": "success",
+        "current_session_id": cur_sid,
+        "sessions": sessions,
+    }
+
+
+@router.post("/api/sessions")
+async def create_session_endpoint(req: Optional[SessionCreateRequest] = None):
+    req = req or SessionCreateRequest()
+    if req.active_project_id and not db.get_project(req.active_project_id):
+        raise HTTPException(status_code=404, detail="Target active_project_id not found")
+    ctx = session_manager.create_new_session(
+        name=req.name,
+        active_project_id=req.active_project_id,
+        device_model=req.device_model,
+        device_serial=req.device_serial,
+    )
+    await _broadcast_sessions_updated()
+    return {
+        "status": "success",
+        "session": ctx.to_summary_dict(current_session_id=ctx.session_id),
+        "sessions": session_manager.list_sessions(current_session_id=get_current_session_id()),
+    }
+
+
+@router.get("/api/sessions/{session_id}")
+async def get_session_endpoint(session_id: str):
+    sid = sanitize_session_id(session_id)
+    ctx = session_manager.get_session(sid)
+    if ctx is None or ctx.terminated:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    return {
+        "status": "success",
+        "session": ctx.to_summary_dict(current_session_id=get_current_session_id()),
+    }
+
+
+@router.patch("/api/sessions/{session_id}")
+async def update_session_endpoint(session_id: str, req: SessionUpdateRequest):
+    sid = sanitize_session_id(session_id)
+    if req.active_project_id and not db.get_project(req.active_project_id):
+        raise HTTPException(status_code=404, detail="Target active_project_id not found")
+    ctx = session_manager.update_session(
+        sid,
+        name=req.name,
+        active_project_id=req.active_project_id,
+        device_model=req.device_model,
+        device_serial=req.device_serial,
+    )
+    if ctx is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    await _broadcast_sessions_updated()
+    return {
+        "status": "success",
+        "session": ctx.to_summary_dict(current_session_id=get_current_session_id()),
+        "sessions": session_manager.list_sessions(current_session_id=get_current_session_id()),
+    }
+
+
+@router.post("/api/sessions/{session_id}/stop")
+async def stop_session_pipelines_endpoint(session_id: str):
+    sid = sanitize_session_id(session_id)
+    ctx = session_manager.get_session(sid)
+    if ctx is None or ctx.terminated:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    from routers.dag_helpers import stop_all_dag_groups
+
+    tok = set_current_session_id(sid)
+    try:
+        stop_res = await stop_all_dag_groups(reason=f"Stopped via Session Manager ({ctx.name})")
+    finally:
+        reset_current_session_id(tok)
+    await _broadcast_sessions_updated()
+    return {
+        "status": "success",
+        "session_id": sid,
+        "stop_result": stop_res,
+        "sessions": session_manager.list_sessions(current_session_id=get_current_session_id()),
+    }
+
+
+@router.delete("/api/sessions/{session_id}")
+async def terminate_session_endpoint(session_id: str):
+    sid = sanitize_session_id(session_id)
+    ctx = session_manager.get_session(sid)
+    if ctx is None:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+
+    from routers.dag_helpers import stop_all_dag_groups
+
+    tok = set_current_session_id(sid)
+    try:
+        stop_res = await stop_all_dag_groups(reason=f"Session '{ctx.name}' terminated by user")
+    finally:
+        reset_current_session_id(tok)
+
+    if sid != DEFAULT_SESSION_ID:
+        await state.ws_manager.close_session(sid, reason=f"Session '{ctx.name}' terminated")
+    session_manager.remove_session(sid)
+    await _broadcast_sessions_updated()
+    return {
+        "status": "success",
+        "terminated_session_id": sid,
+        "was_default_reset": sid == DEFAULT_SESSION_ID,
+        "stop_result": stop_res,
+        "sessions": session_manager.list_sessions(current_session_id=get_current_session_id()),
+    }

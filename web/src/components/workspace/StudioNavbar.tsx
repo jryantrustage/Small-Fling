@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
+import { SessionManagerPopover } from '../session/SessionManagerPopover';
 import type { OcrAndCorrectionScores } from '../../types/dag';
 import type { ProjectBundleGroup, ProjectData } from '../../types';
 
@@ -32,6 +33,9 @@ export interface StudioNavbarProps {
   onClickOcrConnector: () => void;
   onClickAnalyzerConnector: () => void;
   isCaptureLoopRunning: boolean;
+  isAnyPipelineRunning?: boolean;
+  runningGroupCodes?: string[];
+  onSessionSwitched?: (sessionId: string) => void;
   framesCount: number;
   liveAnalyzerScores: OcrAndCorrectionScores | null;
   headlessMode: boolean;
@@ -59,6 +63,9 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onClickOcrConnector,
   onClickAnalyzerConnector,
   isCaptureLoopRunning,
+  isAnyPipelineRunning = false,
+  runningGroupCodes = [],
+  onSessionSwitched,
   framesCount,
   liveAnalyzerScores,
   headlessMode,
@@ -117,6 +124,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           )}
           <Lock size={11} color={lockDeviceInput || disableDeviceFallback ? 'var(--color-warning)' : 'var(--text-muted)'} />
         </button>
+        <SessionManagerPopover apiBase={apiBase} onSessionSwitched={onSessionSwitched} />
       </div>
     </div>
 
@@ -208,10 +216,11 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
 
       <button
         type="button"
-        className={`primary-cta-pipeline-btn ${isCaptureLoopRunning ? 'stop' : 'run'}`}
+        className={`primary-cta-pipeline-btn ${isAnyPipelineRunning || isCaptureLoopRunning ? 'stop' : 'run'}`}
+        data-testid="primary-pipeline-cta-btn"
         title={
-          isCaptureLoopRunning
-            ? 'Stop continuous capture loop'
+          isAnyPipelineRunning || isCaptureLoopRunning
+            ? `Stop all running DAG groups${runningGroupCodes.length > 0 ? ` (${runningGroupCodes.join(', ')})` : ''}`
             : globalCurrentLine > 0
               ? `Auto-Resume capture loop at Line ${(globalCurrentLine + 1).toLocaleString()} (last line ${globalCurrentLine.toLocaleString()} + 1 on top)`
               : 'Start capture pipeline from Line 1'
@@ -219,7 +228,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
         onClick={onPrimaryPipelineAction}
       >
         <span>
-          {isCaptureLoopRunning
+          {isAnyPipelineRunning || isCaptureLoopRunning
             ? 'Stop'
             : globalCurrentLine > 0 && (globalTargetLines <= 0 || globalCurrentLine < globalTargetLines)
               ? `Resume (Ln ${globalCurrentLine + 1})`

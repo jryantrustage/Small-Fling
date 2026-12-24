@@ -12,7 +12,8 @@ from models import (
     DeviceProfileRequest, ApplyCharacteristicsRequest
 )
 from services import adb_service as adb
-from services.state import ws_manager, latest_telemetry, orchestration_state
+from services import state as state_mod
+from services.state import ws_manager
 
 router = APIRouter(tags=["device"])
 
@@ -65,7 +66,7 @@ async def apply_device_characteristics_endpoint(req: ApplyCharacteristicsRequest
         hid_config=req.hid_config
     )
     info = await adb.get_device_info()
-    await ws_manager.broadcast({"type": "device_selected", "data": info, "device_info": info, "orchestration": orchestration_state, "telemetry": latest_telemetry})
+    await ws_manager.broadcast({"type": "device_selected", "data": info, "device_info": info, "orchestration": state_mod.orchestration_state, "telemetry": state_mod.latest_telemetry})
     return res
 
 @router.post("/api/device/select")
@@ -168,11 +169,20 @@ async def select_device_api(req: DeviceSelectRequest):
 
     profile = adb.DEVICE_PROFILES[adb.current_device_model]
     lpp = profile["lines_per_page"]
-    orchestration_state["device_model"] = adb.current_device_model
-    orchestration_state["lines_per_page"] = lpp
-    if orchestration_state.get("page", 1) <= 1 and (orchestration_state.get("active_step") == "START_READY" or orchestration_state.get("status") == "IDLE"):
-        orchestration_state["bottom_line"] = lpp
-        orchestration_state["next_target_top"] = lpp + 1
+    state_mod.orchestration_state["device_model"] = adb.current_device_model
+    state_mod.orchestration_state["lines_per_page"] = lpp
+    if state_mod.orchestration_state.get("page", 1) <= 1 and (state_mod.orchestration_state.get("active_step") == "START_READY" or state_mod.orchestration_state.get("status") == "IDLE"):
+        state_mod.orchestration_state["bottom_line"] = lpp
+        state_mod.orchestration_state["next_target_top"] = lpp + 1
+    try:
+        from services.session_manager import get_current_session_id, session_manager
+        session_manager.update_session(
+            get_current_session_id(),
+            device_model=adb.current_device_model,
+            device_serial=active_ser or "",
+        )
+    except Exception:
+        pass
         
     info = await get_device_info()
     if active_ser:
@@ -180,8 +190,8 @@ async def select_device_api(req: DeviceSelectRequest):
         await adb.calibrate_display_dpi(adb.target_adb_serial)
         asyncio.create_task(adb.check_and_update_alignment(adb.target_adb_serial))
 
-    latest_telemetry["status_message"] = f"Dedicated to {info.get('active_model')} ({'ONLINE ✔' if active_ser else 'Awaiting Connection'})"
-    await ws_manager.broadcast({"type": "device_selected", "data": info, "device_info": info, "orchestration": orchestration_state, "telemetry": latest_telemetry})
+    state_mod.latest_telemetry["status_message"] = f"Dedicated to {info.get('active_model')} ({'ONLINE ✔' if active_ser else 'Awaiting Connection'})"
+    await ws_manager.broadcast({"type": "device_selected", "data": info, "device_info": info, "orchestration": state_mod.orchestration_state, "telemetry": state_mod.latest_telemetry})
     res_dict = dict(info)
     res_dict["device_info"] = info
     return res_dict
@@ -219,7 +229,7 @@ async def update_device_fallback_policy_api(req: DeviceFallbackPolicyRequest):
     adb.save_device_dedication_settings()
 
     info = await get_device_info()
-    await ws_manager.broadcast({"type": "device_selected", "data": info, "device_info": info, "orchestration": orchestration_state, "telemetry": latest_telemetry})
+    await ws_manager.broadcast({"type": "device_selected", "data": info, "device_info": info, "orchestration": state_mod.orchestration_state, "telemetry": state_mod.latest_telemetry})
     return {"status": "success", "device_info": info, **info}
 
 @router.get("/api/adb/devices")

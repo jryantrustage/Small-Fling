@@ -50,22 +50,31 @@ async def get_dismissed_alignment_items_api():
     return {"dismissed_items": list(state.dismissed_alignment_items)}
 @router.get("/api/telemetry")
 async def get_telemetry():
+    from services.session_manager import GROUP_ID_TO_CODE, get_current_session_id, run_in_session_thread, session_manager
     def _build_telemetry_json_sync() -> str:
+        sess = session_manager.get_current_session()
+        running_groups = sess.get_running_groups()
+        running_codes = [GROUP_ID_TO_CODE[g] for g in running_groups if g in GROUP_ID_TO_CODE]
         return state.fast_json_dumps_safe({
+            "session_id": get_current_session_id(),
             "telemetry": state.get_fresh_telemetry(),
             "token_stats": state.token_stats,
             "alignment": state.latest_alignment_status,
             "document_summary": state.get_document_metrics(),
             "loop_diagnosis": state.get_loop_diagnosis(),
             "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
+            "running_groups": running_groups,
+            "running_group_codes": running_codes,
+            "is_any_dag_running": sess.is_any_dag_running(),
         })
-    raw_json = await asyncio.to_thread(_build_telemetry_json_sync)
+    raw_json = await run_in_session_thread(_build_telemetry_json_sync)
     return Response(content=raw_json, media_type="application/json")
 @router.post("/api/telemetry")
 async def update_telemetry(p: TelemetryUpdateRequest):
     return await handle_telemetry_update(p)
 @router.get("/api/orchestrate")
 async def get_orchestration_state():
+    from services.session_manager import run_in_session_thread
     def _build_orch_json_sync() -> str:
         from services.device_monitor_service import evaluate_data_driven_progress
         return state.fast_json_dumps_safe({
@@ -75,14 +84,16 @@ async def get_orchestration_state():
             "monitor": evaluate_data_driven_progress(),
             "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
         })
-    raw_json = await asyncio.to_thread(_build_orch_json_sync)
+    raw_json = await run_in_session_thread(_build_orch_json_sync)
     return Response(content=raw_json, media_type="application/json")
 @router.post("/api/orchestrate")
 async def handle_orchestration_command(payload: OrchestrationRequest):
     return await handle_orchestrate_command(payload)
 @router.get("/api/dag/status")
 async def get_dag_status():
+    from services.session_manager import GROUP_ID_TO_CODE, get_current_session_id, run_in_session_thread, session_manager
     def _build_dag_status_json_sync() -> str:
+        sess = session_manager.get_current_session()
         proj = db.get_active_project()
         diag = state.get_loop_diagnosis()
         if proj:
@@ -95,8 +106,11 @@ async def get_dag_status():
         from services.adb_service import get_teams_pin_lockout_guard
         pin_guard = get_teams_pin_lockout_guard()
         fresh_tel = state.get_fresh_telemetry()
+        running_groups = sess.get_running_groups()
+        running_codes = [GROUP_ID_TO_CODE[g] for g in running_groups if g in GROUP_ID_TO_CODE]
         return state.fast_json_dumps_safe({
             "status": "success",
+            "session_id": get_current_session_id(),
             "dag": state.dag_state,
             "target_total_lines": target_tot,
             "current_top_line": state.latest_telemetry.get("current_top_line", 0),
@@ -116,8 +130,11 @@ async def get_dag_status():
             "capture_loop_running": bool(getattr(state, "capture_loop_running", False)),
             "p0_running": is_p0_group_running(),
             "auto_pipeline_running": is_full_pipeline_running(),
+            "running_groups": running_groups,
+            "running_group_codes": running_codes,
+            "is_any_dag_running": sess.is_any_dag_running(),
         })
-    raw_json = await asyncio.to_thread(_build_dag_status_json_sync)
+    raw_json = await run_in_session_thread(_build_dag_status_json_sync)
     return Response(content=raw_json, media_type="application/json")
 @router.get("/api/dag/file-markers/current")
 async def get_current_file_marker_status():
@@ -515,20 +532,23 @@ async def evaluate_dag_node_5_qualifiers(serial: Optional[str] = None):
 async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
     global capture_loop_task
     from services.dag_catalog_service import get_scope_config
+    from services.session_manager import DEFAULT_SESSION_ID, get_current_session_id, session_manager
     payload = payload or {}
     if "headless_mode" in payload:
         state.headless_mode = state.dag_state["headless_mode"] = bool(payload["headless_mode"])
     if getattr(state, "capture_loop_running", False):
         return {"status": "already_running", "message": "Capture loop is already running", "diagnosis": state.get_loop_diagnosis()}
+    sess = session_manager.get_current_session()
+    sess.clear_group_cancel("part_capture_alignment")
     resume_info = state.sync_resume_frontier_state(override_resume_top_line=payload.get("resume_from_line"))
     g3_cfg = get_scope_config("group", "part_capture_alignment")
     exec_mode = str(payload.get("execution_mode") or g3_cfg.get("execution_mode") or "decoupled_burst")
     state.capture_loop_running = True
     loop_pid = payload.get("project_id") or state.get_current_project_id()
     if exec_mode == "coupled_per_page":
-        capture_loop_task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial"), resume_from_line=payload.get("resume_from_line")))
+        task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial"), resume_from_line=payload.get("resume_from_line")))
     else:
-        capture_loop_task = asyncio.create_task(
+        task = asyncio.create_task(
             run_decoupled_continuous_part_worker(
                 serial=payload.get("serial"),
                 resume_from_line=payload.get("resume_from_line"),
@@ -536,32 +556,34 @@ async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
                 payload=payload,
             )
         )
-    state.register_project_task(capture_loop_task, label="capture_loop", project_id=loop_pid)
+    sess.capture_loop_task = task
+    sess.register_group_task("part_capture_alignment", task)
+    if get_current_session_id() == DEFAULT_SESSION_ID:
+        capture_loop_task = task
+    state.register_project_task(task, label="capture_loop", project_id=loop_pid)
     await state.ws_manager.broadcast({"type": "capture_loop_status", "running": True, "execution_mode": exec_mode, "dag": state.dag_state, "telemetry": state.latest_telemetry})
+    try:
+        await state.ws_manager.broadcast_all({"type": "sessions_updated", "sessions": session_manager.list_sessions()})
+    except Exception:
+        pass
     return {"status": "started", "execution_mode": exec_mode, "resume_top_line": resume_info.get("next_top_line", 1), "last_bottom_line": resume_info.get("last_bottom_line", 0), "message": f"Capture loop started ({exec_mode}) at Line {resume_info.get('next_top_line', 1)}", "diagnosis": state.get_loop_diagnosis()}
 @router.post("/api/dag/loop/stop")
 async def stop_dag_loop():
-    global capture_loop_task, _current_running_node_task, _current_running_node_id
-    cancel_full_pipeline_if_running()
-    if getattr(state, "capture_loop_running", False):
-        state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason="Stopped manually by user via Stop Loop button")
-    state.capture_loop_running = False
-    if capture_loop_task and not capture_loop_task.done():
-        capture_loop_task.cancel()
-    if _current_running_node_task and not _current_running_node_task.done():
-        _current_running_node_task.cancel()
-    _current_running_node_task = None
-    _current_running_node_id = None
-    for n_obj in state.dag_state.get("nodes", {}).values():
-        if isinstance(n_obj, dict) and (n_obj.get("is_active") or n_obj.get("status") == "active"):
-            n_obj["is_active"] = False
-            if n_obj.get("status") == "active":
-                n_obj["status"] = "aborted"
-                n_obj["error"] = n_obj.get("error") or "Stopped manually by user via Stop Loop button"
-    state.latest_telemetry["is_pacing"] = False
-    state.dag_state["current_active_node"] = None
-    await state.ws_manager.broadcast({"type": "capture_loop_status", "running": False, "dag": state.dag_state, "telemetry": state.latest_telemetry})
-    return {"status": "stopped", "message": "Capture loop stopped"}
+    res = await stop_all_dag_groups(reason="Stopped manually by user via Stop button")
+    return {"status": "stopped", "message": "All running DAG pipelines and capture loops stopped", **res}
+@router.post("/api/dag/stop-all")
+async def stop_all_dag_groups_endpoint(payload: Optional[Dict[str, Any]] = None):
+    payload = payload or {}
+    reason = str(payload.get("reason") or "All DAG groups stopped by user")
+    return await stop_all_dag_groups(reason=reason)
+@router.post("/api/dag/groups/{group_id}/stop")
+async def stop_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]] = None):
+    payload = payload or {}
+    reason = payload.get("reason")
+    try:
+        return await stop_dag_group(group_id, reason=str(reason) if reason else None)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
 @router.get("/api/dag/loop/status")
 @router.get("/api/dag/loop/diagnosis")
 async def get_dag_loop_status():
@@ -629,9 +651,14 @@ async def reset_dag_connectors():
     return {"status": "success", "edges": edges, "message": msg}
 @router.post("/api/dag/groups/{group_id}/run")
 async def run_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]] = None):
+    from services.session_manager import resolve_canonical_group, session_manager
     payload = payload or {}
     serial = payload.get("serial")
     gid_low = str(group_id or "").strip().lower()
+    sess = session_manager.get_current_session()
+    canon_gid = resolve_canonical_group(gid_low)
+    if canon_gid:
+        sess.clear_group_cancel(canon_gid)
     if gid_low in {"bundle_map_acquisition", "g1", "markdown_file_change", "bundle_detect", "file_change", "scan_folder", "dag_0", "group_0", "p0"}:
         from routers.dag_helpers import is_p0_group_running, launch_p0_group_background
         if is_p0_group_running():
@@ -654,13 +681,17 @@ async def run_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]
         )
         if bool(payload.get("async_run", False)):
             return launch_p0_group_background(**p0_kwargs)
+        sess.register_group_task("bundle_map_acquisition")
         return await execute_dag_group_markdown_file_change(**p0_kwargs)
     elif gid_low in {"part_initialization", "g2", "initialize", "init", "dag_1", "group_1", "p1"}:
+        sess.register_group_task("part_initialization")
         return await execute_dag_group_initialize(serial=serial, project_id=payload.get("project_id"), force_reset=bool(payload.get("force_reset", False)))
     elif gid_low in {"part_capture_alignment", "g3", "capture_entire_markdown", "capture", "dag_2", "group_2", "p2"}:
         if payload.get("single_cycle"):
+            sess.register_group_task("part_capture_alignment")
             return await execute_dag_group_capture_markdown(serial=serial)
         if payload.get("sync_decoupled"):
+            sess.register_group_task("part_capture_alignment")
             return await execute_dag_group_capture_alignment(
                 serial=serial,
                 project_id=payload.get("project_id"),
@@ -670,16 +701,21 @@ async def run_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]
             )
         return await start_dag_loop(payload)
     elif gid_low in {"position_navigation", "positioning", "dag_3", "group_3"}:
+        sess.register_group_task("part_capture_alignment")
         return await execute_dag_group_position_navigation(serial=serial, payload=payload)
     elif gid_low in {"part_ocr_reproduction", "g4", "ocr_reproduce", "batch_ocr"}:
+        sess.register_group_task("part_ocr_reproduction")
         return await execute_dag_group_ocr_reproduction(project_id=payload.get("project_id"), payload=payload)
     elif gid_low in {"verify_assemble", "verify", "assemble", "dag_4", "group_4"}:
+        sess.register_group_task("part_ocr_reproduction")
         if payload.get("decoupled_ocr"):
             return await execute_dag_group_ocr_reproduction(project_id=payload.get("project_id"), payload=payload)
         return await execute_dag_group_verify_assemble(serial=serial, payload=payload)
     elif gid_low in {"post_capture_analyzer", "g5", "analyzer", "post_capture", "dag_5", "group_5", "p3"}:
+        sess.register_group_task("post_capture_analyzer")
         return await execute_dag_group_post_capture_analyzer(project_id=payload.get("project_id"), payload=payload)
     elif gid_low in {"troubleshooting", "r", "troubleshoot", "troubleshoot_recovery", "recovery", "dag_t", "group_t"}:
+        sess.register_group_task("troubleshooting")
         return await execute_dag_group_troubleshooting(serial=serial, payload=payload)
     raise HTTPException(status_code=400, detail=f"Unknown DAG group: {group_id}")
 @router.get("/api/pipeline/mode")

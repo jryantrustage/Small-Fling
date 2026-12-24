@@ -87,6 +87,8 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
   const [isTransitioningNextPart, setIsTransitioningNextPart] = useState(false);
   const [isScanningFolderBundle, setIsScanningFolderBundle] = useState(false);
   const [isDagP0Active, setIsDagP0Active] = useState(false);
+  const [isAnyDagRunning, setIsAnyDagRunning] = useState(false);
+  const [runningDagGroupCodes, setRunningDagGroupCodes] = useState<string[]>([]);
   const [expandedBundleIds, setExpandedBundleIds] = useState<Set<string>>(new Set());
   const [expandedPartKeys, setExpandedPartKeys] = useState<Set<string>>(new Set());
   const [dagP0PartsByNum, setDagP0PartsByNum] = useState<Record<number, any>>({});
@@ -96,8 +98,10 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
 
   const isCreatingProjectRef = useRef(false);
   const activatePartAbortRef = useRef<AbortController | null>(null);
+  const manuallyCollapsedBundleIdsRef = useRef<Set<string>>(new Set());
+  const autoExpandedBundleIdsRef = useRef<Set<string>>(new Set());
   const manuallyCollapsedPartKeysRef = useRef<Set<string>>(new Set());
-  const lastP0ActiveRunRef = useRef(false);
+  const autoExpandedPartKeysRef = useRef<Set<string>>(new Set());
   const lastP0SummaryRefreshKeyRef = useRef('');
   const validationFetchTsRef = useRef<Record<string, number>>({});
   const pRef = useLatestRef(p);
@@ -107,6 +111,8 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     setIsAutoCreatingProject(false);
     setIsScanningFolderBundle(false);
     setIsDagP0Active(false);
+    setIsAnyDagRunning(false);
+    setRunningDagGroupCodes([]);
     pRef.current.setIsCaptureLoopRunning(false);
     pRef.current.setProjectInitProgress(null);
     pRef.current.setSequentialRescanStatus((prev) => ({ ...prev, is_running: false }));
@@ -131,8 +137,13 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
       cur.setMultipartState((prev) => ({
         ...prev,
         is_multipart: false,
+        bundle_id: undefined,
         folder_name: '',
         base_prefix: '',
+        map_file_name: '',
+        map_file: undefined,
+        map_files: [],
+        bundle_map_summary: undefined,
         current_part: undefined,
         total_parts: undefined,
         next_part_number: null,
@@ -327,11 +338,6 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
   ) => {
     const cur = pRef.current;
     setSelectedBundleMap(null);
-    if (bundleId && partNumber > 0) {
-      const targetPartKey = `bundle_${bundleId}_part_${partNumber}`;
-      manuallyCollapsedPartKeysRef.current.delete(targetPartKey);
-      setExpandedPartKeys((prev) => (prev.has(targetPartKey) ? prev : new Set(prev).add(targetPartKey)));
-    }
     activatePartAbortRef.current?.abort();
     const controller = new AbortController();
     activatePartAbortRef.current = controller;
@@ -764,7 +770,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
               ? `bundle_${String(d.base_prefix || d.folder_name || d.project.name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}`
               : ''
           );
-          if (bid) setExpandedBundleIds((prev) => new Set(prev).add(bid));
+          if (bid) autoExpandBundleOnce(bid);
         }
         const partsCount = d.predetermined_parts?.length || d.multipart_state?.predetermined_parts?.length || 0;
         const bt = d.bundle_totals || d.multipart_state?.bundle_totals || {};
@@ -814,19 +820,53 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     }
   }, [pRef]);
 
+  const handleStopAllPipelines = useCallback(async () => {
+    const cur = pRef.current;
+    try {
+      await Promise.allSettled([
+        api('/api/dag/stop-all', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ reason: 'Stopped all DAG groups from top-right Stop button' }),
+        }),
+        api('/api/ocr/cancel-rescan-all-frames', { method: 'POST' }),
+      ]);
+      resetTransientPipelineUiState();
+      cur.addTelemetryEvent('SYSTEM', 'Stopped all running DAG groups and pipelines');
+      await cur.fetchData();
+    } catch (e) {
+      console.error('Failed to stop all pipelines', e);
+    }
+  }, [pRef, resetTransientPipelineUiState]);
+
+  const autoExpandBundleOnce = useCallback((bundleId?: string | null) => {
+    const bid = String(bundleId || '').trim();
+    if (!bid) return;
+    if (manuallyCollapsedBundleIdsRef.current.has(bid) || autoExpandedBundleIdsRef.current.has(bid)) return;
+    autoExpandedBundleIdsRef.current.add(bid);
+    setExpandedBundleIds((prev) => (prev.has(bid) ? prev : new Set(prev).add(bid)));
+  }, []);
+
   // Sidebar expand / codescan index helpers
   const toggleBundleExpanded = useCallback((bundleId: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
+    autoExpandedBundleIdsRef.current.add(bundleId);
     setExpandedBundleIds((prev) => {
       const next = new Set(prev);
-      if (next.has(bundleId)) next.delete(bundleId);
-      else next.add(bundleId);
+      if (next.has(bundleId)) {
+        next.delete(bundleId);
+        manuallyCollapsedBundleIdsRef.current.add(bundleId);
+      } else {
+        next.add(bundleId);
+        manuallyCollapsedBundleIdsRef.current.delete(bundleId);
+      }
       return next;
     });
   }, []);
 
   const togglePartExpanded = useCallback((partKey: string, e?: React.MouseEvent) => {
     e?.stopPropagation();
+    autoExpandedPartKeysRef.current.add(partKey);
     setExpandedPartKeys((prev) => {
       const next = new Set(prev);
       if (next.has(partKey)) {
@@ -851,20 +891,21 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     if (candidateKeys.length === 0) return;
 
     if (resolvedBundleId) {
-      setExpandedBundleIds((prev) => (prev.has(resolvedBundleId) ? prev : new Set(prev).add(resolvedBundleId)));
+      autoExpandBundleOnce(resolvedBundleId);
     }
     setExpandedPartKeys((prev) => {
       let changed = false;
       const next = new Set(prev);
       for (const k of candidateKeys) {
-        if (!manuallyCollapsedPartKeysRef.current.has(k) && !next.has(k)) {
+        if (!manuallyCollapsedPartKeysRef.current.has(k) && !autoExpandedPartKeysRef.current.has(k) && !next.has(k)) {
+          autoExpandedPartKeysRef.current.add(k);
           next.add(k);
           changed = true;
         }
       }
       return changed ? next : prev;
     });
-  }, [pRef]);
+  }, [autoExpandBundleOnce, pRef]);
 
   const fetchBundleMapSummaries = useCallback(async () => {
     const data = await apiJson<any>('/api/projects/bundle-maps');
@@ -876,9 +917,6 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
   const syncAutoExpandFromDag = useCallback((dagObj: any) => {
     if (!dagObj || typeof dagObj !== 'object') return;
     const mfcStatus = dagObj?.groups?.markdown_file_change?.status;
-    const isP0Active = mfcStatus === 'active' || mfcStatus === 'running';
-    if (isP0Active && !lastP0ActiveRunRef.current) manuallyCollapsedPartKeysRef.current.clear();
-    lastP0ActiveRunRef.current = isP0Active;
 
     const pmsNode = dagObj?.nodes?.part_metadata_scan || {};
     const dsNode = dagObj?.nodes?.part_directory_structure || {};
@@ -942,7 +980,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
         lastP0SummaryRefreshKeyRef.current = refreshKey;
         void fetchBundleMapSummaries();
       }
-      setExpandedBundleIds((prev) => (prev.has(bmapSummary.bundle_id) ? prev : new Set(prev).add(bmapSummary.bundle_id)));
+      autoExpandBundleOnce(bmapSummary.bundle_id);
     }
 
     const cur = pRef.current;
@@ -955,9 +993,18 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
         autoExpandPartChevrons({ bundleId: selectedDsRow.bundle_id, partNumber: pno, projectId: selectedDsRow.project_id });
       }
     }
-  }, [autoExpandPartChevrons, fetchBundleMapSummaries, pRef]);
+  }, [autoExpandBundleOnce, autoExpandPartChevrons, fetchBundleMapSummaries, pRef]);
 
   const handleDagStatusChange = useCallback((status: DagStatusData) => {
+    let computedP0Active = Boolean(status?.p0_running);
+    let computedAnyActive = Boolean(
+      status?.is_any_dag_running ||
+        status?.capture_loop_running ||
+        status?.p0_running ||
+        status?.auto_pipeline_running ||
+        (Array.isArray(status?.running_groups) && status.running_groups.length > 0)
+    );
+    const derivedCodes = new Set<string>(Array.isArray(status?.running_group_codes) ? status.running_group_codes : []);
     if (status?.dag) {
       syncAutoExpandFromDag(status.dag);
       const mfcGrpSt = status.dag.groups?.markdown_file_change?.status;
@@ -965,8 +1012,31 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
         const n = (status.dag?.nodes as any)?.[id];
         return Boolean(n && (n.is_active || n.status === 'active' || n.status === 'running'));
       });
-      setIsDagP0Active(Boolean(mfcGrpSt === 'active' || mfcGrpSt === 'running' || p0NodeActive || status.p0_running));
+      computedP0Active = Boolean(mfcGrpSt === 'active' || mfcGrpSt === 'running' || p0NodeActive || status.p0_running);
+      if (computedP0Active) derivedCodes.add('G1');
+      const groupsObj = status.dag.groups || {};
+      for (const [gk, gv] of Object.entries(groupsObj)) {
+        if (gv && (gv.status === 'active' || gv.status === 'running')) {
+          computedAnyActive = true;
+          if (gk.includes('bundle_map') || gk === 'markdown_file_change') derivedCodes.add('G1');
+          else if (gk.includes('init')) derivedCodes.add('G2');
+          else if (gk.includes('capture')) derivedCodes.add('G3');
+          else if (gk.includes('ocr') || gk.includes('verify')) derivedCodes.add('G4');
+          else if (gk.includes('troubleshoot')) derivedCodes.add('R');
+          else if (gk.includes('analyzer')) derivedCodes.add('G5');
+        }
+      }
+      const nodesObj = status.dag.nodes || {};
+      for (const n of Object.values(nodesObj)) {
+        if (n && ((n as any).is_active || (n as any).status === 'active' || (n as any).status === 'running')) {
+          computedAnyActive = true;
+        }
+      }
     }
+    if (status?.capture_loop_running) derivedCodes.add('G3');
+    setIsDagP0Active(computedP0Active);
+    setIsAnyDagRunning(computedAnyActive || computedP0Active || derivedCodes.size > 0);
+    setRunningDagGroupCodes(Array.from(derivedCodes));
     if (typeof status?.auto_pipeline_running === 'boolean') {
       setIsAutoCreatingProject(status.auto_pipeline_running && !status.capture_loop_running);
     }
@@ -1064,8 +1134,11 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     isTransitioningNextPart,
     isScanningFolderBundle,
     isDagP0Active,
+    isAnyDagRunning,
+    runningDagGroupCodes,
     expandedBundleIds,
     setExpandedBundleIds,
+    autoExpandBundleOnce,
     expandedPartKeys,
     dagP0PartsByNum,
     setDagP0PartsByNum,
@@ -1091,6 +1164,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     handleTransitionNextPart,
     handlePredetermineFolderBundle,
     handleStartStopCaptureLoop,
+    handleStopAllPipelines,
     toggleBundleExpanded,
     togglePartExpanded,
     autoExpandPartChevrons,

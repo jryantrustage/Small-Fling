@@ -351,6 +351,19 @@ def init_db():
             ('prof_pixel_10', 'Pixel 10 Pro XL', 'Pixel 10 Pro XL (1080p @ 220 DPI)', 'pixel_10', 'Google', '', 220, 1920, 1080, 0, 24, 28, 4, 56, 28, 50, ?, 0, ?, ?);
             """, (default_hid_json, now, now, default_hid_json, now, now))
 
+        # Multi-session concurrency table
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            active_project_id TEXT DEFAULT '',
+            device_model TEXT DEFAULT 'pixel_8',
+            device_serial TEXT DEFAULT '',
+            created_at TEXT NOT NULL,
+            last_active_at TEXT NOT NULL
+        );
+        """)
+
         # Performance indexes for frequent /api/projects, /api/telemetry, and /api/dag/status counts
         c.execute("CREATE INDEX IF NOT EXISTS idx_frames_project_id ON frames(project_id);")
         c.execute("CREATE INDEX IF NOT EXISTS idx_document_lines_project_verified ON document_lines(project_id, is_verified);")
@@ -364,6 +377,65 @@ def init_db():
             ensure_dag_catalog_initialized(conn=conn)
         except Exception as _dag_sql_err:
             print(f"[db.init_db] DAG sql-scripts bootstrap note: {_dag_sql_err}")
+
+
+def upsert_session_row(
+    session_id: str,
+    name: str,
+    active_project_id: str = "",
+    device_model: str = "pixel_8",
+    device_serial: str = "",
+    created_at: Optional[str] = None,
+    last_active_at: Optional[str] = None,
+) -> None:
+    if not session_id:
+        return
+    now = datetime.now().isoformat()
+    with get_connection() as conn:
+        _execute_with_schema_retry(
+            conn,
+            """
+            INSERT INTO sessions (id, name, active_project_id, device_model, device_serial, created_at, last_active_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                active_project_id = excluded.active_project_id,
+                device_model = excluded.device_model,
+                device_serial = excluded.device_serial,
+                last_active_at = excluded.last_active_at;
+            """,
+            (
+                session_id,
+                name or session_id,
+                active_project_id or "",
+                device_model or "pixel_8",
+                device_serial or "",
+                created_at or now,
+                last_active_at or now,
+            ),
+        )
+        conn.commit()
+
+
+def list_session_rows() -> List[Dict[str, Any]]:
+    try:
+        rows = _execute("SELECT * FROM sessions ORDER BY created_at ASC;", fetchall=True)
+        return [dict(r) for r in rows]
+    except sqlite3.OperationalError:
+        return []
+
+
+def delete_session_row(session_id: str) -> bool:
+    if not session_id:
+        return False
+    try:
+        with get_connection() as conn:
+            c = conn.cursor()
+            c.execute("DELETE FROM sessions WHERE id = ?;", (session_id,))
+            conn.commit()
+            return c.rowcount > 0
+    except sqlite3.OperationalError:
+        return False
 
 def get_device_profiles() -> List[Dict[str, Any]]:
     rows = _execute("SELECT * FROM device_profiles ORDER BY is_active DESC, updated_at DESC;", fetchall=True)
@@ -639,7 +711,8 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
     d.update(b_meta)
     return d
 
-def get_active_project() -> Optional[Dict[str, Any]]:
+def get_active_project_raw_sqlite() -> Optional[Dict[str, Any]]:
+    """Returns the globally active project from SQLite regardless of session override."""
     with get_connection() as conn:
         c = conn.cursor()
         for clause in ("WHERE p.is_active = 1 LIMIT 1;", "ORDER BY p.created_at DESC LIMIT 1;"):
@@ -652,9 +725,53 @@ def get_active_project() -> Optional[Dict[str, Any]]:
                 return _normalize_project_row(row)
         return None
 
+
+def _get_current_session_override() -> Tuple[str, Optional[str]]:
+    try:
+        from services.session_manager import DEFAULT_SESSION_ID, get_current_session_id, session_manager
+        sid = get_current_session_id()
+        sess = session_manager.get_session(sid)
+        return sid, (sess.active_project_id if sess is not None else None)
+    except Exception:
+        return "default", None
+
+
+def get_active_project() -> Optional[Dict[str, Any]]:
+    sid, sess_pid = _get_current_session_override()
+    if sid != "default" and sess_pid:
+        proj = get_project(sess_pid)
+        if proj is not None:
+            proj["is_active"] = 1
+            return proj
+        # Stale project ID on session (e.g. deleted); clear and fall back cleanly
+        try:
+            from services.session_manager import session_manager
+            s = session_manager.get_session(sid)
+            if s is not None:
+                s.active_project_id = None
+        except Exception:
+            pass
+    proj = get_active_project_raw_sqlite()
+    if proj and sid != "default":
+        try:
+            from services.session_manager import session_manager
+            s = session_manager.get_session(sid)
+            if s is not None and s.active_project_id is None:
+                s.active_project_id = proj["id"]
+        except Exception:
+            pass
+    return proj
+
+
 def get_projects() -> List[Dict[str, Any]]:
     sql = f"{_PROJECT_WITH_COUNTS_SELECT} ORDER BY p.created_at DESC;"
-    return [_normalize_project_row(r) for r in _execute(sql, fetchall=True)]
+    items = [_normalize_project_row(r) for r in _execute(sql, fetchall=True)]
+    sid, sess_pid = _get_current_session_override()
+    if sid != "default" and sess_pid:
+        if any(p.get("id") == sess_pid for p in items):
+            for p in items:
+                p["is_active"] = 1 if p.get("id") == sess_pid else 0
+    return items
 
 def get_project(project_id: str) -> Optional[Dict[str, Any]]:
     sql = f"{_PROJECT_WITH_COUNTS_SELECT} WHERE p.id = ?;"
@@ -794,9 +911,13 @@ def create_project(
         stack_total_parts=stack_total_parts,
         category_folder=category_folder,
     )
+    sid, _ = _get_current_session_override()
     with get_connection() as conn:
         c = conn.cursor()
-        c.execute("UPDATE projects SET is_active = 0;")
+        has_any_active = bool(c.execute("SELECT 1 FROM projects WHERE is_active = 1 LIMIT 1;").fetchone())
+        should_set_global_active = (sid == "default") or (not has_any_active)
+        if should_set_global_active:
+            c.execute("UPDATE projects SET is_active = 0;")
         c.execute(
             """INSERT INTO projects (
                 id, name, description, target_total_lines, status, is_active, created_at, updated_at,
@@ -806,7 +927,7 @@ def create_project(
                 tech_stack_folder, stack_part_number, stack_total_parts, category_folder
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
             (
-                pid, name.strip(), description.strip(), target_total_lines, "active", 1, now, now,
+                pid, name.strip(), description.strip(), target_total_lines, "active", 1 if should_set_global_active else 0, now, now,
                 (device_model or "pixel_8").strip().lower(),
                 (device_name or "").strip(),
                 (device_serial or "").strip(),
@@ -835,7 +956,18 @@ def create_project(
         )
         c.execute("INSERT INTO project_telemetry VALUES (?, ?, ?, ?);", (pid, "{}", "{}", now))
         conn.commit()
-    return get_project(pid) or {}
+    try:
+        from services.session_manager import session_manager
+        sess = session_manager.get_session(sid)
+        if sess is not None:
+            sess.active_project_id = pid
+            session_manager._persist_session_metadata(sess)
+    except Exception:
+        pass
+    proj_out = get_project(pid) or {}
+    if proj_out:
+        proj_out["is_active"] = 1
+    return proj_out
 
 def update_project_device_settings(
     project_id: str,
@@ -1266,11 +1398,23 @@ def append_project_filename(project_id: str, filename: str) -> str:
     return new_desc
 
 def activate_project(project_id: str) -> bool:
+    sid, _ = _get_current_session_override()
     with get_connection() as conn:
         c = conn.cursor()
-        if not c.execute("SELECT id FROM projects WHERE id = ?;", (project_id,)).fetchone(): return False
-        c.execute("UPDATE projects SET is_active = 0;"); c.execute("UPDATE projects SET is_active = 1 WHERE id = ?;", (project_id,))
-        conn.commit(); return True
+        if not c.execute("SELECT id FROM projects WHERE id = ?;", (project_id,)).fetchone():
+            return False
+        if sid == "default":
+            c.execute("UPDATE projects SET is_active = 0;")
+            c.execute("UPDATE projects SET is_active = 1 WHERE id = ?;", (project_id,))
+            conn.commit()
+    try:
+        from services.session_manager import session_manager
+        sess = session_manager.get_or_create_session(sid, touch=False)
+        sess.active_project_id = project_id
+        session_manager._persist_session_metadata(sess)
+    except Exception:
+        pass
+    return True
 
 STORAGE_FRAMES_DIR = Path(__file__).parent / "storage" / "frames"
 THUMBNAILS_DIR = Path(__file__).parent / "data" / "thumbnails"
@@ -1368,6 +1512,11 @@ def delete_project(project_id: str) -> bool:
         conn.commit()
 
     _remove_frame_files(fns, project_id)
+    try:
+        from services.session_manager import session_manager
+        session_manager.clear_deleted_project_from_sessions(project_id)
+    except Exception:
+        pass
     return True
 
 def _purge_project_data(project_id: str, new_status: str) -> bool:

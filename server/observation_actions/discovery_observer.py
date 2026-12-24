@@ -134,9 +134,9 @@ class DynamicIssueDiscoveryObserver:
 
         # Broadcast live diagnosis to WebSocket subscribers
         if detected_issues:
-            from services.state import ws_manager, latest_telemetry
-            latest_telemetry["latest_observation_diagnosis"] = diagnosis_payload
-            await ws_manager.broadcast({
+            from services import state as _state
+            _state.latest_telemetry["latest_observation_diagnosis"] = diagnosis_payload
+            await _state.ws_manager.broadcast({
                 "type": "observation_diagnosis",
                 "diagnosis": diagnosis_payload
             })

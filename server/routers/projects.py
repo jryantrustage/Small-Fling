@@ -61,12 +61,18 @@ def _slim_project_for_list_api(proj: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _build_projects_json_cached_sync() -> str:
+    from services.session_manager import get_current_session_id, session_manager
+    sid = get_current_session_id()
+    sess = session_manager.get_session(sid)
+    sess_pid = sess.active_project_id if sess is not None else None
     try:
         db_p = Path(db.DB_PATH)
         st = db_p.stat() if db_p.exists() else None
         wal_p = Path(str(db_p) + "-wal")
         wst = wal_p.stat() if wal_p.exists() else None
         key = (
+            sid,
+            sess_pid,
             str(db_p),
             int(st.st_mtime_ns) if st else 0,
             int(st.st_size) if st else 0,
@@ -92,7 +98,8 @@ def _build_projects_json_cached_sync() -> str:
 
 @router.get("/api/projects")
 async def list_projects():
-    raw_json = await asyncio.to_thread(_build_projects_json_cached_sync)
+    from services.session_manager import run_in_session_thread
+    raw_json = await run_in_session_thread(_build_projects_json_cached_sync)
     return Response(content=raw_json, media_type="application/json")
 
 @router.get("/api/projects/bundle-maps")
@@ -174,7 +181,8 @@ async def reocr_bundle_map_endpoint(
 
 @router.get("/api/projects/active")
 async def get_active_project():
-    raw_json = await asyncio.to_thread(lambda: state.fast_json_dumps_safe(db.get_active_project()))
+    from services.session_manager import run_in_session_thread
+    raw_json = await run_in_session_thread(lambda: state.fast_json_dumps_safe(db.get_active_project()))
     return Response(content=raw_json, media_type="application/json")
 
 @router.post("/api/projects/active/reconcile-eof")
@@ -952,8 +960,30 @@ async def activate_project(project_id: str):
         clear_ocr_inspect_cache()
     except Exception:
         pass
-    state.load_persisted_state()
     proj = db.get_project(project_id)
+    # Prevent stale multipart/map summary from a DIFFERENT bundle bleeding into the newly activated project
+    try:
+        mp_cur = state.multipart_bundle_state or {}
+        mp_refs = [
+            mp_cur.get("bundle_id"),
+            mp_cur.get("base_prefix"),
+            mp_cur.get("map_file_name"),
+            (mp_cur.get("bundle_map_summary") or {}).get("bundle_id") if isinstance(mp_cur.get("bundle_map_summary"), dict) else None,
+            (mp_cur.get("bundle_map_summary") or {}).get("map_file_name") if isinstance(mp_cur.get("bundle_map_summary"), dict) else None,
+        ]
+        proj_ref = (proj or {}).get("bundle_id") or (proj or {}).get("bundle_name") or (proj or {}).get("name") or ""
+        non_empty_mp = [str(r) for r in mp_refs if r and str(r).strip()]
+        if non_empty_mp and proj_ref:
+            if not any(state._identifiers_match_same_bundle(r, proj_ref) for r in non_empty_mp):
+                state.reset_multipart_and_codescan_state(
+                    preserve_auto_chain=True,
+                    clear_alignment_filename=False,
+                    remove_manifest_png=False,
+                    persist_trace=False,
+                )
+    except Exception:
+        pass
+    state.load_persisted_state()
     frames_list = db.get_frames(project_id)
     from routers.frames_document import _doc_payload, _get_available_ocr_images
     doc_payload = _doc_payload()
@@ -978,6 +1008,14 @@ async def activate_project(project_id: str):
         "type": "document_updated",
         "data": doc_payload
     })
+    try:
+        from services.session_manager import session_manager
+        await state.ws_manager.broadcast_all({
+            "type": "sessions_updated",
+            "sessions": session_manager.list_sessions(),
+        })
+    except Exception:
+        pass
 
     return {
         "status": "success",
@@ -992,6 +1030,139 @@ async def activate_project(project_id: str):
         "multipart_state": state.multipart_bundle_state,
         "ocr_images": ocr_imgs
     }
+
+
+def _cleanup_deleted_bundle_artifacts(
+    *,
+    project_ids: set,
+    bundle_id: str = "",
+    bundle_refs: Optional[set] = None,
+    clean_bundle_level_files: bool = True,
+    clean_temp_dag_pngs: bool = False,
+) -> Dict[str, int]:
+    """
+    Removes all disk artifacts associated with deleted project(s) / bundle(s):
+      - `calib_end_<pid>.png`, `calib_home_<pid>.png`, and `storage/sandbox/<pid>/`
+      - When `clean_bundle_level_files` is True (whole bundle deleted or last part deleted):
+        - Matching `p0_map_<slug>_pg*.png` screenshots (ONLY for the deleted bundle stem!)
+        - Matching `bundle_maps/<bundle_id>_map.json` snapshot files
+        - Matching `storage/bundle_scan_timelines/<bundle_id>.json` timeline files
+    """
+    import shutil
+
+    removed = {"map_pngs": 0, "map_snapshots": 0, "sandboxes": 0, "timelines": 0, "temp_pngs": 0}
+    raw_refs = set(str(r).strip() for r in (bundle_refs or set()) if r and str(r).strip())
+    if bundle_id and str(bundle_id).strip():
+        raw_refs.add(str(bundle_id).strip())
+
+    # 1. Per-project calibration images & sandbox directories
+    for d_pid in project_ids:
+        if not d_pid:
+            continue
+        for calib_name in (f"calib_end_{d_pid}.png", f"calib_home_{d_pid}.png"):
+            calib_p = state.FRAMES_DIR / calib_name
+            if calib_p.exists():
+                try:
+                    calib_p.unlink()
+                    removed["temp_pngs"] += 1
+                except OSError:
+                    pass
+        for sbox_root in (config.STORAGE_DIR / "sandbox", Path(db.DB_PATH).parent.parent / "storage" / "sandbox", Path(db.DB_PATH).parent / "sandbox"):
+            sb_dir = sbox_root / str(d_pid)
+            if sb_dir.exists() and sb_dir.is_dir():
+                try:
+                    shutil.rmtree(sb_dir, ignore_errors=True)
+                    removed["sandboxes"] += 1
+                except Exception:
+                    pass
+
+    if clean_temp_dag_pngs:
+        for tmp_file in ("dag_node3_capture_temp.png", "dag_node1_end.png", "dag_node2_home.png"):
+            tmp_p = state.FRAMES_DIR / tmp_file
+            if tmp_p.exists():
+                try:
+                    tmp_p.unlink()
+                    removed["temp_pngs"] += 1
+                except OSError:
+                    pass
+
+    if not clean_bundle_level_files or not raw_refs:
+        return removed
+
+    def _matches_deleted_bundle_stem(cand: str) -> bool:
+        c = str(cand or "").strip()
+        if not c:
+            return False
+        for r in raw_refs:
+            if c.lower() == r.lower() or state._identifiers_match_same_bundle(c, r):
+                return True
+        return False
+
+    # 2. Bundle `_map.json` snapshot(s) in bundle_maps/
+    try:
+        from services.bundle_map_parser import get_bundle_maps_dir, invalidate_bundle_map_summaries_cache
+        bmaps_dir = get_bundle_maps_dir()
+        if bmaps_dir.exists():
+            if bundle_id:
+                exact_snap = bmaps_dir / f"{bundle_id}_map.json"
+                if exact_snap.exists():
+                    try:
+                        exact_snap.unlink()
+                        removed["map_snapshots"] += 1
+                    except OSError:
+                        pass
+            for snap_f in list(bmaps_dir.glob("*_map.json")):
+                stem_no_map = re.sub(r"_map$", "", snap_f.stem, flags=re.IGNORECASE)
+                if _matches_deleted_bundle_stem(stem_no_map):
+                    try:
+                        snap_f.unlink()
+                        removed["map_snapshots"] += 1
+                    except OSError:
+                        pass
+        invalidate_bundle_map_summaries_cache()
+    except Exception:
+        pass
+
+    # 3. Bundle `p0_map_<slug>_pg<N>.png` captures across frame directories (strictly matched to deleted bundle!)
+    pg_re = re.compile(r"^p0_map_(.+)_pg\d+\.png$", re.IGNORECASE)
+    cand_dirs = []
+    seen_dirs = set()
+    for d in (state.FRAMES_DIR, *getattr(db, "ALL_FRAMES_DIRS", [])):
+        if d and Path(d).exists():
+            key = str(Path(d).resolve()).lower()
+            if key not in seen_dirs:
+                seen_dirs.add(key)
+                cand_dirs.append(Path(d))
+    for fdir in cand_dirs:
+        try:
+            for p_f in list(fdir.glob("p0_map_*_pg*.png")):
+                m = pg_re.match(p_f.name)
+                if not m:
+                    continue
+                slug_clean = re.sub(r"_(?:map_)?md$", "", m.group(1), flags=re.IGNORECASE)
+                slug_clean = re.sub(r"_map$", "", slug_clean, flags=re.IGNORECASE)
+                if _matches_deleted_bundle_stem(slug_clean):
+                    try:
+                        p_f.unlink()
+                        removed["map_pngs"] += 1
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+    # 4. Bundle scan timeline JSON file(s)
+    safe_bid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", bundle_id) if bundle_id else ""
+    for tl_root in (config.STORAGE_DIR / "bundle_scan_timelines", Path(db.DB_PATH).parent.parent / "storage" / "bundle_scan_timelines"):
+        if tl_root.exists():
+            for tl_f in list(tl_root.glob("*.json")):
+                if (safe_bid and tl_f.stem.lower() == safe_bid.lower()) or _matches_deleted_bundle_stem(tl_f.stem):
+                    try:
+                        tl_f.unlink()
+                        removed["timelines"] += 1
+                    except OSError:
+                        pass
+
+    return removed
 
 def _reset_dag_and_runtime_after_project_delete(has_active_project: bool, stopped_processes: Dict[str, Any]) -> None:
     """Resets DAG, telemetry, and orchestration states cleanly after deleting project(s) and stopping background tasks."""
@@ -1130,40 +1301,31 @@ async def delete_project_bundle(bundle_id: str):
             state.mark_project_id_deleted(extra_p["id"])
 
     deleted_ids = db.delete_bundle_projects(bundle_id)
-    try:
-        from services.bundle_map_parser import get_bundle_maps_dir, invalidate_bundle_map_summaries_cache
-        snap_p = get_bundle_maps_dir() / f"{bundle_id}_map.json"
-        if snap_p.exists():
-            snap_p.unlink()
-        invalidate_bundle_map_summaries_cache()
-    except Exception:
-        pass
     from routers.frames_document import clear_ocr_inspect_cache, _doc_payload
     clear_ocr_inspect_cache()
 
-    for tmp_file in ["dag_node3_capture_temp.png", "dag_node1_end.png", "dag_node2_home.png"]:
-        tmp_p = state.FRAMES_DIR / tmp_file
-        if tmp_p.exists():
-            try:
-                tmp_p.unlink()
-            except Exception:
-                pass
-    for d_pid in (part_ids | set(deleted_ids)):
-        for calib_name in [f"calib_end_{d_pid}.png", f"calib_home_{d_pid}.png"]:
-            calib_p = state.FRAMES_DIR / calib_name
-            if calib_p.exists():
-                try:
-                    calib_p.unlink()
-                except Exception:
-                    pass
+    artifacts_cleaned = _cleanup_deleted_bundle_artifacts(
+        project_ids=part_ids | set(deleted_ids),
+        bundle_id=bundle_id,
+        bundle_refs=bundle_names_deleted,
+        clean_bundle_level_files=True,
+        clean_temp_dag_pngs=bool(was_current or stop_res.get("stopped_global")),
+    )
 
     mp_ref_now = (
         state.multipart_bundle_state.get("bundle_id")
         or state.multipart_bundle_state.get("base_prefix")
         or state.multipart_bundle_state.get("folder_name")
+        or state.multipart_bundle_state.get("map_file_name")
+        or ((state.multipart_bundle_state.get("bundle_map_summary") or {}).get("bundle_id") if isinstance(state.multipart_bundle_state.get("bundle_map_summary"), dict) else "")
         or ""
     )
-    if not db.get_active_project() or any(state._identifiers_match_same_bundle(dn, mp_ref_now) for dn in bundle_names_deleted if dn):
+    if (
+        was_current
+        or stop_res.get("stopped_any")
+        or not db.get_active_project()
+        or any(state._identifiers_match_same_bundle(dn, mp_ref_now) for dn in bundle_names_deleted if dn)
+    ):
         state.reset_multipart_and_codescan_state(
             preserve_auto_chain=True,
             clear_alignment_filename=True,
@@ -1231,6 +1393,7 @@ async def delete_project_bundle(bundle_id: str):
         "status": "success",
         "deleted_bundle_id": bundle_id,
         "deleted_project_ids": deleted_ids,
+        "artifacts_cleaned": artifacts_cleaned,
         "active_project": active_proj,
         "projects": all_projects,
         "multipart_state": state.multipart_bundle_state,
@@ -1286,36 +1449,36 @@ async def delete_project(project_id: str):
     from routers.frames_document import clear_ocr_inspect_cache
     clear_ocr_inspect_cache()
 
-    # Clean up any leftover temporary frame files so they do not bleed into other projects
-    for tmp_file in ["dag_node3_capture_temp.png", "dag_node1_end.png", "dag_node2_home.png"]:
-        tmp_p = state.FRAMES_DIR / tmp_file
-        if tmp_p.exists():
-            try:
-                tmp_p.unlink()
-            except Exception:
-                pass
-    for calib_name in [f"calib_end_{project_id}.png", f"calib_home_{project_id}.png"]:
-        calib_p = state.FRAMES_DIR / calib_name
-        if calib_p.exists():
-            try:
-                calib_p.unlink()
-            except Exception:
-                pass
-
     remaining_in_bundle = db.get_bundle_projects(deleted_bundle_id) if deleted_bundle_id else []
     if not remaining_in_bundle and (deleted_bundle_ref or deleted_bundle_id):
         state.mark_bundle_deleted([deleted_bundle_ref, deleted_bundle_id])
+
+    artifacts_cleaned = _cleanup_deleted_bundle_artifacts(
+        project_ids={project_id},
+        bundle_id=deleted_bundle_id,
+        bundle_refs={r for r in (deleted_bundle_ref, deleted_bundle_id) if r},
+        clean_bundle_level_files=bool(not remaining_in_bundle),
+        clean_temp_dag_pngs=bool(was_current or stop_res.get("stopped_global")),
+    )
+
     mp_ref_now = (
         state.multipart_bundle_state.get("bundle_id")
         or state.multipart_bundle_state.get("base_prefix")
         or state.multipart_bundle_state.get("folder_name")
+        or state.multipart_bundle_state.get("map_file_name")
+        or ((state.multipart_bundle_state.get("bundle_map_summary") or {}).get("bundle_id") if isinstance(state.multipart_bundle_state.get("bundle_map_summary"), dict) else "")
         or ""
     )
-    if not db.get_active_project() or (
-        not remaining_in_bundle
-        and deleted_bundle_ref
-        and mp_ref_now
-        and state._identifiers_match_same_bundle(deleted_bundle_ref, mp_ref_now)
+    if (
+        was_current
+        or stop_res.get("stopped_any")
+        or not db.get_active_project()
+        or (
+            not remaining_in_bundle
+            and deleted_bundle_ref
+            and mp_ref_now
+            and state._identifiers_match_same_bundle(deleted_bundle_ref, mp_ref_now)
+        )
     ):
         state.reset_multipart_and_codescan_state(
             preserve_auto_chain=True,
@@ -1389,6 +1552,7 @@ async def delete_project(project_id: str):
     return {
         "status": "success",
         "deleted_project_id": project_id,
+        "artifacts_cleaned": artifacts_cleaned,
         "active_project": active_proj,
         "projects": all_projects,
         "multipart_state": state.multipart_bundle_state,

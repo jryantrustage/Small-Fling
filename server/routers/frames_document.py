@@ -1158,36 +1158,72 @@ async def batch_delete_frames(req: Dict[str, Any]):
 
 @router.post("/api/frames/purge")
 async def purge_all_frames():
+    """
+    Purge ONLY the currently active project's captured frame PNGs, thumbnails,
+    and DB rows. Never deletes frame files or _map.md PNGs belonging to other projects.
+    """
+    pid = state.get_current_project_id()
+    project_filenames: set[str] = set()
+    if pid:
+        try:
+            for row in db.get_frames(pid, include_boxes=False):
+                fn = row.get("filename")
+                if fn:
+                    project_filenames.add(str(fn))
+                fid = row.get("frame_id")
+                if fid:
+                    project_filenames.add(fid if str(fid).endswith(".png") else f"{fid}.png")
+        except Exception:
+            pass
+    for fid, finfo in list(state.captured_frames.items()):
+        fproj = (finfo or {}).get("project_id")
+        if pid and fproj and fproj != pid:
+            continue
+        fn = (finfo or {}).get("filename")
+        if fn:
+            project_filenames.add(str(fn))
+        if fid:
+            project_filenames.add(fid if str(fid).endswith(".png") else f"{fid}.png")
+
+    # Count only this project's existing frame files across configured frame dirs before deletion
     purged_files = 0
-    try:
-        for f in state.FRAMES_DIR.glob("*"):
-            if f.is_file() and f.name != ".gitkeep":
-                try: f.unlink(missing_ok=True); purged_files += 1
-                except Exception: pass
-    except Exception as e:
-        print(f"Error purging frame files: {e}")
+    stems = {Path(fn).stem for fn in project_filenames if fn}
+    for fdir in _get_unique_frame_dirs():
+        for fn in project_filenames:
+            cand = fdir / fn
+            if cand.is_file():
+                try:
+                    cand.unlink(missing_ok=True)
+                    purged_files += 1
+                except Exception:
+                    pass
 
     try:
-        if THUMBNAILS_DIR.exists():
-            for tf in THUMBNAILS_DIR.glob("*"):
-                if tf.is_file() and tf.name != ".gitkeep":
+        # Remove only matching thumbnails / raw_capture variants for this project
+        if project_filenames or pid:
+            db._remove_frame_files(list(project_filenames), project_id=pid)
+        if THUMBNAILS_DIR.exists() and stems:
+            for tf in THUMBNAILS_DIR.iterdir():
+                if not tf.is_file() or tf.name == ".gitkeep":
+                    continue
+                if any(tf.name.startswith(f"{s}_") or tf.stem == s for s in stems):
                     try:
                         tf.unlink(missing_ok=True)
                     except Exception:
                         pass
         _get_cached_thumbnail_bytes.cache_clear()
-    except Exception:
-        pass
+    except Exception as e:
+        print(f"Error purging active project frame files: {e}")
 
-    pid = state.get_current_project_id()
-    if pid: db.clear_project_data(pid)
+    if pid:
+        db.clear_project_data(pid)
     state.captured_frames.clear()
     state.document_lines.clear()
     state.save_persisted_state()
 
     await state.ws_manager.broadcast({"type": "frames_purged", "purged_count": purged_files, "frames": []})
     await state.ws_manager.broadcast({"type": "document_updated", "data": {"total_lines": 0, "min_line": 0, "max_line": 0, "total_frames": 0, "issue_count": 0, "token_stats": state.token_stats, "lines": []}})
-    return {"status": "success", "purged_count": purged_files, "message": f"Successfully purged {purged_files} frame images."}
+    return {"status": "success", "purged_count": purged_files, "message": f"Successfully purged {purged_files} frame images for active project."}
 
 @router.get("/api/frames")
 async def get_frames(include_boxes: bool = Query(False, description="Include full bounding_boxes JSON per frame")):

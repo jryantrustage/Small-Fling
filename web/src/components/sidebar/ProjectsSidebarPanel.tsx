@@ -344,10 +344,18 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   const [selectedFileKey, setSelectedFileKey] = useState<string | null>(null);
 
   const resolveMapSummaryForBundle = (bundleId: string, bundleName: string): BundleMapSummary | undefined => {
-    if (bundleMapSummaries[bundleId]) return bundleMapSummaries[bundleId];
     const targetStem = normalizeBundleStemUI(bundleName || bundleId);
+    const mapFilenameMatchesBundle = (mfn?: string | null): boolean => {
+      if (!mfn || !targetStem) return true;
+      const mStem = normalizeBundleStemUI(String(mfn).replace(/\.(?:md|markdown|txt)$/i, '').replace(/[_\-\s]+map$/i, ''));
+      return !mStem || bundleStemsMatchUI(mStem, targetStem);
+    };
+    const exact = bundleMapSummaries[bundleId];
+    if (exact && mapFilenameMatchesBundle(exact.map_file_name)) return exact;
     return Object.values(bundleMapSummaries).find(
-      (s) => s.bundle_id === bundleId || bundleStemsMatchUI(normalizeBundleStemUI(s.bundle_name || s.bundle_id), targetStem)
+      (s) =>
+        (s.bundle_id === bundleId || bundleStemsMatchUI(normalizeBundleStemUI(s.bundle_name || s.bundle_id), targetStem)) &&
+        mapFilenameMatchesBundle(s.map_file_name)
     );
   };
 
@@ -456,8 +464,26 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
               predeterminedList.forEach((pt) => { if (pt.part_number) predByNumber.set(pt.part_number, pt); });
 
               const mapSummary = resolveMapSummaryForBundle(group.bundle_id, group.bundle_name);
-              const liveMapSummary = mpMatches ? multipartState.bundle_map_summary : undefined;
+              const groupStem = normalizeBundleStemUI(group.bundle_name || group.bundle_id);
+              const rawLiveMapSummary = mpMatches ? multipartState.bundle_map_summary : undefined;
+              const liveMapSummary = (() => {
+                if (!rawLiveMapSummary) return undefined;
+                const candStem = normalizeBundleStemUI(
+                  rawLiveMapSummary.bundle_name ||
+                    rawLiveMapSummary.bundle_id ||
+                    String(rawLiveMapSummary.map_file_name || '').replace(/\.(?:md|markdown|txt)$/i, '').replace(/[_\-\s]+map$/i, '')
+                );
+                if (candStem && groupStem && !bundleStemsMatchUI(candStem, groupStem)) return undefined;
+                return rawLiveMapSummary;
+              })();
               const liveTotals = mpMatches ? multipartState.bundle_totals : undefined;
+              const safeMultipartMapFileName = (() => {
+                if (!mpMatches || !multipartState.map_file_name) return '';
+                const mStem = normalizeBundleStemUI(
+                  String(multipartState.map_file_name).replace(/\.(?:md|markdown|txt)$/i, '').replace(/[_\-\s]+map$/i, '')
+                );
+                return !mStem || !groupStem || bundleStemsMatchUI(mStem, groupStem) ? multipartState.map_file_name : '';
+              })();
               const effectiveTotalParts = Math.max(expectedTotal, nextOverflowSlot, partByNumber.size, Number(liveMapSummary?.total_parts || mapSummary?.total_parts || 0));
               const allPartNums = Array.from(
                 new Set<number>([...partByNumber.keys(), ...predByNumber.keys(), ...Array.from({ length: effectiveTotalParts }, (_, i) => i + 1)])
@@ -494,9 +520,14 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
 
               const mapFileName = String(
                 liveMapSummary?.map_file_name ||
-                  (mpMatches ? multipartState.map_file_name : '') ||
+                  safeMultipartMapFileName ||
                   mapSummary?.map_file_name ||
-                  group.parts.find((p) => p.part_header?.map_file_name)?.part_header?.map_file_name ||
+                  group.parts.find((p) => {
+                    const mfn = p.part_header?.map_file_name;
+                    if (!mfn) return false;
+                    const mStem = normalizeBundleStemUI(String(mfn).replace(/\.(?:md|markdown|txt)$/i, '').replace(/[_\-\s]+map$/i, ''));
+                    return !mStem || !groupStem || bundleStemsMatchUI(mStem, groupStem);
+                  })?.part_header?.map_file_name ||
                   deriveDefaultMapFilename(group.bundle_name)
               );
               const mapSizeLabel = formatSizeKb(

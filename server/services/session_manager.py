@@ -1,0 +1,908 @@
+"""
+Multi-session concurrency manager for Small-Fling.
+
+Provides isolated per-session runtime state (active project, captured frames,
+document lines, DAG state, telemetry, multipart bundle state, running group
+tasks, cooperative cancellation events, and WebSocket connections) routed via
+Python `contextvars.ContextVar` so concurrent browser windows operate
+independently without clobbering each other's state, while single-session
+clients and legacy tests seamlessly share the `"default"` session.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import copy
+import re
+import threading
+import time
+import uuid
+from collections.abc import MutableMapping, MutableSequence
+from datetime import datetime
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+
+DEFAULT_SESSION_ID = "default"
+
+CURRENT_SESSION_ID: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "small_fling_session_id",
+    default=DEFAULT_SESSION_ID,
+)
+
+CANONICAL_GROUP_IDS: Tuple[str, ...] = (
+    "bundle_map_acquisition",
+    "part_initialization",
+    "part_capture_alignment",
+    "part_ocr_reproduction",
+    "troubleshooting",
+    "post_capture_analyzer",
+)
+
+GROUP_ID_TO_CODE: Dict[str, str] = {
+    "bundle_map_acquisition": "G1",
+    "part_initialization": "G2",
+    "part_capture_alignment": "G3",
+    "part_ocr_reproduction": "G4",
+    "troubleshooting": "R",
+    "post_capture_analyzer": "G5",
+}
+
+CODE_TO_GROUP_ID: Dict[str, str] = {v: k for k, v in GROUP_ID_TO_CODE.items()}
+
+GROUP_ALIAS_TO_CANONICAL: Dict[str, str] = {
+    # G1
+    "bundle_map_acquisition": "bundle_map_acquisition",
+    "g1": "bundle_map_acquisition",
+    "markdown_file_change": "bundle_map_acquisition",
+    "bundle_detect": "bundle_map_acquisition",
+    "file_change": "bundle_map_acquisition",
+    "scan_folder": "bundle_map_acquisition",
+    "dag_0": "bundle_map_acquisition",
+    "group_0": "bundle_map_acquisition",
+    "p0": "bundle_map_acquisition",
+    # G2
+    "part_initialization": "part_initialization",
+    "g2": "part_initialization",
+    "initialize": "part_initialization",
+    "init": "part_initialization",
+    "dag_1": "part_initialization",
+    "group_1": "part_initialization",
+    "p1": "part_initialization",
+    # G3
+    "part_capture_alignment": "part_capture_alignment",
+    "g3": "part_capture_alignment",
+    "capture_entire_markdown": "part_capture_alignment",
+    "capture": "part_capture_alignment",
+    "dag_2": "part_capture_alignment",
+    "group_2": "part_capture_alignment",
+    "p2": "part_capture_alignment",
+    "position_navigation": "part_capture_alignment",
+    "positioning": "part_capture_alignment",
+    "dag_3": "part_capture_alignment",
+    "group_3": "part_capture_alignment",
+    # G4
+    "part_ocr_reproduction": "part_ocr_reproduction",
+    "g4": "part_ocr_reproduction",
+    "ocr_reproduce": "part_ocr_reproduction",
+    "batch_ocr": "part_ocr_reproduction",
+    "verify_assemble": "part_ocr_reproduction",
+    "verify": "part_ocr_reproduction",
+    "assemble": "part_ocr_reproduction",
+    "dag_4": "part_ocr_reproduction",
+    "group_4": "part_ocr_reproduction",
+    # R
+    "troubleshooting": "troubleshooting",
+    "r": "troubleshooting",
+    "troubleshoot": "troubleshooting",
+    "troubleshoot_recovery": "troubleshooting",
+    "recovery": "troubleshooting",
+    "dag_t": "troubleshooting",
+    "group_t": "troubleshooting",
+    # G5
+    "post_capture_analyzer": "post_capture_analyzer",
+    "g5": "post_capture_analyzer",
+    "analyzer": "post_capture_analyzer",
+    "post_capture": "post_capture_analyzer",
+    "dag_5": "post_capture_analyzer",
+    "group_5": "post_capture_analyzer",
+    "p3": "post_capture_analyzer",
+}
+
+# Maps each canonical group to its keys inside `dag_state["groups"]`
+GROUP_TO_STATE_KEYS: Dict[str, Tuple[str, ...]] = {
+    "bundle_map_acquisition": ("bundle_map_acquisition", "markdown_file_change"),
+    "part_initialization": ("part_initialization", "initialize"),
+    "part_capture_alignment": ("part_capture_alignment", "capture_entire_markdown", "position_navigation"),
+    "part_ocr_reproduction": ("part_ocr_reproduction", "verify_assemble"),
+    "troubleshooting": ("troubleshooting",),
+    "post_capture_analyzer": ("post_capture_analyzer",),
+}
+
+# Maps each canonical group to the DAG node IDs that belong to it
+GROUP_TO_NODE_IDS: Dict[str, Tuple[str, ...]] = {
+    "bundle_map_acquisition": (
+        "markdown_file_change",
+        "part_metadata_scan",
+        "map_position_verify",
+        "part_directory_structure",
+        "part_codescan_index",
+    ),
+    "part_initialization": ("init_end", "reset_home"),
+    "part_capture_alignment": (
+        "frame_acquire",
+        "part_gutter_align",
+        "part_wrap_align",
+        "arrow_down",
+        "verification_trigger",
+    ),
+    "part_ocr_reproduction": (
+        "frame_ocr",
+        "ai_ocr_fallback",
+        "line_position_verify",
+        "file_marker_detect",
+        "document_assemble",
+    ),
+    "troubleshooting": ("troubleshoot_recovery",),
+    "post_capture_analyzer": (
+        "markdown_tag_parser",
+        "ast_compiler_validator",
+        "sandbox_ide",
+    ),
+}
+
+NODE_ID_TO_CANONICAL_GROUP: Dict[str, str] = {
+    nid: gid for gid, nids in GROUP_TO_NODE_IDS.items() for nid in nids
+}
+
+
+def resolve_canonical_group(group_id: Optional[str]) -> Optional[str]:
+    if not group_id:
+        return None
+    return GROUP_ALIAS_TO_CANONICAL.get(str(group_id).strip().lower())
+
+
+def sanitize_session_id(raw: Optional[str]) -> str:
+    if not raw:
+        return DEFAULT_SESSION_ID
+    cleaned = re.sub(r"[^a-zA-Z0-9_.\-]+", "_", str(raw).strip())[:64]
+    return cleaned or DEFAULT_SESSION_ID
+
+
+def get_current_session_id() -> str:
+    return CURRENT_SESSION_ID.get() or DEFAULT_SESSION_ID
+
+
+def set_current_session_id(session_id: Optional[str]) -> contextvars.Token:
+    return CURRENT_SESSION_ID.set(sanitize_session_id(session_id))
+
+
+def reset_current_session_id(token: contextvars.Token) -> None:
+    try:
+        CURRENT_SESSION_ID.reset(token)
+    except Exception:
+        pass
+
+
+async def run_in_session_thread(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Runs `func` in a worker thread while preserving the caller's ContextVar session."""
+    ctx = contextvars.copy_context()
+    return await asyncio.to_thread(ctx.run, func, *args, **kwargs)
+
+
+class _SessionProxyMixin:
+    """Marker base class so JSON encoders & sanitizers can unwrap session proxies cleanly."""
+
+    _attr_name: str = ""
+
+    def _unwrap(self) -> Any:
+        sess = session_manager.get_current_session()
+        return getattr(sess, self._attr_name)
+
+
+class _SessionDictProxy(_SessionProxyMixin, MutableMapping):
+    """Transparent MutableMapping proxy that delegates every read/write to the active session."""
+
+    def __init__(self, attr_name: str):
+        object.__setattr__(self, "_attr_name", attr_name)
+
+    def __getitem__(self, key: Any) -> Any:
+        return self._unwrap()[key]
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        self._unwrap()[key] = value
+
+    def __delitem__(self, key: Any) -> None:
+        del self._unwrap()[key]
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._unwrap())
+
+    def __len__(self) -> int:
+        return len(self._unwrap())
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._unwrap()
+
+    def __bool__(self) -> bool:
+        return bool(self._unwrap())
+
+    def __repr__(self) -> str:
+        return repr(self._unwrap())
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _SessionProxyMixin):
+            return self._unwrap() == other._unwrap()
+        return self._unwrap() == other
+
+    def copy(self) -> Dict[Any, Any]:
+        return self._unwrap().copy()
+
+    def clear(self) -> None:
+        self._unwrap().clear()
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        self._unwrap().update(*args, **kwargs)
+
+    def pop(self, *args: Any, **kwargs: Any) -> Any:
+        return self._unwrap().pop(*args, **kwargs)
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        return self._unwrap().setdefault(key, default)
+
+    def get(self, key: Any, default: Any = None) -> Any:
+        return self._unwrap().get(key, default)
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> Any:
+        return copy.deepcopy(self._unwrap(), memo)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._unwrap(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "_attr_name":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(self._unwrap(), name, value)
+
+
+class _SessionListProxy(_SessionProxyMixin, MutableSequence):
+    """Transparent MutableSequence proxy that delegates every read/write to the active session."""
+
+    def __init__(self, attr_name: str):
+        object.__setattr__(self, "_attr_name", attr_name)
+
+    def __getitem__(self, index: Any) -> Any:
+        return self._unwrap()[index]
+
+    def __setitem__(self, index: Any, value: Any) -> None:
+        self._unwrap()[index] = value
+
+    def __delitem__(self, index: Any) -> None:
+        del self._unwrap()[index]
+
+    def __len__(self) -> int:
+        return len(self._unwrap())
+
+    def insert(self, index: int, value: Any) -> None:
+        self._unwrap().insert(index, value)
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._unwrap())
+
+    def __bool__(self) -> bool:
+        return bool(self._unwrap())
+
+    def __repr__(self) -> str:
+        return repr(self._unwrap())
+
+    def __eq__(self, other: object) -> bool:
+        if isinstance(other, _SessionProxyMixin):
+            return self._unwrap() == other._unwrap()
+        return self._unwrap() == other
+
+    def copy(self) -> List[Any]:
+        return self._unwrap().copy()
+
+    def clear(self) -> None:
+        self._unwrap().clear()
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> Any:
+        return copy.deepcopy(self._unwrap(), memo)
+
+
+class SessionContext:
+    """Encapsulates all mutable runtime state for a single Small-Fling browser session."""
+
+    def __init__(
+        self,
+        session_id: str,
+        name: str,
+        containers: Dict[str, Any],
+        *,
+        active_project_id: Optional[str] = None,
+        device_model: str = "pixel_8",
+        device_serial: str = "",
+        created_at: Optional[str] = None,
+    ):
+        now_iso = created_at or datetime.now().isoformat()
+        self.session_id: str = session_id
+        self.name: str = name
+        self.created_at: str = now_iso
+        self.last_active_at: str = now_iso
+        self.active_project_id: Optional[str] = active_project_id
+        self.device_model: str = device_model or "pixel_8"
+        self.device_serial: str = device_serial or ""
+        self.terminated: bool = False
+        self.hydrated: bool = (session_id == DEFAULT_SESSION_ID)
+
+        # Runtime state containers bound to `services.state`
+        self.document_lines: Any = containers["document_lines"]
+        self.captured_frames: Any = containers["captured_frames"]
+        self.recapture_queue: List[Dict[str, Any]] = containers["recapture_queue"]
+        self.token_stats: Dict[str, Any] = containers["token_stats"]
+        self.latest_telemetry: Dict[str, Any] = containers["latest_telemetry"]
+        self.latest_alignment_status: Dict[str, Any] = containers["latest_alignment_status"]
+        self.orchestration_state: Dict[str, Any] = containers["orchestration_state"]
+        self.project_diagnostics_trace: Dict[str, Any] = containers["project_diagnostics_trace"]
+        self.dag_state: Dict[str, Any] = containers["dag_state"]
+        self.multipart_bundle_state: Dict[str, Any] = containers["multipart_bundle_state"]
+        self.headless_telemetry_session: Dict[str, Any] = containers["headless_telemetry_session"]
+        self.sequential_rescan_progress: Dict[str, Any] = containers["sequential_rescan_progress"]
+        self.analyzer_workspaces: Dict[str, Dict[str, Any]] = containers["analyzer_workspaces"]
+        self.active_project_background_tasks: Dict[Any, Dict[str, Any]] = containers["active_project_background_tasks"]
+
+        # Scalar session flags
+        self.capture_loop_running: bool = False
+        self.bundle_detect_running: bool = False
+        self.headless_mode: bool = False
+        self.is_sequential_rescan_running: bool = False
+        self.cancel_sequential_rescan: bool = False
+        self.serialized_lines_cache_key: Tuple[int, int] = (-1, -1)
+        self.serialized_lines_cache_val: List[Dict[str, Any]] = []
+
+        # Per-session DAG group task registry + cooperative cancellation events & monotonic generation counters
+        self.running_group_tasks: Dict[str, asyncio.Task] = {}
+        self.group_cancel_events: Dict[str, threading.Event] = {
+            gid: threading.Event() for gid in CANONICAL_GROUP_IDS
+        }
+        self.global_cancel_event: threading.Event = threading.Event()
+        self.group_cancel_gen: Dict[str, int] = {gid: 0 for gid in CANONICAL_GROUP_IDS}
+        self.global_cancel_gen: int = 0
+
+        # Per-session pipeline/loop task handles (mirrored with module globals for "default")
+        self._p0_locks: Dict[int, asyncio.Lock] = {}
+        self._fp_locks: Dict[int, asyncio.Lock] = {}
+        self.p0_running_task: Optional[asyncio.Task] = None
+        self.p0_active_task: Optional[asyncio.Task] = None
+        self.p0_cancel_requested: bool = False
+        self.full_pipeline_task: Optional[asyncio.Task] = None
+        self.full_pipeline_active_task: Optional[asyncio.Task] = None
+        self.full_pipeline_cancel_requested: bool = False
+        self.full_pipeline_context: Dict[str, Any] = {}
+        self.active_device_switch_task: Optional[asyncio.Task] = None
+        self.inflight_p3_analyzer_tasks: Dict[str, asyncio.Task] = {}
+        self.capture_loop_task: Optional[asyncio.Task] = None
+        self.current_running_node_task: Optional[asyncio.Task] = None
+        self.current_running_node_id: Optional[str] = None
+        self.part_switch_seq: int = 0
+
+        # Active WebSockets attached to this session
+        self.ws_connections: List[Any] = []
+
+    def touch(self) -> None:
+        self.last_active_at = datetime.now().isoformat()
+
+    def get_p0_lock(self) -> asyncio.Lock:
+        try:
+            loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = 0
+        lock = self._p0_locks.get(loop_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._p0_locks[loop_id] = lock
+        return lock
+
+    def get_full_pipeline_lock(self) -> asyncio.Lock:
+        try:
+            loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = 0
+        lock = self._fp_locks.get(loop_id)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._fp_locks[loop_id] = lock
+        return lock
+
+    def get_group_cancel_event(self, group_id: str) -> threading.Event:
+        cid = resolve_canonical_group(group_id) or str(group_id).strip().lower()
+        ev = self.group_cancel_events.get(cid)
+        if ev is None:
+            ev = threading.Event()
+            self.group_cancel_events[cid] = ev
+        return ev
+
+    def get_cancel_generation(self, group_id: Optional[str] = None) -> Tuple[int, int]:
+        """Snapshots (global_gen, group_gen) at task start so subsequent stop/delete signals cancel only in-flight work."""
+        cid = resolve_canonical_group(group_id) if group_id else None
+        g_gen = self.group_cancel_gen.get(cid, 0) if cid else 0
+        return (self.global_cancel_gen, g_gen)
+
+    def was_cancelled_since(self, start_gen: Tuple[int, int], group_id: Optional[str] = None) -> bool:
+        if self.terminated:
+            return True
+        if self.global_cancel_gen > start_gen[0]:
+            return True
+        if group_id:
+            cid = resolve_canonical_group(group_id) or str(group_id).strip().lower()
+            if self.group_cancel_gen.get(cid, 0) > start_gen[1]:
+                return True
+        return False
+
+    def clear_group_cancel(self, group_id: str) -> None:
+        cid = resolve_canonical_group(group_id) or str(group_id).strip().lower()
+        self.global_cancel_event.clear()
+        self.get_group_cancel_event(cid).clear()
+        if cid == "bundle_map_acquisition":
+            self.p0_cancel_requested = False
+
+    def signal_group_cancel(self, group_id: str) -> None:
+        cid = resolve_canonical_group(group_id) or str(group_id).strip().lower()
+        self.group_cancel_gen[cid] = self.group_cancel_gen.get(cid, 0) + 1
+        self.get_group_cancel_event(cid).set()
+        if cid == "bundle_map_acquisition":
+            self.p0_cancel_requested = True
+            self.bundle_detect_running = False
+        elif cid == "part_capture_alignment":
+            self.capture_loop_running = False
+        elif cid == "part_ocr_reproduction":
+            self.cancel_sequential_rescan = True
+
+    def signal_all_cancel(self) -> None:
+        self.global_cancel_gen += 1
+        self.global_cancel_event.set()
+        for cid, ev in self.group_cancel_events.items():
+            self.group_cancel_gen[cid] = self.group_cancel_gen.get(cid, 0) + 1
+            ev.set()
+        self.p0_cancel_requested = True
+        self.full_pipeline_cancel_requested = True
+        self.capture_loop_running = False
+        self.bundle_detect_running = False
+        self.cancel_sequential_rescan = True
+
+    def clear_all_cancel(self) -> None:
+        self.global_cancel_event.clear()
+        for ev in self.group_cancel_events.values():
+            ev.clear()
+        self.p0_cancel_requested = False
+        self.full_pipeline_cancel_requested = False
+
+    def is_cancelled(self, group_id: Optional[str] = None) -> bool:
+        if self.terminated or self.global_cancel_event.is_set():
+            return True
+        if group_id:
+            cid = resolve_canonical_group(group_id) or str(group_id).strip().lower()
+            if self.get_group_cancel_event(cid).is_set():
+                return True
+            if cid == "bundle_map_acquisition" and self.p0_cancel_requested:
+                return True
+        return False
+
+    def register_group_task(self, group_id: str, task: Optional[asyncio.Task] = None) -> Optional[asyncio.Task]:
+        cid = resolve_canonical_group(group_id) or str(group_id).strip().lower()
+        if task is None:
+            try:
+                task = asyncio.current_task()
+            except RuntimeError:
+                return None
+        if task is None or task.done():
+            return task
+        self.running_group_tasks[cid] = task
+
+        def _cleanup(done_t: asyncio.Task) -> None:
+            if self.running_group_tasks.get(cid) is done_t:
+                self.running_group_tasks.pop(cid, None)
+
+        try:
+            task.add_done_callback(_cleanup)
+        except Exception:
+            pass
+        return task
+
+    def get_running_groups(self) -> List[str]:
+        """Returns sorted canonical IDs of all DAG groups currently running in this session."""
+        active: List[str] = []
+
+        def _add(cid: str) -> None:
+            if cid in CANONICAL_GROUP_IDS and cid not in active:
+                active.append(cid)
+
+        # 1. Explicit live asyncio Tasks registered per group
+        for gid, task in list(self.running_group_tasks.items()):
+            if task is not None and not task.done():
+                cid = resolve_canonical_group(gid)
+                if cid:
+                    _add(cid)
+            else:
+                self.running_group_tasks.pop(gid, None)
+
+        # 2. Explicit pipeline task handles
+        if (
+            self.bundle_detect_running
+            or (self.p0_running_task is not None and not self.p0_running_task.done())
+            or (self.p0_active_task is not None and not self.p0_active_task.done())
+            or any(lk.locked() for lk in self._p0_locks.values())
+        ):
+            _add("bundle_map_acquisition")
+
+        if self.capture_loop_running or (self.capture_loop_task is not None and not self.capture_loop_task.done()):
+            _add("part_capture_alignment")
+
+        if self.is_sequential_rescan_running:
+            _add("part_ocr_reproduction")
+
+        if any(t is not None and not t.done() for t in self.inflight_p3_analyzer_tasks.values()):
+            _add("post_capture_analyzer")
+
+        # 3. Active DAG group/node state flags
+        groups_map = self.dag_state.get("groups") if isinstance(self.dag_state, dict) else {}
+        if isinstance(groups_map, dict):
+            for cid, keys in GROUP_TO_STATE_KEYS.items():
+                for gk in keys:
+                    gobj = groups_map.get(gk)
+                    if isinstance(gobj, dict) and str(gobj.get("status") or "").lower() in ("active", "running"):
+                        _add(cid)
+
+        nodes_map = self.dag_state.get("nodes") if isinstance(self.dag_state, dict) else {}
+        if isinstance(nodes_map, dict):
+            for nid, nobj in nodes_map.items():
+                if isinstance(nobj, dict) and (
+                    nobj.get("is_active") or str(nobj.get("status") or "").lower() in ("active", "running")
+                ):
+                    cid = NODE_ID_TO_CANONICAL_GROUP.get(nid)
+                    if cid:
+                        _add(cid)
+
+        cur_active_node = self.dag_state.get("current_active_node") if isinstance(self.dag_state, dict) else None
+        if cur_active_node:
+            cid = NODE_ID_TO_CANONICAL_GROUP.get(str(cur_active_node))
+            if cid:
+                _add(cid)
+
+        # 4. Also check `active_project_background_tasks` labels
+        for t_bg, meta in list(self.active_project_background_tasks.items()):
+            if t_bg is None or t_bg.done():
+                continue
+            lbl = str((meta or {}).get("label") or "").lower()
+            if "dag0" in lbl or "markdown_file_change" in lbl or "bundle_map" in lbl:
+                _add("bundle_map_acquisition")
+            elif "initialize" in lbl or "calibration" in lbl:
+                _add("part_initialization")
+            elif "capture_loop" in lbl or "capture_alignment" in lbl or "decoupled" in lbl:
+                _add("part_capture_alignment")
+            elif "ocr" in lbl or "rescan" in lbl:
+                _add("part_ocr_reproduction")
+            elif "troubleshoot" in lbl or "recovery" in lbl:
+                _add("troubleshooting")
+            elif "analyzer" in lbl:
+                _add("post_capture_analyzer")
+            elif lbl.startswith("dag_node:"):
+                nid = lbl.split(":", 1)[1]
+                cid = NODE_ID_TO_CANONICAL_GROUP.get(nid)
+                if cid:
+                    _add(cid)
+
+        return [cid for cid in CANONICAL_GROUP_IDS if cid in active]
+
+    def is_full_pipeline_active(self) -> bool:
+        return bool(
+            (self.full_pipeline_task is not None and not self.full_pipeline_task.done())
+            or (self.full_pipeline_active_task is not None and not self.full_pipeline_active_task.done())
+            or any(lk.locked() for lk in self._fp_locks.values())
+        )
+
+    def is_any_dag_running(self) -> bool:
+        return bool(self.get_running_groups() or self.is_full_pipeline_active())
+
+    def to_summary_dict(self, current_session_id: Optional[str] = None) -> Dict[str, Any]:
+        import db as _db
+
+        running = self.get_running_groups()
+        running_codes = [GROUP_ID_TO_CODE[g] for g in running if g in GROUP_ID_TO_CODE]
+        proj_name = ""
+        proj_id = self.active_project_id
+        try:
+            proj = _db.get_project(proj_id) if proj_id else None
+            if not proj and self.session_id == DEFAULT_SESSION_ID:
+                proj = _db.get_active_project_raw_sqlite()
+            if proj:
+                proj_id = proj.get("id")
+                proj_name = str(proj.get("name") or "")
+        except Exception:
+            pass
+
+        cur_node = self.dag_state.get("current_active_node") if isinstance(self.dag_state, dict) else None
+        phase = self.latest_telemetry.get("phase") if isinstance(self.latest_telemetry, dict) else "IDLE"
+        status_msg = self.latest_telemetry.get("status_message") if isinstance(self.latest_telemetry, dict) else ""
+        return {
+            "session_id": self.session_id,
+            "name": self.name,
+            "is_default": self.session_id == DEFAULT_SESSION_ID,
+            "is_current": (self.session_id == current_session_id) if current_session_id else False,
+            "created_at": self.created_at,
+            "last_active_at": self.last_active_at,
+            "active_project_id": proj_id,
+            "active_project_name": proj_name,
+            "device_model": self.device_model,
+            "device_serial": self.device_serial,
+            "ws_connections": len(self.ws_connections),
+            "running_groups": running,
+            "running_group_codes": running_codes,
+            "is_any_dag_running": bool(running or self.is_full_pipeline_active()),
+            "capture_loop_running": bool(self.capture_loop_running),
+            "p0_running": "bundle_map_acquisition" in running,
+            "auto_pipeline_running": self.is_full_pipeline_active(),
+            "active_node": cur_node,
+            "phase": phase,
+            "status_message": status_msg,
+            "frame_count": len(self.captured_frames) if self.captured_frames is not None else 0,
+            "line_count": len(self.document_lines) if self.document_lines is not None else 0,
+        }
+
+
+class SessionManager:
+    """Thread-safe manager of all active Small-Fling SessionContext instances."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._sessions: Dict[str, SessionContext] = {}
+        self._container_factory: Optional[Callable[[], Dict[str, Any]]] = None
+        self._device_locks: Dict[Tuple[int, str], asyncio.Lock] = {}
+        self._session_counter: int = 1
+
+    def register_default_session(
+        self,
+        default_containers: Dict[str, Any],
+        container_factory: Callable[[], Dict[str, Any]],
+    ) -> SessionContext:
+        with self._lock:
+            self._container_factory = container_factory
+            if DEFAULT_SESSION_ID not in self._sessions:
+                ctx = SessionContext(
+                    session_id=DEFAULT_SESSION_ID,
+                    name="Primary Session",
+                    containers=default_containers,
+                )
+                self._sessions[DEFAULT_SESSION_ID] = ctx
+            return self._sessions[DEFAULT_SESSION_ID]
+
+    def _make_fresh_containers(self) -> Dict[str, Any]:
+        if self._container_factory is not None:
+            return self._container_factory()
+        return {
+            "document_lines": {},
+            "captured_frames": {},
+            "recapture_queue": [],
+            "token_stats": {
+                "total_prompt_tokens": 0,
+                "total_candidates_tokens": 0,
+                "total_tokens": 0,
+                "total_api_calls": 0,
+                "estimated_cost_usd": 0.0,
+                "mobile_tokens": {"prompt_tokens": 0, "candidates_tokens": 0, "total_tokens": 0},
+            },
+            "latest_telemetry": {},
+            "latest_alignment_status": {},
+            "orchestration_state": {"status": "IDLE", "active_step": "START_READY"},
+            "project_diagnostics_trace": {},
+            "dag_state": {"nodes": {}, "groups": {}, "edges": [], "current_active_node": None},
+            "multipart_bundle_state": {"auto_chain_enabled": True},
+            "headless_telemetry_session": {"is_active": False, "status": "IDLE"},
+            "sequential_rescan_progress": {"is_running": False},
+            "analyzer_workspaces": {},
+            "active_project_background_tasks": {},
+        }
+
+    def get_session(self, session_id: Optional[str] = None) -> Optional[SessionContext]:
+        sid = sanitize_session_id(session_id or get_current_session_id())
+        with self._lock:
+            return self._sessions.get(sid)
+
+    def get_or_create_session(
+        self,
+        session_id: Optional[str] = None,
+        *,
+        name: Optional[str] = None,
+        active_project_id: Optional[str] = None,
+        device_model: Optional[str] = None,
+        device_serial: Optional[str] = None,
+        touch: bool = True,
+    ) -> SessionContext:
+        sid = sanitize_session_id(session_id or get_current_session_id())
+        created = False
+        with self._lock:
+            ctx = self._sessions.get(sid)
+            if ctx is None or ctx.terminated:
+                if sid == DEFAULT_SESSION_ID:
+                    label = name or "Primary Session"
+                else:
+                    self._session_counter += 1
+                    label = (name or "").strip() or f"Session {self._session_counter}"
+                containers = self._make_fresh_containers()
+                eff_pid = active_project_id
+                if eff_pid is None and sid != DEFAULT_SESSION_ID:
+                    try:
+                        import db as _db
+                        raw_p = _db.get_active_project_raw_sqlite()
+                        if raw_p:
+                            eff_pid = raw_p.get("id")
+                    except Exception:
+                        pass
+                ctx = SessionContext(
+                    session_id=sid,
+                    name=label,
+                    containers=containers,
+                    active_project_id=eff_pid,
+                    device_model=device_model or "pixel_8",
+                    device_serial=device_serial or "",
+                )
+                self._sessions[sid] = ctx
+                created = True
+            elif touch:
+                ctx.touch()
+
+        if created:
+            self._persist_session_metadata(ctx)
+            if sid != DEFAULT_SESSION_ID and not ctx.hydrated:
+                self._hydrate_session_from_db(ctx)
+        return ctx
+
+    def _hydrate_session_from_db(self, ctx: SessionContext) -> None:
+        """Loads persisted frames/lines for a newly spawned session's active project without touching other sessions."""
+        ctx.hydrated = True
+        tok = set_current_session_id(ctx.session_id)
+        try:
+            from services import state as _state
+            _state.load_persisted_state()
+        except Exception:
+            pass
+        finally:
+            reset_current_session_id(tok)
+
+    def _persist_session_metadata(self, ctx: SessionContext) -> None:
+        try:
+            import db as _db
+            _db.upsert_session_row(
+                session_id=ctx.session_id,
+                name=ctx.name,
+                active_project_id=ctx.active_project_id or "",
+                device_model=ctx.device_model,
+                device_serial=ctx.device_serial,
+                created_at=ctx.created_at,
+                last_active_at=ctx.last_active_at,
+            )
+        except Exception:
+            pass
+
+    def get_current_session(self) -> SessionContext:
+        sid = get_current_session_id()
+        with self._lock:
+            ctx = self._sessions.get(sid)
+            if ctx is not None and not ctx.terminated:
+                return ctx
+        return self.get_or_create_session(sid, touch=False)
+
+    def create_new_session(
+        self,
+        *,
+        name: Optional[str] = None,
+        active_project_id: Optional[str] = None,
+        device_model: Optional[str] = None,
+        device_serial: Optional[str] = None,
+    ) -> SessionContext:
+        sid = f"sess_{uuid.uuid4().hex[:10]}"
+        return self.get_or_create_session(
+            sid,
+            name=name,
+            active_project_id=active_project_id,
+            device_model=device_model,
+            device_serial=device_serial,
+            touch=True,
+        )
+
+    def update_session(
+        self,
+        session_id: str,
+        *,
+        name: Optional[str] = None,
+        active_project_id: Optional[str] = None,
+        device_model: Optional[str] = None,
+        device_serial: Optional[str] = None,
+    ) -> Optional[SessionContext]:
+        sid = sanitize_session_id(session_id)
+        with self._lock:
+            ctx = self._sessions.get(sid)
+            if ctx is None or ctx.terminated:
+                return None
+            if name is not None and name.strip():
+                ctx.name = name.strip()[:80]
+            if active_project_id is not None:
+                ctx.active_project_id = active_project_id.strip() or None
+            if device_model is not None and device_model.strip():
+                ctx.device_model = device_model.strip().lower()
+            if device_serial is not None:
+                ctx.device_serial = device_serial.strip()
+            ctx.touch()
+        self._persist_session_metadata(ctx)
+        if active_project_id is not None:
+            self._hydrate_session_from_db(ctx)
+        return ctx
+
+    def remove_session(self, session_id: str) -> bool:
+        sid = sanitize_session_id(session_id)
+        with self._lock:
+            ctx = self._sessions.get(sid)
+            if ctx is None:
+                return False
+            ctx.terminated = True
+            ctx.signal_all_cancel()
+            if sid != DEFAULT_SESSION_ID:
+                self._sessions.pop(sid, None)
+            else:
+                # Primary session resets to clean idle state rather than disappearing completely
+                ctx.terminated = False
+                ctx.clear_all_cancel()
+        try:
+            import db as _db
+            if sid != DEFAULT_SESSION_ID:
+                _db.delete_session_row(sid)
+        except Exception:
+            pass
+        return True
+
+    def list_sessions(self, current_session_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        eff_cur = sanitize_session_id(current_session_id or get_current_session_id())
+        with self._lock:
+            # Ensure default session is always present
+            if DEFAULT_SESSION_ID not in self._sessions:
+                self.get_or_create_session(DEFAULT_SESSION_ID, touch=False)
+            items = [
+                ctx.to_summary_dict(current_session_id=eff_cur)
+                for ctx in list(self._sessions.values())
+                if not ctx.terminated
+            ]
+        items.sort(key=lambda s: (0 if s["is_default"] else 1, s.get("created_at") or ""))
+        return items
+
+    def clear_deleted_project_from_sessions(self, project_id: str) -> None:
+        if not project_id:
+            return
+        with self._lock:
+            for ctx in self._sessions.values():
+                if ctx.active_project_id == project_id:
+                    ctx.active_project_id = None
+
+    def get_device_lock(self, serial: Optional[str]) -> asyncio.Lock:
+        """Per-device asyncio lock so concurrent sessions on distinct devices run in parallel."""
+        key_serial = (serial or "default_device").strip() or "default_device"
+        try:
+            loop_id = id(asyncio.get_running_loop())
+        except RuntimeError:
+            loop_id = 0
+        key = (loop_id, key_serial)
+        with self._lock:
+            lock = self._device_locks.get(key)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._device_locks[key] = lock
+            return lock
+
+    def is_current_cancelled(self, group_id: Optional[str] = None) -> bool:
+        try:
+            ctx = self.get_current_session()
+            return ctx.is_cancelled(group_id)
+        except Exception:
+            return False
+
+
+session_manager = SessionManager()

@@ -1,10 +1,11 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
-  Play, Check, AlertTriangle, RotateCw, Sliders, Zap, Lock, Unlock,
+  Play, Square, Check, AlertTriangle, RotateCw, Sliders, Zap, Lock, Unlock,
   ChevronRight, ChevronDown, ChevronUp, Sparkles, X, Activity, GitCompare, Network,
   ShieldAlert, ShieldCheck, Wrench, Smartphone, Monitor, Clock, CheckCircle2, XCircle, Circle,
   FileText, Layers, Camera, FileJson
 } from 'lucide-react';
+import { SESSION_CHANGED_EVENT } from './utils/sessionClient';
 import type { ProjectData, CodescanIndexEntry } from './types';
 import { normalizeChipStatus, resolveEntryChipStatus, formatBytesUltraCompact } from './components/sidebar/PartCodescanFilesList';
 import type {
@@ -142,6 +143,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   const [groupFilter, setGroupFilter] = useState<GroupScopeFilter>('all');
   const [runningNodeId, setRunningNodeId] = useState<string | null>(null);
   const [runningPhase, setRunningPhase] = useState<number | string | null>(null);
+  const [stoppingPhase, setStoppingPhase] = useState<PipelineGroupCode | null>(null);
   const [togglingEdgeKey, setTogglingEdgeKey] = useState<string | null>(null);
   const [nodeActionFeedback, setNodeActionFeedback] = useState<string>('');
   const [universalConfigNode, setUniversalConfigNode] = useState<NodeMeta | null>(null);
@@ -223,9 +225,10 @@ export const FlowDag: React.FC<FlowDagProps> = ({
 
   useEffect(() => {
     const onDagStateReset = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ dag?: any }>)?.detail;
+      const detail = (ev as CustomEvent<{ dag?: any; running_groups?: string[]; is_any_dag_running?: boolean }>)?.detail;
       setRunningNodeId(null);
       setRunningPhase(null);
+      setStoppingPhase(null);
       setShowInitProgressGuardModal(false);
       if (detail?.dag) {
         setDagStatus((prev) => {
@@ -236,6 +239,9 @@ export const FlowDag: React.FC<FlowDagProps> = ({
             capture_loop_running: false,
             p0_running: false,
             auto_pipeline_running: false,
+            running_groups: Array.isArray(detail.running_groups) ? detail.running_groups : [],
+            running_group_codes: [],
+            is_any_dag_running: Boolean(detail.is_any_dag_running),
           };
           onDagStatusChangeRef.current?.(next);
           return next;
@@ -243,8 +249,19 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       }
       fetchDagStatus();
     };
+    const onSessionChanged = () => {
+      setRunningNodeId(null);
+      setRunningPhase(null);
+      setStoppingPhase(null);
+      setPopoverNodeId(null);
+      fetchDagStatus();
+    };
     window.addEventListener('small-fling:dag-state-reset', onDagStateReset);
-    return () => window.removeEventListener('small-fling:dag-state-reset', onDagStateReset);
+    window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
+    return () => {
+      window.removeEventListener('small-fling:dag-state-reset', onDagStateReset);
+      window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
+    };
   }, [fetchDagStatus]);
 
   // Close init-progress-guard-modal on Escape
@@ -443,6 +460,26 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       return;
     }
     await executePhaseRequest(groupCode, false);
+  };
+
+  // Stop a specific running pipeline group (G1..G5 or R Recovery)
+  const handleStopPhase = async (groupCode: PipelineGroupCode) => {
+    setStoppingPhase(groupCode);
+    const groupName = GROUP_CODE_TO_ID[groupCode];
+    try {
+      await fetch(`${apiBase}/api/dag/groups/${encodeURIComponent(groupName)}/stop`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: `Stopped ${groupCode} from DAG ribbon` }),
+      });
+      if (runningPhase === groupCode) setRunningPhase(null);
+      await fetchDagStatus();
+      onRefresh?.();
+    } catch (e) {
+      console.error(`[FlowDag] Failed to stop group ${groupCode}:`, e);
+    } finally {
+      setStoppingPhase(null);
+    }
   };
 
   // Toggle connector gate between any two DAG nodes
@@ -799,6 +836,23 @@ export const FlowDag: React.FC<FlowDagProps> = ({
     onOpenAnalyzerSurface?.('diff');
   };
 
+  const isGroupRunning = (groupCode: PipelineGroupCode): boolean => {
+    const groupId = GROUP_CODE_TO_ID[groupCode];
+    if (runningPhase === groupCode) return true;
+    if (Array.isArray(dagStatus?.running_group_codes) && dagStatus.running_group_codes.includes(groupCode)) return true;
+    if (Array.isArray(dagStatus?.running_groups) && dagStatus.running_groups.includes(groupId)) return true;
+    if (groupCode === 'G1' && (isG1Active || Boolean(dagStatus?.p0_running))) return true;
+    if (groupCode === 'G3' && Boolean(dagStatus?.capture_loop_running)) return true;
+    if (groupCode === 'R' && isTroubleshootActive) return true;
+    const grpObj = dagStatus?.dag?.groups?.[groupId];
+    if (grpObj && (grpObj.status === 'active' || grpObj.status === 'running')) return true;
+    const stepsForGroup = RIBBON_STEPS.filter((s) => s.groupCode === groupCode);
+    return stepsForGroup.some((s) => {
+      const st = getStepStatus(s.id);
+      return runningNodeId === s.id || st.isRunning || st.isActive;
+    });
+  };
+
   const renderPhaseGroup = (
     groupCode: Exclude<PipelineGroupCode, 'R'>,
     phaseTitle: string,
@@ -806,6 +860,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   ) => {
     const steps = RIBBON_STEPS.filter((s) => s.groupCode === groupCode);
     const groupId = GROUP_CODE_TO_ID[groupCode];
+    const groupRunning = isGroupRunning(groupCode);
     const isAnalyzerReady = groupCode === 'G5' && (isProjectCompleted || Boolean(phase3Scores));
     const legacyPhaseClass =
       groupCode === 'G1' ? 'dag-phase-0' : groupCode === 'G2' ? 'dag-phase-1' : groupCode === 'G3' || groupCode === 'G4' ? 'dag-phase-2' : 'dag-phase-3';
@@ -915,20 +970,33 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           >
             <Sliders size={8} />
           </button>
-          <button
-            type="button"
-            className="dag-phase-run-btn"
-            data-testid={`dag-group-run-btn-${groupCode}`}
-            onClick={() => handleRunPhase(groupCode)}
-            disabled={runningPhase === groupCode || (groupCode === 'G1' && isG1Active)}
-            title={
-              groupCode === 'G3' && frontierBottomLine > 0
-                ? `Auto-Resume G3 Fast Capture at Line ${autoResumeTopLine.toLocaleString()}`
-                : `Run all nodes in ${phaseTitle}`
-            }
-          >
-            {runningPhase === groupCode ? <RotateCw size={8} className="spin" /> : <Play size={8} />}
-          </button>
+          {groupRunning ? (
+            <button
+              type="button"
+              className="dag-phase-stop-btn"
+              data-testid={`dag-group-stop-btn-${groupCode}`}
+              onClick={() => void handleStopPhase(groupCode)}
+              disabled={stoppingPhase === groupCode}
+              title={`Stop ${phaseTitle}`}
+              aria-label={`Stop ${phaseTitle}`}
+            >
+              {stoppingPhase === groupCode ? <RotateCw size={8} className="spin" /> : <Square size={8} fill="currentColor" />}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="dag-phase-run-btn"
+              data-testid={`dag-group-run-btn-${groupCode}`}
+              onClick={() => handleRunPhase(groupCode)}
+              title={
+                groupCode === 'G3' && frontierBottomLine > 0
+                  ? `Auto-Resume G3 Fast Capture at Line ${autoResumeTopLine.toLocaleString()}`
+                  : `Run all nodes in ${phaseTitle}`
+              }
+            >
+              <Play size={8} />
+            </button>
+          )}
         </div>
         <div className="dag-ribbon-steps-row compact">
           {steps.map((step, idx) => {
@@ -1050,15 +1118,29 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           >
             <Sliders size={8} />
           </button>
-          <button
-            type="button"
-            className="dag-phase-run-btn"
-            onClick={() => handleRunPhase('R')}
-            disabled={isTroubleshootActive}
-            title="Run Auth & Surface Recovery Detour (R)"
-          >
-            {isTroubleshootActive ? <RotateCw size={8} className="spin" /> : <Wrench size={8} />}
-          </button>
+          {isGroupRunning('R') ? (
+            <button
+              type="button"
+              className="dag-phase-stop-btn"
+              data-testid="dag-group-stop-btn-R"
+              onClick={() => void handleStopPhase('R')}
+              disabled={stoppingPhase === 'R'}
+              title="Stop Auth & Surface Recovery Detour (R)"
+              aria-label="Stop Recovery Detour"
+            >
+              {stoppingPhase === 'R' ? <RotateCw size={8} className="spin" /> : <Square size={8} fill="currentColor" />}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="dag-phase-run-btn"
+              data-testid="dag-group-run-btn-R"
+              onClick={() => handleRunPhase('R')}
+              title="Run Auth & Surface Recovery Detour (R)"
+            >
+              <Wrench size={8} />
+            </button>
+          )}
         </div>
         <div className="dag-ribbon-steps-row compact">
           <button

@@ -43,6 +43,8 @@ def _register_numpy_encoders():
 _register_numpy_encoders()
 
 def sanitize_for_json(obj: Any) -> Any:
+    if hasattr(obj, "_unwrap") and callable(getattr(obj, "_unwrap")):
+        obj = obj._unwrap()
     if isinstance(obj, dict):
         return {str(k): sanitize_for_json(v) for k, v in obj.items()}
     elif isinstance(obj, (list, tuple, set, frozenset)):
@@ -78,6 +80,8 @@ def sanitize_for_json(obj: Any) -> Any:
 
 class NumpySafeJSONEncoder(json.JSONEncoder):
     def default(self, obj):
+        if hasattr(obj, "_unwrap") and callable(getattr(obj, "_unwrap")):
+            return obj._unwrap()
         if isinstance(obj, (np.bool_, getattr(np, 'bool', np.bool_))):
             return bool(obj)
         if isinstance(obj, np.integer):
@@ -113,6 +117,8 @@ def fast_json_dumps_safe(obj: Any) -> str:
     FastAPI's slow main-thread `jsonable_encoder` on multi-MB DAG/project payloads).
     Handles concurrent dict mutation retries and non-finite float sanitization.
     """
+    if hasattr(obj, "_unwrap") and callable(getattr(obj, "_unwrap")):
+        obj = obj._unwrap()
     last_err: Optional[Exception] = None
     for _ in range(3):
         try:
@@ -159,6 +165,8 @@ def build_ws_dag_snapshot(dag: Dict[str, Any]) -> Dict[str, Any]:
     multi-hundred-KB static/index blobs (served on demand via REST `/api/dag/status` and
     `/api/dag/catalog`) so WS frames stay well under asyncio's 64 KB transport high-water mark.
     """
+    if hasattr(dag, "_unwrap") and callable(getattr(dag, "_unwrap")):
+        dag = dag._unwrap()
     if not isinstance(dag, dict):
         return dag
     out: Dict[str, Any] = {}
@@ -199,17 +207,43 @@ class WebSocketManager:
 
     def __init__(self, send_timeout_s: float = DEFAULT_SEND_TIMEOUT_S):
         self.active: List[WebSocket] = []
+        self._ws_session: Dict[Any, str] = {}
         self.send_timeout_s: float = float(send_timeout_s)
         self.evicted_stalled_count: int = 0
 
-    async def connect(self, ws: WebSocket):
+    def _resolve_session_id(self, session_id: Optional[str] = None) -> str:
+        try:
+            from services.session_manager import get_current_session_id, sanitize_session_id
+            return sanitize_session_id(session_id or get_current_session_id())
+        except Exception:
+            return session_id or "default"
+
+    async def connect(self, ws: WebSocket, session_id: Optional[str] = None):
         await ws.accept()
+        sid = self._resolve_session_id(session_id)
         if ws not in self.active:
             self.active.append(ws)
+        self._ws_session[ws] = sid
+        try:
+            from services.session_manager import session_manager
+            ctx = session_manager.get_or_create_session(sid, touch=True)
+            if ws not in ctx.ws_connections:
+                ctx.ws_connections.append(ws)
+        except Exception:
+            pass
 
     def disconnect(self, ws: WebSocket):
         if ws in self.active:
             self.active.remove(ws)
+        sid = self._ws_session.pop(ws, None)
+        if sid:
+            try:
+                from services.session_manager import session_manager
+                ctx = session_manager.get_session(sid)
+                if ctx is not None and ws in ctx.ws_connections:
+                    ctx.ws_connections.remove(ws)
+            except Exception:
+                pass
 
     def _abort_ws_transport(self, ws: Any) -> bool:
         """
@@ -243,7 +277,7 @@ class WebSocketManager:
             )
 
     def _prepare_message(self, message: Any) -> Any:
-        if isinstance(message, dict) and isinstance(message.get("dag"), dict):
+        if isinstance(message, dict) and (isinstance(message.get("dag"), dict) or hasattr(message.get("dag"), "_unwrap")):
             slimmed = dict(message)
             slimmed["dag"] = build_ws_dag_snapshot(message["dag"])
             return slimmed
@@ -259,8 +293,18 @@ class WebSocketManager:
         except Exception as exc:
             self._evict_and_abort(ws, reason=f"send_text error: {type(exc).__name__}")
 
-    async def broadcast(self, message: Any):
+    async def broadcast(self, message: Any, session_id: Optional[str] = None, all_sessions: bool = False):
         if not self.active:
+            return
+        if all_sessions:
+            targets = list(self.active)
+        else:
+            target_sid = self._resolve_session_id(session_id)
+            targets = [
+                ws for ws in list(self.active)
+                if self._ws_session.get(ws, "default") == target_sid
+            ]
+        if not targets:
             return
         try:
             if isinstance(message, str):
@@ -271,17 +315,38 @@ class WebSocketManager:
         except Exception as e:
             print(f"[WebSocketManager] broadcast serialization error: {e}")
             return
-        targets = list(self.active)
-        if not targets:
-            return
         if len(targets) == 1:
             await self._send_to_client(targets[0], payload)
             return
         await asyncio.gather(*(self._send_to_client(ws, payload) for ws in targets))
 
+    async def broadcast_all(self, message: Any):
+        await self.broadcast(message, all_sessions=True)
+
+    async def close_session(self, session_id: str, reason: str = "Session terminated"):
+        target_sid = self._resolve_session_id(session_id)
+        targets = [ws for ws in list(self.active) if self._ws_session.get(ws) == target_sid]
+        if not targets:
+            return
+        try:
+            term_payload = json.dumps({"type": "session_terminated", "session_id": target_sid, "reason": reason})
+            await asyncio.gather(*(self._send_to_client(ws, term_payload) for ws in targets), return_exceptions=True)
+        except Exception:
+            pass
+
+        async def _close_one(ws: WebSocket):
+            self.disconnect(ws)
+            try:
+                await asyncio.wait_for(ws.close(code=1000, reason=reason), timeout=1.0)
+            except Exception:
+                self._abort_ws_transport(ws)
+
+        await asyncio.gather(*(_close_one(ws) for ws in targets), return_exceptions=True)
+
     async def close_all(self):
         targets = list(self.active)
         self.active.clear()
+        self._ws_session.clear()
 
         async def _close_one(ws: WebSocket):
             try:
@@ -340,8 +405,9 @@ class MasterLine(str):
     def _notify_dirty(self):
         self._cached_serialized = None
         ln = self.meta.get("line_number")
-        if ln is not None and isinstance(document_lines, MasterDocumentLines):
-            document_lines.mark_dirty(int(ln))
+        _doc_target = document_lines._unwrap() if hasattr(document_lines, "_unwrap") else document_lines
+        if ln is not None and isinstance(_doc_target, MasterDocumentLines):
+            _doc_target.mark_dirty(int(ln))
 
     def get(self, key, default=None):
         if key == "text": return self.meta.get("text", str(self))
@@ -1124,18 +1190,21 @@ bundle_detect_running: bool = False
 
 _deleted_bundle_stems: set = set()
 _deleted_bundle_parts: set = set()
+_deleted_bundle_timestamps: Dict[str, float] = {}
 
 
 def mark_bundle_deleted(identifiers: Any) -> None:
-    """Marks one or more bundle identifiers as explicitly deleted so passive monitor polling cannot resurrect them."""
+    """Marks one or more bundle identifiers as explicitly deleted so passive monitor polling or in-flight scans cannot resurrect them."""
     if isinstance(identifiers, (str, bytes)):
         items = [identifiers]
     else:
         items = list(identifiers or [])
+    now_m = time.monotonic()
     for ident in items:
         stem = _canonical_bundle_stem(ident)
         if stem:
             _deleted_bundle_stems.add(stem)
+            _deleted_bundle_timestamps[stem] = now_m
 
 
 def mark_bundle_part_deleted(bundle_ref: Any, part_number: Optional[int]) -> None:
@@ -1146,23 +1215,47 @@ def mark_bundle_part_deleted(bundle_ref: Any, part_number: Optional[int]) -> Non
         _deleted_bundle_parts.add((stem, pnum))
 
 
-def clear_deleted_bundle_suppression(bundle_ref: Any = None, part_number: Optional[int] = None) -> None:
-    """Clears deleted-bundle suppression on explicit user action (create, import, Bundle Detect, activate-part)."""
+def was_bundle_deleted_since(bundle_ref: Any, since_monotonic: float) -> bool:
+    """Returns True if `bundle_ref` was deleted AFTER `since_monotonic` (prevents in-flight G1 tasks from resurrecting a deleted bundle)."""
+    stem = _canonical_bundle_stem(bundle_ref)
+    if not stem:
+        return False
+    for del_stem, ts in list(_deleted_bundle_timestamps.items()):
+        if ts >= since_monotonic and (del_stem == stem or _identifiers_match_same_bundle(del_stem, stem)):
+            return True
+    return False
+
+
+def clear_deleted_bundle_suppression(
+    bundle_ref: Any = None,
+    part_number: Optional[int] = None,
+    run_started_at: Optional[float] = None,
+) -> bool:
+    """
+    Clears deleted-bundle suppression on explicit user action (create, import, Bundle Detect, activate-part).
+    If `run_started_at` is provided and the bundle was deleted AFTER that timestamp, refuses to clear suppression
+    and returns False so an unwinding background scan cannot resurrect a deleted bundle.
+    """
     if bundle_ref is None:
         _deleted_bundle_stems.clear()
         _deleted_bundle_parts.clear()
-        return
+        _deleted_bundle_timestamps.clear()
+        return True
+    if run_started_at is not None and was_bundle_deleted_since(bundle_ref, run_started_at):
+        return False
     stem = _canonical_bundle_stem(bundle_ref)
     if not stem:
-        return
+        return True
     for existing in list(_deleted_bundle_stems):
         if existing == stem or _identifiers_match_same_bundle(existing, stem):
             _deleted_bundle_stems.discard(existing)
+            _deleted_bundle_timestamps.pop(existing, None)
     pnum = int(part_number or 0)
     for existing_stem, existing_part in list(_deleted_bundle_parts):
         if existing_stem == stem or _identifiers_match_same_bundle(existing_stem, stem):
             if pnum <= 0 or existing_part == pnum:
                 _deleted_bundle_parts.discard((existing_stem, existing_part))
+    return True
 
 
 def is_bundle_deleted_suppressed(bundle_ref: Any, part_number: Optional[int] = None) -> bool:
@@ -1208,6 +1301,7 @@ def reset_multipart_and_codescan_state(
         "map_file": None,
         "map_files": [],
         "bundle_map_schema": None,
+        "bundle_map_summary": None,
         "current_part": None,
         "total_parts": None,
         "next_part_number": None,
@@ -1224,7 +1318,7 @@ def reset_multipart_and_codescan_state(
         "updated_at": datetime.now().isoformat(),
     })
 
-    if clear_alignment_filename and isinstance(latest_alignment_status, dict):
+    if clear_alignment_filename:
         latest_alignment_status.update({
             "file_name": "",
             "is_multipart": False,
@@ -1253,6 +1347,15 @@ def reset_multipart_and_codescan_state(
         cap_tel["codescan_ends_count"] = 0
         cap_tel["active_codescan_file"] = None
 
+    for gkey in ("markdown_file_change", "bundle_map_acquisition"):
+        mfc_grp = dag_state.get("groups", {}).get(gkey)
+        if isinstance(mfc_grp, dict):
+            mfc_grp["bundle_map_summary"] = None
+            mfc_grp["p0_parts_summary"] = []
+            if mfc_grp.get("status") in ("active", "running"):
+                mfc_grp["status"] = "idle"
+                mfc_grp["progress"] = None
+
     mfc_node = dag_state.get("nodes", {}).get("markdown_file_change")
     if isinstance(mfc_node, dict):
         mfc_node.update({
@@ -1263,6 +1366,10 @@ def reset_multipart_and_codescan_state(
             "part_progress_label": "MD 1 / 1",
             "active_file_name": None,
             "next_file_name": None,
+            "map_file_name": "",
+            "map_file": None,
+            "map_files": [],
+            "bundle_map_summary": None,
             "detected_files": [],
             "predetermined_parts": [],
             "bundle_totals": {},
@@ -1272,12 +1379,21 @@ def reset_multipart_and_codescan_state(
             "total_bundle_chars": 0,
             "bundle_completed": False,
         })
+    for p0_nid in ("part_metadata_scan", "map_position_verify", "part_directory_structure", "part_codescan_index"):
+        p0_n = dag_state.get("nodes", {}).get(p0_nid)
+        if isinstance(p0_n, dict):
+            p0_n["bundle_map_summary"] = None
+            p0_n["map_file_name"] = ""
+            p0_n["p0_parts_summary"] = []
+            if p0_n.get("is_active") or p0_n.get("status") in ("active", "running"):
+                p0_n["status"] = "idle"
+                p0_n["is_active"] = False
     doc_node = dag_state.get("nodes", {}).get("document_assemble")
     if isinstance(doc_node, dict):
         for dk in ("hierarchical_progress", "part_header_metadata", "ocr_steering_guide", "process_accuracy"):
             doc_node.pop(dk, None)
 
-    if isinstance(project_diagnostics_trace, dict):
+    if hasattr(project_diagnostics_trace, "update"):
         project_diagnostics_trace.update({
             "project_id": None,
             "project_name": "",
@@ -2032,7 +2148,7 @@ def sync_codescan_verification_to_trace(
     if active_compact:
         project_diagnostics_trace["active_codescan_file"] = active_compact
 
-    if isinstance(headless_telemetry_session, dict):
+    if hasattr(headless_telemetry_session, "__setitem__"):
         headless_telemetry_session["bundle_progress"] = bundle_info
         headless_telemetry_session["part_progress"] = hier.get("part") or {}
         headless_telemetry_session["active_codescan_file"] = active_compact
@@ -4790,7 +4906,15 @@ def get_serialized_lines() -> List[Dict[str, Any]]:
         return []
     ver = getattr(document_lines, "_version", -1)
     cache_key = (ver, len(document_lines))
-    if ver >= 0 and cache_key == _serialized_lines_cache_key and _serialized_lines_cache_val:
+    try:
+        from services.session_manager import session_manager as _sm
+        _sess = _sm.get_current_session()
+    except Exception:
+        _sess = None
+    if _sess is not None:
+        if ver >= 0 and cache_key == _sess.serialized_lines_cache_key and _sess.serialized_lines_cache_val:
+            return _sess.serialized_lines_cache_val
+    elif ver >= 0 and cache_key == _serialized_lines_cache_key and _serialized_lines_cache_val:
         return _serialized_lines_cache_val
 
     min_k = min(document_lines.keys())
@@ -4827,8 +4951,12 @@ def get_serialized_lines() -> List[Dict[str, Any]]:
                 "notes": f"Gap: Missing line #{k} (not covered in captured frames)",
                 "updated_at": now_iso
             })
-    _serialized_lines_cache_key = cache_key
-    _serialized_lines_cache_val = res
+    if _sess is not None:
+        _sess.serialized_lines_cache_key = cache_key
+        _sess.serialized_lines_cache_val = res
+    else:
+        _serialized_lines_cache_key = cache_key
+        _serialized_lines_cache_val = res
     return res
 
 def assemble_and_save_reconstructed_markdown() -> str:
@@ -5241,7 +5369,7 @@ def sync_multipart_state_from_alignment(
             if pno in completed_part_nums:
                 pt["status"] = "completed"
             elif pno == cur_p:
-                pt["status"] = "captured" if (pno in captured_pending_ocr_part_nums and not capture_loop_running) else "scanning"
+                pt["status"] = "captured" if (pno in captured_pending_ocr_part_nums and not getattr(sys.modules[__name__], "capture_loop_running", False)) else "scanning"
             elif pno in captured_pending_ocr_part_nums:
                 pt["status"] = "captured"
             elif pno in paused_part_nums:
@@ -6347,7 +6475,7 @@ def save_persisted_state():
             if ln in document_lines
         }
 
-        ws = analyzer_workspaces.get(pid) if isinstance(analyzer_workspaces, dict) else None
+        ws = analyzer_workspaces.get(pid) if hasattr(analyzer_workspaces, "get") else None
         vfs_payload = ws.get("vfs_files") if (isinstance(ws, dict) and ws.get("_vfs_dirty")) else None
 
         db.save_dirty_state_transaction(
@@ -6563,3 +6691,182 @@ async def warmup_startup_ocr_and_wrap_state() -> None:
 
 
 load_persisted_state()
+
+
+# ── MULTI-SESSION CONCURRENCY BINDING ────────────────────────────────────────
+# Registers the initial containers as the "default" session (100% compatible with
+# single-session clients and tests), swaps module globals to transparent session
+# proxies for internal `state.py` functions, and wraps `sys.modules[__name__]` in
+# `_SessionAwareStateModule` so external callers (`state.dag_state`, `state.capture_loop_running`,
+# etc.) receive/mutate the real native objects belonging to the current session!
+def _install_session_aware_state_proxies() -> None:
+    import copy as _copy
+    import types as _types
+    from services.session_manager import (
+        _SessionDictProxy,
+        _SessionListProxy,
+        _SessionProxyMixin,
+        session_manager as _sm,
+    )
+
+    try:
+        from fastapi.encoders import ENCODERS_BY_TYPE
+        ENCODERS_BY_TYPE[_SessionDictProxy] = lambda p: dict(p._unwrap())
+        ENCODERS_BY_TYPE[_SessionListProxy] = lambda p: list(p._unwrap())
+    except Exception:
+        pass
+
+    _dict_container_names = (
+        "document_lines",
+        "captured_frames",
+        "token_stats",
+        "latest_telemetry",
+        "latest_alignment_status",
+        "orchestration_state",
+        "project_diagnostics_trace",
+        "dag_state",
+        "multipart_bundle_state",
+        "headless_telemetry_session",
+        "sequential_rescan_progress",
+        "analyzer_workspaces",
+        "active_project_background_tasks",
+    )
+    _list_container_names = ("recapture_queue",)
+    _scalar_names = frozenset({
+        "capture_loop_running",
+        "bundle_detect_running",
+        "headless_mode",
+        "is_sequential_rescan_running",
+        "cancel_sequential_rescan",
+    })
+    _all_container_names = frozenset(_dict_container_names + _list_container_names)
+
+    g = globals()
+    default_containers: Dict[str, Any] = {name: g[name] for name in _all_container_names}
+
+    # Deep-copy clean initial templates (with empty frames/lines/tasks) for newly spawned sessions
+    template_token_stats = {
+        "total_prompt_tokens": 0, "total_candidates_tokens": 0, "total_tokens": 0, "total_api_calls": 0, "estimated_cost_usd": 0.0,
+        "mobile_tokens": {"prompt_tokens": 0, "candidates_tokens": 0, "total_tokens": 0},
+    }
+    template_latest_telemetry = _copy.deepcopy(default_containers["latest_telemetry"])
+    template_latest_telemetry.update({
+        "is_pacing": False,
+        "phase": "IDLE",
+        "status_message": "Matrix Capture Studio ready",
+        "current_top_line": 0,
+        "current_bottom_line": 0,
+        "current_page": 0,
+    })
+    template_alignment = _copy.deepcopy(default_containers["latest_alignment_status"])
+    template_orch = _copy.deepcopy(default_containers["orchestration_state"])
+    template_orch.update({"status": "IDLE", "active_step": "START_READY", "eof_reached": False, "manual_attention_required": False, "halt_reason": None})
+    template_trace = _copy.deepcopy(default_containers["project_diagnostics_trace"])
+    template_dag = _copy.deepcopy(default_containers["dag_state"])
+    for _nv in (template_dag.get("nodes") or {}).values():
+        if isinstance(_nv, dict):
+            _nv["status"] = "idle"
+            _nv["is_active"] = False
+            _nv["error"] = None
+    for _gv in (template_dag.get("groups") or {}).values():
+        if isinstance(_gv, dict):
+            _gv["status"] = "idle"
+            _gv["progress"] = None
+            _gv["bundle_map_summary"] = None
+    template_dag["current_active_node"] = None
+    template_dag["current_active_group"] = None
+    template_mp = {
+        "auto_chain_enabled": True,
+        "is_multipart": False,
+        "bundle_id": None,
+        "folder_name": "",
+        "base_prefix": "",
+        "map_file_name": "",
+        "map_file": None,
+        "map_files": [],
+        "bundle_map_schema": None,
+        "bundle_map_summary": None,
+        "current_part": None,
+        "total_parts": None,
+        "next_part_number": None,
+        "next_file_name": None,
+        "available_parts": [],
+        "predetermined_parts": [],
+        "exported_parts": [],
+        "bundle_totals": {},
+        "active_file_name": "",
+        "last_opened_file": "",
+        "transition_status": "idle",
+        "last_transition_message": "",
+        "bundle_completed": False,
+    }
+    template_headless = _copy.deepcopy(default_containers["headless_telemetry_session"])
+    template_headless.update({"is_active": False, "status": "IDLE"})
+    template_rescan = {
+        "is_running": False,
+        "current_index": 0,
+        "total_frames": 0,
+        "current_frame_id": None,
+        "current_top_line": 0,
+        "current_bottom_line": 0,
+        "total_verified_lines": 0,
+        "status_message": "Ready",
+    }
+
+    def _fresh_session_containers() -> Dict[str, Any]:
+        return {
+            "document_lines": MasterDocumentLines(),
+            "captured_frames": CapturedFramesDict(),
+            "recapture_queue": [],
+            "token_stats": _copy.deepcopy(template_token_stats),
+            "latest_telemetry": _copy.deepcopy(template_latest_telemetry),
+            "latest_alignment_status": _copy.deepcopy(template_alignment),
+            "orchestration_state": _copy.deepcopy(template_orch),
+            "project_diagnostics_trace": _copy.deepcopy(template_trace),
+            "dag_state": _copy.deepcopy(template_dag),
+            "multipart_bundle_state": _copy.deepcopy(template_mp),
+            "headless_telemetry_session": _copy.deepcopy(template_headless),
+            "sequential_rescan_progress": _copy.deepcopy(template_rescan),
+            "analyzer_workspaces": {},
+            "active_project_background_tasks": {},
+        }
+
+    _sm.register_default_session(default_containers, _fresh_session_containers)
+
+    # Swap internal module globals to session proxies so functions defined inside `state.py`
+    # transparently read/write the active session's containers!
+    for name in _dict_container_names:
+        g[name] = _SessionDictProxy(name)
+    for name in _list_container_names:
+        g[name] = _SessionListProxy(name)
+
+    orig_mod = sys.modules.get(__name__)
+    if orig_mod is None or getattr(orig_mod, "_is_session_aware_state_module", False):
+        return
+
+    class _SessionAwareStateModule(_types.ModuleType):
+        _is_session_aware_state_module = True
+
+        def __getattribute__(self, item: str) -> Any:
+            if item in _all_container_names:
+                return getattr(_sm.get_current_session(), item)
+            if item in _scalar_names:
+                return getattr(_sm.get_current_session(), item)
+            return super().__getattribute__(item)
+
+        def __setattr__(self, item: str, value: Any) -> None:
+            if item in _scalar_names:
+                setattr(_sm.get_current_session(), item, value)
+                return
+            if item in _all_container_names and not isinstance(value, _SessionProxyMixin):
+                setattr(_sm.get_current_session(), item, value)
+                return
+            super().__setattr__(item, value)
+
+    orig_mod.__class__ = _SessionAwareStateModule
+    for alias in ("services.state", "server.services.state"):
+        if alias in sys.modules and sys.modules[alias] is orig_mod:
+            sys.modules[alias] = orig_mod
+
+
+_install_session_aware_state_proxies()

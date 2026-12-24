@@ -1522,32 +1522,73 @@ _FULL_PIPELINE_CANCEL_REQUESTED: bool = False
 _FULL_PIPELINE_CONTEXT: Dict[str, Any] = {}
 
 
+def _is_default_session() -> bool:
+    try:
+        from services.session_manager import DEFAULT_SESSION_ID, get_current_session_id
+        return get_current_session_id() == DEFAULT_SESSION_ID
+    except Exception:
+        return True
+
+
+def _cur_session():
+    from services.session_manager import session_manager
+    return session_manager.get_current_session()
+
+
 def is_p0_group_running() -> bool:
+    sess = _cur_session()
+    sess_running = bool(
+        (sess.p0_running_task is not None and not sess.p0_running_task.done())
+        or (sess.p0_active_task is not None and not sess.p0_active_task.done())
+        or (sess.running_group_tasks.get("bundle_map_acquisition") is not None and not sess.running_group_tasks["bundle_map_acquisition"].done())
+        or bool(sess.bundle_detect_running)
+        or any(lk.locked() for lk in sess._p0_locks.values())
+    )
+    if not _is_default_session():
+        return sess_running
     return bool(
-        _P0_GROUP_LOCK.locked()
+        sess_running
+        or _P0_GROUP_LOCK.locked()
         or (_P0_RUNNING_TASK is not None and not _P0_RUNNING_TASK.done())
         or (_P0_ACTIVE_TASK is not None and not _P0_ACTIVE_TASK.done())
     )
 
 
 def is_full_pipeline_running() -> bool:
-    return bool(
-        _FULL_PIPELINE_LOCK.locked()
-        or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
-        or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
+    sess = _cur_session()
+    sess_running = bool(
+        sess.is_full_pipeline_active()
         or is_p0_group_running()
         or bool(getattr(state, "capture_loop_running", False))
+    )
+    if not _is_default_session():
+        return sess_running
+    return bool(
+        sess_running
+        or _FULL_PIPELINE_LOCK.locked()
+        or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
+        or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
     )
 
 
 def cancel_p0_group_if_running() -> bool:
     """Signals any active Phase 0 Bundle & Map Detect run to halt and cancels its task."""
     global _P0_CANCEL_REQUESTED, _P0_RUNNING_TASK, _P0_ACTIVE_TASK
+    sess = _cur_session()
     cancelled = False
     if is_p0_group_running():
-        _P0_CANCEL_REQUESTED = True
+        sess.signal_group_cancel("bundle_map_acquisition")
+        if _is_default_session():
+            _P0_CANCEL_REQUESTED = True
         curr_task = asyncio.current_task()
-        for t in (_P0_RUNNING_TASK, _P0_ACTIVE_TASK):
+        cand_tasks = [
+            sess.p0_running_task,
+            sess.p0_active_task,
+            sess.running_group_tasks.get("bundle_map_acquisition"),
+        ]
+        if _is_default_session():
+            cand_tasks.extend([_P0_RUNNING_TASK, _P0_ACTIVE_TASK])
+        for t in cand_tasks:
             if t is not None and t is not curr_task and not t.done():
                 t.cancel()
                 cancelled = True
@@ -1557,21 +1598,338 @@ def cancel_p0_group_if_running() -> bool:
 def cancel_full_pipeline_if_running() -> bool:
     """Signals any active auto-create full DAG pipeline (and Phase 0 task) to halt and cancels its wrapper task."""
     global _FULL_PIPELINE_CANCEL_REQUESTED, _FULL_PIPELINE_TASK, _FULL_PIPELINE_ACTIVE_TASK
+    sess = _cur_session()
     cancelled = False
-    if (
-        _FULL_PIPELINE_LOCK.locked()
-        or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
-        or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
-    ):
-        _FULL_PIPELINE_CANCEL_REQUESTED = True
+    is_def = _is_default_session()
+    fp_live = sess.is_full_pipeline_active() or (
+        is_def and (
+            _FULL_PIPELINE_LOCK.locked()
+            or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
+            or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
+        )
+    )
+    if fp_live:
+        sess.full_pipeline_cancel_requested = True
+        sess.global_cancel_event.set()
+        if is_def:
+            _FULL_PIPELINE_CANCEL_REQUESTED = True
         curr_task = asyncio.current_task()
-        for t in (_FULL_PIPELINE_TASK, _FULL_PIPELINE_ACTIVE_TASK):
+        cand_tasks = [sess.full_pipeline_task, sess.full_pipeline_active_task]
+        if is_def:
+            cand_tasks.extend([_FULL_PIPELINE_TASK, _FULL_PIPELINE_ACTIVE_TASK])
+        for t in cand_tasks:
             if t is not None and t is not curr_task and not t.done():
                 t.cancel()
                 cancelled = True
     if cancel_p0_group_if_running():
         cancelled = True
     return cancelled
+
+
+async def _broadcast_sessions_snapshot() -> None:
+    try:
+        from services.session_manager import session_manager
+        await state.ws_manager.broadcast_all({
+            "type": "sessions_updated",
+            "sessions": session_manager.list_sessions(),
+        })
+    except Exception:
+        pass
+
+
+async def stop_dag_group(
+    group_id: str,
+    *,
+    reason: Optional[str] = None,
+    wait_timeout_s: float = 2.0,
+) -> Dict[str, Any]:
+    """
+    Stops a single DAG group (G1..G5 or R) immediately for the current session:
+    signals cooperative threading cancellation events, cancels its asyncio task(s),
+    resets ONLY that group's nodes/status to idle/stopped, and broadcasts updates.
+    """
+    global _P0_CANCEL_REQUESTED, _P0_RUNNING_TASK, _P0_ACTIVE_TASK
+    global _FULL_PIPELINE_CANCEL_REQUESTED, _FULL_PIPELINE_TASK, _FULL_PIPELINE_ACTIVE_TASK
+
+    from services.session_manager import (
+        GROUP_ID_TO_CODE,
+        GROUP_TO_NODE_IDS,
+        GROUP_TO_STATE_KEYS,
+        resolve_canonical_group,
+    )
+
+    cid = resolve_canonical_group(group_id)
+    if not cid:
+        raise ValueError(f"Unknown DAG group: {group_id}")
+
+    group_code = GROUP_ID_TO_CODE.get(cid, cid)
+    eff_reason = reason or f"DAG Group {group_code} stopped by user"
+    sess = _cur_session()
+    is_def = _is_default_session()
+    curr_task = asyncio.current_task()
+    orch_mod = sys.modules.get("routers.orchestration") or sys.modules.get("server.routers.orchestration")
+
+    # 1. Signal cooperative cancellation for this group
+    sess.signal_group_cancel(cid)
+    tasks_to_cancel: Dict[asyncio.Task, str] = {}
+
+    def _queue(t: Optional[asyncio.Task], lbl: str) -> None:
+        if t is not None and t is not curr_task and not t.done():
+            tasks_to_cancel.setdefault(t, lbl)
+
+    _queue(sess.running_group_tasks.get(cid), f"group:{cid}")
+
+    group_node_ids = set(GROUP_TO_NODE_IDS.get(cid, ()))
+    if cid == "bundle_map_acquisition":
+        if is_def:
+            _P0_CANCEL_REQUESTED = True
+            _queue(_P0_RUNNING_TASK, "p0_running_task")
+            _queue(_P0_ACTIVE_TASK, "p0_active_task")
+        _queue(sess.p0_running_task, "sess_p0_running_task")
+        _queue(sess.p0_active_task, "sess_p0_active_task")
+        state.bundle_detect_running = False
+        # If auto full pipeline is currently executing P0/G1, cancel it too so it doesn't advance to G2!
+        if sess.is_full_pipeline_active() or (is_def and (_FULL_PIPELINE_LOCK.locked() or (_FULL_PIPELINE_TASK and not _FULL_PIPELINE_TASK.done()))):
+            sess.full_pipeline_cancel_requested = True
+            if is_def:
+                _FULL_PIPELINE_CANCEL_REQUESTED = True
+                _queue(_FULL_PIPELINE_TASK, "full_pipeline_task")
+                _queue(_FULL_PIPELINE_ACTIVE_TASK, "full_pipeline_active_task")
+            _queue(sess.full_pipeline_task, "sess_full_pipeline_task")
+            _queue(sess.full_pipeline_active_task, "sess_full_pipeline_active_task")
+    elif cid == "part_capture_alignment":
+        if getattr(state, "capture_loop_running", False):
+            try:
+                state.record_diagnostics_trace_event(event_type="LOOP_STOPPED", reason=eff_reason)
+            except Exception:
+                pass
+        state.capture_loop_running = False
+        state.latest_telemetry["is_pacing"] = False
+        _queue(sess.capture_loop_task, "sess_capture_loop")
+        if is_def and orch_mod is not None:
+            _queue(getattr(orch_mod, "capture_loop_task", None), "capture_loop_task")
+    elif cid == "part_ocr_reproduction":
+        state.cancel_sequential_rescan = True
+        state.is_sequential_rescan_running = False
+        state.sequential_rescan_progress["is_running"] = False
+    elif cid == "post_capture_analyzer":
+        for pid_k, t_p3 in list(sess.inflight_p3_analyzer_tasks.items()):
+            _queue(t_p3, f"analyzer:{pid_k}")
+            sess.inflight_p3_analyzer_tasks.pop(pid_k, None)
+        if is_def:
+            for pid_k, t_p3 in list(_inflight_p3_analyzer_tasks.items()):
+                _queue(t_p3, f"analyzer_global:{pid_k}")
+                _inflight_p3_analyzer_tasks.pop(pid_k, None)
+
+    # Cancel active running node if it belongs to this group
+    if sess.current_running_node_id in group_node_ids:
+        _queue(sess.current_running_node_task, f"node:{sess.current_running_node_id}")
+    if is_def and orch_mod is not None and getattr(orch_mod, "_current_running_node_id", None) in group_node_ids:
+        _queue(getattr(orch_mod, "_current_running_node_task", None), f"node:{getattr(orch_mod, '_current_running_node_id', '')}")
+
+    # Cancel matching background project tasks
+    _lbl_hints = {
+        "bundle_map_acquisition": ("dag0", "markdown_file_change", "bundle_map", "part_metadata", "auto_new_project"),
+        "part_initialization": ("initialize", "calibration", "init_end", "reset_home"),
+        "part_capture_alignment": ("capture_loop", "capture_alignment", "decoupled", "frame_acquire"),
+        "part_ocr_reproduction": ("ocr", "rescan", "verify_assemble"),
+        "troubleshooting": ("troubleshoot", "recovery"),
+        "post_capture_analyzer": ("analyzer", "sandbox", "ast_compiler"),
+    }.get(cid, ())
+    for t_bg, meta in list(state.active_project_background_tasks.items()):
+        lbl = str((meta or {}).get("label") or "").lower()
+        if any(h in lbl for h in _lbl_hints) or any(lbl == f"dag_node:{nid}" for nid in group_node_ids):
+            _queue(t_bg, lbl or f"bg:{cid}")
+
+    cancelled_labels: List[str] = []
+    live_tasks: List[asyncio.Task] = []
+    for t_obj, t_lbl in tasks_to_cancel.items():
+        if not t_obj.done():
+            t_obj.cancel()
+            cancelled_labels.append(t_lbl)
+            live_tasks.append(t_obj)
+
+    if live_tasks:
+        done_set, _ = await asyncio.wait(live_tasks, timeout=wait_timeout_s)
+        for dt in done_set:
+            try:
+                dt.exception()
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    # Clean up finished task handles
+    if sess.running_group_tasks.get(cid) is not None and sess.running_group_tasks[cid].done():
+        sess.running_group_tasks.pop(cid, None)
+    if cid == "bundle_map_acquisition":
+        if sess.p0_running_task and sess.p0_running_task.done():
+            sess.p0_running_task = None
+        if sess.p0_active_task and sess.p0_active_task.done():
+            sess.p0_active_task = None
+        if is_def:
+            if _P0_RUNNING_TASK and _P0_RUNNING_TASK.done():
+                _P0_RUNNING_TASK = None
+            if _P0_ACTIVE_TASK and _P0_ACTIVE_TASK.done():
+                _P0_ACTIVE_TASK = None
+            if _FULL_PIPELINE_TASK and _FULL_PIPELINE_TASK.done():
+                _FULL_PIPELINE_TASK = None
+            if _FULL_PIPELINE_ACTIVE_TASK and _FULL_PIPELINE_ACTIVE_TASK.done():
+                _FULL_PIPELINE_ACTIVE_TASK = None
+    elif cid == "part_capture_alignment":
+        if sess.capture_loop_task and sess.capture_loop_task.done():
+            sess.capture_loop_task = None
+        if is_def and orch_mod is not None:
+            clt = getattr(orch_mod, "capture_loop_task", None)
+            if clt and clt.done():
+                orch_mod.capture_loop_task = None
+
+    # Reset ONLY this group's nodes & group state
+    for gkey in GROUP_TO_STATE_KEYS.get(cid, ()):
+        gobj = state.dag_state.get("groups", {}).get(gkey)
+        if isinstance(gobj, dict):
+            gobj["status"] = "idle"
+            gobj["progress"] = None
+    for nid in group_node_ids:
+        nobj = state.dag_state.get("nodes", {}).get(nid)
+        if isinstance(nobj, dict) and (nobj.get("is_active") or nobj.get("status") in ("active", "running")):
+            nobj.update({"status": "idle", "is_active": False, "error": None})
+
+    if state.dag_state.get("current_active_node") in group_node_ids:
+        state.dag_state["current_active_node"] = None
+    if state.dag_state.get("current_active_group") in set(GROUP_TO_STATE_KEYS.get(cid, ())):
+        state.dag_state["current_active_group"] = None
+    if cid == "part_capture_alignment" and state.orchestration_state.get("status") in ("RUNNING", "PAUSED"):
+        state.orchestration_state["status"] = "IDLE"
+        state.orchestration_state["active_step"] = "START_READY"
+
+    running_after = sess.get_running_groups()
+    running_codes_after = [GROUP_ID_TO_CODE[g] for g in running_after if g in GROUP_ID_TO_CODE]
+    state.latest_telemetry["status_message"] = eff_reason
+
+    try:
+        await state.ws_manager.broadcast({
+            "type": "dag_group_stopped",
+            "group_id": cid,
+            "group_code": group_code,
+            "reason": eff_reason,
+            "cancelled_tasks": cancelled_labels,
+            "running_groups": running_after,
+            "running_group_codes": running_codes_after,
+            "is_any_dag_running": sess.is_any_dag_running(),
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+        await state.ws_manager.broadcast({
+            "type": "dag_updated",
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+            "running_groups": running_after,
+            "running_group_codes": running_codes_after,
+            "is_any_dag_running": sess.is_any_dag_running(),
+        })
+        if cid == "part_capture_alignment":
+            await state.ws_manager.broadcast({
+                "type": "capture_loop_status",
+                "running": False,
+                "dag": state.dag_state,
+                "telemetry": state.latest_telemetry,
+            })
+        if cid == "bundle_map_acquisition":
+            await state.ws_manager.broadcast({
+                "type": "auto_new_project_pipeline_status",
+                "pipeline": "auto_new_project_full_dag",
+                "stage": "cancelled",
+                "status": "cancelled",
+                "percent": 0,
+                "message": eff_reason,
+                "dag": state.dag_state,
+                "telemetry": state.latest_telemetry,
+            })
+    except Exception:
+        pass
+    await _broadcast_sessions_snapshot()
+
+    return {
+        "status": "stopped",
+        "group_id": cid,
+        "group_code": group_code,
+        "cancelled_tasks": cancelled_labels,
+        "cancelled_count": len(cancelled_labels),
+        "running_groups": running_after,
+        "running_group_codes": running_codes_after,
+        "is_any_dag_running": sess.is_any_dag_running(),
+        "message": eff_reason,
+    }
+
+
+async def stop_all_dag_groups(
+    *,
+    reason: str = "All DAG groups stopped by user",
+    wait_timeout_s: float = 2.5,
+) -> Dict[str, Any]:
+    """Stops EVERY running DAG group, loop, P0 scan, full pipeline, and rescan in the current session."""
+    sess = _cur_session()
+    sess.signal_all_cancel()
+    stop_res = await stop_background_processes_for_project_deletion(
+        stop_all_global=True,
+        reason=reason,
+        wait_timeout_s=wait_timeout_s,
+    )
+    running_after = sess.get_running_groups()
+    state.latest_telemetry["status_message"] = reason
+    try:
+        await state.ws_manager.broadcast({
+            "type": "dag_all_stopped",
+            "reason": reason,
+            "stopped_processes": stop_res,
+            "running_groups": running_after,
+            "running_group_codes": [],
+            "is_any_dag_running": False,
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+        await state.ws_manager.broadcast({
+            "type": "capture_loop_status",
+            "running": False,
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+        await state.ws_manager.broadcast({
+            "type": "auto_new_project_pipeline_status",
+            "pipeline": "auto_new_project_full_dag",
+            "stage": "cancelled",
+            "status": "cancelled",
+            "percent": 0,
+            "message": reason,
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+        await state.ws_manager.broadcast({
+            "type": "project_init_progress",
+            "stage": reason,
+            "percent": 0,
+            "status": "cancelled",
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+        })
+        await state.ws_manager.broadcast({
+            "type": "dag_updated",
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+            "running_groups": running_after,
+            "is_any_dag_running": False,
+        })
+    except Exception:
+        pass
+    await _broadcast_sessions_snapshot()
+    return {
+        "status": "stopped",
+        "reason": reason,
+        "stopped_processes": stop_res,
+        "running_groups": running_after,
+        "running_group_codes": [],
+        "is_any_dag_running": bool(running_after),
+        "message": reason,
+    }
 
 
 def _reset_active_dag_runtime_nodes_to_idle(reset_all_nodes: bool = False) -> None:
@@ -1649,8 +2007,22 @@ async def stop_background_processes_for_project_deletion(
         state.multipart_bundle_state.get("bundle_id")
         or state.multipart_bundle_state.get("base_prefix")
         or state.multipart_bundle_state.get("folder_name")
+        or state.multipart_bundle_state.get("map_file_name")
         or ""
     )
+    mfc_grp_now = (state.dag_state.get("groups") or {}).get("markdown_file_change") or {}
+    pms_node_now = (state.dag_state.get("nodes") or {}).get("part_metadata_scan") or {}
+    mfc_node_now = (state.dag_state.get("nodes") or {}).get("markdown_file_change") or {}
+    p0_live_refs = [
+        mp_ref_now,
+        (state.multipart_bundle_state.get("bundle_map_summary") or {}).get("bundle_id") if isinstance(state.multipart_bundle_state.get("bundle_map_summary"), dict) else "",
+        (state.multipart_bundle_state.get("bundle_map_summary") or {}).get("map_file_name") if isinstance(state.multipart_bundle_state.get("bundle_map_summary"), dict) else "",
+        (mfc_grp_now.get("bundle_map_summary") or {}).get("bundle_id") if isinstance(mfc_grp_now.get("bundle_map_summary"), dict) else "",
+        (mfc_grp_now.get("bundle_map_summary") or {}).get("map_file_name") if isinstance(mfc_grp_now.get("bundle_map_summary"), dict) else "",
+        pms_node_now.get("map_file_name") or "",
+        mfc_node_now.get("map_file_name") or "",
+        mfc_node_now.get("active_file_name") or "",
+    ]
     active_proj_bundle_ref = (
         (active_proj_db or {}).get("bundle_id")
         or (active_proj_db or {}).get("bundle_name")
@@ -1658,18 +2030,24 @@ async def stop_background_processes_for_project_deletion(
         or (active_proj_db or {}).get("name")
         or ""
     )
-    fp_ctx = dict(_FULL_PIPELINE_CONTEXT or {})
+    sess = _cur_session()
+    is_def = _is_default_session()
+    fp_ctx = dict(sess.full_pipeline_context if not is_def else (_FULL_PIPELINE_CONTEXT or sess.full_pipeline_context or {}))
     fp_pid = str(fp_ctx.get("project_id") or "").strip()
     auto_or_p0_running = bool(
-        _FULL_PIPELINE_LOCK.locked()
-        or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
-        or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
+        sess.is_full_pipeline_active()
         or is_p0_group_running()
+        or (is_def and (
+            _FULL_PIPELINE_LOCK.locked()
+            or (_FULL_PIPELINE_TASK is not None and not _FULL_PIPELINE_TASK.done())
+            or (_FULL_PIPELINE_ACTIVE_TASK is not None and not _FULL_PIPELINE_ACTIVE_TASK.done())
+        ))
     )
     fp_matches = bool(
         (fp_pid and fp_pid in deleted_pids)
         or _matches_deleted_refs(fp_ctx.get("bundle_id"))
         or _matches_deleted_refs(fp_ctx.get("bundle_name"))
+        or any(_matches_deleted_refs(pr) for pr in p0_live_refs if pr)
         or (not fp_pid and not fp_ctx.get("bundle_id") and not fp_ctx.get("bundle_name") and auto_or_p0_running)
     )
 
@@ -1704,13 +2082,18 @@ async def stop_background_processes_for_project_deletion(
         if t is not None and t is not curr_task and not t.done():
             tasks_to_cancel.setdefault(t, label)
 
-    # 1. Cancel matching Post-Capture Analyzer tasks (`_inflight_p3_analyzer_tasks`)
-    for pid_k, t_p3 in list(_inflight_p3_analyzer_tasks.items()):
+    # 1. Cancel matching Post-Capture Analyzer tasks (`_inflight_p3_analyzer_tasks` & session tasks)
+    for pid_k, t_p3 in list(sess.inflight_p3_analyzer_tasks.items()):
         if should_stop_global or pid_k in deleted_pids:
             _queue_task(t_p3, f"post_capture_analyzer:{pid_k}")
-            _inflight_p3_analyzer_tasks.pop(pid_k, None)
+            sess.inflight_p3_analyzer_tasks.pop(pid_k, None)
+    if is_def:
+        for pid_k, t_p3 in list(_inflight_p3_analyzer_tasks.items()):
+            if should_stop_global or pid_k in deleted_pids:
+                _queue_task(t_p3, f"post_capture_analyzer:{pid_k}")
+                _inflight_p3_analyzer_tasks.pop(pid_k, None)
     for pid_d in deleted_pids:
-        if isinstance(getattr(state, "analyzer_workspaces", None), dict):
+        if hasattr(state.analyzer_workspaces, "pop"):
             state.analyzer_workspaces.pop(pid_d, None)
 
     # 2. Cancel all matching tasks registered in `state.active_project_background_tasks`
@@ -1725,11 +2108,18 @@ async def stop_background_processes_for_project_deletion(
 
     # 3. Stop all global pipeline / capture / P0 / node / switch tasks when deleting active/matching/last project
     if should_stop_global:
-        if is_full_pipeline_running() or _FULL_PIPELINE_LOCK.locked():
-            _FULL_PIPELINE_CANCEL_REQUESTED = True
+        sess.signal_all_cancel()
+        for gid_k, t_grp in list(sess.running_group_tasks.items()):
+            _queue_task(t_grp, f"group:{gid_k}")
+        if is_full_pipeline_running() or (is_def and _FULL_PIPELINE_LOCK.locked()):
+            if is_def:
+                _FULL_PIPELINE_CANCEL_REQUESTED = True
+            sess.full_pipeline_cancel_requested = True
             flags_cleared.append("full_pipeline")
-        if is_p0_group_running() or _P0_GROUP_LOCK.locked():
-            _P0_CANCEL_REQUESTED = True
+        if is_p0_group_running() or (is_def and _P0_GROUP_LOCK.locked()):
+            if is_def:
+                _P0_CANCEL_REQUESTED = True
+            sess.p0_cancel_requested = True
             flags_cleared.append("p0_group")
         if getattr(state, "capture_loop_running", False):
             state.capture_loop_running = False
@@ -1749,16 +2139,26 @@ async def stop_background_processes_for_project_deletion(
             flags_cleared.append("headless_telemetry_session")
 
         _part_switch_seq += 1
-        _queue_task(_FULL_PIPELINE_TASK, "auto_new_project_full_pipeline")
-        _queue_task(_FULL_PIPELINE_ACTIVE_TASK, "auto_new_project_full_pipeline_active")
-        _queue_task(_P0_RUNNING_TASK, "dag0_markdown_file_change")
-        _queue_task(_P0_ACTIVE_TASK, "dag0_markdown_file_change_active")
-        _queue_task(_active_device_switch_task, "device_part_switch")
+        sess.part_switch_seq += 1
+        _queue_task(sess.full_pipeline_task, "sess_auto_new_project_full_pipeline")
+        _queue_task(sess.full_pipeline_active_task, "sess_auto_new_project_full_pipeline_active")
+        _queue_task(sess.p0_running_task, "sess_dag0_markdown_file_change")
+        _queue_task(sess.p0_active_task, "sess_dag0_markdown_file_change_active")
+        _queue_task(sess.active_device_switch_task, "sess_device_part_switch")
+        _queue_task(sess.capture_loop_task, "sess_capture_loop_task")
+        _queue_task(sess.current_running_node_task, f"sess_dag_node:{sess.current_running_node_id or 'running_node'}")
 
-        if orch_mod is not None:
-            _queue_task(getattr(orch_mod, "capture_loop_task", None), "capture_loop_task")
-            node_lbl = getattr(orch_mod, "_current_running_node_id", None) or "running_node"
-            _queue_task(getattr(orch_mod, "_current_running_node_task", None), f"dag_node:{node_lbl}")
+        if is_def:
+            _queue_task(_FULL_PIPELINE_TASK, "auto_new_project_full_pipeline")
+            _queue_task(_FULL_PIPELINE_ACTIVE_TASK, "auto_new_project_full_pipeline_active")
+            _queue_task(_P0_RUNNING_TASK, "dag0_markdown_file_change")
+            _queue_task(_P0_ACTIVE_TASK, "dag0_markdown_file_change_active")
+            _queue_task(_active_device_switch_task, "device_part_switch")
+
+            if orch_mod is not None:
+                _queue_task(getattr(orch_mod, "capture_loop_task", None), "capture_loop_task")
+                node_lbl = getattr(orch_mod, "_current_running_node_id", None) or "running_node"
+                _queue_task(getattr(orch_mod, "_current_running_node_task", None), f"dag_node:{node_lbl}")
 
         try:
             from services.dag_event_queue import clear_active_events
@@ -1848,6 +2248,8 @@ async def stop_background_processes_for_project_deletion(
 def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
     """Starts Phase 0 (`execute_dag_group_markdown_file_change`) as a single-flight background task."""
     global _P0_RUNNING_TASK, _P0_CANCEL_REQUESTED
+    sess = _cur_session()
+    is_def = _is_default_session()
     if is_p0_group_running():
         return {
             "status": "already_running",
@@ -1856,7 +2258,9 @@ def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
             "message": "Phase 0 Bundle & Map Detect is already running — follow live progress in DAG status.",
         }
 
-    _P0_CANCEL_REQUESTED = False
+    sess.clear_group_cancel("bundle_map_acquisition")
+    if is_def:
+        _P0_CANCEL_REQUESTED = False
 
     async def _runner() -> None:
         try:
@@ -1866,9 +2270,13 @@ def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
         except Exception as bg_err:
             print(f"[launch_p0_group_background] Unhandled Phase 0 error: {bg_err}")
 
-    _P0_RUNNING_TASK = asyncio.create_task(_runner(), name="dag0_markdown_file_change")
+    task = asyncio.create_task(_runner(), name=f"dag0_markdown_file_change:{sess.session_id}")
+    sess.p0_running_task = task
+    sess.register_group_task("bundle_map_acquisition", task)
+    if is_def:
+        _P0_RUNNING_TASK = task
     state.register_project_task(
-        _P0_RUNNING_TASK,
+        task,
         label="dag0_markdown_file_change",
         project_id=kwargs.get("project_id"),
     )
@@ -1883,6 +2291,8 @@ def launch_p0_group_background(**kwargs: Any) -> Dict[str, Any]:
 def launch_auto_new_project_full_pipeline_background(**kwargs: Any) -> Dict[str, Any]:
     """Starts the zero-prompt auto-detect bundle -> create project -> full DAG (P0->P1->P2->P3) pipeline in background."""
     global _FULL_PIPELINE_TASK, _FULL_PIPELINE_CANCEL_REQUESTED
+    sess = _cur_session()
+    is_def = _is_default_session()
     if is_full_pipeline_running():
         return {
             "status": "already_running",
@@ -1891,7 +2301,9 @@ def launch_auto_new_project_full_pipeline_background(**kwargs: Any) -> Dict[str,
             "message": "A DAG pipeline or capture loop is already running — follow live progress in the DAG ribbon.",
         }
 
-    _FULL_PIPELINE_CANCEL_REQUESTED = False
+    sess.clear_all_cancel()
+    if is_def:
+        _FULL_PIPELINE_CANCEL_REQUESTED = False
 
     async def _runner() -> None:
         try:
@@ -1901,9 +2313,12 @@ def launch_auto_new_project_full_pipeline_background(**kwargs: Any) -> Dict[str,
         except Exception as bg_err:
             print(f"[launch_auto_new_project_full_pipeline_background] Unhandled auto pipeline error: {bg_err}")
 
-    _FULL_PIPELINE_TASK = asyncio.create_task(_runner(), name="auto_new_project_full_pipeline")
+    task = asyncio.create_task(_runner(), name=f"auto_new_project_full_pipeline:{sess.session_id}")
+    sess.full_pipeline_task = task
+    if is_def:
+        _FULL_PIPELINE_TASK = task
     state.register_project_task(
-        _FULL_PIPELINE_TASK,
+        task,
         label="auto_new_project_full_pipeline",
     )
     return {
@@ -1940,8 +2355,11 @@ async def execute_auto_new_project_full_pipeline(
     """
     global _FULL_PIPELINE_CANCEL_REQUESTED, _FULL_PIPELINE_ACTIVE_TASK
     payload = dict(payload or {})
+    sess = _cur_session()
+    is_def = _is_default_session()
+    fp_lock = _FULL_PIPELINE_LOCK if is_def else sess.get_full_pipeline_lock()
 
-    if _FULL_PIPELINE_LOCK.locked() or is_p0_group_running() or bool(getattr(state, "capture_loop_running", False)):
+    if fp_lock.locked() or is_p0_group_running() or bool(getattr(state, "capture_loop_running", False)):
         return {
             "status": "already_running",
             "pipeline": "auto_new_project_full_dag",
@@ -1949,10 +2367,15 @@ async def execute_auto_new_project_full_pipeline(
             "message": "A DAG pipeline or capture loop is already running — skipping duplicate launch.",
         }
 
-    async with _FULL_PIPELINE_LOCK:
-        _FULL_PIPELINE_CANCEL_REQUESTED = False
-        _FULL_PIPELINE_ACTIVE_TASK = asyncio.current_task()
-        _FULL_PIPELINE_CONTEXT.clear()
+    async with fp_lock:
+        curr_t = asyncio.current_task()
+        sess.full_pipeline_cancel_requested = False
+        sess.full_pipeline_active_task = curr_t
+        sess.full_pipeline_context.clear()
+        if is_def:
+            _FULL_PIPELINE_CANCEL_REQUESTED = False
+            _FULL_PIPELINE_ACTIVE_TASK = curr_t
+            _FULL_PIPELINE_CONTEXT.clear()
         from services.ui_automator_service import open_specific_bundle_part_in_teams
 
         async def _emit_pipeline_status(
@@ -1981,7 +2404,7 @@ async def execute_auto_new_project_full_pipeline(
                 pass
 
         def _is_pipeline_aborted_or_deleted(target_pid: Optional[str] = None, target_ref: Optional[str] = None) -> bool:
-            if _FULL_PIPELINE_CANCEL_REQUESTED:
+            if sess.full_pipeline_cancel_requested or sess.global_cancel_event.is_set() or (is_def and _FULL_PIPELINE_CANCEL_REQUESTED):
                 return True
             if target_pid and (state.is_project_id_deleted(target_pid) or db.get_project(target_pid) is None):
                 return True
@@ -2016,9 +2439,13 @@ async def execute_auto_new_project_full_pipeline(
                     pass
                 raise
             finally:
-                if _FULL_PIPELINE_ACTIVE_TASK is asyncio.current_task():
-                    _FULL_PIPELINE_ACTIVE_TASK = None
-                _FULL_PIPELINE_CONTEXT.clear()
+                if sess.full_pipeline_active_task is curr_t:
+                    sess.full_pipeline_active_task = None
+                sess.full_pipeline_context.clear()
+                if is_def:
+                    if _FULL_PIPELINE_ACTIVE_TASK is curr_t:
+                        _FULL_PIPELINE_ACTIVE_TASK = None
+                    _FULL_PIPELINE_CONTEXT.clear()
 
 
 async def _execute_auto_new_project_full_pipeline_body(
@@ -2461,9 +2888,12 @@ async def execute_dag_group_markdown_file_change(
     if "handoff_to_phase3" in payload:
         handoff_to_phase3 = bool(payload["handoff_to_phase3"])
 
-    # Strict single-flight guard: NEVER allow two concurrent P0 flows to fight over the same device!
+    # Strict single-flight guard per session: NEVER allow two concurrent P0 flows to fight in the same session!
     global _P0_ACTIVE_TASK, _P0_CANCEL_REQUESTED
-    if _P0_GROUP_LOCK.locked():
+    sess = _cur_session()
+    is_def = _is_default_session()
+    p0_lock = _P0_GROUP_LOCK if is_def else sess.get_p0_lock()
+    if p0_lock.locked():
         return {
             "status": "already_running",
             "group": "markdown_file_change",
@@ -2472,9 +2902,14 @@ async def execute_dag_group_markdown_file_change(
             "message": "Phase 0 Bundle & Map Detect is already running — skipping duplicate concurrent launch.",
         }
 
-    async with _P0_GROUP_LOCK:
-        _P0_CANCEL_REQUESTED = False
-        _P0_ACTIVE_TASK = asyncio.current_task()
+    async with p0_lock:
+        sess.clear_group_cancel("bundle_map_acquisition")
+        curr_t = asyncio.current_task()
+        sess.p0_active_task = curr_t
+        sess.register_group_task("bundle_map_acquisition", curr_t)
+        if is_def:
+            _P0_CANCEL_REQUESTED = False
+            _P0_ACTIVE_TASK = curr_t
         with state.track_project_task("dag0_markdown_file_change", project_id=project_id):
             try:
                 return await _execute_dag_group_markdown_file_change_locked(
@@ -2489,7 +2924,9 @@ async def execute_dag_group_markdown_file_change(
                     payload=payload,
                 )
             finally:
-                if _P0_ACTIVE_TASK is asyncio.current_task():
+                if sess.p0_active_task is curr_t:
+                    sess.p0_active_task = None
+                if is_def and _P0_ACTIVE_TASK is curr_t:
                     _P0_ACTIVE_TASK = None
 
 

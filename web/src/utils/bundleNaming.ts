@@ -37,21 +37,36 @@ export function bundleStemsMatchUI(stemA: string, stemB: string): boolean {
   return minLen >= 8 && (stemA.startsWith(stemB) || stemB.startsWith(stemA));
 }
 
+export function stripMapFileSuffixUI(raw?: string | null): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\.(?:md|markdown|txt)$/i, '')
+    .replace(/[_\-\s]+map$/i, '')
+    .replace(/^[_\-\s]+|[_\-\s]+$/g, '');
+}
+
 export function doesMultipartMatchBundleUI(
-  multipartState: Pick<MultipartBundleState, 'base_prefix' | 'folder_name' | 'predetermined_parts'>,
+  multipartState: Pick<
+    MultipartBundleState,
+    'bundle_id' | 'base_prefix' | 'folder_name' | 'map_file_name' | 'bundle_map_summary' | 'predetermined_parts'
+  >,
   bundleName?: string | null,
   bundleId?: string | null
 ): boolean {
   const targetStem = normalizeBundleStemUI(bundleName || bundleId);
-  if (!targetStem) return true;
-  const mpStem = normalizeBundleStemUI(
+  if (!targetStem) return false;
+  const rawCandidate =
+    multipartState.bundle_id ||
     multipartState.base_prefix ||
-      multipartState.folder_name ||
-      multipartState.predetermined_parts?.[0]?.base_prefix ||
-      multipartState.predetermined_parts?.[0]?.file_name ||
-      ''
-  );
-  if (!mpStem) return true;
+    multipartState.folder_name ||
+    multipartState.bundle_map_summary?.bundle_id ||
+    multipartState.bundle_map_summary?.bundle_name ||
+    (multipartState.map_file_name ? stripMapFileSuffixUI(multipartState.map_file_name) : '') ||
+    multipartState.predetermined_parts?.[0]?.base_prefix ||
+    multipartState.predetermined_parts?.[0]?.file_name ||
+    '';
+  const mpStem = normalizeBundleStemUI(rawCandidate);
+  if (!mpStem) return false;
   return bundleStemsMatchUI(targetStem, mpStem);
 }
 

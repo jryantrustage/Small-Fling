@@ -263,6 +263,10 @@ export interface DagStatusData {
     headless_mode?: boolean;
   };
   active_node: string;
+  session_id?: string;
+  running_groups?: string[];
+  running_group_codes?: string[];
+  is_any_dag_running?: boolean;
   loop_running?: boolean;
   capture_loop_running?: boolean;
   p0_running?: boolean;

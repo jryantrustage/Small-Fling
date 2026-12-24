@@ -18,6 +18,7 @@ Analyzer `_map.md` architecture:
   5. Opens the target uncompleted split part (e.g. `_part1.md`) in Teams editor ready for Phase I.
 """
 
+import asyncio
 import json
 import re
 import time
@@ -74,8 +75,40 @@ class PartMetadataScanNode(BaseDagNode):
         )
 
         t_start = time.perf_counter()
+        run_started_at_mono = time.monotonic()
         payload = dict(blackboard.payload or {})
         cfg = {**self.get_default_config(), **(blackboard.config or {})}
+
+        from services.session_manager import session_manager as _sess_mgr
+        _sess_ctx = _sess_mgr.get_current_session()
+        _run_cancel_gen = _sess_ctx.get_cancel_generation("bundle_map_acquisition")
+
+        def _derive_bundle_from_map_fn(mfn: str) -> str:
+            cleaned = re.sub(r"\.(?:md|markdown|txt)$", "", str(mfn or "").strip(), flags=re.IGNORECASE)
+            cleaned = re.sub(r"[_\-\s]+map$", "", cleaned, flags=re.IGNORECASE).strip(" _-.")
+            return cleaned
+
+        def _map_matches_bundle_identity(mfn: str, b_id: str, b_name: str) -> bool:
+            """Prevents a map file from bundle A (e.g. CommonUi_develop_map.md) from overwriting bundle B (e.g. DIXUI_impact)."""
+            if not mfn:
+                return True
+            m_stem = _derive_bundle_from_map_fn(mfn)
+            if not m_stem:
+                return True
+            for ref in (b_name, b_id):
+                r_str = str(ref or "").strip()
+                if not r_str or r_str.lower() in ("bundle", "bundle_bundle"):
+                    continue
+                if state._identifiers_match_same_bundle(m_stem, r_str):
+                    return True
+            return False
+
+        def _check_not_cancelled_or_deleted(extra_ref: str = "") -> None:
+            if _sess_ctx.was_cancelled_since(_run_cancel_gen, "bundle_map_acquisition"):
+                raise asyncio.CancelledError("G1 Bundle & Map Acquisition cancelled by user")
+            for ref in (bundle_id, bundle_name, extra_ref):
+                if ref and state.was_bundle_deleted_since(ref, run_started_at_mono):
+                    raise asyncio.CancelledError(f"Bundle '{ref}' was deleted while G1 Map Scan was running")
 
         only_when_multipart = bool(payload.get("only_when_multipart", cfg.get("only_when_multipart", False)))
         force_run = bool(payload.get("force_run", False))
@@ -96,15 +129,30 @@ class PartMetadataScanNode(BaseDagNode):
         ]
         existing_pred.sort(key=lambda p: int(p.get("part_number") or 0))
 
+        first_explicit_map_fn = str(
+            payload.get("map_file_name")
+            or ((payload.get("map_file") or {}).get("file_name") if isinstance(payload.get("map_file"), dict) else "")
+            or mp_state.get("map_file_name")
+            or ((mp_state.get("map_file") or {}).get("file_name") if isinstance(mp_state.get("map_file"), dict) else "")
+            or ""
+        )
         bundle_name = str(
             payload.get("bundle_name")
             or mp_state.get("base_prefix")
             or mp_state.get("folder_name")
+            or _derive_bundle_from_map_fn(first_explicit_map_fn)
             or (db.get_active_project() or {}).get("bundle_name")
             or "Bundle"
         )
         bundle_slug = re.sub(r"[^a-z0-9]+", "_", bundle_name.lower()).strip("_") or "bundle"
         bundle_id = str(payload.get("bundle_id") or mp_state.get("bundle_id") or f"bundle_{bundle_slug}")
+        # If payload/mp_state map file belongs to a DIFFERENT bundle than a stale fallback bundle_id, pin bundle_id to the map file's own bundle!
+        if first_explicit_map_fn and not _map_matches_bundle_identity(first_explicit_map_fn, bundle_id, bundle_name):
+            derived_bn = _derive_bundle_from_map_fn(first_explicit_map_fn)
+            if derived_bn:
+                bundle_name = derived_bn
+                bundle_slug = re.sub(r"[^a-z0-9]+", "_", bundle_name.lower()).strip("_") or "bundle"
+                bundle_id = f"bundle_{bundle_slug}"
         current_part = int(payload.get("current_part") or mp_state.get("current_part") or 1)
 
         pms_node = state.dag_state.get("nodes", {}).setdefault(self.id, {})
@@ -533,6 +581,10 @@ class PartMetadataScanNode(BaseDagNode):
 
                     async def _on_map_capture_complete(cp_frames: List[Dict[str, Any]], cp_eof: int, cp_gate_ok: bool, _mfn: str = t_map_fn) -> None:
                         """Persist pre-OCR checkpoint immediately after Phase 1 capture so frames are never lost."""
+                        _check_not_cancelled_or_deleted(_mfn)
+                        if not _map_matches_bundle_identity(_mfn, bundle_id, bundle_name):
+                            print(f"[PartMetadataScanNode] Refusing cross-bundle pre-OCR map write: map='{_mfn}' != bundle='{bundle_id}'")
+                            return
                         try:
                             db_path_cp = getattr(db, "DB_PATH", None)
                             if db_path_cp:
@@ -923,6 +975,12 @@ class PartMetadataScanNode(BaseDagNode):
                 )
             except Exception:
                 audit_report = None
+
+            _check_not_cancelled_or_deleted(primary_map_file_name)
+            if primary_map_file_name and not _map_matches_bundle_identity(primary_map_file_name, bundle_id, bundle_name):
+                raise asyncio.CancelledError(
+                    f"Blocked cross-bundle map overwrite: '{primary_map_file_name}' does not match target bundle '{bundle_id}'"
+                )
 
             map_snapshot_path = ""
             try:

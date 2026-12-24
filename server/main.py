@@ -56,6 +56,13 @@ from routers import (
     classifiers,
     kiosk,
     analyzer_sandbox,
+    sessions,
+)
+from services.session_manager import (
+    reset_current_session_id,
+    sanitize_session_id,
+    session_manager,
+    set_current_session_id,
 )
 
 from contextlib import asynccontextmanager
@@ -123,6 +130,25 @@ app.add_middleware(
 
 
 @app.middleware("http")
+async def session_context_middleware(request: Request, call_next):
+    raw_sid = (
+        request.headers.get("X-Small-Fling-Session")
+        or request.headers.get("x-small-fling-session")
+        or request.query_params.get("session_id")
+        or "default"
+    )
+    sid = sanitize_session_id(raw_sid)
+    tok = set_current_session_id(sid)
+    try:
+        session_manager.get_or_create_session(sid, touch=True)
+        response = await call_next(request)
+        response.headers["X-Small-Fling-Session"] = sid
+        return response
+    finally:
+        reset_current_session_id(tok)
+
+
+@app.middleware("http")
 async def runtime_diagnostics_middleware(request: Request, call_next):
     import time as _t
     req_id = register_inflight(request.method, request.url.path, request.url.query)
@@ -181,14 +207,28 @@ async def custom_generic_exception_handler(request: Request, exc: Exception):
 
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
-    await state.ws_manager.connect(websocket)
+    raw_sid = (
+        websocket.query_params.get("session_id")
+        or websocket.headers.get("x-small-fling-session")
+        or "default"
+    )
+    sid = sanitize_session_id(raw_sid)
+    tok = set_current_session_id(sid)
+    await state.ws_manager.connect(websocket, session_id=sid)
+    try:
+        await state.ws_manager.broadcast_all({
+            "type": "sessions_updated",
+            "sessions": session_manager.list_sessions(),
+        })
+    except Exception:
+        pass
     try:
         while True:
             data = await websocket.receive_text()
             try:
                 if json.loads(data).get("type") == "ping":
                     await asyncio.wait_for(
-                        websocket.send_text(json.dumps({"type": "pong", "timestamp": datetime.now().isoformat()})),
+                        websocket.send_text(json.dumps({"type": "pong", "session_id": sid, "timestamp": datetime.now().isoformat()})),
                         timeout=state.ws_manager.send_timeout_s,
                     )
             except asyncio.TimeoutError:
@@ -200,6 +240,14 @@ async def websocket_endpoint(websocket: WebSocket):
         pass
     finally:
         state.ws_manager.disconnect(websocket)
+        reset_current_session_id(tok)
+        try:
+            await state.ws_manager.broadcast_all({
+                "type": "sessions_updated",
+                "sessions": session_manager.list_sessions(),
+            })
+        except Exception:
+            pass
 
 # ─── CORE SYSTEM ENDPOINTS ──────────────────────────────────────────────────
 
@@ -431,6 +479,7 @@ app.include_router(orchestration.router)
 app.include_router(classifiers.router)
 app.include_router(kiosk.router)
 app.include_router(analyzer_sandbox.router)
+app.include_router(sessions.router)
 
 if __name__ == "__main__":
     import os

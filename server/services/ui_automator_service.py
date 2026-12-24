@@ -2754,7 +2754,14 @@ async def scan_bundle_map_pages(
     if target_map_eof_line > 0:
         eff_max_pages = min(eff_max_pages, max(12, int(target_map_eof_line // 8) + 30))
 
+    scan_started_at = time.monotonic()
+    from services.session_manager import session_manager as _sess_mgr
+    _scan_sess = _sess_mgr.get_current_session()
+    _scan_cancel_gen = _scan_sess.get_cancel_generation("bundle_map_acquisition")
+
     for step_iter in range(1, eff_max_pages + 1):
+        if _scan_sess.was_cancelled_since(_scan_cancel_gen, "bundle_map_acquisition") or state.was_bundle_deleted_since(map_file_name, scan_started_at):
+            raise asyncio.CancelledError(f"Map scan for '{map_file_name}' cancelled or deleted")
         deferred_eof_overshoot: Optional[Dict[str, Any]] = None
 
         if step_iter == 1:
@@ -3755,6 +3762,11 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
     import re
     from alignment_engine import detect_teams_markdown_alignment, parse_multipart_markdown_filename
     from services import state
+    from services.session_manager import session_manager as _sess_mgr
+
+    run_started_at = time.monotonic()
+    _pred_sess = _sess_mgr.get_current_session()
+    _pred_cancel_gen = _pred_sess.get_cancel_generation("bundle_map_acquisition")
 
     if display_id is None and disp_id is not None:
         display_id = disp_id
@@ -4048,7 +4060,8 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             (p.get("file_name") for p in predetermined_parts if int(p.get("part_number") or 0) == part_to_open),
             f"{eff_prefix}_part{part_to_open}.md",
         )
-        state.clear_deleted_bundle_suppression(eff_prefix or bundle_id)
+        if _pred_sess.was_cancelled_since(_pred_cancel_gen, "bundle_map_acquisition") or not state.clear_deleted_bundle_suppression(eff_prefix or bundle_id, run_started_at=run_started_at):
+            raise asyncio.CancelledError(f"Bundle Detect cancelled or bundle '{eff_prefix or bundle_id}' deleted during scan")
         is_multi_bundle = bool(eff_tot > 1 or len(predetermined_parts) > 1)
         state.multipart_bundle_state.update({
             "is_multipart": is_multi_bundle,

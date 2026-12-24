@@ -20,6 +20,7 @@ import type { HeadlessTelemetryData } from '../components/HeadlessTelemetryModal
 import type { TelemetryData, TelemetryEvent } from '../TelemetryToaster';
 import type { ProjectInitProgressState } from './useBackendPolling';
 import { apiJson } from '../utils/apiClient';
+import { appendSessionQueryParam, getCurrentSessionId, SESSION_CHANGED_EVENT, setCurrentSessionId } from '../utils/sessionClient';
 import { useLatestRef } from './useLatestRef';
 
 export interface ClearActiveWorkspaceOptions {
@@ -89,7 +90,7 @@ export interface UseStudioWebSocketParams {
   setShowDag: Dispatch<SetStateAction<boolean>>;
   setSelectedDag: Dispatch<SetStateAction<'all' | 'markdown_file_change' | 'initialize' | 'capture_entire_markdown' | 'position_navigation' | 'verify_assemble' | 'post_capture_analyzer'>>;
   setEventsLog: Dispatch<SetStateAction<TelemetryEvent[]>>;
-  setExpandedBundleIds: Dispatch<SetStateAction<Set<string>>>;
+  autoExpandBundleOnce: (bundleId?: string | null) => void;
   setIsCaptureLoopRunning: Dispatch<SetStateAction<boolean>>;
   setDagP0PartsByNum: Dispatch<SetStateAction<Record<number, any>>>;
   setAutoEnterPin: Dispatch<SetStateAction<boolean>>;
@@ -117,7 +118,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
       const base = params.activeApiBase.startsWith('http')
         ? params.activeApiBase.replace(/^http/, 'ws')
         : `${proto}//${window.location.host}`;
-      ws = new WebSocket(`${base}/ws`);
+      ws = new WebSocket(appendSessionQueryParam(`${base}/ws`));
 
       ws.onopen = () => {
         if (isDisposed) { ws?.close(); return; }
@@ -442,7 +443,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               p.deletedProjectIdsRef.current.delete(msg.project.id);
               p.setActiveProject(msg.project);
               const bid = msg.project.bundle_id || (msg.bundle_name ? `bundle_${String(msg.bundle_name).trim().toLowerCase().replace(/[^a-z0-9]+/g, '_')}` : '');
-              if (bid) p.setExpandedBundleIds((prev) => new Set(prev).add(bid));
+              if (bid) p.autoExpandBundleOnce(bid);
             }
             if (msg.status === 'running') {
               p.setIsAutoCreatingProject(true);
@@ -622,23 +623,63 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             });
           } else if (msg.type === 'analyzer_workspace_ready') {
             if (msg.ocr_and_correction_scores) p.setLiveAnalyzerScores(msg.ocr_and_correction_scores);
+          } else if (msg.type === 'sessions_updated') {
+            try {
+              window.dispatchEvent(new CustomEvent('small-fling:sessions-updated', { detail: { sessions: msg.sessions } }));
+            } catch {}
+          } else if (msg.type === 'dag_group_stopped' || msg.type === 'dag_all_stopped') {
+            if (msg.type === 'dag_all_stopped' || !msg.is_any_dag_running) {
+              p.resetTransientPipelineUiState(msg.dag);
+            } else {
+              try {
+                window.dispatchEvent(new CustomEvent('small-fling:dag-state-reset', { detail: { dag: msg.dag, running_groups: msg.running_groups, is_any_dag_running: msg.is_any_dag_running } }));
+              } catch {}
+            }
+            if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));
+            p.addTelemetryEvent('SYSTEM', msg.reason || 'DAG group stopped');
+          } else if (msg.type === 'session_terminated') {
+            if (msg.session_id && msg.session_id === getCurrentSessionId()) {
+              setCurrentSessionId('default');
+              p.resetTransientPipelineUiState();
+              void p.fetchData();
+            }
           }
         } catch {}
       };
     };
 
     const reconnectRef = params.wsReconnectNowRef;
+    const forceReconnect = () => {
+      if (isDisposed) return;
+      wsRetryAttempt = 0;
+      if (timer) { clearTimeout(timer); timer = null; }
+      if (ws) {
+        const oldWs = ws;
+        ws = null;
+        oldWs.onopen = null;
+        oldWs.onclose = null;
+        oldWs.onerror = null;
+        oldWs.onmessage = null;
+        try { oldWs.close(); } catch {}
+      }
+      connect();
+    };
     reconnectRef.current = () => {
       if (isDisposed) return;
       wsRetryAttempt = 0;
       if (timer) { clearTimeout(timer); timer = null; }
       if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) connect();
     };
+    const onSessionChanged = () => {
+      forceReconnect();
+    };
+    window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     connect();
 
     return () => {
       isDisposed = true;
       reconnectRef.current = null;
+      window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
       if (timer) { clearTimeout(timer); timer = null; }
       if (ws) {
         ws.onopen = null;

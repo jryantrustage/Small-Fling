@@ -41,6 +41,7 @@ import { HeadlessTelemetryModal, type HeadlessTelemetryData } from './components
 import { OcrLineInspectorWorkspace } from './components/ocr/OcrLineInspectorWorkspace';
 import { AnalyzerSandboxWorkspace } from './components/analyzer/AnalyzerSandboxWorkspace';
 import { api, apiJson } from './utils/apiClient';
+import { SESSION_CHANGED_EVENT } from './utils/sessionClient';
 import {
   bundleStemsMatchUI,
   doesMultipartMatchBundleUI,
@@ -303,7 +304,7 @@ function AppContent() {
     setFrameBoundingBoxes, setProjectInitProgress,
     setIsAutoCreatingProject: lifecycle.setIsAutoCreatingProject,
     setShowDag, setSelectedDag, setEventsLog,
-    setExpandedBundleIds: lifecycle.setExpandedBundleIds,
+    autoExpandBundleOnce: lifecycle.autoExpandBundleOnce,
     setIsCaptureLoopRunning, setDagP0PartsByNum: lifecycle.setDagP0PartsByNum,
     setAutoEnterPin: deviceActions.setAutoEnterPin, setSavedDevicePin: deviceActions.setSavedDevicePin,
     setDevicePinInput: deviceActions.setDevicePinInput, setManualPinFeedback: deviceActions.setManualPinFeedback,
@@ -374,13 +375,50 @@ function AppContent() {
     [projects, activeProject?.id, multipartState]
   );
 
-  const { setExpandedBundleIds } = lifecycle;
+  const { autoExpandBundleOnce, resetTransientPipelineUiState, clearActiveWorkspaceState, setSelectedBundleMap, handleDagStatusChange } = lifecycle;
+  const { fetchData } = polling;
+
+  useEffect(() => {
+    apiJson<any>('/api/dag/status').then((d) => {
+      if (d) {
+        if (typeof d.capture_loop_running === 'boolean') setIsCaptureLoopRunning(d.capture_loop_running);
+        handleDagStatusChange(d);
+      }
+    });
+  }, [handleDagStatusChange]);
+
   useEffect(() => {
     if (Array.isArray(multipartState.predetermined_parts) && multipartState.predetermined_parts.length > 0) {
       const activeGroup = projectGroups.find((g) => g.type === 'bundle' && g.is_active);
-      if (activeGroup) setExpandedBundleIds((prev) => (prev.has(activeGroup.bundle_id) ? prev : new Set(prev).add(activeGroup.bundle_id)));
+      if (activeGroup) autoExpandBundleOnce(activeGroup.bundle_id);
     }
-  }, [multipartState.predetermined_parts, projectGroups, setExpandedBundleIds]);
+  }, [multipartState.predetermined_parts, projectGroups, autoExpandBundleOnce]);
+
+  const handleSessionSwitched = useCallback(() => {
+    setSelectedBundleMap(null);
+    resetTransientPipelineUiState();
+    clearActiveWorkspaceState({ clearMultipart: true, clearTelemetry: true, clearAlignment: false });
+    deletedProjectIdsRef.current.clear();
+    void fetchData();
+  }, [clearActiveWorkspaceState, fetchData, resetTransientPipelineUiState, setSelectedBundleMap]);
+
+  useEffect(() => {
+    const onSessChanged = () => {
+      handleSessionSwitched();
+    };
+    window.addEventListener(SESSION_CHANGED_EVENT, onSessChanged);
+    return () => window.removeEventListener(SESSION_CHANGED_EVENT, onSessChanged);
+  }, [handleSessionSwitched]);
+
+  const isAnyPipelineRunning = Boolean(
+    isCaptureLoopRunning ||
+      lifecycle.isAnyDagRunning ||
+      lifecycle.isDagP0Active ||
+      lifecycle.isScanningFolderBundle ||
+      lifecycle.isAutoCreatingProject ||
+      sequentialRescanStatus.is_running ||
+      projectInitProgress?.status === 'running'
+  );
 
   const isP8Available = Boolean(deviceInfo?.pixel_8_available ?? deviceInfo?.devices?.some((d) => d.displayName === 'Pixel 8' || d.model.toLowerCase().includes('pixel_8') || (pixel8Ip && d.serial === pixel8Ip)));
   const isP10Available = Boolean(deviceInfo?.pixel_10_available ?? deviceInfo?.devices?.some((d) => d.displayName === 'Pixel 10' || d.model.toLowerCase().includes('pixel_10') || (pixel10Ip && d.serial === pixel10Ip)));
@@ -556,6 +594,9 @@ function AppContent() {
           layout.setShowStudioDrawer(false);
         }}
         isCaptureLoopRunning={isCaptureLoopRunning}
+        isAnyPipelineRunning={isAnyPipelineRunning}
+        runningGroupCodes={lifecycle.runningDagGroupCodes}
+        onSessionSwitched={handleSessionSwitched}
         framesCount={frames.length}
         liveAnalyzerScores={liveAnalyzerScores}
         headlessMode={headlessMode}
@@ -565,8 +606,13 @@ function AppContent() {
         globalPercent={globalPercent}
         onToggleTelemetry={() => setIsTelemetryExpanded((p) => !p)}
         onPrimaryPipelineAction={() => {
-          if (!activeProject && !isCaptureLoopRunning) void lifecycle.handleAutoCreateProjectAndRunFullDag();
-          else void lifecycle.handleStartStopCaptureLoop(!isCaptureLoopRunning);
+          if (isAnyPipelineRunning) {
+            void lifecycle.handleStopAllPipelines();
+          } else if (!activeProject) {
+            void lifecycle.handleAutoCreateProjectAndRunFullDag();
+          } else {
+            void lifecycle.handleStartStopCaptureLoop(true);
+          }
         }}
         onOpenSettings={() => setShowConfigModal(true)}
       />

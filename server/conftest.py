@@ -20,7 +20,7 @@ def clean_test_remnants():
         state.clear_deleted_bundle_suppression()
         current_projects = db.get_projects()
         for p in current_projects:
-            if p["id"] not in orig_project_ids or any(tag in p["name"] for tag in ("DAG ", "E2E ", "Test", "Synth")):
+            if p["id"] not in orig_project_ids:
                 db.delete_project(p["id"])
 
         # Restore original active project
