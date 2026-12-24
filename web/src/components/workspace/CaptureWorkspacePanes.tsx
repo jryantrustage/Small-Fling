@@ -728,7 +728,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                     onToggleHeadlessMode={onToggleHeadlessMode}
                     onRefreshStream={onRefreshStream}
                     onStreamActivity={onStreamActivity}
-                    extraOverlay={liveMode === 'desktop' && liveWrapTelemetry ? <ZeroGutterTelemetryOverlay wrapTelemetry={liveWrapTelemetry} /> : null}
+                    extraOverlay={liveMode === 'desktop' && liveWrapTelemetry ? <ZeroGutterTelemetryOverlay wrapTelemetry={liveWrapTelemetry} imageHasBakedStamp /> : null}
                     topCallout={
                       <div className="gutter-line-callout top">
                         <span className="gutter-callout-icon">▲</span>
@@ -879,7 +879,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                         }}
                         onError={() => setFailedSingleFrameId(activeFrame.frame_id)}
                       />
-                      {activeFrame.wrap_telemetry?.is_zero_gutter && <ZeroGutterTelemetryOverlay wrapTelemetry={activeFrame.wrap_telemetry} />}
+                      {activeFrame.wrap_telemetry?.is_zero_gutter && <ZeroGutterTelemetryOverlay wrapTelemetry={activeFrame.wrap_telemetry} imageHasBakedStamp />}
                       {frameBoundingBoxes[activeFrame.frame_id] && (
                         <svg className="bbox-svg-overlay" viewBox="0 0 1920 1080" preserveAspectRatio="none">
                           {frameBoundingBoxes[activeFrame.frame_id].first_line && <rect x={frameBoundingBoxes[activeFrame.frame_id].first_line!.x} y={frameBoundingBoxes[activeFrame.frame_id].first_line!.y} width={frameBoundingBoxes[activeFrame.frame_id].first_line!.width} height={frameBoundingBoxes[activeFrame.frame_id].first_line!.height} className="bbox-rect-green" />}
@@ -896,13 +896,18 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                     <span className="gutter-callout-label">{activeFrame.wrap_telemetry?.is_zero_gutter ? 'WRAP NAVIGATION:' : 'BOTTOM GUTTER:'}</span>
                     <span className="gutter-callout-value">
                       {activeFrame.wrap_telemetry?.is_zero_gutter
-                        ? `From Line #${activeFrame.wrap_telemetry.parent_line} → ${activeFrame.wrap_telemetry.pd_from_parent}× PD (${activeFrame.wrap_telemetry.step_unit === 'PD' ? `1×PD + ${activeFrame.wrap_telemetry.overlap_up_arrows ?? 2}×↑` : 'arrows'}) · ${formatWrapCharShort(activeFrame.wrap_telemetry.est_chars_offset, activeFrame.wrap_telemetry.declared_part_chars) || `Sub-page W${activeFrame.wrap_telemetry.wrap_subpage}`}`
+                        ? `From Line #${activeFrame.wrap_telemetry.parent_line} → ${activeFrame.wrap_telemetry.pd_from_parent}× PD (${activeFrame.wrap_telemetry.step_unit === 'PD' ? `1×PD + ${activeFrame.wrap_telemetry.overlap_up_arrows ?? 2}×↑` : 'arrows'}) · ${formatWrapCharShort(activeFrame.wrap_telemetry.est_char_end || activeFrame.wrap_telemetry.est_chars_offset, activeFrame.wrap_telemetry.line_expected_chars || activeFrame.wrap_telemetry.declared_part_chars) || `Sub-page W${activeFrame.wrap_telemetry.wrap_subpage}`}${activeFrame.wrap_telemetry.stitch_overlap_rows != null ? ` · Stitch OVLP ${activeFrame.wrap_telemetry.stitch_overlap_rows}r` : ''}`
                         : (activeFrame.bottom_line > 0 ? `Line #${activeFrame.bottom_line}` : 'Detecting...')}
                     </span>
                   </div>
-                  {activeFrame.wrap_telemetry?.is_zero_gutter && activeFrame.wrap_telemetry.top_text_anchor && (
-                    <span style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: '#94a3b8', maxWidth: '42%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`Row-0 text fingerprint: ${activeFrame.wrap_telemetry.top_text_anchor}`}>
-                      Anchor: &ldquo;{activeFrame.wrap_telemetry.top_text_anchor}&rdquo;
+                  {activeFrame.wrap_telemetry?.is_zero_gutter && (activeFrame.wrap_telemetry.top_text_anchor || activeFrame.wrap_telemetry.bottom_text_anchor) && (
+                    <span
+                      style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', color: '#94a3b8', maxWidth: '46%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                      title={`Row-0 TOP: ${activeFrame.wrap_telemetry.top_text_anchor || '—'}\nRow-21 BTM → Next +1: ${activeFrame.wrap_telemetry.bottom_text_anchor || '—'}`}
+                    >
+                      {activeFrame.wrap_telemetry.top_text_anchor ? `TOP: "${activeFrame.wrap_telemetry.top_text_anchor.slice(0, 26)}"` : ''}
+                      {activeFrame.wrap_telemetry.top_text_anchor && activeFrame.wrap_telemetry.bottom_text_anchor ? ' · ' : ''}
+                      {activeFrame.wrap_telemetry.bottom_text_anchor ? `BTM→+1: "${activeFrame.wrap_telemetry.bottom_text_anchor.slice(0, 26)}"` : ''}
                     </span>
                   )}
                 </div>

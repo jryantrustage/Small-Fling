@@ -445,6 +445,8 @@ def fast_detect_gutter_bounds(img: np.ndarray, dpi_factor: float = 1.0, precompu
     # Canonical achromatic gutter geometry gate: if no achromatic gutter column precedes the
     # separator channel on a dark-mode editor screen, this is a 0-gutter wrapped continuation page.
     geom = detect_editor_gutter_geometry(img, scale_x, scale_y)
+    if geom.get("has_baked_wrap_stamp"):
+        return []
     if not geom["has_gutter_column"] and geom["bg_gray"] < 65:
         return 0, 0
 
@@ -889,6 +891,50 @@ def detect_editor_gutter_geometry(
     if probe_strip.size == 0:
         return default_geom
 
+    # Fast <0.2ms guard for Small-Fling baked zero-gutter visual place-stamp overlay:
+    # NEVER classify the stamped gutter panel as an editor line-number column, and ALWAYS
+    # measure `code_left_x` strictly to the right of `stamp_x2 + 2` so 100% of code pixels stay pure!
+    baked_stamp_cv = None
+    if img.ndim == 3:
+        try:
+            from services.wrap_gutter_stamp_service import detect_baked_wrap_stamp_cv
+            baked_stamp_cv = detect_baked_wrap_stamp_cv(img)
+        except Exception:
+            baked_stamp_cv = None
+    if baked_stamp_cv and baked_stamp_cv.get("detected"):
+        sx1 = int(baked_stamp_cv["stamp_x1"])
+        sx2 = int(baked_stamp_cv["stamp_x2"])
+        scan_x0 = min(w - 1, sx2 + 3)
+        scan_x1 = min(w, max(scan_x0 + 48, int(round(168 * scale_x))))
+        code_strip_chk = img[ed_top:ed_bot, scan_x0:scan_x1]
+        bg_g = 31
+        first_cx = scan_x0 + max(4, int(round(6 * scale_x)))
+        if code_strip_chk.size > 0:
+            c_gray = cv2.cvtColor(code_strip_chk, cv2.COLOR_BGR2GRAY)
+            bg_g = int(np.median(c_gray))
+            c_fg = np.abs(c_gray.astype(np.int16) - bg_g) > 20
+            c_cols = c_fg.sum(axis=0)
+            nz_c = np.where(c_cols >= 3)[0]
+            if nz_c.size > 0:
+                first_cx = int(scan_x0 + int(nz_c[0]))
+        x_cs = max(sx2 + 2, first_cx - max(4, int(round(5 * scale_x))))
+        return {
+            "has_gutter_column": False,
+            "has_baked_wrap_stamp": True,
+            "has_outer_focus_ring": False,
+            "gutter_left": sx1,
+            "gutter_right": sx2,
+            "code_left_x": int(first_cx),
+            "x_code_start": int(x_cs),
+            "x_code_end": int(compute_editor_code_x_end(w, int(x_cs), scale_x)),
+            "gx_ink_x1": sx1,
+            "gx_ink_x2": sx2,
+            "bg_gray": int(bg_g),
+            "gutter_achromatic_px": 0,
+            "gutter_total_px": 0,
+            "separator_width": max(0, int(first_cx - sx2)),
+        }
+
     try:
         probe_gray = cv2.cvtColor(probe_strip, cv2.COLOR_BGR2GRAY) if probe_strip.ndim == 3 else probe_strip
         bg_gray = int(np.median(probe_gray))
@@ -1169,6 +1215,8 @@ def find_gutter_numbers_cluster(img: np.ndarray, dpi_factor: float = 1.0) -> Lis
     offline_conf_in_gutter = 0.0
 
     geom = detect_editor_gutter_geometry(img, scale_x, scale_y)
+    if geom.get("has_baked_wrap_stamp"):
+        return []
 
     def _parse_ocr_candidates(
         ocr_results,
@@ -2641,6 +2689,8 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
     ed_bot = min(gutter_roi_y2, int(round(943 * scale_y)), h - int(round(135 * scale_y)))
 
     geom = detect_editor_gutter_geometry(img, scale_x, scale_y)
+    if geom.get("has_baked_wrap_stamp"):
+        return []
     gutter_right = int(geom["gutter_right"])
     has_gutter_column = bool(geom["has_gutter_column"])
     viewport_hash = compute_editor_viewport_hash(img)
@@ -3070,13 +3120,21 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         y_centers = {ln: y_0 + (ln - top_line) * pitch_y for ln in range(top_line, bottom_line + 1)}
     else:
         # Full-page wrapped continuation mode (0 gutter numbers on a valid dark-mode editor page)
+        baked_png_stamp: Optional[Dict[str, Any]] = None
+        try:
+            from services.wrap_gutter_stamp_service import read_wrap_stamp_from_png
+            baked_png_stamp = read_wrap_stamp_from_png(image_path)
+        except Exception:
+            baked_png_stamp = None
         v_rows = extract_visual_editor_rows(img, dpi_factor=scale_y)
         unobstructed = [r for r in v_rows if not r.get("is_obstructed_left") and r.get("row_idx", 0) <= 21]
         non_empty_rows = [r for r in unobstructed if r.get("ink_px", 0) >= 10 and r.get("text")]
         m_fn = re.search(r"frame_(\d+)_(\d+)", Path(image_path).name)
-        active_ln = int(m_fn.group(1)) if (m_fn and int(m_fn.group(1)) > 0) else 1
+        stamp_parent = int((baked_png_stamp or {}).get("parent_line") or 0)
+        active_ln = stamp_parent if stamp_parent > 0 else (int(m_fn.group(1)) if (m_fn and int(m_fn.group(1)) > 0) else 1)
         if non_empty_rows:
-            joined_wrap_text = join_wrapped_row_slices([r["text"] for r in non_empty_rows])
+            row_texts_list = [r["text"] for r in non_empty_rows]
+            joined_wrap_text = join_wrapped_row_slices(row_texts_list)
             low_wrap = joined_wrap_text.lower()
             nospace_wrap = _RE_MULTI_SPACE.sub("", low_wrap)
             if any(
@@ -3091,6 +3149,17 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
             y1_wrap = unobstructed[0]["min_y"] if unobstructed else int(round(297 * scale_y))
             y2_wrap = unobstructed[-1]["max_y"] if unobstructed else int(round(888 * scale_y))
             yc_wrap = 0.5 * (y1_wrap + y2_wrap)
+            row_by_i = {r["row_idx"]: r for r in v_rows}
+            r21_obj = row_by_i.get(21) if (row_by_i.get(21) and row_by_i[21].get("text")) else non_empty_rows[-1]
+            r22_obj = row_by_i.get(22)
+            wrap_top_anchor = str(non_empty_rows[0]["text"])
+            wrap_bot_anchor = str(r21_obj["text"]) if r21_obj else str(non_empty_rows[-1]["text"])
+            wrap_tgt_top_anchor = str(r22_obj["text"]) if (r22_obj and r22_obj.get("text")) else ""
+            base_ri = int(r21_obj["row_idx"]) if r21_obj else 21
+            wrap_anchor_win = [
+                str(row_by_i[k_i]["text"]) if (k_i in row_by_i and row_by_i[k_i].get("text")) else ""
+                for k_i in (base_ri - 3, base_ri - 2, base_ri - 1, base_ri, base_ri + 1, base_ri + 2)
+            ]
             gbox_wrap = {
                 "x": gx_min,
                 "y": y1_wrap,
@@ -3111,6 +3180,7 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                 "gutter_number": active_ln,
                 "text": joined_wrap_text,
                 "row_slice_text": joined_wrap_text,
+                "visual_row_texts": row_texts_list,
                 "is_blank": False,
                 "blank_locked": False,
                 "ink_px": sum(int(r.get("ink_px", 0)) for r in non_empty_rows),
@@ -3138,6 +3208,11 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
                 "is_wrapped_continuation": True,
                 "is_bottom_wrapped": True,
                 "bottom_wrapped_extra_rows": len(non_empty_rows),
+                "top_text_anchor": wrap_top_anchor,
+                "bottom_text_anchor": wrap_bot_anchor,
+                "target_top_text_anchor": wrap_tgt_top_anchor,
+                "bottom_anchor_window": wrap_anchor_win,
+                "wrap_stamp": baked_png_stamp,
                 "viewport_hash": viewport_hash,
                 "leading_wrapped_continuation": None,
                 "pitch_y": round(pitch_y, 3),
@@ -3416,11 +3491,17 @@ def worker_scan_image(image_path: str, ollama_url: str = "", ollama_vision_model
         is_blank = False
 
         line_boxes[ln] = content_box
+        row_visual_slices = (
+            [indent_prefix + wrapped_sub_texts[0]] + wrapped_sub_texts[1:]
+            if wrapped_sub_texts
+            else None
+        )
         lines_list.append({
             "line_number": ln,
             "gutter_number": ln,
             "text": line_str,
             "row_slice_text": line_str,
+            **({"visual_row_texts": row_visual_slices} if row_visual_slices else {}),
             "is_blank": is_blank,
             "blank_locked": False,
             "ink_px": ink_px,

@@ -210,8 +210,15 @@ export interface WrapTelemetry {
   overlap_up_arrows?: number;
   top_text_anchor?: string;
   bottom_text_anchor?: string;
+  target_top_text_anchor?: string;
   est_chars_offset?: number;
+  est_char_start?: number;
+  est_char_end?: number;
+  line_expected_chars?: number;
   declared_part_chars?: number;
+  file_name?: string;
+  stitch_overlap_rows?: number | null;
+  baked_in_image?: boolean;
   gutter_badge: string;
   top_pd_badge: string;
 }

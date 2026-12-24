@@ -1162,6 +1162,8 @@ def evaluate_data_driven_progress(
     rescan_idx = int(rescan_prog.get("current_index") or 0)
     rescan_ocr_done = int(rescan_prog.get("ocr_scanned_count") or 0)
     bfo_frames_done = int((dag_nodes.get("batch_frames_ocr") or {}).get("frames_processed") or 0)
+    vt_fills_done = int((dag_nodes.get("verification_trigger") or {}).get("surgical_fills_count") or 0)
+    live_wrap_pd = int(state.orchestration_state.get("live_wrap_pd_from_parent") or 0)
     rescan_last_pm = rescan_prog.get("last_progress_mono")
     capture_sig = (pid, captured_frames_count, last_frame_id, frontier_line)
     process_sig = (
@@ -1176,6 +1178,8 @@ def evaluate_data_driven_progress(
         rescan_idx,
         rescan_ocr_done,
         bfo_frames_done,
+        vt_fills_done,
+        live_wrap_pd,
         frontier_line,
     )
 

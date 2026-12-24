@@ -1520,7 +1520,16 @@ async def _sequential_rescan_all_frames_task_impl(
 
                 if aux.get("is_wrapped_continuation"):
                     fn_m = re.search(r"frame_(\d+)_(\d+)", str(fid))
-                    tracked_l = int(finfo.get("top_line") or (int(fn_m.group(1)) if fn_m else 0) or state.sequential_rescan_progress.get("current_bottom_line") or 1)
+                    f_wt = finfo.get("wrap_telemetry") if isinstance(finfo.get("wrap_telemetry"), dict) else {}
+                    stamp_wt = aux.get("wrap_stamp") if isinstance(aux.get("wrap_stamp"), dict) else {}
+                    tracked_l = int(
+                        f_wt.get("parent_line")
+                        or stamp_wt.get("parent_line")
+                        or finfo.get("top_line")
+                        or (int(fn_m.group(1)) if fn_m else 0)
+                        or state.sequential_rescan_progress.get("current_bottom_line")
+                        or 1
+                    )
                     top_l = tracked_l
                     bot_l = tracked_l
                     for gl in lines:
@@ -1577,12 +1586,18 @@ async def _sequential_rescan_all_frames_task_impl(
                         page_index=finfo.get("page_index"),
                     )
 
+                eff_wt_for_stitch = (
+                    finfo.get("wrap_telemetry")
+                    if isinstance(finfo.get("wrap_telemetry"), dict)
+                    else (aux.get("wrap_stamp") if isinstance(aux.get("wrap_stamp"), dict) else None)
+                )
                 for l_item in updated_lines:
                     ln = l_item.get("line_number")
                     if not ln:
                         continue
                     blank_locked = bool(l_item.get("blank_locked", False))
                     final_txt = "" if blank_locked else l_item.get("text", "")
+                    item_vrows = l_item.get("visual_row_texts") if isinstance(l_item.get("visual_row_texts"), list) else None
                     if l_item.get("is_wrapped_continuation"):
                         state.append_wrapped_continuation_line(
                             ln,
@@ -1590,6 +1605,8 @@ async def _sequential_rescan_all_frames_task_impl(
                             final_txt,
                             is_root_chunk=False,
                             page_index=finfo.get("page_index"),
+                            visual_rows=item_vrows,
+                            wrap_telemetry=eff_wt_for_stitch,
                             confidence=l_item.get("confidence", 0.99),
                         )
                         continue
@@ -1600,6 +1617,8 @@ async def _sequential_rescan_all_frames_task_impl(
                             final_txt,
                             is_root_chunk=True,
                             page_index=finfo.get("page_index"),
+                            visual_rows=item_vrows,
+                            wrap_telemetry=None,
                             confidence=l_item.get("confidence", 0.99),
                         )
                         continue

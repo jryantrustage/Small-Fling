@@ -21,16 +21,20 @@ export function formatWrapCharShort(estChars?: number, declaredChars?: number): 
 export interface ZeroGutterTelemetryOverlayProps {
   wrapTelemetry?: WrapTelemetry | null;
   compact?: boolean;
+  /** True when the underlying image already has the visual gutter place-stamp baked into its pixels. */
+  imageHasBakedStamp?: boolean;
 }
 
 /**
- * Non-destructive synthetic gutter overlay rendered ONLY when a captured or live frame
- * has zero visible gutter line numbers (`wrapTelemetry.is_zero_gutter === true`).
- * Never mutates the source PNG pixels (keeping RapidOCR 100% pure).
+ * Zero-gutter place-stamp overlay for captured and live frames without visible gutter line numbers.
+ * When the server already baked the visual place-stamp directly into the image's empty left gutter
+ * (`imageHasBakedStamp` or `wrapTelemetry.baked_in_image`), renders a transparent hover tooltip
+ * hit-zone over the baked gutter strip instead of duplicating opaque markup over the pixels.
  */
 export const ZeroGutterTelemetryOverlay: React.FC<ZeroGutterTelemetryOverlayProps> = ({
   wrapTelemetry,
   compact = false,
+  imageHasBakedStamp = false,
 }) => {
   if (!wrapTelemetry || !wrapTelemetry.is_zero_gutter) return null;
 
@@ -38,7 +42,43 @@ export const ZeroGutterTelemetryOverlay: React.FC<ZeroGutterTelemetryOverlayProp
   const parentBadge = `L${wrapTelemetry.parent_line}`;
   const offsetBadge = `+PD${wrapTelemetry.pd_from_parent}`;
   const subpageBadge = `W${wrapTelemetry.wrap_subpage}`;
-  const charHint = formatWrapCharShort(wrapTelemetry.est_chars_offset, wrapTelemetry.declared_part_chars);
+  const denomChars = wrapTelemetry.line_expected_chars || wrapTelemetry.declared_part_chars;
+  const charEnd = wrapTelemetry.est_char_end || wrapTelemetry.est_chars_offset;
+  const charHint = formatWrapCharShort(charEnd, denomChars);
+  const isBaked = Boolean(imageHasBakedStamp || wrapTelemetry.baked_in_image);
+  const hoverDetails = [
+    `Zero-gutter place stamp: ${wrapTelemetry.gutter_badge} (Top ${topPdBadge}, ${subpageBadge})`,
+    charHint ? `Position: ${charHint}` : '',
+    wrapTelemetry.file_name ? `File: ${wrapTelemetry.file_name}` : '',
+    wrapTelemetry.stitch_overlap_rows != null ? `Row overlap stitched: ${wrapTelemetry.stitch_overlap_rows}r` : '',
+    wrapTelemetry.top_text_anchor ? `TOP R0: "${wrapTelemetry.top_text_anchor}"` : '',
+    wrapTelemetry.bottom_text_anchor ? `BTM R21 → NXT +1: "${wrapTelemetry.bottom_text_anchor}"` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  if (!compact && isBaked) {
+    return (
+      <div
+        data-testid="zero-gutter-canvas-overlay"
+        data-baked-in-image="true"
+        style={{
+          position: 'absolute',
+          left: '0.3%',
+          top: '27.5%',
+          bottom: '13.5%',
+          width: '6.8%',
+          minWidth: '50px',
+          maxWidth: '86px',
+          background: 'transparent',
+          pointerEvents: 'auto',
+          cursor: 'help',
+          zIndex: 14,
+        }}
+        title={hoverDetails}
+      />
+    );
+  }
 
   if (compact) {
     return (

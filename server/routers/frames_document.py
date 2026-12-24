@@ -1315,9 +1315,69 @@ async def get_frames(include_boxes: bool = Query(False, description="Include ful
     raw_json = await asyncio.to_thread(_build_frames_json_sync)
     return Response(content=raw_json, media_type="application/json")
 
+def _resolve_frame_wrap_telemetry_for_stamp(frame_id: str) -> Optional[Dict[str, Any]]:
+    """Resolves `wrap_telemetry` for a frame so historical unstamped zero-gutter PNGs get visual place-stamping on demand."""
+    clean_id = frame_id[:-4] if frame_id.lower().endswith(".png") else frame_id
+    f_mem = state.captured_frames.get(clean_id) or state.captured_frames.get(frame_id)
+    if isinstance(f_mem, dict):
+        wt = f_mem.get("wrap_telemetry")
+        if isinstance(wt, dict) and wt.get("is_zero_gutter"):
+            return wt
+    try:
+        db_f = db.get_frame_by_id(clean_id)
+        if isinstance(db_f, dict):
+            wt = db_f.get("wrap_telemetry")
+            if isinstance(wt, dict) and wt.get("is_zero_gutter"):
+                return wt
+            top_l = int(db_f.get("top_line") or 0)
+            bot_l = int(db_f.get("bottom_line") or 0)
+            if "_wrap" in clean_id.lower() or (top_l > 0 and top_l == bot_l):
+                pid = db_f.get("project_id") or state.get_current_project_id()
+                if pid:
+                    from dag_nodes.part_wrap_align_node import enrich_frames_with_wrap_telemetry
+                    proj = db.get_project(pid) or {}
+                    all_f = db.get_frames(pid)
+                    enrich_frames_with_wrap_telemetry(
+                        all_f,
+                        target_total_lines=int(proj.get("target_total_lines") or 0),
+                        declared_part_chars=int(proj.get("declared_part_chars") or 0),
+                    )
+                    m_f = next((x for x in all_f if x.get("frame_id") == clean_id), None)
+                    if m_f and isinstance(m_f.get("wrap_telemetry"), dict) and m_f["wrap_telemetry"].get("is_zero_gutter"):
+                        return m_f["wrap_telemetry"]
+    except Exception:
+        pass
+    return None
+
+
 @router.get("/api/frames/{frame_id}/image")
-async def get_frame_image(frame_id: str):
-    return FileResponse(_get_frame_path(frame_id), media_type="image/png", headers={"Cache-Control": "no-cache, no-store, must-revalidate, max-age=0", "Pragma": "no-cache", "Expires": "0"})
+async def get_frame_image(frame_id: str, raw: bool = Query(False)):
+    fpath = _get_frame_path(frame_id)
+    no_cache_hdrs = {
+        "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
+        "Pragma": "no-cache",
+        "Expires": "0",
+    }
+    if not raw:
+        wt = await asyncio.to_thread(_resolve_frame_wrap_telemetry_for_stamp, frame_id)
+        if wt and wt.get("is_zero_gutter"):
+            def _maybe_stamp_sync() -> Optional[bytes]:
+                from services.wrap_gutter_stamp_service import (
+                    encode_stamped_wrap_png,
+                    read_wrap_stamp_from_png,
+                )
+                if read_wrap_stamp_from_png(fpath) is not None:
+                    return None
+                im_bgr = cv2.imread(str(fpath), cv2.IMREAD_COLOR)
+                if im_bgr is None:
+                    return None
+                png_b, _ = encode_stamped_wrap_png(im_bgr, wt)
+                return png_b
+
+            stamped_b = await asyncio.to_thread(_maybe_stamp_sync)
+            if stamped_b:
+                return Response(content=stamped_b, media_type="image/png", headers=no_cache_hdrs)
+    return FileResponse(fpath, media_type="image/png", headers=no_cache_hdrs)
 
 THUMBNAILS_DIR = Path(__file__).parent.parent / "data" / "thumbnails"
 
@@ -1380,9 +1440,26 @@ def _get_cached_thumbnail_bytes(
     if not source_path.exists():
         raise FileNotFoundError(f"Frame image '{clean_id}' not found")
 
-    with Image.open(source_path) as im:
-        im = im.convert("RGB")
-        resized = im.resize((w, h), Image.Resampling.LANCZOS)
+    # For historical unstamped zero-gutter wrap frames, composite the visual gutter place-stamp
+    # before resizing so frame strip thumbnails immediately show the place stamp too.
+    pil_source: Optional[Image.Image] = None
+    try:
+        wt_thumb = _resolve_frame_wrap_telemetry_for_stamp(clean_id)
+        if wt_thumb and wt_thumb.get("is_zero_gutter"):
+            from services.wrap_gutter_stamp_service import (
+                read_wrap_stamp_from_png,
+                render_zero_gutter_place_stamp,
+            )
+            if read_wrap_stamp_from_png(source_path) is None:
+                im_bgr = cv2.imread(str(source_path), cv2.IMREAD_COLOR)
+                if im_bgr is not None:
+                    stamped_bgr, _ = render_zero_gutter_place_stamp(im_bgr, wt_thumb)
+                    pil_source = Image.fromarray(cv2.cvtColor(stamped_bgr, cv2.COLOR_BGR2RGB))
+    except Exception:
+        pil_source = None
+
+    if pil_source is not None:
+        resized = pil_source.resize((w, h), Image.Resampling.LANCZOS)
         buf = io.BytesIO()
         save_kwargs: Dict[str, Any] = {}
         if pil_fmt in ("WEBP", "JPEG"):
@@ -1393,6 +1470,20 @@ def _get_cached_thumbnail_bytes(
             save_kwargs["method"] = 4
         resized.save(buf, format=pil_fmt, **save_kwargs)
         thumb_bytes = buf.getvalue()
+    else:
+        with Image.open(source_path) as im:
+            im = im.convert("RGB")
+            resized = im.resize((w, h), Image.Resampling.LANCZOS)
+            buf = io.BytesIO()
+            save_kwargs = {}
+            if pil_fmt in ("WEBP", "JPEG"):
+                save_kwargs["quality"] = int(max(1, min(100, q)))
+            if pil_fmt == "JPEG":
+                save_kwargs["optimize"] = True
+            elif pil_fmt == "WEBP":
+                save_kwargs["method"] = 4
+            resized.save(buf, format=pil_fmt, **save_kwargs)
+            thumb_bytes = buf.getvalue()
 
     _atomic_write_thumbnail(thumb_path, thumb_bytes, ext)
     if source_mtime_ns > 0:

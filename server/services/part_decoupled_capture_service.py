@@ -449,6 +449,8 @@ async def run_decoupled_part_capture_group(
         last_bottom_anchor = str(last_ef_wt.get("bottom_text_anchor") or "")
         last_target_top_anchor = str(last_ef_wt.get("target_top_text_anchor") or "")
         last_bottom_anchor_window: List[str] = list(last_ef_wt.get("bottom_anchor_window") or [])
+        wrap_chars_accum = int(last_ef_wt.get("est_char_end") or last_ef_wt.get("est_chars_offset") or (wrap_subpage * 1750))
+        prev_wrap_visual_rows: List[str] = [x for x in [last_bottom_anchor] if x]
     else:
         char_track_mode = False
         char_track_line = 0
@@ -459,6 +461,8 @@ async def run_decoupled_part_capture_group(
         last_bottom_anchor = ""
         last_target_top_anchor = ""
         last_bottom_anchor_window = []
+        wrap_chars_accum = 0
+        prev_wrap_visual_rows = []
 
     cumulative_pd_from_top = int(
         (last_ef_wt.get("pd_from_top") if last_ef_wt else 0)
@@ -1952,12 +1956,53 @@ async def run_decoupled_part_capture_group(
         )
         fn = f"{fid}.png"
         frame_path = state.FRAMES_DIR / fn
-        frame_path.write_bytes(snap)
 
         wrap_tel: Optional[Dict[str, Any]] = None
         if is_wrap_cont and char_track_line > 0:
+            from services.wrap_gutter_stamp_service import (
+                encode_stamped_wrap_png,
+                find_wrapped_page_row_overlap,
+            )
+
             eff_pd_par = max(1, wrap_pd_from_parent)
             eff_pd_top = max(eff_pd_par, cumulative_pd_from_top)
+            cur_wrap_rows = [
+                str(r).strip()
+                for r in (wrap_res.get("visual_row_texts") or [])
+                if str(r).strip()
+            ]
+            ov_info = (
+                find_wrapped_page_row_overlap(prev_wrap_visual_rows, cur_wrap_rows, max_overlap=10)
+                if (prev_wrap_visual_rows and cur_wrap_rows)
+                else {"overlap_rows": 0}
+            )
+            ov_rows_cnt = int(ov_info.get("overlap_rows") or 0)
+            net_new_rows = cur_wrap_rows[ov_rows_cnt:] if ov_rows_cnt > 0 else cur_wrap_rows
+            page_new_chars = sum(len(r) for r in net_new_rows) if net_new_rows else 1750
+            if prev_ct_line != char_track_line:
+                wrap_chars_accum = 0
+            est_c_start = int(wrap_chars_accum)
+            wrap_chars_accum = int(wrap_chars_accum + max(120, page_new_chars))
+            est_c_end = int(wrap_chars_accum)
+            if cur_wrap_rows:
+                prev_wrap_visual_rows = cur_wrap_rows
+
+            # Resolve active file & expected char count from `_map.md` `codescan_index` for 400K+ progress tracking
+            wrap_file_name = ""
+            wrap_line_expected_chars = 0
+            for idx_e in (proj_idx_list or []):
+                if not isinstance(idx_e, dict):
+                    continue
+                s_ln = int(idx_e.get("start_line") or idx_e.get("startLine") or 0)
+                e_ln = int(idx_e.get("end_line") or idx_e.get("endLine") or 0)
+                if s_ln > 0 and e_ln >= s_ln and s_ln <= char_track_line <= e_ln:
+                    raw_p = str(idx_e.get("path") or idx_e.get("short_name") or idx_e.get("name") or "")
+                    wrap_file_name = raw_p.replace("\\", "/").split("/")[-1] if raw_p else ""
+                    wrap_line_expected_chars = int(
+                        idx_e.get("chars") or idx_e.get("size") or idx_e.get("bytes") or 0
+                    )
+                    break
+
             wrap_tel = {
                 "is_zero_gutter": True,
                 "parent_line": char_track_line,
@@ -1969,15 +2014,45 @@ async def run_decoupled_part_capture_group(
                 "visual_rows_from_parent": max(1, wrap_vrows_from_parent),
                 "step_unit": last_step_unit,
                 "overlap_up_arrows": wrap_pd_overlap_up if last_step_unit == "PD" else 0,
-                "top_text_anchor": str(wrap_res.get("top_text_anchor") or last_top_anchor)[:80],
-                "bottom_text_anchor": str(wrap_res.get("bottom_text_anchor") or last_bottom_anchor)[:80],
-                "target_top_text_anchor": str(wrap_res.get("target_top_text_anchor") or last_target_top_anchor)[:80],
+                "top_text_anchor": str(wrap_res.get("top_text_anchor") or last_top_anchor)[:120],
+                "bottom_text_anchor": str(wrap_res.get("bottom_text_anchor") or last_bottom_anchor)[:120],
+                "target_top_text_anchor": str(wrap_res.get("target_top_text_anchor") or last_target_top_anchor)[:120],
                 "bottom_anchor_window": list(wrap_res.get("bottom_anchor_window") or last_bottom_anchor_window)[:6],
-                "est_chars_offset": max(1, wrap_subpage) * 1750,
+                "est_chars_offset": est_c_end,
+                "est_char_start": est_c_start,
+                "est_char_end": est_c_end,
+                "line_expected_chars": wrap_line_expected_chars,
                 "declared_part_chars": declared_part_chars,
+                "file_name": wrap_file_name,
+                "stitch_overlap_rows": ov_rows_cnt,
                 "gutter_badge": f"L{char_track_line}+PD{eff_pd_par}",
                 "top_pd_badge": f"PD{eff_pd_top}",
             }
+            # Bake crisp visual gutter place-stamp overlay + lossless PNG `SmallFlingWrapStamp` metadata
+            # directly into the empty left gutter (strictly left of code col 0 — ZERO code pixels altered!)
+            if cur_img is not None:
+                try:
+                    stamped_png_bytes, wrap_tel = await asyncio.to_thread(
+                        encode_stamped_wrap_png,
+                        cur_img,
+                        wrap_tel,
+                    )
+                    snap = stamped_png_bytes
+                except Exception as stamp_err:
+                    actions_log.append(f"[G3 Wrap Stamp] Non-fatal stamp warning: {stamp_err}")
+        else:
+            if char_track_mode and wrap_res.get("visual_row_texts"):
+                prev_wrap_visual_rows = [
+                    str(r).strip()
+                    for r in (wrap_res.get("visual_row_texts") or [])
+                    if str(r).strip()
+                ]
+                wrap_chars_accum = sum(len(r) for r in prev_wrap_visual_rows)
+            else:
+                prev_wrap_visual_rows = []
+                wrap_chars_accum = 0
+
+        frame_path.write_bytes(snap)
         state.orchestration_state["active_wrap_telemetry"] = wrap_tel
         state.latest_alignment_status["wrap_telemetry"] = wrap_tel
 
@@ -2252,9 +2327,16 @@ async def run_decoupled_part_capture_group(
                             current_bottom=last_fill_bot,
                             lines_per_page=visible_visual_rows,
                             use_page_keys=True,
-                            max_attempts=12,
+                            max_attempts=14,
                             caller_node="verification_trigger",
+                            character_tracking_mode=False,
                         )
+                        state.orchestration_state["active_cycle_progress"] = {
+                            "current_node": "verification_trigger",
+                            "completed_nodes": ["frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down"],
+                            "last_progress_mono": time.monotonic(),
+                            "cycle_started_mono": now_vt_mono,
+                        }
                         f_snap = nav_f.get("snapshot_bytes")
                         if not f_snap or len(f_snap) < 1500:
                             continue
@@ -2270,6 +2352,42 @@ async def run_decoupled_part_capture_group(
                         ft = int(f_probe.get("top_line") or nav_f.get("actual_top") or 0)
                         fb_raw = int(f_probe.get("bottom_line") or nav_f.get("actual_bottom") or 0)
                         fb_safe = int(f_probe.get("safe_bottom_line") or fb_raw)
+                        # If navigation ended inside a mega-wrapped 0-gutter line before reaching `rem_lo`,
+                        # step forward with bounded PageDown bursts until real gutter numbers reappear.
+                        if (nav_f.get("is_wrapped_continuation") or f_probe.get("is_zero_gutter_dark_editor")) and ft < rem_lo:
+                            for esc_step in range(1, 16):
+                                if _should_stop_g3():
+                                    break
+                                await dispatch_pagedown_wrap_step(
+                                    overlap_up_arrows=0,
+                                    repeat_pages=1,
+                                    serial=ser,
+                                    display_id=valid_disp_id,
+                                    skip_ime_setting=True,
+                                )
+                                await asyncio.sleep(0.22)
+                                esc_snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+                                if not esc_snap or len(esc_snap) < 1500:
+                                    continue
+                                f_snap = esc_snap
+                                temp_probe_path.write_bytes(f_snap)
+                                f_probe = await asyncio.to_thread(
+                                    probe_map_gutter_bounds_fast,
+                                    str(temp_probe_path),
+                                    0,
+                                    "",
+                                    f"g3_fill_{rem_lo}_esc{esc_step}",
+                                    len(all_part_frames) + 1,
+                                )
+                                ft = int(f_probe.get("top_line") or 0)
+                                fb_raw = int(f_probe.get("bottom_line") or 0)
+                                fb_safe = int(f_probe.get("safe_bottom_line") or fb_raw)
+                                if ft > 0 and fb_raw >= ft:
+                                    last_fill_top, last_fill_bot = ft, fb_raw
+                                    actions_log.append(
+                                        f"[G3 Verify Gate] Escaped 0-gutter wrapped line after {esc_step} PageDown(s) -> L{ft}..L{fb_raw}"
+                                    )
+                                    break
                         fb = (
                             fb_raw
                             if (target_total_lines > 0 and fb_raw >= max(1, target_total_lines - 2))

@@ -132,7 +132,9 @@ def enrich_frames_with_wrap_telemetry(
         per_parent_vrows[clamped_parent] = max(next_vrows, eff_vrows)
         eff_step_unit = str((existing_wt or {}).get("step_unit") or "PD")
         eff_overlap_up = int((existing_wt or {}).get("overlap_up_arrows") if (existing_wt and existing_wt.get("overlap_up_arrows") is not None) else default_overlap_up_arrows)
-        est_chars = int((existing_wt or {}).get("est_chars_offset") or (eff_subpage * avg_chars_per_wrap_page))
+        est_chars = int((existing_wt or {}).get("est_chars_offset") or (existing_wt or {}).get("est_char_end") or (eff_subpage * avg_chars_per_wrap_page))
+        est_char_start = int((existing_wt or {}).get("est_char_start") or max(0, est_chars - avg_chars_per_wrap_page))
+        est_char_end = int((existing_wt or {}).get("est_char_end") or est_chars)
 
         f["is_wrapped_continuation"] = True
         f["wrap_telemetry"] = {
@@ -148,8 +150,15 @@ def enrich_frames_with_wrap_telemetry(
             "overlap_up_arrows": eff_overlap_up,
             "top_text_anchor": str((existing_wt or {}).get("top_text_anchor") or ""),
             "bottom_text_anchor": str((existing_wt or {}).get("bottom_text_anchor") or ""),
+            "target_top_text_anchor": str((existing_wt or {}).get("target_top_text_anchor") or ""),
             "est_chars_offset": est_chars,
+            "est_char_start": est_char_start,
+            "est_char_end": est_char_end,
+            "line_expected_chars": int((existing_wt or {}).get("line_expected_chars") or 0),
             "declared_part_chars": int((existing_wt or {}).get("declared_part_chars") or decl_chars),
+            "file_name": str((existing_wt or {}).get("file_name") or ""),
+            "stitch_overlap_rows": (existing_wt or {}).get("stitch_overlap_rows"),
+            "baked_in_image": bool((existing_wt or {}).get("baked_in_image", False)),
             "gutter_badge": f"L{clamped_parent}+PD{eff_pd_parent}",
             "top_pd_badge": f"PD{eff_pd_top}",
         }
@@ -319,6 +328,11 @@ def analyze_word_wrap_frame(
         "top_text_anchor": str(wrap_info.get("top_text_anchor") or ""),
         "target_top_text_anchor": str(wrap_info.get("target_top_text_anchor") or ""),
         "bottom_anchor_window": list(wrap_info.get("bottom_anchor_window") or []),
+        "visual_row_texts": [
+            str(r.get("text") or "").strip()
+            for r in (wrap_info.get("content_rows") or [])
+            if str(r.get("text") or "").strip()
+        ],
         "recommended_visual_stride": int(wrap_visual_row_stride) if next_ct_mode else 0,
         "visual_forward_progress": vp_changed,
         "viewport_diff_meta": vp_meta,

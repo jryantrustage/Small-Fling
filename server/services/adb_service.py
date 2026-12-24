@@ -115,11 +115,86 @@ def _extract_png_bytes(data: Optional[bytes]) -> Optional[bytes]:
     idx = data.find(b"\x89PNG\r\n\x1a\n")
     return data[idx:] if idx >= 0 else None
 
-def _png_to_jpeg(png_bytes: Optional[bytes], quality: int = 80, max_dim: int = 1280) -> Optional[bytes]:
+def _build_live_zero_gutter_wrap_telemetry() -> Optional[Dict[str, Any]]:
+    """Builds live zero-gutter place-stamp telemetry when the desktop viewport is inside a wrapped line."""
+    try:
+        from services import state
+        active_wt = state.orchestration_state.get("active_wrap_telemetry")
+        if isinstance(active_wt, dict) and active_wt.get("is_zero_gutter"):
+            return active_wt
+        al_wt = state.latest_alignment_status.get("wrap_telemetry")
+        if isinstance(al_wt, dict) and al_wt.get("is_zero_gutter"):
+            return al_wt
+
+        char_mode = bool(
+            state.orchestration_state.get("character_tracking_mode")
+            or state.latest_alignment_status.get("character_tracking_mode")
+        )
+        al_first = int(state.latest_alignment_status.get("first_line_number") or 0)
+        al_last = int(state.latest_alignment_status.get("last_line_number") or 0)
+        if not char_mode and not (al_first > 0 and al_first == al_last):
+            return None
+
+        parent_ln = int(
+            state.orchestration_state.get("character_tracking_line")
+            or al_first
+            or state.latest_telemetry.get("current_top_line")
+            or 1
+        )
+        cur_pg = max(1, int(state.latest_telemetry.get("current_page") or len(state.captured_frames) or 1))
+        pd_parent = max(1, int(state.orchestration_state.get("live_wrap_pd_from_parent") or 1))
+        af_obj = state.latest_telemetry.get("active_codescan_file") or {}
+        af_path = str(af_obj.get("path") or af_obj.get("short_name") or "")
+        af_name = af_path.replace("\\", "/").split("/")[-1] if af_path else ""
+        line_exp_chars = int(af_obj.get("chars") or af_obj.get("size") or 0)
+        est_end = pd_parent * 1750
+        return {
+            "is_zero_gutter": True,
+            "parent_line": parent_ln,
+            "wrap_subpage": pd_parent,
+            "pd_from_parent": pd_parent,
+            "pd_from_top": cur_pg,
+            "visual_rows_from_parent": pd_parent * 20,
+            "step_unit": "PD",
+            "overlap_up_arrows": 2,
+            "top_text_anchor": str(state.orchestration_state.get("top_text_anchor") or "")[:120],
+            "bottom_text_anchor": str(state.orchestration_state.get("bottom_text_anchor") or "")[:120],
+            "target_top_text_anchor": str(state.orchestration_state.get("target_top_text_anchor") or "")[:120],
+            "est_chars_offset": est_end,
+            "est_char_start": max(0, est_end - 1750),
+            "est_char_end": est_end,
+            "line_expected_chars": line_exp_chars,
+            "file_name": af_name,
+            "gutter_badge": f"L{parent_ln}+PD{pd_parent}",
+            "top_pd_badge": f"PD{cur_pg}",
+        }
+    except Exception:
+        return None
+
+
+def _png_to_jpeg(
+    png_bytes: Optional[bytes],
+    quality: int = 80,
+    max_dim: int = 1280,
+    apply_zero_gutter_stamp: bool = False,
+) -> Optional[bytes]:
     if not png_bytes: return None
     img = cv2.imdecode(np.frombuffer(png_bytes, np.uint8), cv2.IMREAD_COLOR)
     if img is None or img.size == 0: return None
     h, w = img.shape[:2]
+    if apply_zero_gutter_stamp and h >= 500 and w >= 600:
+        try:
+            live_wt = _build_live_zero_gutter_wrap_telemetry()
+            if live_wt and live_wt.get("is_zero_gutter"):
+                from ocr_engine import detect_editor_gutter_geometry
+                from services.wrap_gutter_stamp_service import render_zero_gutter_place_stamp
+                sc_y = (h / 1080.0) if h < 720 else 1.0
+                sc_x = (w / 1920.0) if h < 720 else 1.0
+                geom = detect_editor_gutter_geometry(img, scale_x=sc_x, scale_y=sc_y)
+                if not geom.get("has_gutter_column") and int(geom.get("bg_gray", 255)) < 68:
+                    img, _ = render_zero_gutter_place_stamp(img, live_wt, code_left_x=int(geom.get("code_left_x") or 0))
+        except Exception:
+            pass
     if max(h, w) > max_dim:
         scale = max_dim / float(max(h, w))
         img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
@@ -641,31 +716,33 @@ async def detect_surfaceflinger_displays(serial: Optional[str] = None, force_ref
 def _update_frame_cache(serial: str, mode: str, png_bytes: bytes):
     _frame_cache[(serial, mode)] = {"bytes": None, "raw_png": png_bytes, "ts": time.time()}
 
-def _get_cached_jpeg(cached: Optional[Dict[str, Any]], quality: int = 75, max_dim: int = 1280) -> Optional[bytes]:
+def _get_cached_jpeg(cached: Optional[Dict[str, Any]], quality: int = 75, max_dim: int = 1280, apply_zero_gutter_stamp: bool = False) -> Optional[bytes]:
     if not cached:
         return None
-    if cached.get("bytes"):
+    if cached.get("bytes") and not apply_zero_gutter_stamp:
         return cached["bytes"]
     raw = cached.get("raw_png")
     if raw:
-        jpg = _png_to_jpeg(raw, quality=quality, max_dim=max_dim)
+        jpg = _png_to_jpeg(raw, quality=quality, max_dim=max_dim, apply_zero_gutter_stamp=apply_zero_gutter_stamp)
         if jpg:
-            cached["bytes"] = jpg
+            if not apply_zero_gutter_stamp:
+                cached["bytes"] = jpg
             return jpg
-    return None
+    return cached.get("bytes")
 
-async def _get_cached_jpeg_async(cached: Optional[Dict[str, Any]], quality: int = 75, max_dim: int = 1280) -> Optional[bytes]:
+async def _get_cached_jpeg_async(cached: Optional[Dict[str, Any]], quality: int = 75, max_dim: int = 1280, apply_zero_gutter_stamp: bool = False) -> Optional[bytes]:
     if not cached:
         return None
-    if cached.get("bytes"):
+    if cached.get("bytes") and not apply_zero_gutter_stamp:
         return cached["bytes"]
     raw = cached.get("raw_png")
     if raw:
-        jpg = await asyncio.to_thread(_png_to_jpeg, raw, quality, max_dim)
+        jpg = await asyncio.to_thread(_png_to_jpeg, raw, quality, max_dim, apply_zero_gutter_stamp)
         if jpg:
-            cached["bytes"] = jpg
+            if not apply_zero_gutter_stamp:
+                cached["bytes"] = jpg
             return jpg
-    return None
+    return cached.get("bytes")
 
 
 async def capture_external_screenshot(serial: Optional[str] = None, max_cache_age_s: float = 0.35, bypass_lock: bool = True) -> Optional[bytes]:
@@ -1141,10 +1218,11 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
     cache_key = (ser, mode)
     now = time.time()
     cache_ttl = 0.15 if mode == "phone" else 0.5
+    stamp_desktop = (mode == "desktop")
     # Fast-path cache check: return fresh frame if captured within cache_ttl
     cached = _frame_cache.get(cache_key)
     if cached and (now - cached.get("ts", 0.0) < cache_ttl):
-        jpg = _get_cached_jpeg(cached, quality=quality, max_dim=max_dim)
+        jpg = _get_cached_jpeg(cached, quality=quality, max_dim=max_dim, apply_zero_gutter_stamp=stamp_desktop)
         if jpg:
             return jpg
 
@@ -1157,7 +1235,7 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
     except asyncio.TimeoutError:
         # If lock is held, return cached frame immediately
         if cached:
-            jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim)
+            jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim, apply_zero_gutter_stamp=stamp_desktop)
             if jpg:
                 return jpg
         return _get_or_create_standby_frame(mode)
@@ -1166,7 +1244,7 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
         # Re-check cache inside lock
         cached = _frame_cache.get(cache_key)
         if cached and (time.time() - cached.get("ts", 0.0) < cache_ttl):
-            jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim)
+            jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim, apply_zero_gutter_stamp=stamp_desktop)
             if jpg:
                 return jpg
 
@@ -1175,10 +1253,10 @@ async def capture_screen(mode: str = "desktop", serial: Optional[str] = None, qu
             if raw_bytes:
                 cached = _frame_cache.get(cache_key)
                 if cached:
-                    jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim)
+                    jpg = await _get_cached_jpeg_async(cached, quality=quality, max_dim=max_dim, apply_zero_gutter_stamp=True)
                     if jpg:
                         return jpg
-                jpg = await asyncio.to_thread(_png_to_jpeg, raw_bytes, quality, max_dim)
+                jpg = await asyncio.to_thread(_png_to_jpeg, raw_bytes, quality, max_dim, True)
                 if jpg:
                     _frame_cache[cache_key] = {"bytes": jpg, "raw_png": raw_bytes, "ts": time.time()}
                     return jpg
@@ -5260,6 +5338,9 @@ async def navigate_to_wrap_position(
         }
 
     # Stage 2: Replay exact unified PageDown(+Up pullback) steps in WebView-safe batches
+    # Supports 400,000+ character wrapped lines (200-350+ PageDowns) while continuously
+    # refreshing `active_cycle_progress` and live `active_wrap_telemetry` so the Live Desktop
+    # place-stamp updates in real time and stall monitors track active progress.
     pd_dispatched = 0
     batch_sz = max(1, min(10, int(max_batch_pd or 6)))
     remaining = eff_pd
@@ -5277,37 +5358,101 @@ async def navigate_to_wrap_position(
             break
         pd_dispatched += chunk
         remaining -= chunk
+        state.orchestration_state["character_tracking_mode"] = True
+        state.orchestration_state["character_tracking_line"] = eff_parent
+        state.orchestration_state["live_wrap_pd_from_parent"] = pd_dispatched
+        est_c_now = pd_dispatched * 1750
+        state.orchestration_state["active_wrap_telemetry"] = {
+            "is_zero_gutter": True,
+            "parent_line": eff_parent,
+            "wrap_subpage": pd_dispatched,
+            "pd_from_parent": pd_dispatched,
+            "pd_from_top": pd_dispatched,
+            "visual_rows_from_parent": pd_dispatched * 20,
+            "step_unit": "PD",
+            "overlap_up_arrows": ov_up,
+            "top_text_anchor": str(top_text_anchor or "")[:120],
+            "bottom_text_anchor": str(bottom_text_anchor or "")[:120],
+            "est_chars_offset": est_c_now,
+            "est_char_start": max(0, est_c_now - 1750),
+            "est_char_end": est_c_now,
+            "gutter_badge": f"L{eff_parent}+PD{pd_dispatched}",
+            "top_pd_badge": f"PD{pd_dispatched}",
+        }
+        state.latest_alignment_status["wrap_telemetry"] = state.orchestration_state["active_wrap_telemetry"]
+        acp_cur = state.orchestration_state.get("active_cycle_progress")
+        if isinstance(acp_cur, dict):
+            acp_cur["last_progress_mono"] = time.monotonic()
         # Brief pause between bursts so Android WebView finishes laying out mega-wrapped text
         await asyncio.sleep(0.22 if remaining > 0 else 0.35)
 
     actions.append(f"Stage 2 (Wrap Replay): dispatched {pd_dispatched}/{eff_pd} PD steps (ov_up={ov_up})")
 
-    # Stage 3: Capture settle frame & optionally lock onto top_text_anchor / bottom_text_anchor
+    # Stage 3: Capture settle frame & lock onto `top_text_anchor` / `bottom_text_anchor`
+    # Uses `target_top_row_idx` (both positive Down-Arrow trim AND negative Up-Arrow rollback),
+    # plus a bounded +-2 PageDown search window to absorb WebView layout variance over 200+ PDs!
     latest_snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
     anchor_matched = False
     anchor_row_idx: Optional[int] = None
-    target_anchor = str(top_text_anchor or bottom_text_anchor or "").strip()
+    top_anc_clean = str(top_text_anchor or "").strip()
+    bot_anc_clean = str(bottom_text_anchor or "").strip()
+    has_anchor = bool(top_anc_clean or bot_anc_clean)
 
-    if latest_snap and len(latest_snap) >= 1500 and target_anchor:
+    if latest_snap and len(latest_snap) >= 1500 and has_anchor:
         try:
             dpi_factor, _ = await fetch_current_display_dpi_factor(ser, valid_d)
-            for trim_try in range(3):
-                im = cv2.imdecode(np.frombuffer(latest_snap, np.uint8), cv2.IMREAD_COLOR)
+
+            async def _probe_anchor_on_snap(raw_snap: bytes) -> Optional[Dict[str, Any]]:
+                im = cv2.imdecode(np.frombuffer(raw_snap, np.uint8), cv2.IMREAD_COLOR)
                 if im is None:
-                    break
-                loc = await asyncio.to_thread(
+                    return None
+                # `locate_character_anchor_row` places `target_top_anchor` at rel=0 (row 0)
+                # and `bottom_anchor` at rel=-1 (row immediately preceding row 0).
+                return await asyncio.to_thread(
                     locate_character_anchor_row,
                     im,
-                    target_anchor,
+                    bottom_anchor=(bot_anc_clean if not top_anc_clean else ""),
+                    target_top_anchor=(top_anc_clean or bot_anc_clean),
                     dpi_factor=dpi_factor,
                 )
-                if loc and loc.get("found") and loc.get("row_idx") is not None:
-                    anchor_matched = True
-                    anchor_row_idx = int(loc["row_idx"])
-                    if anchor_row_idx <= 1:
-                        actions.append(f"Stage 3 (Anchor Lock): locked '{target_anchor[:24]}' at row {anchor_row_idx}")
+
+            loc = await _probe_anchor_on_snap(latest_snap)
+            # Bounded +-2 PageDown drift search if initial landing missed the anchor (common after 150-300 PDs)
+            if not (loc and loc.get("found") and loc.get("target_top_row_idx") is not None):
+                drift_probes = [(-1, "up"), (2, "down"), (-3, "up"), (4, "down")]
+                for step_delta, dir_lbl in drift_probes:
+                    if dir_lbl == "up":
+                        keys_u = " ".join(["92"] * abs(step_delta))
+                        await run_adb_shell(f"input -d {valid_d} keyevent {keys_u} >/dev/null 2>&1" if valid_d else f"input keyevent {keys_u} >/dev/null 2>&1", ser)
+                    else:
+                        await dispatch_pagedown_wrap_step(
+                            overlap_up_arrows=ov_up,
+                            repeat_pages=abs(step_delta),
+                            serial=ser,
+                            display_id=valid_d,
+                            skip_ime_setting=True,
+                        )
+                    await asyncio.sleep(0.32)
+                    probe_snap = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+                    if not probe_snap or len(probe_snap) < 1500:
+                        continue
+                    latest_snap = probe_snap
+                    loc = await _probe_anchor_on_snap(latest_snap)
+                    if loc and loc.get("found") and loc.get("target_top_row_idx") is not None:
+                        actions.append(f"Stage 3 (Drift Recovery): locked anchor after {dir_lbl} {abs(step_delta)} PD probe")
                         break
-                    # Trim down so target anchor sits cleanly at visual row 0
+
+            for trim_try in range(4):
+                if not (loc and loc.get("found") and loc.get("target_top_row_idx") is not None):
+                    break
+                anchor_matched = True
+                anchor_row_idx = int(loc["target_top_row_idx"])
+                if -1 <= anchor_row_idx <= 1:
+                    actions.append(
+                        f"Stage 3 (Anchor Lock): locked '{(top_anc_clean or bot_anc_clean)[:28]}' at row {anchor_row_idx}"
+                    )
+                    break
+                if anchor_row_idx > 1:
                     await dispatch_accelerated_viewport_step(
                         delta_lines=anchor_row_idx,
                         serial=ser,
@@ -5315,13 +5460,23 @@ async def navigate_to_wrap_position(
                         method="arrow_down",
                         skip_ime_setting=True,
                     )
-                    await asyncio.sleep(0.28)
-                    fresh = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
-                    if fresh and len(fresh) >= 1500:
-                        latest_snap = fresh
-                    actions.append(f"Stage 3 (Trim {trim_try + 1}): shifted +{anchor_row_idx} rows toward anchor")
+                    actions.append(f"Stage 3 (Trim {trim_try + 1}): shifted +{anchor_row_idx} Down rows toward anchor")
                 else:
+                    up_steps = abs(anchor_row_idx)
+                    await dispatch_accelerated_viewport_step(
+                        delta_lines=-up_steps,
+                        serial=ser,
+                        display_id=valid_d,
+                        method="arrow_up",
+                        skip_ime_setting=True,
+                    )
+                    actions.append(f"Stage 3 (Rollback {trim_try + 1}): shifted -{up_steps} Up rows back to anchor")
+                await asyncio.sleep(0.28)
+                fresh = await capture_external_screenshot(ser, max_cache_age_s=0.0, bypass_lock=True)
+                if not fresh or len(fresh) < 1500:
                     break
+                latest_snap = fresh
+                loc = await _probe_anchor_on_snap(latest_snap)
         except Exception as anc_e:
             actions.append(f"Stage 3 anchor trim note: {anc_e}")
 
@@ -6061,6 +6216,54 @@ async def navigate_to_target_top_line(
             if wrap_zero.get("content_row_count", 0) >= 3:
                 eff_tracked = int(tracked_ln or max(1, target_top - 1))
                 row0_txt = str(wrap_zero.get("top_text_anchor") or "")
+                bot_txt_z = str(wrap_zero.get("bottom_text_anchor") or "")
+                tgt_top_z = str(wrap_zero.get("target_top_text_anchor") or "")
+
+                # Keep live wrap telemetry populated so Live Desktop ALWAYS displays the visual gutter place-stamp
+                live_pd_cnt = max(1, int(state.orchestration_state.get("live_wrap_pd_from_parent") or 1))
+                live_pg_num = max(1, int(state.latest_telemetry.get("current_page") or len(state.captured_frames) or 1))
+                state.orchestration_state["top_text_anchor"] = row0_txt[:120]
+                state.orchestration_state["bottom_text_anchor"] = bot_txt_z[:120]
+                state.orchestration_state["target_top_text_anchor"] = tgt_top_z[:120]
+                state.orchestration_state["active_wrap_telemetry"] = {
+                    "is_zero_gutter": True,
+                    "parent_line": eff_tracked,
+                    "wrap_subpage": live_pd_cnt,
+                    "pd_from_parent": live_pd_cnt,
+                    "pd_from_top": live_pg_num,
+                    "visual_rows_from_parent": live_pd_cnt * 20,
+                    "step_unit": "PD",
+                    "overlap_up_arrows": 2,
+                    "top_text_anchor": row0_txt[:120],
+                    "bottom_text_anchor": bot_txt_z[:120],
+                    "target_top_text_anchor": tgt_top_z[:120],
+                    "est_chars_offset": live_pd_cnt * 1750,
+                    "est_char_start": max(0, (live_pd_cnt - 1) * 1750),
+                    "est_char_end": live_pd_cnt * 1750,
+                    "gutter_badge": f"L{eff_tracked}+PD{live_pd_cnt}",
+                    "top_pd_badge": f"PD{live_pg_num}",
+                }
+                state.latest_alignment_status["wrap_telemetry"] = state.orchestration_state["active_wrap_telemetry"]
+
+                # When caller explicitly disabled character tracking (`character_tracking_mode is False`,
+                # e.g., G3 surgical gap-fill seeking a guttered target line past a mega-wrapped line like Ln 8,087),
+                # DO NOT falsely return reached=True inside the wrapped line — dispatch PageDown(93) or PageUp(92)
+                # to traverse cleanly out of the wrapped line until gutter numbers reappear!
+                if character_tracking_mode is False and attempt <= max_attempts:
+                    escape_dir = "up" if (last_dir == "up" and (actual_top is None or target_top < actual_top)) else "down"
+                    escape_kc = "92" if escape_dir == "up" else "93"
+                    total_page_keys += 1
+                    await run_adb_shell(f"input {disp_pfx}keyevent {escape_kc} >/dev/null 2>&1", ser)
+                    caret_pos = "top" if escape_dir == "up" else "bottom"
+                    last_dir = escape_dir
+                    state.orchestration_state["live_wrap_pd_from_parent"] = live_pd_cnt + (1 if escape_dir == "down" else -1 if live_pd_cnt > 1 else 0)
+                    actions_taken.append(
+                        f"Attempt {attempt}: landed inside 0-gutter wrapped Ln {eff_tracked} while seeking gutter Ln {target_top} -> stepped Page{'Up' if escape_dir == 'up' else 'Down'}({escape_kc}) to exit wrap"
+                    )
+                    prev_attempt_img = img
+                    await asyncio.sleep(0.22)
+                    await dismiss_keyboard(ser, valid_d)
+                    continue
                 # HARD FORWARD-PROGRESS INVARIANT: when require_forward_progress=True (e.g. Node 6 arrow_down),
                 # NEVER return reached=True with 0 movement on an identical viewport! Auto-enter Character
                 # Tracking Mode, snapshot the bottom anchor window, and dispatch downward arrows!
