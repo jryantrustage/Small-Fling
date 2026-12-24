@@ -1306,12 +1306,16 @@ def _get_cached_thumbnail_bytes(
     h: int,
     q: int,
     norm_fmt: str,
+    source_mtime_ns: int = 0,
+    source_size: int = 0,
 ) -> bytes:
     """
     In-memory LRU byte cache (maxsize=512) for JIT-generated frame thumbnails.
-    Checks server/data/thumbnails/{clean_id}_{w}x{h}.{fmt} first; if missing or empty,
-    opens the source PNG via Pillow, resizes using Image.Resampling.LANCZOS, and saves
-    atomically to disk.
+    Keyed by source PNG `(mtime_ns, size)` so overwritten frame IDs (e.g. `p0_map_*_pgN.png`
+    across re-runs) NEVER serve stale thumbnails from memory or disk.
+    Checks server/data/thumbnails/{clean_id}_{w}x{h}.{fmt} first; if missing, empty, or
+    older than the source PNG, opens the source PNG via Pillow, resizes using
+    Image.Resampling.LANCZOS, and saves atomically to disk.
     """
     THUMBNAILS_DIR.mkdir(parents=True, exist_ok=True)
     pil_fmt, _, ext = _THUMB_FORMAT_MAP.get(norm_fmt, ("WEBP", "image/webp", "webp"))
@@ -1319,7 +1323,8 @@ def _get_cached_thumbnail_bytes(
 
     if thumb_path.exists():
         try:
-            if thumb_path.stat().st_size > 0:
+            t_st = thumb_path.stat()
+            if t_st.st_size > 0 and (source_mtime_ns <= 0 or t_st.st_mtime_ns >= source_mtime_ns):
                 return thumb_path.read_bytes()
         except Exception:
             pass
@@ -1354,12 +1359,14 @@ async def get_frame_thumbnail(
     h: int = Query(216, ge=16, le=2160, description="Thumbnail height in pixels"),
     q: int = Query(80, ge=1, le=100, description="Thumbnail compression quality (1-100)"),
     fmt: str = Query("webp", description="Thumbnail image format (webp, jpeg, jpg, png)"),
+    v: Optional[str] = Query(None, description="Optional cache-busting version token"),
 ):
     """
     Just-In-Time (JIT) Thumbnail Generation & Caching Endpoint:
-    Accepts ?w=384&h=216&q=80&fmt=webp, checks server/data/thumbnails/{clean_id}_{w}x{h}.{fmt},
-    generates via Pillow Image.Resampling.LANCZOS on miss, caches in functools.lru_cache(maxsize=512)
-    and atomically on disk, and returns with ETag and immutable Cache-Control headers.
+    Accepts ?w=384&h=216&q=80&fmt=webp, checks server/data/thumbnails/{clean_id}_{w}x{h}.{fmt}
+    (invalidating whenever the source PNG mtime is newer), generates via Pillow
+    Image.Resampling.LANCZOS on miss, caches in functools.lru_cache(maxsize=512) keyed by
+    source mtime+size and atomically on disk, and returns with ETag headers.
     Never pre-generates or transmits full-resolution PNGs in list views.
     """
     THUMBNAILS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1372,16 +1379,28 @@ async def get_frame_thumbnail(
     _, media_type, ext = _THUMB_FORMAT_MAP[norm_fmt]
     thumb_path = THUMBNAILS_DIR / f"{clean_id}_{w}x{h}.{ext}"
 
-    disk_exists = False
+    source_mtime_ns = 0
+    source_size = 0
+    source_path = None
     try:
-        disk_exists = thumb_path.exists() and thumb_path.stat().st_size > 0
-    except Exception:
-        disk_exists = False
-
-    if not disk_exists:
         source_path = _get_frame_path(frame_id)
-        if not source_path.exists():
-            raise HTTPException(status_code=404, detail="Frame not found")
+        if source_path.exists():
+            s_st = source_path.stat()
+            source_mtime_ns = int(s_st.st_mtime_ns)
+            source_size = int(s_st.st_size)
+    except HTTPException:
+        source_path = None
+
+    disk_fresh = False
+    try:
+        if thumb_path.exists():
+            t_st = thumb_path.stat()
+            disk_fresh = bool(t_st.st_size > 0 and (source_mtime_ns <= 0 or t_st.st_mtime_ns >= source_mtime_ns))
+    except Exception:
+        disk_fresh = False
+
+    if source_path is None and not disk_fresh:
+        raise HTTPException(status_code=404, detail="Frame not found")
 
     try:
         thumb_bytes = await asyncio.to_thread(
@@ -1391,8 +1410,10 @@ async def get_frame_thumbnail(
             int(h),
             int(q),
             norm_fmt,
+            source_mtime_ns,
+            source_size,
         )
-        if not disk_exists and (not thumb_path.exists() or thumb_path.stat().st_size == 0):
+        if not disk_fresh and (not thumb_path.exists() or thumb_path.stat().st_size == 0):
             await asyncio.to_thread(_atomic_write_thumbnail, thumb_path, thumb_bytes, ext)
     except HTTPException:
         raise
@@ -1402,9 +1423,14 @@ async def get_frame_thumbnail(
         raise HTTPException(status_code=500, detail=f"Failed to generate JIT thumbnail: {e}")
 
     etag = f'"{hashlib.md5(thumb_bytes).hexdigest()}"'
+    is_mutable_map_frame = clean_id.lower().startswith("p0_map_") and not (v or "").strip()
     headers = {
         "ETag": etag,
-        "Cache-Control": "public, max-age=31536000, immutable",
+        "Cache-Control": (
+            "no-cache, must-revalidate"
+            if is_mutable_map_frame
+            else "public, max-age=31536000, immutable"
+        ),
     }
 
     if request is not None:

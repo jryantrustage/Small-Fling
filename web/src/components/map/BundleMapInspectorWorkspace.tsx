@@ -919,7 +919,7 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
                       </div>
                       <div className={`bundle-map-stage-img-wrap ${zoomed ? 'zoomed' : ''}`}>
                         <img
-                          key={activeFrame.frame_id}
+                          key={`${activeFrame.frame_id}:${activeFrame.image_url}`}
                           src={`${apiBase}${activeFrame.image_url}`}
                           alt={`Map capture page ${activeFrame.page_index}`}
                           data-testid="bundle-map-active-image"

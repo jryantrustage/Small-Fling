@@ -1173,6 +1173,29 @@ def _cleanup_deleted_bundle_artifacts(
         except OSError:
             pass
 
+    # 3b. Matching cached `p0_map_<slug>_pg<N>_*.webp|jpg|png` thumbnails (prevents stale thumbnails on re-capture!)
+    try:
+        from routers.frames_document import THUMBNAILS_DIR as _THUMBS_DIR, _get_cached_thumbnail_bytes
+        if _THUMBS_DIR.exists():
+            thumb_re = re.compile(r"^p0_map_(.+)_pg\d+(?:_\d+x\d+)?\.[a-z0-9]+$", re.IGNORECASE)
+            removed_thumb = False
+            for t_f in list(_THUMBS_DIR.glob("p0_map_*_pg*")):
+                mt = thumb_re.match(t_f.name)
+                if not mt:
+                    continue
+                t_slug = re.sub(r"_(?:map_)?md$", "", mt.group(1), flags=re.IGNORECASE)
+                t_slug = re.sub(r"_map$", "", t_slug, flags=re.IGNORECASE)
+                if _matches_deleted_bundle_stem(t_slug):
+                    try:
+                        t_f.unlink()
+                        removed_thumb = True
+                    except OSError:
+                        pass
+            if removed_thumb:
+                _get_cached_thumbnail_bytes.cache_clear()
+    except Exception:
+        pass
+
     # 4. Bundle scan timeline JSON file(s)
     safe_bid = re.sub(r"[^a-zA-Z0-9_.-]+", "_", bundle_id) if bundle_id else ""
     for tl_root in (config.STORAGE_DIR / "bundle_scan_timelines", Path(db.DB_PATH).parent.parent / "storage" / "bundle_scan_timelines"):
@@ -1196,6 +1219,7 @@ def _reset_dag_and_runtime_after_project_delete(has_active_project: bool, stoppe
                 "status": "idle",
                 "is_active": False,
                 "error": None,
+                "telemetry_insight": None,
                 "total_lines": 0,
             })
         for grp_data in state.dag_state.get("groups", {}).values():

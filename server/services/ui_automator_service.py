@@ -2217,28 +2217,28 @@ async def calibrate_map_eof_via_ctrl_end(
         "viewport_hash": "",
     }
     prev_eof = 0
-    for probe_i in range(2):
+    for probe_i in range(3):
         _, img = await _capture_decoded_frame(serial, display_id, act_log, ensure_auth=True)
         if img is None:
             break
         probe = await asyncio.to_thread(probe_map_eof_line_from_image, img, map_file_name)
         cur_eof = int(probe.get("eof_line") or 0)
-        if cur_eof >= int(best_probe.get("eof_line") or 0):
+        if probe.get("has_codescan_map_end") or cur_eof >= int(best_probe.get("eof_line") or 0):
             best_probe = probe
-        # Stop immediately if EOF already landed on `CODESCAN_MAP_END` or stabilized on pass 2
-        if probe.get("has_codescan_map_end") or (probe_i > 0 and cur_eof == prev_eof and cur_eof > 0):
+        # Stop immediately if EOF already landed on `CODESCAN_MAP_END` or stabilized across 2 push passes
+        if probe.get("has_codescan_map_end") or (probe_i >= 2 and cur_eof == prev_eof and cur_eof > 0):
             break
         prev_eof = cur_eof
-        # One quick push past any Teams lazy-render chunk, then Ctrl+End again
-        if probe_i == 0:
+        # Push past any Teams lazy-render chunk, then Ctrl+End again
+        if probe_i < 2:
             try:
                 await run_adb_shell(
-                    f"input {disp_pfx}keyevent 93 20 20 20 20 20 20 >/dev/null 2>&1",
+                    f"input {disp_pfx}keyevent 93 93 20 20 20 20 20 20 20 20 20 20 >/dev/null 2>&1",
                     serial,
-                    timeout=2.5,
+                    timeout=3.0,
                 )
                 await send_hid_keycombination(113, 123, serial=serial, caller_node="dag0_map_eof_verify")
-                await asyncio.sleep(0.45)
+                await asyncio.sleep(0.55)
             except Exception:
                 break
 
@@ -2388,6 +2388,8 @@ async def ocr_and_parse_captured_map_frames(
                 if int(ext_pg.get("codescan_map_end_line") or 0) > 0:
                     map_end_line = max(map_end_line, int(ext_pg["codescan_map_end_line"]))
 
+            page_has_map_start = bool(ext_pg.get("has_codescan_map_start"))
+            page_has_map_end = bool(ext_pg.get("has_codescan_map_end"))
             rows = [r for r in (ext_pg.get("logical_rows") or []) if isinstance(r, dict) and int(r.get("line_number") or 0) > 0]
             for row in rows:
                 ln = int(row["line_number"])
@@ -2396,10 +2398,12 @@ async def ocr_and_parse_captured_map_frames(
                 is_clip = bool(row.get("is_bottom_clipped", False))
                 if CODESCAN_MAP_START_RE.match(txt.strip()):
                     saw_map_start = True
+                    page_has_map_start = True
                     if map_start_line == 0:
                         map_start_line = ln
                 if CODESCAN_MAP_END_RE.match(txt.strip()):
                     saw_map_end = True
+                    page_has_map_end = True
                     map_end_line = max(map_end_line, ln)
                 row_sc = score_map_ocr_row(txt, conf, is_bottom_clipped=is_clip)
                 prev_txt = map_lines_by_num.get(ln)
@@ -2424,8 +2428,8 @@ async def ocr_and_parse_captured_map_frames(
                 "safe_bottom_line": sbot_ln,
                 "bottom_line": bot_ln,
                 "lines_count": len(rows),
-                "has_codescan_map_start": bool(ext_pg.get("has_codescan_map_start")),
-                "has_codescan_map_end": bool(ext_pg.get("has_codescan_map_end")),
+                "has_codescan_map_start": page_has_map_start,
+                "has_codescan_map_end": page_has_map_end,
                 "captured_at": pg_item.get("captured_at") or datetime.now().isoformat(),
             })
             processed_pages += 1
@@ -2453,6 +2457,8 @@ async def ocr_and_parse_captured_map_frames(
             if CODESCAN_MAP_END_RE.match(etxt.strip()):
                 saw_map_end = True
                 map_end_line = max(map_end_line, eln)
+                if map_frames:
+                    map_frames[-1]["has_codescan_map_end"] = True
 
     # Structural cross-validation BEFORE JSON parsing (`code_scan_index.path` vs `<projectName>/<dir.path>/<file.name>`)
     map_lines_by_num = cross_validate_map_lines_before_parse(map_lines_by_num)
@@ -2922,6 +2928,7 @@ async def scan_bundle_map_pages(
     # ── UPFRONT DAG 0 `Ctrl+End` EOF CALIBRATION (Offline-icon aware!) ────────
     await _focus_editor_body()
     target_map_eof_line = 0
+    eof_confirmed_by_marker = False
     offline_overlay_detected = False
     eof_probe_method = "not_run"
     eof_probe_rows: List[Dict[str, Any]] = []
@@ -2934,6 +2941,7 @@ async def scan_bundle_map_pages(
                 actions=act_log,
             )
             target_map_eof_line = int(eof_probe.get("eof_line") or 0)
+            eof_confirmed_by_marker = bool(eof_probe.get("has_codescan_map_end"))
             offline_overlay_detected = bool(eof_probe.get("offline_overlay_detected"))
             eof_probe_method = str(eof_probe.get("eof_probe_method") or "unreadable")
             eof_probe_rows = list(eof_probe.get("logical_rows") or [])
@@ -3553,6 +3561,44 @@ async def scan_bundle_map_pages(
             and cur_bot >= target_map_eof_line - 2
             and not vp_changed
         )
+        # VERIFY TRUE EOF (`CODESCAN_MAP_END`) BEFORE BREAKING ON PROVISIONAL `target_map_eof_line`!
+        # Prevents premature halt (e.g. stopping at Line 77 when upfront Ctrl+End didn't reach Line 89)!
+        if not saw_map_end_in_capture and (reached_calibrated_eof or reached_offline_eof):
+            last_pg_rec = captured_pages[-1]
+            eof_verify_ext = last_pg_rec.get("_full_ocr_result")
+            if not isinstance(eof_verify_ext, dict):
+                try:
+                    eof_verify_ext = await asyncio.to_thread(
+                        scan_map_frame_fast,
+                        str(last_pg_rec.get("file_path") or "") or cur_img,
+                        1 if int(last_pg_rec.get("page_index") or 1) == 1 else 0,
+                        resolved_title_name,
+                        str(last_pg_rec.get("frame_id") or ""),
+                        int(last_pg_rec.get("page_index") or len(captured_pages)),
+                    )
+                    last_pg_rec["_full_ocr_result"] = eof_verify_ext
+                except Exception:
+                    eof_verify_ext = None
+            if isinstance(eof_verify_ext, dict):
+                ver_rows = [r for r in (eof_verify_ext.get("logical_rows") or []) if isinstance(r, dict)]
+                ver_has_end = bool(eof_verify_ext.get("has_codescan_map_end")) or any(
+                    CODESCAN_MAP_END_RE.match(str(r.get("text") or "").strip()) for r in ver_rows
+                )
+                if ver_has_end:
+                    saw_map_end_in_capture = True
+                    last_pg_rec["has_codescan_map_end"] = True
+                    ver_end_ln = int(eof_verify_ext.get("codescan_map_end_line") or eof_verify_ext.get("bottom_line") or cur_bot)
+                    capture_eof_line = max(capture_eof_line, ver_end_ln)
+                elif not eof_confirmed_by_marker and not reached_offline_eof:
+                    # Upfront Ctrl+End did NOT see CODESCAN_MAP_END and this page ALSO has no CODESCAN_MAP_END:
+                    # refuse to stop prematurely! Clear the provisional ceiling and keep advancing to true EOF.
+                    act_log.append(
+                        f"[Bundle Map] Reached provisional Ctrl+End ceiling L{target_map_eof_line} at Pg {len(captured_pages)} "
+                        f"(L{cur_top}..L{cur_bot}) without seeing CODESCAN_MAP_END — continuing scan to true EOF!"
+                    )
+                    target_map_eof_line = 0
+                    reached_calibrated_eof = False
+
         if saw_map_end_in_capture or reached_calibrated_eof or reached_offline_eof:
             stop_gate_reason = (
                 "codescan_map_end_reached"
