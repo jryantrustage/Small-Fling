@@ -3020,6 +3020,7 @@ async def execute_dag_group_markdown_file_change(
     force_rescan: bool = True,
     handoff_to_init: bool = False,
     handoff_to_phase3: bool = True,
+    handoff_to_capture: bool = False,
     payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
@@ -3048,6 +3049,8 @@ async def execute_dag_group_markdown_file_change(
         handoff_to_init = bool(payload["handoff_to_init"])
     if "handoff_to_phase3" in payload:
         handoff_to_phase3 = bool(payload["handoff_to_phase3"])
+    if "handoff_to_capture" in payload:
+        handoff_to_capture = bool(payload["handoff_to_capture"])
 
     # Strict single-flight guard per session: NEVER allow two concurrent P0 flows to fight in the same session!
     global _P0_ACTIVE_TASK, _P0_CANCEL_REQUESTED
@@ -3082,6 +3085,7 @@ async def execute_dag_group_markdown_file_change(
                     force_rescan=force_rescan,
                     handoff_to_init=handoff_to_init,
                     handoff_to_phase3=handoff_to_phase3,
+                    handoff_to_capture=handoff_to_capture,
                     payload=payload,
                 )
             finally:
@@ -3100,6 +3104,7 @@ async def _execute_dag_group_markdown_file_change_locked(
     force_rescan: bool = True,
     handoff_to_init: bool = False,
     handoff_to_phase3: bool = True,
+    handoff_to_capture: bool = False,
     payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     from services.ui_automator_service import (
@@ -3580,14 +3585,73 @@ async def _execute_dag_group_markdown_file_change_locked(
         })
 
         init_res = None
-        if handoff_to_init and not _cur_session().p0_cancel_requested and state.is_edge_connected("markdown_file_change", "init_end"):
+        capture_handoff_res = None
+        g1_map_succeeded = bool(
+            passed
+            and (not isinstance(part_metadata_res, dict) or part_metadata_res.get("status") not in ("error", "failed"))
+        )
+        g1_to_g2_connected = bool(
+            state.is_edge_connected("part_codescan_index", "init_end")
+            or state.is_edge_connected("part_metadata_scan", "init_end")
+            or state.is_edge_connected("markdown_file_change", "init_end")
+        )
+        if handoff_to_init and g1_map_succeeded and not _cur_session().p0_cancel_requested and g1_to_g2_connected:
             init_pid = (active_proj_now or {}).get("id")
             if not (init_pid and (state.is_project_id_deleted(init_pid) or db.get_project(init_pid) is None)):
-                init_res = await execute_dag_group_initialize(
+                # G1 -> G2 Handoff: close `*_map.md` and open target part (`prompts.md` or `_part1.md`) BEFORE G2 Init!
+                from services.ui_automator_service import ensure_target_part_file_open_for_capture
+                open_part_handoff = await ensure_target_part_file_open_for_capture(
                     serial=active_serial,
+                    display_id=disp_id,
+                    project=active_proj_now,
                     project_id=init_pid,
-                    force_reset=bool(payload.get("force_reset", False)),
+                    ensure_editor_ready=True,
                 )
+                if not open_part_handoff.get("ok"):
+                    err_open_part = str(
+                        open_part_handoff.get("error")
+                        or "G1 completed _map.md, but switching to the target part file failed before G2."
+                    )
+                    await emit_dag_telemetry_event(
+                        category="ERROR",
+                        message=f"❌ G1->G2 handoff halted: {err_open_part}",
+                        dag="initialize",
+                        level="error",
+                        serial=active_serial,
+                    )
+                    init_res = {"status": "error", "group": "initialize", "error": err_open_part}
+                else:
+                    init_res = await execute_dag_group_initialize(
+                        serial=active_serial,
+                        project_id=init_pid,
+                        force_reset=bool(payload.get("force_reset", False)),
+                    )
+                    if (
+                        handoff_to_capture
+                        and isinstance(init_res, dict)
+                        and init_res.get("status") == "success"
+                        and not _cur_session().p0_cancel_requested
+                        and state.is_edge_connected("reset_home", "frame_acquire")
+                    ):
+                        start_loop_fn = _get_orch_attr("start_dag_loop", None)
+                        if start_loop_fn is None:
+                            from routers.orchestration import start_dag_loop as start_loop_fn
+                        capture_handoff_res = await start_loop_fn({
+                            "serial": active_serial,
+                            "project_id": init_pid,
+                            "skip_folder_auto_detect": True,
+                            "force_fresh_run": not bool(init_res.get("auto_resumed")),
+                        })
+                        await emit_dag_telemetry_event(
+                            category="SYSTEM",
+                            message=(
+                                f"🚀 G1 complete ({part_label}) -> opened '{open_part_handoff.get('opened_file_name') or (active_proj_now or {}).get('name') or 'target part'}' "
+                                f"-> G2 initialized -> auto-launched G3 Capture & Align!"
+                            ),
+                            dag="part_capture_alignment",
+                            level="success",
+                            serial=active_serial,
+                        )
 
         return {
             "status": "success",
@@ -3605,6 +3669,7 @@ async def _execute_dag_group_markdown_file_change_locked(
             "projects": updated_projects,
             "multipart_state": mp_state,
             "initialize_handoff": init_res,
+            "capture_handoff": capture_handoff_res,
         }
     except asyncio.CancelledError:
         mfc_group["status"] = "idle"
@@ -3658,10 +3723,16 @@ async def _execute_dag_group_initialize_impl(
         return False
 
     curr_t_init = asyncio.current_task()
+    sess_init = _cur_session()
     p0_other_task_running = bool(
         is_p0_group_running()
-        and _P0_ACTIVE_TASK is not curr_t_init
-        and _P0_RUNNING_TASK is not curr_t_init
+        and curr_t_init not in (
+            _P0_ACTIVE_TASK,
+            _P0_RUNNING_TASK,
+            sess_init.p0_active_task,
+            sess_init.p0_running_task,
+            sess_init.running_group_tasks.get("bundle_map_acquisition"),
+        )
     )
     if not force_reset and p0_other_task_running:
         busy_msg = (
@@ -3743,6 +3814,23 @@ async def _execute_dag_group_initialize_impl(
     if not force_reset and resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
         active_serial = await get_active_adb_serial(serial)
         disp_id = await detect_external_display_id(active_serial)
+        # Ensure Teams is NOT still sitting on `*_map.md` or folder view before auto-resuming!
+        if active_serial and "mock" not in str(active_serial).lower():
+            from services.ui_automator_service import ensure_target_part_file_open_for_capture
+            sw_res_auto = await ensure_target_part_file_open_for_capture(
+                serial=active_serial,
+                display_id=disp_id,
+                project_id=project_id or state.get_current_project_id(),
+                ensure_editor_ready=True,
+            )
+            if not sw_res_auto.get("ok"):
+                err_map_auto = str(sw_res_auto.get("error") or "Target part file is not open in Teams before auto-resume")
+                init_group["status"] = "error"
+                init_group["progress"] = {"percent": 15, "stage": err_map_auto, "status": "error", "error": err_map_auto}
+                await state.ws_manager.broadcast({
+                    "type": "project_init_progress", "stage": err_map_auto, "percent": 15, "status": "error", "error": err_map_auto, "dag": state.dag_state
+                })
+                return {"status": "error", "group": "initialize", "error": err_map_auto}
         total_lines = int(resume_info.get("target_total_lines") or 0)
         if total_lines <= 0:
             node1_res = await _call_run_single_dag_node("init_end", {"serial": active_serial})
@@ -4809,6 +4897,26 @@ async def run_decoupled_continuous_part_worker(
                     elif part_pid:
                         state.update_project_task_context(project_id=part_pid, bundle_id=eff_bundle_id or None)
 
+                    # Hard Guard: even when active_pno == pno (e.g. Part 1 hydrated by G1), ensure Teams switched
+                    # off `*_map.md` (or folder view) onto this part's actual `.md` file BEFORE G2/G3!
+                    if not is_mock_worker:
+                        from services.ui_automator_service import ensure_target_part_file_open_for_capture
+                        part_open_a = await ensure_target_part_file_open_for_capture(
+                            serial=active_serial,
+                            display_id=disp_id,
+                            project=active_now,
+                            project_id=part_pid or state.get_current_project_id(),
+                            target_part_number=pno,
+                            ensure_editor_ready=True,
+                        )
+                        if not part_open_a.get("ok"):
+                            err_pa = str(part_open_a.get("error") or f"Failed to open Part {pno} before capture")
+                            last_result = {"status": "error", "error": err_pa, "stop_reason": "wrong_file_open_map_not_part"}
+                            capture_stage_failed = True
+                            state.orchestration_state["manual_attention_required"] = True
+                            state.orchestration_state["halt_reason"] = err_pa
+                            break
+
                     state.prune_regressed_frames()
                     resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
                     target_lines_pre = int(
@@ -4943,6 +5051,30 @@ async def run_decoupled_continuous_part_worker(
                         break
                     visited_parts_b.add(cur_pno_b)
 
+                    disp_id = await detect_external_display_id(active_serial)
+
+                    # Hard Guard (Mode B / single-part bundles like `prompts.md`):
+                    # G1 hydrates `target_total_lines > 0` from `_map.md` while leaving `*_map.md` open in Teams.
+                    # ALWAYS verify Teams switched from `*_map.md` to the target part file BEFORE G2/G3!
+                    switched_part_b = False
+                    if not is_mock_worker:
+                        from services.ui_automator_service import ensure_target_part_file_open_for_capture
+                        part_open_b = await ensure_target_part_file_open_for_capture(
+                            serial=active_serial,
+                            display_id=disp_id,
+                            project=cur_p_obj,
+                            project_id=cur_pid_chk or state.get_current_project_id(),
+                            target_part_number=cur_pno_b,
+                            ensure_editor_ready=True,
+                        )
+                        if not part_open_b.get("ok"):
+                            err_pb = str(part_open_b.get("error") or f"Failed to open target part '{cur_p_obj.get('name') or cur_pno_b}' before capture")
+                            last_result = {"status": "error", "error": err_pb, "stop_reason": "wrong_file_open_map_not_part"}
+                            state.orchestration_state["manual_attention_required"] = True
+                            state.orchestration_state["halt_reason"] = err_pb
+                            break
+                        switched_part_b = bool(part_open_b.get("switched"))
+
                     state.prune_regressed_frames()
                     resume_info = state.sync_resume_frontier_state(override_resume_top_line=resume_from_line)
                     target_lines_pre = int(
@@ -4951,7 +5083,22 @@ async def run_decoupled_continuous_part_worker(
                         or state.dag_state.get("nodes", {}).get("init_end", {}).get("total_lines", 0)
                         or 0
                     )
-                    if target_lines_pre <= 0:
+                    cur_init_pid_b = str(
+                        (state.dag_state.get("groups", {}).get("initialize") or {}).get("initialized_project_id") or ""
+                    )
+                    eff_pid_b = cur_pid_chk or state.get_current_project_id() or ""
+                    frame_cnt_b = int(cur_p_obj.get("frame_count") or 0)
+                    needs_init_b = bool(
+                        target_lines_pre <= 0
+                        or (
+                            switched_part_b
+                            and frame_cnt_b == 0
+                            and not resume_info.get("has_existing_progress")
+                            and eff_pid_b
+                            and cur_init_pid_b != eff_pid_b
+                        )
+                    )
+                    if needs_init_b:
                         init_res = await execute_dag_group_initialize(
                             serial=active_serial,
                             project_id=project_id or state.get_current_project_id(),
@@ -4961,7 +5108,6 @@ async def run_decoupled_continuous_part_worker(
                             last_result = init_res
                             break
 
-                    disp_id = await detect_external_display_id(active_serial)
                     if resume_info.get("has_existing_progress") and resume_info.get("last_bottom_line", 0) > 0:
                         await align_viewport_for_auto_resume(
                             serial=active_serial,

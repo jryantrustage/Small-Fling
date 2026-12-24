@@ -3975,6 +3975,218 @@ async def open_specific_bundle_part_in_teams(
     return sw_res
 
 
+async def ensure_target_part_file_open_for_capture(
+    serial: Optional[str] = None,
+    display_id: Optional[int] = None,
+    *,
+    project: Optional[Dict[str, Any]] = None,
+    project_id: Optional[str] = None,
+    target_file_name: Optional[str] = None,
+    target_part_number: Optional[int] = None,
+    base_prefix: Optional[str] = None,
+    tech_stack_folder: Optional[str] = None,
+    stack_part_number: Optional[int] = None,
+    ensure_editor_ready: bool = True,
+    actions: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """
+    Hard G1->G2/G3 handoff guard: guarantees Microsoft Teams has the target content part file
+    (e.g. `prompts.md` or `<bundle>_part1.md`) open on the external display BEFORE G2 initialization
+    or G3 image capture runs — NEVER allowing G2/G3 to stay stuck on `*_map.md` (or a folder list)!
+
+    - If the target part file is already open, returns `{ok: True, switched: False}` immediately.
+    - If `*_map.md`, a Teams folder list, or a different part file is open, calls
+      `open_specific_bundle_part_in_teams(...)` to switch to the target part in Fullscreen + Edit + Dark Mode,
+      and verifies the opened file is NOT a `*_map.md` file.
+    """
+    import db
+    from alignment_engine import (
+        detect_teams_markdown_alignment,
+        is_markdown_map_filename,
+        normalize_folder_match_key,
+    )
+    from services import state
+
+    act_log = actions if actions is not None else []
+    ser = await get_active_adb_serial(serial)
+    is_mock = bool(not ser or "mock" in str(ser).lower())
+
+    proj_rec: Dict[str, Any] = dict(project or {})
+    if not proj_rec:
+        pid_eff = project_id or state.get_current_project_id() or ""
+        proj_rec = (db.get_project(pid_eff) if pid_eff else None) or db.get_active_project() or {}
+
+    part_hdr = proj_rec.get("part_header") if isinstance(proj_rec.get("part_header"), dict) else {}
+    eff_pno = max(1, int(target_part_number or proj_rec.get("part_number") or 1))
+    eff_bundle = str(
+        base_prefix
+        or proj_rec.get("bundle_name")
+        or state.multipart_bundle_state.get("base_prefix")
+        or ""
+    ).strip()
+    eff_stack = str(
+        tech_stack_folder
+        or proj_rec.get("tech_stack_folder")
+        or part_hdr.get("tech_stack_folder")
+        or ""
+    ).strip()
+    eff_stack_pno = int(
+        stack_part_number
+        or proj_rec.get("stack_part_number")
+        or part_hdr.get("stack_part_number")
+        or 0
+    ) or None
+
+    eff_fn = str(
+        target_file_name
+        or proj_rec.get("part_file_name")
+        or part_hdr.get("file_name")
+        or ""
+    ).strip()
+    if not eff_fn:
+        for pp in (state.multipart_bundle_state.get("predetermined_parts") or []):
+            if isinstance(pp, dict) and int(pp.get("part_number") or 0) == eff_pno and pp.get("file_name"):
+                if not pp.get("is_map_file") and not is_markdown_map_filename(str(pp["file_name"])):
+                    eff_fn = str(pp["file_name"]).strip()
+                    break
+    if not eff_fn:
+        raw_nm = str(proj_rec.get("name") or "").strip()
+        if raw_nm and not is_markdown_map_filename(raw_nm):
+            eff_fn = raw_nm if raw_nm.lower().endswith(".md") else f"{raw_nm}.md"
+
+    if is_mock:
+        return {
+            "ok": True,
+            "switched": False,
+            "status": "mock",
+            "opened_file_name": eff_fn,
+            "target_file_name": eff_fn,
+            "actions": act_log,
+        }
+
+    if not eff_fn or is_markdown_map_filename(eff_fn):
+        return {
+            "ok": True,
+            "switched": False,
+            "status": "no_non_map_target",
+            "opened_file_name": eff_fn,
+            "target_file_name": eff_fn,
+            "actions": act_log,
+        }
+
+    disp_id = display_id if (display_id is not None and display_id > 0) else await detect_external_display_id(ser)
+    snap, img_now = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
+    if img_now is None:
+        return {
+            "ok": True,
+            "switched": False,
+            "status": "screenshot_unavailable",
+            "opened_file_name": "",
+            "target_file_name": eff_fn,
+            "actions": act_log,
+        }
+
+    fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_now)
+    on_folder = bool(fscan.get("is_folder_view"))
+    open_fn = ""
+    on_map_file = False
+    if not on_folder:
+        align_now = await asyncio.to_thread(detect_teams_markdown_alignment, img_now)
+        open_fn = str(align_now.get("file_name") or "").strip()
+        on_map_file = bool(align_now.get("is_map_file") or (open_fn and is_markdown_map_filename(open_fn)))
+        if not on_map_file and not open_fn:
+            try:
+                from dag_nodes.markdown_tag_parser_node import extract_capture_image_metadata_markers
+                m_chk = await asyncio.to_thread(
+                    extract_capture_image_metadata_markers, img_now, 1, "", "target_part_guard", 0
+                )
+                if isinstance(m_chk, dict):
+                    det_fn = str(m_chk.get("detected_title_bar_file_name") or m_chk.get("title_bar_file_name") or "").strip()
+                    if det_fn:
+                        open_fn = det_fn
+                    on_map_file = bool(m_chk.get("is_map_file") or (open_fn and is_markdown_map_filename(open_fn)))
+            except Exception:
+                pass
+
+    def _stem_key(fn_s: str) -> str:
+        return normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", str(fn_s or "").strip(), flags=re.IGNORECASE))
+
+    wrong_file = bool(
+        not on_folder
+        and not on_map_file
+        and open_fn
+        and eff_fn
+        and _stem_key(open_fn)
+        and _stem_key(eff_fn)
+        and _stem_key(open_fn) != _stem_key(eff_fn)
+    )
+
+    if not on_folder and not on_map_file and not wrong_file:
+        return {
+            "ok": True,
+            "switched": False,
+            "status": "already_open",
+            "opened_file_name": open_fn or eff_fn,
+            "target_file_name": eff_fn,
+            "actions": act_log,
+        }
+
+    reason_str = (
+        f"consolidated map '{open_fn}' is open instead of target part '{eff_fn}'"
+        if on_map_file
+        else (
+            f"Teams folder view is open instead of target part '{eff_fn}'"
+            if on_folder
+            else f"Teams has '{open_fn}' open instead of target part '{eff_fn}'"
+        )
+    )
+    act_log.append(f"[Part Switch Guard] {reason_str} — opening '{eff_fn}'...")
+
+    sw_res = await open_specific_bundle_part_in_teams(
+        serial=ser,
+        display_id=disp_id,
+        target_part_number=eff_pno,
+        target_file_name=eff_fn,
+        base_prefix=eff_bundle or None,
+        ensure_editor_ready=ensure_editor_ready,
+        tech_stack_folder=eff_stack or None,
+        stack_part_number=eff_stack_pno if eff_stack else None,
+    )
+    if sw_res.get("actions"):
+        act_log.extend(sw_res["actions"])
+
+    opened_fn = str(sw_res.get("opened_file_name") or "").strip()
+    if sw_res.get("status") not in ("success", "mock") or (opened_fn and is_markdown_map_filename(opened_fn)):
+        err_msg = (
+            f"Cannot proceed with part capture: {reason_str}, and switching to '{eff_fn}' failed "
+            f"({sw_res.get('message') or sw_res.get('error') or sw_res.get('status')})."
+        )
+        act_log.append(f"[Part Switch Guard] ❌ {err_msg}")
+        return {
+            "ok": False,
+            "switched": False,
+            "status": "switch_failed",
+            "open_file_name": open_fn,
+            "opened_file_name": opened_fn,
+            "target_file_name": eff_fn,
+            "error": err_msg,
+            "switch_result": sw_res,
+            "actions": act_log,
+        }
+
+    act_log.append(f"[Part Switch Guard] Switched cleanly to '{opened_fn or eff_fn}' ✔")
+    return {
+        "ok": True,
+        "switched": True,
+        "status": "switched",
+        "previous_file_name": open_fn,
+        "opened_file_name": opened_fn or eff_fn,
+        "target_file_name": eff_fn,
+        "switch_result": sw_res,
+        "actions": act_log,
+    }
+
+
 async def predetermine_bundle_from_folder_screenshot(
     serial: Optional[str] = None,
     display_id: Optional[int] = None,

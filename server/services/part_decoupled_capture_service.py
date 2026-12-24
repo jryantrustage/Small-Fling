@@ -658,6 +658,57 @@ async def run_decoupled_part_capture_group(
     temp_probe_path = state.FRAMES_DIR / "dag_node3_capture_temp.png"
     state.FRAMES_DIR.mkdir(parents=True, exist_ok=True)
 
+    # ── HARD TARGET-PART FILE GUARD: Never capture `*_map.md` or folder view into a part project! ──
+    if not is_mock:
+        from services.ui_automator_service import ensure_target_part_file_open_for_capture
+        from services.adb_service import send_hid_keycombination
+
+        part_open_res = await ensure_target_part_file_open_for_capture(
+            serial=ser,
+            display_id=disp_id,
+            project=proj,
+            project_id=pid,
+            ensure_editor_ready=True,
+            actions=actions_log,
+        )
+        if not part_open_res.get("ok"):
+            err_sw = str(
+                part_open_res.get("error")
+                or f"Wrong file open in Teams before G3 capture (expected '{part_open_res.get('target_file_name') or pid}')"
+            )
+            _set_node_state("frame_acquire", {"status": "error", "is_active": False, "error": err_sw, "telemetry_insight": err_sw})
+            _set_group_status("part_capture_alignment", "error", {"percent": 0, "stage": err_sw, "status": "error", "error": err_sw})
+            state.dag_state["current_active_node"] = None
+            await _broadcast_dag_update("frame_acquire")
+            return {
+                "status": "error",
+                "group": "part_capture_alignment",
+                "project_id": pid,
+                "execution_mode": "decoupled_burst",
+                "frames_captured_this_run": 0,
+                "total_frames": len(existing_frames),
+                "eof_reached": False,
+                "pre_ocr_gate_passed": False,
+                "stop_reason": "wrong_file_open_map_not_part",
+                "error": err_sw,
+                "message": err_sw,
+                "actions": actions_log,
+            }
+        if part_open_res.get("switched"):
+            _set_group_status("part_capture_alignment", "active", {
+                "percent": 2,
+                "stage": f"G3 · Opened '{part_open_res.get('opened_file_name')}' (left '{part_open_res.get('previous_file_name') or 'previous view'}') — starting capture...",
+                "status": "running",
+            })
+            await _broadcast_dag_update("frame_acquire")
+            if len(existing_frames) == 0:
+                try:
+                    await send_hid_keycombination(113, 122, serial=ser, caller_node="g3_part_home")
+                    await run_adb_shell(f"input {disp_pfx}keycombination 113 122 >/dev/null 2>&1", ser, timeout=2.0)
+                    await asyncio.sleep(0.45)
+                except Exception:
+                    pass
+
     # ── PRE-LOOP AUTO-RESUME POSITIONING (`PD`+Line Wrap Navigator & Gutter Frontier Aligner) ──
     # When resuming a part that already has captured frames, navigate automatically to the exact
     # last capture location (`L<parent>+PD<N>` + text-anchor lock for zero-gutter wraps, or
@@ -837,6 +888,21 @@ async def run_decoupled_part_capture_group(
             if locked:
                 stop_reason = "teams_pin_lockout_protected"
                 break
+            if not is_mock and cur_img is not None:
+                try:
+                    from alignment_engine import detect_teams_markdown_alignment, is_markdown_map_filename
+                    p_fn_chk = str(proj.get("part_file_name") or proj.get("name") or "").strip()
+                    if not is_markdown_map_filename(p_fn_chk):
+                        p1_align = await asyncio.to_thread(detect_teams_markdown_alignment, cur_img)
+                        p1_fn = str(p1_align.get("file_name") or "").strip()
+                        if p1_align.get("is_map_file") or (p1_fn and is_markdown_map_filename(p1_fn)):
+                            stop_reason = "wrong_file_open_map_not_part"
+                            actions_log.append(
+                                f"[G3 Page 1 Guard] Refused to capture consolidated map '{p1_fn}' into part project '{p_fn_chk}'"
+                            )
+                            break
+                except Exception:
+                    pass
             vp_changed = True
             last_arrow_count = 0
         else:

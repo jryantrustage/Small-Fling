@@ -440,6 +440,8 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           async_run: groupCode === 'G1' ? true : undefined,
           reopen_editor: groupCode === 'G1' ? false : undefined,
           reopen_target_part: groupCode === 'G1' ? false : undefined,
+          handoff_to_init: groupCode === 'G1' ? true : undefined,
+          handoff_to_capture: groupCode === 'G1' ? true : undefined,
           force_rescan: groupCode === 'G1' ? true : undefined,
           inspect_part_contents: groupCode === 'G1' ? true : undefined,
           force_reset: forceReset ? true : false,

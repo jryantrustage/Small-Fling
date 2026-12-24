@@ -767,6 +767,7 @@ async def run_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]
             force_rescan=bool(payload.get("force_rescan", True)),
             handoff_to_init=bool(payload.get("handoff_to_init", False)),
             handoff_to_phase3=bool(payload.get("handoff_to_phase3", True)),
+            handoff_to_capture=bool(payload.get("handoff_to_capture", False)),
             payload=payload,
         )
         if bool(payload.get("async_run", False)):
