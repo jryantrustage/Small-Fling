@@ -6250,6 +6250,11 @@ async def navigate_to_target_top_line(
                 # DO NOT falsely return reached=True inside the wrapped line — dispatch PageDown(93) or PageUp(92)
                 # to traverse cleanly out of the wrapped line until gutter numbers reappear!
                 if character_tracking_mode is False and attempt <= max_attempts:
+                    if (not attempt_visual_moved or char_stall_count >= 1) and not focus_refocused_this_attempt:
+                        await _refocus_inner_editor(
+                            f"Attempt {attempt}: refocusing inner editor inside 0-gutter wrapped Ln {eff_tracked} before PageDown escape",
+                            dir_hint="down",
+                        )
                     escape_dir = "up" if (last_dir == "up" and (actual_top is None or target_top < actual_top)) else "down"
                     escape_kc = "92" if escape_dir == "up" else "93"
                     total_page_keys += 1

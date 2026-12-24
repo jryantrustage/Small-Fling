@@ -2288,11 +2288,17 @@ async def run_decoupled_part_capture_group(
                 )
                 continue
 
+            vt_stage_msg = f"G3.6 · Closing gap {gap_idx_i}/{total_pending_gaps}: L{g_lo}–L{g_hi} (filled={surgical_fills_count})..."
             _set_node_state("verification_trigger", {
                 "status": "active",
                 "is_active": True,
                 "surgical_fills_count": surgical_fills_count,
-                "telemetry_insight": f"Closing gap {gap_idx_i}/{total_pending_gaps}: L{g_lo}–L{g_hi} (filled={surgical_fills_count})...",
+                "telemetry_insight": vt_stage_msg,
+            })
+            _set_group_status("part_capture_alignment", "active", {
+                "percent": min(99, max(90, int(round(90 + (gap_idx_i / max(1, total_pending_gaps)) * 9)))),
+                "stage": vt_stage_msg,
+                "status": "running",
             })
             state.orchestration_state["active_cycle_progress"] = {
                 "current_node": "verification_trigger",

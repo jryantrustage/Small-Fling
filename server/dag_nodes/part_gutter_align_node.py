@@ -243,7 +243,7 @@ def audit_part_frames_zero_gap(
         "covered_lines_count": len(covered),
         "gap_count": gap_count,
         "missing_lines_count": missing_lines,
-        "gap_ranges": gap_ranges[:40],
+        "gap_ranges": gap_ranges[:250],
         "coverage_pct": coverage_pct,
         "pre_ocr_gate_passed": gate_passed,
     }
