@@ -872,6 +872,34 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
             </button>
           </div>
 
+          {totalCount > 0 && frames.some((f) => f.image_available === false) && (() => {
+            const missingPngs = frames.filter((f) => f.image_available === false).length;
+            return (
+              <div
+                data-testid="frame-missing-png-banner"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '6px',
+                  padding: '2px 7px',
+                  borderRadius: '4px',
+                  background: 'rgba(248, 81, 73, 0.14)',
+                  border: '1px solid rgba(248, 81, 73, 0.45)',
+                  fontSize: '9.5px',
+                  fontFamily: 'var(--font-mono, monospace)',
+                  color: '#fca5a5',
+                }}
+                title="These frame records exist in SQLite, but their full-resolution PNGs are missing from server/storage/frames/. Clicking a cached thumbnail shows its cached preview; run G3 to recapture HD PNGs."
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <AlertCircle size={10} color="#f87171" />
+                  <span>{missingPngs}/{totalCount} HD PNGs missing on disk</span>
+                </span>
+              </div>
+            );
+          })()}
+
           {totalCount > 0 && (
             trueGapsList.length > 0 ? (
               <div

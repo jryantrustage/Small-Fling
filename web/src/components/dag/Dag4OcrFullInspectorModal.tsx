@@ -5,6 +5,7 @@ import {
   X, CheckSquare, Square, Zap, Layers
 } from 'lucide-react';
 import { copyToClipboard } from '../../utils/dagDiagnostics';
+import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 
 export interface BoundingBox {
   x: number;
@@ -977,6 +978,12 @@ export const Dag4OcrFullInspectorModal: React.FC<Dag4OcrFullInspectorModalProps>
                     alt="Source OCR Frame"
                     draggable={false}
                     onLoad={() => requestAnimationFrame(updateConnectors)}
+                    onError={(e) => {
+                      const imgEl = e.currentTarget;
+                      if (imgEl.dataset.thumbFallbackApplied === '1' || !selectedImageId) return;
+                      imgEl.dataset.thumbFallbackApplied = '1';
+                      imgEl.src = buildFrameThumbnailUrl(apiBase, selectedImageId);
+                    }}
                     style={{ display: 'block', width: '100%', height: '100%', borderRadius: '6px', pointerEvents: 'none' }}
                   />
 

@@ -12,6 +12,7 @@ import type {
   ReproducedMarkdownBlock,
 } from '../../types/dag';
 import { VirtualizedFrameStrip } from '../VirtualizedFrameStrip';
+import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
 import { loadOcrInspectorState, saveOcrInspectorState } from '../../utils/workspaceStateStore';
 
@@ -1405,9 +1406,16 @@ export const OcrLineInspectorWorkspace: React.FC<OcrLineInspectorWorkspaceProps>
               }}
             >
               <img
+                key={`ocr_ws_img_${activeFrame.frame_id}`}
                 src={frameImgUrl}
                 alt={activeFrame.frame_id}
                 onLoad={() => window.requestAnimationFrame(recomputeOverlayBeam)}
+                onError={(e) => {
+                  const imgEl = e.currentTarget;
+                  if (imgEl.dataset.thumbFallbackApplied === '1') return;
+                  imgEl.dataset.thumbFallbackApplied = '1';
+                  imgEl.src = buildFrameThumbnailUrl(apiBase, activeFrame.frame_id);
+                }}
                 style={{ width: '100%', height: 'auto', display: 'block' }}
               />
               {showYBandOverlay && inspectData && (

@@ -237,6 +237,7 @@ export interface FrameData {
   custom_offset_y?: number;
   model_used?: string;
   arrow_count?: number;
+  image_available?: boolean;
   is_wrapped_continuation?: boolean;
   wrap_telemetry?: WrapTelemetry | null;
   detected_part_header?: Record<string, any> | null;

@@ -12,6 +12,11 @@ def clean_test_remnants():
     orig_active = db.get_active_project()
     orig_projects = db.get_projects()
     orig_project_ids = {p["id"] for p in orig_projects}
+    orig_active_frame_ids = (
+        {f["frame_id"] for f in db.get_frames(orig_active["id"], include_boxes=False)}
+        if orig_active
+        else set()
+    )
 
     yield
 
@@ -23,8 +28,23 @@ def clean_test_remnants():
             if p["id"] not in orig_project_ids:
                 db.delete_project(p["id"])
 
-        # Restore original active project
+        # Remove any synthetic frames leaked into the pre-existing active project by tests
         if orig_active:
+            cur_frames = db.get_frames(orig_active["id"], include_boxes=False)
+            leaked_fids = [
+                f["frame_id"]
+                for f in cur_frames
+                if f.get("frame_id") and f["frame_id"] not in orig_active_frame_ids
+            ]
+            if leaked_fids:
+                with db.get_connection() as conn:
+                    c = conn.cursor()
+                    for lfid in leaked_fids:
+                        c.execute(
+                            "DELETE FROM frames WHERE project_id = ? AND frame_id = ?;",
+                            (orig_active["id"], lfid),
+                        )
+                    conn.commit()
             db.activate_project(orig_active["id"])
     except Exception as e:
         print(f"[conftest] Project cleanup error: {e}")

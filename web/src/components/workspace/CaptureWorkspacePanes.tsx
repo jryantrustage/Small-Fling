@@ -32,6 +32,7 @@ import type { TelemetryData } from '../../TelemetryToaster';
 import type { HeadlessTelemetryData } from '../HeadlessTelemetryModal';
 import { WindowControls } from '../common/WindowControls';
 import { VirtualizedFrameStrip } from '../VirtualizedFrameStrip';
+import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { LiveResponsiveViewport } from '../LiveResponsiveViewport';
 import { ZeroGutterTelemetryOverlay, formatWrapCharShort } from '../frames/ZeroGutterTelemetryOverlay';
 import { Dag4OcrFullInspectorModal } from '../dag/Dag4OcrFullInspectorModal';
@@ -219,8 +220,12 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   const [showLinesWindowBar, setShowLinesWindowBar] = useState(false);
   const [jumpingToWrapFrameId, setJumpingToWrapFrameId] = useState<string | null>(null);
   const [wrapJumpFeedback, setWrapJumpFeedback] = useState<string | null>(null);
-  const [failedSingleFrameId, setFailedSingleFrameId] = useState<string | null>(null);
+  // 2-stage fallback per frame: 'full' -> 'thumb_fallback' (uses browser/disk cached WebP preview) -> 'missing'
+  const [singleFrameStage, setSingleFrameStage] = useState<{ frameId: string; stage: 'thumb_fallback' | 'missing' } | null>(null);
   const [singleFrameRetryNonce, setSingleFrameRetryNonce] = useState<number>(0);
+
+  const activeSingleFrameStage: 'full' | 'thumb_fallback' | 'missing' =
+    activeFrame && singleFrameStage?.frameId === activeFrame.frame_id ? singleFrameStage.stage : 'full';
 
   const latestFrame = sortedFrames.length > 0 ? sortedFrames[sortedFrames.length - 1] : null;
   const liveWrapTelemetry =
@@ -230,25 +235,43 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
         ? latestFrame.wrap_telemetry
         : null);
 
-  // Compact hierarchy summary computation
-  const h = telemetry.codescan_hierarchy;
+  // Compact hierarchy summary computation — guard against stale telemetry/alignment metadata from a prior/deleted project
+  const normStem = (s?: string | null) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/\.md$/i, '')
+      .replace(/_part\d+$/i, '')
+      .replace(/[^a-z0-9]/g, '');
+  const activeProjBundleRaw = activeProject.bundle_name || activeProject.part_file_name || activeProject.name || '';
+  const activeProjStem = normStem(activeProjBundleRaw);
+  const matchesActiveProject = (cand?: string | null) => {
+    if (!activeProjStem) return true;
+    const cs = normStem(cand);
+    return !cs || cs === activeProjStem || cs.startsWith(activeProjStem) || activeProjStem.startsWith(cs);
+  };
+
+  const rawH = telemetry.codescan_hierarchy;
+  const hMatches = Boolean(rawH && matchesActiveProject(rawH.bundle?.name || rawH.part?.file_name));
+  const h = hMatches ? rawH : undefined;
   const bundle = h?.bundle;
   const part = h?.part;
-  const bt = multipartState.bundle_totals;
-  const partNum = part?.number || multipartState.current_part || alignmentData.part_number || activeProject.part_number || 1;
-  const totalParts = part?.total_parts || multipartState.total_parts || alignmentData.total_parts || activeProject.total_parts || 1;
-  const predCur = (multipartState.predetermined_parts || []).find((pt) => pt.part_number === partNum);
-  const rawAf = h?.active_file || telemetry.active_codescan_file || telemetry.capture_telemetry?.active_codescan_file;
+  const mpMatches = matchesActiveProject((multipartState as any).bundle_name || (multipartState as any).bundle_prefix);
+  const alignMatches = matchesActiveProject(alignmentData.file_name);
+  const bt = mpMatches ? multipartState.bundle_totals : undefined;
+  const partNum = activeProject.part_number || part?.number || (mpMatches ? multipartState.current_part : 0) || (alignMatches ? alignmentData.part_number : 0) || 1;
+  const totalParts = activeProject.total_parts || part?.total_parts || (mpMatches ? multipartState.total_parts : 0) || (alignMatches ? alignmentData.total_parts : 0) || 1;
+  const predCur = mpMatches ? (multipartState.predetermined_parts || []).find((pt) => pt.part_number === partNum) : undefined;
+  const rawAf = h?.active_file || (hMatches ? (telemetry.active_codescan_file || telemetry.capture_telemetry?.active_codescan_file) : undefined);
   const af = rawAf && rawAf.path ? {
     ...rawAf,
     expected_size: rawAf.expected_size ?? rawAf.size ?? 0,
     expected_lines: rawAf.expected_lines ?? rawAf.lines ?? 0,
     expected_chars: rawAf.expected_chars ?? rawAf.chars ?? 0,
   } : null;
-  const procAcc = telemetry.process_accuracy || part?.process_accuracy || af?.process_accuracy;
+  const procAcc = hMatches ? (telemetry.process_accuracy || part?.process_accuracy || af?.process_accuracy) : undefined;
   const steering = telemetry.ocr_steering_guide;
-  const isMultipart = Boolean(bundle?.is_multipart || multipartState.is_multipart || alignmentData.is_multipart || totalParts > 1);
-  const bundleName = bundle?.name || (multipartState as any).bundle_name || (multipartState as any).bundle_prefix || alignmentData.file_name || activeProject.name || 'Markdown Scan';
+  const isMultipart = Boolean(totalParts > 1 || bundle?.is_multipart || (mpMatches && multipartState.is_multipart) || (alignMatches && alignmentData.is_multipart));
+  const bundleName = activeProject.bundle_name || activeProject.name || bundle?.name || (mpMatches ? ((multipartState as any).bundle_name || (multipartState as any).bundle_prefix) : '') || (alignMatches ? alignmentData.file_name : '') || 'Markdown Scan';
   const filesCaptured = part?.files_captured ?? 0;
   const filesDeclared = part?.files_declared || activeProject.files_in_part || predCur?.files_in_part || 0;
   const bundleFilesCaptured = bundle?.bundle_files_captured ?? filesCaptured;
@@ -826,7 +849,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                   </div>
                 </div>
                 <div className="source-image-wrapper fit" onDoubleClick={() => onOpenInlineOcrInspector(activeFrame.frame_id)} style={{ cursor: 'pointer' }} title="Double-click frame to open OCR Full Inspector inline">
-                  {failedSingleFrameId === activeFrame.frame_id ? (
+                  {activeSingleFrameStage === 'missing' ? (
                     <div
                       data-testid="single-frame-missing-image"
                       style={{
@@ -852,14 +875,14 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                         {activeFrame.filename || `${activeFrame.frame_id}.png`}
                       </div>
                       <div style={{ fontSize: '10.5px', color: '#cbd5e1', lineHeight: 1.5 }}>
-                        Pg {activeFramePageNum} · Ln {activeFrame.top_line}→{activeFrame.bottom_line}. The frame metadata is present in SQLite, but the PNG file is missing from <code>server/storage/frames/</code>.
+                        Pg {activeFramePageNum} · Ln {activeFrame.top_line}→{activeFrame.bottom_line}. The frame metadata is present in SQLite, but both the PNG in <code>server/storage/frames/</code> and any cached thumbnail are unavailable. Recapture this part via G3 or re-import its ZIP archive to restore full-resolution images.
                       </div>
                       <button
                         type="button"
                         className="btn btn-sm btn-outline"
                         onClick={(e) => {
                           e.stopPropagation();
-                          setFailedSingleFrameId(null);
+                          setSingleFrameStage(null);
                           setSingleFrameRetryNonce((n) => n + 1);
                         }}
                         style={{ padding: '4px 12px', fontSize: '11px', color: '#58a6ff', borderColor: 'rgba(88, 166, 255, 0.45)' }}
@@ -870,14 +893,71 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                     </div>
                   ) : (
                     <div style={{ position: 'relative', display: 'inline-block', lineHeight: 0, maxWidth: '100%', maxHeight: '100%' }}>
+                      {activeSingleFrameStage === 'thumb_fallback' && (
+                        <div
+                          data-testid="single-frame-cached-thumb-banner"
+                          style={{
+                            position: 'absolute',
+                            top: '8px',
+                            left: '8px',
+                            right: '8px',
+                            zIndex: 6,
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '8px',
+                            padding: '5px 10px',
+                            borderRadius: '6px',
+                            background: 'rgba(15, 23, 42, 0.88)',
+                            border: '1px solid rgba(245, 158, 11, 0.55)',
+                            color: '#fde68a',
+                            fontFamily: 'var(--font-mono)',
+                            fontSize: '10.5px',
+                            lineHeight: 1.3,
+                          }}
+                        >
+                          <span>
+                            Cached thumbnail preview (384×216) — source PNG missing from <code>server/storage/frames/</code> (recapture G3 to restore HD)
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-sm btn-outline"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setSingleFrameStage(null);
+                              setSingleFrameRetryNonce((n) => n + 1);
+                            }}
+                            style={{ padding: '2px 8px', fontSize: '10px', color: '#fde68a', borderColor: 'rgba(245, 158, 11, 0.5)', flexShrink: 0 }}
+                          >
+                            Retry HD
+                          </button>
+                        </div>
+                      )}
                       <img
-                        key={`frame_img_${activeFrame.frame_id}_${singleFrameRetryNonce}`}
-                        src={`${apiBase}/api/frames/${activeFrame.frame_id}/image?t=${encodeURIComponent(activeFrame.created_at || '')}&r=${singleFrameRetryNonce}`}
+                        key={`frame_img_${activeFrame.frame_id}_${activeSingleFrameStage}_${singleFrameRetryNonce}`}
+                        src={
+                          activeSingleFrameStage === 'thumb_fallback'
+                            ? buildFrameThumbnailUrl(apiBase, activeFrame.frame_id)
+                            : `${apiBase}/api/frames/${activeFrame.frame_id}/image?t=${encodeURIComponent(activeFrame.created_at || '')}&r=${singleFrameRetryNonce}`
+                        }
                         alt={activeFrame.frame_id}
+                        style={
+                          activeSingleFrameStage === 'thumb_fallback'
+                            ? { minWidth: '640px', width: '100%', height: 'auto', objectFit: 'contain' }
+                            : undefined
+                        }
                         onLoad={() => {
-                          if (failedSingleFrameId === activeFrame.frame_id) setFailedSingleFrameId(null);
+                          if (activeSingleFrameStage === 'full' && singleFrameStage?.frameId === activeFrame.frame_id) {
+                            setSingleFrameStage(null);
+                          }
                         }}
-                        onError={() => setFailedSingleFrameId(activeFrame.frame_id)}
+                        onError={() => {
+                          if (activeSingleFrameStage === 'full') {
+                            setSingleFrameStage({ frameId: activeFrame.frame_id, stage: 'thumb_fallback' });
+                          } else {
+                            setSingleFrameStage({ frameId: activeFrame.frame_id, stage: 'missing' });
+                          }
+                        }}
                       />
                       {activeFrame.wrap_telemetry?.is_zero_gutter && <ZeroGutterTelemetryOverlay wrapTelemetry={activeFrame.wrap_telemetry} imageHasBakedStamp />}
                       {frameBoundingBoxes[activeFrame.frame_id] && (

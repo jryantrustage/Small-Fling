@@ -161,6 +161,7 @@ export interface FrameItem {
   bounding_boxes?: any;
   model_used?: string;
   arrow_count?: number;
+  image_available?: boolean;
   created_at?: string;
   is_wrapped_continuation?: boolean;
   wrap_telemetry?: WrapTelemetry | null;

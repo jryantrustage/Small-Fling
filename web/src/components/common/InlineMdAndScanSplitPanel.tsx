@@ -3,6 +3,7 @@ import {
   Eye, FileText, ScanLine, ZoomIn, ZoomOut, RotateCw, Sparkles, Maximize2, Minimize2, X, Lock
 } from 'lucide-react';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
+import { buildFrameThumbnailUrl } from '../frames/LazyFrameCard';
 import { ConnectorBeamSvg } from './ConnectorBeamSvg';
 import { centerElementInScroll, useConnectorBeam } from '../../hooks/useConnectorBeam';
 import { createLruCache } from '../../utils/lruCache';
@@ -612,9 +613,16 @@ export const InlineMdAndScanSplitPanel: React.FC<InlineMdAndScanSplitPanelProps>
                 }}
               >
                 <img
+                  key={`inline_scan_img_${effectiveFrameId}`}
                   src={frameImgUrl}
                   alt={effectiveFrameId}
                   onLoad={() => window.requestAnimationFrame(recomputeBeam)}
+                  onError={(e) => {
+                    const imgEl = e.currentTarget;
+                    if (imgEl.dataset.thumbFallbackApplied === '1' || !effectiveFrameId) return;
+                    imgEl.dataset.thumbFallbackApplied = '1';
+                    imgEl.src = buildFrameThumbnailUrl(apiBase, effectiveFrameId);
+                  }}
                   style={{ width: '100%', height: 'auto', display: 'block' }}
                 />
                 {frameLines.length > 0 && (

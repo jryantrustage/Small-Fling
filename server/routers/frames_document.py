@@ -1241,6 +1241,58 @@ async def purge_all_frames():
 _FRAMES_LIST_JSON_CACHE: Dict[str, Any] = {"key": None, "ts": 0.0, "raw": None}
 
 
+def _collect_existing_frame_names() -> set:
+    names = set()
+    for fdir in _get_unique_frame_dirs():
+        try:
+            with os.scandir(fdir) as it:
+                for entry in it:
+                    if entry.is_file():
+                        names.add(entry.name)
+        except OSError:
+            pass
+    return names
+
+
+def _annotate_frame_image_availability(frames_list: List[Dict[str, Any]]) -> None:
+    if not frames_list:
+        return
+    existing = _collect_existing_frame_names()
+    for f in frames_list:
+        fid = str(f.get("frame_id") or "")
+        fn = str(f.get("filename") or "")
+        clean_id = fid[:-4] if fid.endswith(".png") else fid
+        f["image_available"] = bool(
+            (fn and fn in existing)
+            or (fid and fid in existing)
+            or (clean_id and f"{clean_id}.png" in existing)
+        )
+
+
+def _find_disk_thumbnail_fallback(frame_id: str) -> Optional[tuple]:
+    """Returns `(path, media_type)` of the largest cached disk thumbnail when source PNG is missing."""
+    if not THUMBNAILS_DIR.exists():
+        return None
+    raw_clean = frame_id[:-4] if frame_id.lower().endswith(".png") else frame_id
+    clean_id = re.sub(r"[^a-zA-Z0-9_.\-]", "_", raw_clean)
+    if not clean_id:
+        return None
+    best_path: Optional[Path] = None
+    best_size = 0
+    best_media = "image/webp"
+    for ext, (_, media_t, _) in (("webp", _THUMB_FORMAT_MAP["webp"]), ("png", _THUMB_FORMAT_MAP["png"]), ("jpg", _THUMB_FORMAT_MAP["jpg"]), ("jpeg", _THUMB_FORMAT_MAP["jpeg"])):
+        for cand in THUMBNAILS_DIR.glob(f"{clean_id}_*.{ext}"):
+            try:
+                sz = cand.stat().st_size
+                if sz > best_size:
+                    best_size = sz
+                    best_path = cand
+                    best_media = media_t
+            except OSError:
+                pass
+    return (best_path, best_media) if best_path is not None else None
+
+
 @router.get("/api/frames")
 async def get_frames(include_boxes: bool = Query(False, description="Include full bounding_boxes JSON per frame")):
     def _build_frames_json_sync() -> str:
@@ -1253,6 +1305,7 @@ async def get_frames(include_boxes: bool = Query(False, description="Include ful
             st = db_p.stat() if db_p.exists() else None
             wal_p = Path(str(db_p) + "-wal")
             wst = wal_p.stat() if wal_p.exists() else None
+            fdir_st = Path(state.FRAMES_DIR).stat() if state.FRAMES_DIR and Path(state.FRAMES_DIR).exists() else None
             cache_key = (
                 str(pid or ""),
                 bool(include_boxes),
@@ -1262,6 +1315,7 @@ async def get_frames(include_boxes: bool = Query(False, description="Include ful
                 int(st.st_size) if st else 0,
                 int(wst.st_mtime_ns) if wst else 0,
                 int(wst.st_size) if wst else 0,
+                int(fdir_st.st_mtime_ns) if fdir_st else 0,
             )
         except Exception:
             cache_key = None
@@ -1293,6 +1347,7 @@ async def get_frames(include_boxes: bool = Query(False, description="Include ful
                 target_total_lines=tgt_lines,
                 declared_part_chars=decl_chars,
             )
+            _annotate_frame_image_availability(db_frames)
             raw_out = state.fast_json_dumps_safe(db_frames)
             _FRAMES_LIST_JSON_CACHE["key"] = cache_key
             _FRAMES_LIST_JSON_CACHE["ts"] = now_m
@@ -1311,6 +1366,7 @@ async def get_frames(include_boxes: bool = Query(False, description="Include ful
             target_total_lines=tgt_lines,
             declared_part_chars=decl_chars,
         )
+        _annotate_frame_image_availability(mem_frames)
         return state.fast_json_dumps_safe(mem_frames)
     raw_json = await asyncio.to_thread(_build_frames_json_sync)
     return Response(content=raw_json, media_type="application/json")
@@ -1352,12 +1408,28 @@ def _resolve_frame_wrap_telemetry_for_stamp(frame_id: str) -> Optional[Dict[str,
 
 @router.get("/api/frames/{frame_id}/image")
 async def get_frame_image(frame_id: str, raw: bool = Query(False)):
-    fpath = _get_frame_path(frame_id)
     no_cache_hdrs = {
         "Cache-Control": "no-cache, no-store, must-revalidate, max-age=0",
         "Pragma": "no-cache",
         "Expires": "0",
     }
+    try:
+        fpath = _get_frame_path(frame_id)
+    except HTTPException:
+        # Fallback gracefully to any cached disk thumbnail if the full-res PNG is absent on disk
+        thumb_fb = _find_disk_thumbnail_fallback(frame_id)
+        if thumb_fb is not None:
+            fb_path, fb_media = thumb_fb
+            return FileResponse(
+                fb_path,
+                media_type=fb_media,
+                headers={
+                    **no_cache_hdrs,
+                    "X-Small-Fling-Image-Fallback": "disk_thumbnail",
+                    "Access-Control-Expose-Headers": "X-Small-Fling-Image-Fallback",
+                },
+            )
+        raise
     if not raw:
         wt = await asyncio.to_thread(_resolve_frame_wrap_telemetry_for_stamp, frame_id)
         if wt and wt.get("is_zero_gutter"):
