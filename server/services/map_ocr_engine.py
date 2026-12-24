@@ -908,9 +908,9 @@ def canonicalize_map_line(
         return ""
 
     low_ns = re.sub(r"\s+", "", s.lower()).replace("0", "o")
-    if "codescan_map_start" in low_ns:
+    if "codescan_map_start" in low_ns or "scan_map_start" in low_ns:
         return "<!-- CODESCAN_MAP_START -->"
-    if "codescan_map_end" in low_ns:
+    if "codescan_map_end" in low_ns or "scan_map_end" in low_ns:
         return "<!-- CODESCAN_MAP_END -->"
 
     # Markdown fenced JSON open/close
@@ -1158,12 +1158,12 @@ def scan_map_frame_fast(
         )
         for row in fb.get("logical_rows") or []:
             row["text"] = canonicalize_map_line(row.get("text") or "")
-            low_ns = re.sub(r"\s+", "", row["text"].lower())
-            if "codescan_map_start" in low_ns:
+            low_ns = re.sub(r"\s+", "", row["text"].lower()).replace("0", "o")
+            if "codescan_map_start" in low_ns or "scan_map_start" in low_ns:
                 fb["has_codescan_map_start"] = True
                 if not fb.get("codescan_map_start_line"):
                     fb["codescan_map_start_line"] = int(row.get("line_number") or 0)
-            if "codescan_map_end" in low_ns:
+            if "codescan_map_end" in low_ns or "scan_map_end" in low_ns:
                 fb["has_codescan_map_end"] = True
                 fb["codescan_map_end_line"] = int(row.get("line_number") or 0)
         return fb
@@ -1513,7 +1513,7 @@ def scan_map_frame_fast(
         if cur_raw_s in ("{", "}", "},", "[", "]", "],", "```", "```json"):
             return False
         low_ns = re.sub(r"\s+", "", cur_raw_s.lower()).replace("0", "o")
-        if "codescan_map_" in low_ns:
+        if "codescan_map_" in low_ns or "scan_map_" in low_ns:
             return False
         # Never swallow a recognized canonical JSON property (`"lines": 68,`, `"#": 31,`, etc.)
         m_c = _RE_JSON_KV.match(cur_raw_s)
@@ -1812,9 +1812,9 @@ def scan_map_frame_fast(
         if ln_est <= 0 or ln_est in seen_lns:
             continue
 
-        low_ns = re.sub(r"\s+", "", final_txt.lower())
-        is_map_end_row = "codescan_map_end" in low_ns
-        is_map_start_row = "codescan_map_start" in low_ns
+        low_ns = re.sub(r"\s+", "", final_txt.lower()).replace("0", "o")
+        is_map_end_row = ("codescan_map_end" in low_ns or "scan_map_end" in low_ns)
+        is_map_start_row = ("codescan_map_start" in low_ns or "scan_map_start" in low_ns)
 
         # Skip garbled partial row clipped right at the Android taskbar unless it is a valid marker/JSON line
         if is_bottom_edge_clipped and not is_map_end_row and not is_map_start_row and not _RE_VALID_MAP_SCHEMA_LINE.match(final_txt.strip()):

@@ -591,3 +591,360 @@ def test_map_json_attribute_guided_file_stitching_with_corrupted_markers_and_ocr
     assert attr_eval["matched_files_count"] == 4
     assert attr_eval["mismatched_files_count"] == 0
     assert attr_eval["missing_indexed_files_count"] == 0
+
+
+def test_g1_stays_inside_user_base_folder_and_never_navigates_away(monkeypatch):
+    """
+    Regression test for G1 switching out of the user's Teams/OneDrive base folder
+    (e.g. `Analyzer_12-23-05` containing `prompts.md` and `prompts_map.md`):
+      1. `exit_markdown_to_folder_list()` MUST NOT tap Back Arrow ('<-') when Teams
+         is ALREADY on a folder view (even if OCR detects only 1 file row!).
+      2. `navigate_teams_onedrive_path_to_markdown()` MUST NOT run `monkey` or navigate
+         to hardcoded `OneDrive -> Markdowns -> ficus-platform` when the current folder
+         ALREADY contains `prompts_map.md` and `prompts.md` (even though folder name
+         `Analyzer_12-23-05` doesn't contain `'prompts'`).
+    """
+    from services import ui_automator_service as uas
+
+    dummy_png = _make_dummy_png_bytes()
+    dummy_img = cv2.imdecode(np.frombuffer(dummy_png, np.uint8), cv2.IMREAD_COLOR)
+    adb_cmds = []
+
+    async def fake_adb(cmd, serial=None, timeout=10.0):
+        adb_cmds.append(cmd)
+        return ""
+
+    # 1. `exit_markdown_to_folder_list` with 1 file visible in `Analyzer_12-23-05`
+    scan_1_file = {
+        "is_folder_view": True,
+        "folder_name": "Analyzer_12-23-05",
+        "files": [{"file_name": "prompts_map.md", "is_map_file": True, "tap_coords": [200, 320]}],
+        "map_files": [{"file_name": "prompts_map.md", "is_map_file": True, "tap_coords": [200, 320]}],
+        "map_file": {"file_name": "prompts_map.md", "is_map_file": True, "tap_coords": [200, 320]},
+    }
+    with (
+        patch.object(uas, "get_active_adb_serial", AsyncMock(return_value="192.168.86.98:38333")),
+        patch.object(uas, "detect_external_display_id", AsyncMock(return_value=2)),
+        patch.object(uas, "dismiss_keyboard", AsyncMock(return_value=True)),
+        patch.object(adb_service, "resolve_and_dismiss_mini_modals", AsyncMock(return_value={"detected": False})),
+        patch.object(uas, "_capture_decoded_frame", AsyncMock(return_value=(dummy_png, dummy_img))),
+        patch.object(uas, "scan_folder_markdown_files_cv", return_value=scan_1_file),
+        patch.object(uas, "run_adb_shell", AsyncMock(side_effect=fake_adb)),
+    ):
+        res_exit = asyncio.run(uas.exit_markdown_to_folder_list(serial="192.168.86.98:38333", display_id=2))
+
+    assert res_exit["success"] is True
+    assert res_exit["already_in_folder"] is True
+    assert not any("tap" in c for c in adb_cmds)
+
+    # 2. `navigate_teams_onedrive_path_to_markdown` while already inside `Analyzer_12-23-05`
+    scan_base_folder = {
+        "is_folder_view": True,
+        "is_subfolder_container": False,
+        "folder_name": "Analyzer_12-23-05",
+        "base_prefix": "prompts",
+        "parent_bundle_name": "prompts",
+        "files": [
+            {"file_name": "prompts.md", "is_map_file": False, "part_number": 1, "tap_coords": [200, 230]},
+            {"file_name": "prompts_map.md", "is_map_file": True, "tap_coords": [200, 320]},
+        ],
+        "map_files": [{"file_name": "prompts_map.md", "is_map_file": True, "tap_coords": [200, 320]}],
+        "map_file": {"file_name": "prompts_map.md", "is_map_file": True, "tap_coords": [200, 320]},
+        "predetermined_parts": [{"file_name": "prompts.md", "part_number": 1, "tap_coords": [200, 230]}],
+    }
+    adb_cmds.clear()
+    with (
+        patch.object(uas, "get_active_adb_serial", AsyncMock(return_value="192.168.86.98:38333")),
+        patch.object(uas, "detect_external_display_id", AsyncMock(return_value=2)),
+        patch.object(adb_service, "capture_display_screenshot", AsyncMock(return_value=dummy_png)),
+        patch.object(uas, "_ensure_teams_authenticated_if_needed", AsyncMock(return_value=dummy_png)),
+        patch.object(uas, "scan_folder_markdown_files_cv", return_value=scan_base_folder),
+        patch("alignment_engine.detect_teams_markdown_alignment", return_value={"file_name": ""}),
+        patch.object(uas, "run_adb_shell", AsyncMock(side_effect=fake_adb)),
+        patch.object(uas, "navigate_up_one_teams_folder", AsyncMock(side_effect=AssertionError("Must NOT navigate UP out of base folder!"))),
+    ):
+        res_nav = asyncio.run(
+            uas.navigate_teams_onedrive_path_to_markdown(
+                serial="192.168.86.98:38333",
+                display_id=2,
+                bundle_folder_name="prompts",
+                target_file_name="prompts_map.md",
+                open_editor=False,
+            )
+        )
+
+    assert res_nav["success"] is True
+    # Must NEVER run `monkey` (which relaunches/switches Teams) or leave `Analyzer_12-23-05`!
+    assert not any("monkey" in c for c in adb_cmds)
+    assert res_nav["folder_scan"]["folder_name"] == "Analyzer_12-23-05"
+
+
+def test_prompts_map_ocr_trailing_junk_cloud_occluded_end_and_doubled_index():
+    """
+    Regression test using the exact OCR glitches captured live from `prompts_map.md`:
+      - Line 24: `"part": " of 1",.",` (trailing OCR punctuation/quote garbage after comma)
+      - Line 65: `"#": 33,` (OCR doubled digit `#3` -> `33` in a 4-file part)
+      - Line 89: `      ODESCAN_MAP_END -->` (Cloud-Sync icon covered `<!-- C`)
+    All 4 files MUST parse 100% cleanly in document order (`1, 2, 3, 4`) with `has_map_end=True`.
+    """
+    from services import bundle_map_parser as bmp, map_ocr_engine as moe
+
+    assert moe.canonicalize_map_line("      ODESCAN_MAP_END -->") == "<!-- CODESCAN_MAP_END -->"
+
+    live_ocr_map_lines = [
+        "# prompts (Bundle Map)",
+        "",
+        "> **Generated by Analyzer (Platform Scan)** | 2026-12-23T23:27:13.624Z",
+        "> Total Parts: **1** | Total Project Files: **4**",
+        "> Total Size: **57.5 KB** | Total Lines: **981** | Total Characters: **58,789**",
+        "",
+        "<!-- CODESCAN_MAP_START -->",
+        "```json",
+        "{",
+        '  "schemaVersion": "1.0",',
+        '  "projectName": "prompts",',
+        '  "generatedBy": "Analyzer (Platform Scan)",',
+        '  "generatedAt": "2026-12-23T23:27:13.624Z",',
+        '  "totalParts": 1,',
+        '  "totalProjectFiles": 4,',
+        '  "totalSize": "57.5 KB",',
+        '  "totalSizeBytes": 58844,',
+        '  "totalPartFileBytes": 60614,',
+        '  "totalLines": 981,',
+        '  "totalChars": 58789,',
+        '  "parts": [',
+        "    {",
+        '      "fileName": "prompts.md",',
+        '      "part": " of 1",.",',
+        '      "partIndex": 1,',
+        '      "totalParts": 1,',
+        '      "filesInPart": 4,',
+        '      "totalProjectFiles": 4,',
+        '      "partSize": "57.5 KB",',
+        '      "partSizeBytes": 58844,',
+        '      "partFileBytes": 60614,',
+        '      "partTotalLines": 981,',
+        '      "partTotalChars": 58789,',
+        '      "directoryStructure": [',
+        "        {",
+        '          "path": "copilot sandbox dixui insuranceapp trace and compilable api contracts",',
+        '          "files": [',
+        '            {"name": "compilability-token-slicer.md", "startLine": 3, "endLine": 136, "code_scan_index": {"#": 1, "path": "prompts/d/compilability-token-slicer.md", "lines": 130, "bytes": 15616}},',
+        '            {"name": "copilot sandbox.md", "startLine": 142, "endLine": 841, "code_scan_index": {"#": 2, "path": "prompts/d/copilot sandbox.md", "lines": 696, "bytes": 21656}},',
+        '            {"name": "prompts for exceptions.md", "startLine": 847, "endLine": 856, "code_scan_index": {"#": 33, "path": "prompts/d/prompts for exceptions.md", "lines": 6, "bytes": 768}},',
+        '            {"name": "trace-build-failure-original-root-cause-exclusions.md", "startLine": 862, "endLine": 1014, "code_scan_index": {"#": 4, "path": "prompts/d/trace-build-failure-original-root-cause-exclusions.md", "lines": 149, "bytes": 20804}}',
+        "          ]",
+        "        }",
+        "      ]",
+        "    }",
+        "  ]",
+        "}",
+        "```",
+        "      ODESCAN_MAP_END -->",
+    ]
+    parsed = bmp.parse_bundle_map_markdown(live_ocr_map_lines, map_file_name="prompts_map.md")
+    assert parsed["success"] is True
+    assert parsed["has_map_end"] is True
+    assert parsed["error"] is None
+    assert len(parsed["parts"]) == 1
+    pt = parsed["parts"][0]
+    assert pt["file_name"] == "prompts.md"
+    assert pt["part_label"] == "1 of 1"
+    assert pt["expected_markdown_lines"] == 1016
+    assert [e["file_number"] for e in pt["codescan_index"]] == [1, 2, 3, 4]
+    assert [e["start_line"] for e in pt["codescan_index"]] == [3, 142, 847, 862]
+    assert [e["end_line"] for e in pt["codescan_index"]] == [136, 841, 856, 1014]
+    assert pt["p0_verification"]["overall_status"] == "matched"
+
+
+def test_g1_aborts_fail_closed_on_map_parse_error_and_never_jumps_to_g2_or_g3(monkeypatch):
+    """
+    When `part_metadata_scan` fails (e.g. invalid `_map.md` JSON syntax error),
+    `execute_dag_group_markdown_file_change` MUST mark G1 as `error`, return
+    `status="error"`, and NEVER invoke G2 Initialize or G3 Capture!
+    """
+    init_calls = []
+    loop_calls = []
+
+    async def fake_predetermine(**kwargs):
+        return {
+            "status": "success",
+            "base_prefix": "prompts",
+            "folder_name": "Analyzer_12-23-05",
+            "map_file_name": "prompts_map.md",
+            "map_file": {"file_name": "prompts_map.md", "is_map_file": True},
+            "map_files": [{"file_name": "prompts_map.md", "is_map_file": True}],
+            "predetermined_parts": [{"part_number": 1, "file_name": "prompts.md"}],
+            "total_parts": 1,
+            "current_part": 1,
+        }
+
+    async def fake_node_0b(node_id, payload):
+        assert node_id == "part_metadata_scan"
+        state.dag_state["nodes"]["part_metadata_scan"]["status"] = "error"
+        state.dag_state["nodes"]["part_metadata_scan"]["error"] = (
+            "Expecting property name enclosed in double quotes: line 16 column 17 (char 380)"
+        )
+        return {
+            "status": "error",
+            "error": "Expecting property name enclosed in double quotes: line 16 column 17 (char 380)",
+            "message": "Expecting property name enclosed in double quotes: line 16 column 17 (char 380)",
+        }
+
+    with (
+        patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="mock:1234")),
+        patch.object(dh, "detect_external_display_id", AsyncMock(return_value=2)),
+        patch("services.ui_automator_service.predetermine_bundle_from_folder_screenshot", AsyncMock(side_effect=fake_predetermine)),
+        patch.object(dh, "_call_run_single_dag_node", AsyncMock(side_effect=fake_node_0b)),
+        patch.object(dh, "execute_dag_group_initialize", AsyncMock(side_effect=lambda **kw: init_calls.append(kw))),
+        patch.object(dh, "emit_dag_telemetry_event", AsyncMock(return_value=None)),
+        patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)),
+        patch.object(state, "is_edge_connected", return_value=True),
+    ):
+        res = asyncio.run(
+            dh.execute_dag_group_markdown_file_change(
+                serial="mock:1234",
+                mode="scan_folder",
+                handoff_to_init=True,
+                handoff_to_capture=True,
+                payload={"inspect_part_contents": True},
+            )
+        )
+
+    assert res["status"] == "error"
+    assert "line 16 column 17" in res["error"]
+    assert state.dag_state["groups"]["markdown_file_change"]["status"] == "error"
+    assert len(init_calls) == 0
+    assert len(loop_calls) == 0
+
+
+def test_open_bundle_map_and_scan_reject_single_file_prompts_md(monkeypatch):
+    """
+    Ensures single-file `prompts.md` (`is_multipart=False`) is NEVER mistaken for `prompts_map.md`
+    in either `open_bundle_map_file_in_teams` OR `scan_bundle_map_pages_decoupled`!
+    """
+    from services import ui_automator_service as uas
+
+    dummy_png = _make_dummy_png_bytes()
+    dummy_img = cv2.imdecode(np.frombuffer(dummy_png, np.uint8), cv2.IMREAD_COLOR)
+
+    # 1. `open_bundle_map_file_in_teams`: after tapping, if Teams opened `prompts.md` (not `_map.md`), MUST reject!
+    folder_scan = {
+        "is_folder_view": True,
+        "folder_name": "Analyzer_12-23-05",
+        "files": [
+            {"file_name": "prompts.md", "is_map_file": False, "tap_coords": [200, 230]},
+            {"file_name": "prompts_map.md", "is_map_file": True, "tap_coords": [200, 320]},
+        ],
+        "map_files": [{"file_name": "prompts_map.md", "is_map_file": True, "tap_coords": [200, 320]}],
+    }
+    scan_calls = {"n": 0}
+
+    def fake_fscan(_img):
+        scan_calls["n"] += 1
+        return folder_scan if scan_calls["n"] == 1 else {"is_folder_view": False, "files": []}
+
+    with (
+        patch.object(uas, "get_active_adb_serial", AsyncMock(return_value="192.168.86.98:38333")),
+        patch.object(uas, "detect_external_display_id", AsyncMock(return_value=2)),
+        patch.object(uas, "_capture_decoded_frame", AsyncMock(return_value=(dummy_png, dummy_img))),
+        patch.object(uas, "scan_folder_markdown_files_cv", side_effect=fake_fscan),
+        patch.object(uas, "run_adb_shell", AsyncMock(return_value="")),
+        patch.object(adb_service, "detect_teams_auth_or_fingerprint_screen_cv", return_value={"detected": False}),
+        patch.object(
+            uas,
+            "prepare_markdown_editor_window",
+            AsyncMock(return_value={"file_name": "prompts.md", "actions": []}),
+        ),
+    ):
+        res_open = asyncio.run(
+            uas.open_bundle_map_file_in_teams(
+                serial="192.168.86.98:38333",
+                display_id=2,
+                target_map_file_name="prompts_map.md",
+                base_prefix="prompts",
+                ensure_editor_ready=True,
+            )
+        )
+
+    assert res_open["success"] is False
+    assert res_open["status"] == "wrong_file_opened"
+    assert res_open["opened_file_name"] == "prompts.md"
+
+    # 2. `scan_bundle_map_pages_decoupled`: if `prompts.md` is open in Teams, MUST refuse before Ctrl+End!
+    with (
+        patch.object(uas, "get_active_adb_serial", AsyncMock(return_value="192.168.86.98:38333")),
+        patch.object(uas, "detect_external_display_id", AsyncMock(return_value=2)),
+        patch.object(uas, "run_adb_shell", AsyncMock(return_value="")),
+        patch.object(uas, "_capture_decoded_frame", AsyncMock(return_value=(dummy_png, dummy_img))),
+        patch.object(uas, "scan_folder_markdown_files_cv", return_value={"is_folder_view": False, "files": []}),
+        patch("alignment_engine.detect_teams_markdown_alignment", return_value={"file_name": "prompts.md", "is_map_file": False}),
+        patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)),
+    ):
+        res_scan = asyncio.run(
+            uas.scan_bundle_map_pages_decoupled(
+                serial="192.168.86.98:38333",
+                display_id=2,
+                map_file_name="prompts_map.md",
+                ensure_editor_ready=False,
+            )
+        )
+
+    assert res_scan["success"] is False
+    assert res_scan["status"] == "error"
+    assert "prompts.md" in res_scan["error"]
+
+
+def test_mode_b_always_runs_g2_initialize_on_uninitialized_part_even_when_target_lines_hydrated(monkeypatch):
+    """
+    Ensures `run_decoupled_continuous_part_worker` (Mode B single-part, e.g. `prompts.md`)
+    ALWAYS runs G2 (`execute_dag_group_initialize`: Calibrate EOF + Flip Home) when a part
+    has 0 frames and has not yet been initialized by G2 — even when `_map.md` already hydrated
+    `target_total_lines = 1016` and `prompts.md` was already open (`switched=False`)!
+    """
+    pid = "proj_prompts_need_g2"
+    proj_rec = {
+        "id": pid,
+        "name": "prompts",
+        "part_file_name": "prompts.md",
+        "part_number": 1,
+        "total_parts": 1,
+        "frame_count": 0,
+        "target_total_lines": 1016,
+    }
+    timeline = []
+
+    monkeypatch.setattr(state, "is_project_id_deleted", lambda p: False)
+    monkeypatch.setattr(state, "captured_frames", {})
+    monkeypatch.setattr(state, "document_lines", {})
+    monkeypatch.setattr(state, "get_current_project_id", lambda: pid)
+    monkeypatch.setattr(db, "get_project", lambda p: dict(proj_rec) if p == pid else None)
+    monkeypatch.setattr(db, "get_active_project", lambda: dict(proj_rec))
+    monkeypatch.setattr(db, "get_bundle_projects", lambda b: [dict(proj_rec)])
+    monkeypatch.setattr(db, "get_frames", lambda p: [])
+    state.dag_state.setdefault("groups", {}).setdefault("initialize", {})["initialized_project_id"] = "old_other_proj"
+
+    async def fake_g2(**kwargs):
+        timeline.append(("g2_init", kwargs.get("project_id")))
+        state.dag_state["groups"]["initialize"]["initialized_project_id"] = pid
+        return {"status": "success", "total_lines": 1016, "verified": True}
+
+    async def fake_g3(**kwargs):
+        timeline.append(("g3_capture", kwargs.get("project_id")))
+        return {"status": "success", "project_id": pid, "pre_ocr_gate_passed": True}
+
+    with (
+        patch.object(dh, "get_active_adb_serial", AsyncMock(return_value="mock:9999")),
+        patch.object(dh, "detect_external_display_id", AsyncMock(return_value=2)),
+        patch.object(state, "sync_multipart_state_from_alignment", return_value={"is_multipart": False, "total_parts": 1}),
+        patch.object(state, "sync_resume_frontier_state", return_value={"target_total_lines": 1016, "has_existing_progress": False, "last_bottom_line": 0}),
+        patch.object(dh, "execute_dag_group_initialize", AsyncMock(side_effect=fake_g2)),
+        patch.object(dh, "execute_dag_group_capture_alignment", AsyncMock(side_effect=fake_g3)),
+        patch.object(state.ws_manager, "broadcast", AsyncMock(return_value=None)),
+    ):
+        res = asyncio.run(dh.run_decoupled_continuous_part_worker(serial="mock:9999", project_id=pid))
+
+    assert res["status"] == "success"
+    assert timeline == [("g2_init", pid), ("g3_capture", pid)]
+
+

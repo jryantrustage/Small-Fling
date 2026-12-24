@@ -3542,6 +3542,79 @@ async def _execute_dag_group_markdown_file_change_locked(
             mfc_node["bundle_map_summary"] = bmap_summary
             if bmap_summary.get("map_file_name"):
                 mfc_node["map_file_name"] = bmap_summary["map_file_name"]
+
+        # HARD FAIL-CLOSED G1 GATE:
+        # When Node 0b (`part_metadata_scan`) ran and FAILED to obtain a clean, valid `_map.md`
+        # JSON parse (e.g. JSON syntax error, 0-gap gate blocked, wrong file open, or 0 verified parts),
+        # G1 MUST mark `bundle_map_acquisition` as `error` and return `status="error"` so neither
+        # `auto-create-and-run` nor G1->G2->G3 handoff can EVER jump into G2/G3 on bad map metadata!
+        pms_failed = bool(
+            will_run_node_0b
+            and (
+                (isinstance(part_metadata_res, dict) and part_metadata_res.get("status") in ("error", "failed"))
+                or (
+                    isinstance(pms_node_done, dict)
+                    and pms_node_done.get("status") == "error"
+                    and not (isinstance(part_metadata_res, dict) and part_metadata_res.get("skipped"))
+                )
+            )
+        )
+        if pms_failed:
+            map_err = str(
+                (part_metadata_res.get("error") or part_metadata_res.get("message") if isinstance(part_metadata_res, dict) else "")
+                or pms_node_done.get("error")
+                or pms_node_done.get("telemetry_insight")
+                or "G1 _map.md JSON parse failed — halting pipeline before G2/G3"
+            )
+            mfc_group["status"] = "error"
+            mfc_group["progress"] = {
+                "percent": 0,
+                "stage": f"❌ G1 Aborted (_map.md parse error): {map_err}",
+                "status": "error",
+                "error": map_err,
+            }
+            for downstream_g1_nid in ("part_directory_structure", "part_codescan_index"):
+                ds_n = state.dag_state.get("nodes", {}).get(downstream_g1_nid)
+                if isinstance(ds_n, dict) and ds_n.get("status") != "completed":
+                    ds_n.update({
+                        "status": "idle",
+                        "is_active": False,
+                        "telemetry_insight": None,
+                        "error": None,
+                    })
+            state.dag_state["current_active_node"] = None
+            state.latest_telemetry["status_message"] = f"❌ G1 Aborted: {map_err}"
+            await emit_dag_telemetry_event(
+                category="ERROR",
+                message=f"❌ G1 Bundle & Map Acquisition aborted (refusing to advance to G2/G3 without clean _map.md JSON): {map_err}",
+                dag="bundle_map_acquisition",
+                node_id="part_metadata_scan",
+                level="error",
+                serial=active_serial,
+            )
+            await state.ws_manager.broadcast({
+                "type": "dag_updated",
+                "dag": state.dag_state,
+                "node_id": "part_metadata_scan",
+                "telemetry": state.latest_telemetry,
+            })
+            return {
+                "status": "error",
+                "group": "markdown_file_change",
+                "mode": "scan_folder",
+                "error": map_err,
+                "message": map_err,
+                "current_part": cur_part,
+                "total_parts": tot_parts,
+                "part_progress_label": part_label,
+                "detected_files": detected_files,
+                "predetermined_parts": predetermined,
+                "bundle_totals": bundle_totals,
+                "part_metadata": part_metadata_res,
+                "initialize_result": None,
+                "capture_handoff_result": None,
+            }
+
         mfc_group["status"] = "completed" if passed else "warning"
         mfc_group["progress"] = {
             "percent": 100,
@@ -5207,11 +5280,13 @@ async def run_decoupled_continuous_part_worker(
                     )
                     eff_pid_b = cur_pid_chk or state.get_current_project_id() or ""
                     frame_cnt_b = int(cur_p_obj.get("frame_count") or 0)
+                    # ALWAYS run G2 (`part_initialization`: Calibrate physical EOF + Flip Home to Line 1)
+                    # on every new/uninitialized part (0 frames & not yet initialized by G2), even when
+                    # `_map.md` already populated `target_total_lines > 0`!
                     needs_init_b = bool(
                         target_lines_pre <= 0
                         or (
-                            switched_part_b
-                            and frame_cnt_b == 0
+                            frame_cnt_b == 0
                             and not resume_info.get("has_existing_progress")
                             and eff_pid_b
                             and cur_init_pid_b != eff_pid_b

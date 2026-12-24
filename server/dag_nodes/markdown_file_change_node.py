@@ -176,7 +176,17 @@ class MarkdownFileChangeNode(BaseDagNode):
                 force_rescan=True,
                 inspect_part_contents=inspect_contents,
             )
-            if scan_res.get("status") not in ("success", "cached") and not scan_res.get("predetermined_parts"):
+            scan_folder_view = (scan_res.get("folder_scan") or {}) if isinstance(scan_res, dict) else {}
+            already_in_md_folder = bool(
+                scan_folder_view.get("is_folder_view")
+                and (scan_folder_view.get("files") or scan_folder_view.get("map_files") or scan_folder_view.get("map_file"))
+            )
+            if (
+                scan_res.get("status") not in ("success", "cached")
+                and not scan_res.get("predetermined_parts")
+                and not already_in_md_folder
+                and active_proj.get("bundle_name")
+            ):
                 nav_fallback = await navigate_teams_onedrive_path_to_markdown(
                     serial=serial,
                     display_id=disp_id,

@@ -1423,8 +1423,15 @@ async def exit_markdown_to_folder_list(
     snap, img = await _capture_decoded_frame(ser, disp_id, actions, ensure_auth=True)
     if img is not None:
         initial_scan = await asyncio.to_thread(scan_folder_markdown_files_cv, img)
-        if initial_scan.get("is_folder_view") and len(initial_scan.get("files", [])) >= 2:
-            actions.append("Already on Teams folder files list view")
+        # HARD BASE-FOLDER GUARD: Whenever Teams is ALREADY showing a folder list view
+        # (even if only 1 file row, a `_map.md`, or subfolders are visible — e.g. `Analyzer_12-23-05`
+        # containing `prompts.md` + `prompts_map.md`), NEVER tap Back Arrow ('<-'), which would
+        # navigate OUT of the user's base folder into its parent directory!
+        if initial_scan.get("is_folder_view"):
+            actions.append(
+                f"Already on Teams folder files list view ('{initial_scan.get('folder_name') or 'current folder'}', "
+                f"{len(initial_scan.get('files') or [])} file(s), {len(initial_scan.get('map_files') or [])} map(s)) — staying in base folder"
+            )
             return {
                 "success": True,
                 "already_in_folder": True,
@@ -2007,20 +2014,35 @@ async def open_bundle_map_file_in_teams(
             act_log.append(f"[Bundle Map] Located '{live_maps[0].get('file_name')}' live after scrolling {s_dir}")
 
     if not candidates:
-        nav_bundle = base_prefix or state.multipart_bundle_state.get("base_prefix") or ""
-        if nav_bundle:
-            nav_res = await navigate_teams_onedrive_path_to_markdown(
-                serial=ser,
-                display_id=disp_id,
-                bundle_folder_name=nav_bundle,
-                target_file_name=expected_map_fn,
-                tech_stack_folder=eff_stack or None,
-                category_folder=state.multipart_bundle_state.get("category_folder"),
-                open_editor=False,
+        # HARD BASE-FOLDER GUARD: If Teams is ALREADY inside a base folder showing `.md` files
+        # (e.g. `Analyzer_12-23-05`), NEVER fall back to `navigate_teams_onedrive_path_to_markdown`,
+        # which relaunches Teams / traverses hardcoded `OneDrive -> Markdowns -> ficus-platform` and
+        # exits the user's base folder! Instead, match any single visible `*_map.md` file in place.
+        any_maps_in_cur = [
+            f for f in (list(folder_scan.get("map_files") or []) + list(folder_scan.get("files") or []))
+            if isinstance(f, dict) and (f.get("is_map_file") or is_markdown_map_filename(str(f.get("file_name") or "")))
+        ]
+        if any_maps_in_cur:
+            candidates = [any_maps_in_cur[0]]
+            act_log.append(
+                f"[Bundle Map] Matched visible map '{candidates[0].get('file_name')}' directly in current base folder "
+                f"'{folder_scan.get('folder_name') or 'current'}' without leaving folder"
             )
-            act_log.extend(nav_res.get("actions", []))
-            nav_scan = nav_res.get("folder_scan", {}) or {}
-            candidates = _find_map_in_scan(nav_scan)
+        elif not folder_scan.get("is_folder_view"):
+            nav_bundle = base_prefix or state.multipart_bundle_state.get("base_prefix") or ""
+            if nav_bundle:
+                nav_res = await navigate_teams_onedrive_path_to_markdown(
+                    serial=ser,
+                    display_id=disp_id,
+                    bundle_folder_name=nav_bundle,
+                    target_file_name=expected_map_fn,
+                    tech_stack_folder=eff_stack or None,
+                    category_folder=state.multipart_bundle_state.get("category_folder"),
+                    open_editor=False,
+                )
+                act_log.extend(nav_res.get("actions", []))
+                nav_scan = nav_res.get("folder_scan", {}) or {}
+                candidates = _find_map_in_scan(nav_scan)
 
     if not candidates:
         return {
@@ -2114,24 +2136,24 @@ async def open_bundle_map_file_in_teams(
     act_log.extend(prep_res.get("actions", []))
     prep_fn = str(prep_res.get("file_name") or "").strip()
     if prep_fn and not is_markdown_map_filename(prep_fn):
-        mp_prep = parse_multipart_markdown_filename(prep_fn)
-        if mp_prep.get("is_multipart"):
-            warn_msg = (
-                f"[Bundle Map] Wrong file opened after tapping '{target_fn}': "
-                f"Teams opened split part '{prep_fn}' instead of consolidated _map.md"
-            )
-            act_log.append(warn_msg)
-            return {
-                "status": "wrong_file_opened",
-                "success": False,
-                "already_open": False,
-                "opened_file_name": prep_fn,
-                "target_map_file_name": target_fn,
-                "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
-                "prepare_result": prep_res,
-                "message": warn_msg,
-                "actions": act_log,
-            }
+        # Strictly reject ANY non-`_map.md` file — both split parts (`_part1.md`) AND single-file
+        # markdowns (`prompts.md`) — so the part file can NEVER be mistaken for `*_map.md`!
+        warn_msg = (
+            f"[Bundle Map] Wrong file opened after tapping '{target_fn}': "
+            f"Teams opened non-map markdown '{prep_fn}' instead of consolidated _map.md"
+        )
+        act_log.append(warn_msg)
+        return {
+            "status": "wrong_file_opened",
+            "success": False,
+            "already_open": False,
+            "opened_file_name": prep_fn,
+            "target_map_file_name": target_fn,
+            "tech_stack_folder": eff_stack or str(target_map.get("tech_stack_folder") or ""),
+            "prepare_result": prep_res,
+            "message": warn_msg,
+            "actions": act_log,
+        }
     opened_name = prep_fn or target_fn
 
     return {
@@ -2853,6 +2875,47 @@ async def scan_bundle_map_pages(
     # Suppress Android soft IME ONCE upfront instead of on every single scroll step (~300ms saved per page!)
     try:
         await run_adb_shell("settings put secure show_ime_with_hard_keyboard 0", ser, timeout=2.0)
+    except Exception:
+        pass
+
+    # ── HARD NON-MAP FILE GUARD (Before Ctrl+End / Page 1!) ──
+    # Never mistake a non-map code markdown (e.g. `prompts.md` or `*_part1.md`) for `*_map.md`!
+    try:
+        from alignment_engine import detect_teams_markdown_alignment as _det_align_map_guard, is_markdown_map_filename as _is_map_fn_guard
+        _, pre_guard_img = await _capture_decoded_frame(ser, disp_id, act_log, ensure_auth=True)
+        if pre_guard_img is not None:
+            pre_fchk = await asyncio.to_thread(scan_folder_markdown_files_cv, pre_guard_img)
+            if not pre_fchk.get("is_folder_view"):
+                pre_align = await asyncio.to_thread(_det_align_map_guard, pre_guard_img)
+                pre_title_fn = str(pre_align.get("file_name") or "").strip()
+                if pre_title_fn and not _is_map_fn_guard(pre_title_fn):
+                    wrong_msg = (
+                        f"[Bundle Map] Refused to capture non-map file '{pre_title_fn}' as '{map_file_name}' — "
+                        f"open '{map_file_name}' in Teams first."
+                    )
+                    act_log.append(wrong_msg)
+                    pos_node.update({
+                        "status": "error",
+                        "is_active": False,
+                        "pre_ocr_gate_passed": False,
+                        "error": wrong_msg,
+                        "telemetry_insight": wrong_msg,
+                    })
+                    await _broadcast_pos_state()
+                    return {
+                        "status": "error",
+                        "success": False,
+                        "error": wrong_msg,
+                        "message": wrong_msg,
+                        "map_file_name": map_file_name,
+                        "opened_file_name": pre_title_fn,
+                        "parts": [],
+                        "map_frames": [],
+                        "map_frames_captured": 0,
+                        "gap_count": 0,
+                        "pre_ocr_gate_passed": False,
+                        "actions": act_log,
+                    }
     except Exception:
         pass
 
@@ -4428,6 +4491,9 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
         except Exception as ms_err:
             actions.append(f"[Bundle Detect] Multi-stack subfolder discovery note: {ms_err}")
 
+    if folder_scan.get("is_folder_view") and folder_scan.get("folder_name"):
+        state.multipart_bundle_state["base_folder_name"] = str(folder_scan["folder_name"]).strip()
+
     raw_pred_parts = list(folder_scan.get("predetermined_parts", []))
     dedup_pred_map: Dict[int, Dict[str, Any]] = {}
     for pt_raw in raw_pred_parts:
@@ -4966,8 +5032,9 @@ async def select_and_open_next_markdown_part(
             candidates = live_matches
             actions.append(f"Located Part {next_part} (stack part {folder_target_part}) live after scrolling folder {s_dir} ('{live_matches[0].get('file_name')}')")
 
-    if not files and not candidates:
-        # Fallback: If Teams reset to root or exited OneDrive, navigate Teams -> OneDrive -> Markdowns -> <category> -> <bundle_folder> [-> <tech_stack_folder>]
+    if not files and not candidates and not folder_scan.get("is_folder_view"):
+        # Fallback: ONLY if Teams reset to root or exited OneDrive (not already in a folder view!),
+        # navigate Teams -> OneDrive -> Markdowns -> <category> -> <bundle_folder> [-> <tech_stack_folder>]
         nav_bundle = base_prefix or mp_info.get("parent_bundle_name") or mp_info.get("base_prefix") or state.multipart_bundle_state.get("base_prefix") or ""
         if nav_bundle:
             nav_res = await navigate_teams_onedrive_path_to_markdown(
@@ -5602,26 +5669,87 @@ async def navigate_teams_onedrive_path_to_markdown(
 
     nav_sequence = base_folders + [eff_bundle] + ([eff_tech_stack] if eff_tech_stack else [])
 
-    # Step 1: Direct HID to desktop display and ensure Teams app is open/focused on desktop display
-    await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=disp_id)
-    await run_adb_shell(
-        f"monkey -p com.microsoft.teams -c android.intent.category.LAUNCHER 1 --display {disp_id} >/dev/null 2>&1",
-        ser,
-        timeout=3.0,
-    )
-    actions.append(f"Opened / focused Microsoft Teams on desktop display #{disp_id}")
-    await asyncio.sleep(1.0)
+    def _folder_scan_contains_bundle_or_target(sc: Optional[Dict[str, Any]]) -> bool:
+        """
+        Returns True if the currently visible Teams/OneDrive folder ALREADY contains the
+        target file, a matching `*_map.md`/part file, or both a `*_map.md` and `.md` part file
+        (e.g. user started inside their base folder `Analyzer_12-23-05` containing `prompts_map.md`
+        and `prompts.md` even though the folder name doesn't match the project slug `prompts`).
+        """
+        if not isinstance(sc, dict) or not sc.get("is_folder_view") or sc.get("is_subfolder_container"):
+            return False
+        sc_files = list(sc.get("files") or [])
+        sc_maps = list(sc.get("map_files") or ([sc["map_file"]] if sc.get("map_file") else []))
+        all_items = sc_files + sc_maps
+        if not all_items:
+            return False
+        tgt_low = str(eff_file or "").strip().lower()
+        tgt_stem = normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", tgt_low, flags=re.IGNORECASE))
+        eff_st_k = normalize_folder_match_key(eff_tech_stack)
+        if eff_st_k:
+            sc_st_k = normalize_folder_match_key(sc.get("tech_stack_folder") or sc.get("folder_name") or "")
+            if sc_st_k and sc_st_k != eff_st_k:
+                return False
+        for it in all_items:
+            fn = str((it or {}).get("file_name") or "").strip().lower()
+            if not fn:
+                continue
+            if tgt_low and fn == tgt_low:
+                return True
+            fn_stem = normalize_folder_match_key(re.sub(r"\.(?:md|markdown)$", "", fn, flags=re.IGNORECASE))
+            if tgt_stem and fn_stem and fn_stem == tgt_stem:
+                return True
+            if eff_bundle and state._identifiers_match_same_bundle(eff_bundle, fn):
+                return True
+        has_map_here = any(
+            bool((it or {}).get("is_map_file")) or str((it or {}).get("file_name") or "").lower().endswith("_map.md")
+            for it in all_items
+        )
+        has_non_map_here = any(
+            str((it or {}).get("file_name") or "").lower().endswith((".md", ".markdown"))
+            and not bool((it or {}).get("is_map_file"))
+            and not str((it or {}).get("file_name") or "").lower().endswith("_map.md")
+            for it in all_items
+        )
+        return bool(has_map_here and has_non_map_here)
 
-    snap = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
-    snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, actions)
-    await maximize_floating_markdown_window(serial=ser, display_id=disp_id)
+    # Step 0 (NO-EXIT BASE FOLDER FAST CHECK): Inspect the CURRENT desktop screen BEFORE
+    # running `monkey -p com.microsoft.teams` or touching any folder navigation controls!
+    # If Teams is ALREADY showing the user's base folder (e.g. `Analyzer_12-23-05` with
+    # `prompts_map.md` + `prompts.md`) or already has the target file open, NEVER relaunch
+    # Teams or navigate away to `OneDrive -> Markdowns -> ficus-platform`!
+    snap_pre = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
+    snap_pre = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap_pre, actions)
+    img_pre = cv2.imdecode(np.frombuffer(snap_pre, np.uint8), cv2.IMREAD_COLOR) if snap_pre else None
+    pre_fscan = await asyncio.to_thread(scan_folder_markdown_files_cv, img_pre) if img_pre is not None else {}
+    pre_already_in_base_folder = _folder_scan_contains_bundle_or_target(pre_fscan)
 
-    snap = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
-    if not snap:
-        return {"status": "error", "success": False, "message": "Could not capture desktop display", "actions": actions}
-    img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
-    if img is None:
-        return {"status": "error", "success": False, "message": "Could not decode desktop display screenshot", "actions": actions}
+    if pre_already_in_base_folder and img_pre is not None:
+        snap, img = snap_pre, img_pre
+        actions.append(
+            f"Teams is already in base folder '{pre_fscan.get('folder_name') or 'current'}' containing bundle files — staying in place without relaunching Teams"
+        )
+    else:
+        # Step 1: Direct HID to desktop display and ensure Teams app is open/focused on desktop display
+        await direct_hid_to_display(ser, target_mode="desktop", ext_display_id=disp_id)
+        await run_adb_shell(
+            f"monkey -p com.microsoft.teams -c android.intent.category.LAUNCHER 1 --display {disp_id} >/dev/null 2>&1",
+            ser,
+            timeout=3.0,
+        )
+        actions.append(f"Opened / focused Microsoft Teams on desktop display #{disp_id}")
+        await asyncio.sleep(1.0)
+
+        snap = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
+        snap = await _ensure_teams_authenticated_if_needed(ser, disp_id, snap, actions)
+        await maximize_floating_markdown_window(serial=ser, display_id=disp_id)
+
+        snap = await capture_display_screenshot("desktop", serial=ser, display_id=disp_id, max_cache_age_s=0.0, bypass_lock=True)
+        if not snap:
+            return {"status": "error", "success": False, "message": "Could not capture desktop display", "actions": actions}
+        img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
+        if img is None:
+            return {"status": "error", "success": False, "message": "Could not decode desktop display screenshot", "actions": actions}
 
     # Step 2: Check if already inside Markdown Editor
     align = await asyncio.to_thread(detect_teams_markdown_alignment, img)
@@ -5684,12 +5812,17 @@ async def navigate_teams_onedrive_path_to_markdown(
             if snap:
                 img = cv2.imdecode(np.frombuffer(snap, np.uint8), cv2.IMREAD_COLOR)
     else:
+        saved_base_folder_key = normalize_folder_match_key(state.multipart_bundle_state.get("base_folder_name") or "")
         already_in_target_folder = bool(
-            folder_scan.get("is_folder_view")
-            and not folder_scan.get("is_subfolder_container")
-            and (
-                (eff_bundle_key[:8] and eff_bundle_key[:8] in cur_f_key)
-                or (eff_bundle_key[:8] and eff_bundle_key[:8] in cur_p_key)
+            _folder_scan_contains_bundle_or_target(folder_scan)
+            or (
+                folder_scan.get("is_folder_view")
+                and not folder_scan.get("is_subfolder_container")
+                and (
+                    (eff_bundle_key[:8] and eff_bundle_key[:8] in cur_f_key)
+                    or (eff_bundle_key[:8] and eff_bundle_key[:8] in cur_p_key)
+                    or (saved_base_folder_key and cur_f_key == saved_base_folder_key)
+                )
             )
         )
 

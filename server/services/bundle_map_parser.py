@@ -65,11 +65,11 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 CODESCAN_MAP_START_RE = re.compile(
-    r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*MAP[_\-\s]*START\b.*$",
+    r"^\s*(?:<[!=—\-–\s]{0,6})?\s*(?:C?[O0]?D?E?SCAN|C[O0]DESCAN)[_\-\s]*MAP[_\-\s]*START\b.*$",
     re.IGNORECASE,
 )
 CODESCAN_MAP_END_RE = re.compile(
-    r"^\s*(?:<[!=—\-–\s]{0,6})?\s*C[O0]DESCAN[_\-\s]*MAP[_\-\s]*END\b.*$",
+    r"^\s*(?:<[!=—\-–\s]{0,6})?\s*(?:C?[O0]?D?E?SCAN|C[O0]DESCAN)[_\-\s]*MAP[_\-\s]*END\b.*$",
     re.IGNORECASE,
 )
 
@@ -241,8 +241,11 @@ _RE_MISSING_COLON_KV_LINE = re.compile(
 _RE_MID_STRING_QUOTE_SPLIT = re.compile(
     r'^(\s*"(?:path|name|fileName)"\s*:\s*")([^"]*?)"\s*[,.:;]\s+([^"]+)"\s*([,.:;]?)\s*$'
 )
-_RE_STRING_BAD_EOL_PUNCT = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*"[^"\r\n]*")[:.;]\s*$')
-_RE_NUM_BAD_EOL_PERIOD = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*-?\d+)\.\s*$')
+_RE_STRING_BAD_EOL_PUNCT = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*"(?:[^"\\]|\\.)*")[:.;]\s*$')
+_RE_STRING_TRAILING_OCR_JUNK = re.compile(
+    r'^(\s*"[^"\r\n]+"\s*:\s*"(?:[^"\\]|\\.)*")(\s*[,.:;\'"]+\s*)$'
+)
+_RE_NUM_BAD_EOL_PERIOD = re.compile(r'^(\s*"[^"\r\n]+"\s*:\s*-?\d+)(?:\.|[,.:;\'"]{2,})\s*$')
 _RE_UNCLOSED_STRING_LINE = re.compile(r'^(\s*"(?:path|name|fileName|projectName|generatedBy|generatedAt|totalSize|part|partSize)"\s*:\s*"[^"\r\n]+)$')
 
 
@@ -279,7 +282,13 @@ def repair_ocr_json_text(raw_json: str) -> str:
         m_ep = _RE_STRING_BAD_EOL_PUNCT.match(ln)
         if m_ep:
             ln = f"{m_ep.group(1)},"
-        # Repair trailing `.` instead of `,` on integer values (`"#": 111.`)
+        else:
+            # Repair multi-char OCR trailing garbage after a valid JSON string value
+            # (e.g. `"part": " of 1",.",` -> `"part": " of 1",`, `"name": "x.md".,` -> `"name": "x.md",`)
+            m_tj = _RE_STRING_TRAILING_OCR_JUNK.match(ln)
+            if m_tj and m_tj.group(2).strip() not in ("", ","):
+                ln = f"{m_tj.group(1)},"
+        # Repair trailing `.` or corrupted multi-punct instead of `,` on integer values (`"#": 111.`)
         m_np = _RE_NUM_BAD_EOL_PERIOD.match(ln)
         if m_np:
             ln = f"{m_np.group(1)},"
@@ -805,18 +814,34 @@ def normalize_map_part_entry(
                 "source": "bundle_map",
             })
 
-    # Sort codescan_index by per-part `#` (1..N) and start_line
-    codescan_index.sort(
-        key=lambda e: (
-            e["file_number"] if e["file_number"] > 0 else 999999,
-            e["start_line"] if e["start_line"] > 0 else 999999,
-            e["path"],
+    # Sort codescan_index by monotonic `start_line` (authoritative file order inside the part)
+    # when line bounds are present, falling back to `#` and path. Also repair any OCR doubled
+    # `#` index (e.g. `"#": 33` inside a 4-file part between file #2 and file #4 -> `#3`).
+    all_have_start = bool(codescan_index) and all(int(e.get("start_line") or 0) > 0 for e in codescan_index)
+    if all_have_start:
+        codescan_index.sort(
+            key=lambda e: (
+                int(e["start_line"]),
+                e["file_number"] if e["file_number"] > 0 else 999999,
+                e["path"],
+            )
         )
-    )
-    # Assign sequential fallback numbering only if `#` was dropped by OCR
+    else:
+        codescan_index.sort(
+            key=lambda e: (
+                e["file_number"] if e["file_number"] > 0 else 999999,
+                e["start_line"] if e["start_line"] > 0 else 999999,
+                e["path"],
+            )
+        )
+    n_idx = len(codescan_index)
     for seq_idx, entry in enumerate(codescan_index, start=1):
-        if entry["file_number"] <= 0:
+        cur_fn = int(entry.get("file_number") or 0)
+        if cur_fn <= 0 or (all_have_start and cur_fn > max(n_idx, _safe_int(rp.get("filesInPart", rp.get("files_in_part")), 0))):
             entry["file_number"] = seq_idx
+            for fr_item in file_ranges:
+                if fr_item.get("path") == entry.get("path") and int(fr_item.get("start_line") or 0) == int(entry.get("start_line") or 0):
+                    fr_item["file_number"] = seq_idx
 
     files_in_part = _safe_int(rp.get("filesInPart", rp.get("files_in_part")), 0) or len(codescan_index)
     total_project_files = (
@@ -877,12 +902,13 @@ def normalize_map_part_entry(
         f"{default_single_stem}.md" if total_parts <= 1 else f"{base_prefix or 'Bundle'}_part{part_index}.md"
     )
 
+    clean_part_label = part_str if _RE_PART_RATIO.search(part_str or "") else f"{part_index} of {total_parts}"
     normalized: Dict[str, Any] = {
         "part_number": part_index,
         "stack_part_number": part_index,
         "stack_total_parts": total_parts,
         "total_parts": total_parts,
-        "part_label": part_str or f"{part_index} of {total_parts}",
+        "part_label": clean_part_label,
         "scope_label": f"MD {part_index} / {total_parts}",
         "file_name": resolved_file_name,
         "base_prefix": base_prefix,
