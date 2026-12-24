@@ -117,6 +117,8 @@ fun SmallFlingMonitorApp(
             ) {
                 MonitorTopBar(
                     state = state,
+                    isOverlayRunning = isOverlayRunning,
+                    onToggleHud = onToggleOverlayHud,
                     onRefresh = onRefresh,
                     onOpenSettings = { showSettings = true }
                 )
@@ -238,6 +240,8 @@ private fun navItemColors() = NavigationBarItemDefaults.colors(
 @Composable
 private fun MonitorTopBar(
     state: MonitorViewModel.MonitorUiState,
+    isOverlayRunning: Boolean,
+    onToggleHud: () -> Unit,
     onRefresh: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -258,15 +262,17 @@ private fun MonitorTopBar(
         Column(modifier = Modifier.weight(1f)) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     "SMALL-FLING",
                     color = MonitorPalette.TextPrimary,
-                    fontSize = 16.sp,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.ExtraBold,
                     fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.8.sp
+                    letterSpacing = 0.5.sp,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 StatusPill(
                     text = state.connectionMode.badge,
@@ -276,15 +282,15 @@ private fun MonitorTopBar(
             }
             val subText = buildString {
                 val nSess = maxOf(state.activeSessionCount, state.sessions.size)
-                append("$nSess Active Session${if (nSess == 1) "" else "s"}")
-                if (state.runningSessionCount > 0) append(" · ${state.runningSessionCount} Running")
+                append("$nSess Session${if (nSess == 1) "" else "s"}")
+                if (state.runningSessionCount > 0) append(" · ${state.runningSessionCount} Live")
                 if (state.stalledSessionCount > 0) append(" · ${state.stalledSessionCount} Stalled")
                 if (state.lastSyncLabel.isNotBlank()) append(" · ${state.lastSyncLabel}")
             }
             Text(
                 subText,
                 color = if (state.stalledSessionCount > 0) MonitorPalette.Crimson else MonitorPalette.TextSecondary,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -295,7 +301,37 @@ private fun MonitorTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            IconButton(onClick = onRefresh, modifier = Modifier.size(36.dp)) {
+            // One-tap refined Floating HUD toggle
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isOverlayRunning) MonitorPalette.Emerald.copy(alpha = 0.18f) else MonitorPalette.SurfaceInset)
+                    .border(
+                        1.dp,
+                        if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.BorderBright,
+                        RoundedCornerShape(8.dp)
+                    )
+                    .clickable { onToggleHud() }
+                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    Icons.Default.Layers,
+                    contentDescription = if (isOverlayRunning) "Stop Floating HUD" else "Launch Floating HUD",
+                    tint = if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.Cyan,
+                    modifier = Modifier.size(14.dp)
+                )
+                Text(
+                    if (isOverlayRunning) "HUD ON" else "HUD",
+                    color = if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.TextPrimary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+
+            IconButton(onClick = onRefresh, modifier = Modifier.size(34.dp)) {
                 if (state.isRefreshing) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
@@ -307,16 +343,16 @@ private fun MonitorTopBar(
                         Icons.Default.Refresh,
                         contentDescription = "Refresh",
                         tint = MonitorPalette.TextSecondary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }
-            IconButton(onClick = onOpenSettings, modifier = Modifier.size(36.dp)) {
+            IconButton(onClick = onOpenSettings, modifier = Modifier.size(34.dp)) {
                 Icon(
                     Icons.Default.Settings,
                     contentDescription = "Connection Settings",
                     tint = MonitorPalette.TextSecondary,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(19.dp)
                 )
             }
         }
@@ -1365,7 +1401,7 @@ private fun NotificationDetailCard(
                 }
             }
 
-            // Context footer chips (Session, Project, File + Type, Line)
+            // Context footer (full-width metadata line + clean right-aligned session jump action)
             val metaLine = listOfNotNull(
                 item.projectName.takeIf { it.isNotBlank() },
                 item.partLabel.takeIf { it.isNotBlank() },
@@ -1376,24 +1412,31 @@ private fun NotificationDetailCard(
                 item.dagNode.takeIf { it.isNotBlank() }
             ).joinToString(" · ")
 
+            if (metaLine.isNotBlank()) {
+                Text(
+                    metaLine,
+                    color = MonitorPalette.TextMuted,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    metaLine.ifBlank { item.sessionName },
-                    color = MonitorPalette.TextMuted,
+                    item.sessionName,
+                    color = MonitorPalette.TextSecondary,
                     fontSize = 10.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                    fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    "Open ${item.sessionName} →",
+                    "Switch to Session →",
                     color = MonitorPalette.Cyan,
-                    fontSize = 10.5.sp,
+                    fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace,
                     modifier = Modifier.clickable { onJumpToSession(item.sessionId) }
@@ -1774,7 +1817,9 @@ private fun StatusPill(text: String, color: Color, pulsing: Boolean) {
             color = color,
             fontSize = 9.5.sp,
             fontWeight = FontWeight.ExtraBold,
-            fontFamily = FontFamily.Monospace
+            fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

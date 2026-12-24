@@ -14,6 +14,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import androidx.compose.animation.animateColor
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -25,14 +26,16 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -55,22 +58,32 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.matrixcapture.app.MatrixCaptureApp
+import com.matrixcapture.app.monitor.DagGroupStatus
+import com.matrixcapture.app.monitor.MobileDashboardSnapshot
+import com.matrixcapture.app.monitor.MonitorEventStore
+import com.matrixcapture.app.monitor.MonitorTab
+import com.matrixcapture.app.monitor.SmallFlingApiClient
 import com.matrixcapture.app.network.FrameUploadClient
+import com.matrixcapture.app.ui.MainActivity
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.text.NumberFormat
+import java.util.Locale
 
 private object HudPalette {
-    val BgPill = Color(0xFF0B0E14)
-    val BgSubtle = Color(0xFF151B26)
-    val TextPrimary = Color(0xFFE6EDF3)
+    val BgCard = Color(0xFF0A0F18)
+    val BgInset = Color(0xFF121A28)
+    val Border = Color(0xFF233046)
+    val TextPrimary = Color(0xFFF1F5F9)
     val TextSecondary = Color(0xFFCBD5E1)
     val TextMuted = Color(0xFF94A3B8)
-    val Emerald = Color(0xFF34D399)
+    val Emerald = Color(0xFF10B981)
+    val EmeraldDark = Color(0xFF064E3B)
     val Cyan = Color(0xFF22D3EE)
-    val Sky = Color(0xFF60A5FA)
-    val Amber = Color(0xFFEAB308)
-    val Coral = Color(0xFFF87171)
+    val Sky = Color(0xFF38BDF8)
+    val Violet = Color(0xFFA78BFA)
+    val Amber = Color(0xFFF59E0B)
     val DangerFill = Color(0xFFDC2626)
     val FlashRedBright = Color(0xFFEF4444)
     val FlashRedDark = Color(0xFF7F1D1D)
@@ -78,12 +91,28 @@ private object HudPalette {
     val FlashBgDark = Color(0xFF18080C)
 }
 
+/**
+ * Refined Floating Status HUD Overlay for both Pixel 10 (companion monitor HUD)
+ * and Pixel 8 (Display #0 scan monitor HUD with flashing red stall indicator).
+ *
+ * Streams live multi-session telemetry via SmallFlingApiClient (auto LAN + ADB reverse)
+ * blended with instant ADB broadcast updates:
+ *  - Active session count & one-tap session cycle
+ *  - Project activity (Map capture Line X of Y, Part capture, Batch OCR, Stitching)
+ *  - Current part/markdown line + exact mapped file name, file type badge, and file line offset
+ *  - Expandable G1..G5 DAG stage strip, stage detail, and flashing red stall root cause
+ */
 class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
     data class OverlayMonitorState(
+        val sessionId: String = "default",
+        val sessionName: String = "Primary Session",
         val projectName: String = "",
         val partLabel: String = "",
         val partFileName: String = "",
         val fileName: String = "",
+        val filePath: String = "",
+        val fileType: String = "",
+        val activityHeadline: String = "",
         val lineLabel: String = "",
         val currentPage: Int = 0,
         val currentTopLine: Int = 0,
@@ -98,6 +127,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         val flashRed: Boolean = false,
         val stallSource: String = "none",
         val stallReason: String = "",
+        val rootCause: String = "",
         val resolutionBanner: String = "",
         val resolutionBannerUntilMs: Long = 0L,
         val delaySeconds: Int = 0,
@@ -110,8 +140,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     private lateinit var layoutParams: WindowManager.LayoutParams
     private var wakeLock: PowerManager.WakeLock? = null
     private val serviceScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-    private var telemetryJob: Job? = null
-    private var lastExecutedCommand: String? = null
+    private var pollJob: Job? = null
+    private val apiClient = SmallFlingApiClient()
+
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateRegistryController = SavedStateRegistryController.create(this)
     private val store = ViewModelStore()
@@ -125,8 +156,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         runCatching {
             val notif = NotificationCompat.Builder(this, MatrixCaptureApp.CHANNEL_ID_RECORDER)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setContentTitle("Small-Fling Phone HUD Active")
-                .setContentText("Monitoring project part, file, line & data-driven advancement")
+                .setContentTitle("Small-Fling Floating HUD Active")
+                .setContentText("Live session, map/part line, file type & stall telemetry")
                 .setPriority(NotificationCompat.PRIORITY_LOW)
                 .setOngoing(true)
                 .build()
@@ -170,66 +201,35 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     override fun onCreate() {
         super.onCreate()
         instance = this
+        MonitorEventStore.initialize(this)
         startOverlayForeground()
         savedStateRegistryController.performRestore(null)
-        listOf(Lifecycle.Event.ON_CREATE, Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME).forEach(lifecycleRegistry::handleLifecycleEvent)
+        listOf(Lifecycle.Event.ON_CREATE, Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME)
+            .forEach(lifecycleRegistry::handleLifecycleEvent)
         acquireWakeLock()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         initOverlayView()
         _isOverlayRunning.value = true
 
-        telemetryJob = serviceScope.launch {
-            val uploadClient = getUploadClient(this@FloatingOverlayService)
+        pollJob = serviceScope.launch {
             while (isActive) {
-                delay(1500)
                 try {
-                    val pState = DesktopPaginationService.telemetry.value
-                    val isRunning = DesktopPaginationService.paginationState.value == DesktopPaginationService.PaginationState.Running
-                    val geminiApi = SegmentRecorderService.instance?.getGeminiApiService()
-                    val dev = DesktopPaginationService.deviceModel.value.resolve()
-                    val isOnline = uploadClient.sendTelemetry(
-                        FrameUploadClient.TelemetryData(
-                            deviceId = "${dev.displayName} Phone (HUD Active)",
-                            isPacing = isRunning,
-                            currentPage = pState.currentPage,
-                            currentTopLine = pState.currentTopLine,
-                            currentBottomLine = pState.currentBottomLine,
-                            targetTotalLines = pState.targetTotalLines,
-                            dwellCountdownMs = pState.dwellRemainingMs.toInt(),
-                            phase = pState.phase,
-                            activeStep = pState.activeStep,
-                            source = "hud",
-                            statusMessage = pState.statusMessage,
-                            mobilePromptTokens = geminiApi?.mobilePromptTokens?.get() ?: 0,
-                            mobileCandidatesTokens = geminiApi?.mobileCandidatesTokens?.get() ?: 0,
-                            mobileTotalTokens = geminiApi?.mobileTotalTokens?.get() ?: 0,
-                            autoTuneFactor = pState.autoTuneFactor,
-                            linePitchPx = pState.linePitchPx,
-                            bottomToTopError = pState.bottomToTopError,
-                            wrappedLinesDetected = pState.wrappedLinesDetected
-                        )
-                    )
-                    isBackendOnline.value = isOnline
-                    uploadClient.fetchOrchestrationState().getOrNull()?.let { ro ->
-                        remoteOrchestration.value = ro
-                        val cmdKey = "${ro.command}_${ro.updatedAt.ifEmpty { ro.stepLabel }}"
-                        if (ro.command != "NONE" && lastExecutedCommand != cmdKey) {
-                            lastExecutedCommand = cmdKey
-                            when (ro.command) {
-                                "PAUSE" -> DesktopPaginationService.instance?.pausePagination()
-                                "RESUME" -> DesktopPaginationService.instance?.resumePagination()
-                                "END" -> DesktopPaginationService.instance?.stopPagination()
-                                "RESTART" -> serviceScope.launch { DesktopPaginationService.instance?.restartFromBeginning() }
-                                "CTRL_END" -> serviceScope.launch { DesktopPaginationService.instance?.dispatchKeyCombination(0, 113, 123) }
-                                "CTRL_HOME" -> serviceScope.launch { DesktopPaginationService.instance?.dispatchKeyCombination(0, 113, 122) }
-                                "CALIBRATE" -> serviceScope.launch { DesktopPaginationService.instance?.performInstantCalibration() }
-                            }
+                    val reqSid = selectedHudSessionId.value
+                    val res = apiClient.fetchMobileDashboard(reqSid)
+                    res.onSuccess { fetched ->
+                        isBackendOnline.value = true
+                        liveDashboard.value = fetched.snapshot
+                        if (fetched.snapshot.backendUrl.isNotBlank()) {
+                            MonitorEventStore.updateDiscoveredBackendUrl(this@FloatingOverlayService, fetched.snapshot.backendUrl)
                         }
+                    }.onFailure {
+                        isBackendOnline.value = false
                     }
                 } catch (e: Exception) {
                     isBackendOnline.value = false
-                    Log.w(TAG, "HUD telemetry error: ${e.message}")
+                    Log.w(TAG, "HUD poll note: ${e.message}")
                 }
+                delay(1800L)
             }
         }
     }
@@ -237,7 +237,6 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     @SuppressLint("RtlHardcoded")
     private fun initOverlayView() {
         val overlayType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-        // Displayed on the Pixel 8 phone screen (Display #0), keeping external desktop Display #4 completely unobstructed.
         layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -250,7 +249,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             x = 0
-            y = 48
+            y = 56
         }
 
         composeView = ComposeView(this).apply {
@@ -258,13 +257,31 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
             setViewTreeViewModelStoreOwner(this@FloatingOverlayService)
             setViewTreeSavedStateRegistryOwner(this@FloatingOverlayService)
             setContent {
-                MinimalHudPill(
+                RefinedStatusHudCard(
                     onDrag = { dx, dy ->
                         this@FloatingOverlayService.layoutParams.x += dx.toInt()
-                        this@FloatingOverlayService.layoutParams.y = (this@FloatingOverlayService.layoutParams.y + dy.toInt()).coerceIn(0, 1800)
+                        this@FloatingOverlayService.layoutParams.y =
+                            (this@FloatingOverlayService.layoutParams.y + dy.toInt()).coerceIn(0, 2200)
                         runCatching {
                             windowManager.updateViewLayout(this@apply, this@FloatingOverlayService.layoutParams)
                         }
+                    },
+                    onCycleSession = { nextSid ->
+                        selectedHudSessionId.value = nextSid
+                        serviceScope.launch {
+                            apiClient.fetchMobileDashboard(nextSid).onSuccess {
+                                liveDashboard.value = it.snapshot
+                                isBackendOnline.value = true
+                            }
+                        }
+                    },
+                    onOpenApp = { sid, openAlerts ->
+                        val openIntent = Intent(this@FloatingOverlayService, MainActivity::class.java).apply {
+                            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            putExtra(MainActivity.EXTRA_OPEN_TAB, if (openAlerts) MonitorTab.ALERTS.key else MonitorTab.LIVE.key)
+                            if (sid.isNotBlank()) putExtra(MainActivity.EXTRA_SESSION_ID, sid)
+                        }
+                        runCatching { startActivity(openIntent) }
                     },
                     onClose = { stopSelf() }
                 )
@@ -276,22 +293,10 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     override fun onDestroy() {
         super.onDestroy()
         releaseWakeLock()
-        telemetryJob?.cancel()
-        val standbyClient = getUploadClient(this@FloatingOverlayService)
-        CoroutineScope(Dispatchers.IO).launch {
-            runCatching {
-                standbyClient.sendTelemetry(
-                    FrameUploadClient.TelemetryData(
-                        deviceId = "Pixel Phone (Standby)",
-                        isPacing = false,
-                        phase = "STANDBY",
-                        statusMessage = "HUD Closed"
-                    )
-                )
-            }
-            serviceScope.cancel()
-        }
-        listOf(Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY).forEach(lifecycleRegistry::handleLifecycleEvent)
+        pollJob?.cancel()
+        serviceScope.cancel()
+        listOf(Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP, Lifecycle.Event.ON_DESTROY)
+            .forEach(lifecycleRegistry::handleLifecycleEvent)
         store.clear()
         composeView?.let { view -> runCatching { windowManager.removeView(view) } }
         composeView = null
@@ -313,6 +318,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
         val isBackendOnline = MutableStateFlow(false)
         val remoteOrchestration = MutableStateFlow<FrameUploadClient.OrchestrationState?>(null)
         val remoteMonitorState = MutableStateFlow<OverlayMonitorState?>(null)
+        val liveDashboard = MutableStateFlow<MobileDashboardSnapshot?>(null)
+        val selectedHudSessionId = MutableStateFlow<String?>(null)
 
         fun updateMonitorState(state: OverlayMonitorState) {
             remoteMonitorState.value = state
@@ -383,108 +390,18 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
 }
 
 @Composable
-fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
-    val paginationState by DesktopPaginationService.paginationState.collectAsState()
-    val telemetry by DesktopPaginationService.telemetry.collectAsState()
-    val currentPage by DesktopPaginationService.currentPage.collectAsState()
-    val remoteOrch by FloatingOverlayService.remoteOrchestration.collectAsState()
-    val pushedMon by FloatingOverlayService.remoteMonitorState.collectAsState()
+private fun RefinedStatusHudCard(
+    onDrag: (Float, Float) -> Unit,
+    onCycleSession: (String) -> Unit,
+    onOpenApp: (String, Boolean) -> Unit,
+    onClose: () -> Unit
+) {
+    val dash by FloatingOverlayService.liveDashboard.collectAsState()
+    val pushed by FloatingOverlayService.remoteMonitorState.collectAsState()
     val isOnline by FloatingOverlayService.isBackendOnline.collectAsState()
-    val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
-
-    // Prefer freshest ADB-pushed monitor state when updated recently; blend with HTTP orchestration state
-    val hasPushed = pushedMon != null && pushedMon!!.updatedAtMs > 0L
-    val remoteStatus = (pushedMon?.status?.takeIf { hasPushed && it.isNotBlank() }
-        ?: remoteOrch?.status)?.trim()?.uppercase().orEmpty()
-
-    val isRunning = paginationState == DesktopPaginationService.PaginationState.Running ||
-        (pushedMon?.isRunning == true) ||
-        (remoteOrch?.isPipelineRunning == true) ||
-        remoteStatus == "RUNNING" ||
-        remoteStatus == "STALLED"
-
-    val isPaused = !isRunning && (paginationState == DesktopPaginationService.PaginationState.Paused || remoteStatus == "PAUSED")
-    val isCompleted = !isRunning && remoteStatus == "COMPLETED"
-    val isAborted = !isRunning && remoteStatus == "ABORTED"
-
-    val projectName = (pushedMon?.projectName?.takeIf { it.isNotBlank() }
-        ?: remoteOrch?.projectName?.takeIf { it.isNotBlank() }
-        ?: "Small-Fling")
-    val partLabel = (pushedMon?.partLabel?.takeIf { it.isNotBlank() }
-        ?: remoteOrch?.partLabel?.takeIf { it.isNotBlank() }
-        ?: "Part 1")
-    val activeFileName = (pushedMon?.fileName?.takeIf { it.isNotBlank() }
-        ?: remoteOrch?.activeFileName?.takeIf { it.isNotBlank() }
-        ?: pushedMon?.partFileName?.takeIf { it.isNotBlank() }
-        ?: remoteOrch?.partFileName?.takeIf { it.isNotBlank() }
-        ?: "Waiting for file...")
-    val activeDagNode = (pushedMon?.dagNode?.takeIf { it.isNotBlank() }
-        ?: remoteOrch?.activeDagNode?.takeIf { it.isNotBlank() }
-        ?: if (isRunning) "Capturing" else "Standby")
-    val mapSummary = (pushedMon?.mapSummary?.takeIf { it.isNotBlank() }
-        ?: remoteOrch?.mapSummary?.takeIf { it.isNotBlank() }
-        ?: "")
-
-    val activeTop = when {
-        (pushedMon?.currentTopLine ?: 0) > 0 -> pushedMon!!.currentTopLine
-        telemetry.currentTopLine > 0 -> telemetry.currentTopLine
-        else -> remoteOrch?.currentTopLine ?: 0
-    }
-    val activeBot = when {
-        (pushedMon?.currentBottomLine ?: 0) > 0 -> pushedMon!!.currentBottomLine
-        telemetry.currentBottomLine > 0 -> telemetry.currentBottomLine
-        else -> remoteOrch?.currentBottomLine ?: 0
-    }
-    val frontierLine = maxOf(pushedMon?.frontierLine ?: 0, activeBot)
-    val targetTotalLines = when {
-        (pushedMon?.targetTotalLines ?: 0) > 0 -> pushedMon!!.targetTotalLines
-        (remoteOrch?.targetTotalLines ?: 0) > 0 -> remoteOrch!!.targetTotalLines
-        else -> telemetry.targetTotalLines
-    }
-    val pageNum = when {
-        (pushedMon?.currentPage ?: 0) > 0 -> pushedMon!!.currentPage
-        telemetry.currentPage > 0 -> telemetry.currentPage
-        (remoteOrch?.currentPage ?: 0) > 0 -> remoteOrch!!.currentPage
-        else -> currentPage.coerceAtLeast(1)
-    }
-    val pct = when {
-        (pushedMon?.completionPercent ?: 0) > 0 -> pushedMon!!.completionPercent
-        (remoteOrch?.completionPercent ?: 0) > 0 -> remoteOrch!!.completionPercent
-        targetTotalLines > 0 && frontierLine > 0 -> ((frontierLine * 100) / targetTotalLines).coerceIn(0, 100)
-        else -> 0
-    }
-
-    // Dual local advancement tracking on Pixel 8 phone:
-    // 1. Image capture signature (page / line numbers)
-    // 2. Overall data-driven process signature (project / part / file / DAG node / line / status)
-    val captureSig = "$projectName|$partLabel|$pageNum|$activeTop|$activeBot|$frontierLine"
-    val processSig = "$captureSig|$activeFileName|$activeDagNode|$pct"
-    var lastCaptureAdvanceMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var lastProcessAdvanceMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    var prevCaptureSig by remember { mutableStateOf(captureSig) }
-    var prevProcessSig by remember { mutableStateOf(processSig) }
+    var expanded by remember { mutableStateOf(false) }
     var nowClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(isRunning) {
-        if (isRunning) {
-            val t = System.currentTimeMillis()
-            lastCaptureAdvanceMs = t
-            lastProcessAdvanceMs = t
-        }
-    }
-    LaunchedEffect(captureSig) {
-        if (captureSig != prevCaptureSig) {
-            prevCaptureSig = captureSig
-            lastCaptureAdvanceMs = System.currentTimeMillis()
-        }
-    }
-    LaunchedEffect(processSig) {
-        if (processSig != prevProcessSig) {
-            prevProcessSig = processSig
-            lastProcessAdvanceMs = System.currentTimeMillis()
-        }
-    }
     LaunchedEffect(Unit) {
         while (true) {
             delay(1000)
@@ -492,103 +409,150 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
         }
     }
 
-    val localCaptureIdleMs = if (isRunning) (nowClockMs - lastCaptureAdvanceMs).coerceAtLeast(0L) else 0L
-    val localProcessIdleMs = if (isRunning) (nowClockMs - lastProcessAdvanceMs).coerceAtLeast(0L) else 0L
-    val isInPostCaptureNode = activeDagNode.contains("G4.1") || activeDagNode.contains("G4.4") ||
-        activeDagNode.contains("G4.5") || activeDagNode.contains("G5") || activeDagNode.contains("Stitch")
-    val localCaptureStalled = isRunning && !isInPostCaptureNode &&
-        (targetTotalLines <= 0 || frontierLine < targetTotalLines) &&
-        localCaptureIdleMs >= FloatingOverlayService.LOCAL_IMAGE_STALL_MS
-    val localProcessStalled = isRunning && localProcessIdleMs >= FloatingOverlayService.LOCAL_PROCESS_STALL_MS
+    val sel = dash?.selectedSession
+    val sessions = dash?.sessions.orEmpty()
+    val activeSessionsCount = maxOf(dash?.activeSessionCount ?: 0, sessions.size, 1)
+    val runningSessionsCount = dash?.runningSessionCount ?: 0
 
-    val backendStalled = (pushedMon?.isStalled == true) ||
-        (pushedMon?.flashRed == true) ||
-        (remoteOrch?.isStalled == true) ||
-        remoteStatus == "STALLED" ||
-        remoteStatus == "ERROR"
-    val needsAttention = !isRunning && (remoteOrch?.manualAttentionRequired == true || remoteStatus == "HALTED")
-    val isErrorFlashing = backendStalled || localCaptureStalled || localProcessStalled || needsAttention || isAborted
+    // Prefer live HTTP multi-session dashboard when online; seamlessly blend fresh ADB broadcast push (Pixel 8)
+    val pushedFresh = pushed != null && (nowClockMs - (pushed?.updatedAtMs ?: 0L)) < 25_000L
+    val sessionId = sel?.sessionId?.takeIf { it.isNotBlank() } ?: pushed?.sessionId ?: "default"
+    val sessionName = sel?.sessionName?.takeIf { it.isNotBlank() } ?: pushed?.sessionName ?: "Primary Session"
 
-    val effectiveStallSource = when {
-        pushedMon?.stallSource?.takeIf { it.isNotBlank() && it != "none" } != null -> pushedMon!!.stallSource
-        remoteOrch?.stallSource?.takeIf { it.isNotBlank() && it != "none" } != null -> remoteOrch!!.stallSource
-        localCaptureStalled && localProcessStalled -> "both"
-        localCaptureStalled -> "image_capture"
-        localProcessStalled -> "data_driven_process"
-        else -> "none"
-    }
-    val effectiveDelaySec = maxOf(
-        pushedMon?.delaySeconds ?: 0,
-        remoteOrch?.delaySeconds ?: 0,
-        if (localCaptureStalled) (localCaptureIdleMs / 1000L).toInt() else 0,
-        if (localProcessStalled) (localProcessIdleMs / 1000L).toInt() else 0
-    )
-    val effectiveStallReason = when {
-        !pushedMon?.stallReason.isNullOrBlank() -> pushedMon!!.stallReason
-        !remoteOrch?.stallReason.isNullOrBlank() -> remoteOrch!!.stallReason
-        !remoteOrch?.haltReason.isNullOrBlank() -> remoteOrch!!.haltReason
-        localCaptureStalled -> "No image capture advancement for ${effectiveDelaySec}s (Pg $pageNum)"
-        localProcessStalled -> "No data-driven process progress for ${effectiveDelaySec}s on $activeDagNode"
-        else -> ""
+    val isStalled = (sel?.isStalled == true) || (pushedFresh && (pushed?.isStalled == true || pushed?.flashRed == true))
+    val isRunning = (sel?.isRunning == true) || (pushedFresh && pushed?.isRunning == true)
+    val statusText = when {
+        isStalled -> "STALLED"
+        sel?.status?.isNotBlank() == true -> sel.status.uppercase()
+        pushedFresh && !pushed?.status.isNullOrBlank() -> pushed!!.status.uppercase()
+        else -> "IDLE"
     }
 
-    val flashTransition = rememberInfiniteTransition(label = "stallRedFlash")
+    val act = sel?.activity
+    val fal = sel?.fileAtLine
+
+    val activityKind = act?.kind?.takeIf { it.isNotBlank() } ?: when {
+        pushed?.activityHeadline?.contains("Map", ignoreCase = true) == true -> "MAP_CAPTURE"
+        isRunning -> "PART_CAPTURE"
+        else -> "IDLE"
+    }
+    val activityLabel = act?.label?.takeIf { it.isNotBlank() } ?: when (activityKind) {
+        "MAP_CAPTURE" -> "Map Capture"
+        "MAP_OCR" -> "Map OCR"
+        "PART_OCR" -> "Batch OCR"
+        "PART_STITCH" -> "Stitch"
+        "PART_CAPTURE" -> "Part Capture"
+        else -> statusText
+    }
+    val projectName = sel?.projectName?.takeIf { it.isNotBlank() }
+        ?: pushed?.projectName?.takeIf { it.isNotBlank() }
+        ?: "Small-Fling"
+    val partLabel = sel?.partLabel?.takeIf { it.isNotBlank() }
+        ?: pushed?.partLabel?.takeIf { it.isNotBlank() }
+        ?: ""
+    val subjectFile = act?.subjectFile?.takeIf { it.isNotBlank() }
+        ?: sel?.partFileName?.takeIf { it.isNotBlank() }
+        ?: pushed?.partFileName?.takeIf { it.isNotBlank() }
+        ?: ""
+    val dagNodeLabel = act?.dagNodeLabel?.takeIf { it.isNotBlank() }
+        ?: pushed?.dagNode?.takeIf { it.isNotBlank() }
+        ?: if (isRunning) "Running" else "Standby"
+
+    val currentLine = (act?.currentLine ?: 0).takeIf { it > 0 }
+        ?: (pushed?.currentBottomLine ?: 0).takeIf { it > 0 }
+        ?: (pushed?.frontierLine ?: 0)
+    val totalLines = (act?.totalLines ?: 0).takeIf { it > 0 }
+        ?: (pushed?.targetTotalLines ?: 0)
+    val topLine = (act?.topLine ?: 0).takeIf { it > 0 } ?: (pushed?.currentTopLine ?: 0)
+    val botLine = (act?.bottomLine ?: 0).takeIf { it > 0 } ?: (pushed?.currentBottomLine ?: 0)
+    val currentPage = (act?.currentPage ?: 0).takeIf { it > 0 } ?: (pushed?.currentPage ?: 0)
+    val totalPages = act?.totalPages ?: 0
+
+    val progressFrac = when {
+        statusText == "COMPLETED" -> 1f
+        totalLines > 0 && currentLine > 0 -> (currentLine.toFloat() / totalLines.toFloat()).coerceIn(0f, 1f)
+        (act?.percent ?: 0) > 0 -> ((act?.percent ?: 0) / 100f).coerceIn(0f, 1f)
+        (pushed?.completionPercent ?: 0) > 0 -> ((pushed?.completionPercent ?: 0) / 100f).coerceIn(0f, 1f)
+        else -> 0f
+    }
+    val animProgress by animateFloatAsState(targetValue = progressFrac, label = "hudProgress")
+    val pct = (progressFrac * 100f).toInt()
+
+    val mappedFileName = fal?.fileName?.takeIf { it.isNotBlank() }
+        ?: pushed?.fileName?.takeIf { it.isNotBlank() }
+        ?: subjectFile
+    val mappedFilePath = fal?.filePath?.takeIf { it.isNotBlank() }
+        ?: pushed?.filePath?.takeIf { it.isNotBlank() }
+        ?: mappedFileName
+    val mappedFileType = fal?.typeLabel?.takeIf { it.isNotBlank() }
+        ?: fal?.fileType?.takeIf { it.isNotBlank() }
+        ?: pushed?.fileType?.takeIf { it.isNotBlank() }
+        ?: ""
+    val fileLineOffset = fal?.fileLineOffset ?: 0
+    val fileDeclaredLines = fal?.declaredLines ?: 0
+    val fileIndex = fal?.fileIndex ?: 0
+    val totalFilesInPart = fal?.totalFilesInPart ?: 0
+    val stageDetail = act?.stageDetail?.takeIf { it.isNotBlank() } ?: ""
+    val dagGroups: List<DagGroupStatus> = sel?.dagGroups.orEmpty()
+
+    val stallReason = sel?.stallReason?.takeIf { it.isNotBlank() }
+        ?: pushed?.stallReason?.takeIf { it.isNotBlank() }
+        ?: ""
+    val rootCause = sel?.rootCause?.takeIf { it.isNotBlank() }
+        ?: pushed?.rootCause?.takeIf { it.isNotBlank() }
+        ?: ""
+    val delaySec = maxOf(sel?.delaySeconds?.toInt() ?: 0, pushed?.delaySeconds ?: 0)
+    val stallSource = sel?.stallSource?.takeIf { it.isNotBlank() && it != "none" }
+        ?: pushed?.stallSource?.takeIf { it.isNotBlank() && it != "none" }
+        ?: "none"
+
+    val resBanner = sel?.resolutionBanner?.takeIf { it.isNotBlank() }
+        ?: pushed?.resolutionBanner?.takeIf { it.isNotBlank() && (pushed?.resolutionBannerUntilMs ?: 0L) > nowClockMs }
+        ?: ""
+
+    val flashTransition = rememberInfiniteTransition(label = "hudStallFlash")
     val flashBorderColor by flashTransition.animateColor(
         initialValue = HudPalette.FlashRedBright,
         targetValue = HudPalette.FlashRedDark,
         animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
-        label = "flashBorder"
+        label = "hudFlashBorder"
     )
     val flashCardBg by flashTransition.animateColor(
         initialValue = HudPalette.FlashBgBright,
         targetValue = HudPalette.FlashBgDark,
         animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
-        label = "flashBg"
+        label = "hudFlashBg"
     )
 
-    val dotColor = when {
-        isErrorFlashing -> flashBorderColor
+    val accent = when {
+        isStalled -> flashBorderColor
+        activityKind in setOf("MAP_CAPTURE", "MAP_OCR") -> HudPalette.Cyan
+        activityKind in setOf("PART_OCR", "PART_STITCH") -> HudPalette.Violet
         isRunning -> HudPalette.Emerald
-        isPaused -> HudPalette.Amber
-        isCompleted || isOnline -> HudPalette.Sky
+        statusText == "COMPLETED" -> HudPalette.Sky
         else -> HudPalette.TextMuted
     }
-    val cardBg = if (isErrorFlashing) flashCardBg.copy(alpha = 0.96f) else HudPalette.BgPill.copy(alpha = 0.94f)
-    val cardBorder = if (isErrorFlashing) flashBorderColor else dotColor.copy(alpha = 0.55f)
-
-    val lineRange = pushedMon?.lineLabel?.takeIf { it.isNotBlank() } ?: when {
-        activeTop > 0 && activeBot >= activeTop && targetTotalLines > 0 -> "Ln $activeTop–$activeBot / $targetTotalLines"
-        frontierLine > 0 && targetTotalLines > 0 -> "Ln $frontierLine / $targetTotalLines"
-        activeTop > 0 && activeBot >= activeTop -> "Ln $activeTop–$activeBot"
-        frontierLine > 0 -> "Ln $frontierLine"
-        else -> "Ready"
-    }
-
-    fun sendCmd(cmd: String, localAction: () -> Unit = {}) {
-        coroutineScope.launch {
-            FloatingOverlayService.getUploadClient(context).sendOrchestrationCommand(cmd, "hud")
-            localAction()
-        }
-    }
+    val cardBg = if (isStalled) flashCardBg.copy(alpha = 0.96f) else HudPalette.BgCard.copy(alpha = 0.95f)
+    val cardBorder = if (isStalled) flashBorderColor else accent.copy(alpha = 0.52f)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = cardBg),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier
-            .widthIn(min = 260.dp, max = 350.dp)
+            .widthIn(min = 290.dp, max = 368.dp)
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
                     onDrag(dragAmount.x, dragAmount.y)
                 }
             }
-            .border(if (isErrorFlashing) 2.5.dp else 1.dp, cardBorder, RoundedCornerShape(14.dp))
+            .border(if (isStalled) 2.dp else 1.dp, cardBorder, RoundedCornerShape(16.dp))
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Row 1: Status dot, Project + Part, DAG Node, Controls
+            // Row 1: Live Dot · Session Switcher Pill · Activity Chip · Expand / Open / Close
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -599,135 +563,127 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
-                    Text(
-                        "$projectName · $partLabel",
-                        color = HudPalette.TextPrimary,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(accent))
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    // Play / Pause toggle
-                    Box(
+                    // Session pill (tap to cycle across active sessions when >1)
+                    val canCycle = sessions.size > 1
+                    Row(
                         modifier = Modifier
-                            .size(21.dp)
-                            .clip(CircleShape)
-                            .background(if (isRunning && !isErrorFlashing) HudPalette.Amber else HudPalette.Emerald)
-                            .clickable {
-                                if (isRunning && !isErrorFlashing) {
-                                    sendCmd("PAUSE") { DesktopPaginationService.instance?.pausePagination() }
-                                } else if (isPaused || needsAttention || isErrorFlashing) {
-                                    sendCmd("RESUME") { DesktopPaginationService.instance?.resumePagination() }
-                                } else {
-                                    sendCmd("RUN_DAG_CAPTURE")
-                                }
-                            },
-                        contentAlignment = Alignment.Center
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(HudPalette.BgInset)
+                            .border(1.dp, HudPalette.Border, RoundedCornerShape(6.dp))
+                            .clickable(enabled = canCycle) {
+                                val curIdx = sessions.indexOfFirst { it.sessionId == sessionId }
+                                val next = sessions[(curIdx + 1) % sessions.size]
+                                onCycleSession(next.sessionId)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        Icon(
-                            imageVector = if (isRunning && !isErrorFlashing) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isRunning) "Pause" else "Resume",
-                            tint = Color.Black,
-                            modifier = Modifier.size(13.dp)
+                        Text(
+                            if (activeSessionsCount > 1) "$sessionName ($activeSessionsCount)" else sessionName,
+                            color = HudPalette.TextPrimary,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    }
-
-                    if (isRunning || isPaused || isErrorFlashing) {
-                        Box(
-                            modifier = Modifier
-                                .size(21.dp)
-                                .clip(CircleShape)
-                                .background(HudPalette.DangerFill)
-                                .clickable {
-                                    sendCmd("END") { DesktopPaginationService.instance?.stopPagination() }
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
+                        if (canCycle) {
                             Icon(
-                                imageVector = Icons.Default.Stop,
-                                contentDescription = "Stop",
-                                tint = Color.White,
-                                modifier = Modifier.size(13.dp)
+                                Icons.Default.SwapHoriz,
+                                contentDescription = "Switch Session",
+                                tint = HudPalette.Cyan,
+                                modifier = Modifier.size(11.dp)
                             )
                         }
                     }
 
+                    // Activity pill
                     Box(
                         modifier = Modifier
-                            .size(19.dp)
-                            .clip(CircleShape)
-                            .clickable { onClose() },
-                        contentAlignment = Alignment.Center
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(accent.copy(alpha = 0.16f))
+                            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Close HUD",
-                            tint = HudPalette.TextMuted,
-                            modifier = Modifier.size(13.dp)
+                        Text(
+                            activityLabel.uppercase(),
+                            color = if (isStalled) Color.White else accent,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1
                         )
                     }
                 }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    HudIconButton(
+                        icon = if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        desc = if (expanded) "Collapse HUD" else "Expand HUD",
+                        tint = HudPalette.TextSecondary,
+                        onClick = { expanded = !expanded }
+                    )
+                    HudIconButton(
+                        icon = Icons.AutoMirrored.Filled.OpenInNew,
+                        desc = "Open Full Monitor",
+                        tint = HudPalette.Cyan,
+                        onClick = { onOpenApp(sessionId, isStalled) }
+                    )
+                    HudIconButton(
+                        icon = Icons.Default.Close,
+                        desc = "Close HUD",
+                        tint = HudPalette.TextMuted,
+                        onClick = onClose
+                    )
+                }
             }
 
-            // Row 2: Active File Name being scanned
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    "FILE",
-                    color = HudPalette.Cyan,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace
-                )
-                Text(
-                    activeFileName,
-                    color = HudPalette.TextSecondary,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            // Row 3: Line being scanned, Page, Completion %, and Active DAG Node
+            // Row 2: Project + Part + Active DAG Node
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    "Pg $pageNum · $lineRange${if (pct > 0) " ($pct%)" else ""}",
-                    color = if (isErrorFlashing) Color(0xFFFECACA) else HudPalette.Emerald,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        projectName,
+                        color = HudPalette.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (partLabel.isNotBlank()) {
+                        Text(
+                            partLabel,
+                            color = HudPalette.Violet,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (isErrorFlashing) HudPalette.DangerFill.copy(alpha = 0.85f) else HudPalette.BgSubtle)
-                        .border(1.dp, if (isErrorFlashing) HudPalette.FlashRedBright else HudPalette.Sky.copy(alpha = 0.35f), RoundedCornerShape(6.dp))
+                        .background(if (isStalled) HudPalette.DangerFill else HudPalette.BgInset)
+                        .border(1.dp, if (isStalled) HudPalette.FlashRedBright else HudPalette.Sky.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        activeDagNode,
-                        color = if (isErrorFlashing) Color.White else HudPalette.Sky,
+                        dagNodeLabel,
+                        color = if (isStalled) Color.White else HudPalette.Sky,
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
@@ -736,33 +692,203 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
                 }
             }
 
-            if (mapSummary.isNotBlank() && !isErrorFlashing) {
-                Text(
-                    mapSummary,
-                    color = HudPalette.TextMuted,
-                    fontSize = 9.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+            // Row 3: Refined Progress Readout ("Line 232 of 3,434 · 7% · Pg 12") + Bar
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(HudPalette.BgInset)
+                    .border(1.dp, HudPalette.Border, RoundedCornerShape(9.dp))
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val primaryLineText = when {
+                        currentLine > 0 && totalLines > 0 ->
+                            "Line ${fmtHudNum(currentLine)} of ${fmtHudNum(totalLines)}"
+                        currentLine > 0 -> "Line ${fmtHudNum(currentLine)}"
+                        !pushed?.lineLabel.isNullOrBlank() -> pushed!!.lineLabel
+                        else -> statusText
+                    }
+                    Text(
+                        primaryLineText,
+                        color = if (isStalled) Color(0xFFFECACA) else accent,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    val rightMetric = buildString {
+                        if (pct > 0 || isRunning) append("$pct%")
+                        if (activityKind == "PART_OCR" && totalPages > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append("F$currentPage/$totalPages")
+                        } else if (currentPage > 0) {
+                            if (isNotEmpty()) append(" · ")
+                            append("Pg $currentPage")
+                        }
+                    }
+                    if (rightMetric.isNotBlank()) {
+                        Text(
+                            rightMetric,
+                            color = HudPalette.TextPrimary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { animProgress },
+                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
+                    color = if (isStalled) HudPalette.FlashRedBright else accent,
+                    trackColor = HudPalette.Border
                 )
+
+                // Active Mapped File + File Type Badge (from _map.md)
+                if (mappedFileName.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            mappedFileName,
+                            color = HudPalette.TextSecondary,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 6.dp)
+                        )
+                        if (mappedFileType.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(HudPalette.Violet.copy(alpha = 0.16f))
+                                    .border(1.dp, HudPalette.Violet.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                            ) {
+                                Text(
+                                    mappedFileType,
+                                    color = HudPalette.Violet,
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
-            // Brief green resolution notice on Pixel 8 HUD right after a stall or issue resolves
-            val activeResBanner = pushedMon?.resolutionBanner.orEmpty()
-            val showResBanner = !isErrorFlashing &&
-                activeResBanner.isNotBlank() &&
-                (pushedMon?.resolutionBannerUntilMs ?: 0L) > nowClockMs
-            if (showResBanner) {
+            // Expanded Detail Section (Full Path, File Line Offset, Stage Detail, G1..G5 Mini Strip)
+            if (expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(HudPalette.BgInset.copy(alpha = 0.85f))
+                        .border(1.dp, HudPalette.Border, RoundedCornerShape(9.dp))
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (mappedFilePath.isNotBlank() && mappedFilePath != mappedFileName) {
+                        Text(
+                            mappedFilePath,
+                            color = HudPalette.TextMuted,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    val detailBits = buildList {
+                        if (topLine > 0 && botLine >= topLine) add("Viewport Ln $topLine–$botLine")
+                        if (fileLineOffset > 0 && fileDeclaredLines > 0) add("File Ln $fileLineOffset/$fileDeclaredLines")
+                        if (fileIndex > 0 && totalFilesInPart > 0) add("Map File $fileIndex/$totalFilesInPart")
+                        if (runningSessionsCount > 1) add("$runningSessionsCount live sessions")
+                        if (!isOnline) add("ADB Cache")
+                    }.joinToString(" · ")
+
+                    if (detailBits.isNotBlank()) {
+                        Text(
+                            detailBits,
+                            color = HudPalette.Cyan,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (stageDetail.isNotBlank()) {
+                        Text(
+                            stageDetail,
+                            color = HudPalette.TextSecondary,
+                            fontSize = 9.5.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (dagGroups.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            for (g in dagGroups) {
+                                val gCol = when (g.status.lowercase()) {
+                                    "active", "running" -> HudPalette.Emerald
+                                    "completed", "done" -> HudPalette.Sky
+                                    "error", "failed" -> HudPalette.FlashRedBright
+                                    else -> HudPalette.TextMuted
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(gCol.copy(alpha = 0.16f))
+                                        .border(1.dp, gCol.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
+                                        .padding(vertical = 2.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        g.code,
+                                        color = gCol,
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Brief green resolution notice right after a stall heals
+            if (!isStalled && resBanner.isNotBlank()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(7.dp))
-                        .background(Color(0xFF064E3B).copy(alpha = 0.92f))
+                        .background(HudPalette.EmeraldDark.copy(alpha = 0.92f))
                         .border(1.dp, HudPalette.Emerald.copy(alpha = 0.7f), RoundedCornerShape(7.dp))
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
-                        "✓ Resolved: $activeResBanner",
+                        "✓ Resolved: $resBanner",
                         color = Color(0xFFD1FAE5),
                         fontSize = 9.5.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -773,19 +899,20 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
                 }
             }
 
-            // Row 4: Flashing Red Error Banner when stalled (Image Capture OR Data-Driven Process)
-            if (isErrorFlashing) {
-                val badgeHeader = when (effectiveStallSource) {
-                    "image_capture" -> "STALL: IMAGE CAPTURE DELAY (${effectiveDelaySec}s)"
-                    "data_driven_process" -> "STALL: DATA PROCESS DELAY (${effectiveDelaySec}s)"
-                    "both" -> "STALL: CAPTURE & PROCESS (${effectiveDelaySec}s)"
-                    else -> "ERROR / NOT ADVANCING${if (effectiveDelaySec > 0) " (${effectiveDelaySec}s)" else ""}"
+            // Flashing Red Stall Banner (always visible when stalled; tap opens Alerts tab!)
+            if (isStalled) {
+                val badgeHeader = when (stallSource) {
+                    "image_capture" -> "STALL: IMAGE CAPTURE (${delaySec}s)"
+                    "data_driven_process" -> "STALL: DAG STEP (${delaySec}s)"
+                    "both" -> "STALL: CAPTURE & PROCESS (${delaySec}s)"
+                    else -> "STALLED${if (delaySec > 0) " (${delaySec}s)" else ""}"
                 }
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
                         .background(flashBorderColor.copy(alpha = 0.92f))
+                        .clickable { onOpenApp(sessionId, true) }
                         .padding(horizontal = 8.dp, vertical = 5.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
@@ -809,9 +936,10 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    if (effectiveStallReason.isNotBlank()) {
+                    val detailLine = rootCause.ifBlank { stallReason }
+                    if (detailLine.isNotBlank()) {
                         Text(
-                            effectiveStallReason,
+                            detailLine,
                             color = Color(0xFFFFF1F2),
                             fontSize = 9.5.sp,
                             fontFamily = FontFamily.Monospace,
@@ -824,3 +952,28 @@ fun MinimalHudPill(onDrag: (Float, Float) -> Unit, onClose: () -> Unit) {
         }
     }
 }
+
+@Composable
+private fun HudIconButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    desc: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .clickable { onClick() },
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = desc,
+            tint = tint,
+            modifier = Modifier.size(14.dp)
+        )
+    }
+}
+
+private fun fmtHudNum(n: Int): String = NumberFormat.getIntegerInstance(Locale.US).format(n)

@@ -100,10 +100,15 @@ class KioskCommandReceiver : BroadcastReceiver() {
                 val mapSummary = intent.getStringExtra("map_summary").orEmpty()
 
                 val monitorState = FloatingOverlayService.OverlayMonitorState(
+                    sessionId = sessionId,
+                    sessionName = sessionName,
                     projectName = project,
                     partLabel = part,
                     partFileName = partFile,
                     fileName = file,
+                    filePath = filePath,
+                    fileType = fileType,
+                    activityHeadline = activityHeadline,
                     lineLabel = line,
                     currentPage = intent.getIntExtra("current_page", 0),
                     currentTopLine = intent.getIntExtra("current_top_line", 0),
@@ -118,6 +123,7 @@ class KioskCommandReceiver : BroadcastReceiver() {
                     flashRed = intent.getBooleanExtra("flash_red", false),
                     stallSource = stallSource,
                     stallReason = stallReason,
+                    rootCause = rootCause,
                     resolutionBanner = resBanner,
                     resolutionBannerUntilMs = if (resBanner.isNotBlank()) System.currentTimeMillis() + 20_000L else 0L,
                     delaySeconds = delaySeconds,

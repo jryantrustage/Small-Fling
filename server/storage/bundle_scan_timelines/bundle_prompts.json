@@ -1,0 +1,93 @@
+{
+  "bundle_id": "bundle_prompts",
+  "bundle_name": "prompts",
+  "total_parts": 1,
+  "status": "completed",
+  "bundle_started_at_ms": 1798108916018,
+  "bundle_started_at_iso": "2026-12-24T02:41:56.018",
+  "bundle_ended_at_ms": 1798108977606,
+  "bundle_ended_at_iso": "2026-12-24T02:42:57.606",
+  "updated_at_ms": 1798108977606,
+  "updated_at_iso": "2026-12-24T02:42:57.606",
+  "parts": {
+    "1": {
+      "part_number": 1,
+      "file_name": "prompts.md",
+      "project_id": "proj_1798107149522_1760",
+      "status": "completed",
+      "part_started_at_ms": 1798108977606,
+      "part_started_at_iso": "2026-12-24T02:42:57.606",
+      "part_ended_at_ms": 1798108977606,
+      "part_ended_at_iso": "2026-12-24T02:42:57.606",
+      "total_active_ms": 0,
+      "total_delay_ms": 46477,
+      "loop_count": 0,
+      "successful_loops": 0,
+      "failed_loops": 0,
+      "slow_loops": 0,
+      "issue_count": 1,
+      "last_line": 0,
+      "target_lines": 0,
+      "sessions": [
+        {
+          "session_index": 1,
+          "started_at_ms": 1798108977606,
+          "started_at_iso": "2026-12-24T02:42:57.606",
+          "ended_at_ms": 1798108977606,
+          "ended_at_iso": "2026-12-24T02:42:57.606",
+          "duration_ms": 0,
+          "start_line": 0,
+          "end_line": 0,
+          "start_reason": "All bundle parts completed",
+          "end_reason": "All bundle parts completed",
+          "status": "completed"
+        }
+      ],
+      "processes": [
+        {
+          "process_name": "PART_TRANSITION_OPEN_NEXT",
+          "part_number": 1,
+          "file_name": "prompts.md",
+          "project_id": "proj_1798107149522_1760",
+          "started_at_ms": 1798108916018,
+          "started_at_iso": "2026-12-24T02:41:56.018",
+          "ended_at_ms": 1798108977497,
+          "ended_at_iso": "2026-12-24T02:42:57.497",
+          "duration_ms": 61477,
+          "duration_formatted": "1m 1.5s",
+          "expected_ms": 15000,
+          "delay_ms": 46477,
+          "exceeded_expected": true,
+          "status": "completed",
+          "error_reason": null,
+          "details": {
+            "next_part_number": null,
+            "opened_file_name": null
+          }
+        }
+      ]
+    }
+  },
+  "dag_loops": [],
+  "delay_and_issue_events": [
+    {
+      "timestamp_ms": 1798108977497,
+      "timestamp_iso": "2026-12-24T02:42:57.497",
+      "bundle_id": "bundle_prompts",
+      "part_number": 1,
+      "file_name": "prompts.md",
+      "project_id": "proj_1798107149522_1760",
+      "loop_index": null,
+      "process_name": "PART_TRANSITION_OPEN_NEXT",
+      "node_id": null,
+      "category": "slow_process",
+      "severity": "warning",
+      "actual_ms": 61477,
+      "expected_ms": 15000,
+      "delay_ms": 46477,
+      "delay_formatted": "46.48s",
+      "issue_summary": "PART_TRANSITION_OPEN_NEXT took 61477ms (expected <= 15000ms, +46477ms delay)",
+      "optimization_hint": "Check Teams Back-arrow folder detection, OneDrive scroll lookup, or file load delay."
+    }
+  ]
+}

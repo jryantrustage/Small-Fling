@@ -56,7 +56,10 @@ class MainActivity : ComponentActivity() {
                     state = uiState,
                     isOverlayRunning = isOverlayRunning,
                     onSelectTab = viewModel::selectTab,
-                    onSelectSession = viewModel::selectSession,
+                    onSelectSession = { sid ->
+                        FloatingOverlayService.selectedHudSessionId.value = sid
+                        viewModel.selectSession(sid)
+                    },
                     onSelectAlertFilter = viewModel::selectAlertFilter,
                     onRefresh = { viewModel.refreshNow(silent = false) },
                     onClearLocalAlerts = viewModel::clearLocalAlerts,

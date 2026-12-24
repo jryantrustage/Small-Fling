@@ -49,6 +49,15 @@ class SmallFlingApiClient {
                     .build()
 
                 httpClient.newCall(req).execute().use { resp ->
+                    if (resp.code == 404) {
+                        val legacySnap = fetchLegacyDashboardFallback(base, targetSessionId)
+                        if (legacySnap != null) {
+                            activeBaseUrl = base
+                            return@withContext Result.success(DashboardFetchResult(legacySnap, base))
+                        }
+                        lastError = IOException("HTTP 404 from $base")
+                        return@use
+                    }
                     if (!resp.isSuccessful) {
                         lastError = IOException("HTTP ${resp.code} from $base")
                         return@use
@@ -128,6 +137,142 @@ class SmallFlingApiClient {
         list.addAll(MonitorEventStore.getCandidateBaseUrls())
         return list.toList()
     }
+
+    /**
+     * Seamless compatibility fallback if the desktop FastAPI backend has not yet restarted
+     * to expose `/api/monitor/mobile-dashboard`: combines `/api/sessions` + `/api/monitor/status`.
+     */
+    private fun fetchLegacyDashboardFallback(base: String, targetSessionId: String?): MobileDashboardSnapshot? = runCatching {
+        val sessBody = httpClient.newCall(
+            Request.Builder().url("$base/api/sessions").header("X-Small-Fling-Session", "default").get().build()
+        ).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+        if (sessBody.isBlank()) return@runCatching null
+
+        val sessRoot = JSONObject(sessBody)
+        val sessArr = sessRoot.optJSONArray("sessions") ?: JSONArray()
+        val sessions = (0 until sessArr.length()).mapNotNull { i ->
+            val o = sessArr.optJSONObject(i) ?: return@mapNotNull null
+            val running = o.optBoolean("is_any_dag_running", false) || o.optBoolean("capture_loop_running", false)
+            SessionSummary(
+                sessionId = o.optString("session_id", "default"),
+                name = o.optString("name", "Session"),
+                isDefault = o.optBoolean("is_default", false),
+                status = if (running) "RUNNING" else o.optString("phase", "IDLE"),
+                isRunning = running,
+                projectId = o.optString("active_project_id", ""),
+                projectName = o.optString("active_project_name", "").ifBlank { "No Project" },
+                runningGroupCodes = parseStringList(o.optJSONArray("running_group_codes")),
+                wsConnections = o.optInt("ws_connections", 0),
+                activityLabel = if (running) "Running" else "Standby",
+                activityHeadline = o.optString("status_message", ""),
+                currentLine = o.optInt("line_count", 0),
+                lastActiveAt = o.optString("last_active_at", "")
+            )
+        }
+
+        val chosenSid = targetSessionId?.takeIf { sid -> sessions.any { it.sessionId == sid } }
+            ?: sessions.firstOrNull { it.isRunning }?.sessionId
+            ?: sessions.firstOrNull()?.sessionId
+            ?: "default"
+
+        val monBody = httpClient.newCall(
+            Request.Builder().url("$base/api/monitor/status").header("X-Small-Fling-Session", chosenSid).get().build()
+        ).execute().use { r -> if (r.isSuccessful) r.body?.string().orEmpty() else "" }
+
+        val monRoot = if (monBody.isNotBlank()) JSONObject(monBody) else JSONObject()
+        val ev = monRoot.optJSONObject("evaluation") ?: JSONObject()
+        val selSummary = sessions.firstOrNull { it.sessionId == chosenSid }
+        val fn = ev.optString("active_file_name", "")
+        val ext = fn.substringAfterLast('.', "").let { if (it.isNotBlank() && fn.contains('.')) ".$it" else "" }
+        val typeLbl = if (ext.isNotBlank()) "$ext · ${ext.removePrefix(".").uppercase()}" else ""
+        val curLn = ev.optInt("current_bottom_line", ev.optInt("frontier_line", 0))
+        val totLn = ev.optInt("target_total_lines", 0)
+
+        val detail = SessionDetail(
+            sessionId = chosenSid,
+            sessionName = selSummary?.name ?: "Primary Session",
+            isDefault = selSummary?.isDefault ?: (chosenSid == "default"),
+            wsConnections = selSummary?.wsConnections ?: 0,
+            runningGroupCodes = selSummary?.runningGroupCodes ?: emptyList(),
+            status = ev.optString("status", selSummary?.status ?: "IDLE"),
+            isRunning = ev.optBoolean("is_running", selSummary?.isRunning ?: false),
+            isStalled = ev.optBoolean("stall_detected", false),
+            projectId = ev.optString("project_id", selSummary?.projectId ?: ""),
+            projectName = ev.optString("project_name", selSummary?.projectName ?: ""),
+            partNumber = ev.optInt("part_number", 1),
+            totalParts = ev.optInt("total_parts", 1),
+            partLabel = ev.optString("part_label", ""),
+            partFileName = ev.optString("part_file_name", ""),
+            lineLabel = ev.optString("line_label", ""),
+            capturedFramesCount = ev.optInt("captured_frames_count", 0),
+            verifiedLinesCount = ev.optInt("verified_lines_count", 0),
+            stallSource = ev.optString("stall_source", "none"),
+            stallReason = ev.optString("stall_reason", ""),
+            rootCause = ev.optString("root_cause", ""),
+            delaySeconds = ev.optDouble("delay_seconds", 0.0),
+            captureIdleSeconds = ev.optDouble("capture_idle_seconds", 0.0),
+            processIdleSeconds = ev.optDouble("process_idle_seconds", 0.0),
+            lastResolutionSummary = ev.optString("last_resolution_summary", ""),
+            lastResolutionAtIso = ev.optString("last_resolution_at_iso", ""),
+            mapSummary = ev.optString("map_summary", ""),
+            activity = ActivitySnapshot(
+                kind = if (ev.optBoolean("is_running", false)) "PART_CAPTURE" else "IDLE",
+                label = if (ev.optBoolean("is_running", false)) "Live Pipeline" else "Standby",
+                headline = ev.optString("active_group_stage", "").ifBlank { selSummary?.activityHeadline ?: "Ready" },
+                subjectFile = ev.optString("part_file_name", fn),
+                topLine = ev.optInt("current_top_line", 0),
+                bottomLine = ev.optInt("current_bottom_line", 0),
+                currentLine = curLn,
+                totalLines = totLn,
+                percent = ev.optDouble("completion_percent", 0.0).toInt(),
+                currentPage = ev.optInt("current_page", 0),
+                stageDetail = ev.optString("active_group_stage", ""),
+                dagNodeLabel = ev.optString("active_node_label", "Standby")
+            ),
+            fileAtLine = MappedFileAtLine(
+                fileName = fn,
+                filePath = ev.optString("active_file_path", fn),
+                extension = ext,
+                fileType = typeLbl,
+                typeLabel = typeLbl,
+                matchSource = if (fn.isNotBlank()) "map_index" else "none"
+            )
+        )
+
+        val recentArr = monRoot.optJSONArray("recent_alerts") ?: JSONArray()
+        val notifs = (0 until recentArr.length()).mapNotNull { i ->
+            val o = recentArr.optJSONObject(i) ?: return@mapNotNull null
+            val tsIso = o.optString("timestamp_iso", "")
+            val title = o.optString("title", "")
+            val kind = o.optString("event_kind", "progress")
+            NotificationRecord(
+                id = "leg_${tsIso}_${kind}_${title.hashCode()}",
+                timestampIso = tsIso,
+                timestampMs = parseIsoToEpochMs(tsIso),
+                eventKind = kind,
+                title = title,
+                message = o.optString("message", ""),
+                rootCause = o.optString("root_cause", ""),
+                resolutionSummary = o.optString("resolution_summary", ""),
+                stallSource = o.optString("stall_source", ""),
+                delaySeconds = o.optInt("delay_seconds", 0),
+                downtimeSeconds = o.optInt("downtime_seconds", 0),
+                isTest = o.optBoolean("is_test", false),
+                source = "backend"
+            )
+        }
+
+        MobileDashboardSnapshot(
+            backendUrl = base,
+            activeSessionCount = sessions.size,
+            runningSessionCount = sessions.count { it.isRunning },
+            stalledSessionCount = if (detail.isStalled) 1 else 0,
+            selectedSessionId = chosenSid,
+            sessions = sessions,
+            selectedSession = detail,
+            notifications = notifs
+        )
+    }.getOrNull()
 
     private fun parseDashboardSnapshot(raw: String): MobileDashboardSnapshot {
         val root = JSONObject(raw)

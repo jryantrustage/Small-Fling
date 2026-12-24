@@ -186,6 +186,7 @@ object MonitorEventStore {
     ) {
         initialize(context)
         val prev = _lastBroadcastSession.value
+        val parsedNums = parseLineProgress(lineLabel, activityHeadline)
         val detail = SessionDetail(
             sessionId = sessionId.ifBlank { prev?.sessionId ?: "default" },
             sessionName = sessionName.ifBlank { prev?.sessionName ?: "Primary Session" },
@@ -224,6 +225,8 @@ object MonitorEventStore {
                     ).joinToString(" · ").ifBlank { "Waiting for live connection" }
                 },
                 subjectFile = fileName.ifBlank { prev?.activity?.subjectFile ?: "" },
+                currentLine = parsedNums.first,
+                totalLines = parsedNums.second,
                 percent = completionPct.coerceIn(0, 100),
                 stageDetail = stage.ifBlank { prev?.activity?.stageDetail ?: "" },
                 dagNodeLabel = dagNode.ifBlank { prev?.activity?.dagNodeLabel ?: "Standby" }
@@ -262,6 +265,19 @@ object MonitorEventStore {
     fun normalizeUrl(raw: String): String {
         val t = raw.trim().trimEnd('/')
         return if (t.startsWith("http://") || t.startsWith("https://")) t else "http://$t"
+    }
+
+    private fun parseLineProgress(lineLabel: String, headline: String): Pair<Int, Int> {
+        val src = listOf(lineLabel, headline).firstOrNull { it.isNotBlank() }.orEmpty()
+        val slashMatch = Regex("""(\d[\d,]*)\s*(?:/|of)\s*(\d[\d,]*)""", RegexOption.IGNORE_CASE).find(src)
+        if (slashMatch != null) {
+            val cur = slashMatch.groupValues[1].replace(",", "").toIntOrNull() ?: 0
+            val tot = slashMatch.groupValues[2].replace(",", "").toIntOrNull() ?: 0
+            return cur to tot
+        }
+        val singleMatch = Regex("""(?:Ln|Line)\s*(\d[\d,]*)""", RegexOption.IGNORE_CASE).find(src)
+        val cur = singleMatch?.groupValues?.getOrNull(1)?.replace(",", "")?.toIntOrNull() ?: 0
+        return cur to 0
     }
 
     private fun serializeNotificationsJson(items: List<NotificationRecord>): String {

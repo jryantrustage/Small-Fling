@@ -12,9 +12,9 @@ enum class MonitorTab(val key: String, val label: String) {
 }
 
 enum class ConnectionMode(val badge: String) {
-    LIVE_WS("LIVE · WS"),
-    LIVE_HTTP("LIVE · HTTP"),
-    LOCAL_CACHE("ADB CACHE"),
+    LIVE_WS("LIVE"),
+    LIVE_HTTP("HTTP"),
+    LOCAL_CACHE("CACHE"),
     OFFLINE("OFFLINE")
 }
 
