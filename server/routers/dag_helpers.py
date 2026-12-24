@@ -5009,10 +5009,19 @@ async def run_decoupled_continuous_part_worker(
         state.orchestration_state["halt_reason"] = map_gate_block.get("error")
         return map_gate_block
     is_mock_worker = bool(not active_serial or "mock" in str(active_serial).lower())
+    now_start_mono = time.monotonic()
     state.capture_loop_running = True
     state.orchestration_state["status"] = "RUNNING"
     state.orchestration_state["manual_attention_required"] = False
     state.orchestration_state["halt_reason"] = None
+    state.orchestration_state["loop_started_mono"] = now_start_mono
+    state.orchestration_state["loop_started_project_id"] = bound_pid or None
+    state.orchestration_state["active_cycle_progress"] = {
+        "current_node": "frame_acquire",
+        "completed_nodes": [],
+        "last_progress_mono": now_start_mono,
+        "cycle_started_mono": now_start_mono,
+    }
     last_result: Dict[str, Any] = {"status": "idle"}
     was_cancelled = False
 

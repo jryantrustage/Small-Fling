@@ -349,6 +349,23 @@ async def run_decoupled_part_capture_group(
     })
     state.dag_state["current_active_group"] = "part_capture_alignment"
     state.latest_telemetry["phase"] = "DAG_DECOUPLED_CAPTURE"
+    started_with_loop_flag = bool(getattr(state, "capture_loop_running", False))
+    now_g3_mono = time.monotonic()
+    if not state.orchestration_state.get("loop_started_mono") or state.orchestration_state.get("loop_started_project_id") != pid:
+        state.orchestration_state["loop_started_mono"] = now_g3_mono
+        state.orchestration_state["loop_started_project_id"] = pid
+
+    def _should_stop_g3() -> bool:
+        return bool(
+            (started_with_loop_flag and getattr(state, "capture_loop_running", True) is False)
+            or state.orchestration_state.get("scan_aborted")
+        )
+    state.orchestration_state["active_cycle_progress"] = {
+        "current_node": "frame_acquire",
+        "completed_nodes": [],
+        "last_progress_mono": now_g3_mono,
+        "cycle_started_mono": now_g3_mono,
+    }
 
     # Suppress soft IME ONCE upfront (~300ms saved on every single page flip!)
     if suppress_ime_upfront and not is_mock:
@@ -2050,6 +2067,12 @@ async def run_decoupled_part_capture_group(
         last_recorded_img = cur_img
 
         state.orchestration_state["last_acquired_frame_id"] = fid
+        state.orchestration_state["active_cycle_progress"] = {
+            "current_node": "frame_acquire",
+            "completed_nodes": ["frame_acquire", "part_gutter_align", "part_gap_backtrack"],
+            "last_progress_mono": time.monotonic(),
+            "cycle_started_mono": time.monotonic(),
+        }
         state.latest_telemetry["current_page"] = page_idx
         state.latest_telemetry["current_top_line"] = cur_top
         state.latest_telemetry["current_bottom_line"] = max(frontier_line, cur_bot)
@@ -2126,8 +2149,22 @@ async def run_decoupled_part_capture_group(
         }
 
     # ── STEP 6: VERIFY GATE (`verification_trigger`) — PRE-OCR 0-GAP GATE + SURGICAL FILL ──
+    now_vt_dt = datetime.now()
+    now_vt_mono = time.monotonic()
     state.dag_state["current_active_node"] = "verification_trigger"
-    _set_node_state("verification_trigger", {"status": "active", "is_active": True})
+    _set_node_state("verification_trigger", {
+        "status": "active",
+        "is_active": True,
+        "started_at": now_vt_dt.strftime("%H:%M:%S"),
+        "started_at_iso": now_vt_dt.isoformat(),
+        "error": None,
+    })
+    state.orchestration_state["active_cycle_progress"] = {
+        "current_node": "verification_trigger",
+        "completed_nodes": ["frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down"],
+        "last_progress_mono": now_vt_mono,
+        "cycle_started_mono": now_vt_mono,
+    }
 
     all_part_frames = ((await asyncio.to_thread(db.get_frames, pid)) if pid else list(state.captured_frames.values())) or captured_records
     eff_eof = max(target_total_lines, frontier_line, max(covered_lines, default=0))
@@ -2143,7 +2180,17 @@ async def run_decoupled_part_capture_group(
         and len(all_part_frames) > 0
     ):
         max_surgical_span = max(60, visible_visual_rows * 3)
-        for g_lo, g_hi in list(gap_audit["gap_ranges"])[:20]:
+        pending_gaps = list(gap_audit["gap_ranges"])[:250]
+        total_pending_gaps = len(pending_gaps)
+        last_fill_top: Optional[int] = None
+        last_fill_bot: Optional[int] = None
+        for gap_idx_i, (g_lo, g_hi) in enumerate(pending_gaps, start=1):
+            if _should_stop_g3():
+                stop_reason = "stopped_by_user"
+                break
+            if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
+                stop_reason = "project_deleted"
+                break
             # Skip massive trailing tail gaps (e.g. early halt at 79% leaving 4,000+ lines) —
             # single-page surgical fill cannot close a multi-thousand-line tail; let auto-resume
             # loop seamlessly from `frontier_line` to EOF without wasting 12s per futile jump!
@@ -2166,12 +2213,28 @@ async def run_decoupled_part_capture_group(
                 )
                 continue
 
+            _set_node_state("verification_trigger", {
+                "status": "active",
+                "is_active": True,
+                "surgical_fills_count": surgical_fills_count,
+                "telemetry_insight": f"Closing gap {gap_idx_i}/{total_pending_gaps}: L{g_lo}–L{g_hi} (filled={surgical_fills_count})...",
+            })
+            state.orchestration_state["active_cycle_progress"] = {
+                "current_node": "verification_trigger",
+                "completed_nodes": ["frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down"],
+                "last_progress_mono": time.monotonic(),
+                "cycle_started_mono": now_vt_mono,
+            }
+
             # Multi-attempt adaptive surgical fill: iteratively cover `[rem_lo..g_hi]` (handling
             # word-wrap offsets and wider multi-screen gaps) and ONLY save frames that actually
             # cover at least one missing line in `[rem_lo..g_hi]`!
             rem_lo = int(g_lo)
             sub_iters = 0
             while rem_lo <= g_hi and sub_iters < 4:
+                if _should_stop_g3():
+                    stop_reason = "stopped_by_user"
+                    break
                 sub_iters += 1
                 candidate_targets = [
                     max(1, rem_lo - 2),
@@ -2185,6 +2248,8 @@ async def run_decoupled_part_capture_group(
                             target_top=fill_target,
                             serial=ser,
                             display_id=valid_disp_id,
+                            current_top=last_fill_top,
+                            current_bottom=last_fill_bot,
                             lines_per_page=visible_visual_rows,
                             use_page_keys=True,
                             max_attempts=12,
@@ -2210,6 +2275,8 @@ async def run_decoupled_part_capture_group(
                             if (target_total_lines > 0 and fb_raw >= max(1, target_total_lines - 2))
                             else (fb_safe if fb_safe >= ft else fb_raw)
                         )
+                        if ft > 0 and fb_raw >= ft:
+                            last_fill_top, last_fill_bot = ft, fb_raw
                         if ft <= 0 or fb < ft:
                             continue
                         # Verify this frame ACTUALLY covers `rem_lo` (without creating a new sub-gap!)
@@ -2274,6 +2341,26 @@ async def run_decoupled_part_capture_group(
                                 viewport_hash=fill_vh,
                                 content_hash=fill_ch,
                             )
+                        state.orchestration_state["last_acquired_frame_id"] = fill_fid
+                        state.orchestration_state["active_cycle_progress"] = {
+                            "current_node": "verification_trigger",
+                            "completed_nodes": ["frame_acquire", "part_gutter_align", "part_wrap_align", "part_gap_backtrack", "arrow_down"],
+                            "last_progress_mono": time.monotonic(),
+                            "cycle_started_mono": now_vt_mono,
+                        }
+                        state.latest_telemetry["current_page"] = fill_pg
+                        state.latest_telemetry["current_top_line"] = ft
+                        state.latest_telemetry["current_bottom_line"] = fb
+                        try:
+                            await state.ws_manager.broadcast({
+                                "type": "new_frame",
+                                "frame": fill_rec,
+                                "data": fill_rec,
+                                "alignment": state.latest_alignment_status,
+                                "telemetry": state.latest_telemetry,
+                            })
+                        except Exception:
+                            pass
                         actions_log.append(
                             f"[G3 Verify Gate] Surgical gap-fill closed L{max(ft, rem_lo)}..L{min(fb, g_hi)} via L{ft}..L{fb} ✔"
                         )

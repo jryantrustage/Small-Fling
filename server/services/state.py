@@ -4529,6 +4529,48 @@ def reconcile_eof_total_lines_and_complete_project(
     }
 
 
+def _compute_uncovered_frame_gaps(
+    frames_iter: Any,
+    end_line: int,
+) -> Tuple[int, int, List[List[int]]]:
+    """
+    Fast O(N log N) interval-merge check returning `(gap_count, missing_lines_count, gap_ranges)`
+    across `1..end_line` for a collection of frame dicts. Never allocates per-line sets on 100k-line files.
+    """
+    end_ln = int(end_line or 0)
+    if end_ln <= 0:
+        return 0, 0, []
+    intervals: List[Tuple[int, int]] = []
+    for f in frames_iter or ():
+        if not isinstance(f, dict):
+            continue
+        tl = int(f.get("top_line") or 0)
+        bl = int(f.get("bottom_line") or f.get("safe_bottom_line") or tl or 0)
+        if tl > 0 and bl >= tl:
+            lo = max(1, tl)
+            hi = min(end_ln, bl)
+            if lo <= hi:
+                intervals.append((lo, hi))
+    if not intervals:
+        return 1, end_ln, [[1, end_ln]]
+    intervals.sort()
+    gaps: List[List[int]] = []
+    missing_cnt = 0
+    cursor = 1
+    for lo, hi in intervals:
+        if lo > cursor:
+            gaps.append([cursor, lo - 1])
+            missing_cnt += lo - cursor
+        if hi + 1 > cursor:
+            cursor = hi + 1
+            if cursor > end_ln:
+                break
+    if cursor <= end_ln:
+        gaps.append([cursor, end_ln])
+        missing_cnt += end_ln - cursor + 1
+    return len(gaps), missing_cnt, gaps
+
+
 def get_loop_diagnosis() -> Dict[str, Any]:
     """
     Computes a structured diagnostic snapshot explaining the current state of the markdown replication loop,
@@ -4585,12 +4627,27 @@ def get_loop_diagnosis() -> Dict[str, Any]:
         offline_detected=offline_det,
         tail_text=tail_txt,
     )
-    proj_status_completed = (proj_status_raw == "completed") and (target_lines <= 0 or frontier_line >= target_lines - 4 or is_eof)
+    # Check actual 1..EOF frame coverage so projects with open internal capture gaps are NEVER
+    # falsely reported as "100% COMPLETED" just because frontier_line reached EOF!
+    gap_check_end = max(1, (target_lines - (4 if offline_det else 0)) if target_lines > 0 else frontier_line)
+    uncovered_gap_count, uncovered_missing_lines, uncovered_gap_ranges = (
+        _compute_uncovered_frame_gaps(captured_frames.values(), gap_check_end)
+        if (captured_frames and gap_check_end > 0)
+        else (0, 0, [])
+    )
+    has_uncovered_frame_gaps = bool(uncovered_gap_count > 0 and len(document_lines) == 0)
+
+    proj_status_completed = (
+        (proj_status_raw == "completed")
+        and (target_lines <= 0 or frontier_line >= target_lines - 4 or is_eof)
+        and not has_uncovered_frame_gaps
+    )
     trace_matches_proj = project_diagnostics_trace.get("project_id") in (None, proj.get("id"))
     explicitly_completed = bool(
         proj_status_completed
         or (
-            trace_matches_proj
+            not has_uncovered_frame_gaps
+            and trace_matches_proj
             and (
                 project_diagnostics_trace.get("is_completed")
                 or orchestration_state.get("eof_reached")
@@ -4602,10 +4659,18 @@ def get_loop_diagnosis() -> Dict[str, Any]:
             )
         )
     )
-    is_complete = bool(explicitly_completed or (target_lines > 0 and (frontier_line >= target_lines or is_eof)))
+    is_complete = bool(
+        not has_uncovered_frame_gaps
+        and (explicitly_completed or (target_lines > 0 and (frontier_line >= target_lines or is_eof)))
+    )
     if is_complete and frontier_line > 0 and (target_lines <= 0 or frontier_line >= target_lines - 4) and target_lines != frontier_line:
         target_lines = frontier_line
-    pct = 100.0 if is_complete else (round(min(100.0, (frontier_line / max(1, target_lines)) * 100.0), 1) if target_lines > 0 else 0.0)
+    if is_complete:
+        pct = 100.0
+    elif has_uncovered_frame_gaps and gap_check_end > 0:
+        pct = round(min(99.9, max(0.0, ((gap_check_end - uncovered_missing_lines) / float(gap_check_end)) * 100.0)), 1)
+    else:
+        pct = round(min(100.0, (frontier_line / max(1, target_lines)) * 100.0), 1) if target_lines > 0 else 0.0
 
     sorted_f = sorted(
         captured_frames.values(),
@@ -4715,6 +4780,18 @@ def get_loop_diagnosis() -> Dict[str, Any]:
                 mono_age = time.monotonic() - float(last_pm)
                 if mono_age >= 0.0:
                     activity_ages.append(mono_age)
+        # Never trigger a false stall right after resuming/restarting a loop from an older DB frame timestamp!
+        loop_start_mono = orchestration_state.get("loop_started_mono")
+        loop_start_pid = orchestration_state.get("loop_started_project_id")
+        active_proj_id = proj.get("id")
+        if (
+            isinstance(loop_start_mono, (int, float))
+            and loop_start_mono > 0
+            and (not loop_start_pid or not active_proj_id or str(loop_start_pid) == str(active_proj_id))
+        ):
+            loop_age = time.monotonic() - float(loop_start_mono)
+            if loop_age >= 0.0:
+                activity_ages.append(loop_age)
         if activity_ages:
             effective_stall_s = min(activity_ages)
             if effective_stall_s > RUNNING_LOOP_STALL_THRESHOLD_S:
@@ -4741,6 +4818,13 @@ def get_loop_diagnosis() -> Dict[str, Any]:
         recommended_action = (
             f"Loop appears stalled{node_suffix} with no new frames for {stall_fmt}. "
             f"Click Stop or Heal & Resume to recover at Line {next_expected_top:,}."
+        )
+    elif not is_running and not is_complete and has_uncovered_frame_gaps and frontier_line > 0:
+        root_cause_cat = "capture_gaps_pending"
+        recommended_action = (
+            f"Capture reached Ln {frontier_line:,} with {uncovered_gap_count} gap(s) "
+            f"({uncovered_missing_lines:,} missing lines, first: L{uncovered_gap_ranges[0][0]}–L{uncovered_gap_ranges[0][1]}). "
+            f"Click Resume to close remaining gaps before G4 OCR."
         )
     elif not is_running and not is_complete and frontier_line > 0:
         rsn_low = (last_stop_reason or "").lower()
@@ -4812,6 +4896,9 @@ def get_loop_diagnosis() -> Dict[str, Any]:
         "verified_lines_count": len(document_lines),
         "completion_percent": pct,
         "captured_frames_count": len(captured_frames),
+        "missing_gaps_count": uncovered_gap_count,
+        "missing_lines_count": uncovered_missing_lines,
+        "missing_gap_ranges": uncovered_gap_ranges[:20],
         "regressed_frames_count": len(regressed_frames),
         "last_frame_id": last_f.get("frame_id") if last_f else None,
         "last_frame_timestamp": last_ts_iso,

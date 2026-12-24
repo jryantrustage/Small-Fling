@@ -698,8 +698,8 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                     <button type="button" className="ui-icon-btn" onClick={handleUnlockPhone} title="Wake Phone Screen (Display #0) & Unlock Android OS Lockscreen using Phone PIN 1213 (Never 2992)" style={{ height: '22px', fontSize: '10px', color: 'var(--color-cyan)' }}>
                       Unlock Phone (1213)
                     </button>
-                    <button type="button" className="ui-icon-btn" onClick={handleTeamsPinQuickAuth} title={`Authenticate Microsoft Teams Passcode using configured Teams PIN (${devicePinInput || '1213'})`} style={{ height: '22px', fontSize: '10px', color: '#fbbf24' }}>
-                      Teams PIN ({devicePinInput || '1213'})
+                    <button type="button" className="ui-icon-btn" onClick={handleTeamsPinQuickAuth} title={`Authenticate Microsoft Teams Passcode using configured Teams PIN (${devicePinInput || '2992'})`} style={{ height: '22px', fontSize: '10px', color: '#fbbf24' }}>
+                      Teams PIN ({devicePinInput || '2992'})
                     </button>
                   </div>
 

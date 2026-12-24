@@ -60,16 +60,31 @@ def isolated_db_env(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DB_PATH", test_db)
     monkeypatch.setattr(state, "FRAMES_DIR", frames_dir)
     db.init_db()
+    orig_running = state.capture_loop_running
+    orig_orch = dict(state.orchestration_state)
     state.captured_frames.clear()
     state.document_lines.clear()
     state.orchestration_state["offline_overlay_detected"] = False
     state.orchestration_state["character_tracking_mode"] = False
     state.orchestration_state["character_tracking_line"] = 0
+    state.orchestration_state["loop_started_mono"] = None
+    state.orchestration_state["loop_started_project_id"] = None
+    state.orchestration_state["active_cycle_progress"] = None
     state.capture_loop_running = True
     state.refresh_dag_state_from_catalog()
     yield tmp_path
     state.captured_frames.clear()
     state.document_lines.clear()
+    state.capture_loop_running = orig_running
+    state.orchestration_state.clear()
+    state.orchestration_state.update(orig_orch)
+    state.dag_state["current_active_node"] = None
+    for _n_obj in (state.dag_state.get("nodes") or {}).values():
+        if isinstance(_n_obj, dict):
+            _n_obj["is_active"] = False
+            if _n_obj.get("status") == "active":
+                _n_obj["status"] = "idle"
+    state.refresh_dag_state_from_catalog()
     db.close_all_connections()
 
 
@@ -680,4 +695,107 @@ def test_real_lifeproductconfig_caret_row_zero_false_wrap():
         assert pr["bottom_wrapped_extra_rows"] == 0, f"False bottom wrap on {p.name}: {pr}"
         assert pr["wrapped_rows_count"] == 0, f"False wrap row on {p.name}: {pr}"
         assert pr["next_top_visual_row_idx"] == 22
+
+
+def test_loop_diagnosis_never_false_stalls_on_resume_and_never_false_completes_with_open_gaps(isolated_db_env):
+    import time as _t
+    from datetime import datetime, timedelta
+
+    proj = db.create_project("LifeProductGapDiag", description="Part 1 of 6", target_total_lines=20151)
+    pid = proj["id"]
+    db.activate_project(pid)
+    state.latest_telemetry["target_total_lines"] = 20151
+
+    six_min_ago = (datetime.now() - timedelta(minutes=6)).isoformat()
+    f1 = {"frame_id": "f_1_1000", "project_id": pid, "top_line": 1, "bottom_line": 1000, "page_index": 1, "created_at": six_min_ago}
+    f2 = {"frame_id": "f_1050_20150", "project_id": pid, "top_line": 1050, "bottom_line": 20150, "page_index": 2, "created_at": six_min_ago}
+    state.captured_frames.clear()
+    state.captured_frames[f1["frame_id"]] = f1
+    state.captured_frames[f2["frame_id"]] = f2
+    state.document_lines.clear()
+    state.orchestration_state["offline_overlay_detected"] = True
+
+    # Case A: Stopped with open internal gap L1001..L1049 -> MUST NOT claim 100% COMPLETED!
+    state.capture_loop_running = False
+    state.orchestration_state["loop_started_mono"] = None
+    state.orchestration_state["active_cycle_progress"] = None
+    diag_stopped = state.get_loop_diagnosis()
+    assert diag_stopped["is_complete"] is False
+    assert diag_stopped["status"] != "COMPLETED"
+    assert diag_stopped["can_resume"] is True
+    assert diag_stopped["missing_gaps_count"] == 1
+    assert diag_stopped["missing_lines_count"] == 49
+    assert diag_stopped["root_cause_category"] == "capture_gaps_pending"
+    assert diag_stopped["completion_percent"] < 100.0
+
+    # Case B: Immediately after Resume (`loop_started_mono = now - 5s`) with 6-min-old last frame
+    # -> MUST NOT scream false `5m 34s stall on 'frame_acquire'`!
+    state.capture_loop_running = True
+    state.orchestration_state["loop_started_mono"] = _t.monotonic() - 5.0
+    state.orchestration_state["loop_started_project_id"] = pid
+    state.dag_state["current_active_node"] = "verification_trigger"
+    state.dag_state.setdefault("nodes", {}).setdefault("verification_trigger", {}).update({
+        "status": "active",
+        "is_active": True,
+        "started_at_iso": datetime.now().isoformat(),
+    })
+    diag_resumed = state.get_loop_diagnosis()
+    assert diag_resumed["is_stalled"] is False
+    assert diag_resumed["status"] == "RUNNING"
+
+    # Case C: Close gap L1001..L1049 -> now 0 gaps and complete!
+    f_fill = {"frame_id": "f_fill", "project_id": pid, "top_line": 1001, "bottom_line": 1049, "page_index": 3, "created_at": datetime.now().isoformat()}
+    state.captured_frames[f_fill["frame_id"]] = f_fill
+    state.capture_loop_running = False
+    state.dag_state["current_active_node"] = None
+    state.dag_state["nodes"]["verification_trigger"]["is_active"] = False
+    state.dag_state["nodes"]["verification_trigger"]["status"] = "completed"
+    diag_done = state.get_loop_diagnosis()
+    assert diag_done["missing_gaps_count"] == 0
+    assert diag_done["is_complete"] is True
+    assert diag_done["completion_percent"] == 100.0
+
+
+def test_navigate_to_target_top_line_uses_fast_gutter_probe_on_desktop_frames(isolated_db_env):
+    from services import adb_service
+
+    png_1024 = _make_distinct_dark_png(55)
+    fast_probe_calls = {"n": 0}
+
+    def fake_fast_probe(img_or_path, *args, **kwargs):
+        fast_probe_calls["n"] += 1
+        return {
+            "ok": True,
+            "top_line": 7026,
+            "safe_bottom_line": 7047,
+            "bottom_line": 7049,
+            "gutter_map": [(308.0 + i * 27.0, 7026 + i) for i in range(22)],
+            "pitch_y": 27.0,
+            "top_row_y": 308.0,
+        }
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(adb_service, "get_active_adb_serial", new=AsyncMock(return_value="pixel8_live_serial")))
+        stack.enter_context(patch.object(adb_service, "detect_external_display_id", new=AsyncMock(return_value=2)))
+        stack.enter_context(patch.object(adb_service, "fetch_current_display_dpi_factor", new=AsyncMock(return_value=(1.0, 220))))
+        stack.enter_context(patch.object(adb_service, "dismiss_keyboard", new=AsyncMock()))
+        stack.enter_context(patch.object(adb_service, "capture_external_screenshot", new=AsyncMock(return_value=png_1024)))
+        stack.enter_context(patch.object(adb_service, "resolve_and_dismiss_mini_modals", new=AsyncMock(return_value={"detected": False})))
+        stack.enter_context(patch("services.map_ocr_engine.probe_map_gutter_bounds_fast", side_effect=fake_fast_probe))
+        nav_res = asyncio.run(
+            adb_service.navigate_to_target_top_line(
+                target_top=7026,
+                serial="pixel8_live_serial",
+                display_id=2,
+                current_top=7000,
+                current_bottom=7022,
+                max_attempts=3,
+                caller_node="verification_trigger",
+            )
+        )
+
+    assert fast_probe_calls["n"] >= 1
+    assert nav_res["reached"] is True
+    assert nav_res["actual_top"] == 7026
+
 

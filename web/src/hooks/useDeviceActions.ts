@@ -37,10 +37,10 @@ export function useDeviceActions(p: UseDeviceActionsParams) {
   const [pairStatusMsg, setPairStatusMsg] = useState('');
   const [isClosingKeyboard, setIsClosingKeyboard] = useState(false);
 
-  // Security / PIN state
+  // Security / PIN state (Teams Passcode default is strictly 2992, NEVER Phone Unlock PIN 1213)
   const [autoEnterPin, setAutoEnterPin] = useState(false);
-  const [savedDevicePin, setSavedDevicePin] = useState('1213');
-  const [devicePinInput, setDevicePinInput] = useState('1213');
+  const [savedDevicePin, setSavedDevicePin] = useState('2992');
+  const [devicePinInput, setDevicePinInput] = useState('2992');
   const isPinDirtyRef = useRef<boolean>(false);
   const [showPinPassword, setShowPinPassword] = useState(false);
   const [isSavingPin, setIsSavingPin] = useState(false);

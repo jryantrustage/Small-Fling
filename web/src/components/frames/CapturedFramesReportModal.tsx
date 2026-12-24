@@ -52,11 +52,38 @@ export const CapturedFramesReportModal: React.FC<CapturedFramesReportModalProps>
     (a.top_line || 0) - (b.top_line || 0)
   );
 
-  // Compute gaps and overlaps
-  const frameBreakdown: any[] = [];
+  // Compute true uncovered gaps via merged interval coverage across ALL captured frames
+  // (so surgical gap-fill frames appended out of order never show false gaps!)
+  const coverageOrdered = [...frames]
+    .filter((f) => (f.top_line || 0) > 0 && (f.bottom_line || f.top_line || 0) >= (f.top_line || 0))
+    .sort((a, b) => (a.top_line || 0) - (b.top_line || 0) || (a.bottom_line || 0) - (b.bottom_line || 0));
+
   const detectedGaps: any[] = [];
+  let covMaxBot = 0;
+  let covPrevPage: number | null = null;
+  for (const cf of coverageOrdered) {
+    const tl = cf.top_line || 0;
+    const bl = cf.bottom_line || tl;
+    const pNum = cf.page_index || 0;
+    if (covMaxBot > 0 && tl > covMaxBot + 1) {
+      const gStart = covMaxBot + 1;
+      const gEnd = tl - 1;
+      detectedGaps.push({
+        prevPage: covPrevPage ?? '?',
+        page: pNum || '?',
+        fromLine: gStart,
+        toLine: gEnd,
+        count: gEnd - gStart + 1,
+      });
+    }
+    if (bl > covMaxBot) {
+      covMaxBot = bl;
+      covPrevPage = pNum || covPrevPage;
+    }
+  }
+
+  const frameBreakdown: any[] = [];
   let prevBottom: number | null = null;
-  let prevPage: number | null = null;
 
   sortedFrames.forEach((f, idx) => {
     const pNum = f.page_index || idx + 1;
@@ -64,16 +91,23 @@ export const CapturedFramesReportModal: React.FC<CapturedFramesReportModalProps>
     const bot = f.bottom_line || 0;
     const span = bot >= top && top > 0 ? bot - top + 1 : 0;
     const flags: string[] = [];
+    const isGapFill = String(f.model_used || '').toLowerCase().includes('gap-fill');
 
-    if (prevBottom !== null) {
+    if (isGapFill) {
+      flags.push('GAP-FILL ✔');
+    } else if (prevBottom !== null) {
       if (top === prevBottom + 1) {
         flags.push('CONTINUOUS');
       } else if (top > prevBottom + 1) {
-        const gStart = prevBottom + 1;
-        const gEnd = top - 1;
-        const count = gEnd - gStart + 1;
-        flags.push(`GAP (${count} lines)`);
-        detectedGaps.push({ prevPage, page: pNum, fromLine: gStart, toLine: gEnd, count });
+        const hasTrueGap = detectedGaps.some(
+          (g) => g.fromLine <= top - 1 && g.toLine >= prevBottom! + 1
+        );
+        if (hasTrueGap) {
+          const count = (top - 1) - (prevBottom + 1) + 1;
+          flags.push(`GAP (${count} lines)`);
+        } else {
+          flags.push('GAP CLOSED ✔');
+        }
       } else if (top <= prevBottom && top > 0) {
         const overlap = prevBottom - top + 1;
         flags.push(`OVERLAP (${overlap} lines)`);
@@ -95,7 +129,6 @@ export const CapturedFramesReportModal: React.FC<CapturedFramesReportModalProps>
     });
 
     prevBottom = bot;
-    prevPage = pNum;
   });
 
   const handleCopy = async () => {

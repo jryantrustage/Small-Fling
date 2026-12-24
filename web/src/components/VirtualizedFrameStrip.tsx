@@ -513,6 +513,50 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
     return () => window.clearTimeout(timer);
   }, [isActive, isCompactMode, isActivelyFastScrolling, totalCount, startIndex, endIndex, frames, apiBase]);
 
+  // Precompute merged covered line intervals across ALL frames so surgical gap-fill frames
+  // appended at the end NEVER display misleading "Gap: missing Ln" banners for lines already captured!
+  const mergedCoveredIntervals = useMemo<[number, number][]>(() => {
+    const raw: [number, number][] = [];
+    for (let i = 0; i < frames.length; i++) {
+      const tl = Number(frames[i]?.top_line || 0);
+      const bl = Number(frames[i]?.bottom_line || tl || 0);
+      if (tl > 0 && bl >= tl) {
+        raw.push([tl, bl]);
+      }
+    }
+    if (raw.length === 0) return [];
+    raw.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const merged: [number, number][] = [raw[0]];
+    for (let i = 1; i < raw.length; i++) {
+      const last = merged[merged.length - 1];
+      if (raw[i][0] <= last[1] + 1) {
+        if (raw[i][1] > last[1]) last[1] = raw[i][1];
+      } else {
+        merged.push([raw[i][0], raw[i][1]]);
+      }
+    }
+    return merged;
+  }, [frames]);
+
+  const findUncoveredRange = useCallback(
+    (lo: number, hi: number): [number, number] | null => {
+      if (lo > hi || mergedCoveredIntervals.length === 0) return lo <= hi ? [lo, hi] : null;
+      let cursor = lo;
+      for (let i = 0; i < mergedCoveredIntervals.length; i++) {
+        const [ivLo, ivHi] = mergedCoveredIntervals[i];
+        if (ivHi < cursor) continue;
+        if (ivLo > hi) break;
+        if (ivLo > cursor) {
+          return [cursor, Math.min(hi, ivLo - 1)];
+        }
+        cursor = ivHi + 1;
+        if (cursor > hi) return null;
+      }
+      return cursor <= hi ? [cursor, hi] : null;
+    },
+    [mergedCoveredIntervals]
+  );
+
   // Compute current indicator frame & line for floating badge and horizontal fader bar
   const indicatorInfo = useMemo(() => {
     if (totalCount === 0) {
@@ -905,10 +949,17 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
           >
             {visibleSlice.map(({ frame: f, index: idx }) => {
               const prevFrame = idx > 0 ? frames[idx - 1] : null;
-              const hasGap =
+              const isSurgicalGapFill = Boolean(
+                String(f.model_used || '').toLowerCase().includes('gap-fill')
+              );
+              const uncoveredGap =
+                !isSurgicalGapFill &&
                 prevFrame &&
                 prevFrame.bottom_line > 0 &&
-                f.top_line > prevFrame.bottom_line + 1;
+                f.top_line > prevFrame.bottom_line + 1
+                  ? findUncoveredRange(prevFrame.bottom_line + 1, f.top_line - 1)
+                  : null;
+              const hasGap = uncoveredGap !== null;
               const isSelected = selectedFrameIds.has(f.frame_id);
               const isVeryFirstFrame = idx === 0;
               const displayPageNum =
@@ -944,12 +995,26 @@ export const VirtualizedFrameStrip: React.FC<VirtualizedFrameStripProps> = ({
                     boxSizing: 'border-box',
                   }}
                 >
-                  {!isCompactMode && hasGap && prevFrame && (
+                  {!isCompactMode && hasGap && uncoveredGap && (
                     <div className="gap-alert-tag" style={{ padding: '1px 6px', fontSize: '9.5px' }}>
                       <AlertCircle size={10} />
                       <span>
-                        Gap: missing Ln {prevFrame.bottom_line + 1} → {f.top_line - 1}
+                        Gap: missing Ln {uncoveredGap[0]} → {uncoveredGap[1]}
                       </span>
+                    </div>
+                  )}
+                  {!isCompactMode && !hasGap && isSurgicalGapFill && (
+                    <div
+                      className="gap-alert-tag"
+                      style={{
+                        padding: '1px 6px',
+                        fontSize: '9.5px',
+                        background: 'rgba(16, 185, 129, 0.14)',
+                        borderColor: 'rgba(16, 185, 129, 0.4)',
+                        color: '#6ee7b7',
+                      }}
+                    >
+                      <span>Gap-Fill ✔ Ln {f.top_line}–{f.bottom_line}</span>
                     </div>
                   )}
                   <LazyFrameCard
