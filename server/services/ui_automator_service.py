@@ -706,7 +706,11 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
             low_clean = clean.lower()
             is_size_tok = bool(re.search(r"\b\d+(?:\.\d+)?\s*(?:kb|mb|b)\b", clean, re.IGNORECASE))
             is_items_tok = bool(re.search(r"\b\d+\s+items?\b", clean, re.IGNORECASE))
-            if "modified" in low_clean or "kb," in low_clean or "mb," in low_clean or is_items_tok or (is_size_tok and "," in clean):
+            is_date_author_tok = bool(
+                re.search(r"\bon\s*\d{1,2}/\d{1,2}/\d{2,4}\b", clean, re.IGNORECASE)
+                or re.search(r"modified\s*(?:by)?", low_clean)
+            )
+            if "modified" in low_clean or "kb," in low_clean or "mb," in low_clean or is_items_tok or (is_size_tok and "," in clean) or is_date_author_tok:
                 has_modified_by = True
                 cy_sub = (by1 + by2) / 2.0
                 kb_val = 0.0
@@ -733,10 +737,19 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                 "cy": (by1 + by2) / 2.0, "text": clean, "score": float(score)
             })
 
+        # Drop any orphaned subtitle fragment sitting on the same Y-band as a "Modified by / KB" subtitle row
+        if subtitle_rows_meta:
+            sub_ys = [sm["cy"] for sm in subtitle_rows_meta]
+            tokens = [
+                t for t in tokens
+                if (".md" in t["text"].lower() or ".markdown" in t["text"].lower())
+                or not any(abs(t["cy"] - sy) <= max(10.0, 12.0 * scale_y) for sy in sub_ys)
+            ]
+
         # Group tokens on the same horizontal row so split filenames (e.g. prefix + '_part3.md') are merged
         tokens.sort(key=lambda t: (t["cy"], t["x1"]))
         for tok in tokens:
-            if tok["y1"] < int(190 * scale_y) and tok["x1"] < int(900 * scale_x):
+            if tok["y1"] < int(215 * scale_y) and tok["x1"] < int(960 * scale_x):
                 if not tok["text"].lower().endswith(".md") and len(tok["text"]) >= 3 and "teams" not in tok["text"].lower():
                     folder_name = normalize_bundle_identifier_ocr(tok["text"])
                 continue
@@ -744,7 +757,7 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
                 placed = False
                 for r_group in raw_rows:
                     avg_cy = sum(item["cy"] for item in r_group) / len(r_group)
-                    if abs(tok["cy"] - avg_cy) <= max(14.0, 18.0 * scale_y):
+                    if abs(tok["cy"] - avg_cy) <= max(12.0, 15.0 * scale_y):
                         r_group.append(tok)
                         placed = True
                         break
@@ -759,6 +772,10 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
             (t["text"] if idx == 0 or t["text"].startswith("_") or r_group[idx - 1]["text"].endswith("_") else f"_{t['text']}")
             for idx, t in enumerate(r_group)
         )
+        # Strip any trailing OCR subtitle/author garbage that bled past `.md` / `.markdown`
+        m_md_clean = re.search(r"^(.+?\.(?:markdown|md))\b", merged_txt, re.IGNORECASE)
+        if m_md_clean:
+            merged_txt = m_md_clean.group(1)
         merged_txt = normalize_bundle_identifier_ocr(merged_txt)
         bx1 = min(t["x1"] for t in r_group)
         by1 = min(t["y1"] for t in r_group)
@@ -766,9 +783,9 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
         by2 = max(t["y2"] for t in r_group)
         bw, bh = bx2 - bx1, by2 - by1
         cx, cy = (bx1 + bx2) // 2, (by1 + by2) // 2
-        # Real Teams / OneDrive folder file rows are always left-aligned (x1 <= ~28% of screen width)
-        # and never markdown headings starting with '#'.
-        if bx1 > int(w * 0.28) or merged_txt.lstrip().startswith("#"):
+        # Real Teams / OneDrive folder file rows are left-aligned inside maximized OR centered desktop windows
+        # (up to ~48% of screen width) and never markdown headings starting with '#'.
+        if bx1 > int(w * 0.48) or merged_txt.lstrip().startswith("#"):
             continue
         matched_kb = 0.0
         for sub_cy, sub_kb in subtitle_sizes:
@@ -790,13 +807,18 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
             avg_score = sum(t["score"] for t in r_group) / len(r_group)
             mp = parse_multipart_markdown_filename(merged_txt)
             is_map_row = bool(mp.get("is_map_file") or is_markdown_map_filename(mp.get("file_name") or merged_txt))
+            raw_clean_fn = mp.get("file_name") or merged_txt
+            clean_bp = mp.get("base_prefix") or ""
+            if not clean_bp or clean_bp.lower().endswith((".md", ".markdown")):
+                clean_bp = re.sub(r"(?:_map)?\.(?:markdown|md)$", "", raw_clean_fn, flags=re.IGNORECASE).strip(" _-.")
+            clean_parent = mp.get("parent_bundle_name") or clean_bp
             files.append({
-                "file_name": mp.get("file_name") or merged_txt,
+                "file_name": raw_clean_fn,
                 "raw_text": merged_txt,
                 "is_map_file": is_map_row,
                 "is_multipart": False if is_map_row else bool(mp.get("is_multipart")),
-                "base_prefix": mp.get("base_prefix") or "",
-                "parent_bundle_name": mp.get("parent_bundle_name") or "",
+                "base_prefix": clean_bp,
+                "parent_bundle_name": clean_parent,
                 "tech_stack_folder": mp.get("tech_stack_folder") or "",
                 "part_number": None if is_map_row else mp.get("part_number"),
                 "part_size_kb": matched_kb,
@@ -951,9 +973,14 @@ def scan_folder_markdown_files_cv(img: np.ndarray) -> Dict[str, Any]:
     detected_tech_stack = ""
     parent_bundle_name = ""
     if canonical_prefix:
+        folder_is_stack = bool(
+            folder_name
+            and is_likely_tech_stack_folder_name(folder_name)
+            and normalize_folder_match_key(folder_name) != normalize_folder_match_key(canonical_prefix)
+        )
         sp_can = split_bundle_and_tech_stack(
             canonical_prefix,
-            known_tech_stack=folder_name if (folder_name and normalize_folder_match_key(folder_name) != normalize_folder_match_key(canonical_prefix)) else None,
+            known_tech_stack=folder_name if folder_is_stack else None,
         )
         detected_tech_stack = sp_can.get("tech_stack_folder") or ""
         parent_bundle_name = sp_can.get("parent_bundle_name") or canonical_prefix
@@ -3715,6 +3742,7 @@ async def predetermine_bundle_from_folder_screenshot(
     disp_id: Optional[int] = None,
     reopen_current_file: Optional[bool] = None,
     inspect_part_contents: bool = True,
+    strict_new_project: bool = False,
 ) -> Dict[str, Any]:
     """
     [Bundle Detect] Phase wrapper that sets `state.bundle_detect_running = True` so passive
@@ -3734,6 +3762,7 @@ async def predetermine_bundle_from_folder_screenshot(
             disp_id=disp_id,
             reopen_current_file=reopen_current_file,
             inspect_part_contents=inspect_part_contents,
+            strict_new_project=strict_new_project,
         )
     finally:
         state.bundle_detect_running = prev_running
@@ -3748,6 +3777,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
     disp_id: Optional[int] = None,
     reopen_current_file: Optional[bool] = None,
     inspect_part_contents: bool = True,
+    strict_new_project: bool = False,
 ) -> Dict[str, Any]:
     """
     [Bundle & Map Detect] Phase:
@@ -3894,7 +3924,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             exit_res = await exit_markdown_to_folder_list(serial=ser, display_id=disp_id)
             actions.extend(exit_res.get("actions", []))
             folder_scan = exit_res.get("folder_scan", {})
-            if not folder_scan.get("is_folder_view") and not folder_scan.get("files"):
+            if not folder_scan.get("is_folder_view") and not folder_scan.get("files") and not strict_new_project:
                 active_proj_nav = db.get_active_project() or {}
                 nav_bundle = (
                     mp_open.get("parent_bundle_name")
@@ -3997,7 +4027,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
     bundle_totals: Dict[str, Any] = {}
 
     if predetermined_parts:
-        active_proj = db.get_active_project() or {}
+        active_proj = {} if strict_new_project else (db.get_active_project() or {})
         eff_tot = int(total_parts or len(predetermined_parts) or 1)
         eff_prefix = base_prefix or folder_scan.get("folder_name") or active_proj.get("bundle_name") or active_proj.get("name") or "Bundle"
         clean_bundle_slug = re.sub(r"[^a-z0-9]+", "_", str(eff_prefix).lower()).strip("_") or "bundle"
@@ -4188,30 +4218,34 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             ),
         })
 
-        # Activate the target uncompleted part project in SQLite and persist known folder metadata
-        try:
-            act_res = await state.activate_or_create_bundle_part_project(
-                part_number=part_to_open,
-                file_name=target_fn,
-                bundle_id=bundle_id,
-                bundle_name=eff_prefix,
-                total_parts=eff_tot,
-                broadcast=True,
-                tech_stack_folder=str(target_entry.get("tech_stack_folder") or "") or None,
-                stack_part_number=int(target_entry.get("stack_part_number") or 0) or None,
-                stack_total_parts=int(target_entry.get("stack_total_parts") or 0) or None,
-            )
-            act_pid = (act_res or {}).get("project_id") or ((act_res or {}).get("project") or {}).get("id") or state.get_current_project_id()
-            if act_pid:
-                db.update_project_part_header_details(act_pid, target_entry, update_target_lines=True)
-            exp_md_ln = int(target_entry.get("expected_markdown_lines") or target_entry.get("declared_lines") or 0)
-            if exp_md_ln > 0:
-                state.latest_telemetry["target_total_lines"] = exp_md_ln
-            state.update_bundle_metadata_driver_in_trace(bundle_totals, persist=False)
-            state.update_part_metadata_driver_in_trace(target_entry, persist=True)
-            state.refresh_codescan_hierarchy_telemetry(project_id=act_pid)
-        except Exception as db_sync_err:
-            print(f"[predetermine_bundle_from_folder_screenshot] DB bundle metadata sync warning: {db_sync_err}")
+        # Activate the target uncompleted part project in SQLite and persist known folder metadata.
+        # When `strict_new_project=True` AND a `_map.md` file was discovered AND we're about to run Node 0b
+        # (`reopen_editor=False`), defer SQLite project creation until Node 0b parses the authoritative `_map.md` JSON!
+        defer_db_to_map_json = bool(strict_new_project and discovered_map_file and not reopen_editor)
+        if not defer_db_to_map_json:
+            try:
+                act_res = await state.activate_or_create_bundle_part_project(
+                    part_number=part_to_open,
+                    file_name=target_fn,
+                    bundle_id=bundle_id,
+                    bundle_name=eff_prefix,
+                    total_parts=eff_tot,
+                    broadcast=True,
+                    tech_stack_folder=str(target_entry.get("tech_stack_folder") or "") or None,
+                    stack_part_number=int(target_entry.get("stack_part_number") or 0) or None,
+                    stack_total_parts=int(target_entry.get("stack_total_parts") or 0) or None,
+                )
+                act_pid = (act_res or {}).get("project_id") or ((act_res or {}).get("project") or {}).get("id") or state.get_current_project_id()
+                if act_pid:
+                    db.update_project_part_header_details(act_pid, target_entry, update_target_lines=True)
+                exp_md_ln = int(target_entry.get("expected_markdown_lines") or target_entry.get("declared_lines") or 0)
+                if exp_md_ln > 0:
+                    state.latest_telemetry["target_total_lines"] = exp_md_ln
+                state.update_bundle_metadata_driver_in_trace(bundle_totals, persist=False)
+                state.update_part_metadata_driver_in_trace(target_entry, persist=True)
+                state.refresh_codescan_hierarchy_telemetry(project_id=act_pid)
+            except Exception as db_sync_err:
+                print(f"[predetermine_bundle_from_folder_screenshot] DB bundle metadata sync warning: {db_sync_err}")
 
         if reopen_editor:
             if multi_stack_folders or target_entry.get("tech_stack_folder"):

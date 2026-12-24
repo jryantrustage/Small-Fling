@@ -581,6 +581,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   };
 
   const [isResumingLoop, setIsResumingLoop] = useState<boolean>(false);
+  const [isAbortingScan, setIsAbortingScan] = useState<boolean>(false);
 
   const handleResumeLoopFromBanner = async (healFirst = false) => {
     setIsResumingLoop(true);
@@ -608,6 +609,28 @@ export const FlowDag: React.FC<FlowDagProps> = ({
       onRefresh?.();
     } catch {} finally {
       setIsResumingLoop(false);
+    }
+  };
+
+  const handleAbortScanFromBanner = async (detachProject: boolean = true) => {
+    setIsAbortingScan(true);
+    try {
+      await fetch(`${apiBase}/api/dag/abort-scan`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          detach_project: detachProject,
+          reason: 'Scan aborted by user from Loop Halted banner',
+        }),
+      });
+      setRunningNodeId(null);
+      setRunningPhase(null);
+      await fetchDagStatus();
+      onRefresh?.();
+    } catch (e) {
+      console.error('[FlowDag] Failed to abort scan:', e);
+    } finally {
+      setIsAbortingScan(false);
     }
   };
 
@@ -659,6 +682,7 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   );
   const showAttentionBanner = Boolean(
     loopDiag &&
+      loopDiag.status !== 'ABORTED' &&
       (isLoopStalled ||
         (!isProjectCompleted &&
           !loopDiag.loop_running &&
@@ -1879,6 +1903,24 @@ export const FlowDag: React.FC<FlowDagProps> = ({
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-outline"
+              onClick={() => void handleAbortScanFromBanner(true)}
+              disabled={isAbortingScan}
+              data-testid="abort-scan-banner-btn"
+              style={{
+                padding: '4px 9px',
+                fontSize: '11px',
+                borderColor: 'rgba(239, 68, 68, 0.65)',
+                background: 'rgba(239, 68, 68, 0.16)',
+                color: '#fca5a5',
+              }}
+              title="Abort this halted scan and detach cleanly without modifying or deleting saved frames (safe to click + New afterward)"
+            >
+              <Square size={10} fill="currentColor" />
+              <span>{isAbortingScan ? 'Aborting...' : 'Abort Scan'}</span>
+            </button>
             <button
               type="button"
               className="btn btn-sm btn-outline"

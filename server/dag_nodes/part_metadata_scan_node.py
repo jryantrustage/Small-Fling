@@ -136,12 +136,14 @@ class PartMetadataScanNode(BaseDagNode):
             or ((mp_state.get("map_file") or {}).get("file_name") if isinstance(mp_state.get("map_file"), dict) else "")
             or ""
         )
+        strict_new_project = bool(payload.get("strict_new_project", False))
+        protected_pids = {str(pid) for pid in (payload.get("protected_project_ids") or []) if pid}
         bundle_name = str(
             payload.get("bundle_name")
             or mp_state.get("base_prefix")
             or mp_state.get("folder_name")
             or _derive_bundle_from_map_fn(first_explicit_map_fn)
-            or (db.get_active_project() or {}).get("bundle_name")
+            or ("" if strict_new_project else (db.get_active_project() or {}).get("bundle_name") or "")
             or "Bundle"
         )
         bundle_slug = re.sub(r"[^a-z0-9]+", "_", bundle_name.lower()).strip("_") or "bundle"
@@ -976,6 +978,14 @@ class PartMetadataScanNode(BaseDagNode):
             except Exception:
                 audit_report = None
 
+            # Derive canonical bundle identity from parsed `_map.md` JSON contents when present (e.g. prompts_map.md -> projectName)
+            json_proj_name = str(merged_map.get("project_name") or "").strip()
+            if json_proj_name and (bundle_name.lower() in ("", "bundle") or strict_new_project):
+                if not primary_map_file_name or _map_matches_bundle_identity(primary_map_file_name, f"bundle_{re.sub(r'[^a-z0-9]+', '_', json_proj_name.lower()).strip('_')}", json_proj_name):
+                    bundle_name = json_proj_name
+                    bundle_slug = re.sub(r"[^a-z0-9]+", "_", bundle_name.lower()).strip("_") or "bundle"
+                    bundle_id = f"bundle_{bundle_slug}"
+
             _check_not_cancelled_or_deleted(primary_map_file_name)
             if primary_map_file_name and not _map_matches_bundle_identity(primary_map_file_name, bundle_id, bundle_name):
                 raise asyncio.CancelledError(
@@ -1106,6 +1116,13 @@ class PartMetadataScanNode(BaseDagNode):
                         or ((part_proj_res or {}).get("project") or {}).get("id")
                         or ""
                     )
+                    if strict_new_project and part_pid and part_pid in protected_pids:
+                        # Extra safety: if protected project belongs to a different bundle, refuse to overwrite it!
+                        prot_proj = db.get_project(part_pid) or {}
+                        prot_ref = prot_proj.get("bundle_id") or prot_proj.get("bundle_name") or prot_proj.get("name") or ""
+                        if prot_ref and not state._identifiers_match_same_bundle(prot_ref, bundle_name or bundle_id):
+                            actions_log.append(f"[Bundle Map] Blocked write to protected unrelated project '{part_pid}'")
+                            continue
                     pt_item["project_id"] = part_pid
                     if part_pid:
                         db.update_project_part_header_details(part_pid, pt_item, update_target_lines=True)

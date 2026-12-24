@@ -1932,6 +1932,141 @@ async def stop_all_dag_groups(
     }
 
 
+async def abort_active_scan(
+    *,
+    detach_project: bool = False,
+    reason: str = "Scan aborted by user",
+    wait_timeout_s: float = 2.5,
+) -> Dict[str, Any]:
+    """
+    Cleanly aborts ANY running or halted/paused scan for the current session:
+      1. Stops all running DAG groups, loops, P0 scans, full pipelines, and rescans.
+      2. Clears halted/manual-attention/error banners (`scan_aborted = True`, `halt_reason = None`)
+         and resets active/error/warning DAG nodes & groups to idle WITHOUT corrupting or deleting
+         any existing project's frames/lines/map in SQLite.
+      3. When `detach_project=True`, detaches this session from the previous active project
+         (so `+ New` runs in strict isolation and cannot accidentally touch or overwrite it).
+    """
+    sess = _cur_session()
+    prev_active_id = sess.active_project_id or state.get_current_project_id()
+
+    stop_res = await stop_all_dag_groups(reason=reason, wait_timeout_s=wait_timeout_s)
+
+    # Clear halt / attention / error state cleanly
+    state.orchestration_state["manual_attention_required"] = False
+    state.orchestration_state["halt_reason"] = None
+    state.orchestration_state["scan_aborted"] = True
+    state.orchestration_state["status"] = "IDLE"
+    state.orchestration_state["active_step"] = "START_READY"
+    if hasattr(state.project_diagnostics_trace, "__setitem__"):
+        state.project_diagnostics_trace["last_stop_reason"] = None
+        state.project_diagnostics_trace["current_status"] = "IDLE"
+    state.headless_telemetry_session["is_active"] = False
+    state.headless_telemetry_session["status"] = "IDLE"
+    state.headless_telemetry_session["finish_status_message"] = ""
+
+    # Reset any active, error, warning, or aborted nodes & groups to clean idle
+    for node_data in state.dag_state.get("nodes", {}).values():
+        if isinstance(node_data, dict) and (
+            node_data.get("is_active")
+            or node_data.get("status") in ("active", "running", "error", "warning", "aborted", "paused")
+        ):
+            node_data.update({"status": "idle", "is_active": False, "error": None})
+    for grp_data in state.dag_state.get("groups", {}).values():
+        if isinstance(grp_data, dict) and (
+            grp_data.get("status") in ("active", "running", "error", "warning", "aborted", "paused")
+            or grp_data.get("progress")
+        ):
+            grp_data.update({"status": "idle", "progress": None})
+    state.dag_state["current_active_node"] = None
+    state.dag_state["current_active_group"] = None
+
+    state.reset_multipart_and_codescan_state(
+        preserve_auto_chain=True,
+        clear_alignment_filename=False,
+        remove_manifest_png=False,
+        persist_trace=False,
+    )
+
+    if detach_project:
+        sess.detached = True
+        sess.active_project_id = None
+        state.captured_frames.clear()
+        state.document_lines.clear()
+        state.recapture_queue.clear()
+        state.latest_telemetry.update({
+            "target_total_lines": 0,
+            "current_top_line": 0,
+            "current_bottom_line": 0,
+            "current_page": 0,
+            "is_pacing": False,
+            "phase": "IDLE",
+            "status_message": reason,
+        })
+        from services.session_manager import session_manager
+        session_manager._persist_session_metadata(sess)
+    else:
+        state.latest_telemetry["is_pacing"] = False
+        state.latest_telemetry["phase"] = "IDLE"
+        state.latest_telemetry["status_message"] = reason
+
+    diag = state.get_loop_diagnosis()
+    all_projects = db.get_projects()
+    active_proj_now = db.get_active_project()
+
+    try:
+        await state.ws_manager.broadcast({
+            "type": "scan_aborted",
+            "reason": reason,
+            "detached": bool(detach_project),
+            "previous_project_id": prev_active_id,
+            "active_project": active_proj_now,
+            "projects": all_projects,
+            "dag": state.dag_state,
+            "telemetry": state.latest_telemetry,
+            "diagnosis": diag,
+            "multipart_state": state.multipart_bundle_state,
+        })
+        if detach_project:
+            await state.ws_manager.broadcast({
+                "type": "project_switched",
+                "project": None,
+                "projects": all_projects,
+                "dag": state.dag_state,
+                "telemetry": state.latest_telemetry,
+                "diagnosis": diag,
+                "multipart_state": state.multipart_bundle_state,
+            })
+            await state.ws_manager.broadcast({
+                "type": "frames_purged",
+                "frames": [],
+            })
+            await state.ws_manager.broadcast({
+                "type": "document_updated",
+                "data": {"total_lines": 0, "issue_count": 0, "min_line": 0, "max_line": 0, "lines": []},
+            })
+    except Exception:
+        pass
+    await _broadcast_sessions_snapshot()
+
+    return {
+        "status": "aborted",
+        "reason": reason,
+        "detached": bool(detach_project),
+        "previous_project_id": prev_active_id,
+        "active_project": active_proj_now,
+        "projects": all_projects,
+        "diagnosis": diag,
+        "dag": state.dag_state,
+        "telemetry": state.latest_telemetry,
+        "multipart_state": state.multipart_bundle_state,
+        "stop_result": stop_res,
+        "running_groups": [],
+        "running_group_codes": [],
+        "is_any_dag_running": False,
+    }
+
+
 def _reset_active_dag_runtime_nodes_to_idle(reset_all_nodes: bool = False) -> None:
     """Clears active/running DAG nodes and groups back to idle when background processes are stopped."""
     for node_data in state.dag_state.get("nodes", {}).values():
@@ -2501,6 +2636,11 @@ async def _execute_auto_new_project_full_pipeline_body(
         p0_payload = dict(payload)
         p0_payload["reopen_target_part"] = False
         p0_payload["inspect_part_contents"] = True
+        strict_new = bool(payload.get("strict_new_project", False))
+        protected_pids = {str(pid) for pid in (payload.get("protected_project_ids") or []) if pid}
+        p0_payload["strict_new_project"] = strict_new
+        if protected_pids:
+            p0_payload["protected_project_ids"] = list(protected_pids)
         p0_res = await execute_dag_group_markdown_file_change(
             serial=active_serial,
             display_id=disp_id,
@@ -2573,6 +2713,7 @@ async def _execute_auto_new_project_full_pipeline_body(
         active_matches = bool(
             active_proj
             and expected_ref
+            and (not strict_new or str(active_proj.get("id") or "") not in protected_pids)
             and state._identifiers_match_same_bundle(
                 expected_ref,
                 active_proj.get("bundle_name")
@@ -2582,13 +2723,13 @@ async def _execute_auto_new_project_full_pipeline_body(
             )
         )
         if not active_proj or not active_matches:
-            # Single-file markdown fallback (no `_map.md` & no `_part#.md`): auto-create & activate without prompting
+            # Auto-create & activate a clean project strictly from the newly detected _map.md / file
             fallback_fn = detected_file_name or (
                 f"{detected_bundle_name}.md"
                 if detected_bundle_name and not detected_bundle_name.lower().endswith(".md")
                 else detected_bundle_name
             )
-            fallback_bundle = detected_bundle_name or re.sub(r"\.(md|markdown)$", "", fallback_fn, flags=re.IGNORECASE)
+            fallback_bundle = detected_bundle_name or re.sub(r"(?:_map)?\.(md|markdown)$", "", fallback_fn, flags=re.IGNORECASE)
             fallback_bid = f"bundle_{re.sub(r'[^a-z0-9]+', '_', fallback_bundle.lower()).strip('_') or 'project'}"
             await state.activate_or_create_bundle_part_project(
                 part_number=1,
@@ -3166,6 +3307,7 @@ async def _execute_dag_group_markdown_file_change_locked(
             reopen_editor=(False if will_run_node_0b else reopen_editor),
             force_rescan=force_rescan,
             inspect_part_contents=False,
+            strict_new_project=bool(payload.get("strict_new_project", False)),
         )
 
         mp_state = state.sync_multipart_state_from_alignment()
@@ -3251,6 +3393,8 @@ async def _execute_dag_group_markdown_file_change_locked(
                     "only_when_multipart": False,
                     "force_run": True,
                     "force_rescan_verified": bool(payload.get("force_rescan_verified", False)),
+                    "strict_new_project": bool(payload.get("strict_new_project", False)),
+                    "protected_project_ids": list(payload.get("protected_project_ids") or []),
                     "max_retries_per_map": int(payload.get("max_retries_per_map") or payload.get("max_retries_per_part") or 2),
                     "allow_concurrent": True,
                 }

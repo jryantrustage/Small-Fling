@@ -627,6 +627,17 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             try {
               window.dispatchEvent(new CustomEvent('small-fling:sessions-updated', { detail: { sessions: msg.sessions } }));
             } catch {}
+          } else if (msg.type === 'scan_aborted') {
+            p.resetTransientPipelineUiState(msg.dag);
+            if (msg.detached) {
+              p.setActiveProject(null);
+              p.clearActiveWorkspaceState({ clearMultipart: true, clearTelemetry: true, clearAlignment: true });
+            }
+            if (Array.isArray(msg.projects)) {
+              p.setProjects(msg.projects.filter((item: any) => item && !p.deletedProjectIdsRef.current.has(item.id)));
+            }
+            if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));
+            p.addTelemetryEvent('SYSTEM', msg.reason || 'Scan aborted');
           } else if (msg.type === 'dag_group_stopped' || msg.type === 'dag_all_stopped') {
             if (msg.type === 'dag_all_stopped' || !msg.is_any_dag_running) {
               p.resetTransientPipelineUiState(msg.dag);

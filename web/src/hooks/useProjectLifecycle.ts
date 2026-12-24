@@ -88,6 +88,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
   const [isScanningFolderBundle, setIsScanningFolderBundle] = useState(false);
   const [isDagP0Active, setIsDagP0Active] = useState(false);
   const [isAnyDagRunning, setIsAnyDagRunning] = useState(false);
+  const [isScanHaltedOrPaused, setIsScanHaltedOrPaused] = useState(false);
   const [runningDagGroupCodes, setRunningDagGroupCodes] = useState<string[]>([]);
   const [expandedBundleIds, setExpandedBundleIds] = useState<Set<string>>(new Set());
   const [expandedPartKeys, setExpandedPartKeys] = useState<Set<string>>(new Set());
@@ -112,6 +113,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     setIsScanningFolderBundle(false);
     setIsDagP0Active(false);
     setIsAnyDagRunning(false);
+    setIsScanHaltedOrPaused(false);
     setRunningDagGroupCodes([]);
     pRef.current.setIsCaptureLoopRunning(false);
     pRef.current.setProjectInitProgress(null);
@@ -409,7 +411,12 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     if (isCreatingProjectRef.current || isAutoCreatingProject) return;
     isCreatingProjectRef.current = true;
     setIsAutoCreatingProject(true);
+    setIsScanHaltedOrPaused(false);
     setSelectedBundleMap(null);
+    // Strictly detach any currently active/halted project in the UI BEFORE starting the new scan
+    // so an existing project (e.g. DIXUI_impact) can never visually or logically bleed into the new scan!
+    cur.setActiveProject(null);
+    clearActiveWorkspaceState({ clearMultipart: true, clearTelemetry: true, clearAlignment: true });
     cur.setInspectorMode('live');
     cur.setOcrInspectImageId('');
     cur.setShowDag(true);
@@ -417,7 +424,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     cur.setProjectInitProgress({
       active: true,
       percent: 10,
-      stage: 'Auto-detecting bundle name & launching full DAG pipeline (P0 → P1 → P2 → P3)...',
+      stage: 'Aborted previous scan & detached cleanly — locating _map.md to start new scan...',
       status: 'running',
     });
     try {
@@ -426,7 +433,13 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
       const res = await api('/api/projects/auto-create-and-run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ async_run: true, serial: activeSer, headless_mode: effHeadless }),
+        body: JSON.stringify({
+          async_run: true,
+          serial: activeSer,
+          headless_mode: effHeadless,
+          abort_active_scan: true,
+          strict_new_project: true,
+        }),
       });
       if (res.ok) {
         const d = await res.json();
@@ -794,11 +807,12 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     }
   }, [pRef]);
 
-  const handleStartStopCaptureLoop = useCallback(async (start: boolean) => {
+  const handleStartStopCaptureLoop = useCallback(async (start: boolean, options?: { forceFreshRun?: boolean }) => {
     const cur = pRef.current;
     try {
       const activeSer = cur.deviceInfo?.active_serial || cur.deviceInfo?.target_serial;
       if (start) {
+        const forceFresh = Boolean(options?.forceFreshRun);
         const maxFrameBot = cur.frames.reduce((m, f) => Math.max(m, f.bottom_line || 0), 0);
         const lastBot = Math.max(cur.telemetry?.current_bottom_line || 0, cur.documentData.max_line || 0, maxFrameBot);
         const res = await api('/api/dag/loop/start', {
@@ -807,10 +821,14 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
           body: JSON.stringify({
             serial: activeSer,
             headless_mode: cur.headlessMode,
-            resume_from_line: lastBot > 0 ? lastBot + 1 : undefined,
+            force_fresh_run: forceFresh,
+            resume_from_line: forceFresh ? 1 : (lastBot > 0 ? lastBot + 1 : undefined),
           }),
         });
-        if (res.ok) cur.setIsCaptureLoopRunning(true);
+        if (res.ok) {
+          setIsScanHaltedOrPaused(false);
+          cur.setIsCaptureLoopRunning(true);
+        }
       } else {
         const res = await api('/api/dag/loop/stop', { method: 'POST' });
         if (res.ok) cur.setIsCaptureLoopRunning(false);
@@ -819,6 +837,35 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
       console.error('Failed to toggle capture loop', e);
     }
   }, [pRef]);
+
+  const handleAbortScan = useCallback(async (opts?: { detachProject?: boolean; reason?: string }) => {
+    const cur = pRef.current;
+    const detachProject = opts?.detachProject !== undefined ? opts.detachProject : true;
+    try {
+      const res = await api('/api/dag/abort-scan', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          detach_project: detachProject,
+          reason: opts?.reason || 'Scan aborted by user',
+        }),
+      });
+      await api('/api/ocr/cancel-rescan-all-frames', { method: 'POST' }).catch(() => {});
+      const data = res.ok ? await res.json().catch(() => null) : null;
+      resetTransientPipelineUiState(data?.dag);
+      if (detachProject) {
+        cur.setActiveProject(null);
+        clearActiveWorkspaceState({ clearMultipart: true, clearTelemetry: true, clearAlignment: true });
+      }
+      if (Array.isArray(data?.projects)) {
+        cur.setProjects(data.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id)));
+      }
+      cur.addTelemetryEvent('SYSTEM', detachProject ? 'Scan aborted and detached cleanly — ready for a new scan' : 'Active scan aborted');
+      await cur.fetchData();
+    } catch (e) {
+      console.error('Failed to abort scan', e);
+    }
+  }, [clearActiveWorkspaceState, pRef, resetTransientPipelineUiState]);
 
   const handleStopAllPipelines = useCallback(async () => {
     const cur = pRef.current;
@@ -1034,8 +1081,22 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
       }
     }
     if (status?.capture_loop_running) derivedCodes.add('G3');
+    const ld = status?.loop_diagnosis;
+    const isHalted = Boolean(
+      ld &&
+        ld.status !== 'ABORTED' &&
+        !ld.is_complete &&
+        ld.status !== 'COMPLETED' &&
+        (ld.is_stalled ||
+          ld.status === 'STALLED' ||
+          (!ld.loop_running &&
+            (ld.manual_attention_required ||
+              ld.headless_status === 'STOPPED' ||
+              ld.orchestration_status === 'PAUSED')))
+    );
     setIsDagP0Active(computedP0Active);
     setIsAnyDagRunning(computedAnyActive || computedP0Active || derivedCodes.size > 0);
+    setIsScanHaltedOrPaused(isHalted);
     setRunningDagGroupCodes(Array.from(derivedCodes));
     if (typeof status?.auto_pipeline_running === 'boolean') {
       setIsAutoCreatingProject(status.auto_pipeline_running && !status.capture_loop_running);
@@ -1135,6 +1196,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     isScanningFolderBundle,
     isDagP0Active,
     isAnyDagRunning,
+    isScanHaltedOrPaused,
     runningDagGroupCodes,
     expandedBundleIds,
     setExpandedBundleIds,
@@ -1165,6 +1227,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     handlePredetermineFolderBundle,
     handleStartStopCaptureLoop,
     handleStopAllPipelines,
+    handleAbortScan,
     toggleBundleExpanded,
     togglePartExpanded,
     autoExpandPartChevrons,

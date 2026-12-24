@@ -332,6 +332,7 @@ class SessionContext:
         self.active_project_id: Optional[str] = active_project_id
         self.device_model: str = device_model or "pixel_8"
         self.device_serial: str = device_serial or ""
+        self.detached: bool = False
         self.terminated: bool = False
         self.hydrated: bool = (session_id == DEFAULT_SESSION_ID)
 
@@ -612,12 +613,15 @@ class SessionContext:
         proj_name = ""
         proj_id = self.active_project_id
         try:
-            proj = _db.get_project(proj_id) if proj_id else None
-            if not proj and self.session_id == DEFAULT_SESSION_ID:
+            proj = None if self.detached else (_db.get_project(proj_id) if proj_id else None)
+            if not proj and not self.detached and self.session_id == DEFAULT_SESSION_ID:
                 proj = _db.get_active_project_raw_sqlite()
             if proj:
                 proj_id = proj.get("id")
                 proj_name = str(proj.get("name") or "")
+            elif self.detached:
+                proj_id = None
+                proj_name = ""
         except Exception:
             pass
 

@@ -152,6 +152,7 @@ function AppContent() {
   const [isHeadlessTelemetryOpen, setIsHeadlessTelemetryOpen] = useState(false);
   const [headlessTelemetry, setHeadlessTelemetry] = useState<HeadlessTelemetryData | null>(null);
   const [isCaptureLoopRunning, setIsCaptureLoopRunning] = useState(false);
+  const [pipelineActionMode, setPipelineActionMode] = useState<'resume' | 'run'>('resume');
   const [pipelineMode, setPipelineMode] = useState<'cloud' | 'local'>('local');
   const [isSwitchingPipeline, setIsSwitchingPipeline] = useState(false);
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -438,6 +439,11 @@ function AppContent() {
     ? (activeProject.target_total_lines || (activeProject.status === 'completed' ? globalCurrentLine : 0))
     : (telemetry.target_total_lines || headlessTelemetry?.target_total_lines || 0);
   const globalPercent = globalTargetLines > 0 ? Math.min(100, Math.round((globalCurrentLine / globalTargetLines) * 100)) : 0;
+  const canResumePipeline = Boolean(
+    activeProject &&
+      globalCurrentLine > 0 &&
+      (lifecycle.isScanHaltedOrPaused || globalTargetLines <= 0 || globalCurrentLine < globalTargetLines)
+  );
 
   // Compact top-level UI callbacks
   const handleSwitchLiveMode = (mode: 'desktop' | 'phone') => {
@@ -595,6 +601,11 @@ function AppContent() {
         }}
         isCaptureLoopRunning={isCaptureLoopRunning}
         isAnyPipelineRunning={isAnyPipelineRunning}
+        isScanHaltedOrPaused={lifecycle.isScanHaltedOrPaused}
+        canResumePipeline={canResumePipeline}
+        pipelineActionMode={pipelineActionMode}
+        onChangePipelineActionMode={setPipelineActionMode}
+        onAbortScan={() => { void lifecycle.handleAbortScan({ detachProject: true }); }}
         runningGroupCodes={lifecycle.runningDagGroupCodes}
         onSessionSwitched={handleSessionSwitched}
         framesCount={frames.length}
@@ -610,8 +621,10 @@ function AppContent() {
             void lifecycle.handleStopAllPipelines();
           } else if (!activeProject) {
             void lifecycle.handleAutoCreateProjectAndRunFullDag();
+          } else if (canResumePipeline && pipelineActionMode === 'resume') {
+            void lifecycle.handleStartStopCaptureLoop(true, { forceFreshRun: false });
           } else {
-            void lifecycle.handleStartStopCaptureLoop(true);
+            void lifecycle.handleStartStopCaptureLoop(true, { forceFreshRun: true });
           }
         }}
         onOpenSettings={() => setShowConfigModal(true)}

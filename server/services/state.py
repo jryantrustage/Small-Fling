@@ -4700,11 +4700,13 @@ def get_loop_diagnosis() -> Dict[str, Any]:
             root_cause_cat = "loop_interrupted"
             recommended_action = f"Capture loop paused at Line {frontier_line:,} of {target_lines:,} ({pct}%). Click Resume Capture Loop to continue from Line {next_expected_top:,}."
 
+    scan_aborted = bool(orchestration_state.get("scan_aborted", False)) and not is_running
     manual_attention = bool(
         is_running_stalled
         or (
             not is_running
             and not is_complete
+            and not scan_aborted
             and frontier_line > 0
             and (
                 orchestration_state.get("manual_attention_required")
@@ -4720,6 +4722,8 @@ def get_loop_diagnosis() -> Dict[str, Any]:
         status_str = "COMPLETED"
     elif is_running:
         status_str = "RUNNING"
+    elif scan_aborted:
+        status_str = "ABORTED"
     elif manual_attention:
         status_str = "ATTENTION_REQUIRED"
     else:

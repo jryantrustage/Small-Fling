@@ -636,19 +636,38 @@ async def auto_create_project_and_run_full_dag(payload: Optional[Dict[str, Any]]
     Continuous Capture & OCR across Parts 1..N -> DAG 3 Post-Capture Analyzer & Sandbox).
     """
     from routers.dag_helpers import (
+        abort_active_scan,
         execute_auto_new_project_full_pipeline,
         is_full_pipeline_running,
         launch_auto_new_project_full_pipeline_background,
     )
 
     body = dict(payload or {})
-    if is_full_pipeline_running():
+    abort_first = bool(body.get("abort_active_scan", True))
+    strict_new = bool(body.get("strict_new_project", True))
+
+    if is_full_pipeline_running() and not abort_first:
         return {
             "status": "already_running",
             "pipeline": "auto_new_project_full_dag",
             "running": True,
             "message": "A DAG pipeline or capture loop is already running — follow live progress in the DAG ribbon.",
         }
+
+    # Snapshot all existing projects BEFORE starting the new scan so NONE can be corrupted or overwritten!
+    existing_projects = db.get_projects()
+    existing_pids = [str(p["id"]) for p in existing_projects if p.get("id")]
+    existing_bids = list({str(p["bundle_id"]) for p in existing_projects if p.get("bundle_id")})
+
+    if abort_first or strict_new:
+        await abort_active_scan(
+            detach_project=True,
+            reason="Detached active project & aborted previous scan before starting New Project from _map.md",
+        )
+
+    body["strict_new_project"] = strict_new
+    body["protected_project_ids"] = existing_pids
+    body["protected_bundle_ids"] = existing_bids
 
     run_kwargs = dict(
         serial=body.get("serial"),

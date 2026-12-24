@@ -91,6 +91,11 @@ async function installStudioMocks(page: Page, state: {
   runningGroupCodes: string[];
   stopGroupCalls: string[];
   stopAllCalls: number;
+  abortScanCalls: Array<{ detach_project?: boolean }>;
+  loopStartCalls: Array<{ force_fresh_run?: boolean; resume_from_line?: number }>;
+  autoCreateCalls: Array<{ abort_active_scan?: boolean; strict_new_project?: boolean }>;
+  haltedState?: boolean;
+  detachedState?: boolean;
   sessions: Array<{
     session_id: string;
     name: string;
@@ -155,6 +160,7 @@ async function installStudioMocks(page: Page, state: {
     const activePid = state.activeProjectBySession[sid] || 'proj_dixui_1';
     const sessionProjects = PROJECTS_FIXTURE.map((p) => ({
       ...p,
+      ...(state.haltedState && p.id === activePid ? { status: 'active', line_count: 25, target_total_lines: 500 } : {}),
       is_active: p.id === activePid ? 1 : 0,
     }));
 
@@ -210,7 +216,17 @@ async function installStudioMocks(page: Page, state: {
       return route.fulfill({ json: { status: 'success', terminated_session_id: delSid, sessions: state.sessions } });
     }
     if (path === '/api/projects' && method === 'GET') {
+      if (state.detachedState) {
+        return route.fulfill({ json: sessionProjects.map((p) => ({ ...p, is_active: 0 })) });
+      }
       return route.fulfill({ json: sessionProjects });
+    }
+    if (path === '/api/projects/auto-create-and-run' && method === 'POST') {
+      const body = req.postDataJSON() || {};
+      state.autoCreateCalls.push(body);
+      state.haltedState = false;
+      state.detachedState = true;
+      return route.fulfill({ json: { status: 'started', running: true, message: 'Started isolated new scan from _map.md' } });
     }
     if (path.match(/^\/api\/projects\/[^/]+\/activate$/) && method === 'POST') {
       const pid = decodeURIComponent(path.split('/')[3]);
@@ -273,6 +289,41 @@ async function installStudioMocks(page: Page, state: {
           current_top_line: 1,
           current_bottom_line: 25,
           current_page: 1,
+          loop_diagnosis: state.haltedState
+            ? {
+                status: 'ATTENTION_REQUIRED',
+                loop_running: false,
+                headless_status: 'STOPPED',
+                orchestration_status: 'PAUSED',
+                frontier_line: 25,
+                next_expected_top_line: 26,
+                target_total_lines: 500,
+                completion_percent: 5,
+                is_complete: false,
+                manual_attention_required: true,
+                can_resume: true,
+                halt_reason: 'Capture loop paused before reaching target total lines.',
+                recommended_action: 'Resume or abort',
+                total_frames: 1,
+                regressed_frames_count: 0,
+              }
+            : {
+                status: state.detachedState ? 'ABORTED' : 'IDLE',
+                loop_running: isG3,
+                headless_status: 'IDLE',
+                orchestration_status: 'IDLE',
+                frontier_line: state.detachedState ? 0 : 25,
+                next_expected_top_line: state.detachedState ? 1 : 26,
+                target_total_lines: state.detachedState ? 0 : 500,
+                completion_percent: 0,
+                is_complete: false,
+                manual_attention_required: false,
+                can_resume: !state.detachedState,
+                halt_reason: '',
+                recommended_action: '',
+                total_frames: state.detachedState ? 0 : 1,
+                regressed_frames_count: 0,
+              },
           dag: {
             current_active_node: isG1 ? 'part_metadata_scan' : isG3 ? 'frame_acquire' : null,
             groups: {
@@ -338,6 +389,33 @@ async function installStudioMocks(page: Page, state: {
       return route.fulfill({
         json: { status: 'stopped', running_groups: [], running_group_codes: [], is_any_dag_running: false },
       });
+    }
+    if (path === '/api/dag/abort-scan' && method === 'POST') {
+      const body = req.postDataJSON() || {};
+      state.abortScanCalls.push(body);
+      state.runningGroups = [];
+      state.runningGroupCodes = [];
+      state.haltedState = false;
+      if (body.detach_project) state.detachedState = true;
+      return route.fulfill({
+        json: {
+          status: 'aborted',
+          detached: Boolean(body.detach_project),
+          active_project: body.detach_project ? null : sessionProjects[0],
+          projects: body.detach_project ? sessionProjects.map((p) => ({ ...p, is_active: 0 })) : sessionProjects,
+          running_groups: [],
+          running_group_codes: [],
+          is_any_dag_running: false,
+        },
+      });
+    }
+    if (path === '/api/dag/loop/start' && method === 'POST') {
+      const body = req.postDataJSON() || {};
+      state.loopStartCalls.push(body);
+      state.runningGroups = ['part_capture_alignment'];
+      state.runningGroupCodes = ['G3'];
+      state.haltedState = false;
+      return route.fulfill({ json: { status: 'started' } });
     }
     if (path === '/api/dag/multipart/status') {
       return route.fulfill({
@@ -407,6 +485,9 @@ test.describe('Per-group Stop, Unified Stop CTA, Chevron Persistence, Cross-Bund
       runningGroupCodes: ['G1', 'G3'],
       stopGroupCalls: [] as string[],
       stopAllCalls: 0,
+      abortScanCalls: [] as Array<{ detach_project?: boolean }>,
+      loopStartCalls: [] as Array<{ force_fresh_run?: boolean; resume_from_line?: number }>,
+      autoCreateCalls: [] as Array<{ abort_active_scan?: boolean; strict_new_project?: boolean }>,
       sessions: [],
       sessionHeadersSeen: new Set<string>(),
       activeProjectBySession: {} as Record<string, string>,
@@ -444,6 +525,9 @@ test.describe('Per-group Stop, Unified Stop CTA, Chevron Persistence, Cross-Bund
       runningGroupCodes: [] as string[],
       stopGroupCalls: [] as string[],
       stopAllCalls: 0,
+      abortScanCalls: [] as Array<{ detach_project?: boolean }>,
+      loopStartCalls: [] as Array<{ force_fresh_run?: boolean; resume_from_line?: number }>,
+      autoCreateCalls: [] as Array<{ abort_active_scan?: boolean; strict_new_project?: boolean }>,
       sessions: [],
       sessionHeadersSeen: new Set<string>(),
       activeProjectBySession: {} as Record<string, string>,
@@ -503,6 +587,9 @@ test.describe('Per-group Stop, Unified Stop CTA, Chevron Persistence, Cross-Bund
       runningGroupCodes: [] as string[],
       stopGroupCalls: [] as string[],
       stopAllCalls: 0,
+      abortScanCalls: [] as Array<{ detach_project?: boolean }>,
+      loopStartCalls: [] as Array<{ force_fresh_run?: boolean; resume_from_line?: number }>,
+      autoCreateCalls: [] as Array<{ abort_active_scan?: boolean; strict_new_project?: boolean }>,
       sessions: [],
       sessionHeadersSeen: new Set<string>(),
       activeProjectBySession: {} as Record<string, string>,
@@ -540,5 +627,68 @@ test.describe('Per-group Stop, Unified Stop CTA, Chevron Persistence, Cross-Bund
 
     await page1.close();
     await page2.close();
+  });
+
+  test('provides Abort Scan button, Resume/Run/Stop toggle, and safe isolated + New launch', async ({ page }) => {
+    const mockState = {
+      runningGroups: [] as string[],
+      runningGroupCodes: [] as string[],
+      stopGroupCalls: [] as string[],
+      stopAllCalls: 0,
+      abortScanCalls: [] as Array<{ detach_project?: boolean }>,
+      loopStartCalls: [] as Array<{ force_fresh_run?: boolean; resume_from_line?: number }>,
+      autoCreateCalls: [] as Array<{ abort_active_scan?: boolean; strict_new_project?: boolean }>,
+      haltedState: true,
+      detachedState: false,
+      sessions: [],
+      sessionHeadersSeen: new Set<string>(),
+      activeProjectBySession: {} as Record<string, string>,
+    };
+    await installStudioMocks(page, mockState);
+    await page.goto('/');
+
+    // 1. Halted scan shows LOOP HALTED banner with Abort Scan button, navbar Abort button, and Resume/Run toggle
+    await expect(page.getByTestId('loop-attention-banner')).toBeVisible();
+    await expect(page.getByTestId('abort-scan-banner-btn')).toBeVisible();
+    await expect(page.getByTestId('navbar-abort-scan-btn')).toBeVisible();
+    await expect(page.getByTestId('pipeline-mode-toggle')).toBeVisible();
+
+    const topCta = page.getByTestId('primary-pipeline-cta-btn');
+    await expect(topCta).toContainText('Resume');
+
+    // 2. Toggle between Resume -> Run -> Stop
+    await page.getByTestId('pipeline-mode-run-btn').click();
+    await expect(topCta).toHaveText('Run Pipeline');
+    await page.getByTestId('pipeline-mode-resume-btn').click();
+    await expect(topCta).toContainText('Resume');
+
+    // Switch back to Run and start -> flips to Stop, sends force_fresh_run: true
+    await page.getByTestId('pipeline-mode-run-btn').click();
+    await topCta.click();
+    await expect.poll(() => mockState.loopStartCalls.length).toBeGreaterThanOrEqual(1);
+    expect(mockState.loopStartCalls[0].force_fresh_run).toBe(true);
+    await expect(topCta).toHaveText('Stop');
+
+    // Click Stop -> stops all running DAG groups
+    await topCta.click();
+    await expect.poll(() => mockState.stopAllCalls).toBeGreaterThanOrEqual(1);
+
+    // 3. Re-enable halted banner and click Abort Scan -> calls /api/dag/abort-scan & dismisses banner
+    mockState.haltedState = true;
+    await expect(page.getByTestId('abort-scan-banner-btn')).toBeVisible();
+    await page.getByTestId('abort-scan-banner-btn').click();
+    await expect.poll(() => mockState.abortScanCalls.length).toBeGreaterThanOrEqual(1);
+    expect(mockState.abortScanCalls[0].detach_project).toBe(true);
+    await expect(page.getByTestId('loop-attention-banner')).toHaveCount(0);
+
+    // 4. Clicking + New sends strict_new_project=true & abort_active_scan=true
+    const expandRailBtn = page.getByRole('button', { name: 'Expand Projects Left Sidebar' });
+    if (await expandRailBtn.isVisible().catch(() => false)) {
+      await expandRailBtn.click();
+    }
+    await page.getByTestId('sidebar-new-project-btn').click();
+    await expect.poll(() => mockState.autoCreateCalls.length).toBeGreaterThanOrEqual(1);
+    expect(mockState.autoCreateCalls[0].strict_new_project).toBe(true);
+    expect(mockState.autoCreateCalls[0].abort_active_scan).toBe(true);
   });
 });

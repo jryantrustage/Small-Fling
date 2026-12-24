@@ -540,18 +540,22 @@ async def start_dag_loop(payload: Optional[Dict[str, Any]] = None):
         return {"status": "already_running", "message": "Capture loop is already running", "diagnosis": state.get_loop_diagnosis()}
     sess = session_manager.get_current_session()
     sess.clear_group_cancel("part_capture_alignment")
-    resume_info = state.sync_resume_frontier_state(override_resume_top_line=payload.get("resume_from_line"))
+    state.orchestration_state["scan_aborted"] = False
+    state.orchestration_state["manual_attention_required"] = False
+    state.orchestration_state["halt_reason"] = None
+    eff_resume_line = 1 if payload.get("force_fresh_run") else payload.get("resume_from_line")
+    resume_info = state.sync_resume_frontier_state(override_resume_top_line=eff_resume_line)
     g3_cfg = get_scope_config("group", "part_capture_alignment")
     exec_mode = str(payload.get("execution_mode") or g3_cfg.get("execution_mode") or "decoupled_burst")
     state.capture_loop_running = True
     loop_pid = payload.get("project_id") or state.get_current_project_id()
     if exec_mode == "coupled_per_page":
-        task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial"), resume_from_line=payload.get("resume_from_line")))
+        task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial"), resume_from_line=eff_resume_line))
     else:
         task = asyncio.create_task(
             run_decoupled_continuous_part_worker(
                 serial=payload.get("serial"),
-                resume_from_line=payload.get("resume_from_line"),
+                resume_from_line=eff_resume_line,
                 project_id=payload.get("project_id"),
                 payload=payload,
             )
@@ -576,6 +580,12 @@ async def stop_all_dag_groups_endpoint(payload: Optional[Dict[str, Any]] = None)
     payload = payload or {}
     reason = str(payload.get("reason") or "All DAG groups stopped by user")
     return await stop_all_dag_groups(reason=reason)
+@router.post("/api/dag/abort-scan")
+async def abort_active_scan_endpoint(payload: Optional[Dict[str, Any]] = None):
+    payload = payload or {}
+    detach = bool(payload.get("detach_project", False))
+    reason = str(payload.get("reason") or "Scan aborted by user")
+    return await abort_active_scan(detach_project=detach, reason=reason)
 @router.post("/api/dag/groups/{group_id}/stop")
 async def stop_dag_group_endpoint(group_id: str, payload: Optional[Dict[str, Any]] = None):
     payload = payload or {}

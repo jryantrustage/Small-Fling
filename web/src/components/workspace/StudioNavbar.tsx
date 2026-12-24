@@ -9,6 +9,7 @@ import {
   PanelLeft,
   Settings,
   Smartphone,
+  Square,
 } from 'lucide-react';
 import { SurfaceFlowConnector } from '../dag/SurfaceFlowConnector';
 import { DeviceMonitorPill } from '../DeviceMonitorPill';
@@ -34,6 +35,11 @@ export interface StudioNavbarProps {
   onClickAnalyzerConnector: () => void;
   isCaptureLoopRunning: boolean;
   isAnyPipelineRunning?: boolean;
+  isScanHaltedOrPaused?: boolean;
+  canResumePipeline?: boolean;
+  pipelineActionMode?: 'resume' | 'run';
+  onChangePipelineActionMode?: (mode: 'resume' | 'run') => void;
+  onAbortScan?: () => void;
   runningGroupCodes?: string[];
   onSessionSwitched?: (sessionId: string) => void;
   framesCount: number;
@@ -64,6 +70,11 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onClickAnalyzerConnector,
   isCaptureLoopRunning,
   isAnyPipelineRunning = false,
+  isScanHaltedOrPaused = false,
+  canResumePipeline = false,
+  pipelineActionMode = 'resume',
+  onChangePipelineActionMode,
+  onAbortScan,
   runningGroupCodes = [],
   onSessionSwitched,
   framesCount,
@@ -214,27 +225,69 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
         <span style={{ color: 'var(--color-cyan)' }}>{globalPercent}%</span>
       </div>
 
-      <button
-        type="button"
-        className={`primary-cta-pipeline-btn ${isAnyPipelineRunning || isCaptureLoopRunning ? 'stop' : 'run'}`}
-        data-testid="primary-pipeline-cta-btn"
-        title={
-          isAnyPipelineRunning || isCaptureLoopRunning
-            ? `Stop all running DAG groups${runningGroupCodes.length > 0 ? ` (${runningGroupCodes.join(', ')})` : ''}`
-            : globalCurrentLine > 0
-              ? `Auto-Resume capture loop at Line ${(globalCurrentLine + 1).toLocaleString()} (last line ${globalCurrentLine.toLocaleString()} + 1 on top)`
-              : 'Start capture pipeline from Line 1'
-        }
-        onClick={onPrimaryPipelineAction}
-      >
-        <span>
-          {isAnyPipelineRunning || isCaptureLoopRunning
-            ? 'Stop'
-            : globalCurrentLine > 0 && (globalTargetLines <= 0 || globalCurrentLine < globalTargetLines)
-              ? `Resume (Ln ${globalCurrentLine + 1})`
-              : 'Run Pipeline'}
-        </span>
-      </button>
+      <div className="pipeline-cta-group" data-testid="pipeline-cta-group">
+        {canResumePipeline && !isAnyPipelineRunning && !isCaptureLoopRunning && onChangePipelineActionMode && (
+          <div
+            className="pipeline-mode-toggle"
+            data-testid="pipeline-mode-toggle"
+            role="group"
+            aria-label="Toggle Resume or Run mode"
+            title="Toggle between Resume (continue from last captured line) and Run (start fresh from Line 1)"
+          >
+            <button
+              type="button"
+              className={`pipeline-mode-btn ${pipelineActionMode === 'resume' ? 'active' : ''}`}
+              data-testid="pipeline-mode-resume-btn"
+              onClick={() => onChangePipelineActionMode('resume')}
+            >
+              Resume
+            </button>
+            <button
+              type="button"
+              className={`pipeline-mode-btn ${pipelineActionMode === 'run' ? 'active' : ''}`}
+              data-testid="pipeline-mode-run-btn"
+              onClick={() => onChangePipelineActionMode('run')}
+            >
+              Run
+            </button>
+          </div>
+        )}
+
+        <button
+          type="button"
+          className={`primary-cta-pipeline-btn ${isAnyPipelineRunning || isCaptureLoopRunning ? 'stop' : 'run'}`}
+          data-testid="primary-pipeline-cta-btn"
+          title={
+            isAnyPipelineRunning || isCaptureLoopRunning
+              ? `Stop all running DAG groups${runningGroupCodes.length > 0 ? ` (${runningGroupCodes.join(', ')})` : ''}`
+              : canResumePipeline && pipelineActionMode === 'resume'
+                ? `Auto-Resume capture loop at Line ${(globalCurrentLine + 1).toLocaleString()} (last line ${globalCurrentLine.toLocaleString()} + 1 on top)`
+                : 'Run capture pipeline from Line 1'
+          }
+          onClick={onPrimaryPipelineAction}
+        >
+          <span>
+            {isAnyPipelineRunning || isCaptureLoopRunning
+              ? 'Stop'
+              : canResumePipeline && pipelineActionMode === 'resume'
+                ? `Resume (Ln ${globalCurrentLine + 1})`
+                : 'Run Pipeline'}
+          </span>
+        </button>
+
+        {(isAnyPipelineRunning || isCaptureLoopRunning || isScanHaltedOrPaused) && onAbortScan && (
+          <button
+            type="button"
+            className="navbar-abort-scan-btn"
+            data-testid="navbar-abort-scan-btn"
+            onClick={onAbortScan}
+            title="Abort active or paused scan and detach cleanly so you can start a new scan safely"
+          >
+            <Square size={9} fill="currentColor" />
+            <span>Abort</span>
+          </button>
+        )}
+      </div>
 
       <button
         type="button"

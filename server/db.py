@@ -726,24 +726,25 @@ def get_active_project_raw_sqlite() -> Optional[Dict[str, Any]]:
         return None
 
 
-def _get_current_session_override() -> Tuple[str, Optional[str]]:
+def _get_current_session_override() -> Tuple[str, Optional[str], bool]:
     try:
-        from services.session_manager import DEFAULT_SESSION_ID, get_current_session_id, session_manager
+        from services.session_manager import get_current_session_id, session_manager
         sid = get_current_session_id()
         sess = session_manager.get_session(sid)
-        return sid, (sess.active_project_id if sess is not None else None)
+        return sid, (sess.active_project_id if sess is not None else None), bool(sess.detached if sess is not None else False)
     except Exception:
-        return "default", None
+        return "default", None, False
 
 
 def get_active_project() -> Optional[Dict[str, Any]]:
-    sid, sess_pid = _get_current_session_override()
+    sid, sess_pid, is_detached = _get_current_session_override()
+    if is_detached:
+        return None
     if sid != "default" and sess_pid:
         proj = get_project(sess_pid)
         if proj is not None:
             proj["is_active"] = 1
             return proj
-        # Stale project ID on session (e.g. deleted); clear and fall back cleanly
         try:
             from services.session_manager import session_manager
             s = session_manager.get_session(sid)
@@ -756,7 +757,7 @@ def get_active_project() -> Optional[Dict[str, Any]]:
         try:
             from services.session_manager import session_manager
             s = session_manager.get_session(sid)
-            if s is not None and s.active_project_id is None:
+            if s is not None and s.active_project_id is None and not s.detached:
                 s.active_project_id = proj["id"]
         except Exception:
             pass
@@ -766,7 +767,11 @@ def get_active_project() -> Optional[Dict[str, Any]]:
 def get_projects() -> List[Dict[str, Any]]:
     sql = f"{_PROJECT_WITH_COUNTS_SELECT} ORDER BY p.created_at DESC;"
     items = [_normalize_project_row(r) for r in _execute(sql, fetchall=True)]
-    sid, sess_pid = _get_current_session_override()
+    sid, sess_pid, is_detached = _get_current_session_override()
+    if is_detached:
+        for p in items:
+            p["is_active"] = 0
+        return items
     if sid != "default" and sess_pid:
         if any(p.get("id") == sess_pid for p in items):
             for p in items:
@@ -911,7 +916,7 @@ def create_project(
         stack_total_parts=stack_total_parts,
         category_folder=category_folder,
     )
-    sid, _ = _get_current_session_override()
+    sid, _, _ = _get_current_session_override()
     with get_connection() as conn:
         c = conn.cursor()
         has_any_active = bool(c.execute("SELECT 1 FROM projects WHERE is_active = 1 LIMIT 1;").fetchone())
@@ -960,6 +965,7 @@ def create_project(
         from services.session_manager import session_manager
         sess = session_manager.get_session(sid)
         if sess is not None:
+            sess.detached = False
             sess.active_project_id = pid
             session_manager._persist_session_metadata(sess)
     except Exception:
@@ -1398,7 +1404,7 @@ def append_project_filename(project_id: str, filename: str) -> str:
     return new_desc
 
 def activate_project(project_id: str) -> bool:
-    sid, _ = _get_current_session_override()
+    sid, _, _ = _get_current_session_override()
     with get_connection() as conn:
         c = conn.cursor()
         if not c.execute("SELECT id FROM projects WHERE id = ?;", (project_id,)).fetchone():
@@ -1410,6 +1416,7 @@ def activate_project(project_id: str) -> bool:
     try:
         from services.session_manager import session_manager
         sess = session_manager.get_or_create_session(sid, touch=False)
+        sess.detached = False
         sess.active_project_id = project_id
         session_manager._persist_session_metadata(sess)
     except Exception:

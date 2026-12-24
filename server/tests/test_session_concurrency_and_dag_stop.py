@@ -484,3 +484,140 @@ async def test_part_metadata_scan_blocks_cross_bundle_map_overwrite(isolated_env
     dixui_after = json.loads(dixui_map_json.read_text(encoding="utf-8"))
     assert dixui_after["map_file_name"] == "DIXUI_impact_map.md"
     assert dixui_after["bundle_name"] == "DIXUI_impact"
+
+
+@pytest.mark.asyncio
+async def test_abort_scan_and_strict_new_project_from_map_json_never_corrupts_existing(isolated_env):
+    """
+    Verifies:
+      1. POST /api/dag/abort-scan stops all running/halted scans, clears manual_attention_required,
+         detaches the session cleanly, and preserves existing project data untouched in SQLite.
+      2. Clicking + New (POST /api/projects/auto-create-and-run) while an existing project is
+         halted/prompting to resume automatically aborts & detaches it, reads the new `_map.md` JSON
+         (`prompts_map.md` -> `prompts.md`), creates a brand-new isolated project, and leaves
+         `DIXUI_impact` 100% intact.
+    """
+    data_dir = isolated_env["data_dir"]
+    bmaps_dir = data_dir / "bundle_maps"
+    bmaps_dir.mkdir(parents=True, exist_ok=True)
+    dixui_map_json = bmaps_dir / "bundle_dixui_impact_map.json"
+    dixui_map_json.write_text(json.dumps({
+        "bundle_id": "bundle_dixui_impact",
+        "bundle_name": "DIXUI_impact",
+        "map_file_name": "DIXUI_impact_map.md",
+        "total_project_files": 435,
+    }), encoding="utf-8")
+
+    p_dixui = db.create_project(
+        "DIXUI_impact_part1.md",
+        target_total_lines=25805,
+        bundle_id="bundle_dixui_impact",
+        bundle_name="DIXUI_impact",
+        part_number=1,
+        total_parts=8,
+        part_file_name="DIXUI_impact_part1.md",
+    )
+    db.activate_project(p_dixui["id"])
+    db.save_document_line(p_dixui["id"], 1, "original dixui line 1", True)
+    db.save_document_line(p_dixui["id"], 100, "original dixui line 100", True)
+    state.load_persisted_state()
+    state.orchestration_state["manual_attention_required"] = True
+    state.orchestration_state["halt_reason"] = "Capture loop paused before reaching target total lines."
+
+    diag_before = state.get_loop_diagnosis()
+    assert diag_before["manual_attention_required"] is True
+
+    # 1. Abort scan & detach cleanly
+    with patch.object(state.ws_manager, "broadcast", new_callable=AsyncMock):
+        abort_res = await dh.abort_active_scan(detach_project=True, reason="User clicked Abort Scan")
+    assert abort_res["status"] == "aborted"
+    assert abort_res["detached"] is True
+    assert abort_res["active_project"] is None
+    assert abort_res["diagnosis"]["manual_attention_required"] is False
+    assert db.get_active_project() is None
+    # Existing project DIXUI_impact is 100% preserved in SQLite!
+    assert len(db.get_document_lines(p_dixui["id"])) == 2
+
+    # 2. Re-attach DIXUI_impact in halted state, then click + New with prompts_map.md JSON
+    db.activate_project(p_dixui["id"])
+    state.load_persisted_state()
+    state.orchestration_state["manual_attention_required"] = True
+    state.orchestration_state["halt_reason"] = "Capture loop paused before reaching target total lines."
+
+    prompts_map_schema = {
+        "schemaVersion": "1.0",
+        "projectName": "prompts",
+        "totalParts": 1,
+        "totalProjectFiles": 2,
+        "totalSize": "59.19 KB",
+        "totalSizeBytes": 60610,
+        "totalLines": 1200,
+        "totalChars": 60610,
+        "parts": [
+            {
+                "fileName": "prompts.md",
+                "part": "1 of 1",
+                "partIndex": 1,
+                "totalParts": 1,
+                "filesInPart": 2,
+                "totalProjectFiles": 2,
+                "partSize": "59.19 KB",
+                "partSizeBytes": 60610,
+                "partTotalLines": 1200,
+                "partTotalChars": 60610,
+                "directoryStructure": [
+                    {
+                        "path": "prompts",
+                        "files": [
+                            {"name": "system.txt", "startLine": 3, "endLine": 500, "code_scan_index": {"#": 1, "path": "prompts/system.txt", "lines": 497, "bytes": 25000}},
+                            {"name": "eval.txt", "startLine": 505, "endLine": 1200, "code_scan_index": {"#": 2, "path": "prompts/eval.txt", "lines": 695, "bytes": 35610}},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+    async def _fake_predetermine(**kwargs):
+        assert kwargs.get("strict_new_project") is True
+        assert db.get_active_project() is None, "Session MUST be detached from DIXUI_impact before Detect Bundle runs!"
+        return {
+            "status": "success",
+            "is_multipart": False,
+            "folder_name": "Analyzer_12-23-05",
+            "base_prefix": "prompts",
+            "map_file": {"file_name": "prompts_map.md", "is_map_file": True, "base_prefix": "prompts"},
+            "map_files": [{"file_name": "prompts_map.md", "is_map_file": True, "base_prefix": "prompts"}],
+            "map_file_name": "prompts_map.md",
+            "current_part": 1,
+            "total_parts": 1,
+            "available_parts": [1],
+            "predetermined_parts": [{"part_number": 1, "total_parts": 1, "file_name": "prompts.md", "base_prefix": "prompts"}],
+            "bundle_totals": {},
+        }
+
+    with patch.object(state.ws_manager, "broadcast", new_callable=AsyncMock), \
+         patch("services.ui_automator_service.predetermine_bundle_from_folder_screenshot", side_effect=_fake_predetermine), \
+         patch.object(dh, "execute_dag_group_initialize", new_callable=AsyncMock, return_value={"status": "success", "total_lines": 1200}), \
+         patch.object(orch, "start_dag_loop", new_callable=AsyncMock, return_value={"status": "started"}):
+        res = await proj_router.auto_create_project_and_run_full_dag({
+            "async_run": False,
+            "serial": "mock-pixel-8",
+            "map_file_name": "prompts_map.md",
+            "map_schema": prompts_map_schema,
+        })
+
+    assert res["status"] == "success"
+    new_proj = res["project"]
+    assert new_proj["id"] != p_dixui["id"]
+    assert new_proj["part_file_name"] == "prompts.md"
+    assert new_proj["bundle_name"].lower() == "prompts"
+
+    # DIXUI_impact must be 100% untouched!
+    dixui_db_after = db.get_project(p_dixui["id"])
+    assert dixui_db_after is not None
+    assert dixui_db_after["bundle_name"] == "DIXUI_impact"
+    assert dixui_db_after["part_file_name"] == "DIXUI_impact_part1.md"
+    assert len(db.get_document_lines(p_dixui["id"])) == 2
+    assert json.loads(dixui_map_json.read_text(encoding="utf-8"))["map_file_name"] == "DIXUI_impact_map.md"
+
