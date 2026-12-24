@@ -7427,6 +7427,39 @@ async def handle_telemetry_update(p: Any) -> Dict[str, Any]:
     return {"status": "ok", "timestamp": datetime.now().isoformat()}
 
 
+def _create_part_capture_loop_task(
+    serial: Optional[str] = None,
+    *,
+    resume_from_line: Optional[int] = None,
+    project_id: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+) -> Tuple[asyncio.Task, str]:
+    """
+    Launches fast decoupled G3 burst capture (`run_decoupled_continuous_part_worker`) by default
+    so full-body OCR never executes before image capture finishes with 0 gaps. Falls back to
+    legacy per-page coupled OCR ONLY when `execution_mode == 'coupled_per_page'` is explicitly set.
+    """
+    from services.dag_catalog_service import get_scope_config
+
+    pl = dict(payload or {})
+    g3_cfg = get_scope_config("group", "part_capture_alignment")
+    exec_mode = str(pl.get("execution_mode") or g3_cfg.get("execution_mode") or "decoupled_burst")
+    if exec_mode == "coupled_per_page":
+        task = asyncio.create_task(
+            run_continuous_capture_loop_worker(serial=serial, resume_from_line=resume_from_line)
+        )
+    else:
+        task = asyncio.create_task(
+            run_decoupled_continuous_part_worker(
+                serial=serial,
+                resume_from_line=resume_from_line,
+                project_id=project_id,
+                payload=pl,
+            )
+        )
+    return task, exec_mode
+
+
 async def handle_orchestrate_command(payload: Any) -> Dict[str, Any]:
     from services.adb_service import auto_fix_viewport, ensure_adb_keyboard_closed
     cmd, invoker = payload.command.upper(), state.format_device_name(payload.source)
@@ -7440,7 +7473,11 @@ async def handle_orchestrate_command(payload: Any) -> Dict[str, Any]:
         if start_fn := _get_orch_attr("start_dag_loop"):
             await start_fn({"serial": active_serial})
         elif not getattr(state, "capture_loop_running", False):
-            t_loop = asyncio.create_task(run_continuous_capture_loop_worker(serial=active_serial))
+            state.capture_loop_running = True
+            t_loop, _exec_m = _create_part_capture_loop_task(
+                serial=active_serial,
+                project_id=state.get_current_project_id(),
+            )
             orch_m = sys.modules.get("routers.orchestration") or sys.modules.get("server.routers.orchestration")
             if orch_m is not None:
                 orch_m.capture_loop_task = t_loop
@@ -7473,7 +7510,11 @@ async def handle_orchestrate_command(payload: Any) -> Dict[str, Any]:
         if start_fn := _get_orch_attr("start_dag_loop"):
             await start_fn({"serial": active_serial})
         elif not getattr(state, "capture_loop_running", False):
-            t_loop_r = asyncio.create_task(run_continuous_capture_loop_worker(serial=active_serial))
+            state.capture_loop_running = True
+            t_loop_r, _exec_r = _create_part_capture_loop_task(
+                serial=active_serial,
+                project_id=state.get_current_project_id(),
+            )
             orch_m = sys.modules.get("routers.orchestration") or sys.modules.get("server.routers.orchestration")
             if orch_m is not None:
                 orch_m.capture_loop_task = t_loop_r
@@ -7900,8 +7941,10 @@ async def switch_active_bundle_part_and_resume(
 
             if should_resume_scan and my_seq == _part_switch_seq:
                 state.capture_loop_running = True
-                orch_mod.capture_loop_task = asyncio.create_task(
-                    run_continuous_capture_loop_worker(active_ser, resume_from_line=resume_from_line)
+                orch_mod.capture_loop_task, _exec_sw = _create_part_capture_loop_task(
+                    serial=active_ser,
+                    resume_from_line=resume_from_line,
+                    project_id=switched_pid_bg or None,
                 )
                 state.register_project_task(
                     orch_mod.capture_loop_task,

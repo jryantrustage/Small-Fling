@@ -513,12 +513,15 @@ def test_real_captured_frames_offline_pill_and_0gutter_wrap():
     if not (p_off and p_prewrap and p_wrap):
         pytest.skip("Local DIXUI_impact_part6 diagnostic frames not present")
 
-    # 1. Offline pill must be detected and masked so lines 15990 & 15991 are preserved (0 false wrap rows)
+    # 1. Offline pill must be detected and masked so lines 15990 & 15991 are preserved (0 false wrap rows),
+    #    while `safe_bottom_line` / `last_visible_gutter_line` strictly stops at 15989 ABOVE the Offline pill!
     pr_off = probe_map_gutter_bounds_fast(str(p_off), 0, "", p_off.stem, 768)
     assert pr_off["has_offline_icon"] is True
     assert pr_off["top_line"] == 15968
-    assert pr_off["safe_bottom_line"] == 15990
+    assert pr_off["safe_bottom_line"] == 15989
+    assert pr_off["last_visible_gutter_line"] == 15989
     assert pr_off["bottom_line"] == 15991
+    assert pr_off["next_top_visual_row_idx"] == 22
     assert pr_off["wrapped_rows_count"] == 0
 
     # 2. Pre-wrap minified JSON must stop at Ln 16734 with bottom_wrapped_extra_rows >= 5 (no phantom 16735/16736)

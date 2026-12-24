@@ -1911,8 +1911,12 @@ def probe_map_gutter_bounds_fast(
             "ok": False,
             "top_line": int(fallback_top_line or 0),
             "safe_bottom_line": int(fallback_top_line or 0),
+            "last_visible_gutter_line": int(fallback_top_line or 0),
             "bottom_line": int(fallback_top_line or 0),
             "visible_visual_rows": 23,
+            "visible_gutter_rows_count": 0,
+            "next_top_visual_row_idx": None,
+            "offline_gutter_y": 0,
             "wrapped_rows_count": 0,
             "gutter_map": [],
             "pitch_y": 27.0,
@@ -1980,8 +1984,12 @@ def probe_map_gutter_bounds_fast(
             "ok": False,
             "top_line": 0,
             "safe_bottom_line": 0,
+            "last_visible_gutter_line": 0,
             "bottom_line": 0,
             "visible_visual_rows": len(z_cys) or 23,
+            "visible_gutter_rows_count": 0,
+            "next_top_visual_row_idx": None,
+            "offline_gutter_y": h - int(round(138 * scale_y)),
             "wrapped_rows_count": len(z_cys),
             "bottom_wrapped_extra_rows": len(z_cys),
             "is_zero_gutter_dark_editor": True,
@@ -2008,12 +2016,24 @@ def probe_map_gutter_bounds_fast(
         bl = int(full.get("bottom_line") or (rows[-1]["line_number"] if rows else tl))
         sbl = int(full.get("safe_bottom_line") or bl)
         gmap = [(float(r.get("y_top") or (304 + i * 27)), int(r["line_number"])) for i, r in enumerate(rows)]
+        synth_next_idx: Optional[int] = None
+        if rows and sbl > 0:
+            for idx_r, r_item in enumerate(rows):
+                if int(r_item["line_number"]) > sbl:
+                    synth_next_idx = idx_r
+                    break
+            if synth_next_idx is None:
+                synth_next_idx = len(rows)
         return {
             "ok": bool(tl > 0),
             "top_line": tl,
             "safe_bottom_line": sbl,
+            "last_visible_gutter_line": sbl,
             "bottom_line": bl,
             "visible_visual_rows": max(1, len(rows)),
+            "visible_gutter_rows_count": len(rows),
+            "next_top_visual_row_idx": synth_next_idx,
+            "offline_gutter_y": h - int(round(138 * scale_y)),
             "wrapped_rows_count": sum(1 for r in rows if r.get("is_wrapped")),
             "gutter_map": gmap,
             "pitch_y": float(full.get("pitch_y") or 27.0),
@@ -2095,8 +2115,12 @@ def probe_map_gutter_bounds_fast(
             "ok": False,
             "top_line": int(fallback_top_line or 0),
             "safe_bottom_line": int(fallback_top_line or 0),
+            "last_visible_gutter_line": int(fallback_top_line or 0),
             "bottom_line": int(fallback_top_line or 0),
             "visible_visual_rows": 23,
+            "visible_gutter_rows_count": 0,
+            "next_top_visual_row_idx": None,
+            "offline_gutter_y": offline_gutter_y,
             "wrapped_rows_count": 0,
             "gutter_map": [],
             "pitch_y": 27.0 * scale_y,
@@ -2235,10 +2259,16 @@ def probe_map_gutter_bounds_fast(
         base_ln = int(fallback_top_line)
 
     gutter_map: List[Tuple[float, int]] = []
+    last_visible_gutter_line = 0
+    last_visible_gutter_band_idx: Optional[int] = None
+    visible_gutter_rows_count = 0
     safe_bot = 0
     full_bot = 0
     top_ln = 0
     clip_y_limit = h - int(round(109 * scale_y))
+    # Strictly exclude lines covered by the bottom-left Teams Offline/Cloud-Sync icon (`cy >= offline_gutter_y`)
+    # so `safe_bottom_line` ONLY counts clearly visible gutter lines above the offline icon!
+    safe_y_limit = min(float(offline_gutter_y), float(clip_y_limit))
     if base_ln is not None:
         for idx_b, cy in enumerate(band_cys):
             slot = row_slots[idx_b]
@@ -2250,12 +2280,28 @@ def probe_map_gutter_bounds_fast(
             if top_ln == 0:
                 top_ln = ln
             full_bot = max(full_bot, ln)
-            if cy <= clip_y_limit:
-                safe_bot = max(safe_bot, ln)
+            if cy < safe_y_limit:
+                visible_gutter_rows_count += 1
+                if ln >= last_visible_gutter_line:
+                    last_visible_gutter_line = ln
+                    last_visible_gutter_band_idx = idx_b
             gutter_map.append((round(cy, 1), ln))
 
-    if safe_bot <= 0:
-        safe_bot = full_bot
+    safe_bot = last_visible_gutter_line if last_visible_gutter_line > 0 else full_bot
+
+    # Compute the EXACT 0-based visual row index of `safe_bottom_line + 1` (skipping any soft-wrapped
+    # continuation rows belonging to `safe_bottom_line`). Scrolling down by `next_top_visual_row_idx`
+    # visual rows places `safe_bottom_line + 1` accurately at visual row 0 (top of the next page)!
+    next_top_visual_row_idx: Optional[int] = None
+    if last_visible_gutter_band_idx is not None:
+        j_next = last_visible_gutter_band_idx + 1
+        while j_next < len(row_slots) and row_slots[j_next] is None:
+            j_next += 1
+        # If `safe_bottom_line` itself wraps all the way off the bottom (`j_next >= len(band_cys)`),
+        # keep at least 1 wrapped row on screen (`len(band_cys) - 1`) so zero wrapped text is skipped.
+        next_top_visual_row_idx = min(j_next, max(1, len(band_cys) - 1)) if j_next >= len(band_cys) else j_next
+    elif band_cys:
+        next_top_visual_row_idx = max(1, len(band_cys) - 2)
 
     # Count trailing wrapped continuation rows below the last guttered logical line so `part_wrap_align`
     # immediately detects bottom-wrapped spillover (e.g. minified JSON starting on Ln 16734).
@@ -2270,8 +2316,12 @@ def probe_map_gutter_bounds_fast(
         "ok": bool(top_ln > 0 and full_bot >= top_ln),
         "top_line": top_ln,
         "safe_bottom_line": safe_bot,
+        "last_visible_gutter_line": last_visible_gutter_line or safe_bot,
         "bottom_line": full_bot,
         "visible_visual_rows": len(band_cys),
+        "visible_gutter_rows_count": visible_gutter_rows_count,
+        "next_top_visual_row_idx": next_top_visual_row_idx,
+        "offline_gutter_y": offline_gutter_y,
         "wrapped_rows_count": wrapped_rows,
         "bottom_wrapped_extra_rows": bottom_wrapped_extra_rows,
         "is_zero_gutter_dark_editor": False,

@@ -999,10 +999,23 @@ async def api_transition_next_multipart(payload: Optional[Dict[str, Any]] = None
         payload=payload,
     )
     if res.get("status") == "success" and not res.get("bundle_completed") and payload.get("auto_start_loop") and not getattr(state, "capture_loop_running", False):
+        from services.dag_catalog_service import get_scope_config
+        g3_cfg_t = get_scope_config("group", "part_capture_alignment")
+        exec_mode_t = str(payload.get("execution_mode") or g3_cfg_t.get("execution_mode") or "decoupled_burst")
         state.capture_loop_running = True
-        capture_loop_task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial")))
+        if exec_mode_t == "coupled_per_page":
+            capture_loop_task = asyncio.create_task(run_continuous_capture_loop_worker(payload.get("serial")))
+        else:
+            capture_loop_task = asyncio.create_task(
+                run_decoupled_continuous_part_worker(
+                    serial=payload.get("serial"),
+                    project_id=state.get_current_project_id(),
+                    payload=payload,
+                )
+            )
         state.register_project_task(capture_loop_task, label="capture_loop", project_id=state.get_current_project_id())
         res["loop_started"] = True
+        res["execution_mode"] = exec_mode_t
     return res
 @router.post("/api/dag/multipart/predetermine-folder")
 @router.post("/api/dag/multipart/scan-folder")

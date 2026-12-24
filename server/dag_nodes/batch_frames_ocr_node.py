@@ -26,14 +26,42 @@ class BatchFramesOcrNode(BaseDagNode):
 
     async def execute_core(self, blackboard: DagBlackboard) -> NodeExecutionResult:
         from services.ocr_service import sequential_rescan_all_frames_task
+        from services.part_decoupled_capture_service import check_part_pre_ocr_capture_gate
 
         cfg = blackboard.config or self.get_config()
+        payload = blackboard.payload or {}
         clear_existing = bool(
             cfg.get("clear_existing", False)
-            or (blackboard.payload and blackboard.payload.get("clear_existing", False))
+            or payload.get("clear_existing", False)
         )
-        frame_ids = blackboard.payload.get("frame_ids") if blackboard.payload else None
+        frame_ids = payload.get("frame_ids")
+        bypass_gate = bool(payload.get("bypass_zero_gap_gate", False))
         pid = blackboard.project_id or state.get_current_project_id()
+
+        # Hard Pre-OCR Capture-Complete & 0-Gap Gate: refuse full-part OCR if image capture
+        # has not finished through EOF or has ANY gaps!
+        if not frame_ids and not bypass_gate:
+            gate = check_part_pre_ocr_capture_gate(
+                pid,
+                offline_overlay_detected=bool(state.orchestration_state.get("offline_overlay_detected", False)),
+            )
+            if not gate.get("passed"):
+                block_msg = str(gate.get("reason") or "Pre-OCR 0-Gap Gate blocked batch OCR")
+                state.dag_state.setdefault("nodes", {}).setdefault("batch_frames_ocr", {}).update({
+                    "status": "error",
+                    "frames_processed": 0,
+                    "total_verified_lines": 0,
+                    "evaluator": "Pre-OCR 0-Gap Gate",
+                    "telemetry_insight": block_msg,
+                    "error": block_msg,
+                })
+                return NodeExecutionResult(
+                    status="error",
+                    node_id=self.node_id,
+                    message=block_msg,
+                    error=block_msg,
+                    data={"blocked_by_pre_ocr_gap_gate": True, "pre_ocr_gate": gate},
+                )
 
         res = await sequential_rescan_all_frames_task(
             project_id=pid,

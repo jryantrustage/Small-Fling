@@ -24,12 +24,22 @@ def compute_visual_rows_to_target(
 ) -> int:
     """
     Computes pixel-exact visual rows between the top of the viewport and `target_ln`
-    using the `gutter_map` produced by `probe_map_gutter_bounds_fast`, accurately
-    accounting for soft-wrapped lines inside the viewport.
+    using `next_top_visual_row_idx` (when targeting `safe_bottom_line + 1`) or the
+    `gutter_map` produced by `probe_map_gutter_bounds_fast`, accurately accounting
+    for soft-wrapped lines and the bottom-left Teams Offline icon.
     """
-    gmap = probe.get("gutter_map") or []
-    pitch_y = float(probe.get("pitch_y") or 27.0)
-    top_y = float(probe.get("top_row_y") or (gmap[0][0] if gmap else 304.0))
+    safe_bot = int(
+        (probe or {}).get("safe_bottom_line")
+        or (probe or {}).get("last_visible_gutter_line")
+        or 0
+    )
+    next_top_idx = (probe or {}).get("next_top_visual_row_idx")
+    if next_top_idx is not None and safe_bot > 0 and int(target_ln) == safe_bot + 1:
+        return max(1, int(next_top_idx))
+
+    gmap = (probe or {}).get("gutter_map") or []
+    pitch_y = float((probe or {}).get("pitch_y") or 27.0)
+    top_y = float((probe or {}).get("top_row_y") or (gmap[0][0] if gmap else 304.0))
     if gmap and pitch_y > 8.0:
         for cy_v, ln_v in gmap:
             if int(ln_v) == int(target_ln):
@@ -43,6 +53,141 @@ def compute_visual_rows_to_target(
             )
             return max(1, int(round(abs(target_ln - first_ln) * rows_per_ln)))
     return max(1, int(fallback_rows))
+
+
+class PagingDistanceCalibrator:
+    """
+    Closed-loop adaptive page-flip distance calibrator shared by G3 part capture
+    and G1 map capture.
+
+    Targets exact placement of `prev_safe_bottom + 1` (first line after the last
+    clearly visible gutter line above the Offline icon) at visual row 0 of the next
+    viewport:
+      - Uses exact `next_top_visual_row_idx` & live blinking-caret row when detected.
+      - Never adds blind double-viewport traversal arrows when `caret_row_idx` is unseen.
+      - Observes every real flip (`actual_top - expected_top`), immediately cutting
+        `step_bias` on any overshoot (`err > 0`) and gently tuning upward on repeated
+        undershoot (`err <= -2`) so spacing stays crisp with 0 missing lines.
+    """
+
+    def __init__(self, initial_viewport_rows: int = 23):
+        self.calibrated_viewport_rows: int = max(12, min(32, int(initial_viewport_rows or 23)))
+        self.step_bias: int = 0
+        self.total_flips: int = 0
+        self.overshoot_count: int = 0
+        self.exact_hits: int = 0
+        self.consecutive_undershoots: int = 0
+        self.last_error_lines: int = 0
+        self.last_planned_vis_scroll: int = max(1, self.calibrated_viewport_rows - 2)
+
+    def plan_arrows(
+        self,
+        prev_probe: Optional[Dict[str, Any]],
+        target_top: int,
+        *,
+        caret_pos: str = "bottom",
+        fallback_rows: Optional[int] = None,
+    ) -> Tuple[int, Dict[str, Any]]:
+        probe = prev_probe or {}
+        vr = int(probe.get("visible_visual_rows") or 0)
+        eff_vr = max(12, min(32, vr)) if vr >= 12 else self.calibrated_viewport_rows
+        fb_rows = int(fallback_rows) if fallback_rows is not None else max(10, eff_vr - 2)
+        vis_scroll = compute_visual_rows_to_target(probe, target_top, fallback_rows=fb_rows)
+        self.last_planned_vis_scroll = vis_scroll
+
+        c_idx = probe.get("caret_row_idx")
+        if c_idx is not None:
+            # Leave a 1-row cushion for editor bottom scroll-padding so caret traversal never overshoots.
+            traverse_down = max(0, (eff_vr - 2) - int(c_idx))
+            caret_source = "detected"
+        elif caret_pos == "middle":
+            traverse_down = max(0, (eff_vr // 2) - 1)
+            caret_source = "tracked_middle"
+        else:
+            # Never blindly blast `eff_vr - 1` unverified arrows when caret row was not visually detected;
+            # if caret happened to be at row 0 and burst 1 walks it to bottom without scrolling, the fast
+            # no-scroll second burst sends `vis_scroll` cleanly with zero overshoot!
+            traverse_down = 0
+            caret_source = f"conservative_{caret_pos or 'unknown'}"
+
+        raw_arrows = vis_scroll + traverse_down + self.step_bias
+        down_arrows = max(1, min(60, int(raw_arrows)))
+        return down_arrows, {
+            "target_top": int(target_top),
+            "vis_scroll": vis_scroll,
+            "traverse_down": traverse_down,
+            "step_bias": self.step_bias,
+            "caret_source": caret_source,
+            "calibrated_viewport_rows": eff_vr,
+            "down_arrows": down_arrows,
+        }
+
+    def observe_flip(
+        self,
+        expected_top: int,
+        actual_top: int,
+        arrows_sent: int,
+        *,
+        prev_top: int = 0,
+        cur_probe: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        if isinstance(cur_probe, dict):
+            vr = int(cur_probe.get("visible_visual_rows") or 0)
+            if 12 <= vr <= 32:
+                self.calibrated_viewport_rows = int(round(0.65 * self.calibrated_viewport_rows + 0.35 * vr))
+
+        if expected_top <= 0 or actual_top <= 0 or (prev_top > 0 and actual_top == prev_top):
+            return self.summary(
+                expected_top=expected_top,
+                actual_top=actual_top,
+                error_lines=0,
+                arrows_sent=arrows_sent,
+                updated=False,
+            )
+
+        self.total_flips += 1
+        err = int(actual_top) - int(expected_top)
+        self.last_error_lines = err
+
+        if err == 0:
+            self.exact_hits += 1
+            self.consecutive_undershoots = 0
+        elif err > 0:
+            # Overshot `expected_top` (missed lines / gap risk!) -> immediately reduce bias!
+            self.overshoot_count += 1
+            self.consecutive_undershoots = 0
+            cut = min(5, max(1, err))
+            self.step_bias = max(-8, self.step_bias - cut)
+        else:
+            # Undershot (extra overlap, zero gap) -> nudge upward conservatively to eliminate wasted overlap
+            if err <= -2:
+                self.consecutive_undershoots += 1
+                if self.overshoot_count == 0 or self.consecutive_undershoots >= 2:
+                    nudge = 1 if self.overshoot_count > 0 else min(2, max(1, (-err) // 2))
+                    self.step_bias = min(4, self.step_bias + nudge)
+            else:
+                self.consecutive_undershoots = 0
+
+        return self.summary(
+            expected_top=expected_top,
+            actual_top=actual_top,
+            error_lines=err,
+            arrows_sent=arrows_sent,
+            updated=True,
+        )
+
+    def summary(self, **extra: Any) -> Dict[str, Any]:
+        out: Dict[str, Any] = {
+            "calibrated_viewport_rows": self.calibrated_viewport_rows,
+            "step_bias": self.step_bias,
+            "total_flips": self.total_flips,
+            "overshoot_count": self.overshoot_count,
+            "exact_hits": self.exact_hits,
+            "last_error_lines": self.last_error_lines,
+            "last_planned_vis_scroll": self.last_planned_vis_scroll,
+        }
+        out.update(extra)
+        return out
 
 
 def audit_part_frames_zero_gap(
@@ -111,7 +256,7 @@ def evaluate_gutter_continuity(
     frontier_line: int,
     *,
     enforce_monotonic_frontier: bool = True,
-    target_overlap_lines: int = 1,
+    target_overlap_lines: int = 0,
     has_existing_frames: bool = False,
 ) -> Dict[str, Any]:
     """
@@ -140,8 +285,8 @@ def evaluate_gutter_continuity(
         gap_range = (frontier_line + 1, cur_top - 1)
 
     next_target_top = (
-        max(1, eff_safe_bot - max(0, int(target_overlap_lines) - 1))
-        if (eff_safe_bot > 0 and int(target_overlap_lines) > 0)
+        max(1, eff_safe_bot + 1 - max(0, int(target_overlap_lines)))
+        if eff_safe_bot > 0
         else (eff_bot + 1 if eff_bot > 0 else max(1, frontier_line + 1))
     )
 
@@ -179,7 +324,7 @@ class PartGutterAlignNode(BaseDagNode):
         "use_caret_row_detector": True,
         "immediate_overshoot_rollback": True,
         "max_reposition_attempts": 8,
-        "target_overlap_lines": 1,
+        "target_overlap_lines": 0,
         "enforce_monotonic_frontier": True,
     }
     config = default_config.copy()
@@ -268,7 +413,7 @@ class PartGutterAlignNode(BaseDagNode):
             cur_bot=cur_bot,
             frontier_line=frontier,
             enforce_monotonic_frontier=bool(cfg.get("enforce_monotonic_frontier", True)),
-            target_overlap_lines=int(cfg.get("target_overlap_lines", 1)),
+            target_overlap_lines=int(cfg.get("target_overlap_lines", 0)),
             has_existing_frames=len(state.captured_frames) > 1,
         )
 

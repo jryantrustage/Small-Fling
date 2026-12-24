@@ -51,6 +51,7 @@ import numpy as np
 
 import db
 from dag_nodes.part_gutter_align_node import (
+    PagingDistanceCalibrator,
     audit_part_frames_zero_gap,
     compute_visual_rows_to_target,
     evaluate_gutter_continuity,
@@ -206,6 +207,7 @@ async def run_decoupled_part_capture_group(
         detect_offline_editor_overlay,
         editor_viewport_changed,
         is_eof_reached_with_offline_awareness,
+        locate_character_anchor_row,
     )
     from services.adb_service import (
         _detect_floating_teams_window_cv,
@@ -244,7 +246,7 @@ async def run_decoupled_part_capture_group(
     settle_ms_capture = float(fa_cfg.get("settle_delay_ms", 40) or 40)
     dismiss_modals = bool(fa_cfg.get("dismiss_mini_modals", True))
     max_rep_attempts = max(1, int(pga_cfg.get("max_reposition_attempts", 8) or 8))
-    target_overlap = max(0, int(pga_cfg.get("target_overlap_lines", 1) or 0))
+    target_overlap = max(0, int(pga_cfg.get("target_overlap_lines", 0) or 0))
     enforce_frontier = bool(pga_cfg.get("enforce_monotonic_frontier", True))
     wrap_enabled = bool(pwa_cfg.get("enable_word_wrap_tracking", True))
     wrap_step_mode = str(pwa_cfg.get("wrap_step_mode") or "pagedown_safe").strip().lower()
@@ -416,6 +418,8 @@ async def run_decoupled_part_capture_group(
         wrap_vrows_from_parent = int(last_ef_wt.get("visual_rows_from_parent") or (wrap_subpage * wrap_stride))
         last_top_anchor = str(last_ef_wt.get("top_text_anchor") or "")
         last_bottom_anchor = str(last_ef_wt.get("bottom_text_anchor") or "")
+        last_target_top_anchor = str(last_ef_wt.get("target_top_text_anchor") or "")
+        last_bottom_anchor_window: List[str] = list(last_ef_wt.get("bottom_anchor_window") or [])
     else:
         char_track_mode = False
         char_track_line = 0
@@ -424,6 +428,8 @@ async def run_decoupled_part_capture_group(
         wrap_vrows_from_parent = 0
         last_top_anchor = ""
         last_bottom_anchor = ""
+        last_target_top_anchor = ""
+        last_bottom_anchor_window = []
 
     cumulative_pd_from_top = int(
         (last_ef_wt.get("pd_from_top") if last_ef_wt else 0)
@@ -432,11 +438,16 @@ async def run_decoupled_part_capture_group(
     state.orchestration_state["character_tracking_mode"] = char_track_mode
     state.orchestration_state["character_tracking_line"] = char_track_line
     visible_visual_rows = max(16, min(28, int(state.orchestration_state.get("viewport_lines") or 23)))
+    calibrator = PagingDistanceCalibrator(initial_viewport_rows=visible_visual_rows)
     caret_pos = "top" if frontier_line == 0 else "unknown"
     prev_probe: Dict[str, Any] = {}
     last_recorded_img: Optional[np.ndarray] = None
     last_arrow_count = 0
     last_step_unit = "ARROWS"
+    planned_target_top = 0
+    planned_vis_scroll = max(10, visible_visual_rows - 2)
+    planned_flip_was_guttered = False
+    last_calibration_info: Dict[str, Any] = calibrator.summary()
 
     async def _capture_clean_frame() -> Tuple[Optional[bytes], Optional[np.ndarray], bool]:
         """Step 1 (Image Capture): grabs lossless PNG and applies mini-modal, window-maximize, dark-mode & auth guards."""
@@ -558,7 +569,7 @@ async def run_decoupled_part_capture_group(
             return False
 
         inline_recovery_attempts += 1
-        rec_target = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
+        rec_target = max(1, frontier_line + 1 - target_overlap)
         if target_total_lines > 0:
             rec_target = min(rec_target, target_total_lines)
 
@@ -872,8 +883,8 @@ async def run_decoupled_part_capture_group(
                     "gap_ranges": pre_gap_chk.get("gap_ranges") or [],
                 }
             else:
-                # Normal guttered mid-part resume: ensure editor is parked at `frontier_line` (not Line 1!)
-                resume_tgt = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
+                # Normal guttered mid-part resume: ensure editor is parked at `frontier_line + 1` (not Line 1!)
+                resume_tgt = max(1, frontier_line + 1 - target_overlap)
                 if target_total_lines > 0:
                     resume_tgt = min(resume_tgt, target_total_lines)
                 pre_snap, pre_img, pre_locked = await _capture_clean_frame()
@@ -967,26 +978,27 @@ async def run_decoupled_part_capture_group(
                 )
                 down_arrows = max(1, visible_visual_rows - wrap_pd_overlap_up)
                 last_step_unit = "PD"
+                planned_flip_was_guttered = False
+                planned_target_top = 0
             elif char_track_mode:
                 down_arrows = wrap_stride
                 await _dispatch_arrows(down_arrows)
                 last_step_unit = "ARROWS"
+                planned_flip_was_guttered = False
+                planned_target_top = 0
             else:
-                # Align previous page's `safe_bottom_line` (or `bottom_line + 1`) cleanly to top of next page
-                tgt_top = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
-                vis_scroll = compute_visual_rows_to_target(
-                    prev_probe, tgt_top, fallback_rows=max(10, visible_visual_rows - 2)
+                # Calibrated exact placement: put previous `safe_bottom_line + 1` (above Offline icon)
+                # accurately at visual row 0 (top) of the next page!
+                tgt_top = max(1, frontier_line + 1 - target_overlap)
+                down_arrows, plan_meta = calibrator.plan_arrows(
+                    prev_probe,
+                    tgt_top,
+                    caret_pos=caret_pos,
+                    fallback_rows=max(10, visible_visual_rows - 2),
                 )
-                c_idx = prev_probe.get("caret_row_idx")
-                if c_idx is not None:
-                    traverse_down = max(0, (visible_visual_rows - 1) - int(c_idx))
-                elif caret_pos in ("bottom", "unknown"):
-                    traverse_down = 0
-                elif caret_pos == "middle":
-                    traverse_down = max(1, visible_visual_rows // 2)
-                else:
-                    traverse_down = max(0, visible_visual_rows - 1)
-                down_arrows = max(1, min(65, vis_scroll + traverse_down))
+                planned_target_top = tgt_top
+                planned_vis_scroll = int(plan_meta.get("vis_scroll") or max(10, visible_visual_rows - 2))
+                planned_flip_was_guttered = True
                 await _dispatch_arrows(down_arrows)
                 last_step_unit = "ARROWS"
 
@@ -1038,7 +1050,11 @@ async def run_decoupled_part_capture_group(
                 if not is_mock:
                     fr_chk = detect_editor_outer_focus_ring_cv(cur_img)
                     has_outer_ring = bool(fr_chk.get("detected"))
-                    extra_step = wrap_stride if char_track_mode else max(12, visible_visual_rows)
+                    extra_step = (
+                        wrap_stride
+                        if char_track_mode
+                        else max(1, min(visible_visual_rows, planned_vis_scroll))
+                    )
                     # If no orange outer focus ring and caret position was unknown/unseen, the first
                     # burst likely walked the caret from top->bottom without scrolling. Send a fast
                     # extra down-arrow burst BEFORE tapping inner editor (avoids 3-5s IME/tap cycle!).
@@ -1311,6 +1327,61 @@ async def run_decoupled_part_capture_group(
                 )
                 break
 
+        # Closed-loop flip calibration: observe EVERY real guttered flip BEFORE rollback so any
+        # overshoot immediately cuts `step_bias` and undershoots smoothly tune spacing.
+        if step_iter > 1 and planned_flip_was_guttered and not char_track_mode and cur_top > 0:
+            last_calibration_info = calibrator.observe_flip(
+                expected_top=planned_target_top,
+                actual_top=cur_top,
+                arrows_sent=last_arrow_count,
+                prev_top=last_saved_top,
+                cur_probe=cur_probe,
+            )
+            if last_calibration_info.get("error_lines", 0) != 0:
+                actions_log.append(
+                    f"[G3 Calibrator] Expected top Ln {planned_target_top}, landed Ln {cur_top} "
+                    f"(err={last_calibration_info['error_lines']:+d}, arrows={last_arrow_count}, "
+                    f"bias={calibrator.step_bias:+d}, vp_rows={calibrator.calibrated_viewport_rows})"
+                )
+
+            # Conservative 1-step micro-trim on large undershoots (>3 lines below target, well above EOF)
+            # so `prev_safe_bottom + 1` stays crisply positioned near row 0 without risking overshoot.
+            if (
+                not is_mock
+                and 0 < cur_top < planned_target_top - 3
+                and cur_top >= last_saved_top
+                and (target_total_lines <= 0 or cur_bot < target_total_lines - 2)
+            ):
+                trim_arrows = max(1, min(6, (planned_target_top - cur_top) - 1))
+                await _dispatch_arrows(trim_arrows)
+                last_arrow_count += trim_arrows
+                t_snap, t_img, t_moved = await _wait_for_viewport_settle(cur_img)
+                if lockout_protected:
+                    stop_reason = "teams_pin_lockout_protected"
+                    break
+                if t_snap and t_img is not None and t_moved:
+                    temp_probe_path.write_bytes(t_snap)
+                    t_probe = await asyncio.to_thread(
+                        probe_map_gutter_bounds_fast,
+                        str(temp_probe_path),
+                        0,
+                        "",
+                        f"g3_trim_{step_iter}",
+                        step_iter,
+                    )
+                    t_top = int(t_probe.get("top_line") or 0)
+                    t_sbot = int(t_probe.get("safe_bottom_line") or t_probe.get("bottom_line") or 0)
+                    t_bot = int(t_probe.get("bottom_line") or t_sbot)
+                    if t_top > 0:
+                        snap, cur_img, cur_probe = t_snap, t_img, t_probe
+                        cur_top, cur_safe_bot, cur_bot = t_top, t_sbot, t_bot
+                        content_hash = hashlib.sha256(snap).hexdigest()
+                        vp_hash = compute_editor_viewport_hash(cur_img)
+                        caret_pos = str(cur_probe.get("caret_zone") or "bottom")
+                        actions_log.append(
+                            f"[G3 Calibrator] Undershoot micro-trim +{trim_arrows} arrows -> L{cur_top}..L{cur_safe_bot} (target L{planned_target_top})"
+                        )
+
         g_eval = evaluate_gutter_continuity(
             cur_top=cur_top,
             cur_safe_bot=cur_safe_bot,
@@ -1321,80 +1392,137 @@ async def run_decoupled_part_capture_group(
             has_existing_frames=(len(existing_frames) + len(captured_records)) > 0,
         )
 
-        # IMMEDIATE GAP DETECTOR & CLOSED-LOOP UP-ARROW ROLLBACK (exact P0 invariant!)
-        if step_iter > 1 and not char_track_mode and g_eval["gap_detected"] and not is_mock:
-            reposition_count += 1
-            rep_target = max(1, frontier_line if target_overlap > 0 else frontier_line + 1)
-            rep_top, rep_sbot, rep_bot = cur_top, cur_safe_bot, cur_bot
-            rep_snap, rep_img, rep_probe = snap, cur_img, cur_probe
-            rep_caret = str(rep_probe.get("caret_zone") or caret_pos or "bottom")
-            rep_caret_idx = rep_probe.get("caret_row_idx")
-            repositioned_ok = False
+        # IMMEDIATE GAP DETECTOR & CLOSED-LOOP UP-ARROW ROLLBACK (hard 0-gap invariant!)
+        if step_iter > 1 and not char_track_mode and g_eval["gap_detected"]:
+            if is_mock:
+                if require_zero_gaps:
+                    gap_lo_m = frontier_line + 1
+                    gap_hi_m = max(gap_lo_m, cur_top - 1)
+                    stop_reason = f"unclosed_capture_gap_L{gap_lo_m}_to_L{gap_hi_m}"
+                    err_gap_m = (
+                        f"[G3 0-Gap Guard] Refusing to advance or save frame: gap L{gap_lo_m}..L{gap_hi_m} "
+                        f"detected (frontier=Ln {frontier_line}, landed=Ln {cur_top})"
+                    )
+                    actions_log.append(err_gap_m)
+                    _set_node_state("part_gutter_align", {
+                        "status": "error",
+                        "is_active": False,
+                        "top_line": cur_top,
+                        "safe_bottom_line": cur_safe_bot,
+                        "bottom_line": cur_bot,
+                        "frontier_line": frontier_line,
+                        "gap_detected": True,
+                        "gap_range": [gap_lo_m, gap_hi_m],
+                        "error": err_gap_m,
+                        "telemetry_insight": err_gap_m,
+                    })
+                    break
+            else:
+                reposition_count += 1
+                rep_target = max(1, frontier_line + 1 - target_overlap)
+                rep_top, rep_sbot, rep_bot = cur_top, cur_safe_bot, cur_bot
+                rep_snap, rep_img, rep_probe = snap, cur_img, cur_probe
+                rep_caret = str(rep_probe.get("caret_zone") or caret_pos or "bottom")
+                rep_caret_idx = rep_probe.get("caret_row_idx")
+                repositioned_ok = False
 
-            for _rep_att in range(1, max_rep_attempts + 1):
-                if rep_top > 0 and rep_top <= frontier_line + 1 and (
+                for _rep_att in range(1, max_rep_attempts + 1):
+                    if rep_top > 0 and rep_top <= frontier_line + 1 and (
+                        rep_sbot > frontier_line
+                        or (target_total_lines > 0 and rep_bot >= target_total_lines)
+                    ):
+                        repositioned_ok = True
+                        break
+                    if rep_top > frontier_line + 1:
+                        lines_up = max(1, rep_top - rep_target)
+                        up_trav = int(rep_caret_idx) if rep_caret_idx is not None else (visible_visual_rows - 1 if rep_caret == "bottom" else 0)
+                        await _dispatch_arrows(-max(1, min(70, lines_up + up_trav)))
+                        rep_caret = "top"
+                        rep_caret_idx = None
+                    else:
+                        lines_dn = max(1, rep_target - max(1, rep_top))
+                        dn_trav = max(0, (visible_visual_rows - 1) - int(rep_caret_idx)) if rep_caret_idx is not None else (visible_visual_rows - 1 if rep_caret == "top" else 0)
+                        await _dispatch_arrows(max(1, min(65, lines_dn + dn_trav)))
+                        rep_caret = "bottom"
+                        rep_caret_idx = None
+
+                    ns, ni, _ = await _wait_for_viewport_settle(rep_img)
+                    if not ns or ni is None:
+                        break
+                    rep_snap, rep_img = ns, ni
+                    temp_probe_path.write_bytes(rep_snap)
+                    rep_probe = await asyncio.to_thread(
+                        probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", f"g3_rep{_rep_att}", step_iter
+                    )
+                    rep_top = int(rep_probe.get("top_line") or 0)
+                    rep_sbot = int(rep_probe.get("safe_bottom_line") or rep_probe.get("bottom_line") or 0)
+                    rep_bot = int(rep_probe.get("bottom_line") or rep_sbot)
+                    rep_caret = str(rep_probe.get("caret_zone") or rep_caret)
+                    rep_caret_idx = rep_probe.get("caret_row_idx")
+
+                if not repositioned_ok and rep_top > 0 and rep_top <= frontier_line + 1 and (
                     rep_sbot > frontier_line
                     or (target_total_lines > 0 and rep_bot >= target_total_lines)
                 ):
                     repositioned_ok = True
+
+                if not repositioned_ok:
+                    nav_r = await navigate_to_target_top_line(
+                        target_top=rep_target,
+                        serial=ser,
+                        display_id=valid_disp_id,
+                        current_top=rep_top or None,
+                        current_bottom=rep_bot or None,
+                        lines_per_page=visible_visual_rows,
+                        use_page_keys=True,
+                        max_attempts=8,
+                        caller_node="part_gutter_align",
+                    )
+                    if nav_r.get("snapshot_bytes"):
+                        rep_snap = nav_r["snapshot_bytes"]
+                        rep_img = cv2.imdecode(np.frombuffer(rep_snap, np.uint8), cv2.IMREAD_COLOR)
+                        if rep_img is not None:
+                            temp_probe_path.write_bytes(rep_snap)
+                            rep_probe = await asyncio.to_thread(
+                                probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", "g3_nav_rep", step_iter
+                            )
+                            rep_top = int(rep_probe.get("top_line") or nav_r.get("actual_top") or 0)
+                            rep_sbot = int(rep_probe.get("safe_bottom_line") or rep_probe.get("bottom_line") or nav_r.get("actual_bottom") or 0)
+                            rep_bot = int(rep_probe.get("bottom_line") or rep_sbot)
+                            repositioned_ok = bool(rep_top > 0 and rep_top <= frontier_line + 1)
+
+                # HARD 0-GAP REFUSAL: If gap STILL cannot be closed, NEVER save the gapped frame and NEVER advance!
+                if not repositioned_ok or rep_top <= 0 or rep_top > frontier_line + 1:
+                    gap_lo_u = frontier_line + 1
+                    gap_hi_u = max(gap_lo_u, (rep_top - 1) if rep_top > gap_lo_u else gap_lo_u)
+                    stop_reason = f"unclosed_capture_gap_L{gap_lo_u}_to_L{gap_hi_u}"
+                    err_gap_u = (
+                        f"[G3 0-Gap Guard] Refusing to advance or save frame: overshoot gap "
+                        f"L{gap_lo_u}..L{gap_hi_u} remained open after Up-Arrow rollback & target nav "
+                        f"(frontier=Ln {frontier_line}, landed=Ln {rep_top or '?'})"
+                    )
+                    actions_log.append(err_gap_u)
+                    _set_node_state("part_gutter_align", {
+                        "status": "error",
+                        "is_active": False,
+                        "top_line": rep_top,
+                        "safe_bottom_line": rep_sbot,
+                        "bottom_line": rep_bot,
+                        "frontier_line": frontier_line,
+                        "reposition_count": reposition_count,
+                        "gap_detected": True,
+                        "gap_range": [gap_lo_u, gap_hi_u],
+                        "error": err_gap_u,
+                        "telemetry_insight": err_gap_u,
+                    })
                     break
-                if rep_top > frontier_line + 1:
-                    lines_up = max(1, rep_top - rep_target)
-                    up_trav = int(rep_caret_idx) if rep_caret_idx is not None else (visible_visual_rows - 1 if rep_caret == "bottom" else 0)
-                    await _dispatch_arrows(-max(1, min(70, lines_up + up_trav)))
-                    rep_caret = "top"
-                    rep_caret_idx = None
-                else:
-                    lines_dn = max(1, rep_target - max(1, rep_top))
-                    dn_trav = max(0, (visible_visual_rows - 1) - int(rep_caret_idx)) if rep_caret_idx is not None else (visible_visual_rows - 1 if rep_caret == "top" else 0)
-                    await _dispatch_arrows(max(1, min(65, lines_dn + dn_trav)))
-                    rep_caret = "bottom"
-                    rep_caret_idx = None
 
-                ns, ni, _ = await _wait_for_viewport_settle(rep_img)
-                if not ns or ni is None:
-                    break
-                rep_snap, rep_img = ns, ni
-                temp_probe_path.write_bytes(rep_snap)
-                rep_probe = await asyncio.to_thread(
-                    probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", f"g3_rep{_rep_att}", step_iter
-                )
-                rep_top = int(rep_probe.get("top_line") or 0)
-                rep_sbot = int(rep_probe.get("safe_bottom_line") or rep_probe.get("bottom_line") or 0)
-                rep_bot = int(rep_probe.get("bottom_line") or rep_sbot)
-                rep_caret = str(rep_probe.get("caret_zone") or rep_caret)
-                rep_caret_idx = rep_probe.get("caret_row_idx")
-
-            if not repositioned_ok:
-                nav_r = await navigate_to_target_top_line(
-                    target_top=rep_target,
-                    serial=ser,
-                    display_id=valid_disp_id,
-                    current_top=rep_top or None,
-                    current_bottom=rep_bot or None,
-                    lines_per_page=visible_visual_rows,
-                    use_page_keys=True,
-                    max_attempts=8,
-                    caller_node="part_gutter_align",
-                )
-                if nav_r.get("snapshot_bytes"):
-                    rep_snap = nav_r["snapshot_bytes"]
-                    rep_img = cv2.imdecode(np.frombuffer(rep_snap, np.uint8), cv2.IMREAD_COLOR)
-                    if rep_img is not None:
-                        temp_probe_path.write_bytes(rep_snap)
-                        rep_probe = await asyncio.to_thread(
-                            probe_map_gutter_bounds_fast, str(temp_probe_path), 0, "", "g3_nav_rep", step_iter
-                        )
-                        rep_top = int(rep_probe.get("top_line") or nav_r.get("actual_top") or 0)
-                        rep_sbot = int(rep_probe.get("safe_bottom_line") or rep_probe.get("bottom_line") or nav_r.get("actual_bottom") or 0)
-                        rep_bot = int(rep_probe.get("bottom_line") or rep_sbot)
-
-            snap, cur_img, cur_probe = rep_snap, rep_img, rep_probe
-            cur_top, cur_safe_bot, cur_bot = rep_top, rep_sbot, rep_bot
-            content_hash = hashlib.sha256(snap).hexdigest()
-            vp_hash = compute_editor_viewport_hash(cur_img)
-            caret_pos = rep_caret
-            actions_log.append(f"[G3 Gutter Align] Up-Arrow rollback -> L{cur_top}..L{cur_safe_bot} (target L{rep_target})")
+                snap, cur_img, cur_probe = rep_snap, rep_img, rep_probe
+                cur_top, cur_safe_bot, cur_bot = rep_top, rep_sbot, rep_bot
+                content_hash = hashlib.sha256(snap).hexdigest()
+                vp_hash = compute_editor_viewport_hash(cur_img)
+                caret_pos = rep_caret
+                actions_log.append(f"[G3 Gutter Align] Up-Arrow rollback -> L{cur_top}..L{cur_safe_bot} (target L{rep_target})")
 
         _set_node_state("part_gutter_align", {
             "status": "completed",
@@ -1404,7 +1532,8 @@ async def run_decoupled_part_capture_group(
             "bottom_line": cur_bot,
             "frontier_line": frontier_line,
             "reposition_count": reposition_count,
-            "telemetry_insight": f"Gutter L{cur_top}–L{cur_bot} (repositions={reposition_count})",
+            "paging_calibration": last_calibration_info,
+            "telemetry_insight": f"Gutter L{cur_top}–L{cur_safe_bot} (bot {cur_bot} · bias={calibrator.step_bias:+d} · rep={reposition_count})",
         })
 
         # ── STEP 3: WORD-WRAP ALIGNMENT (`part_wrap_align`) ──
@@ -1459,6 +1588,9 @@ async def run_decoupled_part_capture_group(
                 break
 
             prev_ct_line = char_track_line
+            prev_wrap_bottom_anchor = last_bottom_anchor
+            prev_wrap_target_top_anchor = last_target_top_anchor
+            prev_wrap_anchor_window = list(last_bottom_anchor_window)
             char_track_mode = bool(wrap_res["character_tracking_mode"])
             char_track_line = clamp_tracked_wrap_line(
                 int(wrap_res["character_tracking_line"] or 0),
@@ -1466,6 +1598,110 @@ async def run_decoupled_part_capture_group(
                 fallback_line=frontier_line,
             ) if char_track_mode else 0
             is_wrap_cont = bool(wrap_res["is_wrapped_continuation"])
+
+            # WORD-WRAP `bottom_text_anchor + 1` PLACEMENT VERIFICATION & OVERSHOOT ROLLBACK:
+            # For 0-gutter wrapped continuations, verify that the previous page's `bottom_text + 1`
+            # (`target_top_text_anchor`) is visibly present at row >= 0 (not skipped off top!).
+            if (
+                step_iter > 1
+                and is_wrap_cont
+                and not is_mock
+                and (prev_wrap_bottom_anchor or prev_wrap_target_top_anchor or prev_wrap_anchor_window)
+            ):
+                loc_w = await asyncio.to_thread(
+                    locate_character_anchor_row,
+                    cur_img,
+                    prev_wrap_bottom_anchor,
+                    prev_wrap_target_top_anchor,
+                    prev_wrap_anchor_window,
+                    dpi_factor=dpi_factor,
+                )
+                w_rows_seen = len(loc_w.get("visual_rows") or [])
+                w_found = bool(loc_w.get("found"))
+                w_k = int(loc_w.get("target_top_row_idx") or 0) if loc_w.get("target_top_row_idx") is not None else -1
+                w_has_strong_ref = bool(prev_wrap_target_top_anchor or any(s for s in prev_wrap_anchor_window if s))
+                w_overshot = bool(
+                    (w_found and w_k < 0)
+                    or (not w_found and w_rows_seen >= 3 and w_has_strong_ref)
+                )
+                if w_overshot:
+                    reposition_count += 1
+                    w_aligned = False
+                    w_rep_snap, w_rep_img = snap, cur_img
+                    w_rep_caret = caret_pos or "bottom"
+                    for w_att in range(1, 4):
+                        up_rows = max(3, abs(w_k) + 2) if (w_found and w_k < 0) else max(4, min(10, wrap_pd_overlap_up + 4))
+                        up_trav_w = (visible_visual_rows - 1) if (w_att == 1 and w_rep_caret == "bottom") else 0
+                        await _dispatch_arrows(-max(1, min(40, up_rows + up_trav_w)))
+                        w_rep_caret = "top"
+                        ws_n, wi_n, _ = await _wait_for_viewport_settle(w_rep_img)
+                        if not ws_n or wi_n is None:
+                            break
+                        w_rep_snap, w_rep_img = ws_n, wi_n
+                        loc_w = await asyncio.to_thread(
+                            locate_character_anchor_row,
+                            w_rep_img,
+                            prev_wrap_bottom_anchor,
+                            prev_wrap_target_top_anchor,
+                            prev_wrap_anchor_window,
+                            dpi_factor=dpi_factor,
+                        )
+                        w_found = bool(loc_w.get("found"))
+                        w_k = int(loc_w.get("target_top_row_idx") or 0) if loc_w.get("target_top_row_idx") is not None else -1
+                        if w_found and w_k >= 0:
+                            w_aligned = True
+                            break
+
+                    if not w_aligned and require_zero_gaps:
+                        stop_reason = f"unclosed_wrap_text_gap_L{char_track_line}_PD{wrap_pd_from_parent + 1}"
+                        err_wrap_gap = (
+                            f"[G3 Wrap 0-Gap Guard] Refusing to advance or save wrapped frame: "
+                            f"previous bottom_text+1 anchor not found after Up-Arrow rollback "
+                            f"(L{char_track_line}+PD{wrap_pd_from_parent + 1})"
+                        )
+                        actions_log.append(err_wrap_gap)
+                        _set_node_state("part_wrap_align", {
+                            "status": "error",
+                            "is_active": False,
+                            "character_tracking_mode": True,
+                            "character_tracking_line": char_track_line,
+                            "error": err_wrap_gap,
+                            "telemetry_insight": err_wrap_gap,
+                        })
+                        break
+
+                    if w_aligned:
+                        snap, cur_img = w_rep_snap, w_rep_img
+                        content_hash = hashlib.sha256(snap).hexdigest()
+                        vp_hash = compute_editor_viewport_hash(cur_img)
+                        caret_pos = w_rep_caret
+                        wrap_pd_overlap_up = min(6, wrap_pd_overlap_up + 1)
+                        wrap_stride = max(10, wrap_stride - 2)
+                        wrap_res = await asyncio.to_thread(
+                            analyze_word_wrap_frame,
+                            cur_img,
+                            gutter_top=0,
+                            gutter_bottom=0,
+                            prev_char_track_mode=True,
+                            prev_tracked_line=char_track_line,
+                            frontier_line=frontier_line,
+                            target_total_lines=target_total_lines,
+                            dpi_factor=dpi_factor,
+                            max_dark_mode_luminance=max_dark_lum,
+                            min_wrapped_content_rows=min_wrap_rows,
+                            wrap_visual_row_stride=wrap_stride,
+                            bottom_wrapped_extra_rows=bottom_wrapped_extra,
+                            prev_img_bgr=last_recorded_img,
+                            require_visual_forward_progress=False,
+                            frontier_regressed=False,
+                        )
+                        actions_log.append(
+                            f"[G3 Wrap Align] Rolled back text overshoot -> bottom_text+1 aligned at row {w_k} "
+                            f"(overlap_up={wrap_pd_overlap_up}, stride={wrap_stride})"
+                        )
+                elif w_found and w_k >= 5 and wrap_pd_overlap_up > 1:
+                    wrap_pd_overlap_up = max(1, wrap_pd_overlap_up - 1)
+
             if is_wrap_cont and char_track_line > 0:
                 cur_top = char_track_line
                 cur_safe_bot = char_track_line
@@ -1481,12 +1717,16 @@ async def run_decoupled_part_capture_group(
                     wrap_vrows_from_parent += max(1, last_arrow_count or wrap_stride)
                 last_top_anchor = str(wrap_res.get("top_text_anchor") or last_top_anchor)
                 last_bottom_anchor = str(wrap_res.get("bottom_text_anchor") or last_bottom_anchor)
+                last_target_top_anchor = str(wrap_res.get("target_top_text_anchor") or "")
+                last_bottom_anchor_window = list(wrap_res.get("bottom_anchor_window") or [])
             elif not char_track_mode:
                 wrap_subpage = 0
                 wrap_pd_from_parent = 0
                 wrap_vrows_from_parent = 0
                 last_top_anchor = ""
                 last_bottom_anchor = ""
+                last_target_top_anchor = ""
+                last_bottom_anchor_window = []
             else:
                 # Entering bottom-wrapped anchor line (gutter still visible -> subpage stays 0 until next frame)
                 wrap_subpage = 0
@@ -1494,6 +1734,8 @@ async def run_decoupled_part_capture_group(
                 wrap_vrows_from_parent = 0
                 last_top_anchor = str(wrap_res.get("top_text_anchor") or "")
                 last_bottom_anchor = str(wrap_res.get("bottom_text_anchor") or "")
+                last_target_top_anchor = str(wrap_res.get("target_top_text_anchor") or "")
+                last_bottom_anchor_window = list(wrap_res.get("bottom_anchor_window") or [])
 
             state.orchestration_state["character_tracking_mode"] = char_track_mode
             state.orchestration_state["character_tracking_line"] = char_track_line
@@ -1525,6 +1767,8 @@ async def run_decoupled_part_capture_group(
             wrap_vrows_from_parent = 0
             last_top_anchor = ""
             last_bottom_anchor = ""
+            last_target_top_anchor = ""
+            last_bottom_anchor_window = []
             state.orchestration_state["character_tracking_mode"] = False
             state.orchestration_state["character_tracking_line"] = 0
             state.orchestration_state["active_wrap_telemetry"] = None
@@ -1550,16 +1794,58 @@ async def run_decoupled_part_capture_group(
                 break
             continue
 
-        # Fallback bounds if probe couldn't read digits on mock/unusual frame
-        if cur_top <= 0:
-            cur_top = max(1, frontier_line + 1)
-            cur_bot = cur_top + visible_visual_rows - 1
-            cur_safe_bot = cur_bot
+        # NEVER fabricate fake consecutive line bounds on a live device — unreadable non-wrap probes
+        # must recover or fail closed so missing lines can NEVER be masked behind guessed bounds!
+        if cur_top <= 0 and not is_wrap_cont:
+            if is_mock:
+                cur_top = max(1, frontier_line + 1)
+                cur_bot = cur_top + visible_visual_rows - 1
+                cur_safe_bot = cur_bot
+            else:
+                actions_log.append(
+                    f"[G3 0-Gap Guard] Unreadable gutter probe at frontier Ln {frontier_line} (not a confirmed wrap continuation)"
+                )
+                if await _recover_mid_part_position("gutter_probe_unreadable"):
+                    continue
+                stop_reason = "gutter_probe_unreadable"
+                _set_node_state("part_gutter_align", {
+                    "status": "error",
+                    "is_active": False,
+                    "frontier_line": frontier_line,
+                    "error": f"Unreadable gutter probe after frontier Ln {frontier_line} — refusing to fabricate line numbers",
+                    "telemetry_insight": f"Halted: unreadable gutter after Ln {frontier_line}",
+                })
+                break
 
         # Guard against saving a frame after the target project was deleted mid-capture
         if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
             stop_reason = "project_deleted"
             break
+
+        # Credit ONLY clearly visible gutter lines above the Offline icon (`cur_safe_bot`) on non-EOF
+        # frames so lines hidden behind the Offline icon are never counted as captured until they appear
+        # cleanly at the top of the next page (at physical EOF, credit full `cur_bot`).
+        is_at_eof_frame = bool(
+            not is_wrap_cont
+            and target_total_lines > 0
+            and (
+                cur_bot >= target_total_lines
+                or (
+                    (bool(cur_probe.get("has_offline_icon")) or offline_overlay_detected)
+                    and cur_bot >= max(1, target_total_lines - 2)
+                )
+                or (max_idx_end > 0 and cur_bot >= max_idx_end and cur_bot >= max(1, target_total_lines - 2))
+            )
+        )
+        effective_bottom = (
+            cur_top
+            if is_wrap_cont
+            else (
+                cur_bot
+                if is_at_eof_frame
+                else (cur_safe_bot if cur_safe_bot >= cur_top else cur_bot)
+            )
+        )
 
         # Save verified PNG frame to disk & SQLite (`status='captured'` — OCR deferred to G4!)
         page_idx = base_page_index + len(captured_records) + 1
@@ -1568,9 +1854,9 @@ async def run_decoupled_part_capture_group(
         now_dt = datetime.now()
         now_str = now_dt.strftime("%Y%m%d_%H%M%S_%f")[:19]
         fid = (
-            f"frame_{cur_top:05d}_{cur_bot:05d}_wrap{page_idx:04d}_{now_str}"
+            f"frame_{cur_top:05d}_{effective_bottom:05d}_wrap{page_idx:04d}_{now_str}"
             if is_wrap_cont
-            else f"frame_{cur_top:05d}_{cur_bot:05d}_{now_str}"
+            else f"frame_{cur_top:05d}_{effective_bottom:05d}_{now_str}"
         )
         fn = f"{fid}.png"
         frame_path = state.FRAMES_DIR / fn
@@ -1593,6 +1879,8 @@ async def run_decoupled_part_capture_group(
                 "overlap_up_arrows": wrap_pd_overlap_up if last_step_unit == "PD" else 0,
                 "top_text_anchor": str(wrap_res.get("top_text_anchor") or last_top_anchor)[:80],
                 "bottom_text_anchor": str(wrap_res.get("bottom_text_anchor") or last_bottom_anchor)[:80],
+                "target_top_text_anchor": str(wrap_res.get("target_top_text_anchor") or last_target_top_anchor)[:80],
+                "bottom_anchor_window": list(wrap_res.get("bottom_anchor_window") or last_bottom_anchor_window)[:6],
                 "est_chars_offset": max(1, wrap_subpage) * 1750,
                 "declared_part_chars": declared_part_chars,
                 "gutter_badge": f"L{char_track_line}+PD{eff_pd_par}",
@@ -1607,7 +1895,8 @@ async def run_decoupled_part_capture_group(
             "filename": fn,
             "top_line": cur_top,
             "safe_bottom_line": cur_safe_bot,
-            "bottom_line": cur_bot,
+            "bottom_line": effective_bottom,
+            "raw_bottom_line": cur_bot,
             "page_index": page_idx,
             "file_size": len(snap),
             "content_hash": content_hash,
@@ -1630,7 +1919,7 @@ async def run_decoupled_part_capture_group(
                     frame_id=fid,
                     filename=fn,
                     top_line=cur_top,
-                    bottom_line=cur_bot,
+                    bottom_line=effective_bottom,
                     page_index=page_idx,
                     file_size=len(snap),
                     status="captured",
@@ -1648,14 +1937,12 @@ async def run_decoupled_part_capture_group(
         if vp_hash:
             seen_vp_hashes.add(vp_hash)
         prev_frontier_before_save = frontier_line
-        if not is_wrap_cont and cur_top > 0 and cur_bot >= cur_top:
-            seen_line_ranges.add((cur_top, cur_bot))
-            covered_lines.update(range(cur_top, cur_bot + 1))
+        if not is_wrap_cont and cur_top > 0 and effective_bottom >= cur_top:
+            seen_line_ranges.add((cur_top, effective_bottom))
+            covered_lines.update(range(cur_top, effective_bottom + 1))
             last_saved_top = cur_top
-            if cur_safe_bot > frontier_line:
-                frontier_line = cur_safe_bot
-            elif cur_bot > frontier_line:
-                frontier_line = cur_bot
+            if effective_bottom > frontier_line:
+                frontier_line = effective_bottom
         elif is_wrap_cont and cur_top > 0:
             covered_lines.add(cur_top)
         if frontier_line > prev_frontier_before_save:
@@ -1756,6 +2043,8 @@ async def run_decoupled_part_capture_group(
         surgical_gap_fill
         and not lockout_protected
         and not is_mock
+        and not stop_reason.startswith("unclosed_capture_gap")
+        and not stop_reason.startswith("unclosed_wrap_text_gap")
         and gap_audit["gap_count"] > 0
         and len(all_part_frames) > 0
     ):
@@ -1823,14 +2112,18 @@ async def run_decoupled_part_capture_group(
                         fb = int(f_probe.get("bottom_line") or nav_f.get("actual_bottom") or 0)
                         if ft <= 0 or fb < ft:
                             continue
-                        # Verify this frame ACTUALLY covers at least one missing line in `[rem_lo..g_hi]`!
-                        # Prevents saving an unrelated EOF frame (e.g. L1008..1015 when filling L126..127).
-                        covers_target_gap = bool(ft <= g_hi and fb >= rem_lo)
+                        # Verify this frame ACTUALLY covers `rem_lo` (without creating a new sub-gap!)
+                        # and isn't an exact duplicate of an already-saved line range.
+                        covers_target_gap = bool(
+                            ft <= rem_lo <= fb
+                            and (ft, fb) not in seen_line_ranges
+                        )
                         if not covers_target_gap:
                             actions_log.append(
-                                f"[G3 Verify Gate] Fill attempt {fill_att_i} for L{rem_lo}..L{g_hi} landed off-target at L{ft}..L{fb} — retrying"
+                                f"[G3 Verify Gate] Fill attempt {fill_att_i} for L{rem_lo}..L{g_hi} landed off-target/dup at L{ft}..L{fb} — retrying"
                             )
                             continue
+                        seen_line_ranges.add((ft, fb))
                         now_dt = datetime.now()
                         now_str = now_dt.strftime("%Y%m%d_%H%M%S_%f")[:19]
                         fill_fid = f"frame_{ft:05d}_{fb:05d}_{now_str}"
@@ -2010,6 +2303,7 @@ async def run_decoupled_part_capture_group(
         "stop_reason": stop_reason,
         "lockout_protected": lockout_protected,
         "pre_ocr_gate_passed": gate_passed,
+        "paging_calibration": calibrator.summary(),
         "target_assurance": target_assurance,
         "gap_audit": gap_audit,
         "duration_ms": dur_ms,
@@ -2017,6 +2311,139 @@ async def run_decoupled_part_capture_group(
         "actions": actions_log,
         "message": gate_msg,
         "error": None if gate_passed else gate_msg,
+    }
+
+
+def check_part_pre_ocr_capture_gate(
+    project_id: Optional[str],
+    *,
+    project: Optional[Dict[str, Any]] = None,
+    frames: Optional[List[Dict[str, Any]]] = None,
+    offline_overlay_detected: bool = False,
+) -> Dict[str, Any]:
+    """
+    Hard Pre-OCR Capture-Complete & 0-Gap Gate enforced before ANY G4 OCR scan starts.
+    Refuses to run OCR if:
+      1. No captured frames exist for the part, OR
+      2. Image capture has NOT reached `effective_target_lines` (EOF) yet, OR
+      3. ANY gap (missing lines) exists across `1..effective_target_lines` (with <=4 line
+         EOF-only tolerance when `offline_overlay_detected` or past the last file's `endLine`).
+    """
+    pid = str(project_id or "").strip()
+    proj = project if isinstance(project, dict) else ((db.get_project(pid) if pid else None) or db.get_active_project() or {})
+    eff_pid = str(proj.get("id") or pid)
+    part_hdr = proj.get("part_header") if isinstance(proj.get("part_header"), dict) else {}
+    idx_list = proj.get("codescan_index") if isinstance(proj.get("codescan_index"), list) else []
+    max_idx_end = max(
+        (int(e.get("end_line") or e.get("endLine") or 0) for e in idx_list if isinstance(e, dict)),
+        default=0,
+    )
+
+    eff_target = int(
+        proj.get("target_total_lines")
+        or part_hdr.get("expected_markdown_lines")
+        or proj.get("declared_part_lines")
+        or max_idx_end
+        or 0
+    )
+
+    frames_list = list(frames) if frames is not None else ((db.get_frames(eff_pid) if eff_pid else None) or [])
+    if not frames_list and eff_pid == state.get_current_project_id() and state.captured_frames:
+        frames_list = list(state.captured_frames.values())
+
+    part_label = str(proj.get("part_file_name") or proj.get("name") or eff_pid or "part")
+    if not frames_list:
+        return {
+            "passed": False,
+            "project_id": eff_pid,
+            "part_file_name": part_label,
+            "frames_total": 0,
+            "max_frame_bottom": 0,
+            "effective_target_lines": eff_target,
+            "capture_reached_eof": False,
+            "gap_audit": {
+                "eof_line": eff_target,
+                "frames_total": 0,
+                "gap_count": 1 if eff_target > 0 else 0,
+                "missing_lines_count": eff_target,
+                "gap_ranges": [[1, eff_target]] if eff_target > 0 else [],
+                "coverage_pct": 0.0,
+                "pre_ocr_gate_passed": False,
+            },
+            "reason": f"Pre-OCR Gate BLOCKED ({part_label}): 0 captured frames — complete G3 image capture before running OCR.",
+        }
+
+    max_frame_bottom = max((int(f.get("bottom_line") or 0) for f in frames_list), default=0)
+    # Recognize offline-occluded EOF tail ONLY when capture reached the last file's endLine within 3 lines of target
+    inferred_eof_offline = bool(
+        offline_overlay_detected
+        or (
+            eff_target > 0
+            and max_idx_end > 0
+            and max_frame_bottom >= max_idx_end
+            and max_frame_bottom >= max(1, eff_target - 3)
+        )
+    )
+    offline_tol = 4 if inferred_eof_offline else 0
+    audit_eof = (
+        max(1, eff_target - offline_tol)
+        if eff_target > 0
+        else max_frame_bottom
+    )
+    gap_audit = audit_part_frames_zero_gap(frames_list, eof_line=audit_eof)
+    capture_reached_eof = bool(
+        eff_target <= 0
+        or max_frame_bottom >= max(1, eff_target - offline_tol)
+    )
+
+    if not capture_reached_eof:
+        return {
+            "passed": False,
+            "project_id": eff_pid,
+            "part_file_name": part_label,
+            "frames_total": len(frames_list),
+            "max_frame_bottom": max_frame_bottom,
+            "effective_target_lines": eff_target,
+            "capture_reached_eof": False,
+            "gap_audit": gap_audit,
+            "reason": (
+                f"Pre-OCR Gate BLOCKED ({part_label}): image capture incomplete "
+                f"(captured through Ln {max_frame_bottom:,} of {eff_target:,}) — "
+                f"finish capturing all pages through EOF before running OCR."
+            ),
+        }
+
+    if int(gap_audit.get("gap_count") or 0) > 0:
+        gap_preview = ", ".join(
+            f"L{lo}" if lo == hi else f"L{lo}–L{hi}"
+            for lo, hi in (gap_audit.get("gap_ranges") or [])[:6]
+        )
+        return {
+            "passed": False,
+            "project_id": eff_pid,
+            "part_file_name": part_label,
+            "frames_total": len(frames_list),
+            "max_frame_bottom": max_frame_bottom,
+            "effective_target_lines": eff_target,
+            "capture_reached_eof": capture_reached_eof,
+            "gap_audit": gap_audit,
+            "reason": (
+                f"Pre-OCR 0-Gap Gate BLOCKED ({part_label}): {gap_audit['gap_count']} gap(s) "
+                f"[{gap_preview}] ({gap_audit['missing_lines_count']} missing lines across 1..{audit_eof:,}) — "
+                f"refusing to run OCR until image capture has 0 gaps."
+            ),
+        }
+
+    return {
+        "passed": True,
+        "project_id": eff_pid,
+        "part_file_name": part_label,
+        "frames_total": len(frames_list),
+        "max_frame_bottom": max_frame_bottom,
+        "effective_target_lines": eff_target,
+        "capture_reached_eof": True,
+        "gap_audit": gap_audit,
+        "reason": f"Pre-OCR 0-Gap Gate PASSED ({part_label}: {len(frames_list)} frames cover 1..{audit_eof:,} with 0 gaps)",
     }
 
 
@@ -2028,6 +2455,7 @@ async def run_decoupled_part_ocr_reproduction_group(
     auto_export_markdown: bool = True,
     config_overrides: Optional[Dict[str, Any]] = None,
     force_reocr: bool = False,
+    bypass_zero_gap_gate: bool = False,
 ) -> Dict[str, Any]:
     """
     Executes Group G4 (`part_ocr_reproduction`): Decoupled Parallel OCR Scan,
@@ -2093,6 +2521,60 @@ async def run_decoupled_part_ocr_reproduction_group(
         await asyncio.to_thread(state.load_persisted_state)
 
     proj = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
+
+    # HARD PRE-OCR CAPTURE-COMPLETE & 0-GAP GATE:
+    # NEVER invoke OCR before image capture has finished through EOF with 0 gaps!
+    # (Targeted single-frame diagnostic rescans passing `frame_ids` or explicit `bypass_zero_gap_gate=True` are exempt.)
+    if not frame_ids and not bypass_zero_gap_gate:
+        pre_gate = await asyncio.to_thread(
+            check_part_pre_ocr_capture_gate,
+            pid,
+            project=proj,
+            offline_overlay_detected=bool(state.orchestration_state.get("offline_overlay_detected", False)),
+        )
+        if not pre_gate.get("passed"):
+            block_msg = str(pre_gate.get("reason") or "Pre-OCR 0-Gap Gate blocked OCR execution")
+            _set_node_state("verification_trigger", {
+                "status": "error",
+                "is_active": False,
+                "pre_ocr_gate_passed": False,
+                "gap_count": int((pre_gate.get("gap_audit") or {}).get("gap_count") or 0),
+                "missing_lines_count": int((pre_gate.get("gap_audit") or {}).get("missing_lines_count") or 0),
+                "gap_ranges": (pre_gate.get("gap_audit") or {}).get("gap_ranges") or [],
+                "error": block_msg,
+                "telemetry_insight": block_msg,
+            })
+            _set_node_state("batch_frames_ocr", {
+                "status": "error",
+                "is_active": False,
+                "frames_processed": 0,
+                "error": block_msg,
+                "telemetry_insight": block_msg,
+                "finished_at": datetime.now().strftime("%H:%M:%S"),
+            })
+            _set_group_status("part_ocr_reproduction", "error", {
+                "percent": 0,
+                "stage": block_msg,
+                "status": "error",
+                "error": block_msg,
+            })
+            state.dag_state["current_active_node"] = None
+            await _broadcast_dag_update("batch_frames_ocr")
+            return {
+                "status": "error",
+                "group": "part_ocr_reproduction",
+                "node_id": "batch_frames_ocr",
+                "project_id": pid,
+                "blocked_by_pre_ocr_gap_gate": True,
+                "pre_ocr_gate": pre_gate,
+                "gap_audit": pre_gate.get("gap_audit") or {},
+                "frames_processed": 0,
+                "total_document_lines": 0,
+                "is_complete": False,
+                "target_assured": False,
+                "error": block_msg,
+                "message": block_msg,
+            }
 
     _set_group_status("part_ocr_reproduction", "active", {
         "percent": 5,
@@ -2522,6 +3004,7 @@ async def run_bundle_all_parts_ocr_and_stitch(
     auto_export_markdown: bool = True,
     force_reocr: bool = False,
     config_overrides: Optional[Dict[str, Any]] = None,
+    bypass_zero_gap_gate: bool = False,
 ) -> Dict[str, Any]:
     """
     Runs G4 OCR Scan + File-Type-Specific Line Stitching + Target Assurance across ALL
@@ -2556,6 +3039,65 @@ async def run_bundle_all_parts_ocr_and_stitch(
             "all_targets_assured": False,
             "per_part_results": [],
         }
+
+    # HARD BUNDLE-WIDE PRE-OCR GATE: Verify ALL parts finished image capture with 0 gaps BEFORE running OCR on any part!
+    if not bypass_zero_gap_gate:
+        blocked_parts: List[Dict[str, Any]] = []
+        offline_flag_b = bool(state.orchestration_state.get("offline_overlay_detected", False))
+        for p_chk in target_projects:
+            pid_chk = str(p_chk.get("id") or "")
+            if not pid_chk or state.is_project_id_deleted(pid_chk) or db.get_project(pid_chk) is None:
+                continue
+            comp_chk = assess_part_completion_state(pid_chk, offline_overlay_detected=offline_flag_b)
+            if comp_chk.get("ocr_reproduction_complete") and not clear_existing and not force_reocr:
+                continue
+            g_chk = check_part_pre_ocr_capture_gate(
+                pid_chk,
+                project=p_chk,
+                offline_overlay_detected=offline_flag_b,
+            )
+            if not g_chk.get("passed"):
+                blocked_parts.append({
+                    "part_number": int(p_chk.get("part_number") or 1),
+                    "project_id": pid_chk,
+                    "part_file_name": g_chk.get("part_file_name"),
+                    "reason": g_chk.get("reason"),
+                    "gap_audit": g_chk.get("gap_audit") or {},
+                })
+        if blocked_parts:
+            first_rsn = str(blocked_parts[0].get("reason") or "Incomplete or gapped part capture")
+            block_bundle_msg = (
+                f"Bundle Pre-OCR 0-Gap Gate BLOCKED ⛔ ({len(blocked_parts)}/{total_parts} part(s) "
+                f"incomplete or have capture gaps — first: {first_rsn})"
+            )
+            _set_node_state("batch_frames_ocr", {
+                "status": "error",
+                "is_active": False,
+                "error": block_bundle_msg,
+                "telemetry_insight": block_bundle_msg,
+            })
+            _set_group_status("part_ocr_reproduction", "error", {
+                "percent": 0,
+                "stage": block_bundle_msg,
+                "status": "error",
+                "error": block_bundle_msg,
+            })
+            await _broadcast_dag_update("batch_frames_ocr")
+            return {
+                "status": "error",
+                "group": "part_ocr_reproduction",
+                "bundle_id": bundle_id or (target_projects[0].get("bundle_id") if target_projects else None),
+                "blocked_by_pre_ocr_gap_gate": True,
+                "blocked_parts": blocked_parts,
+                "total_parts": total_parts,
+                "parts_processed": 0,
+                "parts_skipped_completed": 0,
+                "parts_failed": len(blocked_parts),
+                "all_targets_assured": False,
+                "per_part_results": [],
+                "error": block_bundle_msg,
+                "message": block_bundle_msg,
+            }
 
     per_part_results: List[Dict[str, Any]] = []
     parts_processed = 0

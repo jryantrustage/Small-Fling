@@ -717,6 +717,19 @@ async def rescan_all_frames_endpoint(
     project_id = (req.get("project_id") if req else None) or state.get_current_project_id()
     frame_ids = req.get("frame_ids") if req else None
     clear_existing = bool(req.get("clear_existing", False) if req else False)
+    bypass_gate = bool(req.get("bypass_zero_gap_gate", False) if req else False)
+
+    # Refuse full-part OCR rescan while G3 image capture is actively grabbing frames (unless single-frame diagnostic)
+    if (
+        not frame_ids
+        and not bypass_gate
+        and state.dag_state.get("current_active_group") == "part_capture_alignment"
+    ):
+        return {
+            "status": "blocked",
+            "blocked_by_pre_ocr_gap_gate": True,
+            "message": "Image capture (G3) is still running — wait until all pages are captured with 0 gaps before starting OCR.",
+        }
 
     from services.ocr_service import sequential_rescan_all_frames_task
 

@@ -3018,6 +3018,7 @@ async def scan_bundle_map_pages(
     surgical_fills_count = 0
     stalls = 0
     stop_gate_reason = ""
+    unclosed_map_gap_range: Optional[List[int]] = None
     saw_map_start_in_capture = False
     saw_map_end_in_capture = False
     capture_eof_line = target_map_eof_line
@@ -3028,6 +3029,11 @@ async def scan_bundle_map_pages(
     prev_probe: Dict[str, Any] = {}
     last_recorded_img: Optional[np.ndarray] = None
     visible_visual_rows = 23
+    from dag_nodes.part_gutter_align_node import PagingDistanceCalibrator
+    map_calibrator = PagingDistanceCalibrator(initial_viewport_rows=visible_visual_rows)
+    planned_map_target_top = 0
+    planned_map_vis_scroll = max(10, visible_visual_rows - 2)
+    last_map_arrows = 0
     caret_pos = "top"  # After Ctrl+Home, caret starts pinned at top (Row 0)!
     probe_call_seq = 0
 
@@ -3086,23 +3092,17 @@ async def scan_bundle_map_pages(
                 snap, cur_img = await _capture_and_decode()
             vp_changed = True
         else:
-            # Target: place previous page's `safe_bottom_line` (`frontier_line`) ON TOP of this page!
-            target_top = max(1, frontier_line)
-            vis_scroll = _compute_visual_rows_to_target(
+            # Target: place previous page's `safe_bottom_line + 1` (above Offline icon) ON TOP of this page!
+            target_top = max(1, frontier_line + 1)
+            down_arrows, map_plan = map_calibrator.plan_arrows(
                 prev_probe,
                 target_top,
+                caret_pos=caret_pos,
                 fallback_rows=max(10, visible_visual_rows - 2),
             )
-            # Determine exact caret traversal arrows from live blinking-caret detector or tracked state
-            c_idx = prev_probe.get("caret_row_idx")
-            if c_idx is not None:
-                traverse_down = max(0, (visible_visual_rows - 1) - int(c_idx))
-            elif caret_pos == "bottom":
-                traverse_down = 0
-            else:
-                traverse_down = max(0, visible_visual_rows - 1)
-
-            down_arrows = max(1, min(65, vis_scroll + traverse_down))
+            planned_map_target_top = target_top
+            planned_map_vis_scroll = int(map_plan.get("vis_scroll") or max(10, visible_visual_rows - 2))
+            last_map_arrows = down_arrows
             try:
                 await _dispatch_arrows(down_arrows)
             except Exception:
@@ -3141,12 +3141,33 @@ async def scan_bundle_map_pages(
                 stop_gate_reason = "ctrl_end_eof_reached"
                 break
             recovered = False
+            # If caret was at top/unseen and burst 1 only walked caret to bottom without scrolling,
+            # send `planned_map_vis_scroll` first BEFORE tapping center (prevents overshoots!).
+            if prev_probe.get("caret_row_idx") is None:
+                try:
+                    extra_map_step = max(1, min(visible_visual_rows, planned_map_vis_scroll))
+                    await _dispatch_arrows(extra_map_step)
+                    last_map_arrows += extra_map_step
+                    c_snap0, c_img0, c_moved0 = await _wait_for_viewport_settle(
+                        last_recorded_img,
+                        initial_delay=0.30,
+                        max_passive_polls=2,
+                    )
+                    if c_snap0 and c_img0 is not None and c_moved0:
+                        snap, cur_img, vp_changed = c_snap0, c_img0, True
+                        caret_pos = "bottom"
+                        recovered = True
+                except Exception:
+                    pass
+
             for esc_idx, esc_method in enumerate(("refocus_arrow", "pagedown")):
+                if recovered:
+                    break
                 try:
                     if esc_method == "refocus_arrow":
                         await _focus_editor_body()
                         # Tapped center (~50% height): caret is at middle -> traverse ~half + desired step
-                        await _dispatch_arrows(max(12, visible_visual_rows + 8))
+                        await _dispatch_arrows(max(12, planned_map_vis_scroll + (visible_visual_rows // 2)))
                     else:
                         await dispatch_accelerated_viewport_step(
                             delta_lines=max(12, visible_visual_rows),
@@ -3216,6 +3237,21 @@ async def scan_bundle_map_pages(
         cur_top = int(cur_probe.get("top_line") or 0)
         cur_safe_bot = int(cur_probe.get("safe_bottom_line") or cur_probe.get("bottom_line") or 0)
         cur_bot = int(cur_probe.get("bottom_line") or cur_safe_bot)
+
+        # Observe flip error BEFORE rollback so map paging immediately calibrates `step_bias`
+        if step_iter > 1 and planned_map_target_top > 0 and cur_top > 0:
+            map_cal_obs = map_calibrator.observe_flip(
+                expected_top=planned_map_target_top,
+                actual_top=cur_top,
+                arrows_sent=last_map_arrows,
+                prev_top=prev_top,
+                cur_probe=cur_probe,
+            )
+            if map_cal_obs.get("error_lines", 0) != 0:
+                act_log.append(
+                    f"[Bundle Map Calibrator] Expected top Ln {planned_map_target_top}, landed Ln {cur_top} "
+                    f"(err={map_cal_obs['error_lines']:+d}, arrows={last_map_arrows}, bias={map_calibrator.step_bias:+d})"
+                )
 
         # Page 1 must start at Line 1 (if editor opened mid-file, rewind to Line 1 before saving Page 1!)
         if step_iter == 1 and cur_top > 2 and not cur_probe.get("has_codescan_map_start"):
@@ -3292,13 +3328,13 @@ async def scan_bundle_map_pages(
             })
             await _broadcast_pos_state()
 
-            # Closed-loop proportional Up/Down reposition targeting `target_top = frontier_line`
+            # Closed-loop proportional Up/Down reposition targeting `target_top = frontier_line + 1`
             rep_caret = cur_probe.get("caret_zone") or caret_pos or "bottom"
             rep_caret_idx = cur_probe.get("caret_row_idx")
             rep_top, rep_safe_bot, rep_bot = cur_top, cur_safe_bot, cur_bot
             rep_snap, rep_img, rep_probe = snap, cur_img, cur_probe
             repositioned_ok = False
-            rep_target = frontier_line
+            rep_target = max(1, frontier_line + 1)
 
             for rep_att in range(1, 9):
                 if rep_top > 0 and rep_top <= frontier_line + 1 and (
@@ -3367,6 +3403,13 @@ async def scan_bundle_map_pages(
                     rep_caret = str(rep_probe["caret_zone"])
                 rep_caret_idx = rep_probe.get("caret_row_idx")
 
+            if not repositioned_ok and rep_top > 0 and rep_top <= frontier_line + 1 and (
+                rep_safe_bot > frontier_line
+                or (target_map_eof_line > 0 and rep_bot >= target_map_eof_line)
+                or rep_probe.get("has_codescan_map_end")
+            ):
+                repositioned_ok = True
+
             # Escalate to P1/P2's proven `navigate_to_target_top_line` if fast arrow loop didn't align yet!
             if not repositioned_ok:
                 try:
@@ -3397,6 +3440,31 @@ async def scan_bundle_map_pages(
                 except Exception as nav_err:
                     act_log.append(f"[0p Map Pos Verify] Escalated navigate_to_target_top_line note: {nav_err}")
 
+            # HARD 0-GAP REFUSAL: Never save a gapped map frame or advance past missing map lines!
+            if not repositioned_ok or rep_top <= 0 or rep_top > frontier_line + 1:
+                if saved_fp is not None:
+                    try:
+                        saved_fp.unlink(missing_ok=True)
+                    except Exception:
+                        pass
+                stop_gate_reason = f"unclosed_map_gap_L{gap_lo}_to_L{gap_hi}"
+                unclosed_map_gap_range = [gap_lo, gap_hi]
+                capture_eof_line = max(capture_eof_line, rep_bot, cur_bot)
+                act_log.append(
+                    f"[0p Map Pos Verify] HARD 0-GAP STOP: gap L{gap_lo}..L{gap_hi} could not be closed "
+                    f"(frontier={frontier_line}, landed={rep_top or '?'}) — refusing to save gapped map frame!"
+                )
+                pos_node.update({
+                    "status": "error",
+                    "gap_count": 1,
+                    "missing_lines_count": max(1, gap_hi - gap_lo + 1),
+                    "gap_ranges": [[gap_lo, gap_hi]],
+                    "error": f"Unclosed map gap L{gap_lo}..L{gap_hi} — halted before OCR",
+                    "telemetry_insight": f"Halted: unclosed map gap L{gap_lo}..L{gap_hi}",
+                })
+                await _broadcast_pos_state()
+                break
+
             snap, cur_img, cur_probe = rep_snap, rep_img, rep_probe
             cur_top, cur_safe_bot, cur_bot = rep_top, rep_safe_bot, rep_bot
             cur_vp_hash = compute_map_viewport_hash(cur_img)
@@ -3407,18 +3475,29 @@ async def scan_bundle_map_pages(
                 f"(target={rep_target}, aligned={repositioned_ok}, caret={caret_pos})"
             )
 
+        # Credit ONLY clearly visible lines above the Offline icon (`cur_safe_bot`) on non-EOF map pages
+        is_map_eof_frame = bool(
+            cur_probe.get("has_codescan_map_end")
+            or (target_map_eof_line > 0 and cur_bot >= max(1, target_map_eof_line - 2))
+        )
+        eff_map_bot = (
+            cur_bot
+            if is_map_eof_frame
+            else (cur_safe_bot if cur_safe_bot >= cur_top else cur_bot)
+        )
+
         # STRICT ZERO-DUPLICATE LINE-RANGE GUARD (on already-captured ranges adding 0 new lines)
         new_lines_in_frame = (
-            sum(1 for ln in range(cur_top, cur_bot + 1) if ln not in covered_lines)
-            if (cur_top > 0 and cur_bot >= cur_top)
+            sum(1 for ln in range(cur_top, eff_map_bot + 1) if ln not in covered_lines)
+            if (cur_top > 0 and eff_map_bot >= cur_top)
             else 0
         )
         if (
             step_iter > 1
             and cur_top > 0
-            and cur_bot >= cur_top
+            and eff_map_bot >= cur_top
             and new_lines_in_frame == 0
-            and (cur_top, cur_bot) in seen_line_ranges
+            and (cur_top, eff_map_bot) in seen_line_ranges
         ):
             duplicates_skipped += 1
             consecutive_dup_pages += 1
@@ -3444,9 +3523,9 @@ async def scan_bundle_map_pages(
         consecutive_dup_pages = 0
         if cur_vp_hash:
             seen_vp_hashes.add(cur_vp_hash)
-        if cur_top > 0 and cur_bot >= cur_top:
-            seen_line_ranges.add((cur_top, cur_bot))
-            covered_lines.update(range(cur_top, cur_bot + 1))
+        if cur_top > 0 and eff_map_bot >= cur_top:
+            seen_line_ranges.add((cur_top, eff_map_bot))
+            covered_lines.update(range(cur_top, eff_map_bot + 1))
 
         if cur_probe.get("has_codescan_map_start"):
             saw_map_start_in_capture = True
@@ -3462,8 +3541,9 @@ async def scan_bundle_map_pages(
             "file_size": len(snap) if snap else 0,
             "top_line": cur_top,
             "safe_bottom_line": cur_safe_bot,
-            "bottom_line": cur_bot,
-            "lines_count": max(0, cur_bot - cur_top + 1) if (cur_top > 0 and cur_bot >= cur_top) else 0,
+            "bottom_line": eff_map_bot,
+            "raw_bottom_line": cur_bot,
+            "lines_count": max(0, eff_map_bot - cur_top + 1) if (cur_top > 0 and eff_map_bot >= cur_top) else 0,
             "has_codescan_map_start": bool(cur_probe.get("has_codescan_map_start")),
             "has_codescan_map_end": bool(cur_probe.get("has_codescan_map_end")),
             "captured_at": datetime.now().isoformat(),
@@ -3618,17 +3698,21 @@ async def scan_bundle_map_pages(
 
     # ── HARD PRE-OCR 0-GAP GATE + SURGICAL GAP-FILL SWEEP (`0p Pos`) ──────────
     eff_capture_eof = max(capture_eof_line, max(covered_lines, default=0))
-    capture_gap_ranges = (
-        compute_missing_line_ranges(list(covered_lines), start_line=1, end_line=eff_capture_eof)
-        if eff_capture_eof > 0
-        else []
-    )
+    if unclosed_map_gap_range is not None:
+        # Preserve the exact unclosed overshoot gap range (e.g. L21..L29) without saving the gapped frame
+        capture_gap_ranges = [unclosed_map_gap_range]
+    else:
+        capture_gap_ranges = (
+            compute_missing_line_ranges(list(covered_lines), start_line=1, end_line=eff_capture_eof)
+            if eff_capture_eof > 0
+            else []
+        )
     capture_gap_count = len(capture_gap_ranges)
     capture_missing_lines = sum((hi - lo + 1) for lo, hi in capture_gap_ranges)
 
     # Surgical Gap-Fill Sweep: if ANY gap remains anywhere in 1..EOF, jump directly to each gap via
     # `navigate_to_target_top_line` and capture the exact missing lines BEFORE OCR is allowed to start!
-    if capture_gap_count > 0 and len(captured_pages) > 0:
+    if capture_gap_count > 0 and len(captured_pages) > 0 and not stop_gate_reason.startswith("unclosed_map_gap"):
         act_log.append(
             f"[0p Pre-OCR Gate] {capture_gap_count} gap(s) ({capture_missing_lines} missing line(s)) detected "
             f"after forward scan: {capture_gap_ranges[:10]} — running surgical gap-fill sweep..."
