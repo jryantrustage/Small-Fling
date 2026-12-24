@@ -130,3 +130,4 @@ desktop.ini
 *.log
 *.tmp
 *.bak
+storage/project_diagnostics_trace.json
