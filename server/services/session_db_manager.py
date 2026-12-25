@@ -33,10 +33,12 @@ Architecture:
 from __future__ import annotations
 
 import atexit
+import gc
 import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -76,6 +78,164 @@ def make_session_db_name(session_id: str) -> str:
         h = hashlib.sha1(slug.encode("utf-8")).hexdigest()[:8]
         slug = f"{slug[: max_slug_len - 9]}_{h}"
     return f"{prefix}{slug}"
+
+
+PROJECT_DYNAMIC_TABLE_ROLES: Tuple[str, ...] = (
+    "map_files",
+    "frame_images",
+    "verification_runs",
+    "reproduced_md",
+)
+_SAFE_DYNAMIC_TABLE_RE = re.compile(r"^prj_[a-z0-9_]{1,59}$")
+
+
+def make_project_table_prefix(project_id: str) -> str:
+    """Deterministic, PostgreSQL-safe (`<= 39 chars`, `[a-z0-9_]`) table prefix for a project."""
+    raw = str(project_id or "").strip()
+    clean = re.sub(r"[^a-z0-9_]+", "_", raw.lower()).strip("_")
+    if clean.startswith("proj_"):
+        clean = clean[5:]
+    h = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:6]
+    if not clean:
+        return f"prj_{h}"
+    if len(clean) > 28:
+        clean = clean[:28].rstrip("_")
+    return f"prj_{clean}_{h}"
+
+
+def get_project_dynamic_table_names(project_id: str) -> Dict[str, str]:
+    """Returns `{role: table_name}` for all dynamically generated per-project backend tables."""
+    prefix = make_project_table_prefix(project_id)
+    return {role: f"{prefix}_{role}" for role in PROJECT_DYNAMIC_TABLE_ROLES}
+
+
+def _project_dynamic_ddl(project_id: str, is_pg: bool) -> List[Tuple[str, str, str]]:
+    """DDL statements for a project's dynamically generated PostgreSQL / SQLite tables."""
+    blob_t = "BYTEA" if is_pg else "BLOB"
+    real_t = "DOUBLE PRECISION" if is_pg else "REAL"
+    bigint_t = "BIGINT" if is_pg else "INTEGER"
+    names = get_project_dynamic_table_names(project_id)
+    for tbl in names.values():
+        if not _SAFE_DYNAMIC_TABLE_RE.match(tbl):
+            raise ValueError(f"Unsafe dynamic project table identifier: {tbl}")
+
+    t_mf = names["map_files"]
+    t_fi = names["frame_images"]
+    t_vr = names["verification_runs"]
+    t_rm = names["reproduced_md"]
+    return [
+        (
+            "map_files",
+            t_mf,
+            f"""
+            CREATE TABLE IF NOT EXISTS {t_mf} (
+                file_number INTEGER PRIMARY KEY,
+                bundle_id TEXT DEFAULT '',
+                part_index INTEGER DEFAULT 0,
+                dir_path TEXT DEFAULT '',
+                name TEXT NOT NULL,
+                full_path TEXT NOT NULL,
+                normalized_path TEXT NOT NULL,
+                start_line INTEGER DEFAULT 0,
+                end_line INTEGER DEFAULT 0,
+                expected_lines INTEGER DEFAULT 0,
+                expected_bytes {bigint_t} DEFAULT 0,
+                expected_chars {bigint_t} DEFAULT 0,
+                file_type TEXT DEFAULT '',
+                swarm_status TEXT DEFAULT 'pending',
+                ocr_start_line INTEGER DEFAULT 0,
+                ocr_end_line INTEGER DEFAULT 0,
+                ocr_lines INTEGER DEFAULT 0,
+                ocr_bytes {bigint_t} DEFAULT 0,
+                ocr_chars {bigint_t} DEFAULT 0,
+                ocr_path TEXT DEFAULT '',
+                markers_paired INTEGER DEFAULT 0,
+                sandbox_path TEXT DEFAULT '',
+                sandbox_exists INTEGER DEFAULT 0,
+                sandbox_lines INTEGER DEFAULT 0,
+                sandbox_bytes {bigint_t} DEFAULT 0,
+                sandbox_chars {bigint_t} DEFAULT 0,
+                sandbox_sha256 TEXT DEFAULT '',
+                map_accurate INTEGER DEFAULT 0,
+                attributes_compared INTEGER DEFAULT 0,
+                attributes_matched INTEGER DEFAULT 0,
+                attributes_mismatched INTEGER DEFAULT 0,
+                accuracy_pct {real_t} DEFAULT 0.0,
+                attribute_comparison_json TEXT DEFAULT '{{}}',
+                source_frame_ids_json TEXT DEFAULT '[]',
+                mismatch_reasons_json TEXT DEFAULT '[]',
+                updated_at TEXT NOT NULL
+            );
+            """,
+        ),
+        (
+            "frame_images",
+            t_fi,
+            f"""
+            CREATE TABLE IF NOT EXISTS {t_fi} (
+                frame_id TEXT PRIMARY KEY,
+                bundle_id TEXT DEFAULT '',
+                is_map_frame INTEGER DEFAULT 0,
+                page_index INTEGER DEFAULT 0,
+                top_line INTEGER DEFAULT 0,
+                bottom_line INTEGER DEFAULT 0,
+                filename TEXT DEFAULT '',
+                highres_mime TEXT DEFAULT 'image/png',
+                highres_bytes {blob_t},
+                highres_size {bigint_t} DEFAULT 0,
+                highres_width INTEGER DEFAULT 0,
+                highres_height INTEGER DEFAULT 0,
+                thumbnail_mime TEXT DEFAULT 'image/webp',
+                thumbnail_bytes {blob_t},
+                thumbnail_size {bigint_t} DEFAULT 0,
+                thumb_width INTEGER DEFAULT 0,
+                thumb_height INTEGER DEFAULT 0,
+                content_sha256 TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            """,
+        ),
+        (
+            "verification_runs",
+            t_vr,
+            f"""
+            CREATE TABLE IF NOT EXISTS {t_vr} (
+                run_id TEXT PRIMARY KEY,
+                bundle_id TEXT DEFAULT '',
+                part_index INTEGER DEFAULT 0,
+                file_number INTEGER DEFAULT 0,
+                file_path TEXT NOT NULL,
+                status TEXT NOT NULL,
+                ocr_agent_json TEXT DEFAULT '{{}}',
+                sandbox_agent_json TEXT DEFAULT '{{}}',
+                attribute_compare_json TEXT DEFAULT '{{}}',
+                map_accuracy_json TEXT DEFAULT '{{}}',
+                duration_ms INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            """,
+        ),
+        (
+            "reproduced_md",
+            t_rm,
+            f"""
+            CREATE TABLE IF NOT EXISTS {t_rm} (
+                part_index INTEGER PRIMARY KEY,
+                bundle_id TEXT DEFAULT '',
+                file_name TEXT DEFAULT '',
+                markdown_text TEXT DEFAULT '',
+                line_count INTEGER DEFAULT 0,
+                byte_count {bigint_t} DEFAULT 0,
+                char_count {bigint_t} DEFAULT 0,
+                map_accurate INTEGER DEFAULT 0,
+                accuracy_pct {real_t} DEFAULT 0.0,
+                comparison_json TEXT DEFAULT '{{}}',
+                updated_at TEXT NOT NULL
+            );
+            """,
+        ),
+    ]
 
 
 def _replace_dsn_database(dsn: str, new_dbname: str) -> str:
@@ -146,6 +306,16 @@ def _session_ddl(is_pg: bool) -> List[str]:
         );
         """,
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_session_projects_unique_bundle_part ON session_projects(session_id, bundle_id, part_number) WHERE bundle_id <> '' AND part_number > 0;",
+        """
+        CREATE TABLE IF NOT EXISTS session_project_tables (
+            project_id TEXT NOT NULL,
+            table_name TEXT NOT NULL,
+            table_role TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, table_name)
+        );
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_session_project_tables_proj ON session_project_tables(project_id);",
         f"""
         CREATE TABLE IF NOT EXISTS bundle_maps (
             bundle_id TEXT PRIMARY KEY,
@@ -360,8 +530,10 @@ class SessionDBManager:
         self._pg_control_pool: Any = None
         self._pg_session_pools: Dict[str, Any] = {}
         self._initialized_dbs: set[str] = set()
+        self._initialized_project_tables: set[Tuple[str, str]] = set()
         self._sqlite_local = threading.local()
         self._sqlite_all_conns: List[sqlite3.Connection] = []
+        self._sqlite_conns_by_path: Dict[str, List[sqlite3.Connection]] = {}
         self._known_sessions: Dict[str, Dict[str, Any]] = {}
 
     def _get_base_data_dir(self) -> Path:
@@ -459,7 +631,7 @@ class SessionDBManager:
             except sqlite3.Error:
                 conns_map.pop(key, None)
 
-        conn = sqlite3.connect(str(db_path), timeout=15.0)
+        conn = sqlite3.connect(str(db_path), timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=15000;")
         conn.execute("PRAGMA journal_mode=WAL;")
@@ -468,6 +640,7 @@ class SessionDBManager:
         conns_map[key] = conn
         with self._lock:
             self._sqlite_all_conns.append(conn)
+            self._sqlite_conns_by_path.setdefault(key, []).append(conn)
         return conn
 
     def _get_pg_control_pool(self) -> Any:
@@ -728,16 +901,401 @@ class SessionDBManager:
         except Exception:
             return []
 
-    def drop_session_database(self, session_id: str) -> bool:
-        """Drops the dynamic database for a terminated non-default session and removes its control row."""
+    # ── Dynamic Per-Project Tables & Cleanup Helpers ──────────────────────────
+
+    def _list_live_dynamic_tables_on_handle(
+        self,
+        h: _DBSessionHandle,
+        prefix: Optional[str] = None,
+    ) -> List[str]:
+        like_pat = f"{prefix}_%" if prefix else "prj_%"
+        try:
+            if h.is_pg:
+                rows = h.fetchall(
+                    "SELECT table_name FROM information_schema.tables "
+                    "WHERE table_schema = 'public' AND table_type = 'BASE TABLE' "
+                    "AND table_name LIKE ? ORDER BY table_name ASC;",
+                    (like_pat,),
+                )
+            else:
+                rows = h.fetchall(
+                    "SELECT name AS table_name FROM sqlite_master "
+                    "WHERE type = 'table' AND name LIKE ? ORDER BY name ASC;",
+                    (like_pat,),
+                )
+            return [
+                str(r["table_name"])
+                for r in rows
+                if r.get("table_name") and _SAFE_DYNAMIC_TABLE_RE.match(str(r["table_name"]))
+            ]
+        except Exception:
+            return []
+
+    def _drop_table_on_handle(self, h: _DBSessionHandle, table_name: str) -> bool:
+        t = str(table_name or "").strip().lower()
+        if not _SAFE_DYNAMIC_TABLE_RE.match(t):
+            return False
+        try:
+            if h.is_pg and pg_sql is not None:
+                cur = h.conn.cursor()
+                cur.execute(
+                    pg_sql.SQL("DROP TABLE IF EXISTS {} CASCADE").format(pg_sql.Identifier(t))
+                )
+            else:
+                h.execute(f'DROP TABLE IF EXISTS "{t}";')
+            return True
+        except Exception as exc:
+            print(f"[SessionDBManager] DROP TABLE warning ({t}): {exc}")
+            return False
+
+    def ensure_project_tables(
+        self,
+        project_id: str,
+        *,
+        session_id: Optional[str] = None,
+        handle: Optional[_DBSessionHandle] = None,
+    ) -> Dict[str, str]:
+        """
+        Dynamically creates per-project backend tables (`prj_<slug>_map_files`,
+        `prj_<slug>_frame_images`, `prj_<slug>_verification_runs`, `prj_<slug>_reproduced_md`)
+        inside the session's PostgreSQL (or SQLite fallback) database and registers them.
+        """
+        if not project_id:
+            return {}
+        sid = sanitize_session_id(session_id or get_current_session_id())
+        names = get_project_dynamic_table_names(project_id)
+        cache_key = (sid, project_id)
+        if cache_key in self._initialized_project_tables:
+            return names
+
+        now = datetime.now().isoformat()
+
+        def _apply(h: _DBSessionHandle) -> None:
+            for role, tbl, ddl in _project_dynamic_ddl(project_id, h.is_pg):
+                h.execute(ddl)
+                h.execute(
+                    """
+                    INSERT INTO session_project_tables (project_id, table_name, table_role, created_at)
+                    VALUES (?, ?, ?, ?)
+                    ON CONFLICT(project_id, table_name) DO NOTHING;
+                    """,
+                    (project_id, tbl, role, now),
+                )
+
+        if handle is not None:
+            _apply(handle)
+        else:
+            with self.session_connection(sid) as h:
+                _apply(h)
+                h.commit()
+        with self._lock:
+            self._initialized_project_tables.add(cache_key)
+        return names
+
+    def list_project_dynamic_tables(
+        self,
+        project_id: str,
+        *,
+        session_id: Optional[str] = None,
+    ) -> List[str]:
+        if not project_id:
+            return []
+        sid = sanitize_session_id(session_id or get_current_session_id())
+        if not self._session_db_exists(sid):
+            return []
+        prefix = make_project_table_prefix(project_id)
+        with self.session_connection(sid) as h:
+            live_by_prefix = set(self._list_live_dynamic_tables_on_handle(h, prefix=prefix))
+            live_all = set(self._list_live_dynamic_tables_on_handle(h, prefix=None))
+            try:
+                reg_rows = h.fetchall(
+                    "SELECT table_name FROM session_project_tables WHERE project_id = ?;",
+                    (project_id,),
+                )
+                for r in reg_rows:
+                    tn = str(r.get("table_name") or "")
+                    if tn in live_all:
+                        live_by_prefix.add(tn)
+            except Exception:
+                pass
+            return sorted(live_by_prefix)
+
+    def drop_project_dynamic_tables(
+        self,
+        project_id: str,
+        *,
+        session_id: Optional[str] = None,
+        handle: Optional[_DBSessionHandle] = None,
+    ) -> List[str]:
+        """
+        Drops all dynamically generated PostgreSQL / SQLite tables associated with `project_id`
+        (`DROP TABLE IF EXISTS <prj_...> CASCADE`) and removes their registry entries.
+        """
+        if not project_id:
+            return []
+        sid = sanitize_session_id(session_id or get_current_session_id())
+        prefix = make_project_table_prefix(project_id)
+        dropped: List[str] = []
+
+        def _drop(h: _DBSessionHandle) -> None:
+            targets = set(self._list_live_dynamic_tables_on_handle(h, prefix=prefix))
+            try:
+                reg_rows = h.fetchall(
+                    "SELECT table_name FROM session_project_tables WHERE project_id = ?;",
+                    (project_id,),
+                )
+                for r in reg_rows:
+                    tn = str(r.get("table_name") or "")
+                    if _SAFE_DYNAMIC_TABLE_RE.match(tn):
+                        targets.add(tn)
+            except Exception:
+                pass
+            for tn in sorted(targets):
+                if self._drop_table_on_handle(h, tn):
+                    dropped.append(tn)
+            try:
+                h.execute("DELETE FROM session_project_tables WHERE project_id = ?;", (project_id,))
+            except Exception:
+                pass
+
+        if handle is not None:
+            _drop(handle)
+        else:
+            if not self._session_db_exists(sid):
+                return []
+            with self.session_connection(sid) as h:
+                _drop(h)
+                h.commit()
+
+        with self._lock:
+            self._initialized_project_tables.discard((sid, project_id))
+        return dropped
+
+    def _session_db_exists(self, session_id: str) -> bool:
+        sid = sanitize_session_id(session_id)
+        backend = self.resolve_backend()
+        if backend == "postgres":
+            db_name = make_session_db_name(sid)
+            if db_name in self._pg_session_pools:
+                return True
+            try:
+                maint_dsn = _replace_dsn_database(config.POSTGRES_ADMIN_URL, "postgres")
+                with psycopg.connect(maint_dsn, connect_timeout=3) as conn:
+                    with conn.cursor() as cur:
+                        cur.execute("SELECT 1 FROM pg_database WHERE datname = %s;", (db_name,))
+                        return cur.fetchone() is not None
+            except Exception:
+                return False
+        else:
+            db_name = make_session_db_name(sid)
+            p = self._get_base_data_dir() / "sessions" / f"{db_name}.db"
+            return p.exists()
+
+    def _discover_existing_session_ids(self) -> List[str]:
+        sids: List[str] = []
+        seen: set[str] = set()
+
+        def _add(s: Optional[str]) -> None:
+            if not s:
+                return
+            cs = sanitize_session_id(s)
+            if cs not in seen and self._session_db_exists(cs):
+                seen.add(cs)
+                sids.append(cs)
+
+        _add(get_current_session_id())
+        _add(DEFAULT_SESSION_ID)
+        with self._lock:
+            for ks in list(self._known_sessions.keys()):
+                _add(ks)
+        try:
+            for row in self.list_registered_sessions():
+                _add(row.get("session_id"))
+        except Exception:
+            pass
+        return sids
+
+    def _remove_project_sandbox_dirs(
+        self,
+        project_id: str,
+        *,
+        session_id: Optional[str] = None,
+    ) -> List[str]:
+        if not project_id:
+            return []
+        safe_pid = re.sub(r"[^a-zA-Z0-9_.\-]+", "_", project_id)
+        removed: List[str] = []
+        roots = [config.STORAGE_DIR / "sandbox"]
+        if not self._is_test_db_override():
+            server_sbx = Path(__file__).resolve().parents[1] / "storage" / "sandbox"
+            if server_sbx not in roots:
+                roots.append(server_sbx)
+        for root in roots:
+            if not root.exists():
+                continue
+            if session_id:
+                cand_dirs = [root / sanitize_session_id(session_id) / safe_pid]
+            else:
+                cand_dirs = [d / safe_pid for d in root.iterdir() if d.is_dir()]
+            for p_dir in cand_dirs:
+                if p_dir.exists():
+                    try:
+                        shutil.rmtree(p_dir, ignore_errors=True)
+                        removed.append(str(p_dir))
+                    except Exception:
+                        pass
+        return removed
+
+    def _remove_session_sandbox_dirs(self, session_id: str) -> List[str]:
+        safe_sid = sanitize_session_id(session_id)
+        removed: List[str] = []
+        roots = [config.STORAGE_DIR / "sandbox"]
+        if not self._is_test_db_override():
+            server_sbx = Path(__file__).resolve().parents[1] / "storage" / "sandbox"
+            if server_sbx not in roots:
+                roots.append(server_sbx)
+        for root in roots:
+            s_dir = root / safe_sid
+            if s_dir.exists():
+                try:
+                    shutil.rmtree(s_dir, ignore_errors=True)
+                    removed.append(str(s_dir))
+                except Exception:
+                    pass
+        return removed
+
+    def collect_session_descendants(self, session_id: str) -> Dict[str, Any]:
+        """
+        Inspects a session's dynamic database BEFORE deletion and returns every descendant
+        project, bundle/map, frame, and dynamically generated per-project table owned by it.
+        """
+        sid = sanitize_session_id(session_id)
+        out: Dict[str, Any] = {
+            "session_id": sid,
+            "project_ids": [],
+            "projects": [],
+            "bundle_ids": [],
+            "bundle_maps": [],
+            "dynamic_tables": [],
+            "frame_filenames": [],
+        }
+        if not self._session_db_exists(sid):
+            return out
+
+        pid_set: set[str] = set()
+        bid_set: set[str] = set()
+        fn_set: set[str] = set()
+        try:
+            with self.session_connection(sid) as h:
+                proj_rows = h.fetchall("SELECT * FROM session_projects;")
+                out["projects"] = proj_rows
+                for p in proj_rows:
+                    if p.get("project_id"):
+                        pid_set.add(str(p["project_id"]))
+                    if p.get("bundle_id"):
+                        bid_set.add(str(p["bundle_id"]))
+                for tbl in ("session_project_tables", "map_parts", "map_files", "frame_images", "session_reproduced_markdown"):
+                    try:
+                        for r in h.fetchall(f"SELECT DISTINCT project_id FROM {tbl} WHERE project_id <> '';"):
+                            if r.get("project_id"):
+                                pid_set.add(str(r["project_id"]))
+                    except Exception:
+                        pass
+                bmap_rows = h.fetchall(
+                    "SELECT bundle_id, project_name, map_file_name FROM bundle_maps;"
+                )
+                out["bundle_maps"] = bmap_rows
+                for bm in bmap_rows:
+                    if bm.get("bundle_id"):
+                        bid_set.add(str(bm["bundle_id"]))
+                for tbl in ("map_parts", "map_files", "frame_images"):
+                    try:
+                        for r in h.fetchall(f"SELECT DISTINCT bundle_id FROM {tbl} WHERE bundle_id <> '';"):
+                            if r.get("bundle_id"):
+                                bid_set.add(str(r["bundle_id"]))
+                    except Exception:
+                        pass
+                try:
+                    for r in h.fetchall("SELECT frame_id, filename FROM frame_images;"):
+                        if r.get("filename"):
+                            fn_set.add(str(r["filename"]))
+                        if r.get("frame_id"):
+                            fn_set.add(f"{r['frame_id']}.png")
+                except Exception:
+                    pass
+                out["dynamic_tables"] = self._list_live_dynamic_tables_on_handle(h, prefix=None)
+        except Exception as exc:
+            print(f"[SessionDBManager] collect_session_descendants note ({sid}): {exc}")
+
+        out["project_ids"] = sorted(pid_set)
+        out["bundle_ids"] = sorted(bid_set)
+        out["frame_filenames"] = sorted(fn_set)
+        return out
+
+    def reset_default_session_database(self) -> Dict[str, Any]:
+        """Drops all dynamic project tables and clears all session objects inside the default session DB."""
+        sid = DEFAULT_SESSION_ID
+        dropped_tables: List[str] = []
+        if self._session_db_exists(sid):
+            with self.session_connection(sid) as h:
+                for tn in self._list_live_dynamic_tables_on_handle(h, prefix=None):
+                    if self._drop_table_on_handle(h, tn):
+                        dropped_tables.append(tn)
+                for tbl in (
+                    "session_project_tables",
+                    "session_projects",
+                    "bundle_maps",
+                    "map_parts",
+                    "map_files",
+                    "frame_images",
+                    "file_verification_runs",
+                    "session_reproduced_markdown",
+                ):
+                    try:
+                        h.execute(f"DELETE FROM {tbl};")
+                    except Exception:
+                        pass
+                h.commit()
+        with self._lock:
+            self._initialized_project_tables = {
+                k for k in self._initialized_project_tables if k[0] != sid
+            }
+        sbx_removed = self._remove_session_sandbox_dirs(sid)
+        return {
+            "session_id": sid,
+            "dropped_tables": dropped_tables,
+            "sandbox_dirs_removed": sbx_removed,
+            "reset": True,
+        }
+
+    def drop_session_database(self, session_id: str) -> Dict[str, Any]:
+        """
+        Drops all dynamically generated per-project tables, removes session sandbox directories,
+        drops the dynamic database for a terminated non-default session, and removes its control row.
+        """
         sid = sanitize_session_id(session_id)
         if sid == DEFAULT_SESSION_ID:
-            return False
+            return self.reset_default_session_database()
         db_name = make_session_db_name(sid)
         backend = self.resolve_backend()
+        dropped_tables: List[str] = []
+
+        # Explicitly drop all dynamically generated per-project tables before dropping the DB
+        if self._session_db_exists(sid):
+            try:
+                with self.session_connection(sid) as h:
+                    for tn in self._list_live_dynamic_tables_on_handle(h, prefix=None):
+                        if self._drop_table_on_handle(h, tn):
+                            dropped_tables.append(tn)
+                    h.commit()
+            except Exception as exc:
+                print(f"[SessionDBManager] Pre-drop dynamic tables note ({sid}): {exc}")
 
         with self._lock:
             self._known_sessions.pop(sid, None)
+            self._initialized_project_tables = {
+                k for k in self._initialized_project_tables if k[0] != sid
+            }
             if backend == "postgres":
                 pool = self._pg_session_pools.pop(db_name, None)
                 if pool is not None:
@@ -750,8 +1308,14 @@ class SessionDBManager:
                 path = self._session_sqlite_path(sid)
                 key = str(path.resolve())
                 conns_map: Dict[str, sqlite3.Connection] = getattr(self._sqlite_local, "conns", None) or {}
-                c = conns_map.pop(key, None)
-                if c is not None:
+                c_local = conns_map.pop(key, None)
+                to_close = self._sqlite_conns_by_path.pop(key, [])
+                if c_local is not None and c_local not in to_close:
+                    to_close.append(c_local)
+                closed_ids = {id(c) for c in to_close}
+                if closed_ids:
+                    self._sqlite_all_conns = [c for c in self._sqlite_all_conns if id(c) not in closed_ids]
+                for c in to_close:
                     try:
                         c.close()
                     except Exception:
@@ -772,12 +1336,22 @@ class SessionDBManager:
                 print(f"[SessionDBManager] PG drop database note ({db_name}): {exc}")
         else:
             path = self._session_sqlite_path(sid)
-            for ext in ("", "-wal", "-shm"):
-                p_del = Path(f"{path}{ext}")
-                try:
-                    p_del.unlink(missing_ok=True)
-                except Exception:
-                    pass
+            for attempt in range(2):
+                failed = False
+                for ext in ("", "-wal", "-shm"):
+                    p_del = Path(f"{path}{ext}")
+                    try:
+                        p_del.unlink(missing_ok=True)
+                    except PermissionError:
+                        failed = True
+                    except Exception:
+                        pass
+                if not failed:
+                    break
+                gc.collect()
+                time.sleep(0.05)
+
+        sbx_removed = self._remove_session_sandbox_dirs(sid)
 
         try:
             with self.control_connection() as ctrl:
@@ -785,7 +1359,14 @@ class SessionDBManager:
                 ctrl.commit()
         except Exception:
             pass
-        return True
+        return {
+            "session_id": sid,
+            "dropped": True,
+            "dropped_database": db_name,
+            "db_backend": backend,
+            "dropped_tables": dropped_tables,
+            "sandbox_dirs_removed": sbx_removed,
+        }
 
     # ── Unique Session Projects ───────────────────────────────────────────────
 
@@ -810,7 +1391,9 @@ class SessionDBManager:
                     (sid, bid, pno),
                 )
                 if existing and existing["project_id"] != pid:
-                    h.execute("DELETE FROM session_projects WHERE project_id = ?;", (existing["project_id"],))
+                    old_pid = str(existing["project_id"])
+                    self.drop_project_dynamic_tables(old_pid, session_id=sid, handle=h)
+                    h.execute("DELETE FROM session_projects WHERE project_id = ?;", (old_pid,))
             h.execute(
                 """
                 INSERT INTO session_projects (
@@ -846,6 +1429,8 @@ class SessionDBManager:
                     now,
                 ),
             )
+            # Provision dynamically generated per-project backend tables immediately
+            self.ensure_project_tables(pid, session_id=sid, handle=h)
             h.commit()
 
     def list_session_projects(self, session_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -856,16 +1441,198 @@ class SessionDBManager:
                 (sid,),
             )
 
-    def delete_session_project(self, project_id: str, *, session_id: Optional[str] = None) -> None:
+    def delete_session_project(
+        self,
+        project_id: str,
+        *,
+        session_id: Optional[str] = None,
+        all_sessions: bool = True,
+        bundle_id: str = "",
+    ) -> Dict[str, Any]:
+        """
+        Drops ALL dynamically generated backend PostgreSQL / SQLite tables for `project_id`,
+        cleans all project-scoped rows (`session_projects`, `map_files`, `map_parts`,
+        `frame_images`, `file_verification_runs`, `session_reproduced_markdown`), removes
+        orphan bundle maps/map frames when the last part of a bundle is deleted, and removes
+        recreated sandbox directories for the project.
+        """
+        summary: Dict[str, Any] = {
+            "project_id": project_id,
+            "dropped_tables": [],
+            "cleaned_sessions": [],
+            "deleted_bundles": [],
+            "sandbox_dirs_removed": [],
+        }
         if not project_id:
-            return
-        sid = sanitize_session_id(session_id or get_current_session_id())
-        with self.session_connection(sid) as h:
-            h.execute("DELETE FROM session_projects WHERE project_id = ?;", (project_id,))
-            h.execute("DELETE FROM frame_images WHERE project_id = ?;", (project_id,))
-            h.execute("DELETE FROM file_verification_runs WHERE project_id = ?;", (project_id,))
-            h.execute("DELETE FROM session_reproduced_markdown WHERE project_id = ?;", (project_id,))
-            h.commit()
+            return summary
+
+        if all_sessions:
+            target_sids = self._discover_existing_session_ids()
+            if session_id:
+                req_sid = sanitize_session_id(session_id)
+                if req_sid not in target_sids and self._session_db_exists(req_sid):
+                    target_sids.insert(0, req_sid)
+        else:
+            req_sid = sanitize_session_id(session_id or get_current_session_id())
+            target_sids = [req_sid] if self._session_db_exists(req_sid) else []
+
+        prefix = make_project_table_prefix(project_id)
+
+        for csid in target_sids:
+            try:
+                with self.session_connection(csid) as h:
+                    proj_row = h.fetchone(
+                        "SELECT bundle_id, part_number FROM session_projects WHERE project_id = ?;",
+                        (project_id,),
+                    )
+                    part_row = h.fetchone(
+                        "SELECT bundle_id, part_index FROM map_parts WHERE project_id = ?;",
+                        (project_id,),
+                    )
+                    live_dyn = self._list_live_dynamic_tables_on_handle(h, prefix=prefix)
+                    has_any = bool(proj_row or part_row or live_dyn)
+                    if not has_any:
+                        # Check if any project-scoped rows exist in rollup tables
+                        for chk_tbl in ("frame_images", "map_files", "file_verification_runs", "session_reproduced_markdown"):
+                            if h.fetchone(f"SELECT 1 FROM {chk_tbl} WHERE project_id = ? LIMIT 1;", (project_id,)):
+                                has_any = True
+                                break
+                    if not has_any:
+                        continue
+
+                    eff_bid = str(
+                        bundle_id
+                        or (proj_row or {}).get("bundle_id")
+                        or (part_row or {}).get("bundle_id")
+                        or ""
+                    ).strip()
+
+                    # 1. DROP dynamically generated per-project backend tables
+                    dropped = self.drop_project_dynamic_tables(project_id, session_id=csid, handle=h)
+                    summary["dropped_tables"].extend(dropped)
+
+                    # 2. Delete all project-scoped rows across session tables
+                    for tbl in (
+                        "session_projects",
+                        "map_files",
+                        "map_parts",
+                        "frame_images",
+                        "file_verification_runs",
+                        "session_reproduced_markdown",
+                    ):
+                        try:
+                            h.execute(f"DELETE FROM {tbl} WHERE project_id = ?;", (project_id,))
+                        except Exception:
+                            pass
+
+                    # 3. If this was the last project/part for its bundle in this session, purge bundle map & map frames too
+                    if eff_bid:
+                        rem_proj = h.fetchone(
+                            "SELECT 1 FROM session_projects WHERE bundle_id = ? LIMIT 1;",
+                            (eff_bid,),
+                        )
+                        rem_part = h.fetchone(
+                            "SELECT 1 FROM map_parts WHERE bundle_id = ? AND project_id <> '' LIMIT 1;",
+                            (eff_bid,),
+                        )
+                        if not rem_proj and not rem_part:
+                            for b_tbl in ("bundle_maps", "map_parts", "map_files", "frame_images", "file_verification_runs", "session_reproduced_markdown"):
+                                try:
+                                    h.execute(f"DELETE FROM {b_tbl} WHERE bundle_id = ?;", (eff_bid,))
+                                except Exception:
+                                    pass
+                            if eff_bid not in summary["deleted_bundles"]:
+                                summary["deleted_bundles"].append(eff_bid)
+
+                    h.commit()
+                    summary["cleaned_sessions"].append(csid)
+            except Exception as exc:
+                print(f"[SessionDBManager] delete_session_project note ({csid}/{project_id}): {exc}")
+
+        summary["sandbox_dirs_removed"] = self._remove_project_sandbox_dirs(
+            project_id,
+            session_id=None if all_sessions else sanitize_session_id(session_id or get_current_session_id()),
+        )
+        return summary
+
+    def delete_bundle_from_session_db(
+        self,
+        bundle_id: str,
+        *,
+        project_ids: Optional[Sequence[str]] = None,
+        session_id: Optional[str] = None,
+        all_sessions: bool = True,
+    ) -> Dict[str, Any]:
+        """Drops all dynamic per-project tables and all bundle/map/file/frame objects for `bundle_id`."""
+        summary: Dict[str, Any] = {
+            "bundle_id": bundle_id,
+            "dropped_tables": [],
+            "cleaned_sessions": [],
+            "sandbox_dirs_removed": [],
+        }
+        if not bundle_id and not project_ids:
+            return summary
+
+        if all_sessions:
+            target_sids = self._discover_existing_session_ids()
+        else:
+            req_sid = sanitize_session_id(session_id or get_current_session_id())
+            target_sids = [req_sid] if self._session_db_exists(req_sid) else []
+
+        all_pids: set[str] = {str(p) for p in (project_ids or []) if p}
+
+        for csid in target_sids:
+            try:
+                with self.session_connection(csid) as h:
+                    session_pids = set(all_pids)
+                    if bundle_id:
+                        for tbl in ("session_projects", "map_parts", "map_files"):
+                            for r in h.fetchall(
+                                f"SELECT DISTINCT project_id FROM {tbl} WHERE bundle_id = ? AND project_id <> '';",
+                                (bundle_id,),
+                            ):
+                                if r.get("project_id"):
+                                    session_pids.add(str(r["project_id"]))
+
+                    for pid in sorted(session_pids):
+                        dropped = self.drop_project_dynamic_tables(pid, session_id=csid, handle=h)
+                        summary["dropped_tables"].extend(dropped)
+                        for tbl in (
+                            "session_projects",
+                            "map_files",
+                            "map_parts",
+                            "frame_images",
+                            "file_verification_runs",
+                            "session_reproduced_markdown",
+                        ):
+                            try:
+                                h.execute(f"DELETE FROM {tbl} WHERE project_id = ?;", (pid,))
+                            except Exception:
+                                pass
+                        all_pids.add(pid)
+
+                    if bundle_id:
+                        for tbl in (
+                            "bundle_maps",
+                            "map_parts",
+                            "map_files",
+                            "frame_images",
+                            "file_verification_runs",
+                            "session_reproduced_markdown",
+                            "session_projects",
+                        ):
+                            try:
+                                h.execute(f"DELETE FROM {tbl} WHERE bundle_id = ?;", (bundle_id,))
+                            except Exception:
+                                pass
+                    h.commit()
+                    summary["cleaned_sessions"].append(csid)
+            except Exception as exc:
+                print(f"[SessionDBManager] delete_bundle_from_session_db note ({csid}/{bundle_id}): {exc}")
+
+        for pid in sorted(all_pids):
+            summary["sandbox_dirs_removed"].extend(self._remove_project_sandbox_dirs(pid))
+        return summary
 
     # ── Normalized `_map.md` JSON Ingestion & Querying ────────────────────────
 
@@ -997,6 +1764,9 @@ class SessionDBManager:
                 )
                 parts_upserted += 1
 
+                p_dyn_tables = self.ensure_project_tables(p_pid, session_id=sid, handle=h) if p_pid else {}
+                p_mf_tbl = p_dyn_tables.get("map_files", "")
+
                 # Flatten directoryStructure[].files[]
                 seq_num = 0
                 for dgrp in (pt.get("directoryStructure") or []):
@@ -1015,6 +1785,12 @@ class SessionDBManager:
                         if not fname and norm_path:
                             fname = norm_path.split("/")[-1]
                         f_ext = Path(fname).suffix.lower() if fname else ""
+                        f_start = int(f_item.get("startLine") or f_item.get("start_line") or 0)
+                        f_end = int(f_item.get("endLine") or f_item.get("end_line") or 0)
+                        f_lines = int(csi.get("lines") or f_item.get("lines") or 0)
+                        f_bytes = int(csi.get("bytes") or f_item.get("size") or f_item.get("bytes") or 0)
+                        f_chars = int(csi.get("chars") or f_item.get("chars") or 0)
+                        f_type = str(csi.get("type") or f_item.get("type") or f_ext)
                         h.execute(
                             """
                             INSERT INTO map_files (
@@ -1046,15 +1822,56 @@ class SessionDBManager:
                                 fname,
                                 full_path,
                                 norm_path,
-                                int(f_item.get("startLine") or f_item.get("start_line") or 0),
-                                int(f_item.get("endLine") or f_item.get("end_line") or 0),
-                                int(csi.get("lines") or f_item.get("lines") or 0),
-                                int(csi.get("bytes") or f_item.get("size") or f_item.get("bytes") or 0),
-                                int(csi.get("chars") or f_item.get("chars") or 0),
-                                str(csi.get("type") or f_item.get("type") or f_ext),
+                                f_start,
+                                f_end,
+                                f_lines,
+                                f_bytes,
+                                f_chars,
+                                f_type,
                                 now,
                             ),
                         )
+                        if p_mf_tbl:
+                            h.execute(
+                                f"""
+                                INSERT INTO {p_mf_tbl} (
+                                    file_number, bundle_id, part_index, dir_path, name,
+                                    full_path, normalized_path, start_line, end_line, expected_lines,
+                                    expected_bytes, expected_chars, file_type, updated_at
+                                )
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                ON CONFLICT(file_number) DO UPDATE SET
+                                    bundle_id = excluded.bundle_id,
+                                    part_index = excluded.part_index,
+                                    dir_path = excluded.dir_path,
+                                    name = excluded.name,
+                                    full_path = excluded.full_path,
+                                    normalized_path = excluded.normalized_path,
+                                    start_line = excluded.start_line,
+                                    end_line = excluded.end_line,
+                                    expected_lines = excluded.expected_lines,
+                                    expected_bytes = excluded.expected_bytes,
+                                    expected_chars = excluded.expected_chars,
+                                    file_type = excluded.file_type,
+                                    updated_at = excluded.updated_at;
+                                """,
+                                (
+                                    fnum,
+                                    bundle_id,
+                                    pno,
+                                    dir_path,
+                                    fname,
+                                    full_path,
+                                    norm_path,
+                                    f_start,
+                                    f_end,
+                                    f_lines,
+                                    f_bytes,
+                                    f_chars,
+                                    f_type,
+                                    now,
+                                ),
+                            )
                         files_upserted += 1
 
             h.commit()
@@ -1088,6 +1905,81 @@ class SessionDBManager:
                 "UPDATE map_files SET project_id = ?, updated_at = ? WHERE bundle_id = ? AND part_index = ?;",
                 (project_id, now, bundle_id, int(part_index)),
             )
+            dyn = self.ensure_project_tables(project_id, session_id=sid, handle=h)
+            p_mf_tbl = dyn.get("map_files", "")
+            if p_mf_tbl:
+                part_files = h.fetchall(
+                    "SELECT * FROM map_files WHERE bundle_id = ? AND part_index = ? ORDER BY file_number ASC;",
+                    (bundle_id, int(part_index)),
+                )
+                for mf in part_files:
+                    h.execute(
+                        f"""
+                        INSERT INTO {p_mf_tbl} (
+                            file_number, bundle_id, part_index, dir_path, name,
+                            full_path, normalized_path, start_line, end_line, expected_lines,
+                            expected_bytes, expected_chars, file_type, swarm_status,
+                            ocr_start_line, ocr_end_line, ocr_lines, ocr_bytes, ocr_chars, ocr_path,
+                            markers_paired, sandbox_path, sandbox_exists, sandbox_lines, sandbox_bytes,
+                            sandbox_chars, sandbox_sha256, map_accurate, attributes_compared,
+                            attributes_matched, attributes_mismatched, accuracy_pct,
+                            attribute_comparison_json, source_frame_ids_json, mismatch_reasons_json, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(file_number) DO UPDATE SET
+                            bundle_id = excluded.bundle_id,
+                            part_index = excluded.part_index,
+                            dir_path = excluded.dir_path,
+                            name = excluded.name,
+                            full_path = excluded.full_path,
+                            normalized_path = excluded.normalized_path,
+                            start_line = excluded.start_line,
+                            end_line = excluded.end_line,
+                            expected_lines = excluded.expected_lines,
+                            expected_bytes = excluded.expected_bytes,
+                            expected_chars = excluded.expected_chars,
+                            file_type = excluded.file_type,
+                            updated_at = excluded.updated_at;
+                        """,
+                        (
+                            int(mf["file_number"]),
+                            bundle_id,
+                            int(part_index),
+                            mf.get("dir_path") or "",
+                            mf.get("name") or "",
+                            mf.get("full_path") or "",
+                            mf.get("normalized_path") or "",
+                            int(mf.get("start_line") or 0),
+                            int(mf.get("end_line") or 0),
+                            int(mf.get("expected_lines") or 0),
+                            int(mf.get("expected_bytes") or 0),
+                            int(mf.get("expected_chars") or 0),
+                            mf.get("file_type") or "",
+                            mf.get("swarm_status") or "pending",
+                            int(mf.get("ocr_start_line") or 0),
+                            int(mf.get("ocr_end_line") or 0),
+                            int(mf.get("ocr_lines") or 0),
+                            int(mf.get("ocr_bytes") or 0),
+                            int(mf.get("ocr_chars") or 0),
+                            mf.get("ocr_path") or "",
+                            int(mf.get("markers_paired") or 0),
+                            mf.get("sandbox_path") or "",
+                            int(mf.get("sandbox_exists") or 0),
+                            int(mf.get("sandbox_lines") or 0),
+                            int(mf.get("sandbox_bytes") or 0),
+                            int(mf.get("sandbox_chars") or 0),
+                            mf.get("sandbox_sha256") or "",
+                            int(mf.get("map_accurate") or 0),
+                            int(mf.get("attributes_compared") or 0),
+                            int(mf.get("attributes_matched") or 0),
+                            int(mf.get("attributes_mismatched") or 0),
+                            float(mf.get("accuracy_pct") or 0.0),
+                            mf.get("attribute_comparison_json") or "{}",
+                            mf.get("source_frame_ids_json") or "[]",
+                            mf.get("mismatch_reasons_json") or "[]",
+                            now,
+                        ),
+                    )
             h.commit()
 
     def get_bundle_map_record(
@@ -1235,6 +2127,72 @@ class SessionDBManager:
                     int(file_number),
                 ),
             )
+            target_pid = str(update.get("project_id") or "").strip()
+            if not target_pid:
+                row_pid = h.fetchone(
+                    "SELECT project_id FROM map_files WHERE bundle_id = ? AND part_index = ? AND file_number = ?;",
+                    (bundle_id, int(part_index), int(file_number)),
+                )
+                target_pid = str((row_pid or {}).get("project_id") or "").strip()
+            if target_pid:
+                dyn = self.ensure_project_tables(target_pid, session_id=sid, handle=h)
+                p_mf_tbl = dyn.get("map_files", "")
+                if p_mf_tbl:
+                    h.execute(
+                        f"""
+                        UPDATE {p_mf_tbl}
+                        SET swarm_status = ?,
+                            ocr_start_line = ?,
+                            ocr_end_line = ?,
+                            ocr_lines = ?,
+                            ocr_bytes = ?,
+                            ocr_chars = ?,
+                            ocr_path = ?,
+                            markers_paired = ?,
+                            sandbox_path = ?,
+                            sandbox_exists = ?,
+                            sandbox_lines = ?,
+                            sandbox_bytes = ?,
+                            sandbox_chars = ?,
+                            sandbox_sha256 = ?,
+                            map_accurate = ?,
+                            attributes_compared = ?,
+                            attributes_matched = ?,
+                            attributes_mismatched = ?,
+                            accuracy_pct = ?,
+                            attribute_comparison_json = ?,
+                            source_frame_ids_json = ?,
+                            mismatch_reasons_json = ?,
+                            updated_at = ?
+                        WHERE file_number = ?;
+                        """,
+                        (
+                            str(update.get("swarm_status") or "verified"),
+                            int(update.get("ocr_start_line") or 0),
+                            int(update.get("ocr_end_line") or 0),
+                            int(update.get("ocr_lines") or 0),
+                            int(update.get("ocr_bytes") or 0),
+                            int(update.get("ocr_chars") or 0),
+                            str(update.get("ocr_path") or ""),
+                            1 if update.get("markers_paired") else 0,
+                            str(update.get("sandbox_path") or ""),
+                            1 if update.get("sandbox_exists") else 0,
+                            int(update.get("sandbox_lines") or 0),
+                            int(update.get("sandbox_bytes") or 0),
+                            int(update.get("sandbox_chars") or 0),
+                            str(update.get("sandbox_sha256") or ""),
+                            1 if update.get("map_accurate") else 0,
+                            int(update.get("attributes_compared") or 0),
+                            int(update.get("attributes_matched") or 0),
+                            int(update.get("attributes_mismatched") or 0),
+                            float(update.get("accuracy_pct") or 0.0),
+                            json.dumps(update.get("attribute_comparison") or {}),
+                            json.dumps(update.get("source_frame_ids") or []),
+                            json.dumps(update.get("mismatch_reasons") or []),
+                            now,
+                            int(file_number),
+                        ),
+                    )
             h.commit()
 
     def update_map_part_and_bundle_accuracy(
@@ -1343,6 +2301,42 @@ class SessionDBManager:
                     str(run_payload.get("created_at") or now),
                 ),
             )
+            run_pid = str(run_payload.get("project_id") or "").strip()
+            if run_pid:
+                dyn = self.ensure_project_tables(run_pid, session_id=sid, handle=h)
+                p_vr_tbl = dyn.get("verification_runs", "")
+                if p_vr_tbl:
+                    h.execute(
+                        f"""
+                        INSERT INTO {p_vr_tbl} (
+                            run_id, bundle_id, part_index, file_number, file_path,
+                            status, ocr_agent_json, sandbox_agent_json, attribute_compare_json,
+                            map_accuracy_json, duration_ms, created_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(run_id) DO UPDATE SET
+                            status = excluded.status,
+                            ocr_agent_json = excluded.ocr_agent_json,
+                            sandbox_agent_json = excluded.sandbox_agent_json,
+                            attribute_compare_json = excluded.attribute_compare_json,
+                            map_accuracy_json = excluded.map_accuracy_json,
+                            duration_ms = excluded.duration_ms;
+                        """,
+                        (
+                            str(run_payload.get("run_id") or f"run_{int(time.time()*1000)}"),
+                            str(run_payload.get("bundle_id") or ""),
+                            int(run_payload.get("part_index") or 0),
+                            int(run_payload.get("file_number") or 0),
+                            str(run_payload.get("file_path") or ""),
+                            str(run_payload.get("status") or "completed"),
+                            json.dumps(run_payload.get("ocr_agent") or {}),
+                            json.dumps(run_payload.get("sandbox_agent") or {}),
+                            json.dumps(run_payload.get("attribute_compare") or {}),
+                            json.dumps(run_payload.get("map_accuracy") or {}),
+                            int(run_payload.get("duration_ms") or 0),
+                            str(run_payload.get("created_at") or now),
+                        ),
+                    )
             h.commit()
 
     def save_reproduced_markdown(
@@ -1401,6 +2395,42 @@ class SessionDBManager:
                     now,
                 ),
             )
+            dyn = self.ensure_project_tables(project_id, session_id=sid, handle=h)
+            p_rm_tbl = dyn.get("reproduced_md", "")
+            if p_rm_tbl:
+                h.execute(
+                    f"""
+                    INSERT INTO {p_rm_tbl} (
+                        part_index, bundle_id, file_name, markdown_text,
+                        line_count, byte_count, char_count, map_accurate, accuracy_pct, comparison_json, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(part_index) DO UPDATE SET
+                        bundle_id = excluded.bundle_id,
+                        file_name = excluded.file_name,
+                        markdown_text = excluded.markdown_text,
+                        line_count = excluded.line_count,
+                        byte_count = excluded.byte_count,
+                        char_count = excluded.char_count,
+                        map_accurate = excluded.map_accurate,
+                        accuracy_pct = excluded.accuracy_pct,
+                        comparison_json = excluded.comparison_json,
+                        updated_at = excluded.updated_at;
+                    """,
+                    (
+                        int(part_index),
+                        bundle_id,
+                        file_name,
+                        markdown_text,
+                        len(md_lines),
+                        md_bytes,
+                        len(markdown_text),
+                        1 if map_accurate else 0,
+                        float(accuracy_pct),
+                        json.dumps(comparison or {}),
+                        now,
+                    ),
+                )
             h.commit()
 
     # ── Dual Image Storage: Thumbnails + High-Resolution PNGs (`frame_images`) ──
@@ -1487,6 +2517,62 @@ class SessionDBManager:
                     now,
                 ),
             )
+            if project_id:
+                dyn = self.ensure_project_tables(project_id, session_id=sid, handle=h)
+                p_fi_tbl = dyn.get("frame_images", "")
+                if p_fi_tbl:
+                    h.execute(
+                        f"""
+                        INSERT INTO {p_fi_tbl} (
+                            frame_id, bundle_id, is_map_frame, page_index,
+                            top_line, bottom_line, filename, highres_mime, highres_bytes, highres_size,
+                            highres_width, highres_height, thumbnail_mime, thumbnail_bytes, thumbnail_size,
+                            thumb_width, thumb_height, content_sha256, created_at, updated_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(frame_id) DO UPDATE SET
+                            bundle_id = COALESCE(NULLIF(excluded.bundle_id, ''), {p_fi_tbl}.bundle_id),
+                            is_map_frame = excluded.is_map_frame,
+                            page_index = excluded.page_index,
+                            top_line = excluded.top_line,
+                            bottom_line = excluded.bottom_line,
+                            filename = excluded.filename,
+                            highres_mime = excluded.highres_mime,
+                            highres_bytes = excluded.highres_bytes,
+                            highres_size = excluded.highres_size,
+                            highres_width = excluded.highres_width,
+                            highres_height = excluded.highres_height,
+                            thumbnail_mime = excluded.thumbnail_mime,
+                            thumbnail_bytes = excluded.thumbnail_bytes,
+                            thumbnail_size = excluded.thumbnail_size,
+                            thumb_width = excluded.thumb_width,
+                            thumb_height = excluded.thumb_height,
+                            content_sha256 = excluded.content_sha256,
+                            updated_at = excluded.updated_at;
+                        """,
+                        (
+                            frame_id,
+                            bundle_id or "",
+                            1 if is_map_frame else 0,
+                            int(page_index or 0),
+                            int(top_line or 0),
+                            int(bottom_line or 0),
+                            filename or f"{frame_id}.png",
+                            highres_mime,
+                            bytes(highres_bytes),
+                            len(highres_bytes),
+                            int(highres_width or 0),
+                            int(highres_height or 0),
+                            thumbnail_mime,
+                            bytes(thumbnail_bytes),
+                            len(thumbnail_bytes),
+                            int(thumb_width or 0),
+                            int(thumb_height or 0),
+                            sha,
+                            created_at or now,
+                            now,
+                        ),
+                    )
             h.commit()
         return {
             "frame_id": frame_id,
@@ -1519,6 +2605,8 @@ class SessionDBManager:
         # Try requested session DB first, then default session DB fallback for cross-window review
         candidate_sids = [sid] + ([DEFAULT_SESSION_ID] if sid != DEFAULT_SESSION_ID else [])
         for csid in candidate_sids:
+            if not self._session_db_exists(csid):
+                continue
             try:
                 with self.session_connection(csid) as h:
                     row = h.fetchone(
@@ -1561,6 +2649,16 @@ class SessionDBManager:
                 "FROM map_files;"
             ) or {}
             runs_cnt = (h.fetchone("SELECT COUNT(*) AS cnt FROM file_verification_runs;") or {}).get("cnt", 0)
+            live_dyn_tables = self._list_live_dynamic_tables_on_handle(h, prefix=None)
+            reg_tbl_rows = h.fetchall(
+                "SELECT project_id, table_name, table_role FROM session_project_tables ORDER BY project_id, table_name;"
+            )
+            project_tables_map: Dict[str, List[str]] = {}
+            live_set = set(live_dyn_tables)
+            for rt in reg_tbl_rows:
+                tname = str(rt.get("table_name") or "")
+                if tname in live_set:
+                    project_tables_map.setdefault(str(rt["project_id"]), []).append(tname)
         return {
             "session_id": sid,
             "db_backend": info["db_backend"],
@@ -1568,6 +2666,8 @@ class SessionDBManager:
             "db_dsn": info["db_dsn"],
             "projects_count": len(proj_rows),
             "projects": proj_rows,
+            "dynamic_tables": live_dyn_tables,
+            "project_tables": project_tables_map,
             "bundle_maps": bmap_rows,
             "images": {
                 "total_images": int(img_stats.get("total_images") or 0),
@@ -1605,7 +2705,9 @@ class SessionDBManager:
                 except Exception:
                     pass
             self._sqlite_all_conns.clear()
+            self._sqlite_conns_by_path.clear()
             self._initialized_dbs.clear()
+            self._initialized_project_tables.clear()
             self._known_sessions.clear()
             if hasattr(self._sqlite_local, "conns"):
                 self._sqlite_local.conns = {}

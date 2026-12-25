@@ -881,33 +881,242 @@ class SessionManager:
             self._hydrate_session_from_db(ctx)
         return ctx
 
-    def remove_session(self, session_id: str) -> bool:
+    def remove_session_with_cleanup(self, session_id: str) -> Dict[str, Any]:
+        """
+        Deletes a session and cascades cleanup across ALL descendant objects belonging to it:
+          - Cancels & purges any background file-verification swarm workers for the session
+          - Collects every descendant project, bundle/map, frame, and dynamic per-project table
+          - Deletes every descendant project from SQLite (`projects`, `frames`, `document_lines`,
+            `vfs_files`, `project_telemetry`, `project_reference_lines`), frame PNGs/thumbnails,
+            and drops every dynamically generated per-project backend table (`DROP TABLE ... CASCADE`)
+          - Cleans all unreferenced bundle `_map.json`, `p0_map_*_pg*.png`/`.webp`, timelines,
+            exported bundles/markdowns, and recreated sandbox files (`storage/sandbox/<sid>/`)
+          - Drops the session's dynamic PostgreSQL/SQLite database & Control DB registry row
+            (or resets the default session DB & in-memory state if `sid == 'default'`)
+        """
         sid = sanitize_session_id(session_id)
         with self._lock:
             ctx = self._sessions.get(sid)
             if ctx is None:
-                return False
+                return {"found": False, "session_id": sid}
             ctx.terminated = True
             ctx.signal_all_cancel()
+
+        # 1. Cancel any background file-level verification swarm workers bound to this session
+        swarm_cancelled = 0
+        try:
+            from services.file_verification_swarm import file_verification_swarm
+            swarm_cancelled = file_verification_swarm.purge_session(sid)
+        except Exception:
+            pass
+
+        # 2. Collect ALL descendant objects BEFORE dropping the session database
+        desc: Dict[str, Any] = {
+            "project_ids": [],
+            "projects": [],
+            "bundle_ids": [],
+            "bundle_maps": [],
+            "dynamic_tables": [],
+            "frame_filenames": [],
+        }
+        try:
+            from services.session_db_manager import session_db_manager
+            desc = session_db_manager.collect_session_descendants(sid)
+        except Exception:
+            pass
+
+        descendant_pids: set[str] = set(desc.get("project_ids") or [])
+        descendant_bundle_ids: set[str] = set(desc.get("bundle_ids") or [])
+        project_rows_pre: List[Dict[str, Any]] = []
+        seen_proj_ids: set[str] = set()
+
+        try:
+            import db as _db
+            for p_row in _db.get_projects_by_session(sid):
+                pid = str(p_row.get("id") or "")
+                if pid:
+                    descendant_pids.add(pid)
+                    if pid not in seen_proj_ids:
+                        seen_proj_ids.add(pid)
+                        project_rows_pre.append(p_row)
+                if p_row.get("bundle_id"):
+                    descendant_bundle_ids.add(str(p_row["bundle_id"]))
+            for pid in list(descendant_pids):
+                if pid not in seen_proj_ids:
+                    p_row = _db.get_project(pid)
+                    if p_row:
+                        seen_proj_ids.add(pid)
+                        project_rows_pre.append(p_row)
+                        if p_row.get("bundle_id"):
+                            descendant_bundle_ids.add(str(p_row["bundle_id"]))
+        except Exception:
+            pass
+
+        dropped_tables_set: set[str] = set(desc.get("dynamic_tables") or [])
+        deleted_project_ids: List[str] = []
+        deleted_bundle_ids: List[str] = []
+        artifacts_cleaned_total: Dict[str, int] = {}
+
+        # 3. Delete every descendant project (SQLite rows, frames, vfs_files, AND dynamic backend tables)
+        try:
+            import db as _db
+            for pid in sorted(descendant_pids):
+                try:
+                    from services.session_db_manager import session_db_manager
+                    dropped_tables_set.update(
+                        session_db_manager.list_project_dynamic_tables(pid, session_id=sid)
+                    )
+                except Exception:
+                    pass
+                existed = _db.delete_project(pid)
+                if existed or pid in seen_proj_ids or pid in (desc.get("project_ids") or []):
+                    deleted_project_ids.append(pid)
+
+            # Remove any session-captured frame PNGs/thumbnails recorded in `frame_images`
+            frame_fns = list(desc.get("frame_filenames") or [])
+            if frame_fns:
+                _db._remove_frame_files(frame_fns, None)
+        except Exception as exc:
+            print(f"[SessionManager] Descendant project delete note ({sid}): {exc}")
+
+        # 4. Clean up all descendant `_map.md` files, map frames, timelines, exports & sandboxes
+        try:
+            import db as _db
+            from routers.projects import _cleanup_deleted_bundle_artifacts, _collect_deleted_project_refs
+            from routers.frames_document import clear_ocr_inspect_cache
+
+            clear_ocr_inspect_cache()
+
+            # Build per-bundle ref maps from pre-deletion project rows + session bundle_maps
+            bundle_map_by_id = {
+                str(bm.get("bundle_id") or ""): bm
+                for bm in (desc.get("bundle_maps") or [])
+                if bm.get("bundle_id")
+            }
+            for bid in sorted(descendant_bundle_ids):
+                # Do NOT wipe shared bundle files if another live session still owns projects in `bid`
+                if _db.get_bundle_projects(bid):
+                    continue
+                deleted_bundle_ids.append(bid)
+                b_parts = [p for p in project_rows_pre if str(p.get("bundle_id") or "") == bid]
+                b_refs, b_folders = _collect_deleted_project_refs(b_parts, bundle_id=bid)
+                bm_meta = bundle_map_by_id.get(bid) or {}
+                for extra_ref in (bm_meta.get("project_name"), bm_meta.get("map_file_name")):
+                    if extra_ref and str(extra_ref).strip():
+                        b_refs.add(str(extra_ref).strip())
+                cleaned = _cleanup_deleted_bundle_artifacts(
+                    project_ids={str(p.get("id")) for p in b_parts if p.get("id")} | descendant_pids,
+                    bundle_id=bid,
+                    bundle_refs=b_refs,
+                    specific_folders=b_folders,
+                    clean_bundle_level_files=True,
+                    clean_temp_dag_pngs=False,
+                )
+                for k, v in cleaned.items():
+                    artifacts_cleaned_total[k] = artifacts_cleaned_total.get(k, 0) + int(v or 0)
+
+            # Also clean standalone project artifacts if any projects had no bundle_id
+            standalone_pids = {
+                str(p.get("id")) for p in project_rows_pre
+                if p.get("id") and not str(p.get("bundle_id") or "").strip()
+            }
+            if standalone_pids:
+                st_parts = [p for p in project_rows_pre if str(p.get("id") or "") in standalone_pids]
+                st_refs, st_folders = _collect_deleted_project_refs(st_parts, bundle_id="")
+                cleaned_st = _cleanup_deleted_bundle_artifacts(
+                    project_ids=standalone_pids,
+                    bundle_id="",
+                    bundle_refs=st_refs,
+                    specific_folders=st_folders,
+                    clean_bundle_level_files=False,
+                    clean_temp_dag_pngs=False,
+                )
+                for k, v in cleaned_st.items():
+                    artifacts_cleaned_total[k] = artifacts_cleaned_total.get(k, 0) + int(v or 0)
+        except Exception as exc:
+            print(f"[SessionManager] Descendant artifact cleanup note ({sid}): {exc}")
+
+        # 5. Drop the session's dynamic PostgreSQL/SQLite database & sandbox directory (or reset default)
+        db_drop_res: Dict[str, Any] = {}
+        try:
+            from services.session_db_manager import session_db_manager
+            db_drop_res = session_db_manager.drop_session_database(sid)
+            dropped_tables_set.update(db_drop_res.get("dropped_tables") or [])
+        except Exception as exc:
+            print(f"[SessionManager] drop_session_database note ({sid}): {exc}")
+
+        # 6. Remove session registration or reset default session runtime containers
+        with self._lock:
             if sid != DEFAULT_SESSION_ID:
                 self._sessions.pop(sid, None)
             else:
-                # Primary session resets to clean idle state rather than disappearing completely
                 ctx.terminated = False
                 ctx.clear_all_cancel()
+                ctx.active_project_id = None
+                if hasattr(ctx.captured_frames, "clear"):
+                    ctx.captured_frames.clear()
+                if hasattr(ctx.document_lines, "clear"):
+                    ctx.document_lines.clear()
+                if isinstance(ctx.recapture_queue, list):
+                    ctx.recapture_queue.clear()
+                if isinstance(ctx.analyzer_workspaces, dict):
+                    ctx.analyzer_workspaces.clear()
+                if isinstance(ctx.multipart_bundle_state, dict):
+                    ctx.multipart_bundle_state.update({
+                        "is_multipart": False,
+                        "bundle_id": None,
+                        "folder_name": "",
+                        "base_folder_name": "",
+                        "category_folder": "",
+                        "base_prefix": "",
+                        "map_file_name": "",
+                        "map_file": None,
+                        "map_files": [],
+                        "bundle_map_schema": None,
+                        "bundle_map_summary": None,
+                        "predetermined_parts": [],
+                        "available_parts": [],
+                        "exported_parts": [],
+                        "bundle_totals": {},
+                        "active_file_name": "",
+                        "last_opened_file": "",
+                        "transition_status": "idle",
+                        "bundle_completed": False,
+                    })
+
         try:
             import db as _db
             if sid != DEFAULT_SESSION_ID:
                 _db.delete_session_row(sid)
+            else:
+                self._persist_session_metadata(ctx)
+            _db.purge_orphaned_sqlite_records()
         except Exception:
             pass
-        try:
-            if sid != DEFAULT_SESSION_ID:
-                from services.session_db_manager import session_db_manager
-                session_db_manager.drop_session_database(sid)
-        except Exception:
-            pass
-        return True
+
+        # Clear deleted project pointers from any remaining live sessions
+        for d_pid in deleted_project_ids:
+            try:
+                self.clear_deleted_project_from_sessions(d_pid)
+            except Exception:
+                pass
+
+        return {
+            "found": True,
+            "session_id": sid,
+            "was_default_reset": sid == DEFAULT_SESSION_ID,
+            "deleted_project_ids": deleted_project_ids,
+            "deleted_bundle_ids": deleted_bundle_ids,
+            "dropped_tables": sorted(dropped_tables_set),
+            "dropped_database": db_drop_res.get("dropped_database", ""),
+            "sandbox_dirs_removed": db_drop_res.get("sandbox_dirs_removed", []),
+            "swarm_tasks_cancelled": swarm_cancelled,
+            "artifacts_cleaned": artifacts_cleaned_total,
+        }
+
+    def remove_session(self, session_id: str) -> bool:
+        res = self.remove_session_with_cleanup(session_id)
+        return bool(res.get("found"))
 
     def list_sessions(self, current_session_id: Optional[str] = None) -> List[Dict[str, Any]]:
         eff_cur = sanitize_session_id(current_session_id or get_current_session_id())

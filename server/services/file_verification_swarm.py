@@ -1041,6 +1041,34 @@ class FileVerificationSwarmCoordinator:
             "still_pending": len(not_done),
         }
 
+    def purge_project(self, project_id: str, *, session_id: Optional[str] = None) -> int:
+        """Cancels and removes all in-flight background verification swarm tasks for `project_id`."""
+        if not project_id:
+            return 0
+        eff_sid = sanitize_session_id(session_id) if session_id else None
+        cancelled = 0
+        for key, task in list(self._tasks.items()):
+            t_sid, t_pid, _ = key
+            if t_pid == project_id and (eff_sid is None or t_sid == eff_sid):
+                self._tasks.pop(key, None)
+                if not task.done():
+                    task.cancel()
+                    cancelled += 1
+        return cancelled
+
+    def purge_session(self, session_id: str) -> int:
+        """Cancels and removes all in-flight background verification swarm tasks for `session_id`."""
+        eff_sid = sanitize_session_id(session_id)
+        cancelled = 0
+        for key, task in list(self._tasks.items()):
+            t_sid, _, _ = key
+            if t_sid == eff_sid:
+                self._tasks.pop(key, None)
+                if not task.done():
+                    task.cancel()
+                    cancelled += 1
+        return cancelled
+
     def get_project_swarm_status(
         self,
         project_id: str,

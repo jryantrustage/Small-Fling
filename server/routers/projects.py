@@ -1177,13 +1177,22 @@ def _cleanup_deleted_bundle_artifacts(
             Path(db.DB_PATH).parent / "sandbox",
             Path(__file__).resolve().parents[2] / "storage" / "sandbox",
         ):
-            sb_dir = sbox_root / d_pid
-            if sb_dir.exists() and sb_dir.is_dir():
-                try:
-                    shutil.rmtree(sb_dir, ignore_errors=True)
-                    removed["sandboxes"] += 1
-                except Exception:
-                    pass
+            if not sbox_root.exists() or not sbox_root.is_dir():
+                continue
+            cand_sb_dirs = [sbox_root / d_pid]
+            try:
+                for sub in sbox_root.iterdir():
+                    if sub.is_dir():
+                        cand_sb_dirs.append(sub / d_pid)
+            except OSError:
+                pass
+            for sb_dir in cand_sb_dirs:
+                if sb_dir.exists() and sb_dir.is_dir():
+                    try:
+                        shutil.rmtree(sb_dir, ignore_errors=True)
+                        removed["sandboxes"] += 1
+                    except Exception:
+                        pass
 
     if clean_temp_dag_pngs or clean_bundle_level_files:
         tmp_names = ["bundle_folder_manifest.png"]
@@ -1538,10 +1547,35 @@ async def delete_project_bundle(bundle_id: str):
         part_ids.add(rf_pid)
         state.mark_project_id_deleted(rf_pid)
 
+    pre_bundle_dyn_tables: List[str] = []
+    try:
+        from services.session_db_manager import session_db_manager
+        for _csid in session_db_manager._discover_existing_session_ids():
+            for _pid_pre in part_ids:
+                pre_bundle_dyn_tables.extend(
+                    session_db_manager.list_project_dynamic_tables(_pid_pre, session_id=_csid)
+                )
+    except Exception:
+        pass
+
     deleted_ids = db.delete_bundle_projects(bundle_id)
     for extra_pid in list(part_ids):
         if extra_pid not in deleted_ids and db.delete_project(extra_pid):
             deleted_ids.append(extra_pid)
+    session_db_cleanup: Dict[str, Any] = {"dropped_tables": [], "cleaned_sessions": [], "sandbox_dirs_removed": []}
+    try:
+        from services.session_db_manager import session_db_manager
+        session_db_cleanup = session_db_manager.delete_bundle_from_session_db(
+            bundle_id,
+            project_ids=list(part_ids | set(deleted_ids)),
+            all_sessions=True,
+        )
+    except Exception:
+        pass
+    all_dropped_bundle_tables = sorted(
+        set(pre_bundle_dyn_tables) | set(session_db_cleanup.get("dropped_tables") or [])
+    )
+    session_db_cleanup["dropped_tables"] = all_dropped_bundle_tables
     orphans_purged = db.purge_orphaned_sqlite_records()
     try:
         from services.session_manager import session_manager as _sm_del
@@ -1643,6 +1677,8 @@ async def delete_project_bundle(bundle_id: str):
         "status": "success",
         "deleted_bundle_id": bundle_id,
         "deleted_project_ids": deleted_ids,
+        "dropped_tables": session_db_cleanup.get("dropped_tables", []),
+        "session_db_cleanup": session_db_cleanup,
         "artifacts_cleaned": artifacts_cleaned,
         "active_project": active_proj,
         "projects": all_projects,
@@ -1700,6 +1736,14 @@ async def delete_project(project_id: str):
     )
 
     deleted_pid_set = {project_id}
+    # Capture dynamic table names right before deletion so the API response reports every table dropped
+    pre_dyn_tables: List[str] = []
+    try:
+        from services.session_db_manager import session_db_manager
+        for _csid in session_db_manager._discover_existing_session_ids():
+            pre_dyn_tables.extend(session_db_manager.list_project_dynamic_tables(project_id, session_id=_csid))
+    except Exception:
+        pass
     db.delete_project(project_id)
     remaining_in_bundle = db.get_bundle_projects(deleted_bundle_id) if deleted_bundle_id else []
     if not remaining_in_bundle:
@@ -1711,10 +1755,27 @@ async def delete_project(project_id: str):
         )
         for ef_pid in extra_folder_pids:
             state.mark_project_id_deleted(ef_pid)
+            try:
+                from services.session_db_manager import session_db_manager
+                for _csid in session_db_manager._discover_existing_session_ids():
+                    pre_dyn_tables.extend(session_db_manager.list_project_dynamic_tables(ef_pid, session_id=_csid))
+            except Exception:
+                pass
             if db.delete_project(ef_pid):
                 deleted_pid_set.add(ef_pid)
         if deleted_refs_all:
             state.mark_bundle_deleted(deleted_refs_all)
+        if deleted_bundle_id:
+            try:
+                from services.session_db_manager import session_db_manager
+                session_db_manager.delete_bundle_from_session_db(
+                    deleted_bundle_id,
+                    project_ids=list(deleted_pid_set),
+                    all_sessions=True,
+                )
+            except Exception:
+                pass
+    dropped_tables_report = sorted(set(pre_dyn_tables))
 
     orphans_purged = db.purge_orphaned_sqlite_records()
     try:
@@ -1830,6 +1891,7 @@ async def delete_project(project_id: str):
     return {
         "status": "success",
         "deleted_project_id": project_id,
+        "dropped_tables": dropped_tables_report,
         "artifacts_cleaned": artifacts_cleaned,
         "active_project": active_proj,
         "projects": all_projects,

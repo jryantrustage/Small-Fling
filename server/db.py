@@ -319,6 +319,7 @@ def init_db():
             ("stack_part_number", "INTEGER DEFAULT 0"),
             ("stack_total_parts", "INTEGER DEFAULT 0"),
             ("category_folder", "TEXT DEFAULT ''"),
+            ("session_id", "TEXT DEFAULT 'default'"),
         ]
         for col_name, col_def in columns_to_add:
             if col_name not in existing_cols:
@@ -1010,8 +1011,32 @@ def delete_bundle_projects(bundle_id: str) -> List[str]:
                     shutil.rmtree(b_dir, ignore_errors=True)
             except Exception:
                 pass
+        try:
+            from services.session_db_manager import session_db_manager
+            session_db_manager.delete_bundle_from_session_db(
+                bundle_id,
+                project_ids=deleted_ids,
+                all_sessions=True,
+            )
+        except Exception:
+            pass
     purge_orphaned_sqlite_records()
     return deleted_ids
+
+
+def get_projects_by_session(session_id: str) -> List[Dict[str, Any]]:
+    """Returns all SQLite projects owned by `session_id`."""
+    if not session_id:
+        return []
+    try:
+        rows = _execute(
+            "SELECT * FROM projects WHERE COALESCE(NULLIF(session_id, ''), 'default') = ? ORDER BY created_at DESC;",
+            (session_id,),
+            fetchall=True,
+        )
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
 
 def increment_project_download_count(project_id: str, download_type: str = "project") -> Optional[Dict[str, Any]]:
     if not project_id:
@@ -1083,8 +1108,8 @@ def create_project(
                 device_model, device_name, device_serial, target_dpi, display_width, display_height, display_id,
                 lines_per_page, step_size, scroll_padding_lines, arrow_count_init, arrow_count_step, settle_delay_ms, lock_device, hid_config_json,
                 bundle_id, bundle_name, part_number, total_parts, part_file_name,
-                tech_stack_folder, stack_part_number, stack_total_parts, category_folder
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
+                tech_stack_folder, stack_part_number, stack_total_parts, category_folder, session_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);""",
             (
                 pid, name.strip(), description.strip(), target_total_lines, "active", 1 if should_set_global_active else 0, now, now,
                 (device_model or "pixel_8").strip().lower(),
@@ -1111,6 +1136,7 @@ def create_project(
                 b_meta["stack_part_number"],
                 b_meta["stack_total_parts"],
                 b_meta["category_folder"],
+                sid,
             )
         )
         c.execute("INSERT INTO project_telemetry VALUES (?, ?, ?, ?);", (pid, "{}", "{}", now))
@@ -1681,12 +1707,20 @@ def _remove_frame_files(filenames: List[str], project_id: Optional[str] = None):
 
 def delete_project(project_id: str) -> bool:
     fns: List[str] = []
+    proj_bundle_id = ""
     with get_connection() as conn:
         c = conn.cursor()
-        row = c.execute("SELECT is_active FROM projects WHERE id = ?;", (project_id,)).fetchone()
+        row = c.execute("SELECT is_active, bundle_id FROM projects WHERE id = ?;", (project_id,)).fetchone()
         if not row:
+            # Even if already absent from SQLite, still drop any orphaned dynamic backend tables
+            try:
+                from services.session_db_manager import session_db_manager
+                session_db_manager.delete_session_project(project_id, all_sessions=True)
+            except Exception:
+                pass
             return False
         was_active = bool(row["is_active"])
+        proj_bundle_id = str(row["bundle_id"] or "")
         try:
             for r in c.execute("SELECT frame_id, filename FROM frames WHERE project_id = ?;", (project_id,)).fetchall():
                 if r["filename"]:
@@ -1716,8 +1750,17 @@ def delete_project(project_id: str) -> bool:
 
     _remove_frame_files(fns, project_id)
     try:
+        from services.file_verification_swarm import file_verification_swarm
+        file_verification_swarm.purge_project(project_id)
+    except Exception:
+        pass
+    try:
         from services.session_db_manager import session_db_manager
-        session_db_manager.delete_session_project(project_id)
+        session_db_manager.delete_session_project(
+            project_id,
+            all_sessions=True,
+            bundle_id=proj_bundle_id,
+        )
     except Exception:
         pass
     try:

@@ -502,3 +502,436 @@ async def test_file_level_background_swarm_ocr_sandbox_recreation_and_map_accura
     finally:
         reset_current_session_id(tok)
         session_manager.remove_session(sid)
+
+
+@pytest.mark.asyncio
+async def test_delete_project_drops_dynamic_backend_tables_and_preserves_siblings(isolated_env):
+    """
+    Verifies that:
+      1. Creating a project dynamically provisions per-project backend tables
+         (`prj_<slug>_map_files`, `prj_<slug>_frame_images`,
+         `prj_<slug>_verification_runs`, `prj_<slug>_reproduced_md`) in the session DB.
+      2. Deleting one part via `DELETE /api/projects/{project_id}` executes `DROP TABLE`
+         on all 4 dynamic tables for that project and removes its sandbox dir while keeping
+         sibling parts and shared bundle map intact.
+      3. Deleting the last part of a bundle drops its dynamic tables AND cleans the bundle
+         map/map frames while leaving unrelated projects' dynamic tables untouched.
+      4. `DELETE /api/projects/bundle/{bundle_id}` drops all dynamic tables for every part.
+    """
+    from services.session_db_manager import get_project_dynamic_table_names
+
+    client = TestClient(server_main.app)
+    r_s = client.post("/api/sessions", json={"name": "Dynamic Table Drop Lab"})
+    assert r_s.status_code == 200
+    sid = r_s.json()["session"]["session_id"]
+
+    tok = set_current_session_id(sid)
+    try:
+        p1 = db.create_project(
+            "DIXUI_impact_part1.md",
+            bundle_id="bundle_dixui",
+            bundle_name="DIXUI_impact",
+            part_number=1,
+            total_parts=2,
+            part_file_name="DIXUI_impact_part1.md",
+        )
+        p2 = db.create_project(
+            "DIXUI_impact_part2.md",
+            bundle_id="bundle_dixui",
+            bundle_name="DIXUI_impact",
+            part_number=2,
+            total_parts=2,
+            part_file_name="DIXUI_impact_part2.md",
+        )
+        p_alpha = db.create_project(
+            "Alpha_part1.md",
+            bundle_id="bundle_alpha",
+            bundle_name="Alpha",
+            part_number=1,
+            total_parts=1,
+            part_file_name="Alpha_part1.md",
+        )
+
+        # Persist `_map.md` schema with 2 parts, capture frames, save reproduced md, create sandbox files
+        two_part_schema = _build_dixui_map_schema()
+        two_part_schema["totalParts"] = 2
+        two_part_schema["parts"].append(
+            {
+                "fileName": "DIXUI_impact_part2.md",
+                "part": "2 of 2",
+                "partIndex": 2,
+                "totalParts": 2,
+                "filesInPart": 1,
+                "totalProjectFiles": 3,
+                "partSize": "1 KB",
+                "partSizeBytes": 100,
+                "partFileBytes": 50,
+                "partTotalLines": 10,
+                "partTotalChars": 100,
+                "directoryStructure": [
+                    {
+                        "path": "src",
+                        "files": [
+                            {
+                                "name": "app.ts",
+                                "startLine": 1,
+                                "endLine": 10,
+                                "code_scan_index": {"#": 3, "path": "DIXUI/src/app.ts", "lines": 4, "bytes": 50},
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        persist_bundle_map_to_session_db(
+            "bundle_dixui",
+            two_part_schema,
+            map_file_name="DIXUI_impact_map.md",
+            part_project_ids={1: p1["id"], 2: p2["id"]},
+            session_id=sid,
+        )
+
+        png_bytes = _make_real_png_bytes(color=(20, 40, 80))
+        persist_captured_frame_images(
+            "dixui_p1_f1",
+            png_bytes,
+            project_id=p1["id"],
+            bundle_id="bundle_dixui",
+            page_index=1,
+            top_line=1,
+            bottom_line=20,
+            session_id=sid,
+        )
+        persist_captured_frame_images(
+            "dixui_map_pg1",
+            png_bytes,
+            project_id="",
+            bundle_id="bundle_dixui",
+            is_map_frame=True,
+            page_index=1,
+            top_line=1,
+            bottom_line=50,
+            session_id=sid,
+        )
+        session_db_manager.record_file_verification_run(
+            {"run_id": "run_p1_f1", "project_id": p1["id"], "bundle_id": "bundle_dixui", "part_index": 1, "file_number": 1, "file_path": "DIXUI/.storybook/fonts.d.ts", "status": "verified"},
+            session_id=sid,
+        )
+        session_db_manager.save_reproduced_markdown(
+            p1["id"],
+            bundle_id="bundle_dixui",
+            part_index=1,
+            file_name="DIXUI_impact_part1.md",
+            markdown_text="# Part 1\n",
+            map_accurate=True,
+            accuracy_pct=100.0,
+            session_id=sid,
+        )
+        sbx_p1 = config.STORAGE_DIR / "sandbox" / sid / p1["id"] / "DIXUI" / "fonts.d.ts"
+        sbx_p1.parent.mkdir(parents=True, exist_ok=True)
+        sbx_p1.write_text("declare module '*.woff2';\n", encoding="utf-8")
+
+        # Verify all 4 dynamically generated tables physically exist for p1, p2, and p_alpha
+        exp_p1 = sorted(get_project_dynamic_table_names(p1["id"]).values())
+        exp_p2 = sorted(get_project_dynamic_table_names(p2["id"]).values())
+        exp_alpha = sorted(get_project_dynamic_table_names(p_alpha["id"]).values())
+
+        assert session_db_manager.list_project_dynamic_tables(p1["id"], session_id=sid) == exp_p1
+        assert session_db_manager.list_project_dynamic_tables(p2["id"], session_id=sid) == exp_p2
+        assert session_db_manager.list_project_dynamic_tables(p_alpha["id"], session_id=sid) == exp_alpha
+
+        ov_before = client.get(f"/api/sessions/{sid}/database").json()["database"]
+        for t in exp_p1 + exp_p2 + exp_alpha:
+            assert t in ov_before["dynamic_tables"]
+
+        # Verify rows were actually populated inside p1's dynamic tables
+        with session_db_manager.session_connection(sid) as h:
+            names_p1 = get_project_dynamic_table_names(p1["id"])
+            assert h.fetchone(f"SELECT COUNT(*) AS c FROM {names_p1['map_files']};")["c"] == 2
+            assert h.fetchone(f"SELECT COUNT(*) AS c FROM {names_p1['frame_images']};")["c"] == 1
+            assert h.fetchone(f"SELECT COUNT(*) AS c FROM {names_p1['verification_runs']};")["c"] == 1
+            assert h.fetchone(f"SELECT COUNT(*) AS c FROM {names_p1['reproduced_md']};")["c"] == 1
+    finally:
+        reset_current_session_id(tok)
+
+    # Delete Part 1 via REST API -> p1's 4 dynamic tables MUST be dropped; p2 & bundle_dixui stay!
+    del1 = client.delete(f"/api/projects/{p1['id']}", headers={"X-Small-Fling-Session": sid})
+    assert del1.status_code == 200
+    assert sorted(del1.json()["dropped_tables"]) == exp_p1
+    assert session_db_manager.list_project_dynamic_tables(p1["id"], session_id=sid) == []
+    assert not sbx_p1.exists(), "Deleting project must remove its sandbox directory"
+    assert session_db_manager.list_project_dynamic_tables(p2["id"], session_id=sid) == exp_p2
+    assert session_db_manager.get_bundle_map_record("bundle_dixui", session_id=sid) is not None
+
+    # Delete Part 2 (last part of bundle_dixui) -> p2's 4 dynamic tables dropped AND bundle_dixui map purged; p_alpha untouched!
+    del2 = client.delete(f"/api/projects/{p2['id']}", headers={"X-Small-Fling-Session": sid})
+    assert del2.status_code == 200
+    assert sorted(del2.json()["dropped_tables"]) == exp_p2
+    assert session_db_manager.list_project_dynamic_tables(p2["id"], session_id=sid) == []
+    assert session_db_manager.get_bundle_map_record("bundle_dixui", session_id=sid) is None
+    assert session_db_manager.get_frame_image_blob("dixui_map_pg1", session_id=sid) is None
+    assert session_db_manager.list_project_dynamic_tables(p_alpha["id"], session_id=sid) == exp_alpha
+
+    # Delete bundle_alpha via bundle delete endpoint -> p_alpha's dynamic tables dropped!
+    del_b = client.delete("/api/projects/bundle/bundle_alpha", headers={"X-Small-Fling-Session": sid})
+    assert del_b.status_code == 200
+    assert sorted(del_b.json()["dropped_tables"]) == exp_alpha
+    assert session_db_manager.list_project_dynamic_tables(p_alpha["id"], session_id=sid) == []
+
+    ov_after = client.get(f"/api/sessions/{sid}/database").json()["database"]
+    assert ov_after["dynamic_tables"] == []
+    assert ov_after["projects_count"] == 0
+
+    client.delete(f"/api/sessions/{sid}")
+
+
+@pytest.mark.asyncio
+async def test_delete_session_drops_all_descendant_projects_maps_files_and_dynamic_tables(isolated_env):
+    """
+    Verifies that deleting a session (`DELETE /api/sessions/{session_id}`) cascades and drops
+    EVERY descendant object owned by that session:
+      - SQLite projects, frames, document_lines, vfs_files, project_telemetry
+      - Dynamically generated per-project backend tables (`prj_*`)
+      - The session's dynamic database file + Control DB registry row
+      - On-disk `_map.json` snapshot, `p0_map_*_pg*.png` captures, part frame PNGs,
+        `bundle_scan_timelines/<bundle>.json`, `storage/bundles/<bundle>/`, and
+        recreated sandbox files (`storage/sandbox/<session_id>/...`)
+    While leaving another live session's projects, maps, files, dynamic tables, and DB 100% intact!
+    """
+    from services.bundle_map_parser import get_bundle_maps_dir
+    from services.session_db_manager import get_project_dynamic_table_names
+
+    client = TestClient(server_main.app)
+    r_vic = client.post("/api/sessions", json={"name": "Victim Session"})
+    r_sur = client.post("/api/sessions", json={"name": "Survivor Session"})
+    assert r_vic.status_code == 200 and r_sur.status_code == 200
+    sid_vic = r_vic.json()["session"]["session_id"]
+    sid_sur = r_sur.json()["session"]["session_id"]
+
+    png_bytes = _make_real_png_bytes(color=(30, 50, 90))
+    bmaps_dir = get_bundle_maps_dir()
+    bmaps_dir.mkdir(parents=True, exist_ok=True)
+    timelines_dir = config.STORAGE_DIR / "bundle_scan_timelines"
+    timelines_dir.mkdir(parents=True, exist_ok=True)
+    bundles_dir = config.STORAGE_DIR / "bundles"
+    bundles_dir.mkdir(parents=True, exist_ok=True)
+
+    # Populate Victim Session with project, frames, document lines, vfs_files, _map.md artifacts, sandbox files & dynamic tables
+    tok_v = set_current_session_id(sid_vic)
+    try:
+        pv1 = db.create_project(
+            "DIXUI_impact_part1.md",
+            bundle_id="bundle_dixui_victim",
+            bundle_name="DIXUI_impact",
+            part_number=1,
+            total_parts=1,
+            part_file_name="DIXUI_impact_part1.md",
+        )
+        assert pv1.get("session_id") == sid_vic
+        dixui_schema = _build_dixui_map_schema()
+        persist_bundle_map_to_session_db(
+            "bundle_dixui_victim",
+            dixui_schema,
+            map_file_name="DIXUI_impact_map.md",
+            part_project_ids={1: pv1["id"]},
+            session_id=sid_vic,
+        )
+        vic_frame_png = state.FRAMES_DIR / "vic_part_pg1.png"
+        vic_frame_png.write_bytes(png_bytes)
+        db.save_frame(pv1["id"], "vic_part_pg1", "vic_part_pg1.png", 1, 1, 20, "[]", 0)
+        db.save_document_line(pv1["id"], 1, "# Victim MD line", True)
+        db.save_vfs_files(
+            pv1["id"],
+            [{"path": "DIXUI/.storybook/fonts.d.ts", "normalized_path": "DIXUI/.storybook/fonts.d.ts", "ext": ".ts", "content": FONTS_DTS_CONTENT}],
+        )
+        persist_captured_frame_images(
+            "vic_part_pg1",
+            png_bytes,
+            project_id=pv1["id"],
+            bundle_id="bundle_dixui_victim",
+            page_index=1,
+            session_id=sid_vic,
+        )
+        vic_map_json = bmaps_dir / "bundle_dixui_victim_map.json"
+        vic_map_json.write_text(json.dumps(dixui_schema), encoding="utf-8")
+        vic_map_png = state.FRAMES_DIR / "p0_map_dixui_impact_map_md_pg1.png"
+        vic_map_png.write_bytes(png_bytes)
+        vic_timeline = timelines_dir / "bundle_dixui_victim.json"
+        vic_timeline.write_text('{"events": []}', encoding="utf-8")
+        vic_bundle_dir = bundles_dir / "bundle_dixui_victim"
+        vic_bundle_dir.mkdir(parents=True, exist_ok=True)
+        (vic_bundle_dir / "DIXUI_impact_part1.md").write_text("# exported\n", encoding="utf-8")
+        vic_sbx_file = config.STORAGE_DIR / "sandbox" / sid_vic / pv1["id"] / "DIXUI" / ".storybook" / "fonts.d.ts"
+        vic_sbx_file.parent.mkdir(parents=True, exist_ok=True)
+        vic_sbx_file.write_text(FONTS_DTS_CONTENT, encoding="utf-8")
+    finally:
+        reset_current_session_id(tok_v)
+
+    # Populate Survivor Session with its own isolated project, map, frame, sandbox file & dynamic tables
+    tok_s = set_current_session_id(sid_sur)
+    try:
+        ps1 = db.create_project(
+            "MatrixCore_part1.md",
+            bundle_id="bundle_matrix_survivor",
+            bundle_name="MatrixCore",
+            part_number=1,
+            total_parts=1,
+            part_file_name="MatrixCore_part1.md",
+        )
+        sur_schema = _build_dixui_map_schema()
+        sur_schema["projectName"] = "MatrixCore"
+        persist_bundle_map_to_session_db(
+            "bundle_matrix_survivor",
+            sur_schema,
+            map_file_name="MatrixCore_map.md",
+            part_project_ids={1: ps1["id"]},
+            session_id=sid_sur,
+        )
+        sur_frame_png = state.FRAMES_DIR / "sur_part_pg1.png"
+        sur_frame_png.write_bytes(png_bytes)
+        db.save_frame(ps1["id"], "sur_part_pg1", "sur_part_pg1.png", 1, 1, 20, "[]", 0)
+        sur_map_json = bmaps_dir / "bundle_matrix_survivor_map.json"
+        sur_map_json.write_text(json.dumps(sur_schema), encoding="utf-8")
+        sur_map_png = state.FRAMES_DIR / "p0_map_matrixcore_map_md_pg1.png"
+        sur_map_png.write_bytes(png_bytes)
+        sur_sbx_file = config.STORAGE_DIR / "sandbox" / sid_sur / ps1["id"] / "MatrixCore" / "index.ts"
+        sur_sbx_file.parent.mkdir(parents=True, exist_ok=True)
+        sur_sbx_file.write_text("export const ok = true;\n", encoding="utf-8")
+    finally:
+        reset_current_session_id(tok_s)
+
+    vic_db_file = isolated_env["data_dir"] / "sessions" / f"{make_session_db_name(sid_vic)}.db"
+    sur_db_file = isolated_env["data_dir"] / "sessions" / f"{make_session_db_name(sid_sur)}.db"
+    assert vic_db_file.exists() and sur_db_file.exists()
+    exp_vic_tables = sorted(get_project_dynamic_table_names(pv1["id"]).values())
+    exp_sur_tables = sorted(get_project_dynamic_table_names(ps1["id"]).values())
+    assert session_db_manager.list_project_dynamic_tables(pv1["id"], session_id=sid_vic) == exp_vic_tables
+    assert session_db_manager.list_project_dynamic_tables(ps1["id"], session_id=sid_sur) == exp_sur_tables
+
+    # Delete Victim Session -> ALL descendant objects MUST be dropped/deleted!
+    del_resp = client.delete(f"/api/sessions/{sid_vic}", headers={"X-Small-Fling-Session": sid_sur})
+    assert del_resp.status_code == 200
+    desc_rep = del_resp.json()["deleted_descendants"]
+    assert pv1["id"] in desc_rep["deleted_project_ids"]
+    assert "bundle_dixui_victim" in desc_rep["deleted_bundle_ids"]
+    assert sorted(desc_rep["dropped_tables"]) == exp_vic_tables
+    assert desc_rep["dropped_database"] == make_session_db_name(sid_vic)
+
+    # 1. Victim project, frames, document lines & vfs_files are GONE from SQLite
+    assert db.get_project(pv1["id"]) is None
+    assert db.get_frames(pv1["id"]) == []
+    assert db.get_document_lines(pv1["id"]) == {}
+    assert db.get_vfs_files(pv1["id"]) == []
+
+    # 2. Victim dynamic DB, map JSON, map PNG, part PNG, timeline, bundle dir & sandbox dir are ALL GONE
+    assert not vic_db_file.exists()
+    assert not vic_map_json.exists()
+    assert not vic_map_png.exists()
+    assert not vic_frame_png.exists()
+    assert not vic_timeline.exists()
+    assert not vic_bundle_dir.exists()
+    assert not (config.STORAGE_DIR / "sandbox" / sid_vic).exists()
+
+    # 3. Control DB no longer lists Victim Session
+    reg_sids = {r["session_id"] for r in session_db_manager.list_registered_sessions()}
+    assert sid_vic not in reg_sids
+    assert sid_sur in reg_sids
+
+    # 4. Survivor Session & ALL of its descendant projects, maps, frames, sandbox files & dynamic tables are 100% INTACT!
+    assert db.get_project(ps1["id"]) is not None
+    assert len(db.get_frames(ps1["id"])) == 1
+    assert sur_db_file.exists()
+    assert sur_map_json.exists()
+    assert sur_map_png.exists()
+    assert sur_frame_png.exists()
+    assert sur_sbx_file.exists()
+    assert session_db_manager.list_project_dynamic_tables(ps1["id"], session_id=sid_sur) == exp_sur_tables
+    assert session_db_manager.get_bundle_map_record("bundle_matrix_survivor", session_id=sid_sur) is not None
+
+    # Clean up survivor session too
+    del_sur = client.delete(f"/api/sessions/{sid_sur}")
+    assert del_sur.status_code == 200
+    assert db.get_project(ps1["id"]) is None
+    assert not sur_db_file.exists()
+    assert not (config.STORAGE_DIR / "sandbox" / sid_sur).exists()
+
+
+def test_postgres_drop_table_cascade_sql_and_default_session_reset(isolated_env):
+    """
+    Verifies:
+      1. PostgreSQL dialect DDL (`is_pg=True`) emits `BYTEA`/`BIGINT`/`DOUBLE PRECISION`
+         for all 4 per-project dynamic tables and `_drop_table_on_handle` emits
+         `DROP TABLE IF EXISTS "<table_name>" CASCADE` on PostgreSQL cursors.
+      2. Deleting `default` session (`DELETE /api/sessions/default`) drops all descendant
+         projects, maps, sandbox files, and dynamic per-project tables owned by `default`
+         while keeping the `default` session slot alive and clean.
+    """
+    from services.session_db_manager import (
+        _DBSessionHandle,
+        _project_dynamic_ddl,
+        get_project_dynamic_table_names,
+    )
+
+    pid_demo = "proj_pg_12345"
+    ddl_items = _project_dynamic_ddl(pid_demo, is_pg=True)
+    assert len(ddl_items) == 4
+    ddl_by_role = {role: sql_txt for role, _, sql_txt in ddl_items}
+    assert "BYTEA" in ddl_by_role["frame_images"]
+    assert "BIGINT" in ddl_by_role["map_files"]
+    assert "DOUBLE PRECISION" in ddl_by_role["map_files"]
+
+    # Verify PostgreSQL DROP TABLE IF EXISTS <ident> CASCADE execution
+    executed_sql: List[str] = []
+
+    class _FakePgCursor:
+        def execute(self, stmt, params=None):
+            if hasattr(stmt, "as_string"):
+                # psycopg.sql.Composed without live connection: inspect SQL pieces
+                executed_sql.append(repr(stmt))
+            else:
+                executed_sql.append(str(stmt))
+
+    class _FakePgConn:
+        def cursor(self):
+            return _FakePgCursor()
+        def commit(self):
+            pass
+
+    pg_handle = _DBSessionHandle(_FakePgConn(), is_pg=True)
+    names = get_project_dynamic_table_names(pid_demo)
+    for tbl in names.values():
+        assert session_db_manager._drop_table_on_handle(pg_handle, tbl) is True
+    assert len(executed_sql) == 4
+    assert all("DROP TABLE IF EXISTS" in s and "CASCADE" in s for s in executed_sql)
+
+    # Verify `DELETE /api/sessions/default` clears default session descendants & dynamic tables
+    client = TestClient(server_main.app)
+    tok = set_current_session_id(DEFAULT_SESSION_ID)
+    try:
+        p_def = db.create_project(
+            "DefaultProj_part1.md",
+            bundle_id="bundle_default_reset",
+            bundle_name="DefaultProj",
+            part_number=1,
+            total_parts=1,
+            part_file_name="DefaultProj_part1.md",
+        )
+        sbx_def = config.STORAGE_DIR / "sandbox" / DEFAULT_SESSION_ID / p_def["id"] / "a.ts"
+        sbx_def.parent.mkdir(parents=True, exist_ok=True)
+        sbx_def.write_text("export const x = 1;\n", encoding="utf-8")
+        exp_def_tables = sorted(get_project_dynamic_table_names(p_def["id"]).values())
+        assert session_db_manager.list_project_dynamic_tables(p_def["id"], session_id=DEFAULT_SESSION_ID) == exp_def_tables
+    finally:
+        reset_current_session_id(tok)
+
+    del_def = client.delete(f"/api/sessions/{DEFAULT_SESSION_ID}")
+    assert del_def.status_code == 200
+    body = del_def.json()
+    assert body["was_default_reset"] is True
+    assert p_def["id"] in body["deleted_descendants"]["deleted_project_ids"]
+    assert sorted(body["deleted_descendants"]["dropped_tables"]) == exp_def_tables
+    assert db.get_project(p_def["id"]) is None
+    assert not sbx_def.exists()
+    assert session_db_manager.list_project_dynamic_tables(p_def["id"], session_id=DEFAULT_SESSION_ID) == []
+    # Default session remains available and clean
+    assert any(s["session_id"] == DEFAULT_SESSION_ID for s in body["sessions"])

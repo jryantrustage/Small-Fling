@@ -182,12 +182,24 @@ async def terminate_session_endpoint(session_id: str):
 
     if sid != DEFAULT_SESSION_ID:
         await state.ws_manager.close_session(sid, reason=f"Session '{ctx.name}' terminated")
-    session_manager.remove_session(sid)
+    cleanup_res = session_manager.remove_session_with_cleanup(sid)
     await _broadcast_sessions_updated()
+    if cleanup_res.get("deleted_project_ids") or cleanup_res.get("deleted_bundle_ids"):
+        try:
+            await state.ws_manager.broadcast_all({
+                "type": "projects_updated",
+                "projects": db.get_projects(),
+                "deleted_project_ids": cleanup_res.get("deleted_project_ids", []),
+                "deleted_bundle_ids": cleanup_res.get("deleted_bundle_ids", []),
+                "terminated_session_id": sid,
+            })
+        except Exception:
+            pass
     return {
         "status": "success",
         "terminated_session_id": sid,
         "was_default_reset": sid == DEFAULT_SESSION_ID,
+        "deleted_descendants": cleanup_res,
         "stop_result": stop_res,
         "sessions": session_manager.list_sessions(current_session_id=get_current_session_id()),
     }
