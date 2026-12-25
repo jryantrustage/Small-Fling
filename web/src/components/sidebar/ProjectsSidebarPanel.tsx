@@ -52,6 +52,7 @@ interface ProjectsSidebarPanelProps {
   deletingProjectId: string | null;
   verifyingCodescanProjectId: string | null;
   loadingValidationProjectId?: string | null;
+  isCaptureLoopRunning?: boolean;
   onCollapseSidebar: () => void;
   onOpenNewProject: () => void;
   onTriggerImport: () => void;
@@ -75,6 +76,13 @@ interface ProjectsSidebarPanelProps {
   onDeleteProject: (id: string, name: string) => void;
   onDeleteBundle: (bundleId: string, bundleName: string, partIds: string[]) => void;
   onVerifyPartCodescanIndex: (projectId: string, e?: React.MouseEvent) => void;
+  onToggleSkipFile?: (opts: {
+    projectId?: string;
+    bundleId?: string;
+    partNumber: number;
+    entry: CodescanIndexEntry;
+    skipped: boolean;
+  }) => void;
   onSelectFile?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   onOpenFileInAnalyzer?: (entry: CodescanIndexEntry, partProjectId?: string, partNumber?: number) => void;
   doesMultipartMatchBundleUI: (name?: string | null, bundleId?: string | null) => boolean;
@@ -203,12 +211,16 @@ const PartMetaPill: React.FC<PartMetaPillProps> = ({
 
 interface BundlePartCardProps {
   isQueued: boolean;
+  bundleId?: string;
   partNumber: number;
   totalParts: number;
   partId?: string;
   fileName: string;
   techStackBadge?: string;
   isActive: boolean;
+  isCapturingPart?: boolean;
+  activeCaptureLine?: number;
+  activeCaptureFilePath?: string;
   isExpanded: boolean;
   statusDotClass: string;
   statusTitle: string;
@@ -228,6 +240,13 @@ interface BundlePartCardProps {
   isVerifying?: boolean;
   isLoadingValidation?: boolean;
   onVerifyNow?: (projectId: string, e: React.MouseEvent) => void;
+  onToggleSkipFile?: (opts: {
+    projectId?: string;
+    bundleId?: string;
+    partNumber: number;
+    entry: CodescanIndexEntry;
+    skipped: boolean;
+  }) => void;
   partHeader?: Record<string, any> | null;
   directoryStructure?: DirectoryStructureData | null;
   p0Verification?: P0PartVerificationData | null;
@@ -239,11 +258,11 @@ interface BundlePartCardProps {
 }
 
 const BundlePartCard: React.FC<BundlePartCardProps> = ({
-  isQueued, partNumber, totalParts, partId, fileName, techStackBadge,
-  isActive, isExpanded, statusDotClass, statusTitle,
+  isQueued, bundleId, partNumber, totalParts, partId, fileName, techStackBadge,
+  isActive, isCapturingPart = false, activeCaptureLine = 0, activeCaptureFilePath = '', isExpanded, statusDotClass, statusTitle,
   filesCount, linesCount, charsCount, sizeStr, capturesCount = 0,
   isExportingMarkdown, isDeleting, onActivate, onToggleExpand, onExportMd, onDelete,
-  entries, summary, isVerifying, isLoadingValidation, onVerifyNow,
+  entries, summary, isVerifying, isLoadingValidation, onVerifyNow, onToggleSkipFile,
   partHeader, directoryStructure, p0Verification, frameCount,
   selectedFileKey, onSelectedFileKeyChange, onSelectFile, onOpenFileInAnalyzer,
 }) => (
@@ -314,9 +333,15 @@ const BundlePartCard: React.FC<BundlePartCardProps> = ({
         partNumber={partNumber}
         totalParts={totalParts}
         projectId={partId}
+        bundleId={bundleId}
+        isActivePart={isActive}
+        isCapturingPart={isCapturingPart}
+        activeCaptureLine={activeCaptureLine}
+        activeCaptureFilePath={activeCaptureFilePath}
         isVerifying={isVerifying}
         isLoadingValidation={isLoadingValidation}
         onVerifyNow={onVerifyNow}
+        onToggleSkipFile={onToggleSkipFile}
         partHeader={partHeader}
         directoryStructure={directoryStructure}
         p0Verification={p0Verification}
@@ -335,13 +360,35 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   bundleMapSummaries, dagP0PartsByNum, expandedBundleIds, expandedPartKeys, selectedBundleMap,
   isImportingProject, isExportingMarkdown, isExportingProject, isScanningFolderBundle,
   isAutoCreatingProject = false, deletingProjectId, verifyingCodescanProjectId, loadingValidationProjectId = null,
+  isCaptureLoopRunning = false,
   onCollapseSidebar, onOpenNewProject, onTriggerImport, onBundleDetect, onToggleAutoChain,
   onToggleBundleExpanded, onTogglePartExpanded, onSelectBundleMap, onActivateBundlePart,
   onSwitchProject, onExportMarkdown, onExportBundleMarkdown, onExportProject, onExportBundle,
-  onDeleteProject, onDeleteBundle, onVerifyPartCodescanIndex, onSelectFile, onOpenFileInAnalyzer,
+  onDeleteProject, onDeleteBundle, onVerifyPartCodescanIndex, onToggleSkipFile, onSelectFile, onOpenFileInAnalyzer,
   doesMultipartMatchBundleUI, normalizeBundleStemUI, bundleStemsMatchUI, stripTechStackSuffixUI,
 }) => {
   const [selectedFileKey, setSelectedFileKey] = useState<string | null>(null);
+
+  const liveCaptureLine = Number(
+    (telemetry as any)?.wrap_telemetry?.parent_line ||
+      (telemetry as any)?.current_bottom_line ||
+      (telemetry as any)?.current_top_line ||
+      0
+  );
+  const liveCaptureFilePath = String(
+    (telemetry as any)?.active_codescan_file?.normalized_path ||
+      (telemetry as any)?.active_codescan_file?.path ||
+      (telemetry as any)?.active_file_marker?.normalized_path ||
+      (telemetry as any)?.active_file_marker?.path ||
+      ''
+  );
+  const livePhaseStr = String((telemetry as any)?.phase || '').toUpperCase();
+  const isActivelyCapturingAny = Boolean(
+    isCaptureLoopRunning ||
+      livePhaseStr.includes('CAPTURE') ||
+      livePhaseStr.includes('PACING') ||
+      livePhaseStr.includes('SCAN')
+  );
 
   const resolveMapSummaryForBundle = (bundleId: string, bundleName: string): BundleMapSummary | undefined => {
     const targetStem = normalizeBundleStemUI(bundleName || bundleId);
@@ -638,12 +685,16 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                               <BundlePartCard
                                 key={part.id}
                                 isQueued={false}
+                                bundleId={group.bundle_id}
                                 partNumber={partNum}
                                 totalParts={effectiveTotalParts}
                                 partId={part.id}
                                 fileName={partFileLabel}
                                 techStackBadge={part.tech_stack_folder || predPt?.tech_stack_folder || stripTechStackSuffixUI(partFileLabel).techStack}
                                 isActive={isPartActive}
+                                isCapturingPart={Boolean(isPartActive && isActivelyCapturingAny)}
+                                activeCaptureLine={isPartActive ? liveCaptureLine : 0}
+                                activeCaptureFilePath={isPartActive ? liveCaptureFilePath : ''}
                                 isExpanded={isPartFilesExpanded}
                                 statusDotClass={isPartActive ? 'dot-active' : isCompletedPart ? 'dot-done' : isPausedPart ? 'dot-paused' : 'dot-ready'}
                                 statusTitle={isPartActive ? 'Active part' : isCompletedPart ? 'Completed' : isPausedPart ? 'In progress / Paused' : 'Ready'}
@@ -666,6 +717,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                                 isVerifying={verifyingCodescanProjectId === part.id}
                                 isLoadingValidation={loadingValidationProjectId === part.id}
                                 onVerifyNow={onVerifyPartCodescanIndex}
+                                onToggleSkipFile={onToggleSkipFile}
                                 partHeader={part.part_header || dagP0Row}
                                 directoryStructure={part.directory_structure || predPt?.directory_structure || dagP0Row?.directory_structure}
                                 p0Verification={part.p0_verification || predPt?.p0_verification || dagP0Row?.p0_verification}
@@ -695,11 +747,15 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                             <BundlePartCard
                               key={`queued_part_${partNum}`}
                               isQueued={true}
+                              bundleId={group.bundle_id}
                               partNumber={partNum}
                               totalParts={effectiveTotalParts}
                               fileName={queuedFileName}
                               techStackBadge={predPt?.tech_stack_folder || stripTechStackSuffixUI(queuedFileName).techStack}
                               isActive={isQueuedActive}
+                              isCapturingPart={Boolean(isQueuedActive && isActivelyCapturingAny)}
+                              activeCaptureLine={isQueuedActive ? liveCaptureLine : 0}
+                              activeCaptureFilePath={isQueuedActive ? liveCaptureFilePath : ''}
                               isExpanded={isPartFilesExpanded}
                               statusDotClass={isQueuedActive ? 'dot-active' : 'dot-queued'}
                               statusTitle={isQueuedActive ? 'Active' : 'Queued from _map.md'}
@@ -711,6 +767,7 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                               onToggleExpand={(e) => onTogglePartExpanded(partExpandKey, e)}
                               entries={queuedIndexEntries}
                               summary={predPt?.codescan_index_summary}
+                              onToggleSkipFile={onToggleSkipFile}
                               partHeader={queuedDagP0Row}
                               directoryStructure={predPt?.directory_structure || queuedDagP0Row?.directory_structure}
                               p0Verification={predPt?.p0_verification || queuedDagP0Row?.p0_verification}
@@ -812,9 +869,15 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
                     partNumber={p.part_number || 1}
                     totalParts={p.total_parts || 1}
                     projectId={p.id}
+                    bundleId={p.bundle_id || p.id}
+                    isActivePart={isSingleActive}
+                    isCapturingPart={Boolean(isSingleActive && isActivelyCapturingAny)}
+                    activeCaptureLine={isSingleActive ? liveCaptureLine : 0}
+                    activeCaptureFilePath={isSingleActive ? liveCaptureFilePath : ''}
                     isVerifying={verifyingCodescanProjectId === p.id}
                     isLoadingValidation={loadingValidationProjectId === p.id}
                     onVerifyNow={onVerifyPartCodescanIndex}
+                    onToggleSkipFile={onToggleSkipFile}
                     partHeader={p.part_header}
                     directoryStructure={p.directory_structure}
                     p0Verification={p.p0_verification}

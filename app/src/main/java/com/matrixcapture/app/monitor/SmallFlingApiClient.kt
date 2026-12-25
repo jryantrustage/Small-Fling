@@ -5,8 +5,10 @@ import android.graphics.BitmapFactory
 import android.util.LruCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -100,6 +102,120 @@ class SmallFlingApiClient {
             val req = Request.Builder().url("$base/api/health").get().build()
             httpClient.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
+    }
+
+    /**
+     * Triggers a data-driven file skip/unskip from Small Fling Monitor for the selected session.
+     * Calls `POST /api/monitor/files/skip` (with automatic fallback to project/bundle skip routes),
+     * immediately updating SQLite, Web UI sidebar highlight, and the running G3 capture loop.
+     */
+    suspend fun toggleSkipFile(
+        sessionId: String?,
+        projectId: String = "",
+        bundleId: String = "",
+        partNumber: Int = 0,
+        filePath: String = "",
+        fileNumber: Int = 0,
+        skipped: Boolean = true,
+        reason: String = ""
+    ): Result<SkipFileResult> = withContext(Dispatchers.IO) {
+        val effSid = sessionId?.trim().takeIf { !it.isNullOrBlank() } ?: "default"
+        val candidates = buildOrderedCandidates()
+        var lastError: Exception = IOException("No reachable Small Fling server")
+
+        val bodyJson = JSONObject().apply {
+            put("session_id", effSid)
+            if (projectId.isNotBlank()) put("project_id", projectId.trim())
+            if (bundleId.isNotBlank()) put("bundle_id", bundleId.trim())
+            if (partNumber > 0) put("part_number", partNumber)
+            if (filePath.isNotBlank()) {
+                put("file_path", filePath.trim())
+                put("normalized_path", filePath.trim())
+            }
+            if (fileNumber > 0) put("file_number", fileNumber)
+            put("skipped", skipped)
+            put(
+                "reason",
+                reason.ifBlank {
+                    if (skipped) "Skipped from Small Fling Monitor (mobile)" else ""
+                }
+            )
+        }
+        val mediaType = "application/json; charset=utf-8".toMediaType()
+
+        for (base in candidates) {
+            val urls = buildList {
+                add("$base/api/monitor/files/skip")
+                if (projectId.isNotBlank()) {
+                    add("$base/api/projects/${URLEncoder.encode(projectId.trim(), "UTF-8")}/files/skip")
+                }
+                if (bundleId.isNotBlank() && partNumber > 0) {
+                    add("$base/api/bundles/${URLEncoder.encode(bundleId.trim(), "UTF-8")}/parts/$partNumber/files/skip")
+                }
+            }
+            for (url in urls) {
+                try {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("X-Small-Fling-Session", effSid)
+                        .post(bodyJson.toString().toRequestBody(mediaType))
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (resp.code == 404 && url.endsWith("/api/monitor/files/skip")) {
+                            return@use // try fallback project/bundle route on older running server
+                        }
+                        val raw = resp.body?.string().orEmpty()
+                        if (!resp.isSuccessful) {
+                            val detail = runCatching { JSONObject(raw).optString("detail", "") }.getOrDefault("")
+                            lastError = IOException(detail.ifBlank { "HTTP ${resp.code} from $base" })
+                            return@use
+                        }
+                        val root = if (raw.isNotBlank()) JSONObject(raw) else JSONObject()
+                        val plan = root.optJSONObject("skip_plan")
+                        val fObj = root.optJSONObject("file")
+                        val fName = root.optString("file_name", "").ifBlank {
+                            fObj?.optString("short_name", "").orEmpty().ifBlank {
+                                filePath.substringAfterLast('/')
+                            }
+                        }
+                        val nextName = root.optString("next_file_name", "").ifBlank {
+                            plan?.optString("next_file_name", "").orEmpty()
+                        }
+                        val nextStart = root.optInt("next_start_line", plan?.optInt("next_start_line", 0) ?: 0)
+                        val allRem = root.optBoolean(
+                            "all_remaining_skipped",
+                            plan?.optBoolean("all_remaining_skipped", false) ?: false
+                        )
+                        val msg = root.optString("message", "").ifBlank {
+                            if (skipped) {
+                                when {
+                                    allRem -> "Skipped $fName → completing part & advancing"
+                                    nextStart > 0 -> "Skipped $fName → jumping to ${nextName.ifBlank { "L$nextStart" }} (L$nextStart)"
+                                    else -> "Flagged $fName as SKIPPED"
+                                }
+                            } else {
+                                "Restored $fName (unskipped)"
+                            }
+                        }
+                        activeBaseUrl = base
+                        return@withContext Result.success(
+                            SkipFileResult(
+                                updated = root.optBoolean("updated", true),
+                                skipped = root.optBoolean("skipped", skipped),
+                                fileName = fName,
+                                nextFileName = nextName,
+                                nextStartLine = nextStart,
+                                allRemainingSkipped = allRem,
+                                message = msg
+                            )
+                        )
+                    }
+                } catch (ex: Exception) {
+                    lastError = ex
+                }
+            }
+        }
+        Result.failure(lastError)
     }
 
     /**
@@ -544,6 +660,7 @@ class SmallFlingApiClient {
                 percent = o.optInt("percent", 0),
                 activeFileName = o.optString("active_file_name", ""),
                 activeFileType = o.optString("active_file_type", ""),
+                activeFileSkipped = o.optBoolean("active_file_skipped", false),
                 dagNodeLabel = o.optString("dag_node_label", "Standby"),
                 stallReason = o.optString("stall_reason", ""),
                 delaySeconds = o.optDouble("delay_seconds", 0.0),
@@ -630,8 +747,12 @@ class SmallFlingApiClient {
         val mfArr = o.optJSONArray("mapped_files") ?: JSONArray()
         val mappedFiles = (0 until mfArr.length()).mapNotNull { i ->
             val f = mfArr.optJSONObject(i) ?: return@mapNotNull null
+            val idxVal = f.optInt("index", i + 1)
+            val fSkipped = f.optBoolean("skipped", false) ||
+                f.optString("verification_status", "").equals("skipped", ignoreCase = true)
             MappedPartFile(
-                index = f.optInt("index", i + 1),
+                index = idxVal,
+                fileNumber = f.optInt("file_number", idxVal),
                 fileName = f.optString("file_name", ""),
                 filePath = f.optString("file_path", ""),
                 extension = f.optString("extension", ""),
@@ -642,6 +763,10 @@ class SmallFlingApiClient {
                 endLine = f.optInt("end_line", 0),
                 declaredLines = f.optInt("declared_lines", 0),
                 declaredBytes = f.optInt("declared_bytes", 0),
+                declaredChars = f.optInt("declared_chars", 0),
+                skipped = fSkipped,
+                skipReason = f.optString("skip_reason", ""),
+                verificationStatus = f.optString("verification_status", if (fSkipped) "skipped" else "pending"),
                 isActive = f.optBoolean("is_active", false)
             )
         }
@@ -704,22 +829,7 @@ class SmallFlingApiClient {
                 dagGroupCode = actObj.optString("dag_group_code", ""),
                 dagNodeLabel = actObj.optString("dag_node_label", "Standby")
             ),
-            fileAtLine = MappedFileAtLine(
-                fileName = falObj.optString("file_name", ""),
-                filePath = falObj.optString("file_path", ""),
-                extension = falObj.optString("extension", ""),
-                fileType = falObj.optString("file_type", ""),
-                typeLabel = falObj.optString("type_label", ""),
-                category = falObj.optString("category", "other"),
-                startLine = falObj.optInt("start_line", 0),
-                endLine = falObj.optInt("end_line", 0),
-                fileLineOffset = falObj.optInt("file_line_offset", 0),
-                declaredLines = falObj.optInt("declared_lines", 0),
-                declaredBytes = falObj.optInt("declared_bytes", 0),
-                fileIndex = falObj.optInt("file_index", 0),
-                totalFilesInPart = falObj.optInt("total_files_in_part", 0),
-                matchSource = falObj.optString("match_source", "none")
-            ),
+            fileAtLine = parseMappedFileAtLine(falObj, mappedFiles.size),
             mapInfo = MapMetadataInfo(
                 bundleId = mapObj.optString("bundle_id", o.optString("bundle_id", "")),
                 mapFileName = mapObj.optString("map_file_name", ""),
@@ -729,12 +839,48 @@ class SmallFlingApiClient {
                 auditPct = mapObj.optInt("audit_pct", 0),
                 totalParts = mapObj.optInt("total_parts", 1),
                 totalFilesInPart = mapObj.optInt("total_files_in_part", 0),
+                skippedFilesCount = mapObj.optInt("skipped_files_count", mappedFiles.count { it.skipped }),
                 expectedPartLines = mapObj.optInt("expected_part_lines", 0)
             ),
             dagGroups = dagGroups,
             textCaptureHealth = parseTextCaptureHealth(o.optJSONObject("text_capture_health")),
             mappedFilesTotal = o.optInt("mapped_files_total", mappedFiles.size),
+            skippedFilesCount = o.optInt("skipped_files_count", mappedFiles.count { it.skipped }),
             mappedFiles = mappedFiles
+        )
+    }
+
+    private fun parseMappedFileAtLine(falObj: JSONObject?, fallbackTotalFiles: Int = 0): MappedFileAtLine {
+        if (falObj == null) return MappedFileAtLine()
+        val fSkipped = falObj.optBoolean("skipped", false) ||
+            falObj.optString("verification_status", "").equals("skipped", ignoreCase = true)
+        val matchSrc = falObj.optString("match_source", "none")
+        val fName = falObj.optString("file_name", "")
+        val defaultCanSkip = fName.isNotBlank() && matchSrc !in setOf("map_markdown", "part_markdown", "none")
+        return MappedFileAtLine(
+            fileNumber = falObj.optInt("file_number", falObj.optInt("file_index", 0)),
+            fileName = fName,
+            filePath = falObj.optString("file_path", ""),
+            extension = falObj.optString("extension", ""),
+            fileType = falObj.optString("file_type", ""),
+            typeLabel = falObj.optString("type_label", ""),
+            category = falObj.optString("category", "other"),
+            startLine = falObj.optInt("start_line", 0),
+            endLine = falObj.optInt("end_line", 0),
+            fileLineOffset = falObj.optInt("file_line_offset", 0),
+            declaredLines = falObj.optInt("declared_lines", 0),
+            declaredBytes = falObj.optInt("declared_bytes", 0),
+            declaredChars = falObj.optInt("declared_chars", 0),
+            fileIndex = falObj.optInt("file_index", 0),
+            totalFilesInPart = falObj.optInt("total_files_in_part", fallbackTotalFiles),
+            skipped = fSkipped,
+            skipReason = falObj.optString("skip_reason", ""),
+            verificationStatus = falObj.optString("verification_status", if (fSkipped) "skipped" else "pending"),
+            canSkip = if (falObj.has("can_skip")) falObj.optBoolean("can_skip", defaultCanSkip) else defaultCanSkip,
+            nextFileName = falObj.optString("next_file_name", ""),
+            nextStartLine = falObj.optInt("next_start_line", 0),
+            allRemainingSkipped = falObj.optBoolean("all_remaining_skipped", false),
+            matchSource = matchSrc
         )
     }
 
@@ -792,8 +938,12 @@ class SmallFlingApiClient {
                 val fArr = po.optJSONArray("files") ?: JSONArray()
                 val files = (0 until fArr.length()).mapNotNull { fi ->
                     val fo = fArr.optJSONObject(fi) ?: return@mapNotNull null
+                    val idxVal = fo.optInt("index", fi + 1)
+                    val fSkipped = fo.optBoolean("skipped", false) ||
+                        fo.optString("verification_status", "").equals("skipped", ignoreCase = true)
                     MappedPartFile(
-                        index = fo.optInt("index", fi + 1),
+                        index = idxVal,
+                        fileNumber = fo.optInt("file_number", idxVal),
                         fileName = fo.optString("file_name", ""),
                         filePath = fo.optString("file_path", ""),
                         extension = fo.optString("extension", ""),
@@ -804,6 +954,10 @@ class SmallFlingApiClient {
                         endLine = fo.optInt("end_line", 0),
                         declaredLines = fo.optInt("declared_lines", 0),
                         declaredBytes = fo.optInt("declared_bytes", 0),
+                        declaredChars = fo.optInt("declared_chars", 0),
+                        skipped = fSkipped,
+                        skipReason = fo.optString("skip_reason", ""),
+                        verificationStatus = fo.optString("verification_status", if (fSkipped) "skipped" else "pending"),
                         isActive = fo.optBoolean("is_active", false)
                     )
                 }
@@ -819,6 +973,7 @@ class SmallFlingApiClient {
                     targetTotalLines = po.optInt("target_total_lines", 0),
                     verifiedLinesCount = po.optInt("verified_lines_count", 0),
                     filesCount = po.optInt("files_count", files.size),
+                    skippedFilesCount = po.optInt("skipped_files_count", files.count { it.skipped }),
                     files = files
                 )
             }
@@ -888,8 +1043,12 @@ class SmallFlingApiClient {
                     val fn = fo.optString("short_name", fo.optString("name", "")).ifBlank { fp.substringAfterLast('/') }
                     if (fn.isBlank()) return@mapNotNull null
                     val ext = fn.substringAfterLast('.', "").let { if (it.isNotBlank() && fn.contains('.')) ".$it" else "" }
+                    val idxVal = fo.optInt("index", fo.optInt("#", fi + 1))
+                    val fSkipped = fo.optBoolean("skipped", false) ||
+                        fo.optString("verification_status", "").equals("skipped", ignoreCase = true)
                     MappedPartFile(
-                        index = fo.optInt("index", fo.optInt("#", fi + 1)),
+                        index = idxVal,
+                        fileNumber = fo.optInt("file_number", idxVal),
                         fileName = fn,
                         filePath = fp.ifBlank { fn },
                         extension = ext,
@@ -899,7 +1058,11 @@ class SmallFlingApiClient {
                         startLine = fo.optInt("start_line", fo.optInt("startLine", 0)),
                         endLine = fo.optInt("end_line", fo.optInt("endLine", 0)),
                         declaredLines = fo.optInt("lines", 0),
-                        declaredBytes = fo.optInt("bytes", fo.optInt("size_bytes", 0)),
+                        declaredBytes = fo.optInt("bytes", fo.optInt("size_bytes", fo.optInt("size", 0))),
+                        declaredChars = fo.optInt("chars", 0),
+                        skipped = fSkipped,
+                        skipReason = fo.optString("skip_reason", ""),
+                        verificationStatus = fo.optString("verification_status", if (fSkipped) "skipped" else "pending"),
                         isActive = false
                     )
                 }
@@ -915,6 +1078,7 @@ class SmallFlingApiClient {
                     targetTotalLines = po.optInt("target_total_lines", po.optInt("declared_part_lines", 0)),
                     verifiedLinesCount = po.optInt("verified_line_count", po.optInt("line_count", 0)),
                     filesCount = maxOf(csArr.length(), po.optInt("declared_file_count", 0)),
+                    skippedFilesCount = files.count { it.skipped },
                     files = files
                 )
             }
@@ -1098,6 +1262,7 @@ class SmallFlingApiClient {
             projectId = root.optString("project_id", ""),
             bundleId = root.optString("bundle_id", ""),
             projectName = root.optString("project_name", ""),
+            partNumber = root.optInt("part_number", 0),
             partLabel = root.optString("part_label", ""),
             partFileName = root.optString("part_file_name", ""),
             mapFileName = root.optString("map_file_name", ""),
@@ -1106,6 +1271,7 @@ class SmallFlingApiClient {
             targetTotalLines = root.optInt("target_total_lines", 0),
             isRunning = root.optBoolean("is_running", false),
             isMapCaptures = isMap,
+            activeFile = parseMappedFileAtLine(root.optJSONObject("active_file")),
             mapFramesCount = root.optInt("map_frames_count", if (isMap) root.optInt("total_frames_count", frames.size) else 0),
             partFramesCount = root.optInt("part_frames_count", if (!isMap) root.optInt("total_frames_count", frames.size) else 0),
             totalFramesCount = root.optInt("total_frames_count", frames.size),

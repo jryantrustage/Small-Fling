@@ -808,6 +808,12 @@ def verify_part_target_assurance(
     from dag_nodes.part_gutter_align_node import audit_part_frames_zero_gap
     from services.attribute_reconciliation_service import evaluate_part_and_files_attributes
     from services.map_ocr_engine import compute_missing_line_ranges
+    from services.part_skip_service import (
+        expand_skipped_lines_set,
+        extract_skipped_line_ranges,
+        is_entire_part_skipped,
+        is_file_entry_skipped,
+    )
 
     proj = project if isinstance(project, dict) else {}
     part_hdr = proj.get("part_header") if isinstance(proj.get("part_header"), dict) else {}
@@ -839,8 +845,21 @@ def verify_part_target_assurance(
     min_doc_line = doc_line_nums[0] if doc_line_nums else 0
 
     offline_tol = 4 if offline_overlay_detected else 0
-    eff_frame_eof = max(effective_target_lines, max((int(f.get("bottom_line") or 0) for f in frames_list), default=0))
-    frame_audit = audit_part_frames_zero_gap(frames_list, eof_line=eff_frame_eof) if frames_list else {
+    skipped_ranges = extract_skipped_line_ranges(proj, codescan_index=idx_list, target_total_lines=effective_target_lines)
+    skipped_lines_set = expand_skipped_lines_set(skipped_ranges)
+    all_files_skipped = is_entire_part_skipped(proj, codescan_index=idx_list)
+    skipped_files_count = sum(1 for e in idx_list if is_file_entry_skipped(e))
+
+    eff_frame_eof = max(
+        effective_target_lines,
+        max((int(f.get("bottom_line") or 0) for f in frames_list), default=0),
+        max((hi for _, hi in skipped_ranges), default=0),
+    )
+    frame_audit = audit_part_frames_zero_gap(
+        frames_list,
+        eof_line=eff_frame_eof,
+        skipped_line_ranges=skipped_ranges,
+    ) if (frames_list or skipped_ranges) else {
         "eof_line": effective_target_lines,
         "gap_count": 1 if effective_target_lines > 0 else 0,
         "missing_lines_count": effective_target_lines,
@@ -848,42 +867,57 @@ def verify_part_target_assurance(
         "coverage_pct": 0.0,
         "pre_ocr_gate_passed": False,
     }
-    max_frame_bottom = max((int(f.get("bottom_line") or 0) for f in frames_list), default=0)
-    frame_target_reached = bool(
-        effective_target_lines > 0
-        and max_frame_bottom >= max(1, effective_target_lines - offline_tol)
+    max_frame_bottom = max(
+        max((int(f.get("bottom_line") or 0) for f in frames_list), default=0),
+        max((hi for _, hi in skipped_ranges), default=0),
     )
+    frame_target_reached = bool(
+        all_files_skipped
+        or (
+            effective_target_lines > 0
+            and max_frame_bottom >= max(1, effective_target_lines - offline_tol)
+        )
+    )
+    covered_frame_lines = {
+        ln
+        for f in frames_list
+        for ln in range(max(1, int(f.get("top_line") or 0)), int(f.get("bottom_line") or 0) + 1)
+        if int(f.get("top_line") or 0) > 0 and int(f.get("bottom_line") or 0) >= int(f.get("top_line") or 0)
+    } | skipped_lines_set
     frame_gaps_adj = (
         compute_missing_line_ranges(
-            list({ln for f in frames_list for ln in range(max(1, int(f.get("top_line") or 0)), int(f.get("bottom_line") or 0) + 1) if int(f.get("top_line") or 0) > 0 and int(f.get("bottom_line") or 0) >= int(f.get("top_line") or 0)}),
+            list(covered_frame_lines),
             start_line=1,
             end_line=max(1, effective_target_lines - offline_tol),
         )
-        if (frames_list and effective_target_lines > 0)
+        if ((frames_list or skipped_ranges) and effective_target_lines > 0)
         else []
     )
     frame_coverage_assured = bool(
-        frames_list
-        and frame_target_reached
-        and len(frame_gaps_adj) == 0
+        all_files_skipped
+        or ((frames_list or skipped_ranges) and frame_target_reached and len(frame_gaps_adj) == 0)
     )
 
     ocr_check_end = max(1, effective_target_lines - offline_tol) if effective_target_lines > 0 else max_doc_line
+    covered_ocr_lines = sorted(set(doc_line_nums) | skipped_lines_set)
     ocr_gap_ranges = (
-        compute_missing_line_ranges(doc_line_nums, start_line=1, end_line=ocr_check_end)
-        if (doc_line_nums and ocr_check_end > 0)
+        compute_missing_line_ranges(covered_ocr_lines, start_line=1, end_line=ocr_check_end)
+        if (covered_ocr_lines and ocr_check_end > 0)
         else ([[1, ocr_check_end]] if ocr_check_end > 0 else [])
     )
     ocr_gap_count = len(ocr_gap_ranges)
     ocr_missing_lines = sum((hi - lo + 1) for lo, hi in ocr_gap_ranges)
+    eff_max_doc_or_skip = max(max_doc_line, max(skipped_lines_set, default=0))
     ocr_target_reached = bool(
-        effective_target_lines > 0
-        and max_doc_line >= max(1, effective_target_lines - offline_tol)
+        all_files_skipped
+        or (
+            effective_target_lines > 0
+            and eff_max_doc_or_skip >= max(1, effective_target_lines - offline_tol)
+        )
     )
     target_lines_assured = bool(
-        doc_line_nums
-        and ocr_target_reached
-        and ocr_gap_count == 0
+        all_files_skipped
+        or (covered_ocr_lines and ocr_target_reached and ocr_gap_count == 0)
     )
 
     # Exact Part & File Attribute Precision Audit
@@ -950,11 +984,17 @@ def verify_part_target_assurance(
                 reasons.append(pd_msg)
 
     target_assured = bool(
-        target_lines_assured
-        and (attributes_assured if (require_exact_attributes and has_declared_attrs) else True)
+        all_files_skipped
+        or (
+            target_lines_assured
+            and (attributes_assured if (require_exact_attributes and has_declared_attrs) else True)
+        )
     )
     return {
         "target_assured": target_assured,
+        "all_files_skipped": all_files_skipped,
+        "skipped_files_count": skipped_files_count,
+        "skipped_line_ranges": [[int(lo), int(hi)] for lo, hi in skipped_ranges],
         "target_lines_assured": target_lines_assured,
         "attributes_assured": attributes_assured,
         "part_attributes_match": part_attributes_match,

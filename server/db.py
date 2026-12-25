@@ -668,9 +668,10 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
     dir_struct_obj = _safe_json_loads(d.get("directory_structure_json"), {})
     p0_ver_obj = _safe_json_loads(d.get("p0_verification_json"), {})
 
-    idx_matched = sum(1 for item in codescan_idx_list if isinstance(item, dict) and item.get("verification_status") == "matched")
-    idx_mismatch = sum(1 for item in codescan_idx_list if isinstance(item, dict) and item.get("verification_status") == "mismatch")
-    idx_pending = max(0, len(codescan_idx_list) - idx_matched - idx_mismatch)
+    idx_skipped = sum(1 for item in codescan_idx_list if isinstance(item, dict) and (bool(item.get("skipped")) or item.get("verification_status") == "skipped"))
+    idx_matched = sum(1 for item in codescan_idx_list if isinstance(item, dict) and not item.get("skipped") and item.get("verification_status") == "matched")
+    idx_mismatch = sum(1 for item in codescan_idx_list if isinstance(item, dict) and not item.get("skipped") and item.get("verification_status") == "mismatch")
+    idx_pending = max(0, len(codescan_idx_list) - idx_matched - idx_mismatch - idx_skipped)
 
     d["declared_files_in_part"] = decl_files
     d["files_in_part"] = decl_files
@@ -687,10 +688,16 @@ def _normalize_project_row(row: Any) -> Dict[str, Any]:
     d["directory_structure"] = dir_struct_obj
     d["p0_verification"] = p0_ver_obj
     d["codescan_index"] = codescan_idx_list
+    d["skipped_files"] = [
+        str(item.get("normalized_path") or item.get("path") or item.get("short_name") or "").strip()
+        for item in codescan_idx_list
+        if isinstance(item, dict) and (bool(item.get("skipped")) or item.get("verification_status") == "skipped")
+    ]
     d["codescan_index_summary"] = {
         "total": len(codescan_idx_list),
         "matched": idx_matched,
         "mismatch": idx_mismatch,
+        "skipped": idx_skipped,
         "pending": idx_pending,
         "has_index": len(codescan_idx_list) > 0,
     }
@@ -1405,16 +1412,28 @@ def update_project_codescan_index(
             np = str(inc.get("normalized_path") or inc.get("path") or "").strip().lower()
             target = (by_num.get(fn) if fn > 0 else None) or (by_path.get(np) if np else None)
             if target is not None:
+                was_skipped = bool(target.get("skipped")) or str(target.get("verification_status") or "").lower() == "skipped"
                 for k, v in inc.items():
-                    if k in ("verification_status", "scanned", "markers_paired", "start_marker_detected", "mismatch_reasons", "attribute_checks"):
+                    if k in ("skipped", "skip_reason", "skipped_at"):
+                        if k == "skipped" and was_skipped and not v:
+                            # Never silently clear an explicit user skip flag during background merges;
+                            # explicit unskip uses merge=False via set_file_skip_flag.
+                            continue
+                        target[k] = v
+                    elif k in ("verification_status", "scanned", "markers_paired", "start_marker_detected", "mismatch_reasons", "attribute_checks"):
+                        if k == "verification_status" and was_skipped and v != "skipped":
+                            continue
                         # Only downgrade verified status back to pending if explicitly requested via merge=False
-                        if k == "verification_status" and v == "pending" and target.get("verification_status") in ("matched", "mismatch"):
+                        if k == "verification_status" and v == "pending" and target.get("verification_status") in ("matched", "mismatch", "skipped"):
                             continue
                         target[k] = v
                     elif v not in (None, "", 0, [], {}):
                         target[k] = v
                     elif k not in target:
                         target[k] = v
+                if was_skipped:
+                    target["skipped"] = True
+                    target["verification_status"] = "skipped"
                 if fn > 0:
                     by_num[fn] = target
                 if np:

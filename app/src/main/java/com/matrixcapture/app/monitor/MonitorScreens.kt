@@ -35,8 +35,10 @@ import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PriorityHigh
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
@@ -49,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -120,6 +123,8 @@ fun SmallFlingMonitorApp(
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     onClearLocalAlerts: () -> Unit,
+    onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
+    onDismissSkipBanner: () -> Unit,
     onSaveCustomHost: (String) -> Unit,
     onTestCustomHost: (String) -> Unit,
     onToggleOverlayHud: () -> Unit
@@ -267,7 +272,9 @@ fun SmallFlingMonitorApp(
                         onBrowseMapCaptures(bid, mfn, mfn)
                     },
                     onOpenAlerts = { onSelectTab(MonitorTab.ALERTS) },
-                    onOpenMapFiles = { onSelectTab(MonitorTab.MAP_FILES) }
+                    onOpenMapFiles = { onSelectTab(MonitorTab.MAP_FILES) },
+                    onToggleSkipFile = onToggleSkipFile,
+                    onDismissSkipBanner = onDismissSkipBanner
                 )
                 MonitorTab.CAPTURES -> PageFlowCapturesScreen(
                     state = state,
@@ -278,6 +285,8 @@ fun SmallFlingMonitorApp(
                     onFollowLiveCaptures = onFollowLiveCaptures,
                     onJumpMiniMapIndex = onJumpMiniMapIndex,
                     onOpenProjectsBrowser = { onSelectTab(MonitorTab.MAP_FILES) },
+                    onToggleSkipFile = onToggleSkipFile,
+                    onDismissSkipBanner = onDismissSkipBanner,
                     getCachedFrameBitmap = getCachedFrameBitmap,
                     loadFrameBitmap = loadFrameBitmap
                 )
@@ -285,7 +294,9 @@ fun SmallFlingMonitorApp(
                     state = state,
                     onRefreshTree = onRefreshProjectsTree,
                     onBrowseMapCaptures = onBrowseMapCaptures,
-                    onBrowsePartCaptures = onBrowsePartCaptures
+                    onBrowsePartCaptures = onBrowsePartCaptures,
+                    onToggleSkipFile = onToggleSkipFile,
+                    onDismissSkipBanner = onDismissSkipBanner
                 )
                 MonitorTab.ALERTS -> AlertsFeedScreen(
                     selectedSession = detail,
@@ -728,7 +739,9 @@ private fun LiveSessionScreen(
     onOpenCaptures: () -> Unit,
     onOpenMapCaptures: () -> Unit,
     onOpenAlerts: () -> Unit,
-    onOpenMapFiles: () -> Unit
+    onOpenMapFiles: () -> Unit,
+    onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
+    onDismissSkipBanner: () -> Unit
 ) {
     val detail = state.selectedSession
     val recentAlerts = remember(sessionNotifications) {
@@ -742,6 +755,16 @@ private fun LiveSessionScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (state.skipActionBanner.isNotBlank()) {
+            item(key = "skip_action_banner") {
+                SkipActionFeedbackBanner(
+                    message = state.skipActionBanner,
+                    isError = state.skipActionIsError,
+                    onDismiss = onDismissSkipBanner
+                )
+            }
+        }
+
         // Offline / error hint banner if unreachable
         if (state.connectionMode == ConnectionMode.OFFLINE && !state.lastError.isNullOrBlank()) {
             item(key = "offline_banner") {
@@ -795,7 +818,11 @@ private fun LiveSessionScreen(
 
         // 2. Real-Time Project Activity Hero Card (Map capture vs Part capture vs OCR vs Stitch)
         item(key = "activity_hero") {
-            ProjectActivityHeroCard(detail = detail)
+            ProjectActivityHeroCard(
+                detail = detail,
+                isSkipping = state.skippingFileKey != null,
+                onToggleSkipFile = onToggleSkipFile
+            )
         }
 
         // 2b. Live Text Capture Integrity (Line # + Word-Wrap) + On-Demand CoverFlow Launcher
@@ -809,11 +836,13 @@ private fun LiveSessionScreen(
             )
         }
 
-        // 3. File on Current Line according to _map.md (File Name + File Type + Path + Line Offset)
+        // 3. File on Current Line according to _map.md (File Name + File Type + Path + Line Offset + Skip)
         item(key = "file_at_line") {
             MappedFileAtLineCard(
                 detail = detail,
-                onOpenMapFiles = onOpenMapFiles
+                isSkipping = state.skippingFileKey != null,
+                onOpenMapFiles = onOpenMapFiles,
+                onToggleSkipFile = onToggleSkipFile
             )
         }
 
@@ -1047,7 +1076,11 @@ private fun ResolutionNoteBanner(summary: String, timestampIso: String, onOpenAl
 }
 
 @Composable
-private fun ProjectActivityHeroCard(detail: SessionDetail) {
+private fun ProjectActivityHeroCard(
+    detail: SessionDetail,
+    isSkipping: Boolean = false,
+    onToggleSkipFile: ((String, String, Int, Boolean, String, String, Int) -> Unit)? = null
+) {
     val act = detail.activity
     val isHaltedHero = detail.isHalted || detail.status.equals("HALTED", ignoreCase = true) || act.kind == "HALTED"
     val accent = when {
@@ -1221,6 +1254,119 @@ private fun ProjectActivityHeroCard(detail: SessionDetail) {
                     )
                 }
             }
+
+            // Row 4: Live Capturing File Strip (Prominent filename from `_map.md` + 1-tap Skip File)
+            val fal = detail.fileAtLine
+            val showLiveFileStrip = fal.fileName.isNotBlank() && act.kind !in setOf("MAP_CAPTURE", "MAP_OCR")
+            if (showLiveFileStrip) {
+                val stripAccent = when {
+                    fal.skipped -> MonitorPalette.Amber
+                    detail.isRunning -> MonitorPalette.Emerald
+                    else -> MonitorPalette.Cyan
+                }
+                val stripLabel = when {
+                    fal.skipped -> "SKIPPED FILE"
+                    act.kind == "PART_CAPTURE" && detail.isRunning -> "CAPTURING FILE"
+                    detail.isRunning -> "PROCESSING FILE"
+                    else -> "ACTIVE MAP FILE"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(
+                            if (fal.skipped) MonitorPalette.Amber.copy(alpha = 0.12f)
+                            else stripAccent.copy(alpha = 0.11f)
+                        )
+                        .border(1.dp, stripAccent.copy(alpha = 0.55f), RoundedCornerShape(11.dp))
+                        .padding(horizontal = 11.dp, vertical = 9.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            PulsingDot(color = stripAccent, active = detail.isRunning && !fal.skipped)
+                            Text(
+                                stripLabel,
+                                color = stripAccent,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            if (fal.startLine > 0 && fal.endLine >= fal.startLine) {
+                                Text(
+                                    "· L${fmtNum(fal.startLine)}–${fmtNum(fal.endLine)}",
+                                    color = MonitorPalette.TextMuted,
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                        Text(
+                            fal.fileName,
+                            color = if (fal.skipped) Color(0xFFFDE68A) else MonitorPalette.TextPrimary,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            textDecoration = if (fal.skipped) TextDecoration.LineThrough else TextDecoration.None,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (fal.canSkip && onToggleSkipFile != null) {
+                        val btnColor = if (fal.skipped) MonitorPalette.Emerald else MonitorPalette.Amber
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(btnColor.copy(alpha = 0.18f))
+                                .border(1.2.dp, btnColor, RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isSkipping) {
+                                    onToggleSkipFile(
+                                        fal.filePath.ifBlank { fal.fileName },
+                                        fal.fileName,
+                                        fal.fileNumber.takeIf { it > 0 } ?: fal.fileIndex,
+                                        !fal.skipped,
+                                        detail.projectId,
+                                        detail.bundleId.ifBlank { detail.mapInfo.bundleId },
+                                        detail.partNumber
+                                    )
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (isSkipping) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 2.dp,
+                                    color = btnColor
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (fal.skipped) Icons.Default.Replay else Icons.Default.SkipNext,
+                                    contentDescription = if (fal.skipped) "Unskip File" else "Skip File",
+                                    tint = btnColor,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                            Text(
+                                if (fal.skipped) "Unskip" else "Skip",
+                                color = btnColor,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1228,21 +1374,33 @@ private fun ProjectActivityHeroCard(detail: SessionDetail) {
 @Composable
 private fun MappedFileAtLineCard(
     detail: SessionDetail,
-    onOpenMapFiles: () -> Unit
+    isSkipping: Boolean = false,
+    onOpenMapFiles: () -> Unit,
+    onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit
 ) {
     val fal = detail.fileAtLine
-    val typeAccent = fileCategoryColor(fal.category)
-    val sourceBadge = when (fal.matchSource) {
-        "map_index", "map_nearest" -> "FROM _MAP.MD"
-        "map_markdown" -> "MAP DOCUMENT"
-        "live_marker" -> "LIVE MARKER"
-        "part_markdown" -> "PART MARKDOWN"
+    val typeAccent = if (fal.skipped) MonitorPalette.Amber else fileCategoryColor(fal.category)
+    val isCapturingFile = detail.isRunning && detail.activity.kind == "PART_CAPTURE" && !fal.skipped
+    val sourceBadge = when {
+        fal.skipped -> "SKIPPED"
+        isCapturingFile -> "CAPTURING"
+        fal.matchSource in setOf("map_index", "map_nearest", "map_live_capture", "map_first_file") -> "FROM _MAP.MD"
+        fal.matchSource == "map_markdown" -> "MAP DOCUMENT"
+        fal.matchSource == "live_marker" -> "LIVE MARKER"
+        fal.matchSource == "part_markdown" -> "PART MARKDOWN"
         else -> "UNMAPPED"
+    }
+    val cardBorderColor = when {
+        fal.skipped -> MonitorPalette.Amber.copy(alpha = 0.75f)
+        isCapturingFile -> MonitorPalette.Emerald.copy(alpha = 0.72f)
+        else -> MonitorPalette.Border
     }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
-        border = BorderStroke(1.dp, MonitorPalette.Border),
+        colors = CardDefaults.cardColors(
+            containerColor = if (fal.skipped) Color(0xFF1F190D) else MonitorPalette.Surface
+        ),
+        border = BorderStroke(if (fal.skipped || isCapturingFile) 1.5.dp else 1.dp, cardBorderColor),
         shape = RoundedCornerShape(16.dp)
     ) {
         Column(
@@ -1265,15 +1423,19 @@ private fun MappedFileAtLineCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        "FILE ON CURRENT LINE",
-                        color = MonitorPalette.TextMuted,
+                        when {
+                            fal.skipped -> "SKIPPED FILE (FROM _MAP.MD)"
+                            isCapturingFile -> "IMAGE CAPTURING FILE"
+                            else -> "FILE ON CURRENT LINE"
+                        },
+                        color = if (fal.skipped) MonitorPalette.Amber else if (isCapturingFile) MonitorPalette.Emerald else MonitorPalette.TextMuted,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
                         letterSpacing = 0.6.sp
                     )
                 }
-                MetaTag(sourceBadge, typeAccent)
+                MetaTag(sourceBadge, if (isCapturingFile) MonitorPalette.Emerald else typeAccent)
             }
 
             if (fal.fileName.isBlank()) {
@@ -1287,10 +1449,11 @@ private fun MappedFileAtLineCard(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
                         fal.fileName,
-                        color = MonitorPalette.TextPrimary,
+                        color = if (fal.skipped) Color(0xFFFDE68A) else MonitorPalette.TextPrimary,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace,
+                        textDecoration = if (fal.skipped) TextDecoration.LineThrough else TextDecoration.None,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -1318,6 +1481,14 @@ private fun MappedFileAtLineCard(
                                 formatBytesCompact(fal.declaredBytes),
                                 color = MonitorPalette.TextMuted,
                                 fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        if (fal.declaredChars > 0) {
+                            Text(
+                                "${fmtNum(fal.declaredChars)} ch",
+                                color = MonitorPalette.TextMuted,
+                                fontSize = 10.5.sp,
                                 fontFamily = FontFamily.Monospace
                             )
                         }
@@ -1362,6 +1533,79 @@ private fun MappedFileAtLineCard(
                     CompactStatTile("FILE LINE", fileLnVal, Modifier.weight(1f))
                     CompactStatTile("MAP FILE #", idxVal, Modifier.weight(1f))
                 }
+
+                // Data-driven Skip / Unskip button using `_map.md` begin/end line attributes
+                if (fal.canSkip) {
+                    val actionAccent = if (fal.skipped) MonitorPalette.Emerald else MonitorPalette.Amber
+                    val actionTitle = if (fal.skipped) {
+                        "Restore File (Unskip on Web UI & Capture)"
+                    } else if (fal.allRemainingSkipped) {
+                        "Skip File → Complete Part & Advance"
+                    } else if (fal.nextFileName.isNotBlank() && fal.nextStartLine > 0) {
+                        "Skip File → Jump to ${fal.nextFileName} (L${fmtNum(fal.nextStartLine)})"
+                    } else {
+                        "Skip File via _map.md Start/End Markers"
+                    }
+                    val actionSub = if (fal.skipped) {
+                        fal.skipReason.ifBlank { "Flagged as SKIPPED — tap to include back in capture" }
+                    } else {
+                        "Highlights SKIPPED on Web UI & skips L${fmtNum(fal.startLine)}–L${fmtNum(fal.endLine)} cleanly"
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(actionAccent.copy(alpha = 0.15f))
+                            .border(1.2.dp, actionAccent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                            .clickable(enabled = !isSkipping) {
+                                onToggleSkipFile(
+                                    fal.filePath.ifBlank { fal.fileName },
+                                    fal.fileName,
+                                    fal.fileNumber.takeIf { it > 0 } ?: fal.fileIndex,
+                                    !fal.skipped,
+                                    detail.projectId,
+                                    detail.bundleId.ifBlank { detail.mapInfo.bundleId },
+                                    detail.partNumber
+                                )
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isSkipping) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = actionAccent
+                            )
+                        } else {
+                            Icon(
+                                imageVector = if (fal.skipped) Icons.Default.Replay else Icons.Default.SkipNext,
+                                contentDescription = actionTitle,
+                                tint = actionAccent,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                actionTitle,
+                                color = if (fal.skipped) Color(0xFFD1FAE5) else Color(0xFFFEF3C7),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                actionSub,
+                                color = MonitorPalette.TextSecondary,
+                                fontSize = 10.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
 
             if (detail.mappedFilesTotal > 0) {
@@ -1375,8 +1619,9 @@ private fun MappedFileAtLineCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val skipNote = if (detail.skippedFilesCount > 0) " (${detail.skippedFilesCount} skipped)" else ""
                     Text(
-                        "Inspect all ${detail.mappedFilesTotal} mapped files in ${detail.partLabel.ifBlank { "part" }}",
+                        "Inspect all ${detail.mappedFilesTotal} mapped files in ${detail.partLabel.ifBlank { "part" }}$skipNote",
                         color = MonitorPalette.Cyan,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.SemiBold
@@ -2207,7 +2452,9 @@ private fun ProjectsBrowserScreen(
     state: MonitorViewModel.MonitorUiState,
     onRefreshTree: () -> Unit,
     onBrowseMapCaptures: (String, String, String) -> Unit,
-    onBrowsePartCaptures: (String, String, String, Int?) -> Unit
+    onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
+    onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
+    onDismissSkipBanner: () -> Unit
 ) {
     val tree = state.projectsTree
     val detail = state.selectedSession
@@ -2270,6 +2517,16 @@ private fun ProjectsBrowserScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (state.skipActionBanner.isNotBlank()) {
+            item(key = "tree_skip_banner") {
+                SkipActionFeedbackBanner(
+                    message = state.skipActionBanner,
+                    isError = state.skipActionIsError,
+                    onDismiss = onDismissSkipBanner
+                )
+            }
+        }
+
         // Read-Only Guarantee Header + Search + Refresh
         item(key = "tree_header") {
             Card(
@@ -2304,7 +2561,7 @@ private fun ProjectsBrowserScreen(
                                 MetaTag("READ-ONLY", MonitorPalette.Sky)
                             }
                             Text(
-                                "Contextual to ${detail.sessionName} · Browse _map.md, parts & files without altering Web UI.",
+                                "Browse _map.md & parts read-only, or tap Skip on any file to highlight SKIPPED on Web UI & jump via _map.md.",
                                 color = MonitorPalette.TextSecondary,
                                 fontSize = 10.sp
                             )
@@ -2408,11 +2665,48 @@ private fun ProjectsBrowserScreen(
                     onTogglePart = { pid ->
                         expandedParts = if (pid in expandedParts) expandedParts - pid else expandedParts + pid
                     },
+                    isSkippingFileKey = state.skippingFileKey,
                     onBrowseMapCaptures = onBrowseMapCaptures,
-                    onBrowsePartCaptures = onBrowsePartCaptures
+                    onBrowsePartCaptures = onBrowsePartCaptures,
+                    onToggleSkipFile = onToggleSkipFile
                 )
             }
         }
+    }
+}
+
+@Composable
+fun SkipActionFeedbackBanner(
+    message: String,
+    isError: Boolean = false,
+    onDismiss: () -> Unit
+) {
+    val accent = if (isError) MonitorPalette.Crimson else MonitorPalette.Amber
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (isError) MonitorPalette.CrimsonSurface else accent.copy(alpha = 0.14f))
+            .border(1.2.dp, accent.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            message,
+            color = if (isError) Color(0xFFFECACA) else Color(0xFFFEF3C7),
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            fontFamily = FontFamily.Monospace,
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        )
+        Text(
+            "✕",
+            color = MonitorPalette.TextSecondary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.clickable { onDismiss() }.padding(horizontal = 4.dp)
+        )
     }
 }
 
@@ -2425,8 +2719,10 @@ private fun ProjectBundleAccordionCard(
     activeLine: Int,
     onToggleBundle: () -> Unit,
     onTogglePart: (String) -> Unit,
+    isSkippingFileKey: String?,
     onBrowseMapCaptures: (String, String, String) -> Unit,
-    onBrowsePartCaptures: (String, String, String, Int?) -> Unit
+    onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
+    onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
@@ -2559,7 +2855,8 @@ private fun ProjectBundleAccordionCard(
 
                     // 2. Nested Markdown Parts -> Nested Files
                     for (part in bundle.parts) {
-                        val isPartExpanded = forceExpandParts || part.projectId in expandedParts
+                        val partExpandKey = part.projectId.ifBlank { "${bundle.bundleId}_pt_${part.partNumber}" }
+                        val isPartExpanded = forceExpandParts || partExpandKey in expandedParts
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -2576,7 +2873,7 @@ private fun ProjectBundleAccordionCard(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onTogglePart(part.projectId) }
+                                    .clickable { onTogglePart(partExpandKey) }
                                     .padding(horizontal = 9.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
@@ -2615,6 +2912,12 @@ private fun ProjectBundleAccordionCard(
                                                         .background(MonitorPalette.Emerald)
                                                 )
                                             }
+                                            if (part.status.equals("queued", ignoreCase = true)) {
+                                                MetaTag("QUEUED", MonitorPalette.TextMuted)
+                                            }
+                                            if (part.skippedFilesCount > 0) {
+                                                MetaTag("${part.skippedFilesCount} SKIP", MonitorPalette.Amber)
+                                            }
                                         }
                                         Text(
                                             buildString {
@@ -2631,43 +2934,45 @@ private fun ProjectBundleAccordionCard(
                                 }
 
                                 // Direct 1-tap jump to this part's CoverFlow captures
-                                Row(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(7.dp))
-                                        .background(
-                                            if (part.frameCount > 0) MonitorPalette.Cyan.copy(alpha = 0.16f)
-                                            else MonitorPalette.Surface
-                                        )
-                                        .border(
-                                            1.dp,
-                                            if (part.frameCount > 0) MonitorPalette.Cyan.copy(alpha = 0.55f) else MonitorPalette.Border,
-                                            RoundedCornerShape(7.dp)
-                                        )
-                                        .clickable {
-                                            onBrowsePartCaptures(
-                                                part.projectId,
-                                                bundle.bundleId,
-                                                part.partFileName.ifBlank { "Part ${part.partNumber}" },
-                                                null
+                                if (part.projectId.isNotBlank()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(7.dp))
+                                            .background(
+                                                if (part.frameCount > 0) MonitorPalette.Cyan.copy(alpha = 0.16f)
+                                                else MonitorPalette.Surface
                                             )
-                                        }
-                                        .padding(horizontal = 7.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                ) {
-                                    Icon(
-                                        Icons.Default.PhotoLibrary,
-                                        contentDescription = "Browse part captures",
-                                        tint = if (part.frameCount > 0) MonitorPalette.Cyan else MonitorPalette.TextMuted,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                    Text(
-                                        "${part.frameCount}",
-                                        color = if (part.frameCount > 0) MonitorPalette.Cyan else MonitorPalette.TextMuted,
-                                        fontSize = 9.5.sp,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontFamily = FontFamily.Monospace
-                                    )
+                                            .border(
+                                                1.dp,
+                                                if (part.frameCount > 0) MonitorPalette.Cyan.copy(alpha = 0.55f) else MonitorPalette.Border,
+                                                RoundedCornerShape(7.dp)
+                                            )
+                                            .clickable {
+                                                onBrowsePartCaptures(
+                                                    part.projectId,
+                                                    bundle.bundleId,
+                                                    part.partFileName.ifBlank { "Part ${part.partNumber}" },
+                                                    null
+                                                )
+                                            }
+                                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Default.PhotoLibrary,
+                                            contentDescription = "Browse part captures",
+                                            tint = if (part.frameCount > 0) MonitorPalette.Cyan else MonitorPalette.TextMuted,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            "${part.frameCount}",
+                                            color = if (part.frameCount > 0) MonitorPalette.Cyan else MonitorPalette.TextMuted,
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFamily = FontFamily.Monospace
+                                        )
+                                    }
                                 }
                             }
 
@@ -2690,35 +2995,42 @@ private fun ProjectBundleAccordionCard(
                                         verticalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
                                         for (file in part.files) {
-                                            val typeColor = fileCategoryColor(file.category)
+                                            val typeColor = if (file.skipped) MonitorPalette.Amber else fileCategoryColor(file.category)
+                                            val rowKey = "${part.projectId}|${part.partNumber}|${file.filePath.lowercase()}|${file.fileNumber}"
+                                            val rowBusy = isSkippingFileKey == rowKey
+                                            val rowBg = when {
+                                                file.skipped -> Color(0xFF241B0D)
+                                                file.isActive -> MonitorPalette.EmeraldSoft.copy(alpha = 0.45f)
+                                                else -> MonitorPalette.Surface
+                                            }
+                                            val rowBorder = when {
+                                                file.skipped -> MonitorPalette.Amber.copy(alpha = 0.72f)
+                                                file.isActive -> MonitorPalette.Emerald
+                                                else -> MonitorPalette.Border
+                                            }
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
                                                     .clip(RoundedCornerShape(8.dp))
-                                                    .background(
-                                                        if (file.isActive) MonitorPalette.EmeraldSoft.copy(alpha = 0.4f)
-                                                        else MonitorPalette.Surface
-                                                    )
-                                                    .border(
-                                                        1.dp,
-                                                        if (file.isActive) MonitorPalette.Emerald else MonitorPalette.Border,
-                                                        RoundedCornerShape(8.dp)
-                                                    )
-                                                    .clickable {
-                                                        // Jump read-only CoverFlow directly to this file's capture line!
-                                                        onBrowsePartCaptures(
-                                                            part.projectId,
-                                                            bundle.bundleId,
-                                                            "${part.partFileName.ifBlank { "Pt ${part.partNumber}" }} · ${file.fileName}",
-                                                            file.startLine.takeIf { it > 0 }
-                                                        )
-                                                    }
+                                                    .background(rowBg)
+                                                    .border(1.dp, rowBorder, RoundedCornerShape(8.dp))
                                                     .padding(horizontal = 8.dp, vertical = 6.dp),
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 Column(
-                                                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .padding(end = 6.dp)
+                                                        .clickable(enabled = part.projectId.isNotBlank()) {
+                                                            // Jump read-only CoverFlow directly to this file's capture line!
+                                                            onBrowsePartCaptures(
+                                                                part.projectId,
+                                                                bundle.bundleId,
+                                                                "${part.partFileName.ifBlank { "Pt ${part.partNumber}" }} · ${file.fileName}",
+                                                                file.startLine.takeIf { it > 0 }
+                                                            )
+                                                        },
                                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                                 ) {
                                                     Row(
@@ -2734,22 +3046,32 @@ private fun ProjectBundleAccordionCard(
                                                         )
                                                         Text(
                                                             file.fileName,
-                                                            color = MonitorPalette.TextPrimary,
+                                                            color = if (file.skipped) Color(0xFFFDE68A) else MonitorPalette.TextPrimary,
                                                             fontSize = 11.sp,
                                                             fontWeight = FontWeight.Bold,
                                                             fontFamily = FontFamily.Monospace,
+                                                            textDecoration = if (file.skipped) TextDecoration.LineThrough else TextDecoration.None,
                                                             maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f, fill = false)
                                                         )
                                                     }
                                                     Row(
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                                                     ) {
+                                                        if (file.skipped) {
+                                                            MetaTag("SKIPPED", MonitorPalette.Amber)
+                                                        } else if (file.isActive) {
+                                                            MetaTag(
+                                                                if (activeLine > 0) "CAPTURING L${fmtNum(activeLine)}" else "CAPTURING",
+                                                                MonitorPalette.Emerald
+                                                            )
+                                                        }
                                                         MetaTag(file.extension.ifBlank { file.fileType }, typeColor)
                                                         val span = buildString {
                                                             if (file.startLine > 0 && file.endLine >= file.startLine) {
-                                                                append("Ln ${fmtNum(file.startLine)}–${fmtNum(file.endLine)}")
+                                                                append("L${fmtNum(file.startLine)}–${fmtNum(file.endLine)}")
                                                             }
                                                             if (file.declaredBytes > 0) {
                                                                 if (isNotEmpty()) append(" · ")
@@ -2760,7 +3082,7 @@ private fun ProjectBundleAccordionCard(
                                                             Text(
                                                                 span,
                                                                 color = MonitorPalette.TextSecondary,
-                                                                fontSize = 9.5.sp,
+                                                                fontSize = 9.sp,
                                                                 fontFamily = FontFamily.Monospace,
                                                                 maxLines = 1,
                                                                 overflow = TextOverflow.Ellipsis
@@ -2768,17 +3090,49 @@ private fun ProjectBundleAccordionCard(
                                                         }
                                                     }
                                                 }
-                                                if (file.isActive) {
-                                                    MetaTag(
-                                                        if (activeLine > 0) "LN ${fmtNum(activeLine)}" else "ACTIVE",
-                                                        MonitorPalette.Emerald
-                                                    )
-                                                } else {
-                                                    Icon(
-                                                        Icons.Default.ChevronRight,
-                                                        contentDescription = "Jump to file capture",
-                                                        tint = MonitorPalette.TextMuted,
-                                                        modifier = Modifier.size(15.dp)
+
+                                                // Compact Skip / Unskip toggle button synced to Web UI & G3 capture loop
+                                                val btnCol = if (file.skipped) MonitorPalette.Emerald else MonitorPalette.Amber
+                                                Row(
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(7.dp))
+                                                        .background(btnCol.copy(alpha = 0.16f))
+                                                        .border(1.dp, btnCol.copy(alpha = 0.72f), RoundedCornerShape(7.dp))
+                                                        .clickable(enabled = isSkippingFileKey == null) {
+                                                            onToggleSkipFile(
+                                                                file.filePath.ifBlank { file.fileName },
+                                                                file.fileName,
+                                                                file.fileNumber.takeIf { it > 0 } ?: file.index,
+                                                                !file.skipped,
+                                                                part.projectId,
+                                                                part.bundleId.ifBlank { bundle.bundleId },
+                                                                part.partNumber
+                                                            )
+                                                        }
+                                                        .padding(horizontal = 7.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                                ) {
+                                                    if (rowBusy) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(11.dp),
+                                                            strokeWidth = 1.8.dp,
+                                                            color = btnCol
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = if (file.skipped) Icons.Default.Replay else Icons.Default.SkipNext,
+                                                            contentDescription = if (file.skipped) "Unskip ${file.fileName}" else "Skip ${file.fileName}",
+                                                            tint = btnCol,
+                                                            modifier = Modifier.size(13.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        if (file.skipped) "Unskip" else "Skip",
+                                                        color = btnCol,
+                                                        fontSize = 9.5.sp,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontFamily = FontFamily.Monospace
                                                     )
                                                 }
                                             }

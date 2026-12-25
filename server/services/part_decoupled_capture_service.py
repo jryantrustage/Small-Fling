@@ -231,6 +231,14 @@ async def run_decoupled_part_capture_group(
         sanitize_input_display_id,
     )
     from services.map_ocr_engine import compute_missing_line_ranges, probe_map_gutter_bounds_fast
+    from services.part_skip_service import (
+        expand_skipped_lines_set,
+        extract_skipped_line_ranges,
+        get_skipped_file_paths,
+        is_entire_part_skipped,
+        plan_skip_jump_from_line,
+        resolve_active_file_for_line,
+    )
 
     t_start = time.perf_counter()
     grp_cfg = {**get_scope_config("group", "part_capture_alignment"), **(config_overrides or {})}
@@ -295,6 +303,56 @@ async def run_decoupled_part_capture_group(
 
     skip_completed = bool(grp_cfg.get("skip_completed_parts", True))
     assure_target = bool(grp_cfg.get("assure_target_lines_before_complete", True))
+    if is_entire_part_skipped(proj):
+        skipped_paths = get_skipped_file_paths(proj)
+        skipped_ranges_all = extract_skipped_line_ranges(proj, target_total_lines=target_total_lines)
+        skip_msg = (
+            f"⏭️ Skipped all {len(skipped_paths)} flagged file(s) in '{proj.get('part_file_name') or pid}' "
+            f"({', '.join(p.split('/')[-1] for p in skipped_paths[:3])}) — advancing to next part ✔"
+        )
+        _set_node_state("verification_trigger", {
+            "status": "completed",
+            "is_active": False,
+            "pre_ocr_gate_passed": True,
+            "gap_count": 0,
+            "missing_lines_count": 0,
+            "skipped_files": skipped_paths,
+            "telemetry_insight": skip_msg,
+            "error": None,
+        })
+        _set_group_status("part_capture_alignment", "completed", {
+            "percent": 100,
+            "stage": skip_msg,
+            "status": "completed",
+        })
+        state.latest_telemetry["status_message"] = skip_msg
+        state.dag_state["current_active_node"] = None
+        await _broadcast_dag_update("verification_trigger")
+        return {
+            "status": "success",
+            "group": "part_capture_alignment",
+            "project_id": pid,
+            "execution_mode": "decoupled_burst",
+            "all_files_skipped": True,
+            "skipped_files": skipped_paths,
+            "frames_captured_this_run": 0,
+            "total_frames": len(db.get_frames(pid) if pid else []),
+            "eof_reached": True,
+            "pre_ocr_gate_passed": True,
+            "stop_reason": "all_files_skipped",
+            "gap_audit": {
+                "eof_line": target_total_lines,
+                "gap_count": 0,
+                "missing_lines_count": 0,
+                "gap_ranges": [],
+                "skipped_line_ranges": [[lo, hi] for lo, hi in skipped_ranges_all],
+                "coverage_pct": 100.0,
+                "pre_ocr_gate_passed": True,
+            },
+            "message": skip_msg,
+            "error": None,
+        }
+
     if pid and skip_completed and not force_recapture:
         comp_state = assess_part_completion_state(pid)
         if comp_state.get("capture_complete") or comp_state.get("ocr_reproduction_complete"):
@@ -417,6 +475,12 @@ async def run_decoupled_part_capture_group(
 
     actions_log: List[str] = []
     captured_records: List[Dict[str, Any]] = []
+    skipped_files_jumped: List[str] = []
+    active_skipped_ranges: List[Tuple[int, int]] = extract_skipped_line_ranges(
+        proj, target_total_lines=target_total_lines
+    )
+    if active_skipped_ranges:
+        covered_lines.update(expand_skipped_lines_set(active_skipped_ranges))
     reposition_count = 0
     backtrack_events_count = 0
     backtrack_up_arrows_total = 0
@@ -959,6 +1023,178 @@ async def run_decoupled_part_capture_group(
                             "actual_top": pre_top,
                         }
 
+    def _get_live_project_and_index() -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+        nonlocal proj, proj_idx_list, active_skipped_ranges
+        if pid:
+            try:
+                fresh_p = db.get_project(pid)
+                if isinstance(fresh_p, dict):
+                    proj = fresh_p
+            except Exception:
+                pass
+        db_idx = proj.get("codescan_index") if isinstance(proj.get("codescan_index"), list) else []
+        tel_idx = state.latest_telemetry.get("codescan_index")
+        tel_pid = state.latest_telemetry.get("codescan_index_project_id")
+        if db_idx:
+            # Prefer fresh SQLite `codescan_index` first so skips triggered from mobile monitor
+            # or another browser session take effect on the very next capture iteration.
+            live_idx = db_idx
+        elif isinstance(tel_idx, list) and tel_idx and (not pid or not tel_pid or tel_pid == pid):
+            live_idx = tel_idx
+        else:
+            live_idx = proj_idx_list
+        proj_idx_list = live_idx
+        active_skipped_ranges = extract_skipped_line_ranges(
+            proj, codescan_index=live_idx, target_total_lines=target_total_lines
+        )
+        if active_skipped_ranges:
+            covered_lines.update(expand_skipped_lines_set(active_skipped_ranges))
+        return proj, live_idx
+
+    def _publish_active_codescan_file(line_num: int, entry_override: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+        ent = entry_override or resolve_active_file_for_line(
+            line_num, project=proj, codescan_index=proj_idx_list
+        )
+        if not isinstance(ent, dict):
+            return None
+        raw_p = str(ent.get("path") or ent.get("normalized_path") or ent.get("short_name") or "").strip()
+        norm_p = str(ent.get("normalized_path") or raw_p).strip().replace("\\", "/")
+        short_n = str(ent.get("short_name") or (norm_p.split("/")[-1] if norm_p else "")).strip()
+        compact = {
+            "file_number": int(ent.get("file_number") or 0),
+            "path": raw_p,
+            "normalized_path": norm_p,
+            "short_name": short_n,
+            "start_line": int(ent.get("start_line") or ent.get("startLine") or 0),
+            "end_line": int(ent.get("end_line") or ent.get("endLine") or 0),
+            "lines": int(ent.get("lines") or 0),
+            "size": int(ent.get("size") or 0),
+            "chars": int(ent.get("chars") or 0),
+            "type": str(ent.get("type") or ""),
+            "current_line": int(line_num or 0),
+            "skipped": bool(ent.get("skipped", False)),
+            "project_id": pid,
+            "part_number": int(proj.get("part_number") or 0),
+        }
+        state.latest_telemetry["active_codescan_file"] = compact
+        return compact
+
+    async def _maybe_execute_file_skip_jump(cursor_line: int) -> Tuple[str, Optional[Dict[str, Any]]]:
+        nonlocal frontier_line, eof_reached, stop_reason, char_track_mode, char_track_line
+        nonlocal wrap_subpage, wrap_pd_from_parent, wrap_vrows_from_parent
+        nonlocal prev_probe, last_recorded_img, caret_pos, consecutive_dup_pages, stalls
+        nonlocal last_top_anchor, last_bottom_anchor, last_target_top_anchor, last_bottom_anchor_window
+        nonlocal prev_wrap_visual_rows, wrap_chars_accum
+        live_p, live_idx = _get_live_project_and_index()
+        plan = plan_skip_jump_from_line(
+            cursor_line,
+            project=live_p,
+            codescan_index=live_idx,
+            target_total_lines=target_total_lines,
+        )
+        if not plan or not plan.get("should_skip"):
+            return "none", None
+
+        s_lo = int(plan.get("skip_start_line") or 1)
+        s_hi = int(plan.get("skip_end_line") or s_lo)
+        covered_lines.update(range(s_lo, s_hi + 1))
+        for nm in (plan.get("skipped_names") or []):
+            if nm not in skipped_files_jumped:
+                skipped_files_jumped.append(nm)
+
+        # Exit any word-wrap tracking state from the skipped file cleanly
+        was_in_wrap = bool(char_track_mode)
+        char_track_mode = False
+        char_track_line = 0
+        wrap_subpage = 0
+        wrap_pd_from_parent = 0
+        wrap_vrows_from_parent = 0
+        last_top_anchor = ""
+        last_bottom_anchor = ""
+        last_target_top_anchor = ""
+        last_bottom_anchor_window = []
+        prev_wrap_visual_rows = []
+        wrap_chars_accum = 0
+        state.orchestration_state["character_tracking_mode"] = False
+        state.orchestration_state["character_tracking_line"] = 0
+
+        names_str = ", ".join((plan.get("skipped_names") or ["file"])[:3])
+        if plan.get("action") == "finish_part_eof":
+            frontier_line = max(frontier_line, s_hi)
+            eof_reached = True
+            stop_reason = "remaining_files_skipped_eof"
+            msg_sk = (
+                f"⏭️ Skipped {names_str} (L{s_lo:,}–L{s_hi:,}) — no remaining non-skipped files in part; "
+                f"completing part and advancing to next part"
+            )
+            actions_log.append(f"[G3 File Skip] {msg_sk}")
+            state.latest_telemetry["status_message"] = msg_sk
+            _set_node_state("part_gutter_align", {
+                "status": "completed",
+                "is_active": False,
+                "telemetry_insight": msg_sk,
+            })
+            await _broadcast_dag_update("part_gutter_align")
+            return "eof", plan
+
+        next_start = max(1, int(plan.get("next_start_line") or (s_hi + 1)))
+        next_file_ent = plan.get("next_file")
+        next_name = str(plan.get("next_file_name") or f"L{next_start}")
+        msg_jmp = (
+            f"⏭️ Skipping flagged file {names_str} (L{s_lo:,}–L{s_hi:,}) → "
+            f"jumping directly to next file '{next_name}' at Line {next_start:,}"
+        )
+        actions_log.append(f"[G3 File Skip] {msg_jmp}")
+        state.latest_telemetry["status_message"] = msg_jmp
+        _publish_active_codescan_file(next_start, entry_override=next_file_ent)
+        _set_node_state("part_gutter_align", {
+            "status": "active",
+            "is_active": True,
+            "telemetry_insight": msg_jmp,
+        })
+        await _broadcast_dag_update("part_gutter_align")
+
+        if not is_mock:
+            # If jumping over a huge/word-wrapped skipped file and target is in the second half of the part,
+            # hit Ctrl+End first so navigate_to_target_top_line pages UP cleanly instead of crawling through wrap!
+            if (was_in_wrap or int(plan.get("max_skipped_chars") or 0) >= 80_000) and target_total_lines > 0 and next_start >= int(target_total_lines * 0.45):
+                try:
+                    from services.adb_service import send_hid_keycombination
+                    await send_hid_keycombination(113, 123, serial=ser, caller_node="part_gutter_align")
+                    await asyncio.sleep(0.45)
+                    await dismiss_keyboard(ser, valid_disp_id)
+                except Exception:
+                    pass
+            try:
+                nav_sk = await navigate_to_target_top_line(
+                    target_top=next_start,
+                    serial=ser,
+                    display_id=valid_disp_id,
+                    lines_per_page=visible_visual_rows,
+                    use_page_keys=True,
+                    max_attempts=16,
+                    caller_node="part_gutter_align",
+                    character_tracking_mode=False,
+                )
+                actions_log.append(
+                    f"[G3 File Skip Nav] Target L{next_start} -> actual L{nav_sk.get('actual_top')} (reached={nav_sk.get('reached')})"
+                )
+            except Exception as nav_sk_e:
+                actions_log.append(f"[G3 File Skip Nav] Warning jumping to L{next_start}: {nav_sk_e}")
+
+        frontier_line = max(frontier_line, next_start - 1)
+        prev_probe = {}
+        last_recorded_img = None
+        caret_pos = "unknown"
+        consecutive_dup_pages = 0
+        stalls = 0
+        return "jumped", plan
+
+    skip_jumped_this_iter = False
+    # Publish initial active codescan file immediately at G3 startup so Web UI & Pixel 10 Monitor
+    # display the exact file being captured from frame 0 (before the first frame lands).
+    _publish_active_codescan_file(max(1, frontier_line + 1))
+
     for step_iter in range(1, eff_max_pages + 1):
         if eof_reached or lockout_protected:
             break
@@ -969,8 +1205,20 @@ async def run_decoupled_part_capture_group(
             stop_reason = "stopped_by_user"
             break
 
-        # ── STEP 1 / 4: Acquire Frame (page 1 directly; pages > 1 after Flip Page!) ──
-        if step_iter == 1:
+        # ── DATA-DRIVEN FILE SKIP CHECK (Before Flip / Frame Acquire) ──
+        # Checks whether the next line (or active wrapped line) falls inside a user-skipped file.
+        skip_probe_ln = (
+            char_track_line
+            if (char_track_mode and char_track_line > 0)
+            else max(1, frontier_line + 1)
+        )
+        skip_outcome, _skip_plan = await _maybe_execute_file_skip_jump(skip_probe_ln)
+        if skip_outcome == "eof":
+            break
+        skip_jumped_this_iter = (skip_outcome == "jumped")
+
+        # ── STEP 1 / 4: Acquire Frame (page 1 or right after a file-skip jump directly; normal pages > 1 after Flip Page!) ──
+        if step_iter == 1 or skip_jumped_this_iter:
             state.dag_state["current_active_node"] = "frame_acquire"
             _set_node_state("frame_acquire", {"status": "active", "is_active": True})
             snap, cur_img, locked = await _capture_clean_frame()
@@ -994,6 +1242,7 @@ async def run_decoupled_part_capture_group(
                     pass
             vp_changed = True
             last_arrow_count = 0
+            planned_flip_was_guttered = False
         else:
             # ── STEP 4: FLIP PAGE (arrow_down) ──
             state.dag_state["current_active_node"] = "arrow_down"
@@ -1554,6 +1803,8 @@ async def run_decoupled_part_capture_group(
                         "bottom_line": bt_res.get("bottom_line"),
                         "frontier_line": frontier_line,
                         "reposition_count": reposition_count,
+        "skipped_files": skipped_files_jumped or get_skipped_file_paths(proj),
+        "skipped_line_ranges": [[lo, hi] for lo, hi in active_skipped_ranges],
                         "gap_detected": True,
                         "gap_range": bt_res.get("gap_range"),
                         "error": err_gap_u,
@@ -1598,6 +1849,8 @@ async def run_decoupled_part_capture_group(
             "bottom_line": cur_bot,
             "frontier_line": frontier_line,
             "reposition_count": reposition_count,
+        "skipped_files": skipped_files_jumped or get_skipped_file_paths(proj),
+        "skipped_line_ranges": [[lo, hi] for lo, hi in active_skipped_ranges],
             "paging_calibration": last_calibration_info,
             "telemetry_insight": f"Gutter L{cur_top}–L{cur_safe_bot} (bot {cur_bot} · bias={calibrator.step_bias:+d} · rep={reposition_count})",
         })
@@ -1962,35 +2215,40 @@ async def run_decoupled_part_capture_group(
             break
 
         # ── FINAL UNBYPASSABLE PRE-SAVE ZERO-GAP INVARIANT ──
-        # Mathematically guarantees NO image with skipped lines can EVER be written to disk or SQLite:
-        #   - Fresh Page 1 (`frontier_line == 0`): `cur_top` MUST equal 1!
-        #   - Subsequent guttered page (`frontier_line > 0`): `cur_top` MUST be <= `frontier_line + 1`!
+        # Mathematically guarantees NO image with unexcused skipped lines can EVER be written to disk or SQLite:
+        #   - Fresh Page 1 (`frontier_line == 0`): `cur_top` MUST equal 1 (unless lines 1..cur_top-1 are in skipped files)!
+        #   - Subsequent guttered page (`frontier_line > 0`): `cur_top` MUST be <= `frontier_line + 1` (unless missing range is in skipped files)!
         if not is_wrap_cont and (require_zero_gaps or bt_halt_unclosed):
+            excused_lines = expand_skipped_lines_set(active_skipped_ranges)
             if frontier_line == 0 and len(existing_frames) == 0 and cur_top > 1:
-                stop_reason = f"pre_save_top_not_line_1_got_L{cur_top}"
-                err_pre = f"[G3 Pre-Save Gate] BLOCKED ⛔ Refusing to save Page 1 starting at Ln {cur_top} instead of Line 1!"
-                actions_log.append(err_pre)
-                _set_node_state("part_gutter_align", {"status": "error", "is_active": False, "error": err_pre, "telemetry_insight": err_pre})
-                break
+                unexcused_head = [ln for ln in range(1, cur_top) if ln not in excused_lines]
+                if unexcused_head:
+                    stop_reason = f"pre_save_top_not_line_1_got_L{cur_top}"
+                    err_pre = f"[G3 Pre-Save Gate] BLOCKED ⛔ Refusing to save Page 1 starting at Ln {cur_top} instead of Line 1!"
+                    actions_log.append(err_pre)
+                    _set_node_state("part_gutter_align", {"status": "error", "is_active": False, "error": err_pre, "telemetry_insight": err_pre})
+                    break
             if frontier_line > 0 and cur_top > frontier_line + 1:
-                g_lo_pre = frontier_line + 1
-                g_hi_pre = cur_top - 1
-                stop_reason = f"unclosed_capture_gap_L{g_lo_pre}_to_L{g_hi_pre}"
-                err_pre = (
-                    f"[G3 Pre-Save Gate] BLOCKED ⛔ Refusing to save gapped frame L{cur_top}..L{cur_bot} "
-                    f"(missing L{g_lo_pre}..L{g_hi_pre} after frontier Ln {frontier_line})"
-                )
-                actions_log.append(err_pre)
-                _set_node_state("part_gap_backtrack", {
-                    "status": "error",
-                    "is_active": False,
-                    "skip_detected": True,
-                    "recovered": False,
-                    "gap_range": [g_lo_pre, g_hi_pre],
-                    "error": err_pre,
-                    "telemetry_insight": err_pre,
-                })
-                break
+                unexcused_mid = [ln for ln in range(frontier_line + 1, cur_top) if ln not in excused_lines]
+                if unexcused_mid:
+                    g_lo_pre = unexcused_mid[0]
+                    g_hi_pre = unexcused_mid[-1]
+                    stop_reason = f"unclosed_capture_gap_L{g_lo_pre}_to_L{g_hi_pre}"
+                    err_pre = (
+                        f"[G3 Pre-Save Gate] BLOCKED ⛔ Refusing to save gapped frame L{cur_top}..L{cur_bot} "
+                        f"(missing L{g_lo_pre}..L{g_hi_pre} after frontier Ln {frontier_line})"
+                    )
+                    actions_log.append(err_pre)
+                    _set_node_state("part_gap_backtrack", {
+                        "status": "error",
+                        "is_active": False,
+                        "skip_detected": True,
+                        "recovered": False,
+                        "gap_range": [g_lo_pre, g_hi_pre],
+                        "error": err_pre,
+                        "telemetry_insight": err_pre,
+                    })
+                    break
 
         # Credit ONLY clearly visible gutter lines above the Offline icon (`cur_safe_bot`) on non-EOF
         # frames so lines hidden behind the Offline icon are never counted as captured until they appear
@@ -2225,6 +2483,9 @@ async def run_decoupled_part_capture_group(
         state.latest_telemetry["current_page"] = page_idx
         state.latest_telemetry["current_top_line"] = cur_top
         state.latest_telemetry["current_bottom_line"] = max(frontier_line, cur_bot)
+        _publish_active_codescan_file(
+            char_track_line if (is_wrap_cont and char_track_line > 0) else (effective_bottom or cur_top)
+        )
         state.sync_alignment_gutter_lines(cur_top, max(frontier_line, cur_bot), character_tracking_mode=char_track_mode)
 
         try:
@@ -2316,8 +2577,13 @@ async def run_decoupled_part_capture_group(
     }
 
     all_part_frames = ((await asyncio.to_thread(db.get_frames, pid)) if pid else list(state.captured_frames.values())) or captured_records
+    _get_live_project_and_index()
     eff_eof = max(target_total_lines, frontier_line, max(covered_lines, default=0))
-    gap_audit = audit_part_frames_zero_gap(all_part_frames, eof_line=eff_eof)
+    gap_audit = audit_part_frames_zero_gap(
+        all_part_frames,
+        eof_line=eff_eof,
+        skipped_line_ranges=active_skipped_ranges,
+    )
 
     if (
         surgical_gap_fill
@@ -2575,7 +2841,11 @@ async def run_decoupled_part_capture_group(
                 else:
                     break
 
-        gap_audit = audit_part_frames_zero_gap(all_part_frames, eof_line=eff_eof)
+        gap_audit = audit_part_frames_zero_gap(
+            all_part_frames,
+            eof_line=eff_eof,
+            skipped_line_ranges=active_skipped_ranges,
+        )
 
     # If the ONLY remaining gap lines are the final <= 3 lines at EOF (occluded by Offline/Cloud-Sync
     # overlay or trailing blank lines after the last `_map.md` file's `endLine`), enable EOF overlay tolerance.
@@ -2693,6 +2963,8 @@ async def run_decoupled_part_capture_group(
         "wrapped_pages_captured": wrapped_pages_captured,
         "resume_navigation": resume_navigation_info,
         "reposition_count": reposition_count,
+        "skipped_files": skipped_files_jumped or get_skipped_file_paths(proj),
+        "skipped_line_ranges": [[lo, hi] for lo, hi in active_skipped_ranges],
         "backtrack_count": backtrack_events_count,
         "backtrack_up_arrows_total": backtrack_up_arrows_total,
         "surgical_fills_count": surgical_fills_count,
@@ -2751,7 +3023,32 @@ def check_part_pre_ocr_capture_gate(
         frames_list = list(state.captured_frames.values())
 
     part_label = str(proj.get("part_file_name") or proj.get("name") or eff_pid or "part")
-    if not frames_list:
+    from services.part_skip_service import extract_skipped_line_ranges, is_entire_part_skipped
+    skipped_ranges_gate = extract_skipped_line_ranges(proj, codescan_index=idx_list, target_total_lines=eff_target)
+    if is_entire_part_skipped(proj, codescan_index=idx_list):
+        return {
+            "passed": True,
+            "all_files_skipped": True,
+            "project_id": eff_pid,
+            "part_file_name": part_label,
+            "frames_total": len(frames_list),
+            "max_frame_bottom": eff_target,
+            "effective_target_lines": eff_target,
+            "capture_reached_eof": True,
+            "gap_audit": {
+                "eof_line": eff_target,
+                "frames_total": len(frames_list),
+                "gap_count": 0,
+                "missing_lines_count": 0,
+                "gap_ranges": [],
+                "skipped_line_ranges": [[lo, hi] for lo, hi in skipped_ranges_gate],
+                "coverage_pct": 100.0,
+                "pre_ocr_gate_passed": True,
+            },
+            "reason": f"Pre-OCR Gate PASSED ({part_label}: all files flagged skipped)",
+        }
+
+    if not frames_list and not skipped_ranges_gate:
         return {
             "passed": False,
             "project_id": eff_pid,
@@ -2772,7 +3069,10 @@ def check_part_pre_ocr_capture_gate(
             "reason": f"Pre-OCR Gate BLOCKED ({part_label}): 0 captured frames — complete G3 image capture before running OCR.",
         }
 
-    max_frame_bottom = max((int(f.get("bottom_line") or 0) for f in frames_list), default=0)
+    max_frame_bottom = max(
+        max((int(f.get("bottom_line") or 0) for f in frames_list), default=0),
+        max((hi for _, hi in skipped_ranges_gate), default=0),
+    )
     # Recognize offline-occluded EOF tail ONLY when capture reached the last file's endLine within 3 lines of target
     inferred_eof_offline = bool(
         offline_overlay_detected
@@ -2789,7 +3089,11 @@ def check_part_pre_ocr_capture_gate(
         if eff_target > 0
         else max_frame_bottom
     )
-    gap_audit = audit_part_frames_zero_gap(frames_list, eof_line=audit_eof)
+    gap_audit = audit_part_frames_zero_gap(
+        frames_list,
+        eof_line=audit_eof,
+        skipped_line_ranges=skipped_ranges_gate,
+    )
     capture_reached_eof = bool(
         eff_target <= 0
         or max_frame_bottom >= max(1, eff_target - offline_tol)
@@ -2887,6 +3191,47 @@ async def run_decoupled_part_ocr_reproduction_group(
 
     if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
         return {"status": "cancelled", "group": "part_ocr_reproduction", "project_id": pid, "message": "G4 halted because project was deleted"}
+
+    # Fast-complete G4 cleanly BEFORE `skip_completed` early-return when ALL files in this part were explicitly flagged to skip
+    from services.part_skip_service import get_skipped_file_paths, is_entire_part_skipped
+    proj_pre_g4 = (db.get_project(pid) if pid else None) or db.get_active_project() or {}
+    if is_entire_part_skipped(proj_pre_g4) and not frame_ids:
+        skipped_paths_g4 = get_skipped_file_paths(proj_pre_g4)
+        skip_g4_msg = (
+            f"⏭️ G4 skipped all {len(skipped_paths_g4)} flagged file(s) in '{proj_pre_g4.get('part_file_name') or pid}' — "
+            f"part marked complete & ready to advance ✔"
+        )
+        if pid:
+            try:
+                await asyncio.to_thread(db.update_project_status, pid, "completed")
+            except Exception:
+                pass
+        for g4_nid in ("batch_frames_ocr", "local_ai_ocr", "frame_ocr", "file_marker_detect", "document_assemble"):
+            _set_node_state(g4_nid, {
+                "status": "completed",
+                "is_active": False,
+                "telemetry_insight": skip_g4_msg,
+                "error": None,
+            })
+        _set_group_status("part_ocr_reproduction", "completed", {
+            "percent": 100,
+            "stage": skip_g4_msg,
+            "status": "completed",
+        })
+        state.dag_state["current_active_node"] = None
+        await _broadcast_dag_update("document_assemble")
+        return {
+            "status": "success",
+            "group": "part_ocr_reproduction",
+            "project_id": pid,
+            "all_files_skipped": True,
+            "skipped_files": skipped_paths_g4,
+            "is_complete": True,
+            "target_assured": True,
+            "frames_processed": 0,
+            "total_document_lines": 0,
+            "message": skip_g4_msg,
+        }
 
     # Complete each part once: skip redundant OCR/reproduction if target is already assured
     if pid and skip_completed and not clear_existing and not force_reocr and not frame_ids:

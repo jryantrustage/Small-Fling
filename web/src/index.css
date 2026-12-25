@@ -3892,6 +3892,145 @@ button:focus:not(:focus-visible), input:focus:not(:focus-visible), select:focus:
   background: rgba(248, 81, 73, 0.12);
 }
 
+.sidebar-map-file-row.is-capturing {
+  border-left: 3px solid #00ff9d;
+  border-color: rgba(0, 255, 157, 0.78);
+  background: linear-gradient(90deg, rgba(0, 255, 157, 0.16) 0%, rgba(14, 116, 144, 0.22) 100%);
+  box-shadow: 0 0 0 1px rgba(0, 255, 157, 0.28), 0 0 14px rgba(0, 255, 157, 0.16);
+}
+
+.sidebar-map-file-row.is-current-file {
+  border-left: 2.5px solid #38bdf8;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.1);
+}
+
+.sidebar-map-file-row.status-skipped {
+  border-left: 2.5px dashed #f59e0b;
+  border-color: rgba(245, 158, 11, 0.42);
+  background: rgba(30, 41, 59, 0.52);
+  opacity: 0.78;
+}
+
+.sidebar-map-file-row.status-skipped:hover {
+  opacity: 0.96;
+}
+
+.sidebar-map-file-name.is-skipped-text {
+  text-decoration: line-through;
+  color: #94a3b8;
+}
+
+@keyframes capturingDotPulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.55; }
+}
+
+.codescan-capturing-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #00ff9d;
+  box-shadow: 0 0 8px #00ff9d;
+  flex-shrink: 0;
+  animation: capturingDotPulse 1.3s ease-in-out infinite;
+}
+
+.codescan-capturing-pill {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  font-family: var(--font-mono, monospace);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(0, 255, 157, 0.18);
+  color: #00ff9d;
+  border: 1px solid rgba(0, 255, 157, 0.55);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.codescan-skipped-pill {
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  font-family: var(--font-mono, monospace);
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.5);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.codescan-file-skip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 19px;
+  height: 19px;
+  margin-left: 2px;
+  padding: 0;
+  border-radius: 4px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(15, 23, 42, 0.72);
+  color: #94a3b8;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s ease, color 0.14s ease, border-color 0.14s ease, background 0.14s ease;
+  flex-shrink: 0;
+}
+
+.sidebar-map-file-row:hover .codescan-file-skip-btn,
+.codescan-file-skip-btn.always-visible,
+.codescan-file-skip-btn:focus-visible {
+  opacity: 1;
+}
+
+.codescan-file-skip-btn:hover {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.18);
+}
+
+.codescan-file-skip-btn.is-unskip {
+  color: #fbbf24;
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.14);
+}
+
+.codescan-file-skip-btn.is-unskip:hover {
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.7);
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.codescan-validation-skip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fbbf24;
+  font-size: 8.5px;
+  font-family: var(--font-mono, monospace);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.codescan-validation-skip-pill:hover {
+  background: rgba(245, 158, 11, 0.24);
+}
+
+.codescan-validation-skip-pill.is-unskip {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+}
+
 .sidebar-map-file-row.compact {
   padding: 4px 7px;
   border-radius: 6px;

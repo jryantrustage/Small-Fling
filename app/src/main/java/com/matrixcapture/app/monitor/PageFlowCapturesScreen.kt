@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.*
@@ -56,6 +58,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -381,6 +384,8 @@ fun PageFlowCapturesScreen(
     onFollowLiveCaptures: () -> Unit,
     onJumpMiniMapIndex: (Int) -> Unit,
     onOpenProjectsBrowser: () -> Unit,
+    onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
+    onDismissSkipBanner: () -> Unit,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?
 ) {
@@ -585,6 +590,107 @@ fun PageFlowCapturesScreen(
                         icon = Icons.Default.FolderOpen,
                         onClick = onOpenProjectsBrowser
                     )
+                }
+            }
+        }
+
+        if (state.skipActionBanner.isNotBlank()) {
+            SkipActionFeedbackBanner(
+                message = state.skipActionBanner,
+                isError = state.skipActionIsError,
+                onDismiss = onDismissSkipBanner
+            )
+        }
+
+        // 1b. Currently Capturing File Strip + 1-tap Skip (from _map.md)
+        val capActiveFile = if (snapshot.activeFile.fileName.isNotBlank()) snapshot.activeFile else detail.fileAtLine
+        if (!snapshot.isMapCaptures && capActiveFile.fileName.isNotBlank()) {
+            val fileAccent = when {
+                capActiveFile.skipped -> MonitorPalette.Amber
+                detail.isRunning -> MonitorPalette.Emerald
+                else -> MonitorPalette.Cyan
+            }
+            val effPidSkip = snapshot.projectId.ifBlank { detail.projectId }
+            val effBidSkip = effBundleId.ifBlank { detail.bundleId }
+            val effPartNoSkip = if (snapshot.partNumber > 0) snapshot.partNumber else detail.partNumber
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (capActiveFile.skipped) Color(0xFF241B0D) else fileAccent.copy(alpha = 0.11f))
+                    .border(1.dp, fileAccent.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CaptureMiniBadge(
+                            if (capActiveFile.skipped) "SKIPPED" else if (detail.isRunning) "CAPTURING" else "FILE",
+                            fileAccent
+                        )
+                        if (capActiveFile.startLine > 0 && capActiveFile.endLine >= capActiveFile.startLine) {
+                            Text(
+                                "L${fmtInt(capActiveFile.startLine)}–${fmtInt(capActiveFile.endLine)}",
+                                color = MonitorPalette.TextMuted,
+                                fontSize = 9.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                    Text(
+                        capActiveFile.fileName,
+                        color = if (capActiveFile.skipped) Color(0xFFFDE68A) else MonitorPalette.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        textDecoration = if (capActiveFile.skipped) TextDecoration.LineThrough else TextDecoration.None,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (capActiveFile.canSkip) {
+                    val btnCol = if (capActiveFile.skipped) MonitorPalette.Emerald else MonitorPalette.Amber
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(btnCol.copy(alpha = 0.18f))
+                            .border(1.dp, btnCol, RoundedCornerShape(7.dp))
+                            .clickable(enabled = state.skippingFileKey == null) {
+                                onToggleSkipFile(
+                                    capActiveFile.filePath.ifBlank { capActiveFile.fileName },
+                                    capActiveFile.fileName,
+                                    capActiveFile.fileNumber.takeIf { it > 0 } ?: capActiveFile.fileIndex,
+                                    !capActiveFile.skipped,
+                                    effPidSkip,
+                                    effBidSkip,
+                                    effPartNoSkip
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (capActiveFile.skipped) Icons.Default.Replay else Icons.Default.SkipNext,
+                            contentDescription = if (capActiveFile.skipped) "Unskip File" else "Skip File",
+                            tint = btnCol,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            if (capActiveFile.skipped) "Unskip" else "Skip",
+                            color = btnCol,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
                 }
             }
         }

@@ -72,7 +72,9 @@ export interface CodescanIndexEntry {
   size: number;
   type?: string;
   chars?: number;
-  verification_status: 'pending' | 'undetermined' | 'matched' | 'partial' | 'mismatch' | 'error';
+  skipped?: boolean;
+  skip_reason?: string;
+  verification_status: 'pending' | 'undetermined' | 'matched' | 'partial' | 'mismatch' | 'error' | 'skipped';
   p0_verification_status?: P0VerificationStatus;
   p0_match_pct?: number;
   p0_mismatch_reasons?: string[];
@@ -100,6 +102,7 @@ export interface CodescanIndexSummary {
   total: number;
   matched: number;
   mismatch: number;
+  skipped?: number;
   pending: number;
   has_index: boolean;
 }

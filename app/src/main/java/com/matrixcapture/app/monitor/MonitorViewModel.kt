@@ -521,6 +521,83 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         _uiState.update { it.copy(notifications = merged) }
     }
 
+    fun dismissSkipActionBanner() {
+        _uiState.update { it.copy(skipActionBanner = "", skipActionIsError = false) }
+    }
+
+    /**
+     * Triggers a data-driven file skip/unskip from the Pixel 10 Small Fling Monitor.
+     * Persists the flag on the backend, broadcasts immediate SKIPPED highlight to the Web UI
+     * left sidebar, and causes the live G3 capture loop to jump directly to the next non-skipped
+     * file's `_map.md` start line (or advance to the next part if all remaining files are skipped).
+     */
+    fun toggleSkipFile(
+        filePath: String,
+        fileName: String,
+        fileNumber: Int,
+        skipped: Boolean,
+        projectId: String = "",
+        bundleId: String = "",
+        partNumber: Int = 0
+    ) {
+        val effPath = filePath.trim()
+        val effName = fileName.trim().ifBlank { effPath.substringAfterLast('/') }
+        if (effPath.isBlank() && fileNumber <= 0) return
+
+        val curState = _uiState.value
+        val sel = curState.selectedSession
+        val targetSid = curState.requestedSessionId ?: curState.selectedSessionId
+        val effPid = projectId.trim().ifBlank { sel.projectId }
+        val effBid = bundleId.trim().ifBlank { sel.bundleId.ifBlank { sel.mapInfo.bundleId } }
+        val effPartNo = if (partNumber > 0) partNumber else sel.partNumber
+        val key = "${effPid}|${effPartNo}|${effPath.lowercase()}|$fileNumber"
+
+        _uiState.update {
+            it.copy(
+                skippingFileKey = key,
+                skipActionBanner = if (skipped) "Flagging $effName to skip..." else "Restoring $effName...",
+                skipActionIsError = false
+            )
+        }
+
+        viewModelScope.launch {
+            val res = api.toggleSkipFile(
+                sessionId = targetSid,
+                projectId = effPid,
+                bundleId = effBid,
+                partNumber = effPartNo,
+                filePath = effPath,
+                fileNumber = fileNumber,
+                skipped = skipped,
+                reason = if (skipped) "Skipped from Small Fling Monitor (mobile)" else ""
+            )
+            res.onSuccess { info ->
+                _uiState.update {
+                    it.copy(
+                        skippingFileKey = null,
+                        skipActionBanner = info.message.ifBlank {
+                            if (skipped) "Skipped $effName" else "Restored $effName"
+                        },
+                        skipActionIsError = false
+                    )
+                }
+                refreshNow(silent = true)
+                refreshProjectsTree(silent = true)
+                if (_uiState.value.activeTab == MonitorTab.CAPTURES) {
+                    fetchCapturesOnce(showSpinner = false, bumpFocus = false)
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        skippingFileKey = null,
+                        skipActionBanner = "Skip failed: ${err.message ?: "Server unreachable"}",
+                        skipActionIsError = true
+                    )
+                }
+            }
+        }
+    }
+
     private fun applyBroadcastFallback(detail: SessionDetail) {
         val card = SessionSummary(
             sessionId = detail.sessionId,
@@ -681,7 +758,10 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         val recentCaptures: RecentCapturesSnapshot = RecentCapturesSnapshot(),
         val isLoadingProjectsTree: Boolean = false,
         val projectsTreeError: String? = null,
-        val projectsTree: ProjectsTreeSnapshot = ProjectsTreeSnapshot()
+        val projectsTree: ProjectsTreeSnapshot = ProjectsTreeSnapshot(),
+        val skippingFileKey: String? = null,
+        val skipActionBanner: String = "",
+        val skipActionIsError: Boolean = false
     )
 
     companion object {
@@ -691,6 +771,7 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             "dag_updated",
             "sessions_updated",
             "telemetry_updated",
+            "codescan_index_updated",
             "frame_processed",
             "rescan_all_frames_progress",
             "pipeline_stall_alert",

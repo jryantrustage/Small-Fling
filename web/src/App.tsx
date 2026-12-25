@@ -704,6 +704,7 @@ function AppContent() {
             deletingProjectId={lifecycle.deletingProjectId}
             verifyingCodescanProjectId={lifecycle.verifyingCodescanProjectId}
             loadingValidationProjectId={lifecycle.loadingValidationProjectId}
+            isCaptureLoopRunning={isCaptureLoopRunning}
             onCollapseSidebar={() => setShowProjectDropdown(false)}
             onOpenNewProject={() => { void lifecycle.handleAutoCreateProjectAndRunFullDag(); }}
             onTriggerImport={() => projectImportInputRef.current?.click()}
@@ -721,6 +722,7 @@ function AppContent() {
             onDeleteProject={lifecycle.handleDeleteProject}
             onDeleteBundle={lifecycle.handleDeleteBundle}
             onVerifyPartCodescanIndex={lifecycle.handleVerifyPartCodescanIndex}
+            onToggleSkipFile={lifecycle.handleToggleSkipFile}
             onSelectFile={(entry, partProjectId) => {
               lifecycle.setSelectedBundleMap(null);
               const pid = partProjectId || activeProjectRef.current?.id;

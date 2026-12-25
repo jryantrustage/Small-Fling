@@ -1171,6 +1171,96 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     setVerifyingCodescanProjectId(null);
   }, [applyCodescanIndexUpdate]);
 
+  const handleToggleSkipFile = useCallback(async (opts: {
+    projectId?: string;
+    bundleId?: string;
+    partNumber: number;
+    entry: CodescanIndexEntry;
+    skipped: boolean;
+    reason?: string;
+  }) => {
+    const { projectId, bundleId, partNumber, entry, skipped, reason } = opts;
+    const filePath = String(entry.normalized_path || entry.path || entry.short_name || '').trim();
+    if (!filePath && !entry.file_number) return;
+    const shortName = entry.short_name || filePath.split('/').pop() || filePath;
+    const cur = pRef.current;
+
+    const url = projectId
+      ? `/api/projects/${encodeURIComponent(projectId)}/files/skip`
+      : bundleId && partNumber > 0
+      ? `/api/bundles/${encodeURIComponent(bundleId)}/parts/${partNumber}/files/skip`
+      : '';
+    if (!url) return;
+
+    try {
+      const res = await api(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          file_path: filePath,
+          normalized_path: entry.normalized_path || entry.path,
+          file_number: entry.file_number || 0,
+          skipped,
+          reason: reason || (skipped ? 'Flagged to skip in sidebar file tree' : ''),
+          project_id: projectId,
+          bundle_id: bundleId,
+          part_number: partNumber,
+        }),
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        cur.addTelemetryEvent('ERROR', `Failed to update skip flag for ${shortName}: ${err.detail || res.statusText}`);
+        return;
+      }
+      const data = await res.json();
+      const updatedIdx: CodescanIndexEntry[] = Array.isArray(data.codescan_index) ? data.codescan_index : [];
+      const updatedSum: CodescanIndexSummary | undefined = data.codescan_index_summary;
+      const effPid = String(data.project_id || projectId || '');
+
+      if (updatedIdx.length > 0) {
+        if (effPid) {
+          applyCodescanIndexUpdate(effPid, updatedIdx, updatedSum);
+        }
+        if (partNumber > 0) {
+          cur.setMultipartState((prev) =>
+            !Array.isArray(prev.predetermined_parts) || prev.predetermined_parts.length === 0
+              ? prev
+              : {
+                  ...prev,
+                  predetermined_parts: prev.predetermined_parts.map((pt) =>
+                    Number(pt.part_number || 0) === partNumber
+                      ? { ...pt, codescan_index: updatedIdx, codescan_index_summary: updatedSum ?? pt.codescan_index_summary }
+                      : pt
+                  ),
+                }
+          );
+          setDagP0PartsByNum((prev) =>
+            prev[partNumber]
+              ? { ...prev, [partNumber]: { ...prev[partNumber], codescan_index: updatedIdx, codescan_index_summary: updatedSum ?? prev[partNumber].codescan_index_summary } }
+              : prev
+          );
+        }
+      }
+
+      const nextPlan = data.skip_plan;
+      const planNote = skipped
+        ? nextPlan?.action === 'jump_to_next_file' && nextPlan?.next_start_line
+          ? ` — will jump directly to '${nextPlan.next_file_name}' at L${nextPlan.next_start_line}`
+          : nextPlan?.all_remaining_skipped
+          ? ` — no remaining files in Part ${partNumber}; will advance to next part`
+          : ''
+        : '';
+      cur.addTelemetryEvent(
+        'SYSTEM',
+        skipped
+          ? `⏭️ Flagged ${shortName} (Part ${partNumber}) to SKIP${planNote}`
+          : `↩️ Restored ${shortName} (Part ${partNumber}) to active capture`
+      );
+    } catch (e: any) {
+      cur.addTelemetryEvent('ERROR', `Skip toggle error for ${shortName}: ${e?.message || 'network error'}`);
+    }
+  }, [applyCodescanIndexUpdate, pRef]);
+
   const handleLoadPartFileValidationDetails = useCallback(async (projectId: string, entry: CodescanIndexEntry) => {
     if (!projectId) return;
     const hasChecksAlready = Boolean(entry.attribute_checks && Object.keys(entry.attribute_checks).length > 0);
@@ -1256,6 +1346,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     handleDagStatusChange,
     mergePreservingCodescanChecks,
     handleVerifyPartCodescanIndex,
+    handleToggleSkipFile,
     handleLoadPartFileValidationDetails,
   };
 }

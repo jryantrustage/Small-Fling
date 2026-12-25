@@ -201,18 +201,28 @@ class PagingDistanceCalibrator:
 def audit_part_frames_zero_gap(
     frames: List[Dict[str, Any]],
     eof_line: int = 0,
+    skipped_line_ranges: Optional[List[Tuple[int, int]]] = None,
 ) -> Dict[str, Any]:
     """
     Audits captured part frames for 1..EOF gutter continuity without running full OCR.
     Wrapped continuation frames (`is_wrapped_continuation` / `top_line == bottom_line`)
-    are preserved cleanly alongside guttered frames.
+    are preserved cleanly alongside guttered frames. Any `skipped_line_ranges` from
+    user-flagged skipped files are excused from gap checks.
     """
     from services.map_ocr_engine import compute_missing_line_ranges
 
     covered: set[int] = set()
+    skipped_lines: set[int] = set()
     max_seen = 0
     gutter_frames = 0
     wrapped_frames = 0
+
+    for lo, hi in (skipped_line_ranges or []):
+        lo_i, hi_i = int(lo or 0), int(hi or 0)
+        if lo_i > 0 and hi_i >= lo_i:
+            skipped_lines.update(range(lo_i, hi_i + 1))
+            covered.update(range(lo_i, hi_i + 1))
+            max_seen = max(max_seen, hi_i)
 
     for f in frames or []:
         tl = int(f.get("top_line") or 0)
@@ -249,6 +259,8 @@ def audit_part_frames_zero_gap(
         "gutter_frames": gutter_frames,
         "wrapped_frames": wrapped_frames,
         "covered_lines_count": len(covered),
+        "skipped_lines_count": len(skipped_lines),
+        "skipped_line_ranges": [[int(lo), int(hi)] for lo, hi in (skipped_line_ranges or []) if int(lo or 0) > 0 and int(hi or 0) >= int(lo or 0)],
         "gap_count": gap_count,
         "missing_lines_count": missing_lines,
         "gap_ranges": gap_ranges[:250],

@@ -2483,3 +2483,104 @@ async def verify_project_codescan_index(project_id: str):
         "codescan_index_summary": summary,
     }
 
+
+@router.post("/api/projects/{project_id}/files/skip")
+async def toggle_project_file_skip_endpoint(project_id: str, request: Request):
+    """
+    Flags or unflags a specific file in a part project's `_map.md` `codescan_index` to be skipped
+    during capture & reproduction. Persists to SQLite, multipart state, live telemetry, and
+    `bundle_maps/*_map.json`, then broadcasts an immediate update so a running G3 loop reacts live.
+    """
+    payload = await request.json()
+    file_path = str(payload.get("normalized_path") or payload.get("file_path") or payload.get("path") or "").strip()
+    file_number = int(payload.get("file_number") or 0)
+    skipped = bool(payload.get("skipped", True))
+    reason = str(payload.get("reason") or "").strip()
+    bundle_id = str(payload.get("bundle_id") or "").strip() or None
+    part_number = int(payload.get("part_number") or 0)
+
+    if not file_path and file_number <= 0:
+        raise HTTPException(status_code=400, detail="file_path or file_number is required")
+
+    from services.part_skip_service import set_file_skip_flag
+    res = set_file_skip_flag(
+        file_path=file_path,
+        file_number=file_number,
+        skipped=skipped,
+        reason=reason,
+        project_id=project_id,
+        bundle_id=bundle_id,
+        part_number=part_number,
+    )
+    if not res.get("updated"):
+        raise HTTPException(status_code=404, detail=f"File '{file_path or file_number}' not found in project codescan index")
+
+    try:
+        await state.ws_manager.broadcast({
+            "type": "codescan_index_updated",
+            "source": "web_ui",
+            "project_id": res.get("project_id") or project_id,
+            "bundle_id": res.get("bundle_id"),
+            "part_number": res.get("part_number") or 0,
+            "skipped": bool(skipped),
+            "file": res.get("file"),
+            "skip_plan": res.get("skip_plan"),
+            "codescan_index": res.get("codescan_index") or [],
+            "codescan_index_summary": res.get("codescan_index_summary") or {},
+            "skipped_files": res.get("skipped_files") or [],
+            "multipart_state": state.multipart_bundle_state,
+        }, all_sessions=True)
+    except Exception:
+        pass
+
+    return {"status": "ok", **res}
+
+
+@router.post("/api/bundles/{bundle_id}/parts/{part_number}/files/skip")
+async def toggle_bundle_part_file_skip_endpoint(bundle_id: str, part_number: int, request: Request):
+    """
+    Flags or unflags a file to be skipped on a queued (or active) bundle part even before
+    that part's SQLite project row has been activated.
+    """
+    payload = await request.json()
+    file_path = str(payload.get("normalized_path") or payload.get("file_path") or payload.get("path") or "").strip()
+    file_number = int(payload.get("file_number") or 0)
+    skipped = bool(payload.get("skipped", True))
+    reason = str(payload.get("reason") or "").strip()
+
+    if not file_path and file_number <= 0:
+        raise HTTPException(status_code=400, detail="file_path or file_number is required")
+
+    from services.part_skip_service import set_file_skip_flag
+    res = set_file_skip_flag(
+        file_path=file_path,
+        file_number=file_number,
+        skipped=skipped,
+        reason=reason,
+        project_id=payload.get("project_id"),
+        bundle_id=bundle_id,
+        part_number=part_number,
+    )
+    if not res.get("updated"):
+        raise HTTPException(status_code=404, detail=f"File '{file_path or file_number}' not found in Part {part_number}")
+
+    try:
+        await state.ws_manager.broadcast({
+            "type": "codescan_index_updated",
+            "source": "web_ui",
+            "project_id": res.get("project_id"),
+            "bundle_id": bundle_id,
+            "part_number": part_number,
+            "skipped": bool(skipped),
+            "file": res.get("file"),
+            "skip_plan": res.get("skip_plan"),
+            "codescan_index": res.get("codescan_index") or [],
+            "codescan_index_summary": res.get("codescan_index_summary") or {},
+            "skipped_files": res.get("skipped_files") or [],
+            "multipart_state": state.multipart_bundle_state,
+        }, all_sessions=True)
+    except Exception:
+        pass
+
+    return {"status": "ok", **res}
+

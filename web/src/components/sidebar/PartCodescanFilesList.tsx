@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Braces,
   Database,
@@ -6,8 +6,10 @@ import {
   FileCode2,
   FileText,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
+  SkipForward,
   X,
 } from 'lucide-react';
 import type {
@@ -48,9 +50,21 @@ interface PartCodescanFilesListProps {
   partNumber: number;
   totalParts?: number;
   projectId?: string;
+  bundleId?: string;
+  isActivePart?: boolean;
+  isCapturingPart?: boolean;
+  activeCaptureLine?: number;
+  activeCaptureFilePath?: string;
   isVerifying?: boolean;
   isLoadingValidation?: boolean;
   onVerifyNow?: (projectId: string, e: React.MouseEvent) => void;
+  onToggleSkipFile?: (opts: {
+    projectId?: string;
+    bundleId?: string;
+    partNumber: number;
+    entry: CodescanIndexEntry;
+    skipped: boolean;
+  }) => void;
   partHeader?: Record<string, any> | null;
   directoryStructure?: DirectoryStructureData | null;
   p0Verification?: P0PartVerificationData | null;
@@ -74,8 +88,9 @@ function formatCompactCount(val: number): string {
 
 export function normalizeChipStatus(
   raw?: string | null
-): 'pending' | 'undetermined' | 'matched' | 'partial' | 'mismatch' | 'error' {
+): 'pending' | 'undetermined' | 'matched' | 'partial' | 'mismatch' | 'error' | 'skipped' {
   const s = String(raw || '').toLowerCase().trim();
+  if (s === 'skipped') return 'skipped';
   if (s === 'matched' || s === 'verified' || s === '100%') return 'matched';
   if (s === 'partial') return 'partial';
   if (s === 'mismatch') return 'mismatch';
@@ -86,7 +101,10 @@ export function normalizeChipStatus(
 
 export function resolveEntryChipStatus(
   entry: CodescanIndexEntry
-): 'pending' | 'undetermined' | 'matched' | 'partial' | 'mismatch' | 'error' {
+): 'pending' | 'undetermined' | 'matched' | 'partial' | 'mismatch' | 'error' | 'skipped' {
+  if (entry.skipped || String(entry.verification_status || '').toLowerCase() === 'skipped') {
+    return 'skipped';
+  }
   const vs = String(entry.verification_status || '').toLowerCase();
   if (vs === 'matched' || vs === 'partial' || vs === 'mismatch' || vs === 'error') {
     return vs as 'matched' | 'partial' | 'mismatch' | 'error';
@@ -498,7 +516,9 @@ function buildEntryTooltip(
     );
   }
   const statusLabel =
-    resolvedStatus === 'matched'
+    resolvedStatus === 'skipped'
+      ? `SKIPPED (${entry.skip_reason || 'Flagged to skip — capture jumps to next file start'})`
+      : resolvedStatus === 'matched'
       ? 'MATCHED (100% verified)'
       : resolvedStatus === 'partial'
       ? `PARTIAL MATCH (${entry.p0_match_pct ?? '<100'}%)`
@@ -538,9 +558,15 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
   summary,
   partNumber,
   projectId,
+  bundleId,
+  isActivePart = false,
+  isCapturingPart = false,
+  activeCaptureLine = 0,
+  activeCaptureFilePath = '',
   isVerifying = false,
   isLoadingValidation = false,
   onVerifyNow,
+  onToggleSkipFile,
   directoryStructure,
   selectedFileKey,
   onSelectedFileKeyChange,
@@ -549,6 +575,8 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
 }) => {
   const [filterQuery, setFilterQuery] = useState('');
   const [localSelectedKey, setLocalSelectedKey] = useState<string | null>(null);
+  const capturingRowRef = useRef<HTMLDivElement | null>(null);
+  const lastScrolledCaptureKeyRef = useRef<string>('');
 
   const activeSelection = selectedFileKey !== undefined ? selectedFileKey : localSelectedKey;
   const updateSelection = (nextKey: string | null) => {
@@ -616,6 +644,58 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
       pending: Math.max(0, effectiveEntries.length - matched - partial - mismatch),
     };
   }, [effectiveEntries]);
+
+  const activeCaptureMatchKey = useMemo(() => {
+    if (!isActivePart || effectiveEntries.length === 0) return '';
+    const normTarget = normalizeRelPath(activeCaptureFilePath || '').toLowerCase();
+    const ln = Number(activeCaptureLine || 0);
+
+    // 1. Exact path match from live `active_codescan_file` / `active_file_marker`
+    if (normTarget) {
+      for (let i = 0; i < effectiveEntries.length; i += 1) {
+        const e = effectiveEntries[i];
+        const eNorm = normalizeRelPath(e.normalized_path || e.path || e.short_name || '').toLowerCase();
+        if (eNorm && (eNorm === normTarget || eNorm.endsWith(`/${normTarget}`) || normTarget.endsWith(`/${eNorm}`))) {
+          return `${projectId || 'part'}_${partNumber}_${(e.normalized_path || e.path || e.short_name || `f_${i}`).toLowerCase()}`;
+        }
+      }
+    }
+
+    // 2. `_map.md` line range `[start_line .. end_line]` match against live capture line
+    if (ln > 0) {
+      let nearestKey = '';
+      for (let i = 0; i < effectiveEntries.length; i += 1) {
+        const e = effectiveEntries[i];
+        const sLn = Number(e.start_line || 0);
+        const eLn = Number(e.end_line || 0);
+        if (sLn <= 0) continue;
+        const key = `${projectId || 'part'}_${partNumber}_${(e.normalized_path || e.path || e.short_name || `f_${i}`).toLowerCase()}`;
+        const effLo = Math.max(1, sLn - 2);
+        const effHi = eLn >= sLn ? eLn : sLn + Math.max(Number(e.lines || 0), 1);
+        if (effLo <= ln && ln <= effHi) {
+          return key;
+        }
+        if (sLn <= ln) nearestKey = key;
+      }
+      if (nearestKey) return nearestKey;
+    }
+
+    // 3. Single-file part fallback while actively capturing (e.g. Part 7 Postman collection)
+    if (isCapturingPart && effectiveEntries.length === 1) {
+      const e0 = effectiveEntries[0];
+      return `${projectId || 'part'}_${partNumber}_${(e0.normalized_path || e0.path || e0.short_name || 'f_0').toLowerCase()}`;
+    }
+    return '';
+  }, [isActivePart, isCapturingPart, activeCaptureFilePath, activeCaptureLine, effectiveEntries, projectId, partNumber]);
+
+  useEffect(() => {
+    if (!isCapturingPart || !activeCaptureMatchKey) return;
+    if (lastScrolledCaptureKeyRef.current === activeCaptureMatchKey) return;
+    lastScrolledCaptureKeyRef.current = activeCaptureMatchKey;
+    try {
+      capturingRowRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } catch {}
+  }, [isCapturingPart, activeCaptureMatchKey]);
 
   if (effectiveEntries.length === 0) {
     return (
@@ -694,6 +774,7 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
         ) : (
           filteredEntries.map((entry, idx) => {
             const status = resolveEntryChipStatus(entry);
+            const isSkipped = status === 'skipped';
             const attrChips = buildValidationAttributeChips(entry, status);
             const tooltip = buildEntryTooltip(entry, status, attrChips);
             const stableNodeKey = `${projectId || 'part'}_${partNumber}_${(
@@ -703,8 +784,12 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
               `f_${idx}`
             ).toLowerCase()}`;
             const isSelected = activeSelection === stableNodeKey;
+            const isMatchedCurrentFile = Boolean(activeCaptureMatchKey && activeCaptureMatchKey === stableNodeKey);
+            const isCapturingThisFile = Boolean(isCapturingPart && isMatchedCurrentFile && !isSkipped);
+            const isPausedCurrentFile = Boolean(!isCapturingPart && isMatchedCurrentFile && !isSkipped);
             const shortName = entry.short_name || entry.normalized_path || entry.path;
             const dirPath = extractDisplayDirPath(entry);
+            const isLargeFile = Number(entry.size || 0) >= 200_000 || Number(entry.chars || 0) >= 200_000;
             const displayReason =
               (entry.mismatch_reasons && entry.mismatch_reasons[0]) ||
               (entry.p0_mismatch_reasons && entry.p0_mismatch_reasons[0]) ||
@@ -715,16 +800,32 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
             const warnCnt = attrChips.filter(c => c.state === 'warning').length;
             const unvCnt = attrChips.filter(c => c.state === 'unverified').length;
 
+            const canToggleSkip = Boolean(onToggleSkipFile && (projectId || (bundleId && partNumber > 0)));
+            const triggerSkipToggle = (e: React.MouseEvent) => {
+              e.stopPropagation();
+              if (!canToggleSkip || !onToggleSkipFile) return;
+              onToggleSkipFile({
+                projectId,
+                bundleId,
+                partNumber,
+                entry,
+                skipped: !isSkipped,
+              });
+            };
+
             return (
               <div
                 key={stableNodeKey}
-                className={`sidebar-map-file-row status-${status} ${isSelected ? 'selected expanded' : ''}`}
+                ref={isCapturingThisFile ? capturingRowRef : undefined}
+                className={`sidebar-map-file-row status-${status} ${isSelected ? 'selected expanded' : ''} ${isCapturingThisFile ? 'is-capturing' : ''} ${isPausedCurrentFile ? 'is-current-file' : ''}`}
                 data-testid="codescan-file-chip"
                 data-part-number={partNumber}
                 data-file-number={entry.file_number}
                 data-normalized-path={entry.normalized_path || entry.path}
                 data-index-populated={entry.index_populated === false ? 'false' : 'true'}
                 data-verification-status={status}
+                data-capturing={isCapturingThisFile ? 'true' : 'false'}
+                data-skipped={isSkipped ? 'true' : 'false'}
                 data-expanded={isSelected ? 'true' : 'false'}
                 data-full-path={entry.path}
                 title={tooltip}
@@ -746,16 +847,29 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                 }}
               >
                 <div className="sidebar-map-file-row-main">
+                  {isCapturingThisFile && (
+                    <span className="codescan-capturing-dot" title="Currently being captured" />
+                  )}
                   {renderFileTypeIcon(shortName, entry.type)}
                   <span
-                    className="sidebar-map-file-name"
+                    className={`sidebar-map-file-name ${isSkipped ? 'is-skipped-text' : ''}`}
                     data-testid="codescan-file-name"
                     data-full-path={entry.path}
                     title={entry.path || entry.normalized_path || shortName}
                   >
                     {shortName}
                   </span>
-                  {dirPath && (
+                  {isCapturingThisFile && (
+                    <span className="codescan-capturing-pill" data-testid="codescan-file-capturing-badge" title={`Actively capturing ${shortName}${activeCaptureLine > 0 ? ` at Line ${activeCaptureLine.toLocaleString()}` : ''}`}>
+                      CAPTURING{activeCaptureLine > 0 ? ` · L${activeCaptureLine.toLocaleString()}` : ''}
+                    </span>
+                  )}
+                  {isSkipped && (
+                    <span className="codescan-skipped-pill" data-testid="codescan-file-skipped-badge" title={entry.skip_reason || 'Flagged to skip during capture'}>
+                      SKIPPED
+                    </span>
+                  )}
+                  {dirPath && !isCapturingThisFile && !isSkipped && (
                     <span className="sidebar-map-file-dir" title={dirPath}>
                       {dirPath}
                     </span>
@@ -767,6 +881,23 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                     <span data-testid="codescan-attr-size">
                       {formatBytesUltraCompact(Number(entry.size || 0))}
                     </span>
+                    {canToggleSkip && (
+                      <button
+                        type="button"
+                        className={`codescan-file-skip-btn ${isSkipped ? 'is-unskip' : ''} ${isCapturingThisFile || isSelected || isLargeFile || isSkipped ? 'always-visible' : ''}`}
+                        data-testid="codescan-file-skip-btn"
+                        data-skipped={isSkipped ? 'true' : 'false'}
+                        onClick={triggerSkipToggle}
+                        title={
+                          isSkipped
+                            ? `Unskip ${shortName} (restore to capture pipeline)`
+                            : `Flag ${shortName} (L${entry.start_line}–L${entry.end_line}) to SKIP and jump to next file start`
+                        }
+                        aria-label={isSkipped ? `Unskip ${shortName}` : `Skip ${shortName}`}
+                      >
+                        {isSkipped ? <RotateCcw size={10} /> : <SkipForward size={10} />}
+                      </button>
+                    )}
                   </span>
                 </div>
 
@@ -787,16 +918,30 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                         className="codescan-validation-summary"
                         title={`Validation attribute breakdown: ${passCnt} pass, ${failCnt} fail, ${warnCnt} other issue, ${unvCnt} unverified`}
                       >
-                        {isLoadingValidation || isVerifying
+                        {isSkipped
+                          ? `Skipped · L${entry.start_line}–L${entry.end_line} (capture jumps to next file)`
+                          : isLoadingValidation || isVerifying
                           ? 'Loading validation…'
                           : `Exp / Det · ${passCnt}✓${failCnt > 0 ? ` ${failCnt}✕` : ''}${warnCnt > 0 ? ` ${warnCnt}!` : ''}${unvCnt > 0 ? ` ${unvCnt}?` : ''}`}
                       </span>
-                      <span
-                        className="codescan-validation-ide-hint"
-                        title="Double-click this file chip to switch to Analyzer & Sandbox IDE"
-                      >
-                        2× → IDE
-                      </span>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        {canToggleSkip && (
+                          <button
+                            type="button"
+                            className={`codescan-validation-skip-pill ${isSkipped ? 'is-unskip' : ''}`}
+                            onClick={triggerSkipToggle}
+                            title={isSkipped ? 'Restore file to capture pipeline' : 'Flag file to skip & jump to next file start'}
+                          >
+                            {isSkipped ? <><RotateCcw size={9} /><span>Unskip</span></> : <><SkipForward size={9} /><span>Skip file</span></>}
+                          </button>
+                        )}
+                        <span
+                          className="codescan-validation-ide-hint"
+                          title="Double-click this file chip to switch to Analyzer & Sandbox IDE"
+                        >
+                          2× → IDE
+                        </span>
+                      </div>
                     </div>
                     <div className="codescan-validation-chips-row">
                       {attrChips.map(chip => (

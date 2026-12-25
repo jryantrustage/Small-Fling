@@ -441,15 +441,21 @@ def resolve_mapped_file_details(
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """
     Resolves BOTH:
-      1. `file_at_line`: exact file name, path, file type/extension, line span, and relative
-         in-file line offset for `active_line` according to `_map.md` (with live marker fallback).
-      2. `mapped_files`: normalized ordered list of all files in the active part from `_map.md`.
+      1. `file_at_line`: exact file name, path, file type/extension, line span, relative
+         in-file line offset, `skipped` status, and `_map.md` skip-jump preview (`next_file_name`,
+         `next_start_line`, `all_remaining_skipped`) for `active_line` according to `_map.md`
+         (with live `active_codescan_file` and marker fallback).
+      2. `mapped_files`: normalized ordered list of all files in the active part from `_map.md`,
+         carrying `file_number`, `skipped`, `skip_reason`, `verification_status`, and `declared_chars`.
     """
+    from services.part_skip_service import is_file_entry_skipped, normalize_skip_file_path
+
     mp_eff = mp if isinstance(mp, dict) else (state.multipart_bundle_state or {})
     cs_index = _collect_part_codescan_index(proj, tel, mp_eff)
     mapped_files: List[Dict[str, Any]] = []
     matched_idx = -1
     nearest_idx = -1
+    prev_end_line = 0
 
     for pos_i, entry in enumerate(cs_index):
         if not isinstance(entry, dict):
@@ -471,11 +477,17 @@ def resolve_mapped_file_details(
         dec_lines = int(entry.get("lines") or entry.get("declared_lines") or entry.get("line_count") or 0)
         if dec_lines <= 0 and s_ln > 0 and e_ln >= s_ln:
             dec_lines = e_ln - s_ln + 1
-        dec_bytes = int(entry.get("bytes") or entry.get("declared_bytes") or entry.get("size_bytes") or 0)
+        dec_bytes = int(entry.get("bytes") or entry.get("declared_bytes") or entry.get("size_bytes") or entry.get("size") or 0)
+        dec_chars = int(entry.get("chars") or entry.get("declared_chars") or 0)
+        f_num = int(entry.get("file_number") or entry.get("index") or entry.get("#") or (len(mapped_files) + 1))
+        f_skipped = is_file_entry_skipped(entry)
+        f_skip_reason = str(entry.get("skip_reason") or "").strip()
+        f_ver_status = "skipped" if f_skipped else str(entry.get("verification_status") or "pending").strip().lower()
         tinfo = infer_file_type_info(full_p or short_p)
         item_idx = len(mapped_files)
         mapped_files.append({
             "index": item_idx + 1,
+            "file_number": f_num,
             "file_name": short_p,
             "file_path": full_p or short_p,
             "extension": tinfo["extension"],
@@ -486,19 +498,54 @@ def resolve_mapped_file_details(
             "end_line": e_ln,
             "declared_lines": dec_lines,
             "declared_bytes": dec_bytes,
+            "declared_chars": dec_chars,
+            "skipped": f_skipped,
+            "skip_reason": f_skip_reason,
+            "verification_status": f_ver_status,
             "is_active": False,
         })
         if active_line > 0 and s_ln > 0:
-            if s_ln <= active_line <= (e_ln if e_ln >= s_ln else s_ln + max(dec_lines, 100000)):
+            # 2-line pre-header tolerance for `### N. \`path\`` lines immediately preceding CODESCAN_FILE_START
+            eff_lo = (prev_end_line + 1) if (prev_end_line > 0 and s_ln - prev_end_line <= 4) else max(1, s_ln - 2)
+            eff_hi = e_ln if e_ln >= s_ln else s_ln + max(dec_lines, 100000)
+            if eff_lo <= active_line <= eff_hi:
                 matched_idx = item_idx
             elif s_ln <= active_line:
                 nearest_idx = item_idx
+        if e_ln > 0:
+            prev_end_line = max(prev_end_line, e_ln)
 
     total_files = len(mapped_files)
     pick_idx = matched_idx if matched_idx >= 0 else nearest_idx
+    match_src = "map_index" if matched_idx >= 0 else ("map_nearest" if nearest_idx >= 0 else "none")
 
-    # If exact line-span match in `_map.md`, prioritize it (strictly data-driven from `_map.md`)
-    if pick_idx >= 0 and pick_idx < total_files:
+    # If line-based lookup did not match (e.g., capture just began at Line 0/1 or live G3 published
+    # `active_codescan_file`), match live `active_codescan_file` directly into `mapped_files`!
+    if pick_idx < 0 and total_files > 0:
+        live_acf = tel.get("active_codescan_file") or (tel.get("capture_telemetry") or {}).get("active_codescan_file")
+        if isinstance(live_acf, dict):
+            acf_norm = normalize_skip_file_path(
+                live_acf.get("normalized_path") or live_acf.get("path") or live_acf.get("short_name")
+            )
+            acf_fnum = int(live_acf.get("file_number") or 0)
+            for idx_m, mf in enumerate(mapped_files):
+                mf_norm = normalize_skip_file_path(mf.get("file_path") or mf.get("file_name"))
+                if (acf_norm and mf_norm and (mf_norm == acf_norm or mf_norm.endswith(f"/{acf_norm}"))) or (
+                    acf_fnum > 0 and int(mf.get("file_number") or 0) == acf_fnum
+                ):
+                    pick_idx = idx_m
+                    match_src = "map_live_capture"
+                    break
+
+    # If part has `_map.md` files indexed (e.g. Part 7 ready to capture at Line 0), surface the first
+    # non-skipped file (or first file if all skipped) so mobile can see & skip it immediately!
+    if pick_idx < 0 and total_files > 0:
+        first_non_skip = next((i for i, mf in enumerate(mapped_files) if not mf.get("skipped")), 0)
+        pick_idx = first_non_skip
+        match_src = "map_first_file"
+
+    # If exact line-span / live / map match in `_map.md`, prioritize it (strictly data-driven from `_map.md`)
+    if 0 <= pick_idx < total_files:
         chosen = mapped_files[pick_idx]
         chosen["is_active"] = True
         s_ln = int(chosen["start_line"] or 0)
@@ -507,7 +554,17 @@ def resolve_mapped_file_details(
         file_line_off = max(1, active_line - s_ln + 1) if (active_line > 0 and s_ln > 0) else 0
         if dec_lines > 0 and file_line_off > dec_lines:
             file_line_off = dec_lines
+
+        # Preview the next non-skipped file according to `_map.md` if the user taps Skip on this file
+        next_non_skip = next(
+            (mapped_files[j] for j in range(pick_idx + 1, total_files) if not mapped_files[j].get("skipped")),
+            None,
+        )
+        next_fname = str(next_non_skip["file_name"]) if next_non_skip else ""
+        next_sline = int(next_non_skip["start_line"] or 0) if next_non_skip else 0
+
         return {
+            "file_number": int(chosen["file_number"] or chosen["index"]),
             "file_name": chosen["file_name"],
             "file_path": chosen["file_path"],
             "extension": chosen["extension"],
@@ -519,9 +576,17 @@ def resolve_mapped_file_details(
             "file_line_offset": file_line_off,
             "declared_lines": dec_lines,
             "declared_bytes": int(chosen["declared_bytes"] or 0),
+            "declared_chars": int(chosen["declared_chars"] or 0),
             "file_index": chosen["index"],
             "total_files_in_part": total_files,
-            "match_source": "map_index" if matched_idx >= 0 else "map_nearest",
+            "skipped": bool(chosen["skipped"]),
+            "skip_reason": str(chosen["skip_reason"] or ""),
+            "verification_status": str(chosen["verification_status"] or "pending"),
+            "can_skip": True,
+            "next_file_name": next_fname,
+            "next_start_line": next_sline,
+            "all_remaining_skipped": next_non_skip is None,
+            "match_source": match_src,
         }, mapped_files
 
     # Fallback to live detected file marker
@@ -541,7 +606,9 @@ def resolve_mapped_file_details(
                 e_ln = int(candidate.get("end_line") or 0)
                 dec_lines = int(candidate.get("lines") or (e_ln - s_ln + 1 if s_ln > 0 and e_ln >= s_ln else 0))
                 file_line_off = max(1, active_line - s_ln + 1) if (active_line > 0 and s_ln > 0) else 0
+                c_skipped = is_file_entry_skipped(candidate)
                 return {
+                    "file_number": int(candidate.get("file_number") or 0),
                     "file_name": short_p,
                     "file_path": full_p or short_p,
                     "extension": tinfo["extension"],
@@ -552,9 +619,17 @@ def resolve_mapped_file_details(
                     "end_line": e_ln,
                     "file_line_offset": file_line_off,
                     "declared_lines": dec_lines,
-                    "declared_bytes": int(candidate.get("bytes") or 0),
+                    "declared_bytes": int(candidate.get("bytes") or candidate.get("size") or 0),
+                    "declared_chars": int(candidate.get("chars") or 0),
                     "file_index": 0,
                     "total_files_in_part": total_files,
+                    "skipped": c_skipped,
+                    "skip_reason": str(candidate.get("skip_reason") or ""),
+                    "verification_status": "skipped" if c_skipped else str(candidate.get("verification_status") or "pending"),
+                    "can_skip": total_files > 0 or bool(candidate.get("file_number")),
+                    "next_file_name": "",
+                    "next_start_line": 0,
+                    "all_remaining_skipped": False,
                     "match_source": "live_marker",
                 }, mapped_files
 
@@ -563,6 +638,7 @@ def resolve_mapped_file_details(
     short_part = _shorten_file_name(part_fn)
     tinfo = infer_file_type_info(part_fn or "part.md")
     return {
+        "file_number": 0,
         "file_name": short_part,
         "file_path": part_fn,
         "extension": tinfo["extension"],
@@ -574,8 +650,16 @@ def resolve_mapped_file_details(
         "file_line_offset": active_line if active_line > 0 else 0,
         "declared_lines": int(proj.get("target_total_lines") or 0),
         "declared_bytes": 0,
+        "declared_chars": 0,
         "file_index": 0,
         "total_files_in_part": total_files,
+        "skipped": False,
+        "skip_reason": "",
+        "verification_status": "pending",
+        "can_skip": False,
+        "next_file_name": "",
+        "next_start_line": 0,
+        "all_remaining_skipped": False,
         "match_source": "part_markdown" if short_part else "none",
     }, mapped_files
 
@@ -1939,6 +2023,7 @@ def evaluate_data_driven_progress(
     if is_map_activity:
         map_subj = str(activity.get("subject_file") or "_map.md")
         file_at_line = {
+            "file_number": 0,
             "file_name": _shorten_file_name(map_subj),
             "file_path": map_subj,
             "extension": ".md",
@@ -1950,8 +2035,16 @@ def evaluate_data_driven_progress(
             "file_line_offset": int(activity.get("current_line") or 0),
             "declared_lines": int(activity.get("total_lines") or 0),
             "declared_bytes": 0,
+            "declared_chars": 0,
             "file_index": 0,
             "total_files_in_part": map_expected_files,
+            "skipped": False,
+            "skip_reason": "",
+            "verification_status": "pending",
+            "can_skip": False,
+            "next_file_name": "",
+            "next_start_line": 0,
+            "all_remaining_skipped": False,
             "match_source": "map_markdown",
         }
         _, mapped_files = resolve_mapped_file_details(proj, 0, tel, dag_nodes, mp)
@@ -1963,6 +2056,8 @@ def evaluate_data_driven_progress(
             dag_nodes,
             mp,
         )
+
+    skipped_files_count = sum(1 for mf in mapped_files if isinstance(mf, dict) and mf.get("skipped"))
 
     active_file_short = str(file_at_line.get("file_name") or part_file_name or "")
     active_file_path = str(file_at_line.get("file_path") or part_file_name or "")
@@ -2031,6 +2126,7 @@ def evaluate_data_driven_progress(
         "audit_pct": eff_audit_pct,
         "total_parts": max(total_parts, int(cached_bm_sum.get("total_parts") or 0)),
         "total_files_in_part": len(mapped_files) or map_expected_files,
+        "skipped_files_count": skipped_files_count,
         "expected_part_lines": map_expected_lines,
     }
     if is_map_activity and eff_map_frames_captured > captured_frames_count:
@@ -2056,6 +2152,8 @@ def evaluate_data_driven_progress(
         "active_file_extension": str(file_at_line.get("extension") or ""),
         "active_file_type": str(file_at_line.get("file_type") or ""),
         "active_file_type_label": str(file_at_line.get("type_label") or ""),
+        "active_file_skipped": bool(file_at_line.get("skipped", False)),
+        "skipped_files_count": skipped_files_count,
         "file_at_line": file_at_line,
         "activity": activity,
         "map_info": map_info,
@@ -3103,6 +3201,7 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
             "percent": int(act.get("percent") or 0),
             "active_file_name": str(fal.get("file_name") or ev.get("active_file_name") or ""),
             "active_file_type": str(fal.get("type_label") or ev.get("active_file_type_label") or ""),
+            "active_file_skipped": bool(fal.get("skipped", False)),
             "dag_node_label": str(ev.get("halted_node_label") or ev.get("active_node_label") or "Standby"),
             "stall_reason": str(ev.get("stall_reason") or ""),
             "delay_seconds": float(ev.get("delay_seconds") or 0.0),
@@ -3178,6 +3277,7 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
         "dag_groups": ev_clean.get("dag_groups") or [],
         "text_capture_health": ev_clean.get("text_capture_health") or {},
         "mapped_files_total": total_mapped_files,
+        "skipped_files_count": int(ev_clean.get("skipped_files_count") or 0),
         "mapped_files": mapped_files_out,
     }
 
@@ -3371,6 +3471,7 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
         active_pid = str(ev.get("project_id") or "")
         active_bid = str(ev.get("bundle_id") or "")
         active_line = int((ev.get("activity") or {}).get("current_line") or ev.get("frontier_line") or 0)
+        session_mp = dict(state.multipart_bundle_state or {})
     finally:
         reset_current_session_id(tok)
 
@@ -3441,10 +3542,11 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
 
             raw_cs = p.get("codescan_index") if isinstance(p.get("codescan_index"), list) else []
             files_out: List[Dict[str, Any]] = []
+            p_skipped_count = 0
             for f_idx, entry in enumerate(raw_cs[:250], start=1):
                 if not isinstance(entry, dict):
                     continue
-                fp = str(entry.get("path") or entry.get("file_path") or entry.get("name") or "").strip()
+                fp = str(entry.get("path") or entry.get("file_path") or entry.get("normalized_path") or entry.get("name") or "").strip()
                 fn = str(entry.get("short_name") or entry.get("name") or "").strip() or _shorten_file_name(fp)
                 if not fn:
                     continue
@@ -3452,16 +3554,25 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
                 s_ln = int(entry.get("start_line") or entry.get("expected_start_line") or entry.get("startLine") or 0)
                 e_ln = int(entry.get("end_line") or entry.get("expected_end_line") or entry.get("endLine") or 0)
                 dec_l = int(entry.get("lines") or (e_ln - s_ln + 1 if (s_ln > 0 and e_ln >= s_ln) else 0))
-                dec_b = int(entry.get("bytes") or entry.get("size_bytes") or 0)
+                dec_b = int(entry.get("bytes") or entry.get("size_bytes") or entry.get("size") or 0)
+                dec_c = int(entry.get("chars") or 0)
+                f_num = int(entry.get("file_number") or entry.get("index") or entry.get("#") or f_idx)
+                f_skipped = bool(entry.get("skipped")) or str(entry.get("verification_status") or "").lower() == "skipped"
+                if f_skipped:
+                    p_skipped_count += 1
+                f_skip_reason = str(entry.get("skip_reason") or "").strip()
+                f_ver_status = "skipped" if f_skipped else str(entry.get("verification_status") or "pending").strip().lower()
+                eff_lo = max(1, s_ln - 2) if s_ln > 0 else 0
                 is_f_act = bool(
                     p_is_active
                     and active_line > 0
                     and s_ln > 0
                     and (e_ln <= 0 or e_ln >= s_ln)
-                    and s_ln <= active_line <= (e_ln or s_ln + 100000)
+                    and eff_lo <= active_line <= (e_ln or s_ln + 100000)
                 )
                 files_out.append({
                     "index": int(entry.get("index") or entry.get("#") or f_idx),
+                    "file_number": f_num,
                     "file_name": fn,
                     "file_path": fp or fn,
                     "extension": tinfo["extension"],
@@ -3472,6 +3583,10 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
                     "end_line": e_ln,
                     "declared_lines": dec_l,
                     "declared_bytes": dec_b,
+                    "declared_chars": dec_c,
+                    "skipped": f_skipped,
+                    "skip_reason": f_skip_reason,
+                    "verification_status": f_ver_status,
                     "is_active": is_f_act,
                 })
 
@@ -3490,8 +3605,84 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
                 "target_total_lines": p_lines,
                 "verified_lines_count": p_verified,
                 "files_count": max(len(raw_cs), int(p.get("declared_file_count") or 0)),
+                "skipped_files_count": p_skipped_count,
                 "files": files_out,
             })
+
+        # Merge any queued `_map.md` predetermined parts (e.g., Part 7 before it starts) so the user
+        # can inspect and flag files to skip from Pixel 10 ahead of capture!
+        known_part_nums = {int(pt["part_number"]) for pt in parts_out}
+        queued_sources: List[Dict[str, Any]] = []
+        if str(session_mp.get("bundle_id") or "").strip().lower() == eff_bid.lower():
+            queued_sources = list(session_mp.get("predetermined_parts") or [])
+        if not queued_sources and isinstance(bm_sum.get("parts"), list):
+            queued_sources = list(bm_sum.get("parts") or [])
+        for qp in queued_sources:
+            if not isinstance(qp, dict):
+                continue
+            q_no = int(qp.get("part_number") or 0)
+            if q_no <= 0 or q_no in known_part_nums:
+                continue
+            q_cs = qp.get("codescan_index") if isinstance(qp.get("codescan_index"), list) else []
+            q_files_out: List[Dict[str, Any]] = []
+            q_skipped_cnt = 0
+            for f_idx, entry in enumerate(q_cs[:250], start=1):
+                if not isinstance(entry, dict):
+                    continue
+                fp = str(entry.get("path") or entry.get("file_path") or entry.get("normalized_path") or entry.get("name") or "").strip()
+                fn = str(entry.get("short_name") or entry.get("name") or "").strip() or _shorten_file_name(fp)
+                if not fn:
+                    continue
+                tinfo = infer_file_type_info(fp or fn)
+                s_ln = int(entry.get("start_line") or entry.get("expected_start_line") or entry.get("startLine") or 0)
+                e_ln = int(entry.get("end_line") or entry.get("expected_end_line") or entry.get("endLine") or 0)
+                dec_l = int(entry.get("lines") or (e_ln - s_ln + 1 if (s_ln > 0 and e_ln >= s_ln) else 0))
+                dec_b = int(entry.get("bytes") or entry.get("size_bytes") or entry.get("size") or 0)
+                dec_c = int(entry.get("chars") or 0)
+                f_num = int(entry.get("file_number") or entry.get("index") or entry.get("#") or f_idx)
+                f_skipped = bool(entry.get("skipped")) or str(entry.get("verification_status") or "").lower() == "skipped"
+                if f_skipped:
+                    q_skipped_cnt += 1
+                q_files_out.append({
+                    "index": int(entry.get("index") or entry.get("#") or f_idx),
+                    "file_number": f_num,
+                    "file_name": fn,
+                    "file_path": fp or fn,
+                    "extension": tinfo["extension"],
+                    "file_type": tinfo["file_type"],
+                    "type_label": tinfo["type_label"],
+                    "category": tinfo["category"],
+                    "start_line": s_ln,
+                    "end_line": e_ln,
+                    "declared_lines": dec_l,
+                    "declared_bytes": dec_b,
+                    "declared_chars": dec_c,
+                    "skipped": f_skipped,
+                    "skip_reason": str(entry.get("skip_reason") or "").strip(),
+                    "verification_status": "skipped" if f_skipped else str(entry.get("verification_status") or "pending").strip().lower(),
+                    "is_active": False,
+                })
+            q_lines = int(qp.get("declared_part_lines") or qp.get("target_total_lines") or 0)
+            q_fn = str(qp.get("file_name") or qp.get("part_file_name") or f"Part {q_no}").strip()
+            total_files += max(len(q_cs), int(qp.get("declared_file_count") or 0))
+            total_lines += q_lines
+            parts_out.append({
+                "project_id": "",
+                "bundle_id": eff_bid,
+                "part_number": q_no,
+                "total_parts": max(len(parts_out) + 1, int(bm_sum.get("total_parts") or len(queued_sources) or 1)),
+                "part_file_name": q_fn,
+                "status": "queued",
+                "is_active_in_session": False,
+                "frame_count": 0,
+                "target_total_lines": q_lines,
+                "verified_lines_count": 0,
+                "files_count": max(len(q_cs), int(qp.get("declared_file_count") or 0)),
+                "skipped_files_count": q_skipped_cnt,
+                "files": q_files_out,
+            })
+            known_part_nums.add(q_no)
+        parts_out.sort(key=lambda r: int(r.get("part_number") or 0))
 
         bundles_out.append({
             "bundle_id": eff_bid,
@@ -3891,6 +4082,17 @@ def get_recent_captures_snapshot(
             if is_map_view
             else str(target_proj.get("part_file_name") or target_proj.get("name") or ev.get("part_file_name") or "")
         )
+        # Resolve exact active/capturing `_map.md` file for this captures view so CoverFlow can display
+        # the file name being image-captured and allow one-tap Skip right from Captures!
+        captures_active_file: Dict[str, Any] = {}
+        if not is_map_view:
+            if eff_pid and eff_pid == sess_pid and isinstance(ev.get("file_at_line"), dict):
+                captures_active_file = dict(ev["file_at_line"])
+            else:
+                focus_f = frames_out[focus_idx_in_window] if (frames_out and 0 <= focus_idx_in_window < len(frames_out)) else (frames_out[0] if frames_out else None)
+                focus_ln = int((focus_f or {}).get("bottom_line") or (focus_f or {}).get("top_line") or anchor_line or 0)
+                cap_fal, _ = resolve_mapped_file_details(target_proj, focus_ln, {}, {}, None)
+                captures_active_file = cap_fal
 
         return {
             "status": "success",
@@ -3900,6 +4102,7 @@ def get_recent_captures_snapshot(
             "project_id": eff_pid,
             "bundle_id": str(map_meta.get("bundle_id") or eff_bid),
             "project_name": str(map_meta.get("bundle_name") or eff_bname or ev.get("project_name") or ""),
+            "part_number": part_no_val,
             "part_label": disp_part_label,
             "part_file_name": disp_file_name,
             "map_file_name": str(map_meta.get("map_file_name") or eff_mfn),
@@ -3908,6 +4111,7 @@ def get_recent_captures_snapshot(
             "target_total_lines": tgt_lines,
             "is_running": bool(ev.get("is_running")),
             "is_map_captures": is_map_view,
+            "active_file": captures_active_file,
             "map_frames_count": map_frames_count,
             "part_frames_count": part_frames_count,
             "total_frames_count": total_count,

@@ -450,12 +450,24 @@ def evaluate_part_and_files_attributes(
             mismatched_files.append(f_audit)
 
     # Detect files declared in `_map.md` codescan_index that were missed completely in OCR
+    # (Explicitly user-flagged skipped files are excused and subtracted from expected part totals!)
+    from services.part_skip_service import is_file_entry_skipped
     missing_indexed_files: List[Dict[str, Any]] = []
+    skipped_indexed_files: List[Dict[str, Any]] = []
+    skipped_decl_lines = 0
+    skipped_decl_chars = 0
+    skipped_decl_size = 0
     for ie in idx_entries:
         if not isinstance(ie, dict):
             continue
         ie_num = int(ie.get("file_number") or 0)
         ie_norm = normalize_vfs_path(str(ie.get("normalized_path") or ie.get("path") or "")).lower()
+        if is_file_entry_skipped(ie):
+            skipped_indexed_files.append(ie)
+            skipped_decl_lines += int(ie.get("lines") or 0)
+            skipped_decl_chars += int(ie.get("chars") or 0)
+            skipped_decl_size += int(ie.get("size") or 0)
+            continue
         if (ie_num, ie_norm) in matched_idx_keys:
             continue
         # Also double-check if matched by norm_path alone
@@ -501,28 +513,32 @@ def evaluate_part_and_files_attributes(
         missing_indexed_files.append(miss_rec)
         mismatched_files.append(miss_rec)
 
-    # Part-level authoritative attribute checks
-    decl_files_in_part = int(
+    # Part-level authoritative attribute checks (subtracting intentionally skipped files)
+    raw_decl_files_in_part = int(
         part_hdr.get("files_in_part")
         or proj.get("declared_files_in_part")
         or len(idx_entries)
         or 0
     )
-    decl_part_lines = int(
+    decl_files_in_part = max(0, raw_decl_files_in_part - len(skipped_indexed_files)) if skipped_indexed_files else raw_decl_files_in_part
+    raw_decl_part_lines = int(
         part_hdr.get("declared_lines")
         or proj.get("declared_part_lines")
         or 0
     )
-    decl_part_chars = int(
+    decl_part_lines = max(0, raw_decl_part_lines - skipped_decl_lines) if skipped_indexed_files else raw_decl_part_lines
+    raw_decl_part_chars = int(
         part_hdr.get("declared_chars")
         or proj.get("declared_part_chars")
         or 0
     )
-    decl_part_size_bytes = int(
+    decl_part_chars = max(0, raw_decl_part_chars - skipped_decl_chars) if skipped_indexed_files else raw_decl_part_chars
+    raw_decl_part_size_bytes = int(
         part_hdr.get("part_size_bytes")
         or proj.get("declared_part_size_bytes")
         or 0
     )
+    decl_part_size_bytes = max(0, raw_decl_part_size_bytes - skipped_decl_size) if skipped_indexed_files else raw_decl_part_size_bytes
     expected_md_lines = int(
         part_hdr.get("expected_markdown_lines")
         or proj.get("target_total_lines")

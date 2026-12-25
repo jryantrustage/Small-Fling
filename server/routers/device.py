@@ -1232,6 +1232,144 @@ async def get_mobile_monitor_recent_captures(
     )
 
 
+@router.post("/api/monitor/files/skip")
+async def toggle_mobile_monitor_file_skip(req: Request):
+    """
+    Session-aware endpoint triggered from the Pixel 10 Small Fling Monitor mobile app to
+    flag or unflag a specific `_map.md` file to skip during capture & reproduction.
+
+    Persists the skip flag to SQLite, `bundle_maps/*_map.json`, and all active sessions'
+    in-memory state, then broadcasts `codescan_index_updated` across Web UI tabs so the
+    file is immediately highlighted as SKIPPED in the left sidebar and the live G3 loop
+    jumps directly to the next non-skipped file's `_map.md` start line (or advances to
+    the next part if all remaining files in the part are skipped).
+    """
+    from services.part_skip_service import set_file_skip_flag
+    from services.session_manager import (
+        DEFAULT_SESSION_ID,
+        reset_current_session_id,
+        sanitize_session_id,
+        set_current_session_id,
+    )
+
+    payload: Dict[str, Any] = {}
+    try:
+        payload = await req.json()
+    except Exception:
+        payload = {}
+
+    raw_sid = str(payload.get("session_id") or payload.get("target_session_id") or DEFAULT_SESSION_ID).strip()
+    target_sid = sanitize_session_id(raw_sid) if raw_sid else DEFAULT_SESSION_ID
+    file_path = str(
+        payload.get("normalized_path")
+        or payload.get("file_path")
+        or payload.get("path")
+        or ""
+    ).strip()
+    file_number = int(payload.get("file_number") or 0)
+    skipped = bool(payload.get("skipped", True))
+    reason = str(payload.get("reason") or ("Skipped from Small Fling Monitor (mobile)" if skipped else "")).strip()
+    req_pid = str(payload.get("project_id") or "").strip() or None
+    req_bid = str(payload.get("bundle_id") or "").strip() or None
+    req_part_no = int(payload.get("part_number") or 0)
+
+    tok = set_current_session_id(target_sid)
+    try:
+        # Resolve active project / bundle / active capturing file from the selected session when omitted
+        if not req_pid and (not req_bid or req_part_no <= 0):
+            act_proj = db.get_active_project() or {}
+            if act_proj:
+                req_pid = req_pid or (str(act_proj.get("id") or "").strip() or None)
+                req_bid = req_bid or (str(act_proj.get("bundle_id") or "").strip() or None)
+                if req_part_no <= 0:
+                    req_part_no = int(act_proj.get("part_number") or 0)
+
+        if not file_path and file_number <= 0:
+            # Allow 1-tap "Skip Current File" without passing a path explicitly
+            act_file = (state_mod.latest_telemetry or {}).get("active_codescan_file")
+            if isinstance(act_file, dict):
+                file_path = str(act_file.get("normalized_path") or act_file.get("path") or act_file.get("short_name") or "").strip()
+                file_number = int(act_file.get("file_number") or 0)
+
+        if not file_path and file_number <= 0:
+            raise HTTPException(status_code=400, detail="file_path or file_number is required")
+
+        res = set_file_skip_flag(
+            file_path=file_path,
+            file_number=file_number,
+            skipped=skipped,
+            reason=reason,
+            project_id=req_pid,
+            bundle_id=req_bid,
+            part_number=req_part_no,
+        )
+        if not res.get("updated"):
+            raise HTTPException(
+                status_code=404,
+                detail=f"File '{file_path or file_number}' not found in part codescan index",
+            )
+
+        matched_file = res.get("file") or {}
+        short_name = str(
+            matched_file.get("short_name")
+            or matched_file.get("path")
+            or file_path
+            or f"File #{file_number}"
+        ).split("/")[-1]
+        skip_plan = res.get("skip_plan") or {}
+        if skipped:
+            if skip_plan.get("action") == "finish_part_eof":
+                summary_msg = f"📱 Mobile Monitor flagged {short_name} to SKIP → no remaining files in Part {res.get('part_number') or ''}; completing part & advancing"
+            elif skip_plan.get("next_start_line"):
+                next_nm = str(skip_plan.get("next_file_name") or f"L{skip_plan.get('next_start_line')}")
+                summary_msg = f"📱 Mobile Monitor flagged {short_name} to SKIP → jumping to {next_nm} (L{int(skip_plan.get('next_start_line')):,})"
+            else:
+                summary_msg = f"📱 Mobile Monitor flagged {short_name} to SKIP"
+        else:
+            summary_msg = f"📱 Mobile Monitor restored {short_name} (unskipped)"
+
+        try:
+            state_mod.latest_telemetry["status_message"] = summary_msg
+        except Exception:
+            pass
+
+        try:
+            await ws_manager.broadcast(
+                {
+                    "type": "codescan_index_updated",
+                    "source": "mobile_monitor",
+                    "session_id": target_sid,
+                    "project_id": res.get("project_id") or req_pid,
+                    "bundle_id": res.get("bundle_id") or req_bid,
+                    "part_number": res.get("part_number") or req_part_no,
+                    "skipped": skipped,
+                    "file": matched_file,
+                    "skip_plan": skip_plan or None,
+                    "message": summary_msg,
+                    "codescan_index": res.get("codescan_index") or [],
+                    "codescan_index_summary": res.get("codescan_index_summary") or {},
+                    "skipped_files": res.get("skipped_files") or [],
+                    "multipart_state": state_mod.multipart_bundle_state,
+                },
+                all_sessions=True,
+            )
+        except Exception:
+            pass
+
+        return {
+            "status": "ok",
+            "session_id": target_sid,
+            "message": summary_msg,
+            "file_name": short_name,
+            "next_file_name": str(skip_plan.get("next_file_name") or ""),
+            "next_start_line": int(skip_plan.get("next_start_line") or 0),
+            "all_remaining_skipped": bool(skip_plan.get("all_remaining_skipped", False)),
+            **res,
+        }
+    finally:
+        reset_current_session_id(tok)
+
+
 @router.post("/api/monitor/config")
 async def update_pipeline_monitor_config(req: Request):
     from services import device_monitor_service as dms

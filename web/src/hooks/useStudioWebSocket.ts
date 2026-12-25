@@ -580,6 +580,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             }
           } else if (msg.type === 'codescan_index_updated') {
             const targetPid = msg.project_id;
+            const targetBid = String(msg.bundle_id || '').trim().toLowerCase();
             const targetPno = Number(msg.part_number || 0);
             const nextIdx: CodescanIndexEntry[] | undefined = Array.isArray(msg.codescan_index) ? msg.codescan_index : undefined;
             const nextSum: CodescanIndexSummary | undefined = msg.codescan_index_summary;
@@ -592,14 +593,21 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               ...(nextP0Ver ? { p0_verification: nextP0Ver } : {}),
               ...(nextFrameCount !== undefined ? { frame_count: nextFrameCount } : {}),
             };
-            if (msg.multipart_state) {
+            const isCrossSessionSkip = msg.source === 'mobile_monitor' || msg.source === 'web_ui';
+            if (msg.multipart_state && !isCrossSessionSkip) {
               p.setMultipartState(msg.multipart_state);
             } else if (targetPno > 0 && (nextIdx || nextP0Ver || nextDs)) {
-              p.setMultipartState((prev) =>
-                !Array.isArray(prev.predetermined_parts) || prev.predetermined_parts.length === 0
-                  ? prev
-                  : { ...prev, predetermined_parts: prev.predetermined_parts.map((pt) => (Number(pt.part_number || 0) === targetPno ? { ...pt, ...patchFields } : pt)) }
-              );
+              p.setMultipartState((prev) => {
+                if (!Array.isArray(prev.predetermined_parts) || prev.predetermined_parts.length === 0) return prev;
+                const prevBid = String(prev.bundle_id || '').trim().toLowerCase();
+                if (targetBid && prevBid && prevBid !== targetBid) return prev;
+                return {
+                  ...prev,
+                  predetermined_parts: prev.predetermined_parts.map((pt) =>
+                    Number(pt.part_number || 0) === targetPno ? { ...pt, ...patchFields } : pt
+                  ),
+                };
+              });
             }
             if (targetPno > 0 && (nextIdx || nextP0Ver || nextDs)) {
               p.setDagP0PartsByNum((prev) => ({
@@ -614,14 +622,32 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               }));
               p.fetchBundleMapSummaries();
             }
-            if (targetPid && (nextIdx || nextP0Ver || nextDs)) {
-              p.setProjects((prev) => prev.map((pr) => (pr.id === targetPid ? { ...pr, ...patchFields } : pr)));
-              p.setActiveProject((prev) => (prev && prev.id === targetPid ? { ...prev, ...patchFields } : prev));
+            if ((targetPid || (targetBid && targetPno > 0)) && (nextIdx || nextP0Ver || nextDs)) {
+              const matchesProject = (pr: any) =>
+                Boolean(
+                  (targetPid && pr.id === targetPid) ||
+                  (targetBid && targetPno > 0 && String(pr.bundle_id || '').trim().toLowerCase() === targetBid && Number(pr.part_number || 0) === targetPno)
+                );
+              p.setProjects((prev) => prev.map((pr) => (matchesProject(pr) ? { ...pr, ...patchFields } : pr)));
+              p.setActiveProject((prev) => (prev && matchesProject(prev) ? { ...prev, ...patchFields } : prev));
               if (nextIdx) {
                 p.setTelemetry((prev) => {
-                  const curActiveId = p.activeProjectRef.current?.id;
-                  if (curActiveId && curActiveId !== targetPid) return prev;
-                  return { ...prev, codescan_index: nextIdx, codescan_index_summary: nextSum, codescan_index_project_id: targetPid };
+                  const curActive = p.activeProjectRef.current;
+                  if (curActive && !matchesProject(curActive)) return prev;
+                  const nextAcf =
+                    prev.active_codescan_file && msg.file &&
+                    (String(prev.active_codescan_file.normalized_path || prev.active_codescan_file.path || '').toLowerCase() ===
+                      String(msg.file.normalized_path || msg.file.path || '').toLowerCase())
+                      ? { ...prev.active_codescan_file, skipped: Boolean(msg.skipped) }
+                      : prev.active_codescan_file;
+                  return {
+                    ...prev,
+                    codescan_index: nextIdx,
+                    codescan_index_summary: nextSum,
+                    codescan_index_project_id: targetPid || curActive?.id,
+                    active_codescan_file: nextAcf,
+                    ...(msg.message ? { status_message: String(msg.message) } : {}),
+                  };
                 });
               }
               if (Array.isArray(msg.saved_frames) && msg.saved_frames.length > 0 && p.activeProjectRef.current?.id === targetPid) {
@@ -631,6 +657,9 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
                   return Array.from(byId.values()).sort((a, b) => (a.page_index || 0) - (b.page_index || 0));
                 });
               }
+            }
+            if (msg.source === 'mobile_monitor' && msg.message) {
+              p.addTelemetryEvent('SYSTEM', String(msg.message));
             }
           } else if (msg.type === 'config_updated') {
             if (typeof msg.auto_enter_pin === 'boolean') p.setAutoEnterPin(msg.auto_enter_pin);

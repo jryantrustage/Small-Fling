@@ -38,6 +38,8 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
@@ -59,6 +61,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -336,6 +339,24 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
                     onRefreshHudCaptures = {
                         serviceScope.launch { fetchHudCapturesOnce() }
                     },
+                    onSkipCurrentFile = { sid, pid, bid, pno, fpath, fnum, nextSkipped ->
+                        serviceScope.launch {
+                            apiClient.toggleSkipFile(
+                                sessionId = sid,
+                                projectId = pid,
+                                bundleId = bid,
+                                partNumber = pno,
+                                filePath = fpath,
+                                fileNumber = fnum,
+                                skipped = nextSkipped,
+                                reason = if (nextSkipped) "Skipped from Small Fling Monitor HUD" else ""
+                            ).onSuccess {
+                                apiClient.fetchMobileDashboard(sid).onSuccess {
+                                    liveDashboard.value = it.snapshot
+                                }
+                            }
+                        }
+                    },
                     getCachedBitmap = { key -> apiClient.getCachedFrameBitmap(key, fullRes = false) },
                     loadBitmap = { url, key ->
                         val base = hudCapturesBaseUrl.value.ifBlank { apiClient.activeBaseUrl }
@@ -476,6 +497,7 @@ private fun RefinedStatusHudCard(
     onCycleSession: (String) -> Unit,
     onToggleHudCaptures: (Boolean) -> Unit,
     onRefreshHudCaptures: () -> Unit,
+    onSkipCurrentFile: (String, String, String, Int, String, Int, Boolean) -> Unit,
     getCachedBitmap: (String) -> Bitmap?,
     loadBitmap: suspend (String, String) -> Bitmap?,
     onOpenApp: (String, MonitorTab) -> Unit,
@@ -874,39 +896,106 @@ private fun RefinedStatusHudCard(
                     trackColor = HudPalette.Border
                 )
 
-                // Active Mapped File + File Type Badge (from _map.md)
+                // Active Mapped File + File Type Badge + 1-Tap Skip (from _map.md)
                 if (mappedFileName.isNotBlank()) {
+                    val fileSkipped = fal?.skipped == true
+                    val canSkipFile = fal?.canSkip == true && sel != null && activityKind !in setOf("MAP_CAPTURE", "MAP_OCR")
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            mappedFileName,
-                            color = HudPalette.TextSecondary,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(end = 6.dp)
-                        )
-                        if (mappedFileType.isNotBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(5.dp))
-                                    .background(HudPalette.Violet.copy(alpha = 0.16f))
-                                    .border(1.dp, HudPalette.Violet.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                            ) {
-                                Text(
-                                    mappedFileType,
-                                    color = HudPalette.Violet,
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1
-                                )
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (fileSkipped) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(HudPalette.Amber.copy(alpha = 0.22f))
+                                        .border(1.dp, HudPalette.Amber, RoundedCornerShape(4.dp))
+                                        .padding(horizontal = 4.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        "SKIP",
+                                        color = HudPalette.Amber,
+                                        fontSize = 7.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                            Text(
+                                mappedFileName,
+                                color = if (fileSkipped) Color(0xFFFDE68A) else HudPalette.TextSecondary,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                fontFamily = FontFamily.Monospace,
+                                textDecoration = if (fileSkipped) TextDecoration.LineThrough else TextDecoration.None,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (mappedFileType.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(HudPalette.Violet.copy(alpha = 0.16f))
+                                        .border(1.dp, HudPalette.Violet.copy(alpha = 0.45f), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        mappedFileType,
+                                        color = HudPalette.Violet,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            if (canSkipFile) {
+                                val skCol = if (fileSkipped) HudPalette.Emerald else HudPalette.Amber
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(skCol.copy(alpha = 0.2f))
+                                        .border(1.dp, skCol, RoundedCornerShape(5.dp))
+                                        .clickable {
+                                            onSkipCurrentFile(
+                                                sessionId,
+                                                sel!!.projectId,
+                                                sel.bundleId.ifBlank { sel.mapInfo.bundleId },
+                                                sel.partNumber,
+                                                mappedFilePath.ifBlank { mappedFileName },
+                                                (fal?.fileNumber ?: 0).takeIf { it > 0 } ?: (fal?.fileIndex ?: 0),
+                                                !fileSkipped
+                                            )
+                                        }
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (fileSkipped) Icons.Default.Replay else Icons.Default.SkipNext,
+                                        contentDescription = if (fileSkipped) "Unskip file" else "Skip file",
+                                        tint = skCol,
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Text(
+                                        if (fileSkipped) "Undo" else "Skip",
+                                        color = skCol,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
                             }
                         }
                     }

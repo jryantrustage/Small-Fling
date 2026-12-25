@@ -80,6 +80,8 @@ class MainActivity : ComponentActivity() {
                     getCachedFrameBitmap = viewModel::getCachedFrameBitmap,
                     loadFrameBitmap = viewModel::loadFrameBitmap,
                     onClearLocalAlerts = viewModel::clearLocalAlerts,
+                    onToggleSkipFile = viewModel::toggleSkipFile,
+                    onDismissSkipBanner = viewModel::dismissSkipActionBanner,
                     onSaveCustomHost = viewModel::saveCustomServerHost,
                     onTestCustomHost = viewModel::testCustomServerHost,
                     onToggleOverlayHud = { toggleOverlayHud() }

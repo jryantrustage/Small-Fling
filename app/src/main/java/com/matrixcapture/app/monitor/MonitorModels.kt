@@ -105,6 +105,7 @@ data class SessionSummary(
     val percent: Int = 0,
     val activeFileName: String = "",
     val activeFileType: String = "",
+    val activeFileSkipped: Boolean = false,
     val dagNodeLabel: String = "Standby",
     val stallReason: String = "",
     val delaySeconds: Double = 0.0,
@@ -129,6 +130,7 @@ data class ActivitySnapshot(
 )
 
 data class MappedFileAtLine(
+    val fileNumber: Int = 0,
     val fileName: String = "",
     val filePath: String = "",
     val extension: String = "",
@@ -140,13 +142,22 @@ data class MappedFileAtLine(
     val fileLineOffset: Int = 0,
     val declaredLines: Int = 0,
     val declaredBytes: Int = 0,
+    val declaredChars: Int = 0,
     val fileIndex: Int = 0,
     val totalFilesInPart: Int = 0,
+    val skipped: Boolean = false,
+    val skipReason: String = "",
+    val verificationStatus: String = "pending",
+    val canSkip: Boolean = false,
+    val nextFileName: String = "",
+    val nextStartLine: Int = 0,
+    val allRemainingSkipped: Boolean = false,
     val matchSource: String = "none"
 )
 
 data class MappedPartFile(
     val index: Int,
+    val fileNumber: Int = index,
     val fileName: String,
     val filePath: String,
     val extension: String,
@@ -157,7 +168,21 @@ data class MappedPartFile(
     val endLine: Int,
     val declaredLines: Int,
     val declaredBytes: Int,
+    val declaredChars: Int = 0,
+    val skipped: Boolean = false,
+    val skipReason: String = "",
+    val verificationStatus: String = "pending",
     val isActive: Boolean
+)
+
+data class SkipFileResult(
+    val updated: Boolean = false,
+    val skipped: Boolean = true,
+    val fileName: String = "",
+    val nextFileName: String = "",
+    val nextStartLine: Int = 0,
+    val allRemainingSkipped: Boolean = false,
+    val message: String = ""
 )
 
 data class MapMetadataInfo(
@@ -169,6 +194,7 @@ data class MapMetadataInfo(
     val auditPct: Int = 0,
     val totalParts: Int = 1,
     val totalFilesInPart: Int = 0,
+    val skippedFilesCount: Int = 0,
     val expectedPartLines: Int = 0
 )
 
@@ -247,6 +273,7 @@ data class ProjectPartNode(
     val targetTotalLines: Int = 0,
     val verifiedLinesCount: Int = 0,
     val filesCount: Int = 0,
+    val skippedFilesCount: Int = 0,
     val files: List<MappedPartFile> = emptyList()
 )
 
@@ -311,6 +338,7 @@ data class RecentCapturesSnapshot(
     val projectId: String = "",
     val bundleId: String = "",
     val projectName: String = "",
+    val partNumber: Int = 0,
     val partLabel: String = "",
     val partFileName: String = "",
     val mapFileName: String = "",
@@ -319,6 +347,7 @@ data class RecentCapturesSnapshot(
     val targetTotalLines: Int = 0,
     val isRunning: Boolean = false,
     val isMapCaptures: Boolean = false,
+    val activeFile: MappedFileAtLine = MappedFileAtLine(),
     val mapFramesCount: Int = 0,
     val partFramesCount: Int = 0,
     val totalFramesCount: Int = 0,
@@ -373,6 +402,7 @@ data class SessionDetail(
     val dagGroups: List<DagGroupStatus> = emptyList(),
     val textCaptureHealth: TextCaptureHealth = TextCaptureHealth(),
     val mappedFilesTotal: Int = 0,
+    val skippedFilesCount: Int = 0,
     val mappedFiles: List<MappedPartFile> = emptyList()
 )
 

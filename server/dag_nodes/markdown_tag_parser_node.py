@@ -451,15 +451,25 @@ def merge_codescan_index_entries(
         npath = str(inc.get("normalized_path") or inc.get("path") or "").strip().lower()
         tgt = (by_num.get(fnum) if fnum > 0 else None) or (by_path.get(npath) if npath else None)
         if tgt is not None:
+            was_skipped = bool(tgt.get("skipped")) or str(tgt.get("verification_status") or "").lower() == "skipped"
             for k, v in inc.items():
-                if k in ("verification_status", "scanned", "markers_paired", "start_marker_detected", "attribute_checks", "mismatch_reasons"):
-                    if not overwrite_status and k == "verification_status" and v == "pending" and tgt.get("verification_status") in ("matched", "mismatch"):
+                if k in ("skipped", "skip_reason", "skipped_at"):
+                    if k == "skipped" and was_skipped and not v and not overwrite_status:
+                        continue
+                    tgt[k] = v
+                elif k in ("verification_status", "scanned", "markers_paired", "start_marker_detected", "attribute_checks", "mismatch_reasons"):
+                    if not overwrite_status and k == "verification_status" and was_skipped and v != "skipped":
+                        continue
+                    if not overwrite_status and k == "verification_status" and v == "pending" and tgt.get("verification_status") in ("matched", "mismatch", "skipped"):
                         continue
                     tgt[k] = v
                 elif v not in (None, "", 0, [], {}):
                     tgt[k] = v
                 elif k not in tgt:
                     tgt[k] = v
+            if was_skipped and not overwrite_status:
+                tgt["skipped"] = True
+                tgt["verification_status"] = "skipped"
             if fnum > 0:
                 by_num[fnum] = tgt
             if npath:
@@ -718,7 +728,12 @@ def reconcile_codescan_index_with_vfs(
                 attr_checks["end_line"] = {"expected": exp_end, "actual": 0, "delta": -exp_end if exp_end > 0 else 0, "matched": False}
             else:
                 status = "pending"
-        elif is_part_complete and exp_end > 0:
+        is_entry_skipped = bool(entry.get("skipped")) or str(entry.get("verification_status") or "").lower() == "skipped"
+        if is_entry_skipped:
+            status = "skipped"
+            scanned = False
+            mismatch_reasons = []
+        elif is_part_complete and exp_end > 0 and vf is None:
             # Part finished capturing completely, yet this indexed file was never found in VFS
             scanned = True
             status = "mismatch"
@@ -735,6 +750,8 @@ def reconcile_codescan_index_with_vfs(
             "size": exp_size,
             "type": marker_type,
             "chars": exp_chars,
+            "skipped": is_entry_skipped,
+            "skip_reason": str(entry.get("skip_reason") or "") if is_entry_skipped else "",
             "verification_status": status,
             "scanned": scanned,
             "markers_paired": markers_paired,
@@ -802,13 +819,15 @@ def reconcile_codescan_index_with_vfs(
         )
     )
 
-    matched_cnt = sum(1 for e in reconciled if e["verification_status"] == "matched")
-    mismatch_cnt = sum(1 for e in reconciled if e["verification_status"] == "mismatch")
-    pending_cnt = max(0, len(reconciled) - matched_cnt - mismatch_cnt)
+    skipped_cnt = sum(1 for e in reconciled if e.get("skipped") or e["verification_status"] == "skipped")
+    matched_cnt = sum(1 for e in reconciled if not e.get("skipped") and e["verification_status"] == "matched")
+    mismatch_cnt = sum(1 for e in reconciled if not e.get("skipped") and e["verification_status"] == "mismatch")
+    pending_cnt = max(0, len(reconciled) - matched_cnt - mismatch_cnt - skipped_cnt)
     summary = {
         "total": len(reconciled),
         "matched": matched_cnt,
         "mismatch": mismatch_cnt,
+        "skipped": skipped_cnt,
         "pending": pending_cnt,
         "has_index": len(reconciled) > 0,
     }
