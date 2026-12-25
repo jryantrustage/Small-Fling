@@ -835,6 +835,7 @@ class SmallFlingApiClient {
                 mapFileName = mapObj.optString("map_file_name", ""),
                 mapEofTotalLines = mapObj.optInt("map_eof_total_lines", 0),
                 mapFramesCaptured = mapObj.optInt("map_frames_captured", 0),
+                liveCapturing = mapObj.optBoolean("live_capturing", false),
                 auditPassed = auditPassedVal,
                 auditPct = mapObj.optInt("audit_pct", 0),
                 totalParts = mapObj.optInt("total_parts", 1),
@@ -844,6 +845,7 @@ class SmallFlingApiClient {
             ),
             dagGroups = dagGroups,
             textCaptureHealth = parseTextCaptureHealth(o.optJSONObject("text_capture_health")),
+            latestCapture = parseLatestCapturePreview(o.optJSONObject("latest_capture")),
             mappedFilesTotal = o.optInt("mapped_files_total", mappedFiles.size),
             skippedFilesCount = o.optInt("skipped_files_count", mappedFiles.count { it.skipped }),
             mappedFiles = mappedFiles
@@ -881,6 +883,25 @@ class SmallFlingApiClient {
             nextStartLine = falObj.optInt("next_start_line", 0),
             allRemainingSkipped = falObj.optBoolean("all_remaining_skipped", false),
             matchSource = matchSrc
+        )
+    }
+
+    private fun parseLatestCapturePreview(o: JSONObject?): LatestCapturePreview? {
+        if (o == null) return null
+        val fid = o.optString("frame_id", "").trim()
+        if (fid.isBlank()) return null
+        return LatestCapturePreview(
+            frameId = fid,
+            pageIndex = o.optInt("page_index", 0),
+            topLine = o.optInt("top_line", 0),
+            bottomLine = o.optInt("bottom_line", 0),
+            createdAt = o.optString("created_at", ""),
+            isMapFrame = o.optBoolean("is_map_frame", false),
+            liveCapturing = o.optBoolean("live_capturing", false),
+            mapFileName = o.optString("map_file_name", ""),
+            totalFramesCount = o.optInt("total_frames_count", 0),
+            thumbnailUrl = o.optString("thumbnail_url", "/api/frames/$fid/thumbnail?w=480&h=270&q=78&fmt=webp"),
+            imageUrl = o.optString("image_url", "/api/frames/$fid/image")
         )
     }
 
@@ -1271,6 +1292,7 @@ class SmallFlingApiClient {
             targetTotalLines = root.optInt("target_total_lines", 0),
             isRunning = root.optBoolean("is_running", false),
             isMapCaptures = isMap,
+            liveCapturing = root.optBoolean("live_capturing", false),
             activeFile = parseMappedFileAtLine(root.optJSONObject("active_file")),
             mapFramesCount = root.optInt("map_frames_count", if (isMap) root.optInt("total_frames_count", frames.size) else 0),
             partFramesCount = root.optInt("part_frames_count", if (!isMap) root.optInt("total_frames_count", frames.size) else 0),

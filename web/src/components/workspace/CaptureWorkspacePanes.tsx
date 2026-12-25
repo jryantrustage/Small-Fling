@@ -73,6 +73,10 @@ export interface CaptureWorkspacePanesProps {
   // Frames & lines data
   frames: FrameData[];
   sortedFrames: FrameData[];
+  liveMapFrames?: FrameData[];
+  liveMapMeta?: { bundleId: string; bundleName: string; mapFileName: string; eofLines: number } | null;
+  isDagP0Active?: boolean;
+  onOpenActiveBundleMap?: () => void;
   activeFrame: FrameData | null;
   activeFramePageNum: number;
   effectiveSelectedFrameId: string | null;
@@ -132,6 +136,10 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   onOpenHeadlessTelemetry,
   frames,
   sortedFrames,
+  liveMapFrames = [],
+  liveMapMeta = null,
+  isDagP0Active = false,
+  onOpenActiveBundleMap,
   activeFrame,
   activeFramePageNum,
   effectiveSelectedFrameId,
@@ -227,7 +235,9 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
   const activeSingleFrameStage: 'full' | 'thumb_fallback' | 'missing' =
     activeFrame && singleFrameStage?.frameId === activeFrame.frame_id ? singleFrameStage.stage : 'full';
 
-  const latestFrame = sortedFrames.length > 0 ? sortedFrames[sortedFrames.length - 1] : null;
+  const isShowingMapFrames = Boolean(sortedFrames.length === 0 && (liveMapFrames.length > 0 || (isDagP0Active && Boolean(activeProject.bundle_id))));
+  const stripFrames = isShowingMapFrames ? liveMapFrames : sortedFrames;
+  const latestFrame = stripFrames.length > 0 ? stripFrames[stripFrames.length - 1] : null;
   const liveWrapTelemetry =
     alignmentData?.wrap_telemetry?.is_zero_gutter
       ? alignmentData.wrap_telemetry
@@ -393,16 +403,31 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
         <>
           <aside className="frames-feed-panel" style={{ width: framesMaximized ? '100%' : `${framesPanelWidth}px`, flex: framesMaximized ? '1 1 100%' : 'none', flexShrink: framesMaximized ? 1 : 0 }}>
             <div className="panel-header">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <input
-                  type="checkbox"
-                  checked={sortedFrames.length > 0 && selectedFrameIds.size === sortedFrames.length}
-                  onChange={onToggleSelectAllFrames}
-                  title="Select or deselect all frames"
-                  style={{ cursor: 'pointer' }}
-                />
-                <span>Captured Frames ({frames.length})</span>
-                {selectedFrameIds.size > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
+                {!isShowingMapFrames && (
+                  <input
+                    type="checkbox"
+                    checked={sortedFrames.length > 0 && selectedFrameIds.size === sortedFrames.length}
+                    onChange={onToggleSelectAllFrames}
+                    title="Select or deselect all frames"
+                    style={{ cursor: 'pointer' }}
+                  />
+                )}
+                {isShowingMapFrames ? (
+                  <>
+                    <Layers size={13} color="#f59e0b" style={{ flexShrink: 0 }} />
+                    <span
+                      data-testid="live-map-frames-header"
+                      style={{ color: '#fcd34d', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                      title={liveMapMeta?.mapFileName || 'Bundle Map Captures'}
+                    >
+                      Map Captures ({liveMapFrames.length})
+                    </span>
+                  </>
+                ) : (
+                  <span>Captured Frames ({frames.length})</span>
+                )}
+                {!isShowingMapFrames && selectedFrameIds.size > 0 && (
                   <button type="button" className="btn btn-danger-group" onClick={onDeleteSelectedFrames} disabled={isBatchDeletingFrames} title="Delete selected frames">
                     <Trash2 size={10} /><span>Delete ({selectedFrameIds.size})</span>
                   </button>
@@ -418,61 +443,98 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
             </div>
 
             <div className="panel-sub-bar">
-              <button
-                type="button"
-                className="btn btn-sm btn-outline"
-                onClick={onStartSequentialRescan}
-                disabled={sequentialRescanStatus.is_running}
-                title="Sequentially rescan every captured frame from top to bottom with RapidOCR to align line numbers and reconstruct the master document"
-                style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: '#00ff9d', borderColor: '#00ff9d55', background: sequentialRescanStatus.is_running ? 'rgba(0, 255, 157, 0.15)' : undefined }}
-              >
-                <Layers size={11} color="#00ff9d" className={sequentialRescanStatus.is_running ? 'spin' : ''} />
-                <span>
-                  {sequentialRescanStatus.is_running
-                    ? `Rescanning ${sequentialRescanStatus.current_index}/${sequentialRescanStatus.total_frames}...`
-                    : (selectedFrameIds.size > 0 ? `Rescan (${selectedFrameIds.size})` : 'Rescan All Frames')}
-                </span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm btn-outline"
-                onClick={onToggleHeadlessMode}
-                title={headlessMode
-                  ? 'Headless Mode ACTIVE: Live image loading is bypassed & Node 4 uses RapidOCR Inspector Rescan engine. Click to switch to visual mode.'
-                  : 'Visual Mode ACTIVE: Click to enable ultra-fast Headless Loop Mode (RapidOCR Inspector engine without image loading).'}
-                style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: headlessMode ? '#c084fc' : '#94a3b8', borderColor: headlessMode ? 'rgba(167, 139, 250, 0.6)' : 'rgba(255, 255, 255, 0.15)', background: headlessMode ? 'rgba(167, 139, 250, 0.15)' : undefined }}
-              >
-                <Cpu size={11} color={headlessMode ? '#c084fc' : '#94a3b8'} />
-                <span>{headlessMode ? 'Headless: ON' : 'Headless: OFF'}</span>
-              </button>
-              {(headlessMode || headlessTelemetry?.status === 'RUNNING' || headlessTelemetry?.total_lines_reached) && (
-                <button
-                  type="button"
-                  className="btn btn-sm btn-outline"
-                  onClick={onOpenHeadlessTelemetry}
-                  title="Open Headless Telemetry & Document Coverage Summary Modal"
-                  style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: headlessTelemetry?.total_lines_reached ? '#00ff9d' : '#c084fc', borderColor: headlessTelemetry?.total_lines_reached ? 'rgba(0, 255, 157, 0.4)' : 'rgba(192, 132, 252, 0.4)', background: headlessTelemetry?.total_lines_reached ? 'rgba(0, 255, 157, 0.12)' : 'rgba(192, 132, 252, 0.12)' }}
-                >
-                  <Activity size={11} color={headlessTelemetry?.total_lines_reached ? '#00ff9d' : '#c084fc'} />
-                  <span>
-                    {headlessTelemetry?.total_lines_reached
-                      ? 'Summary (100% ✔)'
-                      : `Telemetry ${headlessTelemetry?.completion_percent ? `(${headlessTelemetry.completion_percent}%)` : ''}`}
+              {isShowingMapFrames ? (
+                <>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontFamily: 'var(--font-mono)',
+                      color: '#fcd34d',
+                      background: 'rgba(245, 158, 11, 0.14)',
+                      border: '1px solid rgba(245, 158, 11, 0.4)',
+                      borderRadius: '4px',
+                      padding: '2px 6px',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      maxWidth: '150px',
+                    }}
+                    title={liveMapMeta?.mapFileName || `${bundleName}_map.md`}
+                  >
+                    {liveMapMeta?.mapFileName || `${bundleName}_map.md`}
                   </span>
-                </button>
-              )}
-              {sequentialRescanStatus.is_running && (
-                <button type="button" className="btn btn-sm btn-outline" onClick={onCancelSequentialRescan} title="Cancel sequential rescan" style={{ padding: '3px 6px', fontSize: '10px', color: '#f85149', borderColor: '#f8514955' }}>
-                  <X size={10} />
-                </button>
-              )}
-              <button type="button" className="btn btn-sm btn-outline" onClick={onOpenFramesReport} title="Open Captured Frames & Viewport Coverage Report Modal" style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: '#00ff9d', borderColor: '#00ff9d55' }}>
-                <Camera size={11} color="#00ff9d" /><span>Report</span>
-              </button>
-              {frames.some((f) => f.status.startsWith('error')) && (
-                <button type="button" className="btn btn-sm btn-outline btn-warning-outline" onClick={onReprocessAllFailed}>
-                  <RotateCw size={11} /> Retry Failed
-                </button>
+                  {onOpenActiveBundleMap && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline"
+                      data-testid="open-live-map-inspector-btn"
+                      onClick={onOpenActiveBundleMap}
+                      style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: '#fcd34d', borderColor: 'rgba(245, 158, 11, 0.45)' }}
+                      title="Open 3-pane Bundle Map Inspector (Image Captures + Stitched OCR + map.json)"
+                    >
+                      <Layers size={11} color="#f59e0b" /><span>Map Inspector</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    onClick={onStartSequentialRescan}
+                    disabled={sequentialRescanStatus.is_running}
+                    title="Sequentially rescan every captured frame from top to bottom with RapidOCR to align line numbers and reconstruct the master document"
+                    style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: '#00ff9d', borderColor: '#00ff9d55', background: sequentialRescanStatus.is_running ? 'rgba(0, 255, 157, 0.15)' : undefined }}
+                  >
+                    <Layers size={11} color="#00ff9d" className={sequentialRescanStatus.is_running ? 'spin' : ''} />
+                    <span>
+                      {sequentialRescanStatus.is_running
+                        ? `Rescanning ${sequentialRescanStatus.current_index}/${sequentialRescanStatus.total_frames}...`
+                        : (selectedFrameIds.size > 0 ? `Rescan (${selectedFrameIds.size})` : 'Rescan All Frames')}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-outline"
+                    onClick={onToggleHeadlessMode}
+                    title={headlessMode
+                      ? 'Headless Mode ACTIVE: Live image loading is bypassed & Node 4 uses RapidOCR Inspector Rescan engine. Click to switch to visual mode.'
+                      : 'Visual Mode ACTIVE: Click to enable ultra-fast Headless Loop Mode (RapidOCR Inspector engine without image loading).'}
+                    style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: headlessMode ? '#c084fc' : '#94a3b8', borderColor: headlessMode ? 'rgba(167, 139, 250, 0.6)' : 'rgba(255, 255, 255, 0.15)', background: headlessMode ? 'rgba(167, 139, 250, 0.15)' : undefined }}
+                  >
+                    <Cpu size={11} color={headlessMode ? '#c084fc' : '#94a3b8'} />
+                    <span>{headlessMode ? 'Headless: ON' : 'Headless: OFF'}</span>
+                  </button>
+                  {(headlessMode || headlessTelemetry?.status === 'RUNNING' || headlessTelemetry?.total_lines_reached) && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-outline"
+                      onClick={onOpenHeadlessTelemetry}
+                      title="Open Headless Telemetry & Document Coverage Summary Modal"
+                      style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: headlessTelemetry?.total_lines_reached ? '#00ff9d' : '#c084fc', borderColor: headlessTelemetry?.total_lines_reached ? 'rgba(0, 255, 157, 0.4)' : 'rgba(192, 132, 252, 0.4)', background: headlessTelemetry?.total_lines_reached ? 'rgba(0, 255, 157, 0.12)' : 'rgba(192, 132, 252, 0.12)' }}
+                    >
+                      <Activity size={11} color={headlessTelemetry?.total_lines_reached ? '#00ff9d' : '#c084fc'} />
+                      <span>
+                        {headlessTelemetry?.total_lines_reached
+                          ? 'Summary (100% ✔)'
+                          : `Telemetry ${headlessTelemetry?.completion_percent ? `(${headlessTelemetry.completion_percent}%)` : ''}`}
+                      </span>
+                    </button>
+                  )}
+                  {sequentialRescanStatus.is_running && (
+                    <button type="button" className="btn btn-sm btn-outline" onClick={onCancelSequentialRescan} title="Cancel sequential rescan" style={{ padding: '3px 6px', fontSize: '10px', color: '#f85149', borderColor: '#f8514955' }}>
+                      <X size={10} />
+                    </button>
+                  )}
+                  <button type="button" className="btn btn-sm btn-outline" onClick={onOpenFramesReport} title="Open Captured Frames & Viewport Coverage Report Modal" style={{ display: 'flex', alignItems: 'center', gap: '4px', padding: '3px 8px', fontSize: '10.5px', color: '#00ff9d', borderColor: '#00ff9d55' }}>
+                    <Camera size={11} color="#00ff9d" /><span>Report</span>
+                  </button>
+                  {frames.some((f) => f.status.startsWith('error')) && (
+                    <button type="button" className="btn btn-sm btn-outline btn-warning-outline" onClick={onReprocessAllFailed}>
+                      <RotateCw size={11} /> Retry Failed
+                    </button>
+                  )}
+                </>
               )}
             </div>
 
@@ -492,18 +554,25 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
             )}
 
             <VirtualizedFrameStrip
-              frames={sortedFrames}
-              totalLines={documentData.total_lines || documentData.max_line || 0}
+              frames={stripFrames}
+              totalLines={isShowingMapFrames ? (liveMapMeta?.eofLines || 0) : (documentData.total_lines || documentData.max_line || 0)}
               selectedFrameId={effectiveSelectedFrameId || activeFrame?.frame_id || null}
               selectedFrameIds={selectedFrameIds}
               apiBase={apiBase}
               devDisplayName={devDisplayName}
-              persistenceKey={`capture_dag_${activeProject.id || 'default'}`}
+              persistenceKey={`capture_dag_${activeProject.id || 'default'}${isShowingMapFrames ? '_map' : ''}`}
               isActive={isWorkspaceActive}
               reprocessingFrameId={reprocessingFrameId}
               deletingFrameId={deletingFrameId}
               onSelectFrame={onSelectFrame}
-              onDoubleClickFrame={onDoubleClickFrame}
+              onDoubleClickFrame={(f, e) => {
+                if (isShowingMapFrames && onOpenActiveBundleMap) {
+                  e.stopPropagation();
+                  onOpenActiveBundleMap();
+                } else {
+                  onDoubleClickFrame(f, e);
+                }
+              }}
               onToggleSelectFrame={onToggleSelectFrame}
               onReprocessFrame={onReprocessFrame}
               onUpdateFramePosition={onUpdateFramePosition}
@@ -728,8 +797,12 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <div className="actuator-progress-bar" style={{ fontSize: '10px' }}>
-                      <Activity size={11} color="var(--color-primary)" />
-                      <span style={{ color: 'var(--text-muted)' }}>Pg {telemetry.current_page || frames.length || 1} &middot; Target Ln {telemetry.current_bottom_line ? telemetry.current_bottom_line + 1 : (documentData.max_line ? documentData.max_line + 1 : 50)}/{activeProject.target_total_lines || telemetry.target_total_lines || 9953}</span>
+                      <Activity size={11} color={isShowingMapFrames ? '#f59e0b' : 'var(--color-primary)'} />
+                      <span style={{ color: 'var(--text-muted)' }}>
+                        {isShowingMapFrames
+                          ? `Map Pg ${telemetry.current_page || liveMapFrames.length || 1} · Ln ${telemetry.current_bottom_line || latestFrame?.bottom_line || 0}${liveMapMeta?.eofLines ? `/${liveMapMeta.eofLines.toLocaleString()}` : ''}`
+                          : `Pg ${telemetry.current_page || frames.length || 1} · Target Ln ${telemetry.current_bottom_line ? telemetry.current_bottom_line + 1 : (documentData.max_line ? documentData.max_line + 1 : 50)}/${activeProject.target_total_lines || telemetry.target_total_lines || 9953}`}
+                      </span>
                     </div>
                     <button type="button" className={`live-ai-boxes-btn ${showBoundingBoxes ? 'active' : ''}`} onClick={onToggleBoundingBoxes} style={{ padding: '2px 7px', height: '22px', fontSize: '10px' }} title="Toggle Content Framing Overlays">
                       {showBoundingBoxes ? <Eye size={10} /> : <EyeOff size={10} />}<span>Framing</span>
@@ -806,7 +879,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                   isStudioPanelOpen={showStudioDrawer && !studioMinimized}
                   onToggleStudioPanel={onToggleStudio}
                   selectedPageNum={activeFramePageNum}
-                  totalPagesCount={sortedFrames.length}
+                  totalPagesCount={stripFrames.length}
                   onFocusInspector={onFocusOcrInspector}
                 />
               </div>
@@ -839,7 +912,7 @@ export const CaptureWorkspacePanes: React.FC<CaptureWorkspacePanesProps> = ({
                       <span style={{ color: '#6ee7b7', fontSize: '10px', fontWeight: 600 }}>{wrapJumpFeedback}</span>
                     )}
                     <span style={{ background: 'rgba(0, 255, 157, 0.16)', border: '1px solid #00ff9d', color: '#00ff9d', borderRadius: '4px', padding: '1px 7px', fontWeight: 800 }}>
-                      ✓ SELECTED: Pg {activeFramePageNum} / {sortedFrames.length} (
+                      ✓ SELECTED: Pg {activeFramePageNum} / {stripFrames.length} (
                       {activeFrame.wrap_telemetry?.is_zero_gutter
                         ? `${activeFrame.wrap_telemetry.gutter_badge} · ${activeFrame.wrap_telemetry.top_pd_badge}`
                         : `Ln ${activeFrame.top_line} → ${activeFrame.bottom_line}`}

@@ -190,12 +190,27 @@ data class MapMetadataInfo(
     val mapFileName: String = "",
     val mapEofTotalLines: Int = 0,
     val mapFramesCaptured: Int = 0,
+    val liveCapturing: Boolean = false,
     val auditPassed: Boolean? = null,
     val auditPct: Int = 0,
     val totalParts: Int = 1,
     val totalFilesInPart: Int = 0,
     val skippedFilesCount: Int = 0,
     val expectedPartLines: Int = 0
+)
+
+data class LatestCapturePreview(
+    val frameId: String = "",
+    val pageIndex: Int = 0,
+    val topLine: Int = 0,
+    val bottomLine: Int = 0,
+    val createdAt: String = "",
+    val isMapFrame: Boolean = false,
+    val liveCapturing: Boolean = false,
+    val mapFileName: String = "",
+    val totalFramesCount: Int = 0,
+    val thumbnailUrl: String = "",
+    val imageUrl: String = ""
 )
 
 data class DagGroupStatus(
@@ -347,6 +362,7 @@ data class RecentCapturesSnapshot(
     val targetTotalLines: Int = 0,
     val isRunning: Boolean = false,
     val isMapCaptures: Boolean = false,
+    val liveCapturing: Boolean = false,
     val activeFile: MappedFileAtLine = MappedFileAtLine(),
     val mapFramesCount: Int = 0,
     val partFramesCount: Int = 0,
@@ -401,6 +417,7 @@ data class SessionDetail(
     val mapInfo: MapMetadataInfo = MapMetadataInfo(),
     val dagGroups: List<DagGroupStatus> = emptyList(),
     val textCaptureHealth: TextCaptureHealth = TextCaptureHealth(),
+    val latestCapture: LatestCapturePreview? = null,
     val mappedFilesTotal: Int = 0,
     val skippedFilesCount: Int = 0,
     val mappedFiles: List<MappedPartFile> = emptyList()

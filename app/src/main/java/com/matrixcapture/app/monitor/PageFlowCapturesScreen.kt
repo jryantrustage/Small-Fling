@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -73,7 +74,393 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
- * Live Text Capture Integrity Card shown on the Live Status tab,
+ * Live-updating Capture Preview Card shown directly on the Live tab so the user immediately
+ * sees `_map.md` (during G1) or markdown part (during G3) image captures streaming in real time
+ * without leaving the Live dashboard. Tapping the thumbnail opens single-frame HD zoom;
+ * tapping "CoverFlow →" jumps directly into the live-following CoverFlow carousel.
+ */
+@Composable
+fun LiveCapturePreviewCard(
+    detail: SessionDetail,
+    getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
+    loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
+    onOpenCaptures: () -> Unit,
+    onOpenMapCaptures: () -> Unit
+) {
+    val latest = detail.latestCapture
+    val isMapMode = latest?.isMapFrame == true ||
+        detail.mapInfo.liveCapturing ||
+        detail.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR")
+    val isLiveNow = latest?.liveCapturing == true ||
+        detail.mapInfo.liveCapturing ||
+        (detail.isRunning && detail.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR", "PART_CAPTURE"))
+    val countTotal = when {
+        latest != null && latest.totalFramesCount > 0 -> latest.totalFramesCount
+        isMapMode -> detail.mapInfo.mapFramesCaptured
+        else -> detail.capturedFramesCount
+    }
+
+    // Only render when there is a capture to preview OR capture is actively running
+    if (latest == null && !isLiveNow && countTotal <= 0) return
+
+    var lightboxFrame by remember { mutableStateOf<CapturedFramePreview?>(null) }
+
+    // Keep previous decoded bitmap visible while the newest frame decodes -> zero flicker!
+    val cacheKey = if (latest != null) {
+        "${latest.frameId}_${latest.createdAt.ifBlank { latest.thumbnailUrl }}_thumb"
+    } else ""
+    var displayedBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var isLoadingThumb by remember { mutableStateOf(false) }
+
+    LaunchedEffect(cacheKey, latest?.thumbnailUrl) {
+        if (latest == null || latest.thumbnailUrl.isBlank()) {
+            displayedBitmap = null
+            isLoadingThumb = false
+            return@LaunchedEffect
+        }
+        val cached = getCachedFrameBitmap(cacheKey, false)
+        if (cached != null) {
+            displayedBitmap = cached
+            isLoadingThumb = false
+            return@LaunchedEffect
+        }
+        if (displayedBitmap == null) isLoadingThumb = true
+        val fetched = loadFrameBitmap(latest.thumbnailUrl, cacheKey, false)
+        if (fetched != null) {
+            displayedBitmap = fetched
+        }
+        isLoadingThumb = false
+    }
+
+    val accent = when {
+        isMapMode -> MonitorPalette.Amber
+        isLiveNow -> MonitorPalette.Emerald
+        else -> MonitorPalette.Cyan
+    }
+    val headerLabel = when {
+        isMapMode && isLiveNow -> "Capturing _map.md"
+        isMapMode -> "_map.md Captures"
+        isLiveNow -> "Capturing Part"
+        else -> "Latest Capture"
+    }
+    val subjectName = (latest?.mapFileName?.takeIf { it.isNotBlank() })
+        ?: if (isMapMode) detail.mapInfo.mapFileName.ifBlank { detail.activity.subjectFile }
+        else detail.partFileName.ifBlank { detail.activity.subjectFile }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
+        border = BorderStroke(1.dp, if (isLiveNow) accent.copy(alpha = 0.45f) else MonitorPalette.Border),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Compact Header Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                    Text(
+                        headerLabel,
+                        color = MonitorPalette.TextPrimary,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (latest != null && latest.pageIndex > 0) {
+                        CaptureMiniBadge("Pg ${latest.pageIndex}", accent)
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MonitorPalette.SurfaceInset)
+                        .border(1.dp, MonitorPalette.BorderBright, RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (isMapMode) onOpenMapCaptures() else onOpenCaptures()
+                        }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Text(
+                        if (countTotal > 0) "CoverFlow (${fmtInt(countTotal)})" else "CoverFlow",
+                        color = accent,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Icon(
+                        Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = accent,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+
+            // Live 16:9 Captured Image Preview Frame
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(176.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black)
+                    .border(1.dp, MonitorPalette.Border, RoundedCornerShape(10.dp))
+                    .clickable(enabled = latest != null) {
+                        latest?.let { lt ->
+                            lightboxFrame = CapturedFramePreview(
+                                frameId = lt.frameId,
+                                pageIndex = lt.pageIndex,
+                                topLine = lt.topLine,
+                                bottomLine = lt.bottomLine,
+                                createdAt = lt.createdAt,
+                                isMapFrame = lt.isMapFrame,
+                                thumbnailUrl = lt.thumbnailUrl,
+                                imageUrl = lt.imageUrl
+                            )
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                val bmp = displayedBitmap
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = "Live capture preview",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (isLoadingThumb || isLiveNow) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(16.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            color = accent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Text(
+                            if (subjectName.isNotBlank()) "Capturing $subjectName..." else "Waiting for first captured page...",
+                            color = MonitorPalette.TextSecondary,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else {
+                    Text(
+                        "Tap CoverFlow to browse captures",
+                        color = MonitorPalette.TextMuted,
+                        fontSize = 11.sp
+                    )
+                }
+
+                // Subtle top-left LIVE pill when actively capturing
+                if (isLiveNow && bmp != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(7.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            if (isMapMode) "● LIVE MAP" else "● LIVE",
+                            color = accent,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                // Bottom-left line range & filename badge
+                if (latest != null && bmp != null) {
+                    val rangeTxt = buildString {
+                        if (latest.topLine > 0 && latest.bottomLine >= latest.topLine) {
+                            append("Ln ${fmtInt(latest.topLine)}–${fmtInt(latest.bottomLine)}")
+                        } else if (latest.pageIndex > 0) {
+                            append("Pg ${latest.pageIndex}")
+                        }
+                        if (subjectName.isNotBlank()) {
+                            if (isNotEmpty()) append(" · ")
+                            append(subjectName)
+                        }
+                    }
+                    if (rangeTxt.isNotBlank()) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .padding(7.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(Color.Black.copy(alpha = 0.78f))
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                rangeTxt,
+                                color = MonitorPalette.TextPrimary,
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Minimal bottom-right HD zoom hint icon
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(7.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.72f))
+                            .padding(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ZoomIn,
+                            contentDescription = "Zoom full resolution",
+                            tint = MonitorPalette.Cyan,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    lightboxFrame?.let { target ->
+        CaptureZoomLightboxDialog(
+            frame = target,
+            getCachedFrameBitmap = getCachedFrameBitmap,
+            loadFrameBitmap = loadFrameBitmap,
+            onDismiss = { lightboxFrame = null }
+        )
+    }
+}
+
+/**
+ * Compact, calm single-row Capture Health strip for the Live tab.
+ * Expands into full Line # + Word-Wrap diagnostics on tap without cluttering the small viewport.
+ */
+@Composable
+fun CompactCaptureHealthStrip(
+    health: TextCaptureHealth,
+    capturedFramesCount: Int,
+    mapFramesCount: Int = 0
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val hasAnyCaptures = capturedFramesCount > 0 || mapFramesCount > 0
+    val effectiveStatus = if (health.status == "idle" && hasAnyCaptures) "ok" else health.status
+    val accent = textCaptureStatusColor(effectiveStatus)
+    val isAlert = effectiveStatus == "not_capturing" || effectiveStatus == "warning"
+
+    if (expanded) {
+        Box(modifier = Modifier.clickable { expanded = false }) {
+            TextCaptureHealthCard(
+                health = health,
+                capturedFramesCount = capturedFramesCount,
+                mapFramesCount = mapFramesCount,
+                onOpenCaptures = null,
+                onOpenMapCaptures = null
+            )
+        }
+        return
+    }
+
+    val titleTxt = when (effectiveStatus.lowercase()) {
+        "not_capturing" -> "Text not capturing"
+        "warning" -> "Capture warning"
+        "ok" -> if (capturedFramesCount == 0 && mapFramesCount > 0) "Map capture healthy" else "Capture healthy"
+        else -> "Capture standby"
+    }
+    val subtitleTxt = when {
+        isAlert && health.summary.isNotBlank() -> health.summary
+        health.gapCount > 0 -> "${health.gapCount} gap${if (health.gapCount == 1) "" else "s"} detected"
+        health.wrapPlaceStamp.isNotBlank() -> "Wrap ${health.wrapPlaceStamp} · 0 gaps"
+        mapFramesCount > 0 && capturedFramesCount == 0 -> "${fmtInt(mapFramesCount)} map pages · 0 gaps"
+        hasAnyCaptures -> "Line # & wrap OK · 0 gaps"
+        else -> "Waiting for frames"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (effectiveStatus == "not_capturing") MonitorPalette.CrimsonSurface.copy(alpha = 0.8f) else MonitorPalette.Surface)
+            .border(
+                1.dp,
+                if (isAlert) accent.copy(alpha = 0.7f) else MonitorPalette.Border,
+                RoundedCornerShape(12.dp)
+            )
+            .clickable { expanded = true }
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f).padding(end = 8.dp)
+        ) {
+            Icon(
+                imageVector = if (isAlert) Icons.Default.Warning else Icons.Default.CheckCircle,
+                contentDescription = null,
+                tint = accent,
+                modifier = Modifier.size(16.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Text(
+                    titleTxt,
+                    color = if (isAlert) accent else MonitorPalette.TextPrimary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    subtitleTxt,
+                    color = MonitorPalette.TextSecondary,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            val lineCol = if (health.lineTrackingOk) MonitorPalette.Emerald else MonitorPalette.Crimson
+            val wrapCol = if (health.wrapTrackingOk) MonitorPalette.Emerald else MonitorPalette.Crimson
+            CaptureMiniBadge("LN", lineCol)
+            CaptureMiniBadge("WR", wrapCol)
+        }
+    }
+}
+
+/**
+ * Live Text Capture Integrity Card shown on expanded health views,
  * tracking BOTH line-number continuity AND word-wrap text progression,
  * plus showing accurate `_map.md` + part capture counts.
  */
@@ -419,20 +806,24 @@ fun PageFlowCapturesScreen(
         if (!snapshot.isMapCaptures) snapshot.totalFramesCount else detail.capturedFramesCount
     )
 
+    val isLiveMapStream = snapshot.liveCapturing ||
+        (detail.mapInfo.liveCapturing && (state.captureTarget.isLiveAuto || state.captureTarget.source == "map"))
+    val isLiveFollowActive = state.captureTarget.isLiveAuto || isLiveMapStream
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
-        // 1. Target Context + Read-Only Source Switcher Bar
+        // 1. Sleek Single-Card Context + Non-Clipping Source Switcher
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(MonitorPalette.Surface)
                 .border(1.dp, MonitorPalette.Border, RoundedCornerShape(12.dp))
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 7.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
@@ -440,79 +831,87 @@ fun PageFlowCapturesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val isReadOnlyStatic = !state.captureTarget.isLiveAuto || snapshot.readOnlyBrowse
-                        val dotCol = when {
-                            isReadOnlyStatic -> MonitorPalette.Sky
-                            state.capturesPollingActive -> MonitorPalette.Emerald
-                            else -> MonitorPalette.Amber
-                        }
-                        Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotCol))
-                        Text(
-                            when {
-                                isReadOnlyStatic -> "READ-ONLY BROWSE"
-                                state.capturesPollingActive -> "LIVE POLL (5s)"
-                                else -> "POLL PAUSED"
-                            },
-                            color = dotCol,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        if (snapshot.isMapCaptures) {
-                            CaptureMiniBadge("_MAP.MD", MonitorPalette.Amber)
-                        }
-                        if (state.capturesLastSyncLabel.isNotBlank()) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val dotCol = when {
+                        isLiveMapStream && state.capturesPollingActive -> MonitorPalette.Amber
+                        isLiveFollowActive && state.capturesPollingActive -> MonitorPalette.Emerald
+                        isLiveFollowActive -> MonitorPalette.Amber
+                        else -> MonitorPalette.Sky
+                    }
+                    Box(modifier = Modifier.size(7.dp).clip(CircleShape).background(dotCol))
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
                             Text(
-                                "· ${state.capturesLastSyncLabel}",
-                                color = MonitorPalette.TextMuted,
-                                fontSize = 9.sp,
+                                when {
+                                    isLiveMapStream && state.capturesPollingActive -> "LIVE _MAP.MD"
+                                    isLiveFollowActive && state.capturesPollingActive -> "LIVE"
+                                    isLiveFollowActive -> "PAUSED"
+                                    else -> "BROWSE"
+                                },
+                                color = dotCol,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
                                 fontFamily = FontFamily.Monospace
                             )
-                        }
-                    }
-                    Text(
-                        buildString {
-                            val subj = state.captureTarget.label.ifBlank {
-                                snapshot.partFileName.ifBlank { detail.partFileName.ifBlank { detail.projectName } }
-                            }
-                            if (subj.isNotBlank()) append(subj)
                             if (snapshot.totalFramesCount > 0) {
-                                if (isNotEmpty()) append(" · ")
-                                append("${fmtInt(snapshot.totalFramesCount)} captures")
+                                Text(
+                                    "· ${fmtInt(snapshot.totalFramesCount)} pg",
+                                    color = MonitorPalette.TextSecondary,
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
                             }
-                        }.ifBlank { "Select a session, _map.md, or part to browse captures" },
-                        color = MonitorPalette.TextPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            if (state.capturesLastSyncLabel.isNotBlank()) {
+                                Text(
+                                    "· ${state.capturesLastSyncLabel}",
+                                    color = MonitorPalette.TextMuted,
+                                    fontSize = 9.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                        val subj = state.captureTarget.label.ifBlank {
+                            snapshot.partFileName.ifBlank {
+                                if (isLiveMapStream) effMapName.ifBlank { "${detail.projectName}_map.md" }
+                                else detail.partFileName.ifBlank { detail.projectName }
+                            }
+                        }
+                        Text(
+                            subj.ifBlank { "Select a source below" },
+                            color = MonitorPalette.TextPrimary,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (state.captureTarget.isLiveAuto) {
-                        IconButton(onClick = onTogglePollPaused, modifier = Modifier.size(30.dp)) {
+                    if (isLiveFollowActive) {
+                        IconButton(onClick = onTogglePollPaused, modifier = Modifier.size(28.dp)) {
                             Icon(
                                 imageVector = if (state.capturesPollPaused) Icons.Default.PlayArrow else Icons.Default.Pause,
                                 contentDescription = if (state.capturesPollPaused) "Resume Polling" else "Pause Polling",
-                                tint = if (state.capturesPollPaused) MonitorPalette.Emerald else MonitorPalette.Amber,
-                                modifier = Modifier.size(17.dp)
+                                tint = if (state.capturesPollPaused) MonitorPalette.Emerald else MonitorPalette.TextSecondary,
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
-                    IconButton(onClick = onRefreshNow, modifier = Modifier.size(30.dp)) {
+                    IconButton(onClick = onRefreshNow, modifier = Modifier.size(28.dp)) {
                         if (state.isLoadingCaptures) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
+                                modifier = Modifier.size(13.dp),
                                 strokeWidth = 2.dp,
                                 color = MonitorPalette.Cyan
                             )
@@ -521,14 +920,14 @@ fun PageFlowCapturesScreen(
                                 imageVector = Icons.Default.Refresh,
                                 contentDescription = "Refresh Captures",
                                 tint = MonitorPalette.Cyan,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(16.dp)
                             )
                         }
                     }
                 }
             }
 
-            // Quick Read-Only Target Chips: Follow Live | _map.md (N) | Part (M) | Browse Projects
+            // Concise, non-clipping Source Selector Chips
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -536,17 +935,17 @@ fun PageFlowCapturesScreen(
                 item(key = "chip_live") {
                     val active = state.captureTarget.isLiveAuto
                     SourceQuickChip(
-                        label = if (active) "● Live" else "↺ Follow Live",
+                        label = if (active) "Live" else "↺ Live",
                         selected = active,
                         accent = MonitorPalette.Emerald,
                         onClick = onFollowLiveCaptures
                     )
                 }
-                if (effBundleId.isNotBlank() || mapCountBadge > 0) {
+                if (effBundleId.isNotBlank() || mapCountBadge > 0 || isLiveMapStream) {
                     item(key = "chip_map") {
                         val active = snapshot.isMapCaptures && state.captureTarget.source == "map"
                         SourceQuickChip(
-                            label = if (mapCountBadge > 0) "_map.md (${fmtInt(mapCountBadge)})" else "_map.md",
+                            label = if (mapCountBadge > 0) "_map (${fmtInt(mapCountBadge)})" else "_map.md",
                             selected = active,
                             accent = MonitorPalette.Amber,
                             icon = Icons.Default.Map,
@@ -565,7 +964,7 @@ fun PageFlowCapturesScreen(
                         val active = !snapshot.isMapCaptures && state.captureTarget.source == "part" && state.captureTarget.projectId == detail.projectId
                         SourceQuickChip(
                             label = buildString {
-                                append(detail.partLabel.ifBlank { "Part" })
+                                append("Pt ${detail.partNumber}")
                                 if (partCountBadge > 0) append(" (${fmtInt(partCountBadge)})")
                             },
                             selected = active,
@@ -584,7 +983,7 @@ fun PageFlowCapturesScreen(
                 }
                 item(key = "chip_projects") {
                     SourceQuickChip(
-                        label = "Projects & Files ▾",
+                        label = "Files",
                         selected = false,
                         accent = MonitorPalette.Violet,
                         icon = Icons.Default.FolderOpen,
@@ -695,10 +1094,10 @@ fun PageFlowCapturesScreen(
             }
         }
 
-        // 2. Slim Collapsible Capture Health Strip (auto-expands if warning / not_capturing)
+        // 2. Slim Alert Strip — ONLY shown when there is an actual warning/error (maximizes CoverFlow image space!)
         val healthAlert = health.status == "not_capturing" || health.status == "warning"
-        if (healthAlert || expandHealthDetails) {
-            Box(modifier = Modifier.clickable { expandHealthDetails = !expandHealthDetails }) {
+        if (expandHealthDetails) {
+            Box(modifier = Modifier.clickable { expandHealthDetails = false }) {
                 TextCaptureHealthCard(
                     health = health,
                     capturedFramesCount = snapshot.totalFramesCount,
@@ -706,14 +1105,23 @@ fun PageFlowCapturesScreen(
                     onOpenCaptures = null
                 )
             }
-        } else {
-            val hAccent = textCaptureStatusColor(if (snapshot.totalFramesCount > 0 && health.status == "idle") "ok" else health.status)
+        } else if (healthAlert) {
+            val hAccent = textCaptureStatusColor(health.status)
+            val stripBg = if (health.status == "not_capturing") {
+                MonitorPalette.CrimsonSurface.copy(alpha = 0.85f)
+            } else {
+                MonitorPalette.Surface
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(9.dp))
-                    .background(MonitorPalette.Surface)
-                    .border(1.dp, hAccent.copy(alpha = 0.35f), RoundedCornerShape(9.dp))
+                    .background(stripBg)
+                    .border(
+                        1.dp,
+                        if (health.status == "not_capturing") MonitorPalette.Crimson else hAccent.copy(alpha = 0.5f),
+                        RoundedCornerShape(9.dp)
+                    )
                     .clickable { expandHealthDetails = true }
                     .padding(horizontal = 10.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -725,28 +1133,23 @@ fun PageFlowCapturesScreen(
                     modifier = Modifier.weight(1f)
                 ) {
                     Icon(
-                        Icons.Default.CheckCircle,
+                        imageVector = Icons.Default.Warning,
                         contentDescription = null,
                         tint = hAccent,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
-                        health.summary.takeIf { it.isNotBlank() && !(snapshot.totalFramesCount > 0 && it.contains("No image captures", ignoreCase = true)) }
-                            ?: if (snapshot.totalFramesCount > 0) {
-                                "${if (snapshot.isMapCaptures) "_map.md" else "Part"} · ${fmtInt(snapshot.totalFramesCount)} captures ready · 0 gaps"
-                            } else {
-                                "Standby · Select _map.md or a part above"
-                            },
-                        color = MonitorPalette.TextSecondary,
+                        health.summary.ifBlank { "Capture issue detected" },
+                        color = MonitorPalette.TextPrimary,
                         fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
                 Text(
                     "Details",
-                    color = MonitorPalette.Cyan,
+                    color = hAccent,
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     fontFamily = FontFamily.Monospace
@@ -794,10 +1197,17 @@ fun PageFlowCapturesScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (state.isLoadingCaptures) {
-                        CircularProgressIndicator(color = MonitorPalette.Cyan, strokeWidth = 2.5.dp)
+                    if (state.isLoadingCaptures || isLiveMapStream) {
+                        CircularProgressIndicator(
+                            color = if (isLiveMapStream) MonitorPalette.Amber else MonitorPalette.Cyan,
+                            strokeWidth = 2.5.dp
+                        )
                         Text(
-                            "Loading thumbnail captures...",
+                            if (isLiveMapStream) {
+                                "Capturing ${effMapName.ifBlank { "_map.md" }} — waiting for Page 1..."
+                            } else {
+                                "Loading thumbnail captures..."
+                            },
                             color = MonitorPalette.TextSecondary,
                             fontSize = 12.sp,
                             fontFamily = FontFamily.Monospace
@@ -848,17 +1258,22 @@ fun PageFlowCapturesScreen(
             val pagerState = rememberPagerState(initialPage = initialFocus, pageCount = { frames.size })
 
             // Sync CoverFlow center whenever a new window/target/Mini-Map jump arrives
+            // (Preserves live auto-follow at index 0 without yanking user when inspecting older pages!)
+            var lastAutoFollowTargetKey by remember { mutableStateOf("") }
             LaunchedEffect(
                 state.captureFocusNonce,
                 snapshot.windowOffset,
                 snapshot.projectId,
                 snapshot.bundleId,
-                snapshot.source,
-                frames.size
+                snapshot.source
             ) {
-                val targetPage = snapshot.focusIndexInWindow.coerceIn(0, frames.lastIndex)
-                if (pagerState.currentPage != targetPage) {
-                    pagerState.scrollToPage(targetPage)
+                val targetKey = "${state.captureFocusNonce}|${snapshot.windowOffset}|${snapshot.projectId}|${snapshot.bundleId}|${snapshot.source}"
+                if (targetKey != lastAutoFollowTargetKey) {
+                    lastAutoFollowTargetKey = targetKey
+                    val targetPage = snapshot.focusIndexInWindow.coerceIn(0, frames.lastIndex)
+                    if (pagerState.currentPage != targetPage) {
+                        pagerState.scrollToPage(targetPage)
+                    }
                 }
             }
 
@@ -869,54 +1284,91 @@ fun PageFlowCapturesScreen(
             val density = LocalDensity.current.density
 
             // Authentic 3D CoverFlow Pager — THUMBNAILS ONLY
-            // Ordered newest-first (index 0 = most recent, index N-1 = oldest):
-            //   • Fling RIGHT (finger left -> right) scrolls toward index 0 (MOST RECENT captures)
-            //   • Fling LEFT  (finger right -> left) scrolls toward index N-1 (PREVIOUS / older captures)
-            HorizontalPager(
-                state = pagerState,
-                contentPadding = PaddingValues(horizontal = 42.dp),
-                pageSpacing = (-6).dp,
-                beyondViewportPageCount = 2,
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-            ) { page ->
-                val frame = frames[page]
-                val isCentered = (page == pagerState.currentPage)
-                val isNearby = abs(page - pagerState.currentPage) <= 3
-                val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
-                    .coerceIn(-1.5f, 1.5f)
-                val absOffset = abs(pageOffset).coerceIn(0f, 1f)
-                val scale = 0.79f + (1f - absOffset) * 0.21f
+            ) {
+                HorizontalPager(
+                    state = pagerState,
+                    contentPadding = PaddingValues(horizontal = 32.dp),
+                    pageSpacing = (-6).dp,
+                    beyondViewportPageCount = 2,
+                    modifier = Modifier.fillMaxSize()
+                ) { page ->
+                    val frame = frames[page]
+                    val isCentered = (page == pagerState.currentPage)
+                    val isNearby = abs(page - pagerState.currentPage) <= 3
+                    val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction)
+                        .coerceIn(-1.5f, 1.5f)
+                    val absOffset = abs(pageOffset).coerceIn(0f, 1f)
+                    val scale = 0.80f + (1f - absOffset) * 0.20f
 
-                CoverFlowThumbnailCard(
-                    frame = frame,
-                    isCentered = isCentered,
-                    isLatest = (frame.newestIndex == 0),
-                    shouldLoadThumb = isNearby,
-                    getCachedFrameBitmap = getCachedFrameBitmap,
-                    loadFrameBitmap = loadFrameBitmap,
-                    onClickCard = {
-                        if (isCentered) {
-                            // Touching the CENTER thumbnail opens the single-frame High-Res Zoom view!
-                            lightboxFrame = frame
-                        } else {
-                            // Touching a side/flanking thumbnail centers it smoothly in the CoverFlow
-                            scope.launch { pagerState.animateScrollToPage(page) }
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .zIndex(if (isCentered) 10f else (5f - absOffset * 3f))
-                        .graphicsLayer {
-                            scaleX = scale
-                            scaleY = scale
-                            rotationY = pageOffset * -28f
-                            cameraDistance = 12f * density
-                            alpha = 0.52f + (1f - absOffset) * 0.48f
-                            translationX = pageOffset * -14f
-                        }
-                )
+                    CoverFlowThumbnailCard(
+                        frame = frame,
+                        isCentered = isCentered,
+                        isLatest = (frame.newestIndex == 0),
+                        shouldLoadThumb = isNearby,
+                        getCachedFrameBitmap = getCachedFrameBitmap,
+                        loadFrameBitmap = loadFrameBitmap,
+                        onClickCard = {
+                            if (isCentered) {
+                                lightboxFrame = frame
+                            } else {
+                                scope.launch { pagerState.animateScrollToPage(page) }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (isCentered) 10f else (5f - absOffset * 3f))
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                rotationY = pageOffset * -26f
+                                cameraDistance = 12f * density
+                                alpha = 0.52f + (1f - absOffset) * 0.48f
+                                translationX = pageOffset * -12f
+                            }
+                    )
+                }
+
+                // Floating "↑ Latest Pg N" jump pill if user scrolled back while live captures arrive
+                if (isLiveFollowActive && currentGlobalNewestIdx > 0 && frames.isNotEmpty()) {
+                    val newestPg = frames.first().pageIndex
+                    val pillAccent = if (isLiveMapStream) MonitorPalette.Amber else MonitorPalette.Emerald
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.Black.copy(alpha = 0.84f))
+                            .border(1.dp, pillAccent, RoundedCornerShape(16.dp))
+                            .clickable {
+                                if (snapshot.windowOffset == 0) {
+                                    scope.launch { pagerState.animateScrollToPage(0) }
+                                } else {
+                                    onJumpMiniMapIndex(0)
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.ArrowUpward,
+                            contentDescription = "Jump to latest",
+                            tint = pillAccent,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            if (newestPg > 0) "Latest Pg $newestPg" else "Jump to Latest",
+                            color = pillAccent,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
             }
 
             // Directional CoverFlow hint + compact controls
@@ -1103,7 +1555,7 @@ private fun CoverFlowThumbnailCard(
     onClickCard: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val cacheKey = "${frame.frameId}_thumb"
+    val cacheKey = "${frame.frameId}_${frame.createdAt.ifBlank { frame.thumbnailUrl }}_thumb"
     var bitmap by remember(cacheKey) { mutableStateOf(getCachedFrameBitmap(cacheKey, false)) }
     var loading by remember(cacheKey) { mutableStateOf(false) }
 
@@ -1305,7 +1757,7 @@ private fun CoverFlowThumbnailCard(
                 }
             }
 
-            // Compact Footer: Issue / Text Anchor / Directional Swipe Legend
+            // Compact Footer: ONLY shown when there is an issue or text anchor (maximizes image area!)
             if (frame.textCaptureIssue.isNotBlank()) {
                 Box(
                     modifier = Modifier
@@ -1330,15 +1782,6 @@ private fun CoverFlowThumbnailCard(
                     "TOP: ${frame.textPreviewTop}",
                     color = MonitorPalette.Cyan,
                     fontSize = 9.5.sp,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            } else {
-                Text(
-                    if (isCentered) "← Fling left: older · Fling right: newest →" else frame.frameId,
-                    color = MonitorPalette.TextMuted,
-                    fontSize = 9.sp,
                     fontFamily = FontFamily.Monospace,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -1418,8 +1861,8 @@ private fun CapturesMiniMapStrip(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(26.dp)
-                .clip(RoundedCornerShape(7.dp))
+                .height(22.dp)
+                .clip(RoundedCornerShape(6.dp))
                 .background(MonitorPalette.SurfaceInset)
                 .border(1.dp, MonitorPalette.BorderBright, RoundedCornerShape(7.dp))
                 .onSizeChanged { stripWidthPx = it.width.toFloat().coerceAtLeast(1f) }
@@ -1542,17 +1985,18 @@ private fun CapturesMiniMapStrip(
  *     to the CoverFlow with that exact thumbnail centered.
  */
 @Composable
-private fun CaptureZoomLightboxDialog(
+internal fun CaptureZoomLightboxDialog(
     frame: CapturedFramePreview,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     onDismiss: () -> Unit
 ) {
-    val fullKey = "${frame.frameId}_full"
+    val fullKey = "${frame.frameId}_${frame.createdAt.ifBlank { frame.imageUrl }}_full"
+    val thumbFallbackKey = "${frame.frameId}_${frame.createdAt.ifBlank { frame.thumbnailUrl }}_thumb"
     var bitmap by remember(fullKey) {
         mutableStateOf(
             getCachedFrameBitmap(fullKey, true)
-                ?: getCachedFrameBitmap("${frame.frameId}_thumb", false)
+                ?: getCachedFrameBitmap(thumbFallbackKey, false)
         )
     }
     var loadingFull by remember(fullKey) { mutableStateOf(false) }

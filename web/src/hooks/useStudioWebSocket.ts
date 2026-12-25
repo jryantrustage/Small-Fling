@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import type { Dispatch, MutableRefObject, SetStateAction } from 'react';
 import type {
   AlignmentData,
+  BundleMapSummary,
   CodescanIndexEntry,
   CodescanIndexSummary,
   DesktopVerificationInfo,
@@ -98,6 +99,15 @@ export interface UseStudioWebSocketParams {
   setDevicePinInput: Dispatch<SetStateAction<string>>;
   setManualPinFeedback: Dispatch<SetStateAction<{ success: boolean; message: string; timestamp: number } | null>>;
   setLiveAnalyzerScores: Dispatch<SetStateAction<OcrAndCorrectionScores | null>>;
+  setBundleMapSummaries?: Dispatch<SetStateAction<Record<string, BundleMapSummary>>>;
+  onMapFrameCaptured?: (payload: {
+    bundleId: string;
+    bundleName: string;
+    mapFileName: string;
+    frame: FrameData;
+    mapFramesCaptured: number;
+    eofLines: number;
+  }) => void;
   onLiveStreamActivity?: () => void;
 }
 
@@ -254,6 +264,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               }
               if (p.activeProjectRef.current?.id === msg.project.id || msg.project.is_active) {
                 p.setActiveProject(msg.project);
+                if (msg.project.bundle_id) p.autoExpandBundleOnce(msg.project.bundle_id);
               }
             } else {
               const isDifferentProject = msg.type === 'project_switched' || (msg.project?.id && msg.project.id !== p.activeProjectRef.current?.id);
@@ -262,6 +273,7 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
                 p.setProjects(msg.projects.filter((item: any) => item && !p.deletedProjectIdsRef.current.has(item.id)));
               }
               p.setActiveProject(msg.project || null);
+              if (msg.project?.bundle_id) p.autoExpandBundleOnce(msg.project.bundle_id);
               if (msg.telemetry) p.setTelemetry((prev) => ({ ...prev, ...msg.telemetry }));
               if (msg.multipart_state) p.setMultipartState((prev) => ({ ...prev, ...msg.multipart_state }));
               if (isDifferentProject) {
@@ -270,6 +282,55 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
               }
               p.fetchData();
             }
+          } else if (msg.type === 'map_frame_captured' && msg.frame?.frame_id) {
+            p.onLiveStreamActivity?.();
+            const mBid = String(msg.bundle_id || '').trim();
+            const mBname = String(msg.bundle_name || '').trim();
+            const mFn = String(msg.map_file_name || '').trim();
+            const mCount = Number(msg.map_frames_captured || 0);
+            const mEof = Number(msg.map_eof_total_lines || 0);
+            const mf = msg.frame as FrameData;
+            if (mBid) p.autoExpandBundleOnce(mBid);
+            if (p.setBundleMapSummaries && mBid) {
+              p.setBundleMapSummaries((prev) => ({
+                ...prev,
+                [mBid]: {
+                  ...(prev[mBid] || { bundle_id: mBid, bundle_name: mBname || mBid, map_file_name: mFn }),
+                  bundle_id: mBid,
+                  bundle_name: mBname || prev[mBid]?.bundle_name || mBid,
+                  map_file_name: mFn || prev[mBid]?.map_file_name || '',
+                  map_frames_captured: Math.max(mCount, Number(prev[mBid]?.map_frames_captured || 0)),
+                  map_eof_total_lines: mEof || prev[mBid]?.map_eof_total_lines,
+                  live_capturing: true,
+                  has_map_frames: true,
+                },
+              }));
+            }
+            if (mf.top_line > 0 || mf.bottom_line > 0) {
+              p.setAlignmentData((prev) => ({
+                ...prev,
+                file_name: mFn || prev.file_name,
+                first_line_number: mf.top_line > 0 ? mf.top_line : prev.first_line_number,
+                last_line_number: mf.bottom_line > 0 ? mf.bottom_line : prev.last_line_number,
+              }));
+              p.setTelemetry((prev) => ({
+                ...prev,
+                current_top_line: mf.top_line > 0 ? mf.top_line : prev.current_top_line,
+                current_bottom_line: mf.bottom_line > 0 ? mf.bottom_line : prev.current_bottom_line,
+                current_page: mf.page_index || prev.current_page,
+              }));
+            }
+            p.onMapFrameCaptured?.({
+              bundleId: mBid,
+              bundleName: mBname,
+              mapFileName: mFn,
+              frame: { ...mf, is_map_frame: true },
+              mapFramesCaptured: mCount,
+              eofLines: mEof,
+            });
+            try {
+              window.dispatchEvent(new CustomEvent('small-fling:map-frame-captured', { detail: msg }));
+            } catch {}
           } else if (msg.type === 'document_updated') {
             const docObj = msg.data || msg.document;
             if (docObj) {
@@ -515,6 +576,9 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             if (msg.project) {
               if (msg.project.id) p.deletedProjectIdsRef.current.delete(msg.project.id);
               p.setActiveProject(msg.project);
+              if (msg.project.bundle_id) p.autoExpandBundleOnce(msg.project.bundle_id);
+            } else if (msg.multipart_state?.bundle_id) {
+              p.autoExpandBundleOnce(msg.multipart_state.bundle_id);
             }
             if (msg.type === 'multipart_transition_completed' || msg.type === 'multipart_bundle_completed') {
               p.setStreamKey(Date.now());

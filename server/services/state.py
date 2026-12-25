@@ -1364,10 +1364,12 @@ def reset_multipart_and_codescan_state(
         "auto_chain_enabled": keep_auto_chain,
         "is_multipart": False,
         "bundle_id": None,
+        "bundle_name": "",
         "folder_name": "",
         "base_folder_name": "",
         "category_folder": "",
         "base_prefix": "",
+        "provisional_project_id": None,
         "map_file_name": "",
         "map_file": None,
         "map_files": [],
@@ -1402,6 +1404,9 @@ def reset_multipart_and_codescan_state(
 
     for tel_key in (
         "codescan_hierarchy",
+        "codescan_index",
+        "codescan_index_summary",
+        "codescan_index_project_id",
         "active_codescan_file",
         "part_header_metadata",
         "ocr_steering_guide",
@@ -5634,6 +5639,7 @@ async def activate_or_create_bundle_part_project(
     stack_part_number: Optional[int] = None,
     stack_total_parts: Optional[int] = None,
     category_folder: Optional[str] = None,
+    protected_project_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Activates (or creates and activates) the SQLite project row for a specific markdown part
@@ -5796,6 +5802,7 @@ async def activate_or_create_bundle_part_project(
     # 2. Look for an existing project in the same bundle:
     #    Match exact part_file_name FIRST (so sibling tech-stack folders like typescript-frontend_part1.md
     #    and shared-config_part1.md NEVER collide!), then fallback to part_number when tech_stack matches.
+    protected_pids_set = {str(x) for x in (protected_project_ids or []) if x}
     target_proj = None
     eff_fn_low = eff_file_name.strip().lower()
     for p in all_projs:
@@ -5844,6 +5851,7 @@ async def activate_or_create_bundle_part_project(
         db.append_project_filename(target_pid, eff_file_name)
     elif (
         active_pid
+        and str(active_pid) not in protected_pids_set
         and active_lines == 0
         and active_frames == 0
         and not active_proj.get("bundle_id")
@@ -5917,6 +5925,7 @@ async def activate_or_create_bundle_part_project(
 
     multipart_bundle_state["is_multipart"] = bool(eff_total_parts > 1)
     multipart_bundle_state["bundle_id"] = eff_bundle_id
+    multipart_bundle_state["bundle_name"] = eff_bundle_name
     multipart_bundle_state["base_prefix"] = eff_bundle_name
     multipart_bundle_state["current_part"] = target_part
     multipart_bundle_state["total_parts"] = eff_total_parts
@@ -5964,6 +5973,7 @@ async def activate_or_create_bundle_part_project(
 
     return {
         "status": "success",
+        "project_id": target_pid or (switched_proj or {}).get("id"),
         "project": switched_proj,
         "projects": updated_projects,
         "frames": frames_list,

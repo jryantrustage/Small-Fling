@@ -4464,6 +4464,7 @@ async def predetermine_bundle_from_folder_screenshot(
     reopen_current_file: Optional[bool] = None,
     inspect_part_contents: bool = True,
     strict_new_project: bool = False,
+    protected_project_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     [Bundle Detect] Phase wrapper that sets `state.bundle_detect_running = True` so passive
@@ -4484,6 +4485,7 @@ async def predetermine_bundle_from_folder_screenshot(
             reopen_current_file=reopen_current_file,
             inspect_part_contents=inspect_part_contents,
             strict_new_project=strict_new_project,
+            protected_project_ids=protected_project_ids,
         )
     finally:
         state.bundle_detect_running = prev_running
@@ -4499,6 +4501,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
     reopen_current_file: Optional[bool] = None,
     inspect_part_contents: bool = True,
     strict_new_project: bool = False,
+    protected_project_ids: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     [Bundle & Map Detect] Phase:
@@ -4820,6 +4823,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
         state.multipart_bundle_state.update({
             "is_multipart": is_multi_bundle,
             "bundle_id": bundle_id,
+            "bundle_name": eff_prefix,
             "base_prefix": eff_prefix,
             "folder_name": folder_scan.get("folder_name") or eff_prefix,
             "map_file_name": discovered_map_file_name,
@@ -4922,6 +4926,7 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
         state.multipart_bundle_state.update({
             "is_multipart": is_multi_final,
             "bundle_id": bundle_id,
+            "bundle_name": eff_prefix,
             "base_prefix": eff_prefix,
             "folder_name": folder_scan.get("folder_name") or eff_prefix,
             "map_file_name": discovered_map_file_name,
@@ -4942,12 +4947,14 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             ),
         })
 
-        # Activate the target uncompleted part project in SQLite and persist known folder metadata.
-        # When a `_map.md` file was discovered AND we're about to run Node 0b (`reopen_editor=False`)
-        # for a new or different bundle (`strict_new_project=True` or `not active_matches_bundle`),
-        # defer SQLite project creation until Node 0b parses the authoritative `_map.md` JSON!
-        defer_db_to_map_json = bool((strict_new_project or not active_matches_bundle) and discovered_map_file and not reopen_editor)
-        if not defer_db_to_map_json:
+        # Immediately create/activate the newly detected bundle project in SQLite right after folder
+        # detection so the Web UI Projects sidebar, Capture Workspace, and Pixel 10 Monitor display
+        # the active project & live captured `_map.md` images throughout G1 (instead of showing
+        # `PROJECTS (0)` / `No projects yet` during a 500-page map scan!).
+        # Existing unrelated projects are protected via `protected_project_ids` and bundle matching;
+        # Node 0b will update this project in-place once `_map.md` JSON finishes parsing.
+        has_concrete_bundle = bool(str(eff_prefix or "").strip() and str(eff_prefix or "").strip().lower() != "bundle")
+        if has_concrete_bundle:
             try:
                 act_res = await state.activate_or_create_bundle_part_project(
                     part_number=part_to_open,
@@ -4959,9 +4966,12 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
                     tech_stack_folder=str(target_entry.get("tech_stack_folder") or "") or None,
                     stack_part_number=int(target_entry.get("stack_part_number") or 0) or None,
                     stack_total_parts=int(target_entry.get("stack_total_parts") or 0) or None,
+                    protected_project_ids=protected_project_ids,
                 )
                 act_pid = (act_res or {}).get("project_id") or ((act_res or {}).get("project") or {}).get("id") or state.get_current_project_id()
                 if act_pid:
+                    if discovered_map_file and not reopen_editor:
+                        state.multipart_bundle_state["provisional_project_id"] = str(act_pid)
                     db.update_project_part_header_details(act_pid, target_entry, update_target_lines=True)
                 exp_md_ln = int(target_entry.get("expected_markdown_lines") or target_entry.get("declared_lines") or 0)
                 if exp_md_ln > 0:
@@ -5007,6 +5017,45 @@ async def _predetermine_bundle_from_folder_screenshot_impl(
             "bundle_prefix": eff_prefix,
         })
         state.sync_multipart_state_from_alignment(prefer_active_project=True)
+    elif discovered_map_file_name:
+        # Map-only folder visibility (e.g. only `<Bundle>_map.md` was visible above the fold before Node 0b):
+        # still create & activate the bundle project immediately so the UI shows the project and live map images!
+        map_stem = re.sub(r"\.(?:md|markdown|txt)$", "", discovered_map_file_name, flags=re.IGNORECASE)
+        map_stem = re.sub(r"[_\-\s]+map$", "", map_stem, flags=re.IGNORECASE).strip(" _-.")
+        eff_prefix = str(base_prefix or map_stem or folder_scan.get("folder_name") or "").strip()
+        if eff_prefix and eff_prefix.lower() != "bundle":
+            clean_bundle_slug = re.sub(r"[^a-z0-9]+", "_", eff_prefix.lower()).strip("_") or "bundle"
+            bundle_id = f"bundle_{clean_bundle_slug}"
+            base_prefix = eff_prefix
+            init_fn = f"{eff_prefix}.md"
+            state.multipart_bundle_state.update({
+                "is_multipart": False,
+                "bundle_id": bundle_id,
+                "bundle_name": eff_prefix,
+                "base_prefix": eff_prefix,
+                "folder_name": folder_scan.get("folder_name") or eff_prefix,
+                "map_file_name": discovered_map_file_name,
+                "map_file": discovered_map_file,
+                "map_files": discovered_map_files,
+                "current_part": 1,
+                "total_parts": 1,
+                "active_file_name": init_fn,
+            })
+            try:
+                act_res = await state.activate_or_create_bundle_part_project(
+                    part_number=1,
+                    file_name=init_fn,
+                    bundle_id=bundle_id,
+                    bundle_name=eff_prefix,
+                    total_parts=1,
+                    broadcast=True,
+                    protected_project_ids=protected_project_ids,
+                )
+                act_pid = (act_res or {}).get("project_id") or ((act_res or {}).get("project") or {}).get("id")
+                if act_pid:
+                    state.multipart_bundle_state["provisional_project_id"] = str(act_pid)
+            except Exception as map_only_err:
+                print(f"[predetermine_bundle_from_folder_screenshot] map-only project init warning: {map_only_err}")
 
     return {
         "status": "success" if (predetermined_parts or discovered_map_files) else "single_file",

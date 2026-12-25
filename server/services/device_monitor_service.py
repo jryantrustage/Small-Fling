@@ -401,14 +401,19 @@ def _collect_part_codescan_index(
 ) -> List[Dict[str, Any]]:
     """Returns the authoritative `_map.md` codescan_index list for the active part."""
     # Prioritize the active project's persisted codescan_index so stale telemetry from another
-    # project never overrides the active project's `_map.md` file list.
-    for candidate in (
-        proj.get("codescan_index"),
-        tel.get("codescan_index"),
-        state.orchestration_state.get("codescan_index"),
-    ):
-        if isinstance(candidate, list) and candidate:
-            return candidate
+    # or deleted project never overrides the active project's `_map.md` file list.
+    if isinstance(proj.get("codescan_index"), list) and proj["codescan_index"]:
+        return proj["codescan_index"]
+    proj_id = str(proj.get("id") or "").strip()
+    tel_pid = str(tel.get("codescan_index_project_id") or "").strip()
+    orch_pid = str(state.orchestration_state.get("codescan_index_project_id") or "").strip()
+    # Only trust telemetry/orchestration fallback when a matching active project exists
+    # (never leak a deleted/unrelated project's codescan_index into a fresh G1 scan!).
+    if proj_id:
+        if (not tel_pid or tel_pid == proj_id) and isinstance(tel.get("codescan_index"), list) and tel["codescan_index"]:
+            return tel["codescan_index"]
+        if (not orch_pid or orch_pid == proj_id) and isinstance(state.orchestration_state.get("codescan_index"), list) and state.orchestration_state["codescan_index"]:
+            return state.orchestration_state["codescan_index"]
     # Fallback to bundle_map_schema / bundle_map_summary matching this part number or filename
     part_num = int(proj.get("part_number") or mp.get("current_part") or 1)
     part_fn = str(proj.get("part_file_name") or proj.get("name") or "").strip().lower()
@@ -1326,12 +1331,19 @@ def assess_text_capture_health(
         else:
             line_frames_seen += 1
             # 1) Missing / unreadable gutter lines on a non-wrap frame
+            # Note: raw disk-only map stubs (`disk_stub_no_meta=True`) don't have parsed gutter
+            # metadata in their filename; don't falsely treat them as blank/obstructed screens!
             if top_l <= 0 and bot_l <= 0:
-                frame_state = "not_capturing"
-                issue_code = "missing_gutter_line"
-                issue_msg = f"No gutter line numbers detected on Pg {pg or idx + 1} (blank/obstructed screen)"
-                empty_text_count += 1
-                line_issues_recent += 1
+                if bool(f.get("is_map_frame") and f.get("disk_stub_no_meta")):
+                    frame_state = "ok"
+                    issue_code = "none"
+                    issue_msg = ""
+                else:
+                    frame_state = "not_capturing"
+                    issue_code = "missing_gutter_line"
+                    issue_msg = f"No gutter line numbers detected on Pg {pg or idx + 1} (blank/obstructed screen)"
+                    empty_text_count += 1
+                    line_issues_recent += 1
             else:
                 # 2) Post-OCR frame with 0 extracted lines
                 ocr_already_ran = (
@@ -1682,16 +1694,34 @@ def evaluate_data_driven_progress(
     pid = str(proj.get("id") or state.get_current_project_id() or "")
     mp = state.multipart_bundle_state or {}
     part_hdr = tel.get("part_header_metadata") or state.orchestration_state.get("part_header_metadata") or {}
+    bms_early = mp.get("bundle_map_summary") if isinstance(mp.get("bundle_map_summary"), dict) else {}
+    pms_early = dag_nodes.get("part_metadata_scan") or {}
+    raw_map_stem = re.sub(
+        r"(?:[_\-\s]+map)?\.(?:md|markdown|txt)$",
+        "",
+        str(pms_early.get("map_file_name") or mp.get("map_file_name") or bms_early.get("map_file_name") or "").strip(),
+        flags=re.IGNORECASE,
+    ).strip(" _-.")
     project_name = str(
         proj.get("bundle_name")
         or part_hdr.get("bundle_name")
         or mp.get("bundle_name")
+        or mp.get("base_prefix")
+        or bms_early.get("bundle_name")
+        or mp.get("folder_name")
         or proj.get("name")
+        or raw_map_stem
         or "Small-Fling"
     ).strip()
     part_number = int(proj.get("part_number") or part_hdr.get("part_number") or mp.get("current_part") or 1)
     total_parts = int(proj.get("total_parts") or part_hdr.get("total_parts") or mp.get("total_parts") or 1)
-    part_file_name = str(proj.get("part_file_name") or part_hdr.get("file_name") or proj.get("name") or "").strip()
+    part_file_name = str(
+        proj.get("part_file_name")
+        or part_hdr.get("file_name")
+        or mp.get("active_file_name")
+        or proj.get("name")
+        or ""
+    ).strip()
     part_label = f"Part {part_number}/{total_parts}" if total_parts > 1 else f"Part {part_number}"
 
     frontier_line = int(diag.get("frontier_line") or 0)
@@ -2096,10 +2126,19 @@ def evaluate_data_driven_progress(
     cached_bm_sum = _lookup_cached_bundle_map_summary(eff_bundle_id, project_name, raw_map_fn)
     cached_bm_audit = cached_bm_sum.get("audit") if isinstance(cached_bm_sum.get("audit"), dict) else {}
     eff_audit = audit_info or cached_bm_audit
-    eff_map_frames_captured = max(
-        int(pms_node_info.get("map_frames_captured") or 0),
-        int(bms_info.get("map_frames_captured") or 0),
-        int(cached_bm_sum.get("map_frames_captured") or 0),
+    is_live_map_cap = bool(bms_info.get("live_capturing"))
+    eff_map_frames_captured = (
+        max(
+            int(pms_node_info.get("map_frames_captured") or 0),
+            int(bms_info.get("map_frames_captured") or 0),
+            len(bms_info.get("map_frames") or []) if isinstance(bms_info.get("map_frames"), list) else 0,
+        )
+        if is_live_map_cap
+        else max(
+            int(pms_node_info.get("map_frames_captured") or 0),
+            int(bms_info.get("map_frames_captured") or 0),
+            int(cached_bm_sum.get("map_frames_captured") or 0),
+        )
     )
     eff_map_eof_lines = max(
         int(pms_node_info.get("map_eof_total_lines") or 0),
@@ -2122,6 +2161,7 @@ def evaluate_data_driven_progress(
         "map_file_name": raw_map_fn or str(cached_bm_sum.get("map_file_name") or ""),
         "map_eof_total_lines": eff_map_eof_lines,
         "map_frames_captured": eff_map_frames_captured,
+        "live_capturing": bool(is_live_map_cap or (is_running and is_map_activity)),
         "audit_passed": bool(eff_audit.get("passed")) if eff_audit else None,
         "audit_pct": eff_audit_pct,
         "total_parts": max(total_parts, int(cached_bm_sum.get("total_parts") or 0)),
@@ -2131,6 +2171,82 @@ def evaluate_data_driven_progress(
     }
     if is_map_activity and eff_map_frames_captured > captured_frames_count:
         captured_frames_count = eff_map_frames_captured
+
+    # Resolve live latest captured frame preview (prefers live `_map.md` captures during G1 or when part has 0 frames)
+    latest_capture: Optional[Dict[str, Any]] = None
+    live_map_frames_raw = [
+        f for f in (bms_info.get("map_frames") or [])
+        if isinstance(f, dict) and str(f.get("frame_id") or "").strip()
+    ]
+    if is_map_activity or is_live_map_cap or (not ordered_mem_frames and (live_map_frames_raw or eff_map_frames_captured > 0)):
+        map_preview_frames = live_map_frames_raw
+        map_preview_meta: Dict[str, Any] = {
+            "map_file_name": map_info["map_file_name"],
+            "bundle_id": map_info["bundle_id"],
+        }
+        if not map_preview_frames and (map_info["bundle_id"] or project_name or map_info["map_file_name"]):
+            try:
+                map_preview_frames, map_preview_meta = _resolve_map_frames_for_monitor(
+                    map_info["bundle_id"],
+                    project_name,
+                    map_info["map_file_name"],
+                    mp_state=mp,
+                )
+            except Exception:
+                map_preview_frames = []
+        if map_preview_frames:
+            ordered_map_preview = _sort_frames_chronological(map_preview_frames)
+            if is_map_activity or is_live_map_cap:
+                text_capture_health, _ = assess_text_capture_health(
+                    ordered_map_preview[-24:],
+                    is_running=is_running,
+                    capture_expected_now=bool(is_running and is_map_activity),
+                    orch_state={},
+                    sec_since_last_frame=None,
+                    capture_threshold_s=capture_threshold_s,
+                )
+            newest_mf = ordered_map_preview[-1]
+            nf_id = str(newest_mf.get("frame_id") or "").strip()
+            nf_pg = int(newest_mf.get("page_index") or len(ordered_map_preview))
+            nf_top = int(newest_mf.get("top_line") or 0)
+            nf_bot = int(newest_mf.get("bottom_line") or 0)
+            nf_created = str(newest_mf.get("captured_at") or newest_mf.get("created_at") or "")
+            ver_tok = re.sub(r"[^a-zA-Z0-9]+", "", nf_created)[-12:] or f"{nf_pg}_{nf_top}_{nf_bot}"
+            latest_capture = {
+                "frame_id": nf_id,
+                "page_index": nf_pg,
+                "top_line": nf_top,
+                "bottom_line": nf_bot,
+                "created_at": nf_created,
+                "is_map_frame": True,
+                "live_capturing": bool(is_live_map_cap or (is_running and is_map_activity)),
+                "map_file_name": str(map_preview_meta.get("map_file_name") or map_info["map_file_name"] or ""),
+                "total_frames_count": max(eff_map_frames_captured, len(ordered_map_preview)),
+                "thumbnail_url": f"/api/frames/{nf_id}/thumbnail?w=480&h=270&q=78&fmt=webp&v={ver_tok}",
+                "image_url": f"/api/frames/{nf_id}/image?v={ver_tok}",
+            }
+    elif ordered_mem_frames:
+        newest_pf = ordered_mem_frames[-1]
+        nf_id = str(newest_pf.get("frame_id") or "").strip()
+        if nf_id:
+            nf_pg = int(newest_pf.get("page_index") or len(ordered_mem_frames))
+            nf_top = int(newest_pf.get("top_line") or 0)
+            nf_bot = int(newest_pf.get("bottom_line") or 0)
+            nf_created = str(newest_pf.get("created_at") or "")
+            ver_tok = re.sub(r"[^a-zA-Z0-9]+", "", nf_created)[-12:] or f"{nf_pg}_{nf_top}_{nf_bot}"
+            latest_capture = {
+                "frame_id": nf_id,
+                "page_index": nf_pg,
+                "top_line": nf_top,
+                "bottom_line": nf_bot,
+                "created_at": nf_created,
+                "is_map_frame": False,
+                "live_capturing": bool(capture_expected_now),
+                "map_file_name": part_file_name,
+                "total_frames_count": max(captured_frames_count, len(ordered_mem_frames)),
+                "thumbnail_url": f"/api/frames/{nf_id}/thumbnail?w=480&h=270&q=78&fmt=webp&v={ver_tok}",
+                "image_url": f"/api/frames/{nf_id}/image?v={ver_tok}",
+            }
 
     dag_groups_summary = _build_dag_groups_summary(dag_groups)
 
@@ -2203,6 +2319,7 @@ def evaluate_data_driven_progress(
         "last_resolution_summary": str(monitor_runtime.get("last_resolution_summary") or ""),
         "last_resolution_at_iso": str(monitor_runtime.get("last_resolution_at_iso") or ""),
         "text_capture_health": text_capture_health,
+        "latest_capture": latest_capture,
         "should_alert_secondary": bool(stall_detected or pipeline_halted),
         "_mapped_files": mapped_files,
     }
@@ -3276,6 +3393,7 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
         "map_info": ev_clean.get("map_info") or {},
         "dag_groups": ev_clean.get("dag_groups") or [],
         "text_capture_health": ev_clean.get("text_capture_health") or {},
+        "latest_capture": ev_clean.get("latest_capture"),
         "mapped_files_total": total_mapped_files,
         "skipped_files_count": int(ev_clean.get("skipped_files_count") or 0),
         "mapped_files": mapped_files_out,
@@ -3378,7 +3496,7 @@ def _resolve_map_frames_for_monitor(
     }
     frames_by_id: Dict[str, Dict[str, Any]] = {}
 
-    def _ingest_map_frame(mf: Dict[str, Any], fallback_idx: int) -> None:
+    def _ingest_map_frame(mf: Dict[str, Any], fallback_idx: int, *, disk_stub: bool = False) -> None:
         if not isinstance(mf, dict):
             return
         fid = str(mf.get("frame_id") or mf.get("filename") or "").strip().replace(".png", "")
@@ -3391,11 +3509,13 @@ def _resolve_map_frames_for_monitor(
         created = str(mf.get("captured_at") or mf.get("created_at") or "")
         existing = frames_by_id.get(fid)
         if existing:
-            # Prefer richer metadata when merging snapshot + raw disk entries
+            # Prefer richer metadata when merging live/snapshot + raw disk entries
             if top_l > 0 and existing["top_line"] <= 0:
                 existing["top_line"] = top_l
+                existing["disk_stub_no_meta"] = False
             if bot_l > 0 and existing["bottom_line"] <= 0:
                 existing["bottom_line"] = bot_l
+                existing["disk_stub_no_meta"] = False
             if l_cnt > 0 and existing["extracted_line_count"] <= 0:
                 existing["extracted_line_count"] = l_cnt
             if created and not existing["created_at"]:
@@ -3411,10 +3531,42 @@ def _resolve_map_frames_for_monitor(
             "model_used": "map_capture",
             "extracted_line_count": l_cnt,
             "is_map_frame": True,
+            "disk_stub_no_meta": bool(disk_stub and top_l <= 0 and bot_l <= 0),
         }
 
-    # 1. Authoritative snapshot + disk artifact via bundle_map_parser
-    if meta["bundle_id"] or meta["bundle_name"] or meta["map_file_name"]:
+    # 1. Check live in-memory G1 capture frames FIRST so an active scan reports exact live
+    #    pages & line bounds instead of mixing in a stale snapshot from an earlier run!
+    mp_d = mp_state if isinstance(mp_state, dict) else (state.multipart_bundle_state or {})
+    bms = mp_d.get("bundle_map_summary") if isinstance(mp_d.get("bundle_map_summary"), dict) else {}
+    def _norm_tok(s: Any) -> str:
+        return re.sub(r"[^a-z0-9]+", "", str(s or "").lower())
+    target_toks = {
+        _norm_tok(x)
+        for x in (meta["bundle_id"], re.sub(r"^bundle_", "", meta["bundle_id"], flags=re.I), meta["bundle_name"], meta["map_file_name"], re.sub(r"_?map\.md$", "", meta["map_file_name"], flags=re.I))
+        if _norm_tok(x)
+    }
+    bms_toks = {
+        _norm_tok(x)
+        for x in (bms.get("bundle_id"), re.sub(r"^bundle_", "", str(bms.get("bundle_id") or ""), flags=re.I), bms.get("bundle_name"), bms.get("map_file_name"), re.sub(r"_?map\.md$", "", str(bms.get("map_file_name") or ""), flags=re.I))
+        if _norm_tok(x)
+    }
+    bms_matches_target = bool(bms and (not target_toks or not bms_toks or (target_toks & bms_toks)))
+    is_live_capturing_target = bool(bms_matches_target and bms.get("live_capturing"))
+
+    if bms_matches_target:
+        if bms.get("map_file_name") and not meta["map_file_name"]:
+            meta["map_file_name"] = str(bms["map_file_name"])
+        if bms.get("bundle_id") and not meta["bundle_id"]:
+            meta["bundle_id"] = str(bms["bundle_id"])
+        if bms.get("bundle_name") and not meta["bundle_name"]:
+            meta["bundle_name"] = str(bms["bundle_name"])
+        if int(bms.get("map_eof_total_lines") or 0) > meta["map_eof_total_lines"]:
+            meta["map_eof_total_lines"] = int(bms["map_eof_total_lines"])
+        for idx, mf in enumerate(bms.get("map_frames") or [], start=1):
+            _ingest_map_frame(mf, idx, disk_stub=False)
+
+    # 2. Authoritative snapshot + disk artifact via bundle_map_parser (skipped when live G1 frames are authoritative)
+    if not is_live_capturing_target and (meta["bundle_id"] or meta["bundle_name"] or meta["map_file_name"]):
         try:
             from services.bundle_map_parser import discover_map_frames_on_disk, resolve_bundle_map_artifact
             art = resolve_bundle_map_artifact(
@@ -3430,11 +3582,13 @@ def _resolve_map_frames_for_monitor(
                 if art.get("bundle_name") and not meta["bundle_name"]:
                     meta["bundle_name"] = str(art["bundle_name"])
                 meta["map_eof_total_lines"] = max(
+                    meta["map_eof_total_lines"],
+                    int(art.get("map_eof_total_lines") or 0),
                     int(art.get("map_end_line") or 0),
                     len(art.get("ocr_map_lines") or []),
                 )
                 for idx, mf in enumerate(art.get("map_frames") or [], start=1):
-                    _ingest_map_frame(mf, idx)
+                    _ingest_map_frame(mf, idx, disk_stub=False)
 
             # Merge any brand-new live PNGs snapped during an active G1 run before snapshot flush
             disk_live = discover_map_frames_on_disk(
@@ -3443,15 +3597,9 @@ def _resolve_map_frames_for_monitor(
                 meta["map_file_name"],
             )
             for idx, df in enumerate(disk_live or [], start=1):
-                _ingest_map_frame(df, idx)
+                _ingest_map_frame(df, idx, disk_stub=True)
         except Exception:
             pass
-
-    # 2. Fallback to in-memory multipart bundle_map_summary (e.g. unit tests / live unpersisted G1)
-    mp_d = mp_state if isinstance(mp_state, dict) else (state.multipart_bundle_state or {})
-    bms = mp_d.get("bundle_map_summary") if isinstance(mp_d.get("bundle_map_summary"), dict) else {}
-    for idx, mf in enumerate(bms.get("map_frames") or [], start=1):
-        _ingest_map_frame(mf, idx)
 
     out = list(frames_by_id.values())
     out.sort(key=lambda f: (int(f.get("page_index") or 0), str(f.get("frame_id") or "")))
@@ -3894,13 +4042,43 @@ def get_recent_captures_snapshot(
                         })
             return p_frames
 
-        is_g1_live = sess_activity_kind in ("MAP_CAPTURE", "MAP_OCR")
+        sess_mp = state.multipart_bundle_state or {}
+        sess_bms = sess_mp.get("bundle_map_summary") if isinstance(sess_mp.get("bundle_map_summary"), dict) else {}
+        bms_live_capturing = bool(sess_bms.get("live_capturing"))
+        is_g1_live = bool(sess_activity_kind in ("MAP_CAPTURE", "MAP_OCR") or bms_live_capturing)
+        live_bms_bid = str(sess_bms.get("bundle_id") or sess_mp.get("bundle_id") or "").strip()
+        live_bms_mfn = str(sess_bms.get("map_file_name") or sess_mp.get("map_file_name") or "").strip()
+
+        def _same_map_tok(a: str, b: str) -> bool:
+            na = re.sub(r"[^a-z0-9]+", "", str(a or "").lower().replace("bundle_", "").replace("_map.md", ""))
+            nb = re.sub(r"[^a-z0-9]+", "", str(b or "").lower().replace("bundle_", "").replace("_map.md", ""))
+            return bool(na and nb and na == nb)
+
+        viewing_active_live_map = bool(
+            is_g1_live
+            and eff_source in ("auto", "map")
+            and int(offset or 0) == 0
+            and anchor_line is None
+            and (
+                not explicit_bid
+                or not live_bms_bid
+                or _same_map_tok(explicit_bid, live_bms_bid)
+                or (explicit_mfn and live_bms_mfn and _same_map_tok(explicit_mfn, live_bms_mfn))
+            )
+        )
+        if viewing_active_live_map:
+            read_only_browse = False
+            if not eff_bid and live_bms_bid:
+                eff_bid = live_bms_bid
+            if not eff_mfn and live_bms_mfn:
+                eff_mfn = live_bms_mfn
+
         map_frames_list: List[Dict[str, Any]] = []
         map_meta: Dict[str, Any] = {
             "bundle_id": eff_bid,
             "bundle_name": eff_bname,
             "map_file_name": eff_mfn,
-            "map_eof_total_lines": int(sess_map_info.get("map_eof_total_lines") or 0),
+            "map_eof_total_lines": int(sess_map_info.get("map_eof_total_lines") or sess_bms.get("map_eof_total_lines") or 0),
         }
         part_frames_list: List[Dict[str, Any]] = []
         is_map_view = False
@@ -3933,9 +4111,9 @@ def get_recent_captures_snapshot(
                 map_meta["map_file_name"] = str(cached_bm["map_file_name"])
 
             if is_g1_live or (part_frames_count == 0 and (map_frames_count > 0 or eff_bid or eff_bname)):
-                map_frames_list, map_meta = _resolve_map_frames_for_monitor(eff_bid, eff_bname, eff_mfn)
-                map_frames_count = max(map_frames_count, len(map_frames_list))
-                if map_frames_list:
+                map_frames_list, map_meta = _resolve_map_frames_for_monitor(eff_bid, eff_bname, eff_mfn, mp_state=sess_mp)
+                map_frames_count = len(map_frames_list) if bms_live_capturing else max(map_frames_count, len(map_frames_list))
+                if is_g1_live or map_frames_list:
                     raw_frames = map_frames_list
                     is_map_view = True
                 else:
@@ -4039,14 +4217,17 @@ def get_recent_captures_snapshot(
                     if dl_bot is not None:
                         preview_bot = str(getattr(dl_bot, "text", "") or "").strip()[:120]
 
+            f_created_str = str(f.get("created_at") or "")
+            f_pg_val = int(f.get("page_index") or 0)
+            f_ver_tok = re.sub(r"[^a-zA-Z0-9]+", "", f_created_str)[-12:] or f"{f_pg_val}_{top_l}_{bot_l}"
             frames_out.append({
                 "frame_id": fid,
                 "newest_index": win_offset + slice_i,
-                "page_index": int(f.get("page_index") or 0),
+                "page_index": f_pg_val,
                 "top_line": top_l,
                 "bottom_line": bot_l,
                 "extracted_line_count": int(f.get("extracted_line_count") or 0),
-                "created_at": str(f.get("created_at") or ""),
+                "created_at": f_created_str,
                 "delta_seconds": fdiag.get("delta_seconds"),
                 "status": str(f.get("status") or "captured"),
                 "model_used": str(f.get("model_used") or ""),
@@ -4068,8 +4249,8 @@ def get_recent_captures_snapshot(
                 "text_capture_status": str(fdiag.get("text_capture_status") or "ok"),
                 "text_capture_issue_code": str(fdiag.get("text_capture_issue_code") or "none"),
                 "text_capture_issue": str(fdiag.get("text_capture_issue") or ""),
-                "thumbnail_url": f"/api/frames/{fid}/thumbnail?w=480&h=360&q=76&fmt=webp",
-                "image_url": f"/api/frames/{fid}/image",
+                "thumbnail_url": f"/api/frames/{fid}/thumbnail?w=480&h=360&q=76&fmt=webp&v={f_ver_tok}",
+                "image_url": f"/api/frames/{fid}/image?v={f_ver_tok}",
             })
 
         part_no_val = int(target_proj.get("part_number") or ev.get("part_number") or 1)
@@ -4108,8 +4289,9 @@ def get_recent_captures_snapshot(
             "source": "map" if is_map_view else "part",
             "read_only_browse": read_only_browse,
             "target_total_lines": tgt_lines,
-            "is_running": bool(ev.get("is_running")),
+            "is_running": bool(ev.get("is_running") or viewing_active_live_map),
             "is_map_captures": is_map_view,
+            "live_capturing": bool(is_map_view and viewing_active_live_map),
             "active_file": captures_active_file,
             "map_frames_count": map_frames_count,
             "part_frames_count": part_frames_count,

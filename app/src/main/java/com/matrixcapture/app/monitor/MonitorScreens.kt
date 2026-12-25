@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
@@ -40,7 +41,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -142,6 +142,8 @@ fun SmallFlingMonitorApp(
     }
     val hasCriticalAlert = detail.isHalted || detail.isStalled || sessionHighPriorityCount > 0
     val textHealthAlert = detail.textCaptureHealth.status == "not_capturing"
+    val liveMapCapturing = detail.mapInfo.liveCapturing ||
+        (detail.isRunning && detail.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR"))
     val sessionAlertCount = sessionNotifications.size
     val sessionMapBadgeCount = detail.mappedFilesTotal
 
@@ -165,93 +167,91 @@ fun SmallFlingMonitorApp(
                 SessionSwitcherBar(
                     sessions = state.sessions,
                     selectedSessionId = state.selectedSessionId,
+                    selectedDetail = detail,
+                    lastSyncLabel = state.lastSyncLabel,
                     activeCount = state.activeSessionCount,
-                    runningCount = state.runningSessionCount,
-                    stalledCount = state.stalledSessionCount,
                     onSelectSession = onSelectSession
-                )
-                SessionContextualMenuBar(
-                    detail = detail,
-                    activeTab = state.activeTab,
-                    sessionAlertCount = sessionAlertCount,
-                    hasCriticalAlert = hasCriticalAlert,
-                    textHealthAlert = textHealthAlert,
-                    mapFilesCount = sessionMapBadgeCount,
-                    onSelectTab = onSelectTab
                 )
                 HorizontalDivider(color = MonitorPalette.Border, thickness = 1.dp)
             }
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = MonitorPalette.Surface,
-                tonalElevation = 0.dp
-            ) {
-                NavigationBarItem(
-                    selected = state.activeTab == MonitorTab.LIVE,
-                    onClick = { onSelectTab(MonitorTab.LIVE) },
-                    icon = { Icon(Icons.Default.Bolt, contentDescription = "Live Status") },
-                    label = { Text("Live", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                    colors = navItemColors()
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == MonitorTab.CAPTURES,
-                    onClick = { onSelectTab(MonitorTab.CAPTURES) },
-                    icon = {
-                        BadgedBox(
-                            badge = {
-                                if (textHealthAlert) {
-                                    Badge(containerColor = MonitorPalette.Crimson, contentColor = Color.White) {
-                                        Text("!", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+            Column {
+                HorizontalDivider(color = MonitorPalette.Border, thickness = 1.dp)
+                NavigationBar(
+                    containerColor = MonitorPalette.Surface,
+                    tonalElevation = 0.dp
+                ) {
+                    NavigationBarItem(
+                        selected = state.activeTab == MonitorTab.LIVE,
+                        onClick = { onSelectTab(MonitorTab.LIVE) },
+                        icon = { Icon(Icons.Default.Bolt, contentDescription = "Live Status", modifier = Modifier.size(20.dp)) },
+                        label = { Text("Live", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        colors = navItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = state.activeTab == MonitorTab.CAPTURES,
+                        onClick = { onSelectTab(MonitorTab.CAPTURES) },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (textHealthAlert) {
+                                        Badge(containerColor = MonitorPalette.Crimson, contentColor = Color.White) {
+                                            Text("!", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                                        }
+                                    } else if (liveMapCapturing) {
+                                        Badge(containerColor = MonitorPalette.Amber)
                                     }
                                 }
+                            ) {
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = "Image Captures", modifier = Modifier.size(20.dp))
                             }
-                        ) {
-                            Icon(Icons.Default.PhotoLibrary, contentDescription = "Image Captures")
-                        }
-                    },
-                    label = { Text("Captures", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                    colors = navItemColors()
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == MonitorTab.MAP_FILES,
-                    onClick = { onSelectTab(MonitorTab.MAP_FILES) },
-                    icon = { Icon(Icons.Default.Map, contentDescription = "Session Map") },
-                    label = {
-                        Text(
-                            if (sessionMapBadgeCount > 0) "Map ($sessionMapBadgeCount)" else "Map",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    },
-                    colors = navItemColors()
-                )
-                NavigationBarItem(
-                    selected = state.activeTab == MonitorTab.ALERTS,
-                    onClick = { onSelectTab(MonitorTab.ALERTS) },
-                    icon = {
-                        BadgedBox(
-                            badge = {
-                                if (sessionAlertCount > 0) {
-                                    Badge(
-                                        containerColor = if (hasCriticalAlert) {
-                                            MonitorPalette.Crimson
-                                        } else {
-                                            MonitorPalette.Cyan
-                                        },
-                                        contentColor = if (hasCriticalAlert) Color.White else Color.Black
-                                    ) {
-                                        Text("${sessionAlertCount.coerceAtMost(99)}", fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        },
+                        label = { Text("Captures", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        colors = navItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = state.activeTab == MonitorTab.MAP_FILES,
+                        onClick = { onSelectTab(MonitorTab.MAP_FILES) },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (sessionMapBadgeCount > 0) {
+                                        Badge(containerColor = MonitorPalette.SurfaceElevated, contentColor = MonitorPalette.TextSecondary) {
+                                            Text("${sessionMapBadgeCount.coerceAtMost(99)}", fontSize = 8.5.sp, fontWeight = FontWeight.Bold)
+                                        }
                                     }
                                 }
+                            ) {
+                                Icon(Icons.Default.Map, contentDescription = "Session Map", modifier = Modifier.size(20.dp))
                             }
-                        ) {
-                            Icon(Icons.Default.Notifications, contentDescription = "Session Alerts")
-                        }
-                    },
-                    label = { Text("Alerts", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                    colors = navItemColors()
-                )
+                        },
+                        label = { Text("Map", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        colors = navItemColors()
+                    )
+                    NavigationBarItem(
+                        selected = state.activeTab == MonitorTab.ALERTS,
+                        onClick = { onSelectTab(MonitorTab.ALERTS) },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (sessionAlertCount > 0) {
+                                        Badge(
+                                            containerColor = if (hasCriticalAlert) MonitorPalette.Crimson else MonitorPalette.Cyan,
+                                            contentColor = if (hasCriticalAlert) Color.White else Color.Black
+                                        ) {
+                                            Text("${sessionAlertCount.coerceAtMost(99)}", fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(Icons.Default.Notifications, contentDescription = "Session Alerts", modifier = Modifier.size(20.dp))
+                            }
+                        },
+                        label = { Text("Alerts", fontSize = 11.sp, fontWeight = FontWeight.Medium) },
+                        colors = navItemColors()
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -264,6 +264,8 @@ fun SmallFlingMonitorApp(
                 MonitorTab.LIVE -> LiveSessionScreen(
                     state = state,
                     sessionNotifications = sessionNotifications,
+                    getCachedFrameBitmap = getCachedFrameBitmap,
+                    loadFrameBitmap = loadFrameBitmap,
                     onOpenCaptures = { onSelectTab(MonitorTab.CAPTURES) },
                     onOpenMapCaptures = {
                         val d = state.selectedSession
@@ -371,79 +373,63 @@ private fun MonitorTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 14.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 4.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    "SMALL FLING MONITOR",
-                    color = MonitorPalette.TextPrimary,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                StatusPill(
-                    text = state.connectionMode.badge,
-                    color = connColor,
-                    pulsing = state.connectionMode == ConnectionMode.LIVE_WS
-                )
-            }
-            val subText = buildString {
-                val nSess = maxOf(state.activeSessionCount, state.sessions.size)
-                append("$nSess Session${if (nSess == 1) "" else "s"}")
-                if (state.haltedSessionCount > 0) append(" · ⛔ ${state.haltedSessionCount} Halted")
-                if (state.runningSessionCount > 0) append(" · ${state.runningSessionCount} Live")
-                if (state.stalledSessionCount > state.haltedSessionCount) append(" · ${state.stalledSessionCount - state.haltedSessionCount} Stalled")
-                if (state.lastSyncLabel.isNotBlank()) append(" · ${state.lastSyncLabel}")
-            }
+        Row(
+            modifier = Modifier.weight(1f).padding(end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             Text(
-                subText,
-                color = if (state.haltedSessionCount > 0 || state.stalledSessionCount > 0) MonitorPalette.Crimson else MonitorPalette.TextSecondary,
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace,
+                "Small Fling",
+                color = MonitorPalette.TextPrimary,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                softWrap = false
             )
+            StatusPill(
+                text = state.connectionMode.badge,
+                color = connColor,
+                pulsing = state.connectionMode == ConnectionMode.LIVE_WS
+            )
+            if (state.haltedSessionCount > 0) {
+                StatusPill(text = "HALTED", color = MonitorPalette.Crimson, pulsing = true)
+            }
         }
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            // One-tap refined Floating HUD toggle
+            // Compact Floating HUD toggle
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(7.dp))
-                    .background(if (isOverlayRunning) MonitorPalette.Emerald.copy(alpha = 0.18f) else MonitorPalette.SurfaceInset)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isOverlayRunning) MonitorPalette.Emerald.copy(alpha = 0.16f) else MonitorPalette.SurfaceInset)
                     .border(
                         1.dp,
-                        if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.BorderBright,
-                        RoundedCornerShape(7.dp)
+                        if (isOverlayRunning) MonitorPalette.Emerald.copy(alpha = 0.75f) else MonitorPalette.Border,
+                        RoundedCornerShape(8.dp)
                     )
                     .clickable { onToggleHud() }
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                    .padding(horizontal = 7.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Icon(
                     Icons.Default.Layers,
                     contentDescription = if (isOverlayRunning) "Stop Floating HUD" else "Launch Floating HUD",
-                    tint = if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.Cyan,
+                    tint = if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.TextSecondary,
                     modifier = Modifier.size(13.dp)
                 )
                 Text(
-                    if (isOverlayRunning) "HUD ON" else "HUD",
-                    color = if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.TextPrimary,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold,
+                    if (isOverlayRunning) "HUD" else "HUD",
+                    color = if (isOverlayRunning) MonitorPalette.Emerald else MonitorPalette.TextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.SemiBold,
                     fontFamily = FontFamily.Monospace
                 )
             }
@@ -451,7 +437,7 @@ private fun MonitorTopBar(
             IconButton(onClick = onRefresh, modifier = Modifier.size(30.dp)) {
                 if (state.isRefreshing) {
                     CircularProgressIndicator(
-                        modifier = Modifier.size(15.dp),
+                        modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
                         color = MonitorPalette.Cyan
                     )
@@ -460,7 +446,7 @@ private fun MonitorTopBar(
                         Icons.Default.Refresh,
                         contentDescription = "Refresh",
                         tint = MonitorPalette.TextSecondary,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
@@ -469,7 +455,7 @@ private fun MonitorTopBar(
                     Icons.Default.Settings,
                     contentDescription = "Connection Settings",
                     tint = MonitorPalette.TextSecondary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
         }
@@ -477,253 +463,145 @@ private fun MonitorTopBar(
 }
 
 /**
- * Contextual session-scoped menu bar rendered directly under the selected Session card,
- * anchoring Live, Captures, Map, and Alerts unmistakably under the active selected session.
+ * Compact Session Switcher & Context Bar (~34dp tall instead of ~140dp):
+ * - Single session: renders a sleek one-line context strip anchoring the selected session,
+ *   active group badge (G1..G5), active project name, and sync timestamp.
+ * - Multi-session: renders compact horizontal pill tabs to switch sessions in one tap.
  */
-@Composable
-private fun SessionContextualMenuBar(
-    detail: SessionDetail,
-    activeTab: MonitorTab,
-    sessionAlertCount: Int,
-    hasCriticalAlert: Boolean,
-    textHealthAlert: Boolean,
-    mapFilesCount: Int,
-    onSelectTab: (MonitorTab) -> Unit
-) {
-    val accent = when {
-        detail.isHalted || detail.status.equals("HALTED", ignoreCase = true) -> MonitorPalette.Crimson
-        detail.isStalled -> MonitorPalette.Crimson
-        detail.isRunning -> MonitorPalette.Emerald
-        else -> MonitorPalette.Cyan
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .padding(bottom = 8.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MonitorPalette.SurfaceInset)
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val ctxLabel = buildString {
-                append("↳ ")
-                append(detail.sessionName.ifBlank { "Primary Session" })
-                if (detail.projectName.isNotBlank()) append(" · ${detail.projectName}")
-                if (detail.partLabel.isNotBlank()) append(" · ${detail.partLabel}")
-            }
-            Text(
-                ctxLabel,
-                color = accent,
-                fontSize = 9.5.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            Text(
-                detail.status.uppercase(),
-                color = accent,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.ExtraBold,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            val tabs = listOf(
-                Triple(MonitorTab.LIVE, "Live", null as String?),
-                Triple(MonitorTab.CAPTURES, "Captures", if (textHealthAlert) "!" else null),
-                Triple(MonitorTab.MAP_FILES, "Map", if (mapFilesCount > 0) "$mapFilesCount" else null),
-                Triple(MonitorTab.ALERTS, "Alerts", if (sessionAlertCount > 0) "${sessionAlertCount.coerceAtMost(99)}" else null)
-            )
-            for ((tab, title, badge) in tabs) {
-                val sel = activeTab == tab
-                val tabColor = when {
-                    tab == MonitorTab.ALERTS && hasCriticalAlert && sessionAlertCount > 0 -> MonitorPalette.Crimson
-                    tab == MonitorTab.CAPTURES && textHealthAlert -> MonitorPalette.Crimson
-                    sel -> MonitorPalette.Cyan
-                    else -> MonitorPalette.TextSecondary
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(if (sel) MonitorPalette.Cyan.copy(alpha = 0.18f) else MonitorPalette.Surface)
-                        .border(
-                            if (sel) 1.2.dp else 1.dp,
-                            if (sel) MonitorPalette.Cyan else MonitorPalette.Border,
-                            RoundedCornerShape(7.dp)
-                        )
-                        .clickable { onSelectTab(tab) }
-                        .padding(horizontal = 4.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        title,
-                        color = if (sel) MonitorPalette.Cyan else MonitorPalette.TextPrimary,
-                        fontSize = 10.sp,
-                        fontWeight = if (sel) FontWeight.ExtraBold else FontWeight.SemiBold,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (badge != null) {
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(tabColor.copy(alpha = 0.24f))
-                                .padding(horizontal = 4.dp, vertical = 0.5.dp)
-                        ) {
-                            Text(
-                                badge,
-                                color = tabColor,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun SessionSwitcherBar(
     sessions: List<SessionSummary>,
     selectedSessionId: String,
+    selectedDetail: SessionDetail,
+    lastSyncLabel: String,
     activeCount: Int,
-    runningCount: Int,
-    stalledCount: Int,
     onSelectSession: (String) -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        if (sessions.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MonitorPalette.SurfaceInset)
-                    .border(1.dp, MonitorPalette.Border, RoundedCornerShape(10.dp))
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
+    val activeAccent = when {
+        selectedDetail.isHalted || selectedDetail.isStalled -> MonitorPalette.Crimson
+        selectedDetail.mapInfo.liveCapturing -> MonitorPalette.Amber
+        selectedDetail.isRunning -> MonitorPalette.Emerald
+        else -> MonitorPalette.Cyan
+    }
+
+    if (sessions.size <= 1) {
+        val singleSess = sessions.firstOrNull()
+        val sessTitle = singleSess?.name ?: selectedDetail.sessionName.ifBlank { "Primary Session" }
+        val groupBadge = singleSess?.runningGroupCodes?.joinToString("/").orEmpty()
+            .ifBlank { selectedDetail.runningGroupCodes.joinToString("/") }
+        val projTitle = selectedDetail.projectName.ifBlank { singleSess?.projectName.orEmpty() }
+            .takeIf { it.isNotBlank() && it != "No Project" } ?: "Standby"
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
+                .padding(bottom = 8.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(MonitorPalette.SurfaceInset)
+                .border(1.dp, activeAccent.copy(alpha = 0.28f), RoundedCornerShape(9.dp))
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f).padding(end = 8.dp)
             ) {
+                PulsingDot(
+                    color = activeAccent,
+                    active = selectedDetail.isRunning || selectedDetail.isHalted || selectedDetail.isStalled
+                )
                 Text(
-                    "Waiting for Small-Fling server sessions ($activeCount active)...",
-                    color = MonitorPalette.TextMuted,
+                    sessTitle,
+                    color = MonitorPalette.TextPrimary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (groupBadge.isNotBlank()) {
+                    MetaTag(groupBadge, activeAccent)
+                }
+                Text(
+                    "· $projTitle",
+                    color = MonitorPalette.TextSecondary,
                     fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-        } else {
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(sessions, key = { it.sessionId }) { sess ->
-                    val selected = sess.sessionId == selectedSessionId
-                    val isUrgent = sess.isHalted || sess.isStalled
-                    val accent = when {
-                        isUrgent -> MonitorPalette.Crimson
-                        sess.isRunning -> MonitorPalette.Emerald
-                        sess.status.equals("COMPLETED", ignoreCase = true) -> MonitorPalette.Sky
-                        else -> MonitorPalette.TextMuted
-                    }
-                    val borderCol by animateColorAsState(
-                        targetValue = when {
-                            selected && isUrgent -> MonitorPalette.Crimson
-                            selected -> MonitorPalette.Cyan
-                            isUrgent -> MonitorPalette.Crimson.copy(alpha = 0.75f)
-                            else -> MonitorPalette.Border
-                        },
-                        label = "sessionBorder"
-                    )
-                    val bgCol = if (selected) {
-                        if (isUrgent) MonitorPalette.CrimsonSurface else MonitorPalette.SurfaceElevated
-                    } else if (sess.isHalted) {
-                        MonitorPalette.CrimsonSurface.copy(alpha = 0.55f)
-                    } else {
-                        MonitorPalette.SurfaceInset
-                    }
-
-                    Column(
-                        modifier = Modifier
-                            .widthIn(min = 148.dp, max = 220.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(bgCol)
-                            .border(if (selected || sess.isHalted) 1.5.dp else 1.dp, borderCol, RoundedCornerShape(12.dp))
-                            .clickable { onSelectSession(sess.sessionId) }
-                            .padding(horizontal = 11.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            PulsingDot(color = accent, active = sess.isRunning || isUrgent)
-                            Text(
-                                sess.name,
-                                color = MonitorPalette.TextPrimary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            if (sess.isHalted) {
-                                Text(
-                                    "HALTED",
-                                    color = MonitorPalette.Crimson,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            } else if (sess.runningGroupCodes.isNotEmpty()) {
-                                Text(
-                                    sess.runningGroupCodes.joinToString("/"),
-                                    color = if (sess.isStalled) MonitorPalette.Crimson else MonitorPalette.Cyan,
-                                    fontSize = 9.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace
-                                )
+            Text(
+                lastSyncLabel.ifBlank {
+                    if (activeCount > 0) "${activeCount}S" else selectedDetail.status
+                },
+                color = MonitorPalette.TextMuted,
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+    } else {
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 8.dp),
+            contentPadding = PaddingValues(horizontal = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            items(sessions, key = { it.sessionId }) { sess ->
+                val selected = sess.sessionId == selectedSessionId
+                val isUrgent = sess.isHalted || sess.isStalled
+                val accent = when {
+                    isUrgent -> MonitorPalette.Crimson
+                    sess.isRunning -> MonitorPalette.Emerald
+                    else -> MonitorPalette.TextMuted
+                }
+                val borderCol by animateColorAsState(
+                    targetValue = when {
+                        selected && isUrgent -> MonitorPalette.Crimson
+                        selected -> MonitorPalette.Cyan
+                        isUrgent -> MonitorPalette.Crimson.copy(alpha = 0.65f)
+                        else -> MonitorPalette.Border
+                    },
+                    label = "sessionBorder"
+                )
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(9.dp))
+                        .background(
+                            if (selected) {
+                                if (isUrgent) MonitorPalette.CrimsonSurface else MonitorPalette.SurfaceElevated
+                            } else {
+                                MonitorPalette.SurfaceInset
                             }
-                        }
-                        val projLbl = sess.projectName.ifBlank { "Standby" }
-                        val lineBrief = when {
-                            sess.isHalted -> "⛔ HALTED"
-                            sess.currentLine > 0 && sess.totalLines > 0 ->
-                                "Ln ${fmtNum(sess.currentLine)}/${fmtNum(sess.totalLines)}"
-                            sess.isStalled -> "STALLED"
-                            sess.isRunning -> sess.activityLabel
-                            else -> sess.status
-                        }
+                        )
+                        .border(if (selected || isUrgent) 1.2.dp else 1.dp, borderCol, RoundedCornerShape(9.dp))
+                        .clickable { onSelectSession(sess.sessionId) }
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    PulsingDot(color = accent, active = sess.isRunning || isUrgent)
+                    Text(
+                        sess.name,
+                        color = if (selected) MonitorPalette.TextPrimary else MonitorPalette.TextSecondary,
+                        fontSize = 11.sp,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1
+                    )
+                    val tag = when {
+                        sess.isHalted -> "HALT"
+                        sess.runningGroupCodes.isNotEmpty() -> sess.runningGroupCodes.joinToString("/")
+                        else -> ""
+                    }
+                    if (tag.isNotBlank()) {
                         Text(
-                            "$projLbl · $lineBrief",
-                            color = if (isUrgent) Color(0xFFFCA5A5) else MonitorPalette.TextSecondary,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            tag,
+                            color = if (isUrgent) MonitorPalette.Crimson else MonitorPalette.Cyan,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
                 }
@@ -736,6 +614,8 @@ private fun SessionSwitcherBar(
 private fun LiveSessionScreen(
     state: MonitorViewModel.MonitorUiState,
     sessionNotifications: List<NotificationRecord>,
+    getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
+    loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
     onOpenCaptures: () -> Unit,
     onOpenMapCaptures: () -> Unit,
     onOpenAlerts: () -> Unit,
@@ -752,8 +632,8 @@ private fun LiveSessionScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (state.skipActionBanner.isNotBlank()) {
             item(key = "skip_action_banner") {
@@ -773,24 +653,18 @@ private fun LiveSessionScreen(
                     border = BorderStroke(1.dp, MonitorPalette.Crimson.copy(alpha = 0.55f)),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            "BACKEND UNREACHABLE",
+                            "Backend unreachable",
                             color = MonitorPalette.Crimson,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
                         )
                         Text(
                             state.lastError,
-                            color = MonitorPalette.TextPrimary,
-                            fontSize = 11.5.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            "Tap Settings (⚙) to check host IP or ensure Small-Fling server is running on port 8000.",
                             color = MonitorPalette.TextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace
                         )
                     }
                 }
@@ -825,35 +699,49 @@ private fun LiveSessionScreen(
             )
         }
 
-        // 2b. Live Text Capture Integrity (Line # + Word-Wrap) + On-Demand CoverFlow Launcher
+        // 2b. Live Image Capture Preview (streams `_map.md` or part thumbnails in real time!)
+        item(key = "live_capture_preview") {
+            LiveCapturePreviewCard(
+                detail = detail,
+                getCachedFrameBitmap = getCachedFrameBitmap,
+                loadFrameBitmap = loadFrameBitmap,
+                onOpenCaptures = onOpenCaptures,
+                onOpenMapCaptures = onOpenMapCaptures
+            )
+        }
+
+        // 2c. Compact Capture Health Strip (expandable on tap)
         item(key = "text_capture_health") {
-            TextCaptureHealthCard(
+            CompactCaptureHealthStrip(
                 health = detail.textCaptureHealth,
                 capturedFramesCount = detail.capturedFramesCount,
-                mapFramesCount = detail.mapInfo.mapFramesCaptured,
-                onOpenCaptures = onOpenCaptures,
-                onOpenMapCaptures = if (detail.mapInfo.mapFramesCaptured > 0) onOpenMapCaptures else null
+                mapFramesCount = detail.mapInfo.mapFramesCaptured
             )
         }
 
-        // 3. File on Current Line according to _map.md (File Name + File Type + Path + Line Offset + Skip)
-        item(key = "file_at_line") {
-            MappedFileAtLineCard(
-                detail = detail,
-                isSkipping = state.skippingFileKey != null,
-                onOpenMapFiles = onOpenMapFiles,
-                onToggleSkipFile = onToggleSkipFile
-            )
+        // 3. Mapped File on Current Line (only shown when an actual code/part file is resolved)
+        val hasMappedPartFile = detail.fileAtLine.fileName.isNotBlank() &&
+            detail.fileAtLine.matchSource != "map_markdown" &&
+            detail.activity.kind !in setOf("MAP_CAPTURE", "MAP_OCR")
+        if (hasMappedPartFile) {
+            item(key = "file_at_line") {
+                MappedFileAtLineCard(
+                    detail = detail,
+                    isSkipping = state.skippingFileKey != null,
+                    onOpenMapFiles = onOpenMapFiles,
+                    onToggleSkipFile = onToggleSkipFile
+                )
+            }
         }
 
-        // 4. DAG Group Pipeline Progress Track (G1..G5)
+        // 4. Compact DAG Pipeline Progress Strip (G1..G5)
         if (detail.dagGroups.isNotEmpty()) {
             item(key = "dag_strip") {
                 DagGroupsStripCard(groups = detail.dagGroups)
             }
         }
 
-        // 5. Recent Notifications Preview (contextual to selected session)
+        // 5. Recent Alerts (compact pill when empty, preview list when alerts exist)
         item(key = "recent_alerts_preview") {
             RecentNotificationsPreviewCard(
                 notifications = recentAlerts,
@@ -1103,14 +991,14 @@ private fun ProjectActivityHeroCard(
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
-        border = BorderStroke(1.dp, if (detail.isRunning) accent.copy(alpha = 0.45f) else MonitorPalette.Border),
-        shape = RoundedCornerShape(16.dp)
+        border = BorderStroke(1.dp, if (detail.isRunning) accent.copy(alpha = 0.42f) else MonitorPalette.Border),
+        shape = RoundedCornerShape(14.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
-            // Row 1: Activity Type Badge + DAG Node Pill
+            // Row 1: Activity Pill + DAG Node
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1122,7 +1010,14 @@ private fun ProjectActivityHeroCard(
                     pulsing = (detail.isRunning && !detail.isStalled) || isHaltedHero
                 )
                 if (act.dagNodeLabel.isNotBlank()) {
-                    MetaTag(act.dagNodeLabel, MonitorPalette.Sky)
+                    Text(
+                        act.dagNodeLabel,
+                        color = MonitorPalette.TextSecondary,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -1135,13 +1030,13 @@ private fun ProjectActivityHeroCard(
                     Text(
                         detail.projectName.ifBlank { "No Active Project" },
                         color = MonitorPalette.TextPrimary,
-                        fontSize = 18.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (detail.partLabel.isNotBlank()) {
+                    if (detail.partLabel.isNotBlank() && act.kind !in setOf("MAP_CAPTURE", "MAP_OCR")) {
                         MetaTag(detail.partLabel, MonitorPalette.Violet)
                     }
                 }
@@ -1150,7 +1045,7 @@ private fun ProjectActivityHeroCard(
                     Text(
                         subjectLine,
                         color = MonitorPalette.TextSecondary,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1158,14 +1053,13 @@ private fun ProjectActivityHeroCard(
                 }
             }
 
-            // Row 3: Big Monospace Line Progress Block ("Line 232 of 3,434")
+            // Row 3: Crisp Line Progress Block ("Line 7,184 of 21,781   33%")
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(10.dp))
                     .background(MonitorPalette.SurfaceInset)
-                    .border(1.dp, MonitorPalette.Border, RoundedCornerShape(12.dp))
-                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
@@ -1173,7 +1067,11 @@ private fun ProjectActivityHeroCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.Bottom
                 ) {
-                    Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                        verticalAlignment = Alignment.Bottom,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         val lineTitle = when {
                             act.currentLine > 0 -> "Line ${fmtNum(act.currentLine)}"
                             act.totalLines > 0 -> "Line 0"
@@ -1183,18 +1081,24 @@ private fun ProjectActivityHeroCard(
                         Text(
                             lineTitle,
                             color = accent,
-                            fontSize = 26.sp,
+                            fontSize = 21.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (act.totalLines > 0) {
                             Text(
                                 "of ${fmtNum(act.totalLines)}",
                                 color = MonitorPalette.TextSecondary,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
                                 fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.padding(bottom = 3.dp)
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(bottom = 2.dp)
                             )
                         }
                     }
@@ -1202,34 +1106,34 @@ private fun ProjectActivityHeroCard(
                         Text(
                             "$displayPct%",
                             color = MonitorPalette.TextPrimary,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
 
                 LinearProgressIndicator(
                     progress = { animProgress },
-                    modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
                     color = if (detail.isStalled) MonitorPalette.Crimson else accent,
                     trackColor = MonitorPalette.Border
                 )
 
                 val subMetrics = buildList {
+                    if (act.currentPage > 0) {
+                        add(if (act.totalPages > 0) "Pg ${act.currentPage}/${act.totalPages}" else "Pg ${act.currentPage}")
+                    }
                     if (act.topLine > 0 && act.bottomLine >= act.topLine) {
                         add("Viewport Ln ${fmtNum(act.topLine)}–${fmtNum(act.bottomLine)}")
-                    }
-                    if (act.kind == "PART_OCR" && act.totalPages > 0) {
-                        add("OCR Frame ${act.currentPage}/${act.totalPages}")
-                    } else if (act.currentPage > 0) {
-                        add(if (act.totalPages > 0) "Pg ${act.currentPage}/${act.totalPages}" else "Pg ${act.currentPage}")
                     }
                     if (detail.capturedFramesCount > 0 && act.kind != "MAP_CAPTURE") {
                         add("${detail.capturedFramesCount} frames")
                     }
                     if (detail.verifiedLinesCount > 0) {
-                        add("${fmtNum(detail.verifiedLinesCount)} OCR lines")
+                        add("${fmtNum(detail.verifiedLinesCount)} OCR")
                     }
                 }.joinToString(" · ")
 
@@ -1237,19 +1141,9 @@ private fun ProjectActivityHeroCard(
                     Text(
                         subMetrics,
                         color = MonitorPalette.TextSecondary,
-                        fontSize = 11.sp,
+                        fontSize = 10.5.sp,
                         fontFamily = FontFamily.Monospace,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (act.stageDetail.isNotBlank()) {
-                    Text(
-                        act.stageDetail,
-                        color = MonitorPalette.TextMuted,
-                        fontSize = 11.sp,
-                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -1635,65 +1529,51 @@ private fun MappedFileAtLineCard(
 
 @Composable
 private fun DagGroupsStripCard(groups: List<DagGroupStatus>) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
-        border = BorderStroke(1.dp, MonitorPalette.Border),
-        shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MonitorPalette.Surface)
+            .border(1.dp, MonitorPalette.Border, RoundedCornerShape(12.dp))
+            .padding(horizontal = 8.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                "PIPELINE STAGE (G1 → G5)",
-                color = MonitorPalette.TextMuted,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                fontFamily = FontFamily.Monospace,
-                letterSpacing = 0.6.sp
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+        for (g in groups) {
+            val col = when (g.status.lowercase()) {
+                "active", "running" -> MonitorPalette.Emerald
+                "completed", "done" -> MonitorPalette.Sky
+                "error", "failed" -> MonitorPalette.Crimson
+                else -> MonitorPalette.TextMuted
+            }
+            val isLive = g.status.lowercase() in setOf("active", "running")
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isLive) col.copy(alpha = 0.14f) else MonitorPalette.SurfaceInset)
+                    .border(
+                        1.dp,
+                        if (isLive) col.copy(alpha = 0.7f) else Color.Transparent,
+                        RoundedCornerShape(8.dp)
+                    )
+                    .padding(vertical = 6.dp, horizontal = 3.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                for (g in groups) {
-                    val col = when (g.status.lowercase()) {
-                        "active", "running" -> MonitorPalette.Emerald
-                        "completed", "done" -> MonitorPalette.Sky
-                        "error", "failed" -> MonitorPalette.Crimson
-                        else -> MonitorPalette.TextMuted
-                    }
-                    val isLive = g.status.lowercase() in setOf("active", "running")
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(if (isLive) col.copy(alpha = 0.16f) else MonitorPalette.SurfaceInset)
-                            .border(
-                                if (isLive) 1.5.dp else 1.dp,
-                                if (isLive) col else MonitorPalette.Border,
-                                RoundedCornerShape(9.dp)
-                            )
-                            .padding(vertical = 7.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            g.code,
-                            color = col,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            g.label,
-                            color = if (isLive) MonitorPalette.TextPrimary else MonitorPalette.TextMuted,
-                            fontSize = 9.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                Text(
+                    g.code,
+                    color = col,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace
+                )
+                Text(
+                    g.label,
+                    color = if (isLive) MonitorPalette.TextPrimary else MonitorPalette.TextMuted,
+                    fontSize = 8.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -1705,14 +1585,41 @@ private fun RecentNotificationsPreviewCard(
     totalCount: Int,
     onOpenAlerts: () -> Unit
 ) {
+    if (notifications.isEmpty()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(MonitorPalette.Surface)
+                .border(1.dp, MonitorPalette.Border, RoundedCornerShape(12.dp))
+                .clickable { onOpenAlerts() }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "All clear · No alerts",
+                color = MonitorPalette.TextSecondary,
+                fontSize = 11.5.sp
+            )
+            Text(
+                "Alerts →",
+                color = MonitorPalette.TextMuted,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Medium
+            )
+        }
+        return
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
         border = BorderStroke(1.dp, MonitorPalette.Border),
-        shape = RoundedCornerShape(14.dp)
+        shape = RoundedCornerShape(12.dp)
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().clickable { onOpenAlerts() },
@@ -1720,75 +1627,65 @@ private fun RecentNotificationsPreviewCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "RECENT NOTIFICATIONS ($totalCount)",
-                    color = MonitorPalette.TextMuted,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = FontFamily.Monospace,
-                    letterSpacing = 0.6.sp
+                    "Recent alerts ($totalCount)",
+                    color = MonitorPalette.TextSecondary,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold
                 )
                 Text(
                     "See all →",
                     color = MonitorPalette.Cyan,
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.Medium
                 )
             }
-            if (notifications.isEmpty()) {
-                Text(
-                    "No stall alerts or status notifications yet.",
-                    color = MonitorPalette.TextMuted,
-                    fontSize = 12.sp
-                )
-            } else {
-                for (n in notifications) {
-                    val col = notificationAccent(n.eventKind)
-                    Row(
+            for (n in notifications) {
+                val col = notificationAccent(n.eventKind)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MonitorPalette.SurfaceInset)
+                        .clickable { onOpenAlerts() }
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(MonitorPalette.SurfaceInset)
-                            .clickable { onOpenAlerts() }
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .padding(top = 4.dp)
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(col)
-                        )
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    n.title,
-                                    color = MonitorPalette.TextPrimary,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    formatShortTime(n.timestampIso),
-                                    color = MonitorPalette.TextMuted,
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
+                            .padding(top = 5.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(col)
+                    )
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Text(
-                                n.message,
-                                color = MonitorPalette.TextSecondary,
-                                fontSize = 11.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                n.title,
+                                color = MonitorPalette.TextPrimary,
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                formatShortTime(n.timestampIso),
+                                color = MonitorPalette.TextMuted,
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace
                             )
                         }
+                        Text(
+                            n.message,
+                            color = MonitorPalette.TextSecondary,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
@@ -2011,7 +1908,7 @@ private fun AlertsFeedScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Icon(Icons.Default.Undo, contentDescription = "Undo clear", tint = MonitorPalette.Cyan, modifier = Modifier.size(12.dp))
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo clear", tint = MonitorPalette.Cyan, modifier = Modifier.size(12.dp))
                             Text("UNDO", color = MonitorPalette.Cyan, fontSize = 9.5.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
                         }
                     }
@@ -2023,14 +1920,6 @@ private fun AlertsFeedScreen(
                     )
                 }
             }
-        } else {
-            Text(
-                "← Swipe left to clear · Swipe right to escalate priority →",
-                color = MonitorPalette.TextMuted,
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace,
-                modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp)
-            )
         }
 
         if (filteredAndSorted.isEmpty()) {
@@ -2527,72 +2416,48 @@ private fun ProjectsBrowserScreen(
             }
         }
 
-        // Read-Only Guarantee Header + Search + Refresh
+        // Compact Search & Refresh Bar
         item(key = "tree_header") {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
-                border = BorderStroke(1.dp, MonitorPalette.Border),
-                shape = RoundedCornerShape(14.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    "${detail.sessionName.uppercase()} · MAP & PROJECTS",
-                                    color = MonitorPalette.Cyan,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                MetaTag("READ-ONLY", MonitorPalette.Sky)
-                            }
-                            Text(
-                                "Browse _map.md & parts read-only, or tap Skip on any file to highlight SKIPPED on Web UI & jump via _map.md.",
-                                color = MonitorPalette.TextSecondary,
-                                fontSize = 10.sp
-                            )
-                        }
-                        IconButton(onClick = onRefreshTree, modifier = Modifier.size(32.dp)) {
-                            if (state.isLoadingProjectsTree) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(15.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MonitorPalette.Cyan
-                                )
-                            } else {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Projects Tree", tint = MonitorPalette.Cyan, modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        placeholder = { Text("Filter projects, parts, or files...", fontSize = 12.sp, color = MonitorPalette.TextMuted) },
-                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MonitorPalette.TextMuted, modifier = Modifier.size(16.dp)) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MonitorPalette.Cyan,
-                            unfocusedBorderColor = MonitorPalette.BorderBright,
-                            focusedTextColor = MonitorPalette.TextPrimary,
-                            unfocusedTextColor = MonitorPalette.TextPrimary
-                        )
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("Search bundles, _map.md, or files...", fontSize = 12.sp, color = MonitorPalette.TextMuted) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MonitorPalette.TextMuted, modifier = Modifier.size(16.dp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1f),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MonitorPalette.Surface,
+                        unfocusedContainerColor = MonitorPalette.Surface,
+                        focusedBorderColor = MonitorPalette.Cyan,
+                        unfocusedBorderColor = MonitorPalette.Border,
+                        focusedTextColor = MonitorPalette.TextPrimary,
+                        unfocusedTextColor = MonitorPalette.TextPrimary
                     )
+                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MonitorPalette.Surface)
+                        .border(1.dp, MonitorPalette.Border, RoundedCornerShape(12.dp))
+                        .clickable { onRefreshTree() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (state.isLoadingProjectsTree) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MonitorPalette.Cyan
+                        )
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh Projects Tree", tint = MonitorPalette.Cyan, modifier = Modifier.size(18.dp))
+                    }
                 }
             }
         }

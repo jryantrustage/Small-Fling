@@ -162,6 +162,8 @@ export interface FrameItem {
   model_used?: string;
   arrow_count?: number;
   image_available?: boolean;
+  is_map_frame?: boolean;
+  thumbnail_url?: string;
   created_at?: string;
   is_wrapped_continuation?: boolean;
   wrap_telemetry?: WrapTelemetry | null;
@@ -210,8 +212,12 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
   onOpenTrace,
   onDelete,
 }) => {
-  // Always use JIT WebP thumbnail endpoint in list views; never transmit full-resolution PNGs
-  const thumbUrl = buildFrameThumbnailUrl(apiBase, frame.frame_id);
+  // Always use JIT WebP thumbnail endpoint in list views; never transmit full-resolution PNGs.
+  // Prefer explicit frame.thumbnail_url when provided (carries `&v=<mtime>_<size>` cache-buster for live map captures).
+  const thumbUrl = frame.thumbnail_url
+    ? (frame.thumbnail_url.startsWith('http') ? frame.thumbnail_url : `${apiBase}${frame.thumbnail_url}`)
+    : buildFrameThumbnailUrl(apiBase, frame.frame_id);
+  const isMapFrame = Boolean(frame.is_map_frame);
   const isAlreadyCached = isThumbnailCached(thumbUrl);
   const resolvedTsMs = capturedAtMs !== undefined ? capturedAtMs : parseFrameTimestampMs(frame);
   const clockLabel = formatFrameClockTime(resolvedTsMs);
@@ -298,14 +304,33 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
         title={`${fullTimestampTitle} • Click to select • Double-click to inspect in OCR Inspector`}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px', minWidth: 0, flex: 1 }}>
-          <input
-            type="checkbox"
-            checked={isSelected}
-            onChange={onToggleSelect}
-            onClick={(e) => e.stopPropagation()}
-            style={{ width: '13px', height: '13px', accentColor: '#1f6feb', cursor: 'pointer', flexShrink: 0 }}
-            title="Select frame"
-          />
+          {!isMapFrame && (
+            <input
+              type="checkbox"
+              checked={isSelected}
+              onChange={onToggleSelect}
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: '13px', height: '13px', accentColor: '#1f6feb', cursor: 'pointer', flexShrink: 0 }}
+              title="Select frame"
+            />
+          )}
+          {isMapFrame && (
+            <span
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '8.5px',
+                fontWeight: 800,
+                padding: '1px 4px',
+                borderRadius: '3px',
+                background: 'rgba(245, 158, 11, 0.2)',
+                color: '#fbbf24',
+                border: '1px solid rgba(245, 158, 11, 0.45)',
+                flexShrink: 0,
+              }}
+            >
+              MAP
+            </span>
+          )}
           <span
             style={{
               fontFamily: 'var(--font-mono)',
@@ -394,27 +419,29 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           </span>
         </div>
 
-        <div className="frame-card-actions-group" style={{ marginTop: 0, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
-          <button
-            type="button"
-            className="frame-card-action-btn frame-card-trace-btn"
-            onClick={onOpenTrace}
-            title="View frame trace"
-            style={{ width: '20px', height: '20px' }}
-          >
-            <ListTree size={11} />
-          </button>
-          <button
-            type="button"
-            className="frame-card-action-btn frame-card-delete-btn"
-            onClick={onDelete}
-            disabled={deletingFrameId === frame.frame_id}
-            title="Delete frame"
-            style={{ width: '20px', height: '20px' }}
-          >
-            <Trash2 size={11} />
-          </button>
-        </div>
+        {!isMapFrame && (
+          <div className="frame-card-actions-group" style={{ marginTop: 0, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="frame-card-action-btn frame-card-trace-btn"
+              onClick={onOpenTrace}
+              title="View frame trace"
+              style={{ width: '20px', height: '20px' }}
+            >
+              <ListTree size={11} />
+            </button>
+            <button
+              type="button"
+              className="frame-card-action-btn frame-card-delete-btn"
+              onClick={onDelete}
+              disabled={deletingFrameId === frame.frame_id}
+              title="Delete frame"
+              style={{ width: '20px', height: '20px' }}
+            >
+              <Trash2 size={11} />
+            </button>
+          </div>
+        )}
       </div>
     );
   }
@@ -433,14 +460,16 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
       title={`${fullTimestampTitle} • Click to select • Double-click to inspect in OCR Inspector`}
     >
       <div className="frame-card-preview">
-        <input
-          type="checkbox"
-          className="frame-card-checkbox"
-          checked={isSelected}
-          onChange={onToggleSelect}
-          onClick={(e) => e.stopPropagation()}
-          title="Select frame for group operations"
-        />
+        {!isMapFrame && (
+          <input
+            type="checkbox"
+            className="frame-card-checkbox"
+            checked={isSelected}
+            onChange={onToggleSelect}
+            onClick={(e) => e.stopPropagation()}
+            title="Select frame for group operations"
+          />
+        )}
 
         {isVisible && !imgError ? (
           <img
@@ -475,15 +504,21 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           style={
             isActive
               ? {
-                  background: 'var(--color-primary)',
+                  background: isMapFrame ? '#f59e0b' : 'var(--color-primary)',
                   color: '#041d15',
                   fontWeight: 800,
-                  border: '1px solid var(--color-primary)',
+                  border: `1px solid ${isMapFrame ? '#f59e0b' : 'var(--color-primary)'}`,
+                }
+              : isMapFrame
+              ? {
+                  background: 'rgba(245, 158, 11, 0.22)',
+                  color: '#fcd34d',
+                  border: '1px solid rgba(245, 158, 11, 0.5)',
                 }
               : undefined
           }
         >
-          {isActive ? `Pg ${displayPageNum}` : `Pg ${displayPageNum}`}
+          {isMapFrame ? `MAP Pg ${displayPageNum}` : `Pg ${displayPageNum}`}
         </span>
         {wrapTel && <ZeroGutterTelemetryOverlay wrapTelemetry={wrapTel} compact={true} />}
         {frame.token_usage && frame.token_usage.total_tokens ? (
@@ -603,7 +638,7 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
         <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
           <span
             className={`frame-status-dot ${
-              frame.status === 'processed'
+              frame.status === 'processed' || isMapFrame
                 ? 'processed'
                 : frame.status === 'queued'
                 ? 'queued'
@@ -617,7 +652,7 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
               ? 'Error'
               : frame.status}
           </span>
-          {(frame.status.startsWith('error') ||
+          {!isMapFrame && (frame.status.startsWith('error') ||
             (frame.status !== 'queued' && frame.extracted_line_count === 0)) && (
             <button
               className="frame-retry-btn"
@@ -632,36 +667,38 @@ export const LazyFrameCard: React.FC<LazyFrameCardProps> = React.memo(({
           )}
         </div>
 
-        <div className="frame-card-actions-group frame-card-secondary-controls" onClick={(e) => e.stopPropagation()}>
-          <div className="frame-position-controls" style={{ margin: 0 }} title="Nudge offset (px)">
-            <MoveVertical size={10} color="var(--text-muted)" />
-            <button className="nudge-btn" onClick={() => onUpdatePosition(-1)}>
-              ▲
+        {!isMapFrame && (
+          <div className="frame-card-actions-group frame-card-secondary-controls" onClick={(e) => e.stopPropagation()}>
+            <div className="frame-position-controls" style={{ margin: 0 }} title="Nudge offset (px)">
+              <MoveVertical size={10} color="var(--text-muted)" />
+              <button className="nudge-btn" onClick={() => onUpdatePosition(-1)}>
+                ▲
+              </button>
+              <span className="nudge-val">{frame.custom_offset_y || 0}px</span>
+              <button className="nudge-btn" onClick={() => onUpdatePosition(1)}>
+                ▼
+              </button>
+            </div>
+            <button
+              type="button"
+              id={`frame-trace-btn-${frame.frame_id.slice(0, 8)}`}
+              className="frame-card-action-btn frame-card-trace-btn"
+              onClick={onOpenTrace}
+              title="View detailed event trace (key presses, DAG events) for this capture"
+            >
+              <ListTree size={12} />
             </button>
-            <span className="nudge-val">{frame.custom_offset_y || 0}px</span>
-            <button className="nudge-btn" onClick={() => onUpdatePosition(1)}>
-              ▼
+            <button
+              type="button"
+              className="frame-card-action-btn frame-card-delete-btn"
+              onClick={onDelete}
+              disabled={deletingFrameId === frame.frame_id}
+              title="Delete frame"
+            >
+              <Trash2 size={12} />
             </button>
           </div>
-          <button
-            type="button"
-            id={`frame-trace-btn-${frame.frame_id.slice(0, 8)}`}
-            className="frame-card-action-btn frame-card-trace-btn"
-            onClick={onOpenTrace}
-            title="View detailed event trace (key presses, DAG events) for this capture"
-          >
-            <ListTree size={12} />
-          </button>
-          <button
-            type="button"
-            className="frame-card-action-btn frame-card-delete-btn"
-            onClick={onDelete}
-            disabled={deletingFrameId === frame.frame_id}
-            title="Delete frame"
-          >
-            <Trash2 size={12} />
-          </button>
-        </div>
+        )}
       </div>
     </div>
   );

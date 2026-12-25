@@ -241,6 +241,10 @@ export interface FrameData {
   model_used?: string;
   arrow_count?: number;
   image_available?: boolean;
+  is_map_frame?: boolean;
+  thumbnail_url?: string;
+  image_url?: string;
+  map_file_name?: string;
   is_wrapped_continuation?: boolean;
   wrap_telemetry?: WrapTelemetry | null;
   detected_part_header?: Record<string, any> | null;
@@ -446,6 +450,7 @@ export interface BundleMapSummary {
   total_retries?: number;
   has_snapshot?: boolean;
   has_map_frames?: boolean;
+  live_capturing?: boolean;
   needs_reocr?: boolean;
   audit?: BundleMapAuditReport | null;
   captured_at?: string;

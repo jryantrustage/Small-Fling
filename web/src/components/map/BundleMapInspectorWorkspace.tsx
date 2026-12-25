@@ -110,6 +110,80 @@ export const BundleMapInspectorWorkspace: React.FC<BundleMapInspectorWorkspacePr
     fetchMapArtifact();
   }, [fetchMapArtifact]);
 
+  // Stream newly captured `_map.md` frames into the Map Inspector live during G1 without manual refresh
+  useEffect(() => {
+    const onLiveMapFrame = (ev: Event) => {
+      const detail = (ev as CustomEvent)?.detail;
+      if (!detail || !detail.frame?.frame_id) return;
+      const evBid = String(detail.bundle_id || '').trim().toLowerCase();
+      if (evBid && evBid !== String(bundleId || '').trim().toLowerCase()) return;
+      const incoming = detail.frame;
+      const nextFrame: BundleMapFrame = {
+        page_index: Number(incoming.page_index || 1),
+        frame_id: String(incoming.frame_id),
+        filename: String(incoming.filename || `${incoming.frame_id}.png`),
+        file_path: incoming.file_path,
+        file_size: Number(incoming.file_size || 0),
+        image_url: String(incoming.image_url || `/api/frames/${incoming.frame_id}/image`),
+        thumbnail_url: String(incoming.thumbnail_url || `/api/frames/${incoming.frame_id}/thumbnail?w=320&h=256&q=80&fmt=webp`),
+        top_line: Number(incoming.top_line || 0),
+        safe_bottom_line: Number(incoming.safe_bottom_line || incoming.bottom_line || 0),
+        bottom_line: Number(incoming.bottom_line || 0),
+        lines_count: Number(incoming.lines_count || 0),
+        has_codescan_map_start: Boolean(incoming.has_codescan_map_start),
+        has_codescan_map_end: Boolean(incoming.has_codescan_map_end),
+        captured_at: String(incoming.captured_at || ''),
+        exists: true,
+      };
+      setArtifact((prev) => {
+        if (!prev) {
+          return {
+            status: 'ok',
+            found: true,
+            bundle_id: bundleId,
+            bundle_name: String(detail.bundle_name || bundleName || bundleId),
+            map_file_name: String(detail.map_file_name || mapFileName || `${bundleName}_map.md`),
+            map_files: [String(detail.map_file_name || mapFileName || `${bundleName}_map.md`)],
+            parse_mode: 'capturing_live',
+            map_eof_total_lines: Number(detail.map_eof_total_lines || 0),
+            totals: {
+              total_parts: 0,
+              total_project_files: 0,
+              total_lines: 0,
+              total_chars: 0,
+              total_size_bytes: 0,
+              total_size_kb: 0,
+              map_frames_captured: Number(detail.map_frames_captured || 1),
+              stitched_lines_count: 0,
+            },
+            map_frames: [nextFrame],
+            ocr_map_lines: [],
+            stitched_markdown: '',
+            recreated_map_json: {},
+            parts: [],
+          };
+        }
+        const existingFrames = Array.isArray(prev.map_frames) ? prev.map_frames : [];
+        const idx = existingFrames.findIndex((f) => f.frame_id === nextFrame.frame_id);
+        const updatedFrames = idx >= 0
+          ? existingFrames.map((f, i) => (i === idx ? nextFrame : f))
+          : [...existingFrames, nextFrame].sort((a, b) => (a.page_index || 0) - (b.page_index || 0));
+        return {
+          ...prev,
+          found: true,
+          map_eof_total_lines: Math.max(Number(prev.map_eof_total_lines || 0), Number(detail.map_eof_total_lines || 0)),
+          totals: {
+            ...prev.totals,
+            map_frames_captured: Math.max(updatedFrames.length, Number(detail.map_frames_captured || 0)),
+          },
+          map_frames: updatedFrames,
+        };
+      });
+    };
+    window.addEventListener('small-fling:map-frame-captured', onLiveMapFrame);
+    return () => window.removeEventListener('small-fling:map-frame-captured', onLiveMapFrame);
+  }, [bundleId, bundleName, mapFileName]);
+
   const handleReocrCaptures = useCallback(async () => {
     if (reocring) return;
     setReocring(true);

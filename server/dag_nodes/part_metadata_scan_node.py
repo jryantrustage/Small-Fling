@@ -268,6 +268,10 @@ class PartMetadataScanNode(BaseDagNode):
         stop_gate_reason = ""
         parsed_maps: List[Dict[str, Any]] = []
         all_map_frames: List[Dict[str, Any]] = []
+        live_captured_frames_ref: List[Dict[str, Any]] = []
+        live_captured_map_fn: str = ""
+        live_captured_eof_lines: int = 0
+        snapshot_persisted_this_run: bool = False
         all_ocr_map_lines: List[Dict[str, Any]] = []
         stitched_markdown_chunks: List[str] = []
         ocr_lines_source = "none"
@@ -474,6 +478,52 @@ class PartMetadataScanNode(BaseDagNode):
 
             # ── SOURCE 4: Live Teams `_map.md` capture ───────────────────────
             if not parsed_maps and not is_mock:
+                # Ensure the bundle project is already created and active in SQLite BEFORE live `_map.md`
+                # capture begins so the Web UI Projects sidebar, Capture Workspace, and Mobile Monitor
+                # immediately display the project and stream captured map images during the scan.
+                if bundle_name and bundle_name.strip().lower() != "bundle":
+                    try:
+                        cur_act_pre = db.get_active_project()
+                        act_pre_matches = bool(
+                            cur_act_pre
+                            and (not strict_new_project or str(cur_act_pre.get("id") or "") not in protected_pids)
+                            and (
+                                str(cur_act_pre.get("bundle_id") or "").strip().lower() == bundle_id.strip().lower()
+                                or state._identifiers_match_same_bundle(
+                                    bundle_name,
+                                    cur_act_pre.get("bundle_name") or cur_act_pre.get("bundle_id") or cur_act_pre.get("name") or "",
+                                )
+                            )
+                        )
+                        if not act_pre_matches:
+                            first_ep = existing_pred[0] if existing_pred else {}
+                            init_pno = int(first_ep.get("part_number") or current_part or 1)
+                            init_fn = str(
+                                first_ep.get("file_name")
+                                or (f"{bundle_name}.md" if initial_total_parts <= 1 else f"{bundle_name}_part{init_pno}.md")
+                            )
+                            act_pre_res = await state.activate_or_create_bundle_part_project(
+                                part_number=init_pno,
+                                file_name=init_fn,
+                                bundle_id=bundle_id,
+                                bundle_name=bundle_name,
+                                total_parts=initial_total_parts,
+                                broadcast=True,
+                                tech_stack_folder=str(first_ep.get("tech_stack_folder") or "") or None,
+                                stack_part_number=int(first_ep.get("stack_part_number") or 0) or None,
+                                stack_total_parts=int(first_ep.get("stack_total_parts") or 0) or None,
+                                protected_project_ids=list(protected_pids),
+                            )
+                            pre_pid = str(
+                                (act_pre_res or {}).get("project_id")
+                                or ((act_pre_res or {}).get("project") or {}).get("id")
+                                or ""
+                            )
+                            if pre_pid:
+                                state.multipart_bundle_state["provisional_project_id"] = pre_pid
+                    except Exception as pre_proj_err:
+                        actions_log.append(f"[Bundle Map] Pre-scan project init note: {pre_proj_err}")
+
                 # Build target map file list (1 flat map OR 1 map per tech-stack subfolder).
                 # Validate discovered_maps against current bundle_name & declared tech stacks
                 # so stale map entries from a previous bundle never shadow multi-stack targets.
@@ -633,6 +683,8 @@ class PartMetadataScanNode(BaseDagNode):
                                     "parts": [],
                                 }
                                 cp_file.write_text(json.dumps(cp_payload, indent=2), encoding="utf-8")
+                                nonlocal snapshot_persisted_this_run
+                                snapshot_persisted_this_run = True
                                 from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
                                 invalidate_bundle_map_summaries_cache()
                         except Exception:
@@ -692,8 +744,68 @@ class PartMetadataScanNode(BaseDagNode):
                             continue
 
                         opened_map_fn = str(open_map_res.get("opened_file_name") or t_map_fn)
+                        live_captured_map_fn = opened_map_fn
+
+                        # Clear any stale previous snapshot & cached thumbnails for THIS exact bundle
+                        # before fresh live capture starts (since `scan_bundle_map_pages` clears old
+                        # `p0_map_<slug>_pg*.png` PNGs on disk — stale midnight 501-frame snapshots must
+                        # NEVER bleed into live Web UI / Monitor frame counts or line health!).
+                        if _map_matches_bundle_identity(opened_map_fn, bundle_id, bundle_name):
+                            try:
+                                db_path_clr = getattr(db, "DB_PATH", None)
+                                if db_path_clr:
+                                    stale_snap = Path(db_path_clr).parent / "bundle_maps" / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                                    if stale_snap.exists():
+                                        stale_snap.unlink(missing_ok=True)
+                                    thumbs_dir = Path(__file__).resolve().parents[1] / "data" / "thumbnails"
+                                    if thumbs_dir.exists():
+                                        m_slug_clr = re.sub(r"[^a-z0-9]+", "_", opened_map_fn.lower()).strip("_")
+                                        if m_slug_clr:
+                                            for st_th in thumbs_dir.glob(f"p0_map_{m_slug_clr}_pg*.*"):
+                                                try:
+                                                    st_th.unlink(missing_ok=True)
+                                                except Exception:
+                                                    pass
+                                from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                                invalidate_bundle_map_summaries_cache()
+                            except Exception:
+                                pass
+
+                        live_map_frames_run: List[Dict[str, Any]] = []
+                        live_bms_run: Dict[str, Any] = {
+                            "bundle_id": bundle_id,
+                            "bundle_name": bundle_name,
+                            "map_file_name": opened_map_fn,
+                            "map_frames_captured": 0,
+                            "map_eof_total_lines": 0,
+                            "live_capturing": True,
+                            "parse_mode": "capturing_live",
+                            "total_parts": initial_total_parts,
+                            "map_frames": live_map_frames_run,
+                            "captured_at": datetime.now().isoformat(),
+                        }
+                        state.multipart_bundle_state.update({
+                            "bundle_id": bundle_id,
+                            "bundle_name": bundle_name,
+                            "base_prefix": bundle_name,
+                            "map_file_name": opened_map_fn,
+                            "bundle_map_summary": live_bms_run,
+                        })
+                        try:
+                            await state.ws_manager.broadcast({
+                                "type": "multipart_transition_status",
+                                "multipart_state": {
+                                    **state.multipart_bundle_state,
+                                    "bundle_map_summary": {k: v for k, v in live_bms_run.items() if k != "map_frames"},
+                                },
+                            })
+                        except Exception:
+                            pass
 
                         async def _on_map_attempt(att: int, max_att: int, _mfn: str = opened_map_fn) -> None:
+                            if att > 1:
+                                live_map_frames_run.clear()
+                                live_bms_run["map_frames_captured"] = 0
                             pms_node.update({
                                 "current_attempt": att,
                                 "max_retries_per_part": max_att,
@@ -710,6 +822,7 @@ class PartMetadataScanNode(BaseDagNode):
                                 pass
 
                         async def _on_map_page(frame_meta: Dict[str, Any], line_cnt: int, saw_end: bool, _mfn: str = opened_map_fn) -> None:
+                            nonlocal live_captured_eof_lines
                             pg_i = int(frame_meta.get("page_index") or 1)
                             top_m = int(frame_meta.get("top_line") or 0)
                             bot_m = int(frame_meta.get("bottom_line") or line_cnt or 0)
@@ -719,19 +832,96 @@ class PartMetadataScanNode(BaseDagNode):
                                 int(pms_node.get("map_eof_total_lines") or 0),
                                 bot_m if saw_end else 0,
                             )
+                            live_captured_eof_lines = max(live_captured_eof_lines, eof_m)
                             pct_m = (
                                 min(70, max(15, int(15 + (bot_m / max(1, eof_m)) * 55)))
                                 if eof_m > 0
                                 else min(70, 20 + int(pg_i * 0.25))
                             )
                             line_str = f"Ln {bot_m:,}/{eof_m:,}" if eof_m > 0 else f"{line_cnt:,} lines"
+
+                            fid_m = str(frame_meta.get("frame_id") or "").strip()
+                            fp_m = str(frame_meta.get("file_path") or "").strip()
+                            fn_m = str(frame_meta.get("filename") or (f"{fid_m}.png" if fid_m else "")).strip()
+                            fsz_m = int(frame_meta.get("file_size") or 0)
+                            v_tok_m = ""
+                            if fp_m:
+                                try:
+                                    p_fp_m = Path(fp_m)
+                                    if p_fp_m.exists():
+                                        st_m = p_fp_m.stat()
+                                        fsz_m = fsz_m or int(st_m.st_size)
+                                        v_tok_m = f"{int(st_m.st_mtime * 1000)}_{int(st_m.st_size)}"
+                                except Exception:
+                                    v_tok_m = ""
+                            v_amp_m = f"&v={v_tok_m}" if v_tok_m else ""
+                            cap_iso_m = str(frame_meta.get("captured_at") or datetime.now().isoformat())
+                            l_cnt_m = int(frame_meta.get("lines_count") or (max(0, bot_m - top_m + 1) if (top_m > 0 and bot_m >= top_m) else 0))
+
+                            live_frame_entry: Optional[Dict[str, Any]] = None
+                            if fid_m:
+                                live_frame_entry = {
+                                    "frame_id": fid_m,
+                                    "page_index": pg_i,
+                                    "filename": fn_m,
+                                    "file_path": fp_m,
+                                    "file_size": fsz_m,
+                                    "top_line": top_m,
+                                    "safe_bottom_line": int(frame_meta.get("safe_bottom_line") or bot_m),
+                                    "bottom_line": bot_m,
+                                    "lines_count": l_cnt_m,
+                                    "extracted_line_count": l_cnt_m,
+                                    "status": "captured",
+                                    "model_used": "map_capture",
+                                    "is_map_frame": True,
+                                    "image_available": True,
+                                    "exists": True,
+                                    "captured_at": cap_iso_m,
+                                    "created_at": cap_iso_m,
+                                    "has_codescan_map_start": bool(frame_meta.get("has_codescan_map_start", pg_i == 1)),
+                                    "has_codescan_map_end": bool(frame_meta.get("has_codescan_map_end", saw_end)),
+                                    "image_url": f"/api/frames/{fid_m}/image",
+                                    "thumbnail_url": f"/api/frames/{fid_m}/thumbnail?w=384&h=216&q=80&fmt=webp{v_amp_m}",
+                                }
+                                replaced_idx = next((i for i, x in enumerate(live_map_frames_run) if x.get("frame_id") == fid_m), -1)
+                                if replaced_idx >= 0:
+                                    live_map_frames_run[replaced_idx] = live_frame_entry
+                                else:
+                                    live_map_frames_run.append(live_frame_entry)
+                                live_map_frames_run.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
+                                live_captured_frames_ref[:] = list(live_map_frames_run)
+
+                            eff_live_count = max(len(live_map_frames_run), total_map_frames_captured + pg_i)
+                            live_bms_run["map_frames_captured"] = eff_live_count
+                            live_bms_run["map_eof_total_lines"] = eof_m
+                            live_bms_run["current_top_line"] = top_m
+                            live_bms_run["current_bottom_line"] = bot_m
+                            try:
+                                from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                                invalidate_bundle_map_summaries_cache()
+                            except Exception:
+                                pass
+
+                            state.latest_alignment_status.update({
+                                "file_name": _mfn,
+                                "is_map_file": True,
+                                "first_line_number": top_m if top_m > 0 else state.latest_alignment_status.get("first_line_number", 0),
+                                "last_line_number": bot_m if bot_m > 0 else state.latest_alignment_status.get("last_line_number", 0),
+                            })
+                            state.latest_telemetry.update({
+                                "current_top_line": top_m if top_m > 0 else state.latest_telemetry.get("current_top_line", 0),
+                                "current_bottom_line": bot_m if bot_m > 0 else state.latest_telemetry.get("current_bottom_line", 0),
+                                "current_page": pg_i,
+                            })
+
                             pms_node.update({
                                 "map_file_name": _mfn,
-                                "map_frames_captured": total_map_frames_captured + pg_i,
+                                "map_frames_captured": eff_live_count,
                                 "map_current_page": pg_i,
                                 "map_current_top_line": top_m,
                                 "map_current_bottom_line": bot_m,
                                 "map_eof_total_lines": eof_m,
+                                "bundle_map_summary": {k: v for k, v in live_bms_run.items() if k != "map_frames"},
                                 "telemetry_insight": (
                                     f"Capturing '{_mfn}': Page {pg_i} ({line_str}"
                                     f"{' · CODESCAN_MAP_END ✔' if saw_end else ''})"
@@ -746,6 +936,18 @@ class PartMetadataScanNode(BaseDagNode):
                                     "status": "running",
                                 }
                             try:
+                                if live_frame_entry is not None:
+                                    await state.ws_manager.broadcast({
+                                        "type": "map_frame_captured",
+                                        "bundle_id": bundle_id,
+                                        "bundle_name": bundle_name,
+                                        "map_file_name": _mfn,
+                                        "frame": live_frame_entry,
+                                        "map_frames_captured": eff_live_count,
+                                        "map_eof_total_lines": eof_m,
+                                        "current_top_line": top_m,
+                                        "current_bottom_line": bot_m,
+                                    })
                                 await state.ws_manager.broadcast({
                                     "type": "dag_updated",
                                     "dag": state.dag_state,
@@ -1105,6 +1307,7 @@ class PartMetadataScanNode(BaseDagNode):
                     "audit": audit_report,
                 }
                 snap_file.write_text(json.dumps(snap_payload, indent=2), encoding="utf-8")
+                snapshot_persisted_this_run = True
                 try:
                     from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
                     invalidate_bundle_map_summaries_cache()
@@ -1159,6 +1362,8 @@ class PartMetadataScanNode(BaseDagNode):
 
             # Create / update ALL part SQLite projects in ONE single pass (no per-part file opening!)
             category_folder = str(mp_state.get("category_folder") or payload.get("category_folder") or "")
+            provisional_pid = str(state.multipart_bundle_state.pop("provisional_project_id", "") or "").strip()
+            hydrated_part_pids: set[str] = set()
             for pt_item in hydrated_parts:
                 pno = int(pt_item["part_number"])
                 p_fn = str(pt_item["file_name"])
@@ -1177,6 +1382,7 @@ class PartMetadataScanNode(BaseDagNode):
                         stack_part_number=pt_stack_pno if pt_stack else None,
                         stack_total_parts=pt_stack_tot if pt_stack else None,
                         category_folder=category_folder or None,
+                        protected_project_ids=list(protected_pids),
                     )
                     part_pid = str(
                         (part_proj_res or {}).get("project_id")
@@ -1192,9 +1398,27 @@ class PartMetadataScanNode(BaseDagNode):
                             continue
                     pt_item["project_id"] = part_pid
                     if part_pid:
+                        hydrated_part_pids.add(part_pid)
                         db.update_project_part_header_details(part_pid, pt_item, update_target_lines=True)
                 except Exception as db_err:
                     actions_log.append(f"[Bundle Map] Part {pno} DB persist note: {db_err}")
+
+            # Clean up an orphaned empty provisional project ONLY if JSON refined bundle_id/parts away from it
+            if (
+                provisional_pid
+                and provisional_pid not in hydrated_part_pids
+                and provisional_pid not in protected_pids
+            ):
+                try:
+                    prov_row = db.get_project(provisional_pid)
+                    if (
+                        prov_row
+                        and int(prov_row.get("frame_count") or 0) == 0
+                        and int(prov_row.get("line_count") or 0) == 0
+                    ):
+                        db.delete_project(provisional_pid)
+                except Exception:
+                    pass
 
             # Sync multipart_bundle_state BEFORE chaining 0c -> 0d so live WS events have full context
             available_parts = [int(p["part_number"]) for p in hydrated_parts]
@@ -1701,6 +1925,50 @@ class PartMetadataScanNode(BaseDagNode):
             )
         finally:
             state.bundle_detect_running = prev_bd_running
+            cur_bms = state.multipart_bundle_state.get("bundle_map_summary")
+            if isinstance(cur_bms, dict) and cur_bms.get("live_capturing"):
+                cur_bms["live_capturing"] = False
+            # If interrupted/cancelled mid-capture before checkpoint flush (and bundle was NOT deleted),
+            # persist live captured frames + line bounds so they remain inspectable cleanly.
+            if (
+                not snapshot_persisted_this_run
+                and live_captured_frames_ref
+                and live_captured_map_fn
+                and _map_matches_bundle_identity(live_captured_map_fn, bundle_id, bundle_name)
+                and not state.was_bundle_deleted_since(bundle_id, run_started_at_mono)
+                and not state.was_bundle_deleted_since(bundle_name, run_started_at_mono)
+            ):
+                try:
+                    db_path_fin = getattr(db, "DB_PATH", None)
+                    if db_path_fin:
+                        fin_dir = Path(db_path_fin).parent / "bundle_maps"
+                        fin_dir.mkdir(parents=True, exist_ok=True)
+                        fin_file = fin_dir / f"{re.sub(r'[^a-zA-Z0-9_.-]+', '_', bundle_id)}_map.json"
+                        if not fin_file.exists():
+                            fin_file.write_text(
+                                json.dumps(
+                                    {
+                                        "bundle_id": bundle_id,
+                                        "bundle_name": bundle_name,
+                                        "map_file_name": live_captured_map_fn,
+                                        "map_files": [live_captured_map_fn],
+                                        "captured_at": datetime.now().isoformat(),
+                                        "parse_mode": "partial_live_capture",
+                                        "ocr_lines_source": "unscanned_captures",
+                                        "map_frames_captured": len(live_captured_frames_ref),
+                                        "map_eof_total_lines": int(live_captured_eof_lines or 0),
+                                        "total_parts": initial_total_parts,
+                                        "map_frames": live_captured_frames_ref,
+                                        "parts": [],
+                                    },
+                                    indent=2,
+                                ),
+                                encoding="utf-8",
+                            )
+                            from services.bundle_map_parser import invalidate_bundle_map_summaries_cache
+                            invalidate_bundle_map_summaries_cache()
+                except Exception:
+                    pass
 
     @staticmethod
     def _build_part_report_row(pt: Dict[str, Any], total_parts: int) -> Dict[str, Any]:

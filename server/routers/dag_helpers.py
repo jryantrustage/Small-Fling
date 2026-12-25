@@ -3347,6 +3347,7 @@ async def _execute_dag_group_markdown_file_change_locked(
             force_rescan=force_rescan,
             inspect_part_contents=False,
             strict_new_project=bool(payload.get("strict_new_project", False)),
+            protected_project_ids=list(payload.get("protected_project_ids") or []),
         )
 
         mp_state = state.sync_multipart_state_from_alignment()
@@ -3565,8 +3566,15 @@ async def _execute_dag_group_markdown_file_change_locked(
             or pms_node_done.get("audit")
             or bmap_summary.get("audit")
         )
+        pms_parse_mode = str(
+            pms_res_data.get("parse_mode")
+            or pms_node_done.get("parse_mode")
+            or bmap_summary.get("parse_mode")
+            or ""
+        ).strip().lower()
         pms_audit_failed = bool(
-            isinstance(pms_audit_done, dict)
+            pms_parse_mode != "schema_direct"
+            and isinstance(pms_audit_done, dict)
             and pms_audit_done.get("checks")
             and not bool(pms_audit_done.get("passed"))
         )

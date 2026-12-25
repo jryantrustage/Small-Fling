@@ -27,7 +27,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     private var wsBaseUrl: String = ""
     private var wsSessionId: String = ""
     private var wsRefreshDebounceJob: Job? = null
+    private var wsCapturesDebounceJob: Job? = null
     private var capturesPollJob: Job? = null
+    private var lastFallbackPreviewMs: Long = 0L
     private var isAppInForeground: Boolean = true
     private var lastBackendNotifications: List<NotificationRecord> = emptyList()
 
@@ -234,18 +236,41 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         reconcileCapturesPolling()
     }
 
+    private fun isLiveTrackingCapturesTarget(state: MonitorUiState = _uiState.value): Boolean {
+        val t = state.captureTarget
+        if (t.isLiveAuto) return true
+        // Keep live polling enabled when viewing `_map.md` while G1 is actively capturing that map!
+        val sel = state.selectedSession
+        val mapCapturingNow = sel.mapInfo.liveCapturing ||
+            (sel.isRunning && sel.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR")) ||
+            state.recentCaptures.liveCapturing
+        if (mapCapturingNow && t.source == "map" && t.offset == 0 && t.anchorLine == null) {
+            val activeBid = sel.bundleId.ifBlank { sel.mapInfo.bundleId }
+            val activeMfn = sel.mapInfo.mapFileName
+            if (t.bundleId.isBlank() || activeBid.isBlank() || t.bundleId.equals(activeBid, ignoreCase = true)) {
+                return true
+            }
+            if (t.mapFileName.isNotBlank() && activeMfn.isNotBlank() && t.mapFileName.equals(activeMfn, ignoreCase = true)) {
+                return true
+            }
+        }
+        return false
+    }
+
     /**
      * Strictly lazy on-demand polling for Image Captures:
      * - Runs ONLY when `activeTab == MonitorTab.CAPTURES`, the app is in the foreground,
      *   and the user has not paused polling.
+     * - Follows BOTH `source="auto"` AND active live-capturing `_map.md` runs in real time.
      * - Cancels immediately when navigating to Live / Alerts / Map Files or backgrounding,
      *   ensuring zero extra network/disk load on the desktop capture process.
      */
     private fun reconcileCapturesPolling() {
-        val shouldPoll = _uiState.value.activeTab == MonitorTab.CAPTURES &&
+        val cur = _uiState.value
+        val shouldPoll = cur.activeTab == MonitorTab.CAPTURES &&
             isAppInForeground &&
-            !_uiState.value.capturesPollPaused &&
-            _uiState.value.captureTarget.isLiveAuto
+            !cur.capturesPollPaused &&
+            isLiveTrackingCapturesTarget(cur)
 
         if (!shouldPoll) {
             capturesPollJob?.cancel()
@@ -259,7 +284,10 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         capturesPollJob = viewModelScope.launch {
             while (isActive) {
                 fetchCapturesOnce(showSpinner = _uiState.value.recentCaptures.frames.isEmpty(), bumpFocus = false)
-                delay(CAPTURES_POLL_INTERVAL_MS)
+                val isActivelyCapturing = _uiState.value.selectedSession.isRunning ||
+                    _uiState.value.selectedSession.mapInfo.liveCapturing ||
+                    _uiState.value.recentCaptures.liveCapturing
+                delay(if (isActivelyCapturing) CAPTURES_LIVE_POLL_INTERVAL_MS else CAPTURES_POLL_INTERVAL_MS)
             }
         }
     }
@@ -456,12 +484,23 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                 val mergedNotifs = mergeNotifications(snap.notifications, MonitorEventStore.localNotifications.value)
                 val timeLabel = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
 
+                val mergedSelectedSession = if (snap.selectedSession.latestCapture != null) {
+                    snap.selectedSession
+                } else {
+                    val prevCap = _uiState.value.selectedSession.latestCapture
+                    val sameSess = _uiState.value.selectedSession.sessionId == snap.selectedSession.sessionId &&
+                        _uiState.value.selectedSession.projectId == snap.selectedSession.projectId &&
+                        _uiState.value.selectedSession.bundleId == snap.selectedSession.bundleId
+                    if (sameSess && prevCap != null) snap.selectedSession.copy(latestCapture = prevCap) else snap.selectedSession
+                }
+
                 _uiState.update { cur ->
                     cur.copy(
                         hasLiveDashboard = true,
                         isRefreshing = false,
                         connectionMode = if (cur.wsConnected) ConnectionMode.LIVE_WS else ConnectionMode.LIVE_HTTP,
                         activeEndpoint = res.baseUrl,
+                        capturesBaseUrl = cur.capturesBaseUrl.ifBlank { res.baseUrl },
                         lastSyncLabel = timeLabel,
                         lastError = null,
                         activeSessionCount = snap.activeSessionCount,
@@ -471,11 +510,62 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                         selectedSessionId = snap.selectedSessionId,
                         requestedSessionId = snap.selectedSessionId,
                         sessions = snap.sessions,
-                        selectedSession = snap.selectedSession,
+                        selectedSession = mergedSelectedSession,
                         notifications = mergedNotifs
                     )
                 }
                 ensureWebSocketConnected(res.baseUrl, snap.selectedSessionId)
+                reconcileCapturesPolling()
+
+                // Compatibility fallback when backend has not yet restarted to emit `latest_capture`:
+                // fetch just the newest 1 frame so Live tab still displays `_map.md`/part captures immediately!
+                val selNow = snap.selectedSession
+                val hasCapturesToPreview = selNow.mapInfo.mapFramesCaptured > 0 ||
+                    selNow.capturedFramesCount > 0 ||
+                    selNow.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR", "PART_CAPTURE")
+                val nowMs = System.currentTimeMillis()
+                if (selNow.latestCapture == null &&
+                    hasCapturesToPreview &&
+                    _uiState.value.activeTab == MonitorTab.LIVE &&
+                    isAppInForeground &&
+                    (nowMs - lastFallbackPreviewMs >= 3_000L)
+                ) {
+                    lastFallbackPreviewMs = nowMs
+                    viewModelScope.launch {
+                        val fb = api.fetchRecentCaptures(
+                            targetSessionId = snap.selectedSessionId,
+                            target = CaptureBrowseTarget(source = "auto"),
+                            limit = 1,
+                            fallbackBundleId = selNow.bundleId.ifBlank { selNow.mapInfo.bundleId },
+                            fallbackMapFileName = selNow.mapInfo.mapFileName
+                        )
+                        fb.onSuccess { fetched ->
+                            val newest = fetched.snapshot.frames.firstOrNull() ?: return@onSuccess
+                            val preview = LatestCapturePreview(
+                                frameId = newest.frameId,
+                                pageIndex = newest.pageIndex,
+                                topLine = newest.topLine,
+                                bottomLine = newest.bottomLine,
+                                createdAt = newest.createdAt,
+                                isMapFrame = newest.isMapFrame || fetched.snapshot.isMapCaptures,
+                                liveCapturing = fetched.snapshot.liveCapturing ||
+                                    (selNow.isRunning && selNow.activity.kind in setOf("MAP_CAPTURE", "MAP_OCR", "PART_CAPTURE")),
+                                mapFileName = fetched.snapshot.mapFileName.ifBlank { fetched.snapshot.partFileName },
+                                totalFramesCount = fetched.snapshot.totalFramesCount,
+                                thumbnailUrl = newest.thumbnailUrl,
+                                imageUrl = newest.imageUrl
+                            )
+                            _uiState.update { cur ->
+                                if (cur.selectedSession.sessionId == snap.selectedSessionId && cur.selectedSession.latestCapture?.frameId != preview.frameId) {
+                                    cur.copy(
+                                        capturesBaseUrl = cur.capturesBaseUrl.ifBlank { fetched.baseUrl },
+                                        selectedSession = cur.selectedSession.copy(latestCapture = preview)
+                                    )
+                                } else cur
+                            }
+                        }
+                    }
+                }
             }.onFailure { err ->
                 val fallback = MonitorEventStore.lastBroadcastSession.value
                 val mode = if (fallback != null || MonitorEventStore.localNotifications.value.isNotEmpty()) {
@@ -654,6 +744,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                 if (evType in LIVE_REFRESH_EVENTS) {
                     scheduleDebouncedRefresh()
                 }
+                if (evType in CAPTURE_STREAM_EVENTS) {
+                    scheduleDebouncedCapturesRefresh()
+                }
             },
             onDisconnected = {
                 activeWs = null
@@ -672,6 +765,19 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         wsRefreshDebounceJob = viewModelScope.launch {
             delay(350L)
             refreshNow(silent = true)
+        }
+    }
+
+    private fun scheduleDebouncedCapturesRefresh() {
+        val cur = _uiState.value
+        if (cur.activeTab != MonitorTab.CAPTURES || !isAppInForeground || cur.capturesPollPaused) return
+        if (!isLiveTrackingCapturesTarget(cur)) return
+        if (wsCapturesDebounceJob?.isActive == true) return
+        wsCapturesDebounceJob = viewModelScope.launch {
+            delay(280L)
+            if (_uiState.value.activeTab == MonitorTab.CAPTURES && isAppInForeground && !_uiState.value.capturesPollPaused) {
+                fetchCapturesOnce(showSpinner = false, bumpFocus = false)
+            }
         }
     }
 
@@ -765,7 +871,14 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     )
 
     companion object {
+        private const val CAPTURES_LIVE_POLL_INTERVAL_MS = 2_500L
         private const val CAPTURES_POLL_INTERVAL_MS = 5_000L
+
+        private val CAPTURE_STREAM_EVENTS = setOf(
+            "map_frame_captured",
+            "frame_processed",
+            "multipart_transition_status"
+        )
 
         private val LIVE_REFRESH_EVENTS = setOf(
             "dag_updated",
@@ -773,6 +886,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
             "telemetry_updated",
             "codescan_index_updated",
             "frame_processed",
+            "map_frame_captured",
+            "multipart_transition_status",
+            "project_switched",
             "rescan_all_frames_progress",
             "pipeline_stall_alert",
             "pipeline_stall_recovered",

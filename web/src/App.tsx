@@ -81,6 +81,8 @@ function AppContent() {
     total_lines: 0, issue_count: 0, min_line: 0, max_line: 0, lines: [],
   });
   const [frames, setFrames] = useState<FrameData[]>([]);
+  const [liveMapFrames, setLiveMapFrames] = useState<FrameData[]>([]);
+  const [liveMapMeta, setLiveMapMeta] = useState<{ bundleId: string; bundleName: string; mapFileName: string; eofLines: number } | null>(null);
   const [, setRecaptureQueue] = useState<RecaptureItem[]>([]);
   const [tokenStats, setTokenStats] = useState<TokenStats>({
     total_prompt_tokens: 0, total_candidates_tokens: 0, total_tokens: 0, total_api_calls: 0, estimated_cost_usd: 0,
@@ -170,6 +172,8 @@ function AppContent() {
   // Shared refs
   const isDocVisibleRef = useRef(true);
   const activeProjectRef = useRef(activeProject);
+  const liveMapMetaRef = useRef(liveMapMeta);
+  const liveMapFramesCountRef = useRef(0);
   const deviceInfoRef = useRef(deviceInfo);
   const deviceModelRef = useRef(deviceModel);
   const multipartStateRef = useRef(multipartState);
@@ -181,6 +185,8 @@ function AppContent() {
   const fetchDataRef = useRef<() => Promise<void>>(async () => {});
 
   useEffect(() => { activeProjectRef.current = activeProject; }, [activeProject]);
+  useEffect(() => { liveMapMetaRef.current = liveMapMeta; }, [liveMapMeta]);
+  useEffect(() => { liveMapFramesCountRef.current = liveMapFrames.length; }, [liveMapFrames.length]);
   useEffect(() => { deviceInfoRef.current = deviceInfo; }, [deviceInfo]);
   useEffect(() => { deviceModelRef.current = deviceModel; }, [deviceModel]);
   useEffect(() => { multipartStateRef.current = multipartState; }, [multipartState]);
@@ -206,29 +212,42 @@ function AppContent() {
     [frames]
   );
 
+  const activeBundleId = activeProject?.bundle_id || '';
+  const scopedLiveMapFrames = useMemo(() => {
+    if (!activeBundleId || !liveMapMeta || liveMapMeta.bundleId !== activeBundleId) return [];
+    return [...liveMapFrames].sort(
+      (a, b) => (a.page_index || 0) - (b.page_index || 0) || (a.top_line || 0) - (b.top_line || 0) || (a.frame_id || '').localeCompare(b.frame_id || '')
+    );
+  }, [activeBundleId, liveMapFrames, liveMapMeta]);
+
+  const effectiveDisplayFrames = useMemo(
+    () => (sortedFrames.length > 0 ? sortedFrames : scopedLiveMapFrames),
+    [sortedFrames, scopedLiveMapFrames]
+  );
+
   const effectiveSelectedFrameId = useMemo(
     () =>
-      (inspectorMode === 'ocr_inspect' && ocrInspectImageId && ocrInspectImageId !== 'dag_node3_capture_temp' && frames.some((f) => f.frame_id === ocrInspectImageId)
+      (inspectorMode === 'ocr_inspect' && ocrInspectImageId && ocrInspectImageId !== 'dag_node3_capture_temp' && effectiveDisplayFrames.some((f) => f.frame_id === ocrInspectImageId)
         ? ocrInspectImageId
         : selectedFrameId) ||
-      (ocrInspectImageId && ocrInspectImageId !== 'dag_node3_capture_temp' && frames.some((f) => f.frame_id === ocrInspectImageId)
+      (ocrInspectImageId && ocrInspectImageId !== 'dag_node3_capture_temp' && effectiveDisplayFrames.some((f) => f.frame_id === ocrInspectImageId)
         ? ocrInspectImageId
         : null),
-    [inspectorMode, ocrInspectImageId, selectedFrameId, frames]
+    [inspectorMode, ocrInspectImageId, selectedFrameId, effectiveDisplayFrames]
   );
 
   const activeFrame = useMemo(
-    () => (effectiveSelectedFrameId ? frames.find((f) => f.frame_id === effectiveSelectedFrameId) : null) || sortedFrames[0] || null,
-    [frames, effectiveSelectedFrameId, sortedFrames]
+    () => (effectiveSelectedFrameId ? effectiveDisplayFrames.find((f) => f.frame_id === effectiveSelectedFrameId) : null) || effectiveDisplayFrames[0] || null,
+    [effectiveDisplayFrames, effectiveSelectedFrameId]
   );
 
   const activeFramePageNum = useMemo(() => {
-    if (!activeFrame || sortedFrames.length === 0) return 1;
-    const idx = sortedFrames.findIndex((f) => f.frame_id === activeFrame.frame_id);
-    const hasPg1 = sortedFrames.some((f) => f.page_index === 1);
+    if (!activeFrame || effectiveDisplayFrames.length === 0) return 1;
+    const idx = effectiveDisplayFrames.findIndex((f) => f.frame_id === activeFrame.frame_id);
+    const hasPg1 = effectiveDisplayFrames.some((f) => f.page_index === 1);
     if (idx === 0 && (!activeFrame.page_index || activeFrame.page_index > 1) && !hasPg1) return 1;
     return activeFrame.page_index || (idx >= 0 ? idx + 1 : 1);
-  }, [activeFrame, sortedFrames]);
+  }, [activeFrame, effectiveDisplayFrames]);
 
   // Domain hooks
   const layout = useWorkspaceLayout({ inspectorMode, setInspectorMode, setLiveMode, setStreamKey });
@@ -313,8 +332,110 @@ function AppContent() {
     setAutoEnterPin: deviceActions.setAutoEnterPin, setSavedDevicePin: deviceActions.setSavedDevicePin,
     setDevicePinInput: deviceActions.setDevicePinInput, setManualPinFeedback: deviceActions.setManualPinFeedback,
     setLiveAnalyzerScores,
+    setBundleMapSummaries,
+    onMapFrameCaptured: ({ bundleId, bundleName, mapFileName, frame, eofLines }) => {
+      if (!bundleId || !frame?.frame_id) return;
+      setLiveMapMeta((prev) => ({
+        bundleId,
+        bundleName: bundleName || prev?.bundleName || bundleId,
+        mapFileName: mapFileName || prev?.mapFileName || '',
+        eofLines: eofLines || (prev?.bundleId === bundleId ? prev.eofLines : 0),
+      }));
+      setLiveMapFrames((prev) => {
+        const base = liveMapMetaRef.current && liveMapMetaRef.current.bundleId !== bundleId ? [] : prev;
+        const idx = base.findIndex((f) => f.frame_id === frame.frame_id);
+        const nextFrame: FrameData = {
+          ...frame,
+          filename: frame.filename || `${frame.frame_id}.png`,
+          file_size: frame.file_size || 0,
+          status: frame.status || 'captured',
+          created_at: frame.created_at || new Date().toISOString(),
+          extracted_line_count: frame.extracted_line_count ?? 0,
+          is_map_frame: true,
+        };
+        if (idx >= 0) {
+          const copy = [...base];
+          copy[idx] = nextFrame;
+          return copy;
+        }
+        return [...base, nextFrame];
+      });
+    },
     onLiveStreamActivity: resetInspectorAgoTimer,
   });
+
+  // Hydrate live `_map.md` captured frames when viewing/reloading a project that has map captures & 0 part frames
+  const activeBundleMapSummary = activeBundleId ? bundleMapSummaries[activeBundleId] : undefined;
+  const activeMapFramesExpected = Math.max(
+    Number(activeBundleMapSummary?.map_frames_captured || 0),
+    multipartState.bundle_id === activeBundleId ? Number(multipartState.bundle_map_summary?.map_frames_captured || 0) : 0
+  );
+  const activeMapIsCapturing = Boolean(
+    lifecycle.isDagP0Active ||
+      activeBundleMapSummary?.live_capturing ||
+      (multipartState.bundle_id === activeBundleId && multipartState.bundle_map_summary?.live_capturing)
+  );
+
+  useEffect(() => {
+    if (!activeBundleId) {
+      if (!lifecycle.isDagP0Active && !lifecycle.isAutoCreatingProject) {
+        setLiveMapFrames([]);
+        setLiveMapMeta(null);
+      }
+      return;
+    }
+    if (liveMapMetaRef.current && liveMapMetaRef.current.bundleId !== activeBundleId) {
+      setLiveMapFrames([]);
+      setLiveMapMeta(null);
+    }
+    if (frames.length > 0 && !activeMapIsCapturing) return;
+    if (activeMapFramesExpected <= 0 && !activeMapIsCapturing) return;
+    if (
+      liveMapMetaRef.current?.bundleId === activeBundleId &&
+      liveMapFramesCountRef.current >= activeMapFramesExpected &&
+      liveMapFramesCountRef.current > 0
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const bName = activeProject?.bundle_name || activeBundleMapSummary?.bundle_name || '';
+    const mFn = activeBundleMapSummary?.map_file_name || (multipartState.bundle_id === activeBundleId ? multipartState.map_file_name : '') || '';
+    const qs = new URLSearchParams();
+    if (bName) qs.set('bundle_name', bName);
+    if (mFn) qs.set('map_file_name', mFn);
+    apiJson<any>(`/api/projects/bundle/${encodeURIComponent(activeBundleId)}/map${qs.toString() ? `?${qs.toString()}` : ''}`)
+      .then((art) => {
+        if (cancelled || !art || !Array.isArray(art.map_frames)) return;
+        const mapped: FrameData[] = art.map_frames.map((mf: any) => ({
+          frame_id: String(mf.frame_id || ''),
+          filename: String(mf.filename || `${mf.frame_id}.png`),
+          top_line: Number(mf.top_line || 0),
+          safe_bottom_line: Number(mf.safe_bottom_line || mf.bottom_line || 0),
+          bottom_line: Number(mf.bottom_line || 0),
+          page_index: Number(mf.page_index || 0),
+          file_size: Number(mf.file_size || 0),
+          status: 'captured',
+          created_at: String(mf.captured_at || ''),
+          extracted_line_count: Number(mf.lines_count || 0),
+          model_used: 'map_capture',
+          image_available: mf.exists !== false,
+          is_map_frame: true,
+          thumbnail_url: String(mf.thumbnail_url || ''),
+          image_url: String(mf.image_url || ''),
+          map_file_name: String(art.map_file_name || mFn || ''),
+        }));
+        setLiveMapMeta({
+          bundleId: activeBundleId,
+          bundleName: String(art.bundle_name || bName || activeBundleId),
+          mapFileName: String(art.map_file_name || mFn || ''),
+          eofLines: Number(art.map_eof_total_lines || art.map_end_line || 0),
+        });
+        setLiveMapFrames(mapped);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [activeBundleId, activeProject?.bundle_name, activeBundleMapSummary?.bundle_name, activeBundleMapSummary?.map_file_name, activeMapFramesExpected, activeMapIsCapturing, frames.length, lifecycle.isDagP0Active, lifecycle.isAutoCreatingProject, multipartState.bundle_id, multipartState.map_file_name]);
 
   // Initial status fetches, shortcuts, keep-alive & lazy-lines auto-follow
   useEffect(() => {
@@ -860,6 +981,21 @@ function AppContent() {
               onOpenHeadlessTelemetry={() => setIsHeadlessTelemetryOpen(true)}
               frames={frames}
               sortedFrames={sortedFrames}
+              liveMapFrames={scopedLiveMapFrames}
+              liveMapMeta={liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta : null}
+              isDagP0Active={lifecycle.isDagP0Active || activeMapIsCapturing}
+              onOpenActiveBundleMap={() => {
+                if (!activeBundleId) return;
+                lifecycle.setSelectedBundleMap({
+                  bundleId: activeBundleId,
+                  bundleName: activeProject.bundle_name || activeProject.name || activeBundleId,
+                  mapFileName:
+                    (liveMapMeta && liveMapMeta.bundleId === activeBundleId ? liveMapMeta.mapFileName : '') ||
+                    activeBundleMapSummary?.map_file_name ||
+                    `${activeProject.bundle_name || activeProject.name}_map.md`,
+                });
+                layout.setShowStudioDrawer(false);
+              }}
               activeFrame={activeFrame}
               activeFramePageNum={activeFramePageNum}
               effectiveSelectedFrameId={effectiveSelectedFrameId}

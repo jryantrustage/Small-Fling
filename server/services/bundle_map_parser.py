@@ -1927,10 +1927,18 @@ def resolve_bundle_map_artifact(
                 "map_file_name": eff_map_fn,
             })
 
-    # 2. Resolve map_frames (merge snapshot metadata with actual PNGs on disk)
+    # 2. Resolve map_frames (prefer active live G1 capture frames, else merge snapshot metadata with PNGs on disk)
+    bms_live = mp_state.get("bundle_map_summary") if (mp_matches and isinstance(mp_state.get("bundle_map_summary"), dict)) else {}
+    live_capturing_now = bool(bms_live.get("live_capturing"))
+    live_mem_frames = list(bms_live.get("map_frames") or []) if isinstance(bms_live.get("map_frames"), list) else []
+
     disk_frames = discover_map_frames_on_disk(bid, resolved_bname, eff_map_fn)
     disk_by_id = {f["frame_id"]: f for f in disk_frames}
-    snap_frames_raw = list((snap_data or {}).get("map_frames") or [])
+    snap_frames_raw = (
+        live_mem_frames
+        if (live_capturing_now or (live_mem_frames and not (snap_data or {}).get("map_frames")))
+        else list((snap_data or {}).get("map_frames") or [])
+    )
     map_frames: List[Dict[str, Any]] = []
     seen_fids = set()
     for sf in snap_frames_raw:
@@ -1969,8 +1977,8 @@ def resolve_bundle_map_artifact(
             "captured_at": str(sf.get("captured_at") or (df["captured_at"] if df else "")),
             "exists": exists_flag,
         })
-    # Only fall back to raw disk frames when the snapshot has NOT already recorded canonical deduplicated frames
-    if not map_frames:
+    # Fall back to raw disk frames when neither live memory nor snapshot has recorded frames yet
+    if not map_frames and not live_capturing_now:
         for df in disk_frames:
             if df["frame_id"] not in seen_fids:
                 seen_fids.add(df["frame_id"])
@@ -2132,7 +2140,8 @@ def resolve_bundle_map_artifact(
         "stop_gate_reason": str((snap_data or {}).get("stop_gate_reason") or ("codescan_map_end_reached" if map_end_ln > 0 else "")),
         "map_start_line": map_start_ln,
         "map_end_line": map_end_ln,
-        "map_eof_total_lines": int((snap_data or {}).get("map_eof_total_lines") or map_end_ln or 0),
+        "map_eof_total_lines": int((snap_data or {}).get("map_eof_total_lines") or bms_live.get("map_eof_total_lines") or map_end_ln or 0),
+        "live_capturing": live_capturing_now,
         "offline_overlay_detected": bool((snap_data or {}).get("offline_overlay_detected", False)),
         "eof_probe_method": str((snap_data or {}).get("eof_probe_method") or ""),
         "duplicates_skipped": int((snap_data or {}).get("duplicates_skipped") or (snap_data or {}).get("duplicates_removed") or 0),
@@ -2254,7 +2263,15 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
     except Exception:
         maps_mt = 0.0
         db_sig = (0, 0)
-    cache_key = (str(db.DB_PATH), str(frames_dir), maps_mt, db_sig)
+    mp_live_state = dict(getattr(state, "multipart_bundle_state", {}) or {})
+    live_bms_overlay = mp_live_state.get("bundle_map_summary") if isinstance(mp_live_state.get("bundle_map_summary"), dict) else {}
+    live_bms_active = bool(live_bms_overlay.get("live_capturing"))
+    live_sig = (
+        str(live_bms_overlay.get("bundle_id") or ""),
+        int(live_bms_overlay.get("map_frames_captured") or 0),
+        live_bms_active,
+    )
+    cache_key = (str(db.DB_PATH), str(frames_dir), maps_mt, db_sig, live_sig)
     now_ts = _t.monotonic()
     if (
         _SUMMARIES_CACHE["key"] == cache_key
@@ -2427,6 +2444,38 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
                 "audit": sdata.get("audit") if isinstance(sdata, dict) else None,
                 "captured_at": str(sdata.get("captured_at") or ""),
             }
+    # Overlay active session's live in-memory map capture progress so Web UI & Monitor show exact real-time counts
+    if live_bms_overlay and str(live_bms_overlay.get("bundle_id") or "").strip():
+        lbid = str(live_bms_overlay["bundle_id"]).strip()
+        lbname = str(live_bms_overlay.get("bundle_name") or mp_live_state.get("base_prefix") or lbid).strip()
+        lmfn = str(live_bms_overlay.get("map_file_name") or mp_live_state.get("map_file_name") or derive_bundle_map_filename(lbname)).strip()
+        l_frames = int(live_bms_overlay.get("map_frames_captured") or len(live_bms_overlay.get("map_frames") or []))
+        if live_bms_active or lbid not in summaries:
+            existing_sum = summaries.get(lbid, {})
+            summaries[lbid] = {
+                **existing_sum,
+                "bundle_id": lbid,
+                "bundle_name": lbname,
+                "map_file_name": lmfn,
+                "map_size_bytes": int(existing_sum.get("map_size_bytes") or 0),
+                "map_size_kb": float(existing_sum.get("map_size_kb") or 0.0),
+                "map_frames_captured": l_frames if live_bms_active else max(l_frames, int(existing_sum.get("map_frames_captured") or 0)),
+                "stitched_lines_count": int(existing_sum.get("stitched_lines_count") or 0),
+                "total_parts": max(int(live_bms_overlay.get("total_parts") or 0), int(existing_sum.get("total_parts") or 0)),
+                "total_project_files": int(existing_sum.get("total_project_files") or 0),
+                "total_lines": int(existing_sum.get("total_lines") or 0),
+                "total_chars": int(existing_sum.get("total_chars") or 0),
+                "total_size_bytes": int(existing_sum.get("total_size_bytes") or 0),
+                "parse_mode": "capturing_live" if live_bms_active else str(existing_sum.get("parse_mode") or "frames_only"),
+                "has_snapshot": bool(existing_sum.get("has_snapshot", False)),
+                "has_map_frames": l_frames > 0 or bool(existing_sum.get("has_map_frames", False)),
+                "live_capturing": live_bms_active,
+                "map_eof_total_lines": int(live_bms_overlay.get("map_eof_total_lines") or existing_sum.get("map_eof_total_lines") or 0),
+                "needs_reocr": False if live_bms_active else bool(existing_sum.get("needs_reocr", False)),
+                "audit": existing_sum.get("audit"),
+                "captured_at": str(live_bms_overlay.get("captured_at") or existing_sum.get("captured_at") or ""),
+            }
+
     _SUMMARIES_CACHE["key"] = cache_key
     _SUMMARIES_CACHE["ts"] = _t.monotonic()
     _SUMMARIES_CACHE["data"] = json.loads(json.dumps(summaries))
