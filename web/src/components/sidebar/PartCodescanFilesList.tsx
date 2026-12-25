@@ -245,6 +245,9 @@ export function buildValidationAttributeChips(
       const deltaVal = detNum - expectedNum;
       tooltipLines.push(`Delta: ${formatSignedDelta(deltaVal, opts.isBytes ? ' B' : opts.unit || '')}`);
     }
+    if (chk?.sandbox_actual !== undefined && chk.sandbox_actual !== null && chk.sandbox_actual !== '') {
+      tooltipLines.push(`Sandbox: ${fmtVal(Number(chk.sandbox_actual), false)}`);
+    }
     if (note) tooltipLines.push(`Note: ${note}`);
 
     chips.push({
@@ -442,6 +445,74 @@ export function buildValidationAttributeChips(
       compactText: `Tags ${mDet}`,
       state: mState,
       tooltip: tt.join('\n'),
+    });
+  }
+
+  // Background Swarm Checks: File # (`code_scan_index.#`), Directory (`directoryStructure[].path`),
+  // Name (`files[].name`), and Recreated Sandbox File verification (`sandbox`)
+  const fnumChk = checks.file_number;
+  if (fnumChk) {
+    const fState: ValidationChipColorState = fnumChk.matched ? 'pass' : 'fail';
+    chips.push({
+      key: 'file_number',
+      label: '#',
+      expectedDisplay: `${fnumChk.expected}`,
+      determinedDisplay: `${fnumChk.actual}`,
+      compactText: `#${fnumChk.expected}${fnumChk.matched ? '/' : '≠'}${fnumChk.actual}`,
+      state: fState,
+      tooltip: `code_scan_index.# — ${statusStateLabel(fState)}\nExpected: #${fnumChk.expected}\nDetermined: #${fnumChk.actual}`,
+    });
+  }
+  const dirChk = checks.dir_path;
+  if (dirChk) {
+    const dState: ValidationChipColorState = dirChk.matched ? 'pass' : 'fail';
+    chips.push({
+      key: 'dir_path',
+      label: 'Dir',
+      expectedDisplay: String(dirChk.expected || '—'),
+      determinedDisplay: String(dirChk.actual || '—'),
+      compactText: `Dir ${dState === 'pass' ? '✔' : '≠'}`,
+      state: dState,
+      tooltip: `directoryStructure.path — ${statusStateLabel(dState)}\nExpected: ${dirChk.expected}\nDetermined: ${dirChk.actual}`,
+    });
+  }
+  const nameChk = checks.name;
+  if (nameChk) {
+    const nState: ValidationChipColorState = nameChk.matched ? 'pass' : 'fail';
+    chips.push({
+      key: 'name',
+      label: 'Name',
+      expectedDisplay: String(nameChk.expected || '—'),
+      determinedDisplay: String(nameChk.actual || '—'),
+      compactText: `Name ${nState === 'pass' ? '✔' : '≠'}`,
+      state: nState,
+      tooltip: `files[].name — ${statusStateLabel(nState)}\nExpected: ${nameChk.expected}\nDetermined: ${nameChk.actual}`,
+    });
+  }
+  const sbxChk = checks.sandbox;
+  if (sbxChk || entry.swarm_stats) {
+    const sbxOk = sbxChk ? Boolean(sbxChk.matched) : Boolean(entry.swarm_stats?.sandbox_matched);
+    const sState: ValidationChipColorState = sbxOk ? 'pass' : (entry.swarm_stats?.sandbox_exists ? 'fail' : 'unverified');
+    const expStr = String(sbxChk?.expected ?? `${entry.lines || 0}L/${entry.size || 0}B`);
+    const detStr = String(
+      sbxChk?.actual ??
+      (entry.swarm_stats?.sandbox_exists
+        ? `${entry.swarm_stats.sandbox_lines}L/${entry.swarm_stats.sandbox_bytes}B`
+        : 'missing')
+    );
+    chips.push({
+      key: 'sandbox',
+      label: 'SBX',
+      expectedDisplay: expStr,
+      determinedDisplay: detStr,
+      compactText: `SBX ${sState === 'pass' ? '✔' : sState === 'fail' ? '≠' : '—'}`,
+      state: sState,
+      tooltip: [
+        `Sandbox Recreated File — ${statusStateLabel(sState)}`,
+        `Expected (_map.md): ${expStr}`,
+        `Recreated Sandbox: ${detStr}`,
+        entry.swarm_stats?.sandbox_path ? `Path: ${entry.swarm_stats.sandbox_path}` : '',
+      ].filter(Boolean).join('\n'),
     });
   }
 
@@ -799,6 +870,10 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
             const failCnt = attrChips.filter(c => c.state === 'fail').length;
             const warnCnt = attrChips.filter(c => c.state === 'warning').length;
             const unvCnt = attrChips.filter(c => c.state === 'unverified').length;
+            const swarmStats = entry.swarm_stats;
+            const isSwarmVerifying = String(entry.swarm_status || swarmStats?.status || '').toLowerCase() === 'verifying';
+            const hasSwarmStats = Boolean(swarmStats && Number(swarmStats.compared || 0) > 0);
+            const swarmAllMatched = Boolean(hasSwarmStats && Number(swarmStats?.mismatched || 0) === 0 && swarmStats?.map_accurate);
 
             const canToggleSkip = Boolean(onToggleSkipFile && (projectId || (bundleId && partNumber > 0)));
             const triggerSkipToggle = (e: React.MouseEvent) => {
@@ -869,7 +944,32 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                       SKIPPED
                     </span>
                   )}
-                  {dirPath && !isCapturingThisFile && !isSkipped && (
+                  {!isSkipped && isSwarmVerifying && (
+                    <span
+                      className="codescan-swarm-stat-pill is-verifying"
+                      data-testid="codescan-swarm-stat-pill"
+                      title="Background agent swarm verifying OCR, recreating sandbox file, and comparing _map.md attributes..."
+                    >
+                      SWARM…
+                    </span>
+                  )}
+                  {!isSkipped && !isSwarmVerifying && hasSwarmStats && swarmStats && (
+                    <span
+                      className={`codescan-swarm-stat-pill ${swarmAllMatched ? 'is-matched' : 'is-mismatch'}`}
+                      data-testid="codescan-swarm-stat-pill"
+                      data-swarm-compared={swarmStats.compared}
+                      data-swarm-matched={swarmStats.matched}
+                      data-sandbox-matched={swarmStats.sandbox_matched ? 'true' : 'false'}
+                      title={[
+                        `File Swarm Verification: ${swarmStats.matched}/${swarmStats.compared} attributes matched (${swarmStats.accuracy_pct}%)`,
+                        `Sandbox File: ${swarmStats.sandbox_exists ? `${swarmStats.sandbox_lines}L · ${swarmStats.sandbox_bytes} B (${swarmStats.sandbox_matched ? 'EXACT ✔' : 'DELTA'})` : 'Not created'}`,
+                        `_map.md JSON Accuracy: ${swarmStats.map_accurate ? 'ACCURATE ✔' : 'DISCREPANCY'}`,
+                      ].join('\n')}
+                    >
+                      {swarmStats.matched}/{swarmStats.compared}{swarmAllMatched ? '✓' : 'Δ'}{swarmStats.sandbox_matched ? '·SBX' : ''}
+                    </span>
+                  )}
+                  {dirPath && !isCapturingThisFile && !isSkipped && !hasSwarmStats && !isSwarmVerifying && (
                     <span className="sidebar-map-file-dir" title={dirPath}>
                       {dirPath}
                     </span>
@@ -922,6 +1022,8 @@ export const PartCodescanFilesList: React.FC<PartCodescanFilesListProps> = ({
                           ? `Skipped · L${entry.start_line}–L${entry.end_line} (capture jumps to next file)`
                           : isLoadingValidation || isVerifying
                           ? 'Loading validation…'
+                          : hasSwarmStats && swarmStats
+                          ? `Swarm ${swarmStats.matched}/${swarmStats.compared} (${swarmStats.accuracy_pct}%) · SBX ${swarmStats.sandbox_exists ? `${swarmStats.sandbox_lines}L/${formatBytesUltraCompact(swarmStats.sandbox_bytes)}` : '—'}`
                           : `Exp / Det · ${passCnt}✓${failCnt > 0 ? ` ${failCnt}✕` : ''}${warnCnt > 0 ? ` ${warnCnt}!` : ''}${unvCnt > 0 ? ` ${unvCnt}?` : ''}`}
                       </span>
                       <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>

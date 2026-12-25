@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+import config
 import db
 from services import state
 from services.session_manager import (
@@ -61,6 +62,31 @@ async def list_sessions_endpoint():
         "status": "success",
         "current_session_id": cur_sid,
         "sessions": sessions,
+    }
+
+
+@router.get("/api/sessions/database/status")
+async def get_sessions_database_status():
+    from services.session_db_manager import session_db_manager
+    backend = session_db_manager.resolve_backend()
+    return {
+        "status": "success",
+        "db_backend": backend,
+        "control_db": config.POSTGRES_CONTROL_DB if backend == "postgres" else str(session_db_manager._control_sqlite_path()),
+        "registered_sessions": session_db_manager.list_registered_sessions(),
+    }
+
+
+@router.get("/api/sessions/{session_id}/database")
+async def get_session_database_overview_endpoint(session_id: str):
+    from services.session_db_manager import session_db_manager
+    sid = sanitize_session_id(session_id)
+    ctx = session_manager.get_session(sid)
+    if ctx is None or ctx.terminated:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    return {
+        "status": "success",
+        "database": session_db_manager.get_session_database_overview(sid),
     }
 
 

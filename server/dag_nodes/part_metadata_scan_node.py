@@ -890,6 +890,25 @@ class PartMetadataScanNode(BaseDagNode):
                                     live_map_frames_run.append(live_frame_entry)
                                 live_map_frames_run.sort(key=lambda x: (int(x.get("page_index") or 0), str(x.get("frame_id") or "")))
                                 live_captured_frames_ref[:] = list(live_map_frames_run)
+                                # Persist BOTH WebP thumbnail and full-res PNG into the session's dynamic DB (`frame_images`)
+                                if fp_m:
+                                    try:
+                                        from services.frame_image_store import persist_captured_frame_from_path
+                                        from services.session_manager import run_in_session_thread
+                                        await run_in_session_thread(
+                                            persist_captured_frame_from_path,
+                                            fid_m,
+                                            Path(fp_m),
+                                            project_id=str(state.get_current_project_id() or ""),
+                                            bundle_id=bundle_id,
+                                            is_map_frame=True,
+                                            page_index=pg_i,
+                                            top_line=top_m,
+                                            bottom_line=bot_m,
+                                            created_at=cap_iso_m,
+                                        )
+                                    except Exception:
+                                        pass
 
                             eff_live_count = max(len(live_map_frames_run), total_map_frames_captured + pg_i)
                             live_bms_run["map_frames_captured"] = eff_live_count
@@ -1402,6 +1421,25 @@ class PartMetadataScanNode(BaseDagNode):
                         db.update_project_part_header_details(part_pid, pt_item, update_target_lines=True)
                 except Exception as db_err:
                     actions_log.append(f"[Bundle Map] Part {pno} DB persist note: {db_err}")
+
+            # Persist normalized `_map.md` JSON schema into the active session's dynamic database
+            # (`bundle_maps`, `map_parts`, `map_files`) so capture, swarm verification, and
+            # markdown reproduction are driven directly from the dynamic DB!
+            try:
+                from services.map_driven_workflow_service import persist_bundle_map_to_session_db
+                part_pid_map = {
+                    int(pt.get("part_number") or 0): str(pt.get("project_id") or "")
+                    for pt in hydrated_parts
+                    if int(pt.get("part_number") or 0) > 0 and pt.get("project_id")
+                }
+                persist_bundle_map_to_session_db(
+                    bundle_id=bundle_id,
+                    raw_schema=recreated_map_json,
+                    map_file_name=primary_map_file_name,
+                    part_project_ids=part_pid_map,
+                )
+            except Exception as map_db_err:
+                actions_log.append(f"[Bundle Map] Dynamic session DB ingest note: {map_db_err}")
 
             # Clean up an orphaned empty provisional project ONLY if JSON refined bundle_id/parts away from it
             if (

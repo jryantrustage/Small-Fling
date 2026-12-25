@@ -880,6 +880,24 @@ async def upload_frame(request: Request, background_tasks: BackgroundTasks):
     tpath = state.FRAMES_DIR / fn
     with open(tpath, "wb") as f:
         f.write(contents)
+    try:
+        from services.frame_image_store import persist_captured_frame_images
+        from services.session_manager import run_in_session_thread
+        cur_p_up = db.get_project(state.get_current_project_id()) or {}
+        await run_in_session_thread(
+            persist_captured_frame_images,
+            fid,
+            contents,
+            project_id=str(state.get_current_project_id() or ""),
+            bundle_id=str(cur_p_up.get("bundle_id") or ""),
+            is_map_frame=False,
+            page_index=pidx,
+            top_line=top_line,
+            bottom_line=bottom_line,
+            filename=fn,
+        )
+    except Exception:
+        pass
 
     sync_pipeline_mode_with_keys()
     has_key = bool(config.GEMINI_API_KEY)
@@ -1416,7 +1434,24 @@ async def get_frame_image(frame_id: str, raw: bool = Query(False)):
     try:
         fpath = _get_frame_path(frame_id)
     except HTTPException:
-        # Fallback gracefully to any cached disk thumbnail if the full-res PNG is absent on disk
+        # 1. Serve full-resolution PNG directly from the session's dynamic DB (`frame_images`)!
+        try:
+            from services.frame_image_store import fetch_frame_highres_from_db
+            from services.session_manager import run_in_session_thread
+            db_img = await run_in_session_thread(fetch_frame_highres_from_db, frame_id)
+            if db_img and db_img.get("data"):
+                return Response(
+                    content=db_img["data"],
+                    media_type=str(db_img.get("mime") or "image/png"),
+                    headers={
+                        **no_cache_hdrs,
+                        "X-Small-Fling-Image-Source": "session_db_highres",
+                        "Access-Control-Expose-Headers": "X-Small-Fling-Image-Source",
+                    },
+                )
+        except Exception:
+            pass
+        # 2. Fallback gracefully to any cached disk thumbnail if the full-res PNG is absent on disk
         thumb_fb = _find_disk_thumbnail_fallback(frame_id)
         if thumb_fb is not None:
             fb_path, fb_media = thumb_fb
@@ -1615,6 +1650,38 @@ async def get_frame_thumbnail(
         disk_fresh = False
 
     if source_path is None and not disk_fresh:
+        # Serve stored thumbnail (or resize from stored highres_bytes) straight from session DB `frame_images`!
+        try:
+            from services.frame_image_store import fetch_frame_thumbnail_from_db
+            from services.session_manager import run_in_session_thread
+            db_thumb = await run_in_session_thread(
+                fetch_frame_thumbnail_from_db,
+                frame_id,
+                w=int(w),
+                h=int(h),
+                q=int(q),
+                fmt=norm_fmt,
+            )
+            if db_thumb and db_thumb.get("data"):
+                t_data = db_thumb["data"]
+                etag_db = f'"{hashlib.md5(t_data).hexdigest()}"'
+                db_hdrs = {
+                    "ETag": etag_db,
+                    "Cache-Control": "public, max-age=31536000, immutable" if (v or "").strip() else "no-cache, must-revalidate",
+                    "X-Small-Fling-Image-Source": "session_db_thumbnail",
+                    "Access-Control-Expose-Headers": "X-Small-Fling-Image-Source",
+                }
+                if request is not None:
+                    inm = request.headers.get("if-none-match")
+                    if inm and (inm.strip() == etag_db or inm.strip() == etag_db.strip('"')):
+                        return Response(status_code=304, headers=db_hdrs)
+                return Response(
+                    content=t_data,
+                    media_type=str(db_thumb.get("mime") or media_type),
+                    headers=db_hdrs,
+                )
+        except Exception:
+            pass
         raise HTTPException(status_code=404, detail="Frame not found")
 
     try:

@@ -252,6 +252,9 @@ async def run_decoupled_part_capture_group(
     require_zero_gaps = bool(
         grp_cfg.get("require_zero_gaps_before_ocr", vt_cfg.get("require_zero_gaps_before_ocr", True))
     )
+    enable_file_swarm = bool(grp_cfg.get("enable_file_swarm", True))
+    strict_per_file_swarm_gate = bool(grp_cfg.get("strict_per_file_swarm_gate", False))
+    swarm_queued_file_numbers: set[int] = set()
     surgical_gap_fill = bool(vt_cfg.get("surgical_gap_fill_enabled", True))
     suppress_ime_upfront = bool(grp_cfg.get("suppress_ime_once_upfront", True))
     max_inline_recoveries = max(0, int(grp_cfg.get("max_auto_heal_resume_cycles", 3) or 0))
@@ -2385,6 +2388,25 @@ async def run_decoupled_part_capture_group(
                 wrap_chars_accum = 0
 
         frame_path.write_bytes(snap)
+        # Dual-persist BOTH WebP thumbnail and high-resolution PNG directly into the session's dynamic DB (`frame_images`)
+        try:
+            from services.frame_image_store import persist_captured_frame_images
+            from services.session_manager import run_in_session_thread
+            await run_in_session_thread(
+                persist_captured_frame_images,
+                fid,
+                snap,
+                project_id=pid,
+                bundle_id=str(proj.get("bundle_id") or ""),
+                is_map_frame=False,
+                page_index=page_idx,
+                top_line=cur_top,
+                bottom_line=effective_bottom,
+                filename=fn,
+                created_at=now_dt.isoformat(),
+            )
+        except Exception as img_db_e:
+            print(f"[G3 Decoupled Capture] session DB frame_images note: {img_db_e}")
         state.orchestration_state["active_wrap_telemetry"] = wrap_tel
         state.latest_alignment_status["wrap_telemetry"] = wrap_tel
 
@@ -2498,6 +2520,44 @@ async def run_decoupled_part_capture_group(
             })
         except Exception:
             pass
+
+        # ── FILE-LEVEL BACKGROUND AGENT SWARM (Driven by `_map.md` JSON in Dynamic Session DB) ──
+        # As soon as capture crosses a file's `endLine`, spawn background OCR -> Sandbox recreation
+        # -> `_map.md` attribute comparison and update the left sidebar file chip live!
+        if enable_file_swarm and pid and frontier_line > 0:
+            try:
+                from services.file_verification_swarm import file_verification_swarm
+                from services.map_driven_workflow_service import get_files_completed_by_line
+                skipped_fnums = {
+                    int(e.get("file_number") or 0)
+                    for e in (proj_idx_list or [])
+                    if isinstance(e, dict) and (e.get("skipped") or str(e.get("verification_status") or "").lower() == "skipped")
+                }
+                completed_map_files = get_files_completed_by_line(
+                    pid,
+                    frontier_line,
+                    already_queued=swarm_queued_file_numbers,
+                    skipped_file_numbers=skipped_fnums,
+                )
+                for mf_done in completed_map_files:
+                    fnum_done = int(mf_done.get("file_number") or 0)
+                    swarm_queued_file_numbers.add(fnum_done)
+                    if strict_per_file_swarm_gate:
+                        await file_verification_swarm.verify_single_file(
+                            pid,
+                            mf_done,
+                            run_rapidocr_on_missing=(not is_mock),
+                            broadcast=True,
+                        )
+                    else:
+                        file_verification_swarm.enqueue_file(
+                            pid,
+                            mf_done,
+                            run_rapidocr_on_missing=(not is_mock),
+                            broadcast=True,
+                        )
+            except Exception as swarm_e:
+                actions_log.append(f"[G3 File Swarm] Non-fatal dispatch note: {swarm_e}")
 
         # Check EOF reached (exact OR Offline/Cloud-Sync overlay compensated OR past last _map.md file endLine),
         # refusing false EOF if Line 1 was never covered on a multi-page file!
@@ -2858,6 +2918,16 @@ async def run_decoupled_part_capture_group(
     ):
         offline_overlay_detected = True
         state.orchestration_state["offline_overlay_detected"] = True
+
+    # Part/Bundle Gate: before advancing past G3 / moving to the next part or bundle, wait for
+    # all background file-level verification swarm workers to complete and update sidebar chips!
+    file_swarm_gate_info: Dict[str, Any] = {"waited": 0, "completed": 0, "timed_out": False}
+    if enable_file_swarm and pid:
+        try:
+            from services.file_verification_swarm import file_verification_swarm
+            file_swarm_gate_info = await file_verification_swarm.wait_for_project_files(pid, timeout_s=90.0)
+        except Exception as sw_wait_e:
+            actions_log.append(f"[G3 File Swarm Gate] Wait note: {sw_wait_e}")
 
     from services.file_type_stitcher import verify_part_target_assurance
     target_assurance = verify_part_target_assurance(

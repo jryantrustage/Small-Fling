@@ -336,6 +336,15 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
 
                   <div className="session-row-meta">
                     <span className="session-meta-item" title="Session ID">{s.session_id}</span>
+                    {s.db_name && (
+                      <span
+                        className={`session-db-badge ${s.db_backend === 'postgres' ? 'pg' : 'sqlite'}`}
+                        data-testid={`session-db-badge-${s.session_id}`}
+                        title={`Dynamic Session Database (${(s.db_backend || 'sqlite').toUpperCase()}): ${s.db_name}`}
+                      >
+                        {(s.db_backend === 'postgres' ? 'PG' : 'DB')}·{s.db_name.replace(/^small_fling_sess_/, '')}
+                      </span>
+                    )}
                     {s.active_project_name && (
                       <span className="session-meta-item project" title={s.active_project_name}>
                         {s.active_project_name}

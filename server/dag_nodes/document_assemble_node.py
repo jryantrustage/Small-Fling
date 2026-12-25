@@ -257,6 +257,27 @@ class DocumentAssembleNode(BaseDagNode):
         except Exception as cs_err:
             print(f"[DocumentAssembleNode] codescan verification note: {cs_err}")
 
+        # Reproduce Stage Gate: wait for any in-flight per-file background swarm tasks and
+        # evaluate definitive `_map.md` JSON accuracy vs OCR + Sandbox reproduction in the session DB!
+        if blackboard.project_id and (is_complete or max_k > 0):
+            try:
+                from services.file_verification_swarm import file_verification_swarm
+                from services.map_driven_workflow_service import evaluate_map_json_accuracy_vs_ocr
+                if is_complete:
+                    await file_verification_swarm.wait_for_project_files(blackboard.project_id, timeout_s=60.0)
+                map_acc_report = await asyncio.to_thread(
+                    evaluate_map_json_accuracy_vs_ocr,
+                    blackboard.project_id,
+                    reproduced_markdown=full_markdown,
+                )
+                blackboard.metadata["map_json_accuracy"] = map_acc_report
+                state.latest_telemetry["map_json_accuracy"] = {
+                    "part_accuracy": map_acc_report.get("part_accuracy"),
+                    "bundle_accuracy": map_acc_report.get("bundle_accuracy"),
+                }
+            except Exception as ma_err:
+                print(f"[DocumentAssembleNode] dynamic DB map accuracy note: {ma_err}")
+
         # Write out reproduced markdown file to disk (throttled during large active capture loops, immediate on completion)
         if cfg.get("auto_save_markdown", True) and (
             is_complete or max_k <= 1000 or loop_iter % 25 == 0 or (now_mono - _last_markdown_disk_flush_mono) >= 0.5

@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: small-fling-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-smallfling}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-smallfling}
+      POSTGRES_DB: ${POSTGRES_CONTROL_DB:-small_fling_control}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - small_fling_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-smallfling} -d ${POSTGRES_CONTROL_DB:-small_fling_control}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  small_fling_pgdata:

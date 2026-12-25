@@ -77,6 +77,11 @@ def close_thread_connection() -> None:
     conn = getattr(_thread_local, "conn", None)
     _thread_local.conn = None
     _thread_local.db_key = None
+    try:
+        from services.session_db_manager import session_db_manager
+        session_db_manager.close_all()
+    except Exception:
+        pass
     if conn is not None:
         conn.close()
 
@@ -93,6 +98,11 @@ def close_all_connections() -> None:
             pass
     _thread_local.conn = None
     _thread_local.db_key = None
+    try:
+        from services.session_db_manager import session_db_manager
+        session_db_manager.close_all()
+    except Exception:
+        pass
 
 
 atexit.register(close_all_connections)
@@ -1117,6 +1127,11 @@ def create_project(
     proj_out = get_project(pid) or {}
     if proj_out:
         proj_out["is_active"] = 1
+        try:
+            from services.session_db_manager import session_db_manager
+            session_db_manager.upsert_session_project(proj_out, session_id=sid)
+        except Exception:
+            pass
     return proj_out
 
 def update_project_device_settings(
@@ -1700,6 +1715,11 @@ def delete_project(project_id: str) -> bool:
         conn.commit()
 
     _remove_frame_files(fns, project_id)
+    try:
+        from services.session_db_manager import session_db_manager
+        session_db_manager.delete_session_project(project_id)
+    except Exception:
+        pass
     try:
         from services.session_manager import session_manager
         session_manager.clear_deleted_project_from_sessions(project_id)

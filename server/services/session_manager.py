@@ -628,11 +628,21 @@ class SessionContext:
         cur_node = self.dag_state.get("current_active_node") if isinstance(self.dag_state, dict) else None
         phase = self.latest_telemetry.get("phase") if isinstance(self.latest_telemetry, dict) else "IDLE"
         status_msg = self.latest_telemetry.get("status_message") if isinstance(self.latest_telemetry, dict) else ""
+        db_backend = "sqlite"
+        db_name = ""
+        try:
+            from services.session_db_manager import make_session_db_name, session_db_manager
+            db_backend = session_db_manager.resolve_backend()
+            db_name = make_session_db_name(self.session_id)
+        except Exception:
+            pass
         return {
             "session_id": self.session_id,
             "name": self.name,
             "is_default": self.session_id == DEFAULT_SESSION_ID,
             "is_current": (self.session_id == current_session_id) if current_session_id else False,
+            "db_backend": db_backend,
+            "db_name": db_name,
             "created_at": self.created_at,
             "last_active_at": self.last_active_at,
             "active_project_id": proj_id,
@@ -787,6 +797,35 @@ class SessionManager:
             )
         except Exception:
             pass
+        try:
+            from services.session_db_manager import session_db_manager
+            session_db_manager.persist_session_state(
+                ctx.session_id,
+                name=ctx.name,
+                active_project_id=ctx.active_project_id or "",
+                device_model=ctx.device_model,
+                device_serial=ctx.device_serial,
+                dag_state={
+                    "current_active_node": (ctx.dag_state or {}).get("current_active_node"),
+                    "current_active_group": (ctx.dag_state or {}).get("current_active_group"),
+                },
+                telemetry={
+                    "phase": (ctx.latest_telemetry or {}).get("phase"),
+                    "status_message": (ctx.latest_telemetry or {}).get("status_message"),
+                    "current_page": (ctx.latest_telemetry or {}).get("current_page"),
+                    "current_top_line": (ctx.latest_telemetry or {}).get("current_top_line"),
+                    "current_bottom_line": (ctx.latest_telemetry or {}).get("current_bottom_line"),
+                },
+                multipart_state={
+                    "bundle_id": (ctx.multipart_bundle_state or {}).get("bundle_id"),
+                    "bundle_name": (ctx.multipart_bundle_state or {}).get("bundle_name") or (ctx.multipart_bundle_state or {}).get("base_prefix"),
+                    "map_file_name": (ctx.multipart_bundle_state or {}).get("map_file_name"),
+                    "current_part": (ctx.multipart_bundle_state or {}).get("current_part"),
+                    "total_parts": (ctx.multipart_bundle_state or {}).get("total_parts"),
+                },
+            )
+        except Exception:
+            pass
 
     def get_current_session(self) -> SessionContext:
         sid = get_current_session_id()
@@ -860,6 +899,12 @@ class SessionManager:
             import db as _db
             if sid != DEFAULT_SESSION_ID:
                 _db.delete_session_row(sid)
+        except Exception:
+            pass
+        try:
+            if sid != DEFAULT_SESSION_ID:
+                from services.session_db_manager import session_db_manager
+                session_db_manager.drop_session_database(sid)
         except Exception:
             pass
         return True

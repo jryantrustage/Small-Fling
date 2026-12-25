@@ -1,8 +1,26 @@
 export interface CodescanAttributeCheck {
   expected: number | string;
   actual: number | string;
+  sandbox_actual?: number | string;
   delta?: number;
   matched: boolean;
+}
+
+export interface FileSwarmStats {
+  status: string;
+  compared: number;
+  matched: number;
+  mismatched: number;
+  accuracy_pct: number;
+  map_accurate: boolean;
+  sandbox_exists: boolean;
+  sandbox_path?: string;
+  sandbox_lines: number;
+  sandbox_bytes: number;
+  sandbox_chars?: number;
+  sandbox_matched: boolean;
+  duration_ms?: number;
+  completed_at?: string;
 }
 
 export type P0VerificationStatus = 'undetermined' | 'matched' | 'partial' | 'error';
@@ -96,6 +114,8 @@ export interface CodescanIndexEntry {
   mismatch_reasons?: string[];
   source_frame_ids?: string[];
   source?: string;
+  swarm_status?: string;
+  swarm_stats?: FileSwarmStats;
 }
 
 export interface CodescanIndexSummary {

@@ -2584,3 +2584,51 @@ async def toggle_bundle_part_file_skip_endpoint(bundle_id: str, part_number: int
 
     return {"status": "ok", **res}
 
+
+@router.get("/api/projects/{project_id}/map-accuracy")
+async def get_project_map_accuracy(project_id: str):
+    """Returns dynamic session DB comparison of `_map.md` JSON attributes vs OCR & Sandbox reproduction."""
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    from services.map_driven_workflow_service import evaluate_map_json_accuracy_vs_ocr
+    from services.session_manager import run_in_session_thread
+    report = await run_in_session_thread(evaluate_map_json_accuracy_vs_ocr, project_id, project=proj)
+    return report
+
+
+@router.get("/api/projects/{project_id}/file-swarm/status")
+async def get_project_file_swarm_status(project_id: str):
+    """Returns live file-level background verification swarm status & per-file comparison stats."""
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    from services.file_verification_swarm import file_verification_swarm
+    from services.session_manager import run_in_session_thread
+    st = await run_in_session_thread(file_verification_swarm.get_project_swarm_status, project_id)
+    return {"status": "success", **st}
+
+
+@router.post("/api/projects/{project_id}/file-swarm/run")
+async def run_project_file_swarm(project_id: str, request: Request):
+    """Runs the file-level background verification swarm (OCR -> Sandbox -> `_map.md` compare) for a project."""
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    body: Dict[str, Any] = {}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    file_numbers = body.get("file_numbers")
+    run_rapidocr = bool(body.get("run_rapidocr_on_missing", True))
+    from services.file_verification_swarm import file_verification_swarm
+    res = await file_verification_swarm.verify_project_files(
+        project_id,
+        file_numbers=file_numbers if isinstance(file_numbers, list) else None,
+        run_rapidocr_on_missing=run_rapidocr,
+        broadcast=True,
+    )
+    return res
+
+

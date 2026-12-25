@@ -642,10 +642,10 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             ) {
               p.autoExpandPartChevrons({ bundleId: targetBundleId, partNumber: targetPno, projectId: targetPid });
             }
-          } else if (msg.type === 'codescan_index_updated') {
+          } else if (msg.type === 'codescan_index_updated' || msg.type === 'file_swarm_verified') {
             const targetPid = msg.project_id;
             const targetBid = String(msg.bundle_id || '').trim().toLowerCase();
-            const targetPno = Number(msg.part_number || 0);
+            const targetPno = Number(msg.part_number || msg.part_index || 0);
             const nextIdx: CodescanIndexEntry[] | undefined = Array.isArray(msg.codescan_index) ? msg.codescan_index : undefined;
             const nextSum: CodescanIndexSummary | undefined = msg.codescan_index_summary;
             const nextP0Ver: P0PartVerificationData | undefined = msg.p0_verification;

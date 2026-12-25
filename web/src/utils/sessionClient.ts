@@ -3,6 +3,8 @@ export interface SessionSummary {
   name: string;
   is_default: boolean;
   is_current: boolean;
+  db_backend?: string;
+  db_name?: string;
   created_at: string;
   last_active_at: string;
   active_project_id: string | null;

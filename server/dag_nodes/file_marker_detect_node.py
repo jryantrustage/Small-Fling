@@ -531,6 +531,42 @@ class FileMarkerDetectNode(BaseDagNode):
             except Exception:
                 pass
 
+            # Trigger file-level background agent swarm for each completed file marker so
+            # Sandbox file recreation + `_map.md` JSON attribute comparison update the left sidebar chip!
+            if pid:
+                try:
+                    from services.file_verification_swarm import file_verification_swarm
+                    from services.map_driven_workflow_service import ensure_project_map_files_seeded
+                    _, _, seeded_mfs = ensure_project_map_files_seeded(pid)
+                    closed_fnums = {
+                        int(cm.get("file_number") or 0)
+                        for cm in closed_markers_on_frame
+                        if isinstance(cm, dict) and int(cm.get("file_number") or 0) > 0
+                    }
+                    closed_paths = {
+                        normalize_vfs_path(str(cm.get("path") or "")).lower()
+                        for cm in closed_markers_on_frame
+                        if isinstance(cm, dict) and cm.get("path")
+                    }
+                    for mf in seeded_mfs:
+                        mf_num = int(mf.get("file_number") or 0)
+                        mf_path = normalize_vfs_path(str(mf.get("normalized_path") or mf.get("full_path") or "")).lower()
+                        mf_end = int(mf.get("end_line") or 0)
+                        is_closed = (
+                            (mf_num > 0 and mf_num in closed_fnums)
+                            or (mf_path and mf_path in closed_paths)
+                            or (mf_end > 0 and bottom_line >= mf_end and str(mf.get("swarm_status") or "pending") == "pending")
+                        )
+                        if is_closed:
+                            file_verification_swarm.enqueue_file(
+                                pid,
+                                mf,
+                                run_rapidocr_on_missing=False,
+                                broadcast=True,
+                            )
+                except Exception:
+                    pass
+
         if codescan_index_dirty and pid and codescan_index:
             try:
                 db.update_project_codescan_index(
