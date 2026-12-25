@@ -4085,14 +4085,13 @@ def get_recent_captures_snapshot(
         # Resolve exact active/capturing `_map.md` file for this captures view so CoverFlow can display
         # the file name being image-captured and allow one-tap Skip right from Captures!
         captures_active_file: Dict[str, Any] = {}
-        if not is_map_view:
-            if eff_pid and eff_pid == sess_pid and isinstance(ev.get("file_at_line"), dict):
-                captures_active_file = dict(ev["file_at_line"])
-            else:
-                focus_f = frames_out[focus_idx_in_window] if (frames_out and 0 <= focus_idx_in_window < len(frames_out)) else (frames_out[0] if frames_out else None)
-                focus_ln = int((focus_f or {}).get("bottom_line") or (focus_f or {}).get("top_line") or anchor_line or 0)
-                cap_fal, _ = resolve_mapped_file_details(target_proj, focus_ln, {}, {}, None)
-                captures_active_file = cap_fal
+        if eff_pid and eff_pid == sess_pid and isinstance(ev.get("file_at_line"), dict) and ev["file_at_line"].get("file_name"):
+            captures_active_file = dict(ev["file_at_line"])
+        elif not is_map_view:
+            focus_f = frames_out[focus_idx_in_window] if (frames_out and 0 <= focus_idx_in_window < len(frames_out)) else (frames_out[0] if frames_out else None)
+            focus_ln = int((focus_f or {}).get("bottom_line") or (focus_f or {}).get("top_line") or anchor_line or 0)
+            cap_fal, _ = resolve_mapped_file_details(target_proj, focus_ln, {}, {}, None)
+            captures_active_file = cap_fal
 
         return {
             "status": "success",
