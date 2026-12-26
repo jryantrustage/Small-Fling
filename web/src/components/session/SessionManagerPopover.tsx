@@ -75,11 +75,23 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
       void fetchSessions();
     };
 
+    let progressRefreshTimer: number | null = null;
+    const onProgressRefresh = () => {
+      if (progressRefreshTimer !== null) return;
+      progressRefreshTimer = window.setTimeout(() => {
+        progressRefreshTimer = null;
+        void fetchSessions();
+      }, 650);
+    };
+
     window.addEventListener('small-fling:sessions-updated', onWsSessionsUpdated);
+    window.addEventListener('small-fling:hierarchy-progress-refresh', onProgressRefresh);
     window.addEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     return () => {
       window.clearInterval(timer);
+      if (progressRefreshTimer !== null) window.clearTimeout(progressRefreshTimer);
       window.removeEventListener('small-fling:sessions-updated', onWsSessionsUpdated);
+      window.removeEventListener('small-fling:hierarchy-progress-refresh', onProgressRefresh);
       window.removeEventListener(SESSION_CHANGED_EVENT, onSessionChanged);
     };
   }, [fetchSessions]);
@@ -275,7 +287,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
         className={`device-target-pill session-manager-pill ${open ? 'active' : ''}`}
         data-testid="session-manager-btn"
         onClick={() => setOpen((p) => !p)}
-        title={`Active Sessions (${sessions.length || 1}) • Current: ${currentSession?.name || currentSessionId}`}
+        title={`${currentSession?.name || currentSessionId} (${sessions.length || 1} active)\n${currentSession?.description || 'Standby · No projects yet'}`}
       >
         <span
           style={{
@@ -287,9 +299,18 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
           }}
         />
         <Layers size={12} color="#a78bfa" />
-        <span className="session-pill-name" style={{ maxWidth: '92px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        <span className="session-pill-name" style={{ maxWidth: '108px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
           {currentSession?.name || currentSessionId.slice(0, 10)}
         </span>
+        {currentSession?.short_description && (currentSession.bundles_count ?? 0) > 0 && (
+          <span
+            className="session-pill-desc"
+            data-testid="session-pill-dynamic-desc"
+            title={currentSession.description}
+          >
+            {Math.round(Number(currentSession.overall_completion_pct ?? 0))}%
+          </span>
+        )}
         <span className="ui-pill" style={{ fontSize: '9px', padding: '0 5px', background: 'rgba(167, 139, 250, 0.16)', color: '#c4b5fd' }}>
           {sessions.length || 1}
         </span>
@@ -446,6 +467,17 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                     </div>
                   </div>
 
+                  {/* Dynamic Session Description (Projects & Live Progress) */}
+                  {s.description && (
+                    <div
+                      className="session-row-description"
+                      data-testid={`session-description-${s.session_id}`}
+                      title={s.description}
+                    >
+                      {s.description}
+                    </div>
+                  )}
+
                   <div className="session-row-meta">
                     <span className="session-meta-item" title="Session ID">{s.session_id}</span>
                     {s.db_name && (
@@ -476,6 +508,14 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                       </span>
                     )}
                   </div>
+
+                  {((s.projects_count ?? 0) > 0 || (s.bundles_count ?? 0) > 0) && (
+                    <div className="session-phase-mini-strip" data-testid={`session-phases-${s.session_id}`}>
+                      <span className="session-phase-chip cap">Cap {Math.round(Number(s.capture_pct ?? 0))}%</span>
+                      <span className="session-phase-chip ocr">OCR {Math.round(Number(s.ocr_pct ?? 0))}%</span>
+                      <span className="session-phase-chip sbx">SBX {Math.round(Number(s.sandbox_pct ?? 0))}%</span>
+                    </div>
+                  )}
 
                   {/* Per-session Projects & Completion Percentage Summary */}
                   <div

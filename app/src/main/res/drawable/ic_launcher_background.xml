@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Deep obsidian-midnight base with subtle cyan-indigo core glow -->
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="radial"
+                android:centerX="54"
+                android:centerY="46"
+                android:gradientRadius="72">
+                <item android:color="#FF162B4D" android:offset="0.0" />
+                <item android:color="#FF0B1426" android:offset="0.52" />
+                <item android:color="#FF050811" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Diagonal emerald-violet aurora ambient sheen -->
+    <path android:pathData="M0,108 L108,0 L108,108 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:type="linear"
+                android:startX="16"
+                android:startY="92"
+                android:endX="98"
+                android:endY="12">
+                <item android:color="#0010B981" android:offset="0.0" />
+                <item android:color="#1A22D3EE" android:offset="0.55" />
+                <item android:color="#268B5CF6" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Subtle optical telemetry grid lines -->
+    <path
+        android:pathData="M18,36H90 M18,54H90 M18,72H90 M36,18V90 M54,18V90 M72,18V90"
+        android:strokeWidth="0.6"
+        android:strokeColor="#1438BDF8" />
+
+    <!-- Outer radar telemetry ring -->
+    <path
+        android:pathData="M54,18 A36,36 0 1,0 54,90 A36,36 0 1,0 54,18 Z"
+        android:strokeWidth="0.9"
+        android:strokeColor="#2422D3EE" />
+
+    <!-- Inner optical focus ring -->
+    <path
+        android:pathData="M54,28 A26,26 0 1,0 54,80 A26,26 0 1,0 54,28 Z"
+        android:strokeWidth="0.7"
+        android:strokeColor="#1CA78BFA" />
+</vector>

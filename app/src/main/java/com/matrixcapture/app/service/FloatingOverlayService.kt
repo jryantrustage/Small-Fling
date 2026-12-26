@@ -180,7 +180,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, S
     private fun startOverlayForeground() {
         runCatching {
             val notif = NotificationCompat.Builder(this, MatrixCaptureApp.CHANNEL_ID_RECORDER)
-                .setSmallIcon(android.R.drawable.ic_menu_view)
+                .setSmallIcon(com.matrixcapture.app.R.drawable.ic_stat_small_fling)
                 .setContentTitle("Small Fling Monitor HUD Active")
                 .setContentText("Live session, text capture integrity, PageFlow captures & stall HUD")
                 .setPriority(NotificationCompat.PRIORITY_LOW)

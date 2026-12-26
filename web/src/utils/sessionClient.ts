@@ -14,9 +14,28 @@ export interface SessionProjectSummary {
   sandbox_pct?: number;
 }
 
+export interface SessionBundleSummary {
+  bundle_id: string;
+  name: string;
+  is_active?: boolean;
+  parts_count: number;
+  total_parts: number;
+  completed_parts: number;
+  files_count: number;
+  frame_count?: number;
+  total_lines?: number;
+  total_bytes?: number;
+  completion_pct: number;
+  capture_pct?: number;
+  ocr_pct?: number;
+  sandbox_pct?: number;
+}
+
 export interface SessionSummary {
   session_id: string;
   name: string;
+  description?: string;
+  short_description?: string;
   is_default: boolean;
   is_current: boolean;
   db_backend?: string;
@@ -26,7 +45,14 @@ export interface SessionSummary {
   active_project_id: string | null;
   active_project_name: string;
   projects_count?: number;
+  bundles_count?: number;
+  total_parts?: number;
+  total_files?: number;
   overall_completion_pct?: number;
+  capture_pct?: number;
+  ocr_pct?: number;
+  sandbox_pct?: number;
+  unique_bundles?: SessionBundleSummary[];
   projects_summary?: SessionProjectSummary[];
   device_model: string;
   device_serial: string;

@@ -3293,10 +3293,48 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
         fal = ev.get("file_at_line") or {}
         full_eval_by_sid[sid] = ev
 
+        # Build live dynamic session description reflecting halted/stalled/running state + unique projects & progress
+        s_desc = str(s_meta.get("description") or "")
+        s_short_desc = str(s_meta.get("short_description") or "")
+        try:
+            from services.progress_hierarchy_service import build_dynamic_session_description
+            desc_pair = build_dynamic_session_description(
+                unique_bundles=list(s_meta.get("unique_bundles") or []),
+                overall_pct=float(s_meta.get("overall_completion_pct") or 0.0),
+                capture_pct=float(s_meta.get("capture_pct") or 0.0),
+                ocr_pct=float(s_meta.get("ocr_pct") or 0.0),
+                sandbox_pct=float(s_meta.get("sandbox_pct") or 0.0),
+                total_parts=int(s_meta.get("total_parts") or s_meta.get("projects_count") or 0),
+                total_files=int(s_meta.get("total_files") or 0),
+                running_group_codes=list(s_meta.get("running_group_codes") or []),
+                is_running=is_run,
+                is_halted=is_hlt,
+                is_stalled=is_stl and not is_hlt,
+                halted_node_label=str(ev.get("halted_node_label") or ""),
+                active_project_name=str(ev.get("project_name") or s_meta.get("active_project_name") or ""),
+            )
+            s_desc = desc_pair["description"]
+            s_short_desc = desc_pair["short_description"]
+        except Exception:
+            pass
+
         session_cards.append({
             "session_id": sid,
             "name": str(s_meta.get("name") or sid),
+            "description": s_desc,
+            "short_description": s_short_desc,
             "is_default": bool(s_meta.get("is_default")),
+            "db_backend": str(s_meta.get("db_backend") or "sqlite"),
+            "db_name": str(s_meta.get("db_name") or ""),
+            "device_model": str(s_meta.get("device_model") or "pixel_8"),
+            "projects_count": int(s_meta.get("projects_count") or 0),
+            "bundles_count": int(s_meta.get("bundles_count") or 0),
+            "total_parts": int(s_meta.get("total_parts") or 0),
+            "total_files": int(s_meta.get("total_files") or 0),
+            "overall_completion_pct": float(s_meta.get("overall_completion_pct") or 0.0),
+            "capture_pct": float(s_meta.get("capture_pct") or 0.0),
+            "ocr_pct": float(s_meta.get("ocr_pct") or 0.0),
+            "sandbox_pct": float(s_meta.get("sandbox_pct") or 0.0),
             "status": str(ev.get("status") or "IDLE"),
             "is_running": is_run,
             "is_stalled": is_stl,
@@ -3355,6 +3393,19 @@ def get_mobile_dashboard_snapshot(selected_session_id: Optional[str] = None) -> 
     selected_detail = {
         "session_id": chosen_sid,
         "session_name": str(sel_card.get("name") or sel_ev.get("session_name") or chosen_sid),
+        "description": str(sel_card.get("description") or ""),
+        "short_description": str(sel_card.get("short_description") or ""),
+        "db_backend": str(sel_card.get("db_backend") or "sqlite"),
+        "db_name": str(sel_card.get("db_name") or ""),
+        "device_model": str(sel_card.get("device_model") or "pixel_8"),
+        "projects_count": int(sel_card.get("projects_count") or 0),
+        "bundles_count": int(sel_card.get("bundles_count") or 0),
+        "total_parts": int(sel_card.get("total_parts") or 0),
+        "total_files": int(sel_card.get("total_files") or 0),
+        "overall_completion_pct": float(sel_card.get("overall_completion_pct") or 0.0),
+        "capture_pct": float(sel_card.get("capture_pct") or 0.0),
+        "ocr_pct": float(sel_card.get("ocr_pct") or 0.0),
+        "sandbox_pct": float(sel_card.get("sandbox_pct") or 0.0),
         "is_default": bool(sel_card.get("is_default")),
         "ws_connections": int(sel_card.get("ws_connections") or 0),
         "running_group_codes": list(sel_card.get("running_group_codes") or []),
@@ -3608,11 +3659,23 @@ def _resolve_map_frames_for_monitor(
 
 def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict[str, Any]:
     """
-    Strictly READ-ONLY nested Projects -> (`_map.md` + Markdown Parts) -> Files tree
-    for the Pixel 10 Small Fling Monitor.
+    Strictly READ-ONLY, session-scoped cascading hierarchy:
+      Selected Session -> Unique Projects (Bundles) -> Unique Parts -> Unique Files
+    with fine-grained attributes and 3-phase progress (`image_capture`, `ocr_inspect`,
+    `sandbox_ide` + `overall_pct`) at EVERY level, plus dynamic session description.
     NEVER calls `db.activate_project()` or modifies any session or capture/OCR state.
     """
+    from services.progress_hierarchy_service import (
+        _clamp_pct,
+        _collect_sqlite_metrics_for_projects,
+        _compute_part_progress,
+        _phase_status,
+        build_dynamic_session_description,
+    )
+    from services.session_db_manager import make_session_db_name, session_db_manager
+
     req_sid = sanitize_session_id(selected_session_id) if selected_session_id else DEFAULT_SESSION_ID
+    sess_ctx = session_manager.get_session(req_sid)
     tok = set_current_session_id(req_sid)
     try:
         ev = evaluate_data_driven_progress(readonly=True)
@@ -3623,10 +3686,57 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
     finally:
         reset_current_session_id(tok)
 
+    # 1. Collect strictly the unique projects belonging to `req_sid`
+    #    Uses `db.get_projects()` filtered by `session_id == req_sid` so both live SQLite
+    #    session isolation AND mocked unit tests stay 100% consistent, plus any extra projects
+    #    recorded inside this session's dynamic DB or explicitly active in this session.
+    owned_by_id: Dict[str, Dict[str, Any]] = {}
+    other_session_bids: set[str] = set()
     try:
-        all_projects = db.get_projects() or []
+        all_projs_raw = db.get_projects() or []
     except Exception:
-        all_projects = []
+        all_projs_raw = []
+
+    for p_row in all_projs_raw:
+        if not isinstance(p_row, dict):
+            continue
+        pid = str(p_row.get("id") or "").strip()
+        if not pid:
+            continue
+        psid = str(p_row.get("session_id") or "").strip() or DEFAULT_SESSION_ID
+        if psid == req_sid:
+            owned_by_id[pid] = p_row
+        elif p_row.get("bundle_id"):
+            other_session_bids.add(str(p_row["bundle_id"]).strip().lower())
+
+    if session_db_manager._session_db_exists(req_sid):
+        try:
+            for sp in session_db_manager.list_session_projects(req_sid) or []:
+                spid = str(sp.get("project_id") or "").strip()
+                if spid and spid not in owned_by_id:
+                    full_p = db.get_project(spid)
+                    if full_p:
+                        owned_by_id[spid] = full_p
+        except Exception:
+            pass
+
+    if active_pid and active_pid not in owned_by_id and not (sess_ctx and sess_ctx.detached):
+        try:
+            act_p = db.get_project(active_pid)
+            if act_p:
+                owned_by_id[active_pid] = act_p
+        except Exception:
+            pass
+
+    # Hydrate full project dicts (including codescan_index & counts) cleanly
+    session_projects: List[Dict[str, Any]] = []
+    for pid, raw_p in owned_by_id.items():
+        try:
+            full_p = db.get_project(pid) or raw_p
+        except Exception:
+            full_p = raw_p
+        if isinstance(full_p, dict) and str(full_p.get("id") or "").strip():
+            session_projects.append(full_p)
 
     try:
         from services.bundle_map_parser import list_bundle_map_summaries
@@ -3634,20 +3744,25 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
     except Exception:
         bm_summaries = {}
 
+    pids_all = [str(p["id"]) for p in session_projects]
+    sql_map = _collect_sqlite_metrics_for_projects(pids_all)
+
     grouped: Dict[str, List[Dict[str, Any]]] = {}
-    for p in all_projects:
-        if not isinstance(p, dict):
-            continue
+    for p in session_projects:
         pid = str(p.get("id") or "").strip()
-        if not pid:
-            continue
         bid = str(p.get("bundle_id") or "").strip() or f"standalone_{pid}"
         grouped.setdefault(bid, []).append(p)
 
     bundles_out: List[Dict[str, Any]] = []
     for bid, parts_raw in grouped.items():
-        parts_raw.sort(key=lambda r: (int(r.get("part_number") or 1), str(r.get("part_file_name") or r.get("name") or "")))
-        rep = parts_raw[0]
+        # Deduplicate parts strictly by project_id, sorted by part_number
+        uniq_parts_map: Dict[str, Dict[str, Any]] = {}
+        for p in parts_raw:
+            uniq_parts_map[str(p["id"])] = p
+        parts_dedup = list(uniq_parts_map.values())
+        parts_dedup.sort(key=lambda r: (int(r.get("part_number") or 1), str(r.get("part_file_name") or r.get("name") or "")))
+
+        rep = parts_dedup[0]
         bname = str(rep.get("bundle_name") or rep.get("name") or bid).strip()
         bm_sum = _lookup_cached_bundle_map_summary(
             "" if bid.startswith("standalone_") else bid,
@@ -3666,50 +3781,101 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
 
         is_bundle_active = bool(
             (active_bid and eff_bid == active_bid)
-            or any(str(p.get("id") or "") == active_pid for p in parts_raw)
+            or any(str(p.get("id") or "") == active_pid for p in parts_dedup)
         )
 
         parts_out: List[Dict[str, Any]] = []
         total_part_frames = 0
         total_files = 0
         total_lines = 0
+        total_verified_lines = 0
+        total_bytes = 0
+        total_chars = 0
+        total_matched_files = 0
+        total_mismatch_files = 0
+        total_skipped_files = 0
+        file_types_counter: Dict[str, int] = {}
         latest_updated = ""
 
-        for p in parts_raw:
+        for p in parts_dedup:
             p_id = str(p.get("id") or "")
             p_no = int(p.get("part_number") or 1)
-            p_tot = max(int(p.get("total_parts") or 1), len(parts_raw))
+            p_tot = max(int(p.get("total_parts") or 1), len(parts_dedup))
             p_fn = str(p.get("part_file_name") or p.get("name") or f"Part {p_no}").strip()
-            p_frames = int(p.get("frame_count") or 0)
-            p_lines = int(p.get("target_total_lines") or p.get("declared_part_lines") or 0)
-            p_verified = int(p.get("verified_line_count") or p.get("line_count") or 0)
             p_is_active = bool(active_pid and p_id == active_pid)
             upd = str(p.get("updated_at") or p.get("created_at") or "")
             if upd > latest_updated:
                 latest_updated = upd
 
+            part_prog = _compute_part_progress(
+                p,
+                sql_metrics=sql_map.get(p_id, {}),
+                session_id=req_sid,
+                include_files=True,
+            )
+            prog_files_by_num: Dict[int, Dict[str, Any]] = {}
+            prog_files_by_path: Dict[str, Dict[str, Any]] = {}
+            for pf in part_prog.get("files") or []:
+                fnum_k = int(pf.get("file_number") or 0)
+                if fnum_k > 0:
+                    prog_files_by_num[fnum_k] = pf
+                np_k = str(pf.get("normalized_path") or pf.get("path") or "").strip().lower()
+                if np_k:
+                    prog_files_by_path[np_k] = pf
+
             raw_cs = p.get("codescan_index") if isinstance(p.get("codescan_index"), list) else []
+            # If codescan_index is empty, synthesize from part_prog["files"] (loaded from session DB `map_files`)
+            source_entries = raw_cs if raw_cs else list(part_prog.get("files") or [])
+
             files_out: List[Dict[str, Any]] = []
+            seen_file_keys: set[str] = set()
             p_skipped_count = 0
-            for f_idx, entry in enumerate(raw_cs[:250], start=1):
+            p_matched_count = 0
+            p_mismatch_count = 0
+            p_dirs: set[str] = set()
+
+            for f_idx, entry in enumerate(source_entries[:250], start=1):
                 if not isinstance(entry, dict):
                     continue
                 fp = str(entry.get("path") or entry.get("file_path") or entry.get("normalized_path") or entry.get("name") or "").strip()
                 fn = str(entry.get("short_name") or entry.get("name") or "").strip() or _shorten_file_name(fp)
                 if not fn:
                     continue
-                tinfo = infer_file_type_info(fp or fn)
-                s_ln = int(entry.get("start_line") or entry.get("expected_start_line") or entry.get("startLine") or 0)
-                e_ln = int(entry.get("end_line") or entry.get("expected_end_line") or entry.get("endLine") or 0)
-                dec_l = int(entry.get("lines") or (e_ln - s_ln + 1 if (s_ln > 0 and e_ln >= s_ln) else 0))
-                dec_b = int(entry.get("bytes") or entry.get("size_bytes") or entry.get("size") or 0)
-                dec_c = int(entry.get("chars") or 0)
                 f_num = int(entry.get("file_number") or entry.get("index") or entry.get("#") or f_idx)
-                f_skipped = bool(entry.get("skipped")) or str(entry.get("verification_status") or "").lower() == "skipped"
+                dedup_k = f"{f_num}|{(fp or fn).lower()}"
+                if dedup_k in seen_file_keys:
+                    continue
+                seen_file_keys.add(dedup_k)
+
+                tinfo = infer_file_type_info(fp or fn)
+                ext_k = tinfo["extension"] or tinfo["file_type"] or "other"
+                file_types_counter[ext_k] = file_types_counter.get(ext_k, 0) + 1
+
+                pf_match = prog_files_by_num.get(f_num) or prog_files_by_path.get(fp.lstrip("/").lower()) or {}
+                pf_phases = pf_match.get("phases") if isinstance(pf_match.get("phases"), dict) else {}
+
+                s_ln = int(entry.get("start_line") or entry.get("expected_start_line") or entry.get("startLine") or pf_match.get("start_line") or 0)
+                e_ln = int(entry.get("end_line") or entry.get("expected_end_line") or entry.get("endLine") or pf_match.get("end_line") or 0)
+                dec_l = int(entry.get("lines") or entry.get("expected_lines") or pf_match.get("expected_lines") or (e_ln - s_ln + 1 if (s_ln > 0 and e_ln >= s_ln) else 0))
+                dec_b = int(entry.get("bytes") or entry.get("size_bytes") or entry.get("size") or entry.get("expected_bytes") or pf_match.get("expected_bytes") or 0)
+                dec_c = int(entry.get("chars") or entry.get("expected_chars") or pf_match.get("expected_chars") or dec_b)
+                dir_p = str(entry.get("dir_path") or pf_match.get("dir_path") or ("/".join(fp.split("/")[:-1]) if "/" in fp else "")).strip()
+                p_dirs.add(dir_p)
+
+                f_skipped = bool(entry.get("skipped") or pf_match.get("skipped")) or str(entry.get("verification_status") or pf_match.get("swarm_status") or "").lower() == "skipped"
+                f_skip_reason = str(entry.get("skip_reason") or pf_match.get("skip_reason") or "").strip()
+                f_ver_status = "skipped" if f_skipped else str(
+                    pf_match.get("swarm_status") or entry.get("verification_status") or "pending"
+                ).strip().lower()
                 if f_skipped:
                     p_skipped_count += 1
-                f_skip_reason = str(entry.get("skip_reason") or "").strip()
-                f_ver_status = "skipped" if f_skipped else str(entry.get("verification_status") or "pending").strip().lower()
+                elif f_ver_status in ("matched", "verified") or bool((pf_phases.get("sandbox_ide") or {}).get("matched")):
+                    p_matched_count += 1
+                    f_ver_status = "matched"
+                elif f_ver_status == "mismatch" or bool(pf_match.get("mismatch_reasons")):
+                    p_mismatch_count += 1
+                    f_ver_status = "mismatch"
+
                 eff_lo = max(1, s_ln - 2) if s_ln > 0 else 0
                 is_f_act = bool(
                     p_is_active
@@ -3718,29 +3884,62 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
                     and (e_ln <= 0 or e_ln >= s_ln)
                     and eff_lo <= active_line <= (e_ln or s_ln + 100000)
                 )
+
                 files_out.append({
                     "index": int(entry.get("index") or entry.get("#") or f_idx),
                     "file_number": f_num,
                     "file_name": fn,
                     "file_path": fp or fn,
+                    "dir_path": dir_p,
                     "extension": tinfo["extension"],
                     "file_type": tinfo["file_type"],
                     "type_label": tinfo["type_label"],
                     "category": tinfo["category"],
+                    "tuning_profile": str(pf_match.get("tuning_profile") or ""),
                     "start_line": s_ln,
                     "end_line": e_ln,
                     "declared_lines": dec_l,
                     "declared_bytes": dec_b,
                     "declared_chars": dec_c,
+                    "ocr_lines": int(pf_match.get("ocr_lines") or 0),
+                    "ocr_bytes": int(pf_match.get("ocr_bytes") or 0),
+                    "ocr_chars": int(pf_match.get("ocr_chars") or 0),
+                    "sandbox_lines": int(pf_match.get("sandbox_lines") or 0),
+                    "sandbox_bytes": int(pf_match.get("sandbox_bytes") or 0),
+                    "markers_paired": bool(pf_match.get("markers_paired", False)),
+                    "syntax_valid": pf_match.get("syntax_valid"),
+                    "accuracy_pct": float(pf_match.get("accuracy_pct") or (100.0 if f_ver_status == "matched" else 0.0)),
                     "skipped": f_skipped,
                     "skip_reason": f_skip_reason,
                     "verification_status": f_ver_status,
+                    "swarm_status": f_ver_status,
+                    "mismatch_reasons": list(pf_match.get("mismatch_reasons") or []),
                     "is_active": is_f_act,
+                    "overall_pct": float(pf_match.get("overall_pct") or 0.0),
+                    "phases": pf_phases or {
+                        "image_capture": {"pct": 0.0, "completed": 0, "total": max(1, dec_l), "status": "pending"},
+                        "ocr_inspect": {"pct": 0.0, "completed": 0, "total": max(1, dec_l), "status": "pending"},
+                        "sandbox_ide": {"pct": 0.0, "completed": 0, "total": 1, "status": "pending"},
+                    },
                 })
 
+            p_frames = int(part_prog.get("frame_count") or p.get("frame_count") or 0)
+            p_lines = int(part_prog.get("target_total_lines") or p.get("target_total_lines") or p.get("declared_part_lines") or 0)
+            p_verified = int(part_prog.get("verified_lines_count") or p.get("verified_line_count") or p.get("line_count") or 0)
+            p_bytes = int(part_prog.get("declared_bytes") or sum(f["declared_bytes"] for f in files_out))
+            p_chars = int(part_prog.get("declared_chars") or sum(f["declared_chars"] for f in files_out))
+            p_files_cnt = max(len(files_out), int(p.get("declared_file_count") or 0))
+
             total_part_frames += p_frames
-            total_files += max(len(raw_cs), int(p.get("declared_file_count") or 0))
+            total_files += p_files_cnt
             total_lines += p_lines
+            total_verified_lines += p_verified
+            total_bytes += p_bytes
+            total_chars += p_chars
+            total_matched_files += p_matched_count
+            total_mismatch_files += p_mismatch_count
+            total_skipped_files += p_skipped_count
+
             parts_out.append({
                 "project_id": p_id,
                 "bundle_id": eff_bid,
@@ -3752,13 +3951,19 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
                 "frame_count": p_frames,
                 "target_total_lines": p_lines,
                 "verified_lines_count": p_verified,
-                "files_count": max(len(raw_cs), int(p.get("declared_file_count") or 0)),
+                "declared_bytes": p_bytes,
+                "declared_chars": p_chars,
+                "files_count": p_files_cnt,
+                "matched_files_count": p_matched_count,
+                "mismatch_files_count": p_mismatch_count,
                 "skipped_files_count": p_skipped_count,
+                "directories_count": len(p_dirs),
+                "overall_pct": float(part_prog.get("overall_pct") or 0.0),
+                "phases": part_prog.get("phases") or {},
                 "files": files_out,
             })
 
-        # Merge any queued `_map.md` predetermined parts (e.g., Part 7 before it starts) so the user
-        # can inspect and flag files to skip from Pixel 10 ahead of capture!
+        # Merge any queued `_map.md` predetermined parts (deduplicated by part_number)
         known_part_nums = {int(pt["part_number"]) for pt in parts_out}
         queued_sources: List[Dict[str, Any]] = []
         if str(session_mp.get("bundle_id") or "").strip().lower() == eff_bid.lower():
@@ -3774,6 +3979,7 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
             q_cs = qp.get("codescan_index") if isinstance(qp.get("codescan_index"), list) else []
             q_files_out: List[Dict[str, Any]] = []
             q_skipped_cnt = 0
+            q_dirs: set[str] = set()
             for f_idx, entry in enumerate(q_cs[:250], start=1):
                 if not isinstance(entry, dict):
                     continue
@@ -3782,11 +3988,15 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
                 if not fn:
                     continue
                 tinfo = infer_file_type_info(fp or fn)
+                ext_k = tinfo["extension"] or tinfo["file_type"] or "other"
+                file_types_counter[ext_k] = file_types_counter.get(ext_k, 0) + 1
                 s_ln = int(entry.get("start_line") or entry.get("expected_start_line") or entry.get("startLine") or 0)
                 e_ln = int(entry.get("end_line") or entry.get("expected_end_line") or entry.get("endLine") or 0)
                 dec_l = int(entry.get("lines") or (e_ln - s_ln + 1 if (s_ln > 0 and e_ln >= s_ln) else 0))
                 dec_b = int(entry.get("bytes") or entry.get("size_bytes") or entry.get("size") or 0)
-                dec_c = int(entry.get("chars") or 0)
+                dec_c = int(entry.get("chars") or dec_b)
+                dir_p = "/".join(fp.split("/")[:-1]) if "/" in fp else ""
+                q_dirs.add(dir_p)
                 f_num = int(entry.get("file_number") or entry.get("index") or entry.get("#") or f_idx)
                 f_skipped = bool(entry.get("skipped")) or str(entry.get("verification_status") or "").lower() == "skipped"
                 if f_skipped:
@@ -3796,24 +4006,47 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
                     "file_number": f_num,
                     "file_name": fn,
                     "file_path": fp or fn,
+                    "dir_path": dir_p,
                     "extension": tinfo["extension"],
                     "file_type": tinfo["file_type"],
                     "type_label": tinfo["type_label"],
                     "category": tinfo["category"],
+                    "tuning_profile": "",
                     "start_line": s_ln,
                     "end_line": e_ln,
                     "declared_lines": dec_l,
                     "declared_bytes": dec_b,
                     "declared_chars": dec_c,
+                    "ocr_lines": 0,
+                    "ocr_bytes": 0,
+                    "ocr_chars": 0,
+                    "sandbox_lines": 0,
+                    "sandbox_bytes": 0,
+                    "markers_paired": False,
+                    "syntax_valid": None,
+                    "accuracy_pct": 0.0,
                     "skipped": f_skipped,
                     "skip_reason": str(entry.get("skip_reason") or "").strip(),
-                    "verification_status": "skipped" if f_skipped else str(entry.get("verification_status") or "pending").strip().lower(),
+                    "verification_status": "skipped" if f_skipped else "pending",
+                    "swarm_status": "skipped" if f_skipped else "pending",
+                    "mismatch_reasons": [],
                     "is_active": False,
+                    "overall_pct": 0.0,
+                    "phases": {
+                        "image_capture": {"pct": 0.0, "completed": 0, "total": max(1, dec_l), "status": "pending"},
+                        "ocr_inspect": {"pct": 0.0, "completed": 0, "total": max(1, dec_l), "status": "pending"},
+                        "sandbox_ide": {"pct": 0.0, "completed": 0, "total": 1, "status": "pending"},
+                    },
                 })
             q_lines = int(qp.get("declared_part_lines") or qp.get("target_total_lines") or 0)
+            q_bytes = sum(f["declared_bytes"] for f in q_files_out)
+            q_chars = sum(f["declared_chars"] for f in q_files_out)
             q_fn = str(qp.get("file_name") or qp.get("part_file_name") or f"Part {q_no}").strip()
             total_files += max(len(q_cs), int(qp.get("declared_file_count") or 0))
             total_lines += q_lines
+            total_bytes += q_bytes
+            total_chars += q_chars
+            total_skipped_files += q_skipped_cnt
             parts_out.append({
                 "project_id": "",
                 "bundle_id": eff_bid,
@@ -3825,23 +4058,74 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
                 "frame_count": 0,
                 "target_total_lines": q_lines,
                 "verified_lines_count": 0,
+                "declared_bytes": q_bytes,
+                "declared_chars": q_chars,
                 "files_count": max(len(q_cs), int(qp.get("declared_file_count") or 0)),
+                "matched_files_count": 0,
+                "mismatch_files_count": 0,
                 "skipped_files_count": q_skipped_cnt,
+                "directories_count": len(q_dirs),
+                "overall_pct": 0.0,
+                "phases": {
+                    "image_capture": {"pct": 0.0, "completed": 0, "total": q_lines, "frames_count": 0, "status": "pending"},
+                    "ocr_inspect": {"pct": 0.0, "completed": 0, "total": q_lines, "status": "pending"},
+                    "sandbox_ide": {"pct": 0.0, "completed": 0, "recreated": 0, "total": len(q_files_out), "status": "pending"},
+                },
                 "files": q_files_out,
             })
             known_part_nums.add(q_no)
+
         parts_out.sort(key=lambda r: int(r.get("part_number") or 0))
+        expected_parts_cnt = max(len(parts_out), int(bm_sum.get("total_parts") or 0), 1)
+        b_cap_pct = _clamp_pct(sum(float((pt.get("phases") or {}).get("image_capture", {}).get("pct") or 0.0) for pt in parts_out) / expected_parts_cnt)
+        b_ocr_pct = _clamp_pct(sum(float((pt.get("phases") or {}).get("ocr_inspect", {}).get("pct") or 0.0) for pt in parts_out) / expected_parts_cnt)
+        b_sbx_pct = _clamp_pct(sum(float((pt.get("phases") or {}).get("sandbox_ide", {}).get("pct") or 0.0) for pt in parts_out) / expected_parts_cnt)
+        b_overall_pct = _clamp_pct((b_cap_pct + b_ocr_pct + b_sbx_pct) / 3.0)
+        b_completed_parts = sum(1 for pt in parts_out if float(pt.get("overall_pct") or 0.0) >= 99.5)
+        b_created_parts = sum(1 for pt in parts_out if str(pt.get("project_id") or "").strip())
 
         bundles_out.append({
             "bundle_id": eff_bid,
             "bundle_name": bname,
             "is_active_in_session": is_bundle_active,
-            "total_parts": max(len(parts_out), int(bm_sum.get("total_parts") or 0)),
+            "overall_pct": b_overall_pct,
+            "phases": {
+                "image_capture": {
+                    "pct": b_cap_pct,
+                    "completed": sum(int((pt.get("phases") or {}).get("image_capture", {}).get("completed") or 0) for pt in parts_out),
+                    "total": sum(int((pt.get("phases") or {}).get("image_capture", {}).get("total") or 0) for pt in parts_out),
+                    "frames_count": total_part_frames,
+                    "status": _phase_status(b_cap_pct, expected_parts_cnt),
+                },
+                "ocr_inspect": {
+                    "pct": b_ocr_pct,
+                    "completed": sum(int((pt.get("phases") or {}).get("ocr_inspect", {}).get("completed") or 0) for pt in parts_out),
+                    "total": sum(int((pt.get("phases") or {}).get("ocr_inspect", {}).get("total") or 0) for pt in parts_out),
+                    "status": _phase_status(b_ocr_pct, expected_parts_cnt),
+                },
+                "sandbox_ide": {
+                    "pct": b_sbx_pct,
+                    "completed": sum(int((pt.get("phases") or {}).get("sandbox_ide", {}).get("completed") or 0) for pt in parts_out),
+                    "recreated": sum(int((pt.get("phases") or {}).get("sandbox_ide", {}).get("recreated") or 0) for pt in parts_out),
+                    "total": max(total_files, int(bm_sum.get("total_project_files") or 0)),
+                    "status": _phase_status(b_sbx_pct, expected_parts_cnt),
+                },
+            },
+            "total_parts": expected_parts_cnt,
+            "created_parts": b_created_parts,
+            "completed_parts": b_completed_parts,
             "total_files": max(total_files, int(bm_sum.get("total_project_files") or 0)),
+            "matched_files_count": total_matched_files,
+            "mismatch_files_count": total_mismatch_files,
+            "skipped_files_count": total_skipped_files,
             "total_lines": max(total_lines, int(bm_sum.get("total_lines") or 0)),
+            "verified_lines_count": total_verified_lines,
+            "total_bytes": max(total_bytes, int(bm_sum.get("total_size_bytes") or 0)),
+            "total_chars": max(total_chars, int(bm_sum.get("total_chars") or 0)),
             "total_part_frames": total_part_frames,
             "map_frames_count": map_frames_cnt,
             "total_captures": total_part_frames + map_frames_cnt,
+            "file_types_summary": dict(sorted(file_types_counter.items(), key=lambda kv: (-kv[1], kv[0]))[:10]),
             "updated_at": latest_updated,
             "map_file": {
                 "bundle_id": eff_bid,
@@ -3855,10 +4139,20 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
             "parts": parts_out,
         })
 
-    # Include standalone map snapshots that have captured `_map.md` frames even before parts are hydrated
-    known_bids = {b["bundle_id"] for b in bundles_out}
+    # Include standalone `_map.md` snapshot ONLY if it actively belongs to THIS session
+    # (never leak unowned maps from other sessions when switching sessions!)
+    known_bids_low = {b["bundle_id"].lower() for b in bundles_out}
+    sess_mp_bid = str(session_mp.get("bundle_id") or "").strip().lower()
     for sbid, sv in bm_summaries.items():
-        if not isinstance(sv, dict) or sbid in known_bids:
+        if not isinstance(sv, dict) or sbid.lower() in known_bids_low:
+            continue
+        if sbid.lower() in other_session_bids:
+            continue
+        is_this_sess_map = bool(
+            (active_bid and sbid.lower() == active_bid.lower())
+            or (sess_mp_bid and sbid.lower() == sess_mp_bid)
+        )
+        if not is_this_sess_map:
             continue
         mf_cnt = int(sv.get("map_frames_captured") or 0)
         if mf_cnt <= 0:
@@ -3867,13 +4161,28 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
         bundles_out.append({
             "bundle_id": sbid,
             "bundle_name": str(sv.get("bundle_name") or sbid),
-            "is_active_in_session": bool(active_bid and sbid == active_bid),
+            "is_active_in_session": True,
+            "overall_pct": 0.0,
+            "phases": {
+                "image_capture": {"pct": 0.0, "completed": 0, "total": int(sv.get("total_lines") or 0), "frames_count": 0, "status": "pending"},
+                "ocr_inspect": {"pct": 0.0, "completed": 0, "total": int(sv.get("total_lines") or 0), "status": "pending"},
+                "sandbox_ide": {"pct": 0.0, "completed": 0, "recreated": 0, "total": int(sv.get("total_project_files") or 0), "status": "pending"},
+            },
             "total_parts": int(sv.get("total_parts") or 0),
+            "created_parts": 0,
+            "completed_parts": 0,
             "total_files": int(sv.get("total_project_files") or 0),
+            "matched_files_count": 0,
+            "mismatch_files_count": 0,
+            "skipped_files_count": 0,
             "total_lines": int(sv.get("total_lines") or 0),
+            "verified_lines_count": 0,
+            "total_bytes": int(sv.get("total_size_bytes") or 0),
+            "total_chars": int(sv.get("total_chars") or 0),
             "total_part_frames": 0,
             "map_frames_count": mf_cnt,
             "total_captures": mf_cnt,
+            "file_types_summary": {},
             "updated_at": str(sv.get("captured_at") or ""),
             "map_file": {
                 "bundle_id": sbid,
@@ -3889,12 +4198,121 @@ def get_monitor_projects_tree(selected_session_id: Optional[str] = None) -> Dict
 
     bundles_out.sort(key=lambda b: (0 if b["is_active_in_session"] else 1, -(b["total_captures"]), b["bundle_name"].lower()))
 
+    # Session-level fine-grained summary & dynamic description
+    n_b = len(bundles_out)
+    s_cap_pct = _clamp_pct(sum(float(b["phases"]["image_capture"]["pct"]) for b in bundles_out) / n_b) if n_b else 0.0
+    s_ocr_pct = _clamp_pct(sum(float(b["phases"]["ocr_inspect"]["pct"]) for b in bundles_out) / n_b) if n_b else 0.0
+    s_sbx_pct = _clamp_pct(sum(float(b["phases"]["sandbox_ide"]["pct"]) for b in bundles_out) / n_b) if n_b else 0.0
+    s_overall_pct = _clamp_pct((s_cap_pct + s_ocr_pct + s_sbx_pct) / 3.0) if n_b else 0.0
+
+    s_total_parts = sum(int(b.get("total_parts") or 0) for b in bundles_out)
+    s_completed_parts = sum(int(b.get("completed_parts") or 0) for b in bundles_out)
+    s_total_files = sum(int(b.get("total_files") or 0) for b in bundles_out)
+    s_matched_files = sum(int(b.get("matched_files_count") or 0) for b in bundles_out)
+    s_mismatch_files = sum(int(b.get("mismatch_files_count") or 0) for b in bundles_out)
+    s_skipped_files = sum(int(b.get("skipped_files_count") or 0) for b in bundles_out)
+    s_total_lines = sum(int(b.get("total_lines") or 0) for b in bundles_out)
+    s_verified_lines = sum(int(b.get("verified_lines_count") or 0) for b in bundles_out)
+    s_total_bytes = sum(int(b.get("total_bytes") or 0) for b in bundles_out)
+    s_total_frames = sum(int(b.get("total_captures") or 0) for b in bundles_out)
+
+    running_codes = []
+    if sess_ctx is not None:
+        from services.session_manager import GROUP_ID_TO_CODE
+        running_codes = [GROUP_ID_TO_CODE[g] for g in sess_ctx.get_running_groups() if g in GROUP_ID_TO_CODE]
+    is_run = bool(ev.get("is_running") or running_codes)
+    is_hlt = bool(ev.get("pipeline_halted") or ev.get("status") == "HALTED")
+    is_stl = bool(ev.get("stall_detected") and not is_hlt)
+    desc_pair = build_dynamic_session_description(
+        unique_bundles=[
+            {
+                "bundle_id": b["bundle_id"],
+                "name": b["bundle_name"],
+                "parts_count": b["created_parts"],
+                "total_parts": b["total_parts"],
+                "completed_parts": b["completed_parts"],
+                "files_count": b["total_files"],
+                "overall_pct": b["overall_pct"],
+            }
+            for b in bundles_out
+        ],
+        overall_pct=s_overall_pct,
+        capture_pct=s_cap_pct,
+        ocr_pct=s_ocr_pct,
+        sandbox_pct=s_sbx_pct,
+        total_parts=s_total_parts,
+        total_files=s_total_files,
+        running_group_codes=running_codes,
+        is_running=is_run,
+        is_halted=is_hlt,
+        is_stalled=is_stl,
+        halted_node_label=str(ev.get("halted_node_label") or ""),
+        active_project_name=str(ev.get("project_name") or ""),
+    )
+
+    try:
+        db_backend = session_db_manager.resolve_backend()
+        db_name = make_session_db_name(req_sid)
+    except Exception:
+        db_backend = "sqlite"
+        db_name = ""
+
+    session_summary = {
+        "session_id": req_sid,
+        "session_name": str(sess_ctx.name if sess_ctx else ("Primary Session" if req_sid == DEFAULT_SESSION_ID else req_sid)),
+        "description": desc_pair["description"],
+        "short_description": desc_pair["short_description"],
+        "status": str(ev.get("status") or "IDLE"),
+        "is_running": is_run,
+        "is_halted": is_hlt,
+        "is_stalled": is_stl,
+        "running_group_codes": running_codes,
+        "db_backend": db_backend,
+        "db_name": db_name,
+        "device_model": str(sess_ctx.device_model if sess_ctx else "pixel_8"),
+        "overall_pct": s_overall_pct,
+        "unique_projects_count": n_b,
+        "total_parts": s_total_parts,
+        "completed_parts": s_completed_parts,
+        "total_files": s_total_files,
+        "matched_files_count": s_matched_files,
+        "mismatch_files_count": s_mismatch_files,
+        "skipped_files_count": s_skipped_files,
+        "total_lines": s_total_lines,
+        "verified_lines_count": s_verified_lines,
+        "total_bytes": s_total_bytes,
+        "total_frames": s_total_frames,
+        "phases": {
+            "image_capture": {
+                "pct": s_cap_pct,
+                "completed": sum(int(b["phases"]["image_capture"]["completed"]) for b in bundles_out),
+                "total": sum(int(b["phases"]["image_capture"]["total"]) for b in bundles_out),
+                "frames_count": s_total_frames,
+                "status": _phase_status(s_cap_pct, n_b),
+            },
+            "ocr_inspect": {
+                "pct": s_ocr_pct,
+                "completed": sum(int(b["phases"]["ocr_inspect"]["completed"]) for b in bundles_out),
+                "total": sum(int(b["phases"]["ocr_inspect"]["total"]) for b in bundles_out),
+                "status": _phase_status(s_ocr_pct, n_b),
+            },
+            "sandbox_ide": {
+                "pct": s_sbx_pct,
+                "completed": sum(int(b["phases"]["sandbox_ide"]["completed"]) for b in bundles_out),
+                "recreated": sum(int(b["phases"]["sandbox_ide"]["recreated"]) for b in bundles_out),
+                "total": s_total_files,
+                "status": _phase_status(s_sbx_pct, n_b),
+            },
+        },
+    }
+
     return {
         "status": "success",
         "session_id": req_sid,
         "active_project_id": active_pid,
         "active_bundle_id": active_bid,
-        "bundle_count": len(bundles_out),
+        "bundle_count": n_b,
+        "session_summary": session_summary,
         "bundles": bundles_out,
     }
 

@@ -499,7 +499,20 @@ class SmallFlingApiClient {
             SessionSummary(
                 sessionId = o.optString("session_id", "default"),
                 name = o.optString("name", "Session"),
+                description = o.optString("description", ""),
+                shortDescription = o.optString("short_description", ""),
                 isDefault = o.optBoolean("is_default", false),
+                dbBackend = o.optString("db_backend", "sqlite"),
+                dbName = o.optString("db_name", ""),
+                deviceModel = o.optString("device_model", "pixel_8"),
+                projectsCount = o.optInt("projects_count", 0),
+                bundlesCount = o.optInt("bundles_count", 0),
+                totalParts = o.optInt("total_parts", 0),
+                totalFiles = o.optInt("total_files", 0),
+                overallCompletionPct = o.optDouble("overall_completion_pct", 0.0),
+                capturePct = o.optDouble("capture_pct", 0.0),
+                ocrPct = o.optDouble("ocr_pct", 0.0),
+                sandboxPct = o.optDouble("sandbox_pct", 0.0),
                 status = if (running) "RUNNING" else o.optString("phase", "IDLE"),
                 isRunning = running,
                 projectId = o.optString("active_project_id", ""),
@@ -541,6 +554,19 @@ class SmallFlingApiClient {
         val detail = SessionDetail(
             sessionId = chosenSid,
             sessionName = selSummary?.name ?: "Primary Session",
+            description = selSummary?.description.orEmpty(),
+            shortDescription = selSummary?.shortDescription.orEmpty(),
+            dbBackend = selSummary?.dbBackend ?: "sqlite",
+            dbName = selSummary?.dbName.orEmpty(),
+            deviceModel = selSummary?.deviceModel ?: "pixel_8",
+            projectsCount = selSummary?.projectsCount ?: 0,
+            bundlesCount = selSummary?.bundlesCount ?: 0,
+            totalPartsCount = selSummary?.totalParts ?: 0,
+            totalFilesCount = selSummary?.totalFiles ?: 0,
+            overallCompletionPct = selSummary?.overallCompletionPct ?: 0.0,
+            capturePct = selSummary?.capturePct ?: 0.0,
+            ocrPct = selSummary?.ocrPct ?: 0.0,
+            sandboxPct = selSummary?.sandboxPct ?: 0.0,
             isDefault = selSummary?.isDefault ?: (chosenSid == "default"),
             wsConnections = selSummary?.wsConnections ?: 0,
             runningGroupCodes = selSummary?.runningGroupCodes ?: emptyList(),
@@ -638,7 +664,20 @@ class SmallFlingApiClient {
             SessionSummary(
                 sessionId = o.optString("session_id", "default"),
                 name = o.optString("name", "Session"),
+                description = o.optString("description", ""),
+                shortDescription = o.optString("short_description", ""),
                 isDefault = o.optBoolean("is_default", false),
+                dbBackend = o.optString("db_backend", "sqlite"),
+                dbName = o.optString("db_name", ""),
+                deviceModel = o.optString("device_model", "pixel_8"),
+                projectsCount = o.optInt("projects_count", 0),
+                bundlesCount = o.optInt("bundles_count", 0),
+                totalParts = o.optInt("total_parts", 0),
+                totalFiles = o.optInt("total_files", 0),
+                overallCompletionPct = o.optDouble("overall_completion_pct", 0.0),
+                capturePct = o.optDouble("capture_pct", 0.0),
+                ocrPct = o.optDouble("ocr_pct", 0.0),
+                sandboxPct = o.optDouble("sandbox_pct", 0.0),
                 status = o.optString("status", "IDLE"),
                 isRunning = o.optBoolean("is_running", false),
                 isStalled = o.optBoolean("is_stalled", false),
@@ -780,6 +819,19 @@ class SmallFlingApiClient {
         return SessionDetail(
             sessionId = o.optString("session_id", "default"),
             sessionName = o.optString("session_name", "Primary Session"),
+            description = o.optString("description", ""),
+            shortDescription = o.optString("short_description", ""),
+            dbBackend = o.optString("db_backend", "sqlite"),
+            dbName = o.optString("db_name", ""),
+            deviceModel = o.optString("device_model", "pixel_8"),
+            projectsCount = o.optInt("projects_count", 0),
+            bundlesCount = o.optInt("bundles_count", 0),
+            totalPartsCount = o.optInt("total_parts", 0),
+            totalFilesCount = o.optInt("total_files", 0),
+            overallCompletionPct = o.optDouble("overall_completion_pct", 0.0),
+            capturePct = o.optDouble("capture_pct", 0.0),
+            ocrPct = o.optDouble("ocr_pct", 0.0),
+            sandboxPct = o.optDouble("sandbox_pct", 0.0),
             isDefault = o.optBoolean("is_default", false),
             wsConnections = o.optInt("ws_connections", 0),
             runningGroupCodes = parseStringList(o.optJSONArray("running_group_codes")),
@@ -935,6 +987,39 @@ class SmallFlingApiClient {
         )
     }
 
+    private fun parsePhaseMetric(o: JSONObject?): PhaseProgressMetric {
+        if (o == null) return PhaseProgressMetric()
+        return PhaseProgressMetric(
+            pct = o.optDouble("pct", 0.0),
+            completed = o.optInt("completed", 0),
+            total = o.optInt("total", 0),
+            framesCount = o.optInt("frames_count", 0),
+            recreated = o.optInt("recreated", 0),
+            matched = o.optBoolean("matched", false),
+            status = o.optString("status", "pending")
+        )
+    }
+
+    private fun parseHierarchyPhases(o: JSONObject?): HierarchyPhases {
+        if (o == null) return HierarchyPhases()
+        return HierarchyPhases(
+            imageCapture = parsePhaseMetric(o.optJSONObject("image_capture")),
+            ocrInspect = parsePhaseMetric(o.optJSONObject("ocr_inspect")),
+            sandboxIde = parsePhaseMetric(o.optJSONObject("sandbox_ide"))
+        )
+    }
+
+    private fun parseIntMap(o: JSONObject?): Map<String, Int> {
+        if (o == null) return emptyMap()
+        val out = LinkedHashMap<String, Int>()
+        val keys = o.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            out[k] = o.optInt(k, 0)
+        }
+        return out
+    }
+
     private fun parseProjectsTreeSnapshot(raw: String): ProjectsTreeSnapshot {
         val root = JSONObject(raw)
         val bArr = root.optJSONArray("bundles") ?: JSONArray()
@@ -962,24 +1047,42 @@ class SmallFlingApiClient {
                     val idxVal = fo.optInt("index", fi + 1)
                     val fSkipped = fo.optBoolean("skipped", false) ||
                         fo.optString("verification_status", "").equals("skipped", ignoreCase = true)
+                    val synValid = if (fo.has("syntax_valid") && !fo.isNull("syntax_valid")) {
+                        fo.optBoolean("syntax_valid")
+                    } else null
+                    val verSt = fo.optString("verification_status", if (fSkipped) "skipped" else "pending")
                     MappedPartFile(
                         index = idxVal,
                         fileNumber = fo.optInt("file_number", idxVal),
                         fileName = fo.optString("file_name", ""),
                         filePath = fo.optString("file_path", ""),
+                        dirPath = fo.optString("dir_path", ""),
                         extension = fo.optString("extension", ""),
                         fileType = fo.optString("file_type", ""),
                         typeLabel = fo.optString("type_label", ""),
                         category = fo.optString("category", "other"),
+                        tuningProfile = fo.optString("tuning_profile", ""),
                         startLine = fo.optInt("start_line", 0),
                         endLine = fo.optInt("end_line", 0),
                         declaredLines = fo.optInt("declared_lines", 0),
                         declaredBytes = fo.optInt("declared_bytes", 0),
                         declaredChars = fo.optInt("declared_chars", 0),
+                        ocrLines = fo.optInt("ocr_lines", 0),
+                        ocrBytes = fo.optInt("ocr_bytes", 0),
+                        ocrChars = fo.optInt("ocr_chars", 0),
+                        sandboxLines = fo.optInt("sandbox_lines", 0),
+                        sandboxBytes = fo.optInt("sandbox_bytes", 0),
+                        markersPaired = fo.optBoolean("markers_paired", false),
+                        syntaxValid = synValid,
+                        accuracyPct = fo.optDouble("accuracy_pct", 0.0),
                         skipped = fSkipped,
                         skipReason = fo.optString("skip_reason", ""),
-                        verificationStatus = fo.optString("verification_status", if (fSkipped) "skipped" else "pending"),
-                        isActive = fo.optBoolean("is_active", false)
+                        verificationStatus = verSt,
+                        swarmStatus = fo.optString("swarm_status", verSt),
+                        mismatchReasons = parseStringList(fo.optJSONArray("mismatch_reasons")),
+                        isActive = fo.optBoolean("is_active", false),
+                        overallPct = fo.optDouble("overall_pct", 0.0),
+                        phases = parseHierarchyPhases(fo.optJSONObject("phases"))
                     )
                 }
                 ProjectPartNode(
@@ -993,8 +1096,15 @@ class SmallFlingApiClient {
                     frameCount = po.optInt("frame_count", 0),
                     targetTotalLines = po.optInt("target_total_lines", 0),
                     verifiedLinesCount = po.optInt("verified_lines_count", 0),
+                    declaredBytes = po.optInt("declared_bytes", files.sumOf { it.declaredBytes }),
+                    declaredChars = po.optInt("declared_chars", files.sumOf { it.declaredChars }),
                     filesCount = po.optInt("files_count", files.size),
+                    matchedFilesCount = po.optInt("matched_files_count", files.count { it.verificationStatus in setOf("matched", "verified") }),
+                    mismatchFilesCount = po.optInt("mismatch_files_count", files.count { it.verificationStatus == "mismatch" }),
                     skippedFilesCount = po.optInt("skipped_files_count", files.count { it.skipped }),
+                    directoriesCount = po.optInt("directories_count", 0),
+                    overallPct = po.optDouble("overall_pct", 0.0),
+                    phases = parseHierarchyPhases(po.optJSONObject("phases")),
                     files = files
                 )
             }
@@ -1002,20 +1112,74 @@ class SmallFlingApiClient {
                 bundleId = bo.optString("bundle_id", "bundle_$bi"),
                 bundleName = bo.optString("bundle_name", "Project"),
                 isActiveInSession = bo.optBoolean("is_active_in_session", false),
+                overallPct = bo.optDouble("overall_pct", 0.0),
+                phases = parseHierarchyPhases(bo.optJSONObject("phases")),
                 totalParts = bo.optInt("total_parts", parts.size),
+                createdParts = bo.optInt("created_parts", parts.count { it.projectId.isNotBlank() }),
+                completedParts = bo.optInt("completed_parts", parts.count { it.overallPct >= 99.5 }),
                 totalFiles = bo.optInt("total_files", 0),
+                matchedFilesCount = bo.optInt("matched_files_count", parts.sumOf { it.matchedFilesCount }),
+                mismatchFilesCount = bo.optInt("mismatch_files_count", parts.sumOf { it.mismatchFilesCount }),
+                skippedFilesCount = bo.optInt("skipped_files_count", parts.sumOf { it.skippedFilesCount }),
                 totalLines = bo.optInt("total_lines", 0),
+                verifiedLinesCount = bo.optInt("verified_lines_count", parts.sumOf { it.verifiedLinesCount }),
+                totalBytes = bo.optInt("total_bytes", parts.sumOf { it.declaredBytes }),
+                totalChars = bo.optInt("total_chars", parts.sumOf { it.declaredChars }),
                 totalPartFrames = bo.optInt("total_part_frames", parts.sumOf { it.frameCount }),
                 mapFramesCount = bo.optInt("map_frames_count", mapNode.mapFramesCount),
                 totalCaptures = bo.optInt("total_captures", parts.sumOf { it.frameCount } + mapNode.mapFramesCount),
+                fileTypesSummary = parseIntMap(bo.optJSONObject("file_types_summary")),
+                updatedAt = bo.optString("updated_at", ""),
                 mapFile = mapNode,
                 parts = parts
             )
         }
+
+        val ssObj = root.optJSONObject("session_summary")
+        val sessSummary = if (ssObj != null) {
+            SessionHierarchySummary(
+                sessionId = ssObj.optString("session_id", root.optString("session_id", "default")),
+                sessionName = ssObj.optString("session_name", "Primary Session"),
+                description = ssObj.optString("description", ""),
+                shortDescription = ssObj.optString("short_description", ""),
+                status = ssObj.optString("status", "IDLE"),
+                isRunning = ssObj.optBoolean("is_running", false),
+                isHalted = ssObj.optBoolean("is_halted", false),
+                isStalled = ssObj.optBoolean("is_stalled", false),
+                runningGroupCodes = parseStringList(ssObj.optJSONArray("running_group_codes")),
+                dbBackend = ssObj.optString("db_backend", "sqlite"),
+                dbName = ssObj.optString("db_name", ""),
+                deviceModel = ssObj.optString("device_model", "pixel_8"),
+                overallPct = ssObj.optDouble("overall_pct", 0.0),
+                uniqueProjectsCount = ssObj.optInt("unique_projects_count", bundles.size),
+                totalParts = ssObj.optInt("total_parts", bundles.sumOf { it.totalParts }),
+                completedParts = ssObj.optInt("completed_parts", bundles.sumOf { it.completedParts }),
+                totalFiles = ssObj.optInt("total_files", bundles.sumOf { it.totalFiles }),
+                matchedFilesCount = ssObj.optInt("matched_files_count", bundles.sumOf { it.matchedFilesCount }),
+                mismatchFilesCount = ssObj.optInt("mismatch_files_count", bundles.sumOf { it.mismatchFilesCount }),
+                skippedFilesCount = ssObj.optInt("skipped_files_count", bundles.sumOf { it.skippedFilesCount }),
+                totalLines = ssObj.optInt("total_lines", bundles.sumOf { it.totalLines }),
+                verifiedLinesCount = ssObj.optInt("verified_lines_count", bundles.sumOf { it.verifiedLinesCount }),
+                totalBytes = ssObj.optInt("total_bytes", bundles.sumOf { it.totalBytes }),
+                totalFrames = ssObj.optInt("total_frames", bundles.sumOf { it.totalCaptures }),
+                phases = parseHierarchyPhases(ssObj.optJSONObject("phases"))
+            )
+        } else {
+            SessionHierarchySummary(
+                sessionId = root.optString("session_id", "default"),
+                uniqueProjectsCount = bundles.size,
+                totalParts = bundles.sumOf { it.totalParts },
+                totalFiles = bundles.sumOf { it.totalFiles },
+                totalLines = bundles.sumOf { it.totalLines },
+                totalFrames = bundles.sumOf { it.totalCaptures }
+            )
+        }
+
         return ProjectsTreeSnapshot(
             sessionId = root.optString("session_id", "default"),
             activeProjectId = root.optString("active_project_id", ""),
             activeBundleId = root.optString("active_bundle_id", ""),
+            sessionSummary = sessSummary,
             bundles = bundles
         )
     }

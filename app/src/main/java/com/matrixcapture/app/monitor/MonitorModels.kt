@@ -80,10 +80,39 @@ enum class ConnectionMode(val badge: String) {
     OFFLINE("OFFLINE")
 }
 
+data class PhaseProgressMetric(
+    val pct: Double = 0.0,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val framesCount: Int = 0,
+    val recreated: Int = 0,
+    val matched: Boolean = false,
+    val status: String = "pending"
+)
+
+data class HierarchyPhases(
+    val imageCapture: PhaseProgressMetric = PhaseProgressMetric(),
+    val ocrInspect: PhaseProgressMetric = PhaseProgressMetric(),
+    val sandboxIde: PhaseProgressMetric = PhaseProgressMetric()
+)
+
 data class SessionSummary(
     val sessionId: String,
     val name: String,
+    val description: String = "",
+    val shortDescription: String = "",
     val isDefault: Boolean = false,
+    val dbBackend: String = "sqlite",
+    val dbName: String = "",
+    val deviceModel: String = "pixel_8",
+    val projectsCount: Int = 0,
+    val bundlesCount: Int = 0,
+    val totalParts: Int = 0,
+    val totalFiles: Int = 0,
+    val overallCompletionPct: Double = 0.0,
+    val capturePct: Double = 0.0,
+    val ocrPct: Double = 0.0,
+    val sandboxPct: Double = 0.0,
     val status: String = "IDLE",
     val isRunning: Boolean = false,
     val isStalled: Boolean = false,
@@ -160,20 +189,37 @@ data class MappedPartFile(
     val fileNumber: Int = index,
     val fileName: String,
     val filePath: String,
+    val dirPath: String = "",
     val extension: String,
     val fileType: String,
     val typeLabel: String,
     val category: String,
+    val tuningProfile: String = "",
     val startLine: Int,
     val endLine: Int,
     val declaredLines: Int,
     val declaredBytes: Int,
     val declaredChars: Int = 0,
+    val ocrLines: Int = 0,
+    val ocrBytes: Int = 0,
+    val ocrChars: Int = 0,
+    val sandboxLines: Int = 0,
+    val sandboxBytes: Int = 0,
+    val markersPaired: Boolean = false,
+    val syntaxValid: Boolean? = null,
+    val accuracyPct: Double = 0.0,
     val skipped: Boolean = false,
     val skipReason: String = "",
     val verificationStatus: String = "pending",
-    val isActive: Boolean
-)
+    val swarmStatus: String = verificationStatus,
+    val mismatchReasons: List<String> = emptyList(),
+    val isActive: Boolean,
+    val overallPct: Double = 0.0,
+    val phases: HierarchyPhases = HierarchyPhases()
+) {
+    val stableKey: String
+        get() = "${fileNumber}|${filePath.lowercase()}"
+}
 
 data class SkipFileResult(
     val updated: Boolean = false,
@@ -287,29 +333,80 @@ data class ProjectPartNode(
     val frameCount: Int = 0,
     val targetTotalLines: Int = 0,
     val verifiedLinesCount: Int = 0,
+    val declaredBytes: Int = 0,
+    val declaredChars: Int = 0,
     val filesCount: Int = 0,
+    val matchedFilesCount: Int = 0,
+    val mismatchFilesCount: Int = 0,
     val skippedFilesCount: Int = 0,
+    val directoriesCount: Int = 0,
+    val overallPct: Double = 0.0,
+    val phases: HierarchyPhases = HierarchyPhases(),
     val files: List<MappedPartFile> = emptyList()
-)
+) {
+    val stableKey: String
+        get() = projectId.ifBlank { "${bundleId}_pt_${partNumber}" }
+}
 
 data class ProjectBundleNode(
     val bundleId: String,
     val bundleName: String,
     val isActiveInSession: Boolean = false,
+    val overallPct: Double = 0.0,
+    val phases: HierarchyPhases = HierarchyPhases(),
     val totalParts: Int = 1,
+    val createdParts: Int = 0,
+    val completedParts: Int = 0,
     val totalFiles: Int = 0,
+    val matchedFilesCount: Int = 0,
+    val mismatchFilesCount: Int = 0,
+    val skippedFilesCount: Int = 0,
     val totalLines: Int = 0,
+    val verifiedLinesCount: Int = 0,
+    val totalBytes: Int = 0,
+    val totalChars: Int = 0,
     val totalPartFrames: Int = 0,
     val mapFramesCount: Int = 0,
     val totalCaptures: Int = 0,
+    val fileTypesSummary: Map<String, Int> = emptyMap(),
+    val updatedAt: String = "",
     val mapFile: ProjectMapNode = ProjectMapNode(),
     val parts: List<ProjectPartNode> = emptyList()
+)
+
+data class SessionHierarchySummary(
+    val sessionId: String = "default",
+    val sessionName: String = "Primary Session",
+    val description: String = "",
+    val shortDescription: String = "",
+    val status: String = "IDLE",
+    val isRunning: Boolean = false,
+    val isHalted: Boolean = false,
+    val isStalled: Boolean = false,
+    val runningGroupCodes: List<String> = emptyList(),
+    val dbBackend: String = "sqlite",
+    val dbName: String = "",
+    val deviceModel: String = "pixel_8",
+    val overallPct: Double = 0.0,
+    val uniqueProjectsCount: Int = 0,
+    val totalParts: Int = 0,
+    val completedParts: Int = 0,
+    val totalFiles: Int = 0,
+    val matchedFilesCount: Int = 0,
+    val mismatchFilesCount: Int = 0,
+    val skippedFilesCount: Int = 0,
+    val totalLines: Int = 0,
+    val verifiedLinesCount: Int = 0,
+    val totalBytes: Int = 0,
+    val totalFrames: Int = 0,
+    val phases: HierarchyPhases = HierarchyPhases()
 )
 
 data class ProjectsTreeSnapshot(
     val sessionId: String = "default",
     val activeProjectId: String = "",
     val activeBundleId: String = "",
+    val sessionSummary: SessionHierarchySummary = SessionHierarchySummary(),
     val bundles: List<ProjectBundleNode> = emptyList()
 )
 
@@ -379,6 +476,19 @@ data class RecentCapturesSnapshot(
 data class SessionDetail(
     val sessionId: String = "default",
     val sessionName: String = "Primary Session",
+    val description: String = "",
+    val shortDescription: String = "",
+    val dbBackend: String = "sqlite",
+    val dbName: String = "",
+    val deviceModel: String = "pixel_8",
+    val projectsCount: Int = 0,
+    val bundlesCount: Int = 0,
+    val totalPartsCount: Int = 0,
+    val totalFilesCount: Int = 0,
+    val overallCompletionPct: Double = 0.0,
+    val capturePct: Double = 0.0,
+    val ocrPct: Double = 0.0,
+    val sandboxPct: Double = 0.0,
     val isDefault: Boolean = true,
     val wsConnections: Int = 0,
     val runningGroupCodes: List<String> = emptyList(),

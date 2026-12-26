@@ -535,3 +535,109 @@ def test_project_hierarchy_progress_across_project_parts_files_by_phase(isolated
     assert files_by_num[2]["phases"]["image_capture"]["pct"] == 100.0
     assert files_by_num[2]["phases"]["ocr_inspect"]["pct"] == 100.0
     assert files_by_num[2]["phases"]["sandbox_ide"]["pct"] == 0.0
+    assert "DIXUI" in data.get("session_description", "")
+
+
+def test_dynamic_session_description_and_cascading_monitor_projects_tree_isolation(isolated_env):
+    """
+    Verifies:
+      1. Session descriptions dynamically update to describe unique projects and Capture/OCR/Sandbox progress
+         across `/api/sessions`, `/api/monitor/mobile-dashboard`, and `/api/monitor/projects-tree`.
+      2. `/api/monitor/projects-tree?target_session_id=<sid>` strictly cascades ONLY that session's unique
+         projects -> unique parts -> unique files with fine-grained attributes and 3-phase progress.
+    """
+    client = TestClient(server_main.app)
+    sid_a = client.post("/api/sessions", json={"name": "Alpha Session"}).json()["session"]["session_id"]
+    sid_b = client.post("/api/sessions", json={"name": "Beta Session"}).json()["session"]["session_id"]
+
+    # Initially empty -> dynamic Standby description
+    init_sess = client.get("/api/sessions", headers={"X-Small-Fling-Session": sid_a}).json()["sessions"]
+    rec_a0 = next(s for s in init_sess if s["session_id"] == sid_a)
+    assert "Standby" in rec_a0["description"]
+    assert rec_a0["bundles_count"] == 0
+
+    # Populate Session A with 2-part DIXUI bundle and partial progress
+    tok_a = set_current_session_id(sid_a)
+    try:
+        pa1 = db.create_project("DIXUI_part1.md", bundle_id="bundle_dixui", bundle_name="DIXUI", part_number=1, total_parts=2, target_total_lines=20)
+        pa2 = db.create_project("DIXUI_part2.md", bundle_id="bundle_dixui", bundle_name="DIXUI", part_number=2, total_parts=2, target_total_lines=10)
+        persist_bundle_map_to_session_db("bundle_dixui", _two_part_dixui_schema(), part_project_ids={1: pa1["id"], 2: pa2["id"]}, session_id=sid_a)
+        db.save_frame(pa1["id"], "alpha_p1_f1", "alpha_p1_f1.png", 1, 20, 1)
+        for ln in range(1, 21):
+            db.save_document_line(pa1["id"], ln, f"alpha line {ln}", True)
+        session_db_manager.update_map_file_verification(
+            "bundle_dixui",
+            1,
+            1,
+            {
+                "project_id": pa1["id"],
+                "swarm_status": "verified",
+                "ocr_lines": 6,
+                "ocr_bytes": 120,
+                "markers_paired": True,
+                "sandbox_exists": True,
+                "map_accurate": True,
+                "accuracy_pct": 100.0,
+            },
+            session_id=sid_a,
+        )
+    finally:
+        reset_current_session_id(tok_a)
+
+    # Populate Session B with an isolated standalone bundle ("BetaCore")
+    tok_b = set_current_session_id(sid_b)
+    try:
+        pb1 = db.create_project("BetaCore_part1.md", bundle_id="bundle_betacore", bundle_name="BetaCore", part_number=1, total_parts=1, target_total_lines=10)
+        db.save_frame(pb1["id"], "beta_p1_f1", "beta_p1_f1.png", 1, 10, 1)
+        for ln in range(1, 11):
+            db.save_document_line(pb1["id"], ln, f"beta line {ln}", True)
+    finally:
+        reset_current_session_id(tok_b)
+
+    # 1. `/api/sessions` reflects dynamic descriptions per session
+    sessions_after = client.get("/api/sessions", headers={"X-Small-Fling-Session": sid_a}).json()["sessions"]
+    rec_a = next(s for s in sessions_after if s["session_id"] == sid_a)
+    rec_b = next(s for s in sessions_after if s["session_id"] == sid_b)
+    assert "DIXUI" in rec_a["description"]
+    assert "Cap" in rec_a["description"] and "OCR" in rec_a["description"] and "SBX" in rec_a["description"]
+    assert rec_a["bundles_count"] == 1
+    assert "BetaCore" in rec_b["description"]
+    assert "DIXUI" not in rec_b["description"]
+
+    # 2. `/api/monitor/mobile-dashboard` carries live dynamic descriptions on sessions + selected_session
+    dash_a = client.get(f"/api/monitor/mobile-dashboard?target_session_id={sid_a}").json()
+    assert dash_a["selected_session_id"] == sid_a
+    assert "DIXUI" in dash_a["selected_session"]["description"]
+    assert dash_a["selected_session"]["bundles_count"] == 1
+    dash_card_b = next(c for c in dash_a["sessions"] if c["session_id"] == sid_b)
+    assert "BetaCore" in dash_card_b["description"]
+
+    # 3. `/api/monitor/projects-tree` strictly scopes unique projects -> unique parts -> unique files by session!
+    tree_a = client.get(f"/api/monitor/projects-tree?target_session_id={sid_a}").json()
+    assert tree_a["session_id"] == sid_a
+    assert [b["bundle_id"] for b in tree_a["bundles"]] == ["bundle_dixui"]
+    assert "DIXUI" in tree_a["session_summary"]["description"]
+    assert tree_a["session_summary"]["unique_projects_count"] == 1
+    assert tree_a["session_summary"]["total_parts"] == 2
+    assert tree_a["session_summary"]["total_files"] == 3
+
+    bundle_a = tree_a["bundles"][0]
+    assert len(bundle_a["parts"]) == 2
+    assert bundle_a["phases"]["image_capture"]["pct"] == 50.0
+    p1_node = next(pt for pt in bundle_a["parts"] if pt["part_number"] == 1)
+    assert p1_node["files_count"] == 2
+    assert p1_node["matched_files_count"] == 1
+    f1 = next(f for f in p1_node["files"] if f["file_number"] == 1)
+    assert f1["file_name"] == "fonts.d.ts"
+    assert f1["declared_bytes"] == 120
+    assert f1["ocr_lines"] == 6
+    assert f1["markers_paired"] is True
+    assert f1["phases"]["sandbox_ide"]["pct"] == 100.0
+    assert f1["overall_pct"] == 100.0
+    assert f1["tuning_profile"] == "typescript_js"
+
+    tree_b = client.get(f"/api/monitor/projects-tree?target_session_id={sid_b}").json()
+    assert tree_b["session_id"] == sid_b
+    assert [b["bundle_id"] for b in tree_b["bundles"]] == ["bundle_betacore"]
+    assert "BetaCore" in tree_b["session_summary"]["description"]
+    assert "DIXUI" not in tree_b["session_summary"]["description"]

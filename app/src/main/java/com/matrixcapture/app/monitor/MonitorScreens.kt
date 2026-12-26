@@ -10,6 +10,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -47,16 +48,20 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.matrixcapture.app.R
 import java.text.NumberFormat
 import java.util.Locale
+import kotlin.math.roundToInt
 
 object MonitorPalette {
     val Canvas = Color(0xFF070A10)
@@ -103,6 +108,10 @@ fun SmallFlingMonitorApp(
     isOverlayRunning: Boolean,
     onSelectTab: (MonitorTab) -> Unit,
     onSelectSession: (String) -> Unit,
+    onSelectCascadeProject: (String) -> Unit,
+    onSelectCascadePart: (String) -> Unit,
+    onToggleCascadeFileExpanded: (String) -> Unit,
+    onSelectFileStatusFilter: (String) -> Unit,
     onSelectAlertFilter: (String) -> Unit,
     onSelectAlertPriorityFilter: (AlertPriorityFilter) -> Unit,
     onCycleAlertSortOrder: () -> Unit,
@@ -168,8 +177,10 @@ fun SmallFlingMonitorApp(
                     sessions = state.sessions,
                     selectedSessionId = state.selectedSessionId,
                     selectedDetail = detail,
+                    sessionHierarchySummary = state.projectsTree.sessionSummary,
                     lastSyncLabel = state.lastSyncLabel,
                     activeCount = state.activeSessionCount,
+                    isSwitching = state.isSwitchingSession,
                     onSelectSession = onSelectSession
                 )
                 HorizontalDivider(color = MonitorPalette.Border, thickness = 1.dp)
@@ -266,6 +277,8 @@ fun SmallFlingMonitorApp(
                     sessionNotifications = sessionNotifications,
                     getCachedFrameBitmap = getCachedFrameBitmap,
                     loadFrameBitmap = loadFrameBitmap,
+                    onSelectCascadeProject = onSelectCascadeProject,
+                    onSelectCascadePart = onSelectCascadePart,
                     onOpenCaptures = { onSelectTab(MonitorTab.CAPTURES) },
                     onOpenMapCaptures = {
                         val d = state.selectedSession
@@ -295,6 +308,10 @@ fun SmallFlingMonitorApp(
                 MonitorTab.MAP_FILES -> ProjectsBrowserScreen(
                     state = state,
                     onRefreshTree = onRefreshProjectsTree,
+                    onSelectProject = onSelectCascadeProject,
+                    onSelectPart = onSelectCascadePart,
+                    onToggleFileExpanded = onToggleCascadeFileExpanded,
+                    onSelectFileStatusFilter = onSelectFileStatusFilter,
                     onBrowseMapCaptures = onBrowseMapCaptures,
                     onBrowsePartCaptures = onBrowsePartCaptures,
                     onToggleSkipFile = onToggleSkipFile,
@@ -382,6 +399,30 @@ private fun MonitorTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(Color(0xFF15294A), Color(0xFF0A1222))
+                        )
+                    )
+                    .border(
+                        1.dp,
+                        Brush.linearGradient(
+                            colors = listOf(MonitorPalette.Cyan.copy(alpha = 0.8f), MonitorPalette.Violet.copy(alpha = 0.7f))
+                        ),
+                        RoundedCornerShape(7.dp)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.ic_launcher_foreground),
+                    contentDescription = "Small Fling Monitor",
+                    modifier = Modifier.size(30.dp)
+                )
+            }
             Text(
                 "Small Fling",
                 color = MonitorPalette.TextPrimary,
@@ -463,18 +504,19 @@ private fun MonitorTopBar(
 }
 
 /**
- * Compact Session Switcher & Context Bar (~34dp tall instead of ~140dp):
- * - Single session: renders a sleek one-line context strip anchoring the selected session,
- *   active group badge (G1..G5), active project name, and sync timestamp.
- * - Multi-session: renders compact horizontal pill tabs to switch sessions in one tap.
+ * Compact Session Switcher & Dynamic Description Bar:
+ * - Lets the user switch sessions in one tap (cascading Projects -> Parts -> Files everywhere).
+ * - Continuously displays the live dynamic session description summarizing unique projects & progress.
  */
 @Composable
 private fun SessionSwitcherBar(
     sessions: List<SessionSummary>,
     selectedSessionId: String,
     selectedDetail: SessionDetail,
+    sessionHierarchySummary: SessionHierarchySummary,
     lastSyncLabel: String,
     activeCount: Int,
+    isSwitching: Boolean,
     onSelectSession: (String) -> Unit
 ) {
     val activeAccent = when {
@@ -484,127 +526,183 @@ private fun SessionSwitcherBar(
         else -> MonitorPalette.Cyan
     }
 
-    if (sessions.size <= 1) {
-        val singleSess = sessions.firstOrNull()
-        val sessTitle = singleSess?.name ?: selectedDetail.sessionName.ifBlank { "Primary Session" }
-        val groupBadge = singleSess?.runningGroupCodes?.joinToString("/").orEmpty()
-            .ifBlank { selectedDetail.runningGroupCodes.joinToString("/") }
-        val projTitle = selectedDetail.projectName.ifBlank { singleSess?.projectName.orEmpty() }
-            .takeIf { it.isNotBlank() && it != "No Project" } ?: "Standby"
+    val dynamicDesc = sessionHierarchySummary.description.takeIf {
+        it.isNotBlank() && sessionHierarchySummary.sessionId == selectedSessionId
+    } ?: selectedDetail.description.takeIf { it.isNotBlank() }
+        ?: sessions.firstOrNull { it.sessionId == selectedSessionId }?.description.orEmpty()
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp)
-                .padding(bottom = 8.dp)
-                .clip(RoundedCornerShape(9.dp))
-                .background(MonitorPalette.SurfaceInset)
-                .border(1.dp, activeAccent.copy(alpha = 0.28f), RoundedCornerShape(9.dp))
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+    val overallPctInt = when {
+        sessionHierarchySummary.sessionId == selectedSessionId && sessionHierarchySummary.uniqueProjectsCount > 0 ->
+            sessionHierarchySummary.overallPct.roundToInt()
+        selectedDetail.overallCompletionPct > 0.0 -> selectedDetail.overallCompletionPct.roundToInt()
+        else -> 0
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        if (sessions.size <= 1) {
+            val singleSess = sessions.firstOrNull()
+            val sessTitle = singleSess?.name ?: selectedDetail.sessionName.ifBlank { "Primary Session" }
+            val groupBadge = singleSess?.runningGroupCodes?.joinToString("/").orEmpty()
+                .ifBlank { selectedDetail.runningGroupCodes.joinToString("/") }
+            val projCount = maxOf(
+                sessionHierarchySummary.takeIf { it.sessionId == selectedSessionId }?.uniqueProjectsCount ?: 0,
+                selectedDetail.bundlesCount
+            )
+
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.weight(1f).padding(end = 8.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MonitorPalette.SurfaceInset)
+                    .border(1.dp, activeAccent.copy(alpha = 0.30f), RoundedCornerShape(9.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                PulsingDot(
-                    color = activeAccent,
-                    active = selectedDetail.isRunning || selectedDetail.isHalted || selectedDetail.isStalled
-                )
-                Text(
-                    sessTitle,
-                    color = MonitorPalette.TextPrimary,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (groupBadge.isNotBlank()) {
-                    MetaTag(groupBadge, activeAccent)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    PulsingDot(
+                        color = activeAccent,
+                        active = selectedDetail.isRunning || selectedDetail.isHalted || selectedDetail.isStalled
+                    )
+                    Text(
+                        sessTitle,
+                        color = MonitorPalette.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (groupBadge.isNotBlank()) {
+                        MetaTag(groupBadge, activeAccent)
+                    }
+                    if (projCount > 0) {
+                        MetaTag("${projCount}P · ${overallPctInt}%", pctAccentColor(overallPctInt.toDouble()))
+                    }
                 }
                 Text(
-                    "· $projTitle",
-                    color = MonitorPalette.TextSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    lastSyncLabel.ifBlank {
+                        if (activeCount > 0) "${activeCount}S" else selectedDetail.status
+                    },
+                    color = MonitorPalette.TextMuted,
+                    fontSize = 9.5.sp,
+                    fontFamily = FontFamily.Monospace
                 )
             }
-            Text(
-                lastSyncLabel.ifBlank {
-                    if (activeCount > 0) "${activeCount}S" else selectedDetail.status
-                },
-                color = MonitorPalette.TextMuted,
-                fontSize = 9.5.sp,
-                fontFamily = FontFamily.Monospace
-            )
-        }
-    } else {
-        LazyRow(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 8.dp),
-            contentPadding = PaddingValues(horizontal = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            items(sessions, key = { it.sessionId }) { sess ->
-                val selected = sess.sessionId == selectedSessionId
-                val isUrgent = sess.isHalted || sess.isStalled
-                val accent = when {
-                    isUrgent -> MonitorPalette.Crimson
-                    sess.isRunning -> MonitorPalette.Emerald
-                    else -> MonitorPalette.TextMuted
-                }
-                val borderCol by animateColorAsState(
-                    targetValue = when {
-                        selected && isUrgent -> MonitorPalette.Crimson
-                        selected -> MonitorPalette.Cyan
-                        isUrgent -> MonitorPalette.Crimson.copy(alpha = 0.65f)
-                        else -> MonitorPalette.Border
-                    },
-                    label = "sessionBorder"
-                )
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(
-                            if (selected) {
-                                if (isUrgent) MonitorPalette.CrimsonSurface else MonitorPalette.SurfaceElevated
-                            } else {
-                                MonitorPalette.SurfaceInset
-                            }
-                        )
-                        .border(if (selected || isUrgent) 1.2.dp else 1.dp, borderCol, RoundedCornerShape(9.dp))
-                        .clickable { onSelectSession(sess.sessionId) }
-                        .padding(horizontal = 9.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    PulsingDot(color = accent, active = sess.isRunning || isUrgent)
-                    Text(
-                        sess.name,
-                        color = if (selected) MonitorPalette.TextPrimary else MonitorPalette.TextSecondary,
-                        fontSize = 11.sp,
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                        maxLines = 1
+        } else {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(sessions, key = { it.sessionId }) { sess ->
+                    val selected = sess.sessionId == selectedSessionId
+                    val isUrgent = sess.isHalted || sess.isStalled
+                    val accent = when {
+                        isUrgent -> MonitorPalette.Crimson
+                        sess.isRunning -> MonitorPalette.Emerald
+                        else -> MonitorPalette.TextMuted
+                    }
+                    val borderCol by animateColorAsState(
+                        targetValue = when {
+                            selected && isUrgent -> MonitorPalette.Crimson
+                            selected -> MonitorPalette.Cyan
+                            isUrgent -> MonitorPalette.Crimson.copy(alpha = 0.65f)
+                            else -> MonitorPalette.Border
+                        },
+                        label = "sessionBorder"
                     )
-                    val tag = when {
-                        sess.isHalted -> "HALT"
-                        sess.runningGroupCodes.isNotEmpty() -> sess.runningGroupCodes.joinToString("/")
-                        else -> ""
-                    }
-                    if (tag.isNotBlank()) {
+                    val sessPct = sess.overallCompletionPct.roundToInt()
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(
+                                if (selected) {
+                                    if (isUrgent) MonitorPalette.CrimsonSurface else MonitorPalette.SurfaceElevated
+                                } else {
+                                    MonitorPalette.SurfaceInset
+                                }
+                            )
+                            .border(if (selected || isUrgent) 1.2.dp else 1.dp, borderCol, RoundedCornerShape(9.dp))
+                            .clickable { onSelectSession(sess.sessionId) }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        PulsingDot(color = accent, active = sess.isRunning || isUrgent)
                         Text(
-                            tag,
-                            color = if (isUrgent) MonitorPalette.Crimson else MonitorPalette.Cyan,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontFamily = FontFamily.Monospace
+                            sess.name,
+                            color = if (selected) MonitorPalette.TextPrimary else MonitorPalette.TextSecondary,
+                            fontSize = 11.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1
                         )
+                        if (sess.bundlesCount > 0 || sess.projectsCount > 0) {
+                            Text(
+                                "${sessPct}%",
+                                color = pctAccentColor(sess.overallCompletionPct),
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                        val tag = when {
+                            sess.isHalted -> "HALT"
+                            sess.runningGroupCodes.isNotEmpty() -> sess.runningGroupCodes.joinToString("/")
+                            else -> ""
+                        }
+                        if (tag.isNotBlank()) {
+                            Text(
+                                tag,
+                                color = if (isUrgent) MonitorPalette.Crimson else MonitorPalette.Cyan,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
                     }
                 }
+            }
+        }
+
+        // Dynamic live session description strip (updates automatically as projects/progress change)
+        if (dynamicDesc.isNotBlank() || isSwitching) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(MonitorPalette.Cyan.copy(alpha = 0.08f))
+                    .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.24f), RoundedCornerShape(7.dp))
+                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isSwitching) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(10.dp),
+                        strokeWidth = 1.6.dp,
+                        color = MonitorPalette.Cyan
+                    )
+                }
+                Text(
+                    if (isSwitching) "Cascading session projects, parts & files..." else dynamicDesc,
+                    color = MonitorPalette.TextPrimary.copy(alpha = 0.92f),
+                    fontSize = 10.sp,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 13.5.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -616,6 +714,8 @@ private fun LiveSessionScreen(
     sessionNotifications: List<NotificationRecord>,
     getCachedFrameBitmap: (String, Boolean) -> Bitmap?,
     loadFrameBitmap: suspend (String, String, Boolean) -> Bitmap?,
+    onSelectCascadeProject: (String) -> Unit,
+    onSelectCascadePart: (String) -> Unit,
     onOpenCaptures: () -> Unit,
     onOpenMapCaptures: () -> Unit,
     onOpenAlerts: () -> Unit,
@@ -696,6 +796,16 @@ private fun LiveSessionScreen(
                 detail = detail,
                 isSkipping = state.skippingFileKey != null,
                 onToggleSkipFile = onToggleSkipFile
+            )
+        }
+
+        // 2a. Cascading Session -> Unique Projects -> Unique Parts -> Fine-Grained Progress Overview
+        item(key = "session_cascade_overview") {
+            LiveSessionCascadeSummaryCard(
+                state = state,
+                onSelectProject = onSelectCascadeProject,
+                onSelectPart = onSelectCascadePart,
+                onOpenExplorer = onOpenMapFiles
             )
         }
 
@@ -2331,15 +2441,363 @@ private fun alertPriorityColor(priority: AlertPriority): Color = when (priority)
     AlertPriority.LOW -> MonitorPalette.TextSecondary
 }
 
+private fun pctAccentColor(pct: Double): Color = when {
+    pct >= 99.5 -> MonitorPalette.Emerald
+    pct > 0.0 -> MonitorPalette.Cyan
+    else -> MonitorPalette.TextMuted
+}
+
+private fun fmtPctLabel(pct: Double): String = "${pct.coerceIn(0.0, 100.0).roundToInt()}%"
+
+@Composable
+private fun ThreePhaseProgressGrid(
+    phases: HierarchyPhases,
+    compact: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 7.dp)
+    ) {
+        PhaseProgressBarCell(
+            label = if (compact) "Cap" else "Capture",
+            metric = phases.imageCapture,
+            accent = MonitorPalette.Emerald,
+            subLabel = when {
+                compact -> ""
+                phases.imageCapture.framesCount > 0 && phases.imageCapture.total > 0 ->
+                    "${fmtNum(phases.imageCapture.framesCount)}fr · ${fmtNum(phases.imageCapture.completed)}/${fmtNum(phases.imageCapture.total)}L"
+                phases.imageCapture.total > 0 ->
+                    "${fmtNum(phases.imageCapture.completed)}/${fmtNum(phases.imageCapture.total)}"
+                else -> ""
+            },
+            compact = compact,
+            modifier = Modifier.weight(1f)
+        )
+        PhaseProgressBarCell(
+            label = "OCR",
+            metric = phases.ocrInspect,
+            accent = MonitorPalette.Sky,
+            subLabel = if (!compact && phases.ocrInspect.total > 0) {
+                "${fmtNum(phases.ocrInspect.completed)}/${fmtNum(phases.ocrInspect.total)}"
+            } else "",
+            compact = compact,
+            modifier = Modifier.weight(1f)
+        )
+        PhaseProgressBarCell(
+            label = if (compact) "SBX" else "Sandbox",
+            metric = phases.sandboxIde,
+            accent = MonitorPalette.Violet,
+            subLabel = if (!compact && phases.sandboxIde.total > 0) {
+                if (phases.sandboxIde.recreated > 0) {
+                    "${fmtNum(phases.sandboxIde.completed)}/${fmtNum(phases.sandboxIde.total)} ok"
+                } else {
+                    "${fmtNum(phases.sandboxIde.completed)}/${fmtNum(phases.sandboxIde.total)}"
+                }
+            } else "",
+            compact = compact,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun PhaseProgressBarCell(
+    label: String,
+    metric: PhaseProgressMetric,
+    accent: Color,
+    subLabel: String,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val pctFrac = (metric.pct / 100.0).toFloat().coerceIn(0f, 1f)
+    val animFrac by animateFloatAsState(targetValue = pctFrac, label = "phaseFrac_$label")
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(if (compact) 6.dp else 8.dp))
+            .background(MonitorPalette.SurfaceInset)
+            .border(1.dp, accent.copy(alpha = if (metric.pct > 0.0) 0.35f else 0.16f), RoundedCornerShape(if (compact) 6.dp else 8.dp))
+            .padding(horizontal = if (compact) 6.dp else 8.dp, vertical = if (compact) 4.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                label,
+                color = accent,
+                fontSize = if (compact) 8.5.sp else 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1
+            )
+            Text(
+                fmtPctLabel(metric.pct),
+                color = MonitorPalette.TextPrimary,
+                fontSize = if (compact) 9.sp else 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1
+            )
+        }
+        LinearProgressIndicator(
+            progress = { animFrac },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (compact) 3.dp else 4.dp)
+                .clip(RoundedCornerShape(2.dp)),
+            color = accent,
+            trackColor = MonitorPalette.Border
+        )
+        if (subLabel.isNotBlank()) {
+            Text(
+                subLabel,
+                color = MonitorPalette.TextMuted,
+                fontSize = 8.5.sp,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 /**
- * Strictly READ-ONLY Nested Projects -> (`_map.md` + Markdown Parts) -> Files Browser.
- * Tapping `_map.md`, any Part, or any nested File opens the CoverFlow Captures view directly
- * on that target/line without EVER modifying the Web UI session or capture/OCR process.
+ * Compact Cascading Session -> Unique Projects -> Unique Parts Overview shown directly
+ * on the Live tab so switching sessions immediately reflects that session's unique projects,
+ * parts, dynamic description, and 3-phase progress without leaving the Live dashboard.
  */
+@Composable
+private fun LiveSessionCascadeSummaryCard(
+    state: MonitorViewModel.MonitorUiState,
+    onSelectProject: (String) -> Unit,
+    onSelectPart: (String) -> Unit,
+    onOpenExplorer: () -> Unit
+) {
+    val tree = state.projectsTree
+    val ss = tree.sessionSummary
+    val bundles = tree.bundles
+    val selectedBundle = bundles.firstOrNull { it.bundleId == state.selectedBundleId } ?: bundles.firstOrNull()
+    val selectedPart = selectedBundle?.parts?.firstOrNull { it.stableKey == state.selectedPartKey }
+        ?: selectedBundle?.parts?.firstOrNull()
+
+    val effectivePhases = if (ss.sessionId == state.selectedSessionId && bundles.isNotEmpty()) {
+        ss.phases
+    } else {
+        HierarchyPhases(
+            imageCapture = PhaseProgressMetric(pct = state.selectedSession.capturePct),
+            ocrInspect = PhaseProgressMetric(pct = state.selectedSession.ocrPct),
+            sandboxIde = PhaseProgressMetric(pct = state.selectedSession.sandboxPct)
+        )
+    }
+    val effectiveOverall = if (ss.sessionId == state.selectedSessionId && bundles.isNotEmpty()) {
+        ss.overallPct
+    } else {
+        state.selectedSession.overallCompletionPct
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
+        border = BorderStroke(1.dp, MonitorPalette.Border),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(Icons.Default.Layers, contentDescription = null, tint = MonitorPalette.Violet, modifier = Modifier.size(15.dp))
+                    Text(
+                        "SESSION PROGRESS CASCADE",
+                        color = MonitorPalette.TextSecondary,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace,
+                        letterSpacing = 0.5.sp
+                    )
+                    MetaTag(fmtPctLabel(effectiveOverall), pctAccentColor(effectiveOverall))
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(MonitorPalette.Cyan.copy(alpha = 0.12f))
+                        .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.42f), RoundedCornerShape(7.dp))
+                        .clickable { onOpenExplorer() }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        "Drill Down",
+                        color = MonitorPalette.Cyan,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = MonitorPalette.Cyan, modifier = Modifier.size(12.dp))
+                }
+            }
+
+            ThreePhaseProgressGrid(phases = effectivePhases, compact = false)
+
+            // Unique Projects selector row scoped strictly to selected session
+            if (bundles.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(
+                        "PROJECTS IN SESSION (${bundles.size})",
+                        color = MonitorPalette.TextMuted,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(bundles, key = { it.bundleId }) { b ->
+                            val isSel = selectedBundle?.bundleId == b.bundleId
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSel) MonitorPalette.Cyan.copy(alpha = 0.16f) else MonitorPalette.SurfaceInset)
+                                    .border(
+                                        if (isSel) 1.2.dp else 1.dp,
+                                        if (isSel) MonitorPalette.Cyan else MonitorPalette.Border,
+                                        RoundedCornerShape(8.dp)
+                                    )
+                                    .clickable { onSelectProject(b.bundleId) }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                if (b.isActiveInSession) {
+                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MonitorPalette.Emerald))
+                                }
+                                Text(
+                                    b.bundleName,
+                                    color = if (isSel) MonitorPalette.TextPrimary else MonitorPalette.TextSecondary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = if (isSel) FontWeight.Bold else FontWeight.Medium,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    fmtPctLabel(b.overallPct),
+                                    color = pctAccentColor(b.overallPct),
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Cascaded Unique Parts of selected Project
+                if (selectedBundle != null && selectedBundle.parts.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(selectedBundle.parts, key = { it.stableKey }) { pt ->
+                            val isSelPt = selectedPart?.stableKey == pt.stableKey
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(7.dp))
+                                    .background(if (isSelPt) MonitorPalette.Violet.copy(alpha = 0.18f) else MonitorPalette.SurfaceInset)
+                                    .border(
+                                        1.dp,
+                                        if (isSelPt) MonitorPalette.Violet else MonitorPalette.Border,
+                                        RoundedCornerShape(7.dp)
+                                    )
+                                    .clickable { onSelectPart(pt.stableKey) }
+                                    .padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    "Pt ${pt.partNumber}/${pt.totalParts}",
+                                    color = if (isSelPt) Color(0xFFEDE9FE) else MonitorPalette.TextSecondary,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                                Text(
+                                    "${pt.filesCount}f · ${fmtPctLabel(pt.overallPct)}",
+                                    color = pctAccentColor(pt.overallPct),
+                                    fontSize = 9.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (selectedPart != null) {
+                    val partMeta = buildString {
+                        append(selectedPart.partFileName.ifBlank { "Part ${selectedPart.partNumber}" })
+                        append(" · ${selectedPart.matchedFilesCount}/${selectedPart.filesCount} matched")
+                        if (selectedPart.skippedFilesCount > 0) append(" · ${selectedPart.skippedFilesCount} skip")
+                        if (selectedPart.declaredBytes > 0) append(" · ${formatBytesCompact(selectedPart.declaredBytes)}")
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MonitorPalette.SurfaceInset)
+                            .clickable { onOpenExplorer() }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            partMeta,
+                            color = MonitorPalette.TextSecondary,
+                            fontSize = 10.sp,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 6.dp)
+                        )
+                        Text(
+                            "Files →",
+                            color = MonitorPalette.Cyan,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            } else if (!state.isLoadingProjectsTree) {
+                Text(
+                    "No projects in ${state.selectedSession.sessionName.ifBlank { "this session" }} yet.",
+                    color = MonitorPalette.TextMuted,
+                    fontSize = 11.sp,
+                    fontFamily = FontFamily.Monospace
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Full 4-Level Cascading Hierarchy Explorer (`Map` tab):
+ *   Selected Session -> Unique Projects in Session -> Unique Parts in Project -> Unique Files in Part
+ * Displays fine-grained attributes, 3-phase progress bars (`Capture / OCR / Sandbox`),
+ * dynamic session description, `_map.md` inspection, 1-tap Capture Jump, and 1-tap File Skip/Unskip.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProjectsBrowserScreen(
     state: MonitorViewModel.MonitorUiState,
     onRefreshTree: () -> Unit,
+    onSelectProject: (String) -> Unit,
+    onSelectPart: (String) -> Unit,
+    onToggleFileExpanded: (String) -> Unit,
+    onSelectFileStatusFilter: (String) -> Unit,
     onBrowseMapCaptures: (String, String, String) -> Unit,
     onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
     onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit,
@@ -2347,57 +2805,43 @@ private fun ProjectsBrowserScreen(
 ) {
     val tree = state.projectsTree
     val detail = state.selectedSession
-    val activeBid = detail.bundleId.ifBlank { detail.mapInfo.bundleId }.ifBlank { tree.activeBundleId }
-    val activePid = detail.projectId.ifBlank { tree.activeProjectId }
-    var query by remember { mutableStateOf("") }
-    var expandedBundles by remember(state.selectedSessionId, tree.bundles.size, activeBid, activePid) {
-        val initial = buildSet {
-            tree.bundles.firstOrNull { b ->
-                b.isActiveInSession ||
-                    (activeBid.isNotBlank() && b.bundleId == activeBid) ||
-                    (activePid.isNotBlank() && b.parts.any { it.projectId == activePid })
-            }?.bundleId?.let { add(it) }
-                ?: tree.bundles.firstOrNull()?.bundleId?.let { add(it) }
-        }
-        mutableStateOf(initial)
+    val ss = tree.sessionSummary
+    var fileQuery by remember(state.selectedSessionId, state.selectedBundleId, state.selectedPartKey) { mutableStateOf("") }
+
+    // Cascading selection resolution: Session -> Project -> Part -> Files
+    val sessionBundles = tree.bundles
+    val selectedBundle = remember(sessionBundles, state.selectedBundleId, tree.activeBundleId) {
+        sessionBundles.firstOrNull { it.bundleId == state.selectedBundleId }
+            ?: sessionBundles.firstOrNull { tree.activeBundleId.isNotBlank() && it.bundleId == tree.activeBundleId }
+            ?: sessionBundles.firstOrNull { it.isActiveInSession }
+            ?: sessionBundles.firstOrNull()
     }
-    var expandedParts by remember(state.selectedSessionId, activePid) {
-        mutableStateOf(if (activePid.isNotBlank()) setOf(activePid) else emptySet())
+    val projectParts = selectedBundle?.parts.orEmpty()
+    val selectedPart = remember(projectParts, state.selectedPartKey, tree.activeProjectId) {
+        projectParts.firstOrNull { it.stableKey == state.selectedPartKey }
+            ?: projectParts.firstOrNull { tree.activeProjectId.isNotBlank() && it.projectId == tree.activeProjectId }
+            ?: projectParts.firstOrNull { it.isActiveInSession }
+            ?: projectParts.firstOrNull()
     }
 
-    val normQuery = query.trim().lowercase()
-    val filteredBundles = remember(tree.bundles, normQuery, activeBid, activePid) {
-        val contextualized = tree.bundles.map { b ->
-            val partActiveMatch = activePid.isNotBlank() && b.parts.any { it.projectId == activePid }
-            val bundleIsActive = b.isActiveInSession || (activeBid.isNotBlank() && b.bundleId == activeBid) || partActiveMatch
-            b.copy(
-                isActiveInSession = bundleIsActive,
-                parts = b.parts.map { p ->
-                    p.copy(isActiveInSession = p.isActiveInSession || (activePid.isNotBlank() && p.projectId == activePid))
-                }
-            )
-        }.sortedWith(compareByDescending<ProjectBundleNode> { it.isActiveInSession }.thenByDescending { it.totalCaptures })
-
-        if (normQuery.isBlank()) contextualized
-        else contextualized.mapNotNull { b ->
-            val bundleMatches = b.bundleName.lowercase().contains(normQuery) ||
-                b.mapFile.mapFileName.lowercase().contains(normQuery)
-            val matchingParts = b.parts.mapNotNull { p ->
-                val partMatches = p.partFileName.lowercase().contains(normQuery)
-                val matchingFiles = p.files.filter { f ->
-                    f.fileName.lowercase().contains(normQuery) ||
-                        f.filePath.lowercase().contains(normQuery) ||
-                        f.typeLabel.lowercase().contains(normQuery)
-                }
-                when {
-                    partMatches || bundleMatches -> p
-                    matchingFiles.isNotEmpty() -> p.copy(files = matchingFiles)
-                    else -> null
-                }
+    val rawPartFiles = selectedPart?.files.orEmpty()
+    val normQ = fileQuery.trim().lowercase()
+    val filteredFiles = remember(rawPartFiles, normQ, state.fileStatusFilter) {
+        rawPartFiles.filter { f ->
+            val stOk = when (state.fileStatusFilter) {
+                "matched" -> !f.skipped && f.verificationStatus in setOf("matched", "verified")
+                "mismatch" -> !f.skipped && (f.verificationStatus == "mismatch" || f.mismatchReasons.isNotEmpty())
+                "pending" -> !f.skipped && f.verificationStatus !in setOf("matched", "verified", "mismatch") && f.mismatchReasons.isEmpty()
+                "skipped" -> f.skipped
+                else -> true
             }
-            if (bundleMatches || matchingParts.isNotEmpty()) {
-                b.copy(parts = if (bundleMatches && matchingParts.isEmpty()) b.parts else matchingParts)
-            } else null
+            if (!stOk) return@filter false
+            if (normQ.isBlank()) return@filter true
+            f.fileName.lowercase().contains(normQ) ||
+                f.filePath.lowercase().contains(normQ) ||
+                f.dirPath.lowercase().contains(normQ) ||
+                f.typeLabel.lowercase().contains(normQ) ||
+                f.tuningProfile.lowercase().contains(normQ)
         }
     }
 
@@ -2416,53 +2860,17 @@ private fun ProjectsBrowserScreen(
             }
         }
 
-        // Compact Search & Refresh Bar
-        item(key = "tree_header") {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Search bundles, _map.md, or files...", fontSize = 12.sp, color = MonitorPalette.TextMuted) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MonitorPalette.TextMuted, modifier = Modifier.size(16.dp)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.weight(1f),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MonitorPalette.Surface,
-                        unfocusedContainerColor = MonitorPalette.Surface,
-                        focusedBorderColor = MonitorPalette.Cyan,
-                        unfocusedBorderColor = MonitorPalette.Border,
-                        focusedTextColor = MonitorPalette.TextPrimary,
-                        unfocusedTextColor = MonitorPalette.TextPrimary
-                    )
-                )
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MonitorPalette.Surface)
-                        .border(1.dp, MonitorPalette.Border, RoundedCornerShape(12.dp))
-                        .clickable { onRefreshTree() },
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (state.isLoadingProjectsTree) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                            color = MonitorPalette.Cyan
-                        )
-                    } else {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh Projects Tree", tint = MonitorPalette.Cyan, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
+        // LEVEL 1: Selected Session Fine-Grained Attributes & Progress Card
+        item(key = "level1_session_card") {
+            SessionFineGrainedCard(
+                detail = detail,
+                summary = ss,
+                isLoading = state.isLoadingProjectsTree,
+                onRefresh = onRefreshTree
+            )
         }
 
-        if (!state.projectsTreeError.isNullOrBlank() && filteredBundles.isEmpty()) {
+        if (!state.projectsTreeError.isNullOrBlank() && sessionBundles.isEmpty()) {
             item(key = "tree_err") {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MonitorPalette.CrimsonSurface),
@@ -2480,8 +2888,7 @@ private fun ProjectsBrowserScreen(
             }
         }
 
-        if (filteredBundles.isEmpty()) {
-            // Graceful fallback to active session's mapped files if tree hasn't loaded yet
+        if (sessionBundles.isEmpty()) {
             item(key = "tree_empty") {
                 Box(
                     modifier = Modifier.fillMaxWidth().padding(vertical = 28.dp),
@@ -2493,17 +2900,17 @@ private fun ProjectsBrowserScreen(
                     ) {
                         if (state.isLoadingProjectsTree) {
                             CircularProgressIndicator(color = MonitorPalette.Cyan, strokeWidth = 2.dp)
-                            Text("Loading nested projects & maps...", color = MonitorPalette.TextSecondary, fontSize = 12.sp)
+                            Text("Loading unique projects for ${detail.sessionName}...", color = MonitorPalette.TextSecondary, fontSize = 12.sp)
                         } else {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, tint = MonitorPalette.TextMuted, modifier = Modifier.size(34.dp))
                             Text(
-                                if (normQuery.isNotBlank()) "No matches for \"$query\"" else "No projects found",
+                                "No projects in ${detail.sessionName.ifBlank { "this session" }}",
                                 color = MonitorPalette.TextPrimary,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                "Projects, _map.md captures, parts, and indexed files appear here.",
+                                "Projects created in this session cascade automatically into parts and files here.",
                                 color = MonitorPalette.TextMuted,
                                 fontSize = 11.sp
                             )
@@ -2512,29 +2919,928 @@ private fun ProjectsBrowserScreen(
                 }
             }
         } else {
-            items(filteredBundles, key = { it.bundleId }) { bundle ->
-                val isBundleExpanded = normQuery.isNotBlank() || bundle.bundleId in expandedBundles
-                ProjectBundleAccordionCard(
-                    bundle = bundle,
-                    isExpanded = isBundleExpanded,
-                    expandedParts = expandedParts,
-                    forceExpandParts = normQuery.isNotBlank(),
-                    activeLine = detail.activity.currentLine,
-                    onToggleBundle = {
-                        expandedBundles = if (bundle.bundleId in expandedBundles) {
-                            expandedBundles - bundle.bundleId
-                        } else {
-                            expandedBundles + bundle.bundleId
+            // LEVEL 2: Unique Projects in Session (Selector + Fine-Grained Project Card)
+            item(key = "level2_projects_selector") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CascadeLevelHeader(
+                        stepTag = "L2 · PROJECTS",
+                        title = "Unique Projects in Session (${sessionBundles.size})",
+                        accent = MonitorPalette.Cyan
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        items(sessionBundles, key = { it.bundleId }) { bundle ->
+                            val isSel = selectedBundle?.bundleId == bundle.bundleId
+                            Column(
+                                modifier = Modifier
+                                    .widthIn(min = 136.dp, max = 210.dp)
+                                    .clip(RoundedCornerShape(11.dp))
+                                    .background(if (isSel) MonitorPalette.Cyan.copy(alpha = 0.16f) else MonitorPalette.Surface)
+                                    .border(
+                                        if (isSel) 1.5.dp else 1.dp,
+                                        if (isSel) MonitorPalette.Cyan else MonitorPalette.Border,
+                                        RoundedCornerShape(11.dp)
+                                    )
+                                    .clickable { onSelectProject(bundle.bundleId) }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                                    ) {
+                                        if (bundle.isActiveInSession) {
+                                            Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MonitorPalette.Emerald))
+                                        }
+                                        Text(
+                                            bundle.bundleName,
+                                            color = MonitorPalette.TextPrimary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Text(
+                                        fmtPctLabel(bundle.overallPct),
+                                        color = pctAccentColor(bundle.overallPct),
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                                Text(
+                                    "${bundle.totalParts} pt · ${fmtNum(bundle.totalFiles)}f · ${fmtNum(bundle.totalCaptures)} cap",
+                                    color = MonitorPalette.TextSecondary,
+                                    fontSize = 9.5.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1
+                                )
+                            }
                         }
-                    },
-                    onTogglePart = { pid ->
-                        expandedParts = if (pid in expandedParts) expandedParts - pid else expandedParts + pid
-                    },
-                    isSkippingFileKey = state.skippingFileKey,
-                    onBrowseMapCaptures = onBrowseMapCaptures,
-                    onBrowsePartCaptures = onBrowsePartCaptures,
-                    onToggleSkipFile = onToggleSkipFile
+                    }
+                }
+            }
+
+            if (selectedBundle != null) {
+                item(key = "level2_project_detail_${selectedBundle.bundleId}") {
+                    ProjectFineGrainedCard(
+                        bundle = selectedBundle,
+                        onBrowseMapCaptures = onBrowseMapCaptures
+                    )
+                }
+
+                // LEVEL 3: Unique Parts in Selected Project
+                item(key = "level3_parts_selector_${selectedBundle.bundleId}") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CascadeLevelHeader(
+                            stepTag = "L3 · PARTS",
+                            title = "Unique Parts in ${selectedBundle.bundleName} (${projectParts.size})",
+                            accent = MonitorPalette.Violet
+                        )
+                        if (projectParts.isEmpty()) {
+                            Text(
+                                "No parts hydrated for ${selectedBundle.bundleName} yet.",
+                                color = MonitorPalette.TextMuted,
+                                fontSize = 11.sp,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                items(projectParts, key = { it.stableKey }) { pt ->
+                                    val isSel = selectedPart?.stableKey == pt.stableKey
+                                    Column(
+                                        modifier = Modifier
+                                            .widthIn(min = 122.dp, max = 195.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(if (isSel) MonitorPalette.Violet.copy(alpha = 0.18f) else MonitorPalette.Surface)
+                                            .border(
+                                                if (isSel) 1.5.dp else 1.dp,
+                                                if (isSel) MonitorPalette.Violet else MonitorPalette.Border,
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                            .clickable { onSelectPart(pt.stableKey) }
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                if (pt.isActiveInSession) {
+                                                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(MonitorPalette.Emerald))
+                                                }
+                                                Text(
+                                                    "Part ${pt.partNumber}/${pt.totalParts}",
+                                                    color = MonitorPalette.TextPrimary,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    fontFamily = FontFamily.Monospace
+                                                )
+                                            }
+                                            Text(
+                                                fmtPctLabel(pt.overallPct),
+                                                color = pctAccentColor(pt.overallPct),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontFamily = FontFamily.Monospace
+                                            )
+                                        }
+                                        Text(
+                                            "${pt.filesCount}f · ${fmtNum(pt.frameCount)} cap · ${pt.status.uppercase()}",
+                                            color = MonitorPalette.TextSecondary,
+                                            fontSize = 9.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (selectedPart != null) {
+                    item(key = "level3_part_detail_${selectedPart.stableKey}") {
+                        PartFineGrainedCard(
+                            bundle = selectedBundle,
+                            part = selectedPart,
+                            onBrowsePartCaptures = onBrowsePartCaptures
+                        )
+                    }
+
+                    // LEVEL 4: Unique Files in Selected Part (Search + Filter + Fine-Grained File Cards)
+                    item(key = "level4_files_header_${selectedPart.stableKey}") {
+                        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                            CascadeLevelHeader(
+                                stepTag = "L4 · FILES",
+                                title = "Unique Files in Pt ${selectedPart.partNumber} (${filteredFiles.size}/${rawPartFiles.size})",
+                                accent = MonitorPalette.Emerald
+                            )
+                            OutlinedTextField(
+                                value = fileQuery,
+                                onValueChange = { fileQuery = it },
+                                placeholder = { Text("Filter files by name, dir, type, or profile...", fontSize = 11.5.sp, color = MonitorPalette.TextMuted) },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = MonitorPalette.TextMuted, modifier = Modifier.size(16.dp)) },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = MonitorPalette.Surface,
+                                    unfocusedContainerColor = MonitorPalette.Surface,
+                                    focusedBorderColor = MonitorPalette.Emerald,
+                                    unfocusedBorderColor = MonitorPalette.Border,
+                                    focusedTextColor = MonitorPalette.TextPrimary,
+                                    unfocusedTextColor = MonitorPalette.TextPrimary
+                                )
+                            )
+                            val filterChips = listOf(
+                                Triple("all", "All (${rawPartFiles.size})", MonitorPalette.Cyan),
+                                Triple("matched", "Matched (${selectedPart.matchedFilesCount})", MonitorPalette.Emerald),
+                                Triple("mismatch", "Mismatch (${selectedPart.mismatchFilesCount})", MonitorPalette.Crimson),
+                                Triple("pending", "Pending", MonitorPalette.TextSecondary),
+                                Triple("skipped", "Skipped (${selectedPart.skippedFilesCount})", MonitorPalette.Amber)
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(filterChips, key = { it.first }) { (key, lbl, accent) ->
+                                    AlertTogglePill(
+                                        label = lbl,
+                                        selected = state.fileStatusFilter == key,
+                                        accent = accent,
+                                        onClick = { onSelectFileStatusFilter(key) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (filteredFiles.isEmpty()) {
+                        item(key = "level4_files_empty") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MonitorPalette.Surface)
+                                    .border(1.dp, MonitorPalette.Border, RoundedCornerShape(10.dp))
+                                    .padding(16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    if (rawPartFiles.isEmpty()) "No indexed files in this part yet."
+                                    else "No files match the current search/filter.",
+                                    color = MonitorPalette.TextMuted,
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+                    } else {
+                        items(filteredFiles, key = { "${selectedPart.stableKey}|${it.stableKey}" }) { file ->
+                            val expKey = "${selectedPart.stableKey}|${file.stableKey}"
+                            val rowSkipKey = "${selectedPart.projectId}|${selectedPart.partNumber}|${file.filePath.lowercase()}|${file.fileNumber}"
+                            FineGrainedFileCard(
+                                bundle = selectedBundle,
+                                part = selectedPart,
+                                file = file,
+                                activeLine = detail.activity.currentLine,
+                                isExpanded = state.expandedFileKey == expKey,
+                                isSkippingAny = state.skippingFileKey != null,
+                                isSkippingThis = state.skippingFileKey == rowSkipKey,
+                                onToggleExpand = { onToggleFileExpanded(expKey) },
+                                onBrowsePartCaptures = onBrowsePartCaptures,
+                                onToggleSkipFile = onToggleSkipFile
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CascadeLevelHeader(
+    stepTag: String,
+    title: String,
+    accent: Color
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        MetaTag(stepTag, accent)
+        Text(
+            title,
+            color = MonitorPalette.TextPrimary,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SessionFineGrainedCard(
+    detail: SessionDetail,
+    summary: SessionHierarchySummary,
+    isLoading: Boolean,
+    onRefresh: () -> Unit
+) {
+    val effName = summary.sessionName.ifBlank { detail.sessionName.ifBlank { "Primary Session" } }
+    val effDesc = summary.description.ifBlank { detail.description.ifBlank { "Standby · Waiting for projects" } }
+    val effDb = summary.dbName.ifBlank { detail.dbName }.removePrefix("small_fling_sess_")
+    val effBackend = summary.dbBackend.ifBlank { detail.dbBackend }.uppercase()
+    val effDev = if ((summary.deviceModel.ifBlank { detail.deviceModel }).contains("10")) "Pixel 10" else "Pixel 8"
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
+        border = BorderStroke(1.2.dp, MonitorPalette.Cyan.copy(alpha = 0.50f)),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                ) {
+                    MetaTag("L1 · SESSION", MonitorPalette.Cyan)
+                    Text(
+                        effName,
+                        color = MonitorPalette.TextPrimary,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    MetaTag(fmtPctLabel(summary.overallPct), pctAccentColor(summary.overallPct))
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MonitorPalette.SurfaceInset)
+                            .border(1.dp, MonitorPalette.Border, RoundedCornerShape(8.dp))
+                            .clickable { onRefresh() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (isLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(13.dp), strokeWidth = 1.8.dp, color = MonitorPalette.Cyan)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh hierarchy", tint = MonitorPalette.Cyan, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
+
+            // Dynamic Session Description Box
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(MonitorPalette.Cyan.copy(alpha = 0.08f))
+                    .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.28f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 9.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    effDesc,
+                    color = MonitorPalette.TextPrimary,
+                    fontSize = 10.5.sp,
+                    fontFamily = FontFamily.Monospace,
+                    lineHeight = 14.5.sp
                 )
+            }
+
+            // Session Identity & Infra Attributes
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                MetaTag("ID: ${detail.sessionId}", MonitorPalette.TextSecondary)
+                if (effDb.isNotBlank()) MetaTag("$effBackend·$effDb", MonitorPalette.Violet)
+                MetaTag(effDev, MonitorPalette.Sky)
+                if (summary.runningGroupCodes.isNotEmpty()) {
+                    MetaTag(summary.runningGroupCodes.joinToString("/"), MonitorPalette.Emerald)
+                }
+            }
+
+            // Session 3-Phase Progress
+            ThreePhaseProgressGrid(phases = summary.phases, compact = false)
+
+            // Fine-Grained Session Totals Grid
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactStatTile("PROJECTS", "${summary.uniqueProjectsCount}", Modifier.weight(1f))
+                CompactStatTile("PARTS", "${summary.completedParts}/${summary.totalParts}", Modifier.weight(1f))
+                CompactStatTile("FILES", "${summary.matchedFilesCount}/${summary.totalFiles}", Modifier.weight(1f))
+                CompactStatTile(
+                    "DATA",
+                    if (summary.totalBytes > 0) formatBytesCompact(summary.totalBytes) else "${fmtNum(summary.totalLines)}L",
+                    Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ProjectFineGrainedCard(
+    bundle: ProjectBundleNode,
+    onBrowseMapCaptures: (String, String, String) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
+        border = BorderStroke(
+            if (bundle.isActiveInSession) 1.3.dp else 1.dp,
+            if (bundle.isActiveInSession) MonitorPalette.Cyan.copy(alpha = 0.65f) else MonitorPalette.Border
+        ),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            bundle.bundleName,
+                            color = MonitorPalette.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (bundle.isActiveInSession) MetaTag("ACTIVE", MonitorPalette.Emerald)
+                    }
+                    Text(
+                        bundle.bundleId,
+                        color = MonitorPalette.TextMuted,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                MetaTag(fmtPctLabel(bundle.overallPct), pctAccentColor(bundle.overallPct))
+            }
+
+            ThreePhaseProgressGrid(phases = bundle.phases, compact = false)
+
+            // Fine-grained Project Attributes
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactStatTile("PARTS", "${bundle.completedParts}/${bundle.totalParts} (${bundle.createdParts} init)", Modifier.weight(1f))
+                CompactStatTile("FILES OK", "${bundle.matchedFilesCount}/${bundle.totalFiles}", Modifier.weight(1f))
+                CompactStatTile("LINES", "${fmtNum(bundle.verifiedLinesCount)}/${fmtNum(bundle.totalLines)}", Modifier.weight(1f))
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactStatTile("SIZE", formatBytesCompact(bundle.totalBytes).ifBlank { "—" }, Modifier.weight(1f))
+                CompactStatTile("CAPTURES", "${fmtNum(bundle.totalPartFrames)}p + ${fmtNum(bundle.mapFramesCount)}m", Modifier.weight(1f))
+                CompactStatTile(
+                    "ISSUES/SKIP",
+                    "${bundle.mismatchFilesCount} err · ${bundle.skippedFilesCount} sk",
+                    Modifier.weight(1f)
+                )
+            }
+
+            // Per-File-Type Distribution Chips
+            if (bundle.fileTypesSummary.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    bundle.fileTypesSummary.forEach { (extKey, count) ->
+                        MetaTag("$extKey ×$count", MonitorPalette.Sky)
+                    }
+                }
+            }
+
+            // Interactive `_map.md` Attributes & Capture Jump Row
+            val mf = bundle.mapFile
+            val mapTitle = mf.mapFileName.ifBlank { "${bundle.bundleName}_map.md" }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MonitorPalette.Amber.copy(alpha = 0.11f))
+                    .border(1.dp, MonitorPalette.Amber.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
+                    .clickable {
+                        onBrowseMapCaptures(
+                            mf.bundleId.ifBlank { bundle.bundleId },
+                            mapTitle,
+                            mapTitle
+                        )
+                    }
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Icon(Icons.Default.Map, contentDescription = null, tint = MonitorPalette.Amber, modifier = Modifier.size(16.dp))
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            mapTitle,
+                            color = Color(0xFFFEF3C7),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            buildString {
+                                append("${fmtNum(mf.mapFramesCount)} map cap")
+                                if (mf.mapEofTotalLines > 0) append(" · ${fmtNum(mf.mapEofTotalLines)}L")
+                                if (mf.auditPassed == true) append(" · Audit 100% ✔")
+                                else if (mf.auditPct > 0) append(" · Audit ${mf.auditPct}%")
+                            },
+                            color = MonitorPalette.Amber,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MonitorPalette.Amber, modifier = Modifier.size(13.dp))
+                    Text("View", color = MonitorPalette.Amber, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PartFineGrainedCard(
+    bundle: ProjectBundleNode,
+    part: ProjectPartNode,
+    onBrowsePartCaptures: (String, String, String, Int?) -> Unit
+) {
+    val statusCol = when (part.status.lowercase()) {
+        "completed", "done" -> MonitorPalette.Emerald
+        "active", "running", "capturing" -> MonitorPalette.Cyan
+        "queued" -> MonitorPalette.Amber
+        else -> MonitorPalette.TextSecondary
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MonitorPalette.SurfaceElevated),
+        border = BorderStroke(
+            if (part.isActiveInSession) 1.3.dp else 1.dp,
+            if (part.isActiveInSession) MonitorPalette.Violet.copy(alpha = 0.72f) else MonitorPalette.Border
+        ),
+        shape = RoundedCornerShape(13.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(
+                            part.partFileName.ifBlank { "Part ${part.partNumber}/${part.totalParts}" },
+                            color = MonitorPalette.TextPrimary,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        MetaTag(part.status.uppercase(), statusCol)
+                    }
+                    Text(
+                        "Part ${part.partNumber} of ${part.totalParts} · ${part.directoriesCount} dirs · ${part.filesCount} unique files",
+                        color = MonitorPalette.TextSecondary,
+                        fontSize = 9.5.sp,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
+                if (part.projectId.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(MonitorPalette.Cyan.copy(alpha = 0.16f))
+                            .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                            .clickable {
+                                onBrowsePartCaptures(
+                                    part.projectId,
+                                    bundle.bundleId,
+                                    part.partFileName.ifBlank { "Part ${part.partNumber}" },
+                                    null
+                                )
+                            }
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MonitorPalette.Cyan, modifier = Modifier.size(13.dp))
+                        Text(
+                            "${part.frameCount} cap",
+                            color = MonitorPalette.Cyan,
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+
+            ThreePhaseProgressGrid(phases = part.phases, compact = false)
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                CompactStatTile("LINES", "${fmtNum(part.verifiedLinesCount)}/${fmtNum(part.targetTotalLines)}", Modifier.weight(1f))
+                CompactStatTile("SIZE", formatBytesCompact(part.declaredBytes).ifBlank { "—" }, Modifier.weight(1f))
+                CompactStatTile("MATCHED", "${part.matchedFilesCount}/${part.filesCount}", Modifier.weight(1f))
+                CompactStatTile("ERR/SKIP", "${part.mismatchFilesCount}/${part.skippedFilesCount}", Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FineGrainedFileCard(
+    bundle: ProjectBundleNode,
+    part: ProjectPartNode,
+    file: MappedPartFile,
+    activeLine: Int,
+    isExpanded: Boolean,
+    isSkippingAny: Boolean,
+    isSkippingThis: Boolean,
+    onToggleExpand: () -> Unit,
+    onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
+    onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit
+) {
+    val typeColor = if (file.skipped) MonitorPalette.Amber else fileCategoryColor(file.category)
+    val statusBadge = when {
+        file.skipped -> "SKIPPED" to MonitorPalette.Amber
+        file.isActive -> (if (activeLine > 0) "LIVE L${fmtNum(activeLine)}" else "LIVE") to MonitorPalette.Emerald
+        file.verificationStatus in setOf("matched", "verified") -> "MATCHED" to MonitorPalette.Emerald
+        file.verificationStatus == "mismatch" || file.mismatchReasons.isNotEmpty() -> "MISMATCH" to MonitorPalette.Crimson
+        else -> "PENDING" to MonitorPalette.TextMuted
+    }
+    val cardBg = when {
+        file.skipped -> Color(0xFF221A0E)
+        file.isActive -> MonitorPalette.EmeraldSoft.copy(alpha = 0.36f)
+        statusBadge.first == "MISMATCH" -> MonitorPalette.CrimsonSurface.copy(alpha = 0.55f)
+        else -> MonitorPalette.Surface
+    }
+    val cardBorder = when {
+        file.skipped -> MonitorPalette.Amber.copy(alpha = 0.70f)
+        file.isActive -> MonitorPalette.Emerald
+        statusBadge.first == "MISMATCH" -> MonitorPalette.Crimson.copy(alpha = 0.72f)
+        isExpanded -> MonitorPalette.Cyan.copy(alpha = 0.65f)
+        else -> MonitorPalette.Border
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = cardBg),
+        border = BorderStroke(if (file.isActive || isExpanded) 1.3.dp else 1.dp, cardBorder),
+        shape = RoundedCornerShape(11.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onToggleExpand() }
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Top Row: #Num + FileName + Overall % + Expand Icon
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        "#${file.fileNumber}",
+                        color = MonitorPalette.TextMuted,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Text(
+                        file.fileName,
+                        color = if (file.skipped) Color(0xFFFDE68A) else MonitorPalette.TextPrimary,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace,
+                        textDecoration = if (file.skipped) TextDecoration.LineThrough else TextDecoration.None,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    MetaTag(statusBadge.first, statusBadge.second)
+                    Text(
+                        fmtPctLabel(file.overallPct),
+                        color = pctAccentColor(file.overallPct),
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    Icon(
+                        imageVector = if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MonitorPalette.TextMuted,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            // Directory + Type + Span + Declared Size
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                MetaTag(file.extension.ifBlank { file.fileType }, typeColor)
+                val metaText = buildString {
+                    if (file.startLine > 0 && file.endLine >= file.startLine) append("L${fmtNum(file.startLine)}–${fmtNum(file.endLine)}")
+                    if (file.declaredLines > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("${fmtNum(file.declaredLines)}L")
+                    }
+                    if (file.declaredBytes > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append(formatBytesCompact(file.declaredBytes))
+                    }
+                    if (file.dirPath.isNotBlank()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(file.dirPath)
+                    }
+                }
+                if (metaText.isNotBlank()) {
+                    Text(
+                        metaText,
+                        color = MonitorPalette.TextSecondary,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // Always-visible compact 3-phase fine-grained progress bars per file
+            ThreePhaseProgressGrid(phases = file.phases, compact = true)
+
+            // Expanded Fine-Grained Attributes & Actions Drawer
+            if (isExpanded) {
+                HorizontalDivider(color = MonitorPalette.Border)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (file.filePath.isNotBlank()) {
+                        Text(
+                            file.filePath,
+                            color = MonitorPalette.TextSecondary,
+                            fontSize = 9.5.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactStatTile(
+                            "LINES (OCR/MAP)",
+                            "${fmtNum(file.ocrLines)} / ${fmtNum(file.declaredLines)}",
+                            Modifier.weight(1f)
+                        )
+                        CompactStatTile(
+                            "BYTES (OCR/MAP)",
+                            "${if (file.ocrBytes > 0) fmtNum(file.ocrBytes) else "—"} / ${fmtNum(file.declaredBytes)}",
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        CompactStatTile(
+                            "SANDBOX (L / B)",
+                            if (file.sandboxLines > 0 || file.sandboxBytes > 0) {
+                                "${fmtNum(file.sandboxLines)}L · ${fmtNum(file.sandboxBytes)}B"
+                            } else "Not recreated",
+                            Modifier.weight(1f)
+                        )
+                        CompactStatTile(
+                            "ACCURACY / PROFILE",
+                            "${fmtPctLabel(file.accuracyPct)} · ${file.tuningProfile.ifBlank { file.category }}",
+                            Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        MetaTag(
+                            if (file.markersPaired) "MARKERS ✔" else "MARKERS —",
+                            if (file.markersPaired) MonitorPalette.Emerald else MonitorPalette.TextMuted
+                        )
+                        if (file.syntaxValid != null) {
+                            MetaTag(
+                                if (file.syntaxValid) "SYNTAX ✔" else "SYNTAX ✘",
+                                if (file.syntaxValid) MonitorPalette.Emerald else MonitorPalette.Crimson
+                            )
+                        }
+                        if (file.declaredChars > 0) {
+                            MetaTag("${fmtNum(file.declaredChars)} ch", MonitorPalette.Sky)
+                        }
+                    }
+
+                    if (file.mismatchReasons.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(MonitorPalette.CrimsonSurface)
+                                .border(1.dp, MonitorPalette.Crimson.copy(alpha = 0.55f), RoundedCornerShape(7.dp))
+                                .padding(horizontal = 8.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                file.mismatchReasons.joinToString("\n"),
+                                color = Color(0xFFFECACA),
+                                fontSize = 9.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                lineHeight = 13.sp
+                            )
+                        }
+                    }
+
+                    // Actions Row: Jump to Capture Line + Skip/Unskip
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        if (part.projectId.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MonitorPalette.Cyan.copy(alpha = 0.14f))
+                                    .border(1.dp, MonitorPalette.Cyan.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        onBrowsePartCaptures(
+                                            part.projectId,
+                                            bundle.bundleId,
+                                            "${part.partFileName.ifBlank { "Pt ${part.partNumber}" }} · ${file.fileName}",
+                                            file.startLine.takeIf { it > 0 }
+                                        )
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MonitorPalette.Cyan, modifier = Modifier.size(13.dp))
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    if (file.startLine > 0) "Capture L${fmtNum(file.startLine)}" else "View Capture",
+                                    color = MonitorPalette.Cyan,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                        }
+
+                        val btnCol = if (file.skipped) MonitorPalette.Emerald else MonitorPalette.Amber
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(btnCol.copy(alpha = 0.16f))
+                                .border(1.dp, btnCol.copy(alpha = 0.72f), RoundedCornerShape(8.dp))
+                                .clickable(enabled = !isSkippingAny) {
+                                    onToggleSkipFile(
+                                        file.filePath.ifBlank { file.fileName },
+                                        file.fileName,
+                                        file.fileNumber.takeIf { it > 0 } ?: file.index,
+                                        !file.skipped,
+                                        part.projectId,
+                                        part.bundleId.ifBlank { bundle.bundleId },
+                                        part.partNumber
+                                    )
+                                }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (isSkippingThis) {
+                                CircularProgressIndicator(modifier = Modifier.size(11.dp), strokeWidth = 1.8.dp, color = btnCol)
+                            } else {
+                                Icon(
+                                    imageVector = if (file.skipped) Icons.Default.Replay else Icons.Default.SkipNext,
+                                    contentDescription = if (file.skipped) "Unskip ${file.fileName}" else "Skip ${file.fileName}",
+                                    tint = btnCol,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                            Text(
+                                if (file.skipped) "Unskip" else "Skip",
+                                color = btnCol,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -2572,444 +3878,6 @@ fun SkipActionFeedbackBanner(
             fontWeight = FontWeight.Bold,
             modifier = Modifier.clickable { onDismiss() }.padding(horizontal = 4.dp)
         )
-    }
-}
-
-@Composable
-private fun ProjectBundleAccordionCard(
-    bundle: ProjectBundleNode,
-    isExpanded: Boolean,
-    expandedParts: Set<String>,
-    forceExpandParts: Boolean,
-    activeLine: Int,
-    onToggleBundle: () -> Unit,
-    onTogglePart: (String) -> Unit,
-    isSkippingFileKey: String?,
-    onBrowseMapCaptures: (String, String, String) -> Unit,
-    onBrowsePartCaptures: (String, String, String, Int?) -> Unit,
-    onToggleSkipFile: (String, String, Int, Boolean, String, String, Int) -> Unit
-) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MonitorPalette.Surface),
-        border = BorderStroke(
-            if (bundle.isActiveInSession) 1.5.dp else 1.dp,
-            if (bundle.isActiveInSession) MonitorPalette.Cyan.copy(alpha = 0.7f) else MonitorPalette.Border
-        ),
-        shape = RoundedCornerShape(14.dp)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Bundle Header Row
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onToggleBundle() }
-                    .padding(horizontal = 12.dp, vertical = 11.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    modifier = Modifier.weight(1f).padding(end = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
-                        contentDescription = null,
-                        tint = if (bundle.isActiveInSession) MonitorPalette.Cyan else MonitorPalette.TextSecondary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                bundle.bundleName,
-                                color = MonitorPalette.TextPrimary,
-                                fontSize = 13.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = FontFamily.Monospace,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (bundle.isActiveInSession) {
-                                MetaTag("ACTIVE", MonitorPalette.Emerald)
-                            }
-                        }
-                        Text(
-                            "${bundle.totalParts} parts · ${fmtNum(bundle.totalFiles)} files · ${fmtNum(bundle.totalCaptures)} cap",
-                            color = MonitorPalette.TextSecondary,
-                            fontSize = 10.sp,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-                MetaTag("${fmtNum(bundle.totalCaptures)} CAP", if (bundle.totalCaptures > 0) MonitorPalette.Emerald else MonitorPalette.TextMuted)
-            }
-
-            if (isExpanded) {
-                HorizontalDivider(color = MonitorPalette.Border)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(10.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // 1. Nested `_map.md` Row (Tap to open CoverFlow on `_map.md` captures!)
-                    val mf = bundle.mapFile
-                    val mapTitle = mf.mapFileName.ifBlank { "${bundle.bundleName}_map.md" }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MonitorPalette.Amber.copy(alpha = 0.11f))
-                            .border(1.dp, MonitorPalette.Amber.copy(alpha = 0.48f), RoundedCornerShape(10.dp))
-                            .clickable {
-                                onBrowseMapCaptures(
-                                    mf.bundleId.ifBlank { bundle.bundleId },
-                                    mapTitle,
-                                    mapTitle
-                                )
-                            }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            modifier = Modifier.weight(1f).padding(end = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Icon(Icons.Default.Map, contentDescription = null, tint = MonitorPalette.Amber, modifier = Modifier.size(16.dp))
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(
-                                    mapTitle,
-                                    color = Color(0xFFFEF3C7),
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    buildString {
-                                        append("${fmtNum(mf.mapFramesCount)} map captures")
-                                        if (mf.mapEofTotalLines > 0) append(" · ${fmtNum(mf.mapEofTotalLines)}L")
-                                        if (mf.auditPassed == true) append(" · 100% ✔")
-                                    },
-                                    color = MonitorPalette.Amber,
-                                    fontSize = 9.5.sp,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MonitorPalette.Amber, modifier = Modifier.size(13.dp))
-                            Text(
-                                "View",
-                                color = MonitorPalette.Amber,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-                    }
-
-                    // 2. Nested Markdown Parts -> Nested Files
-                    for (part in bundle.parts) {
-                        val partExpandKey = part.projectId.ifBlank { "${bundle.bundleId}_pt_${part.partNumber}" }
-                        val isPartExpanded = forceExpandParts || partExpandKey in expandedParts
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(
-                                    if (part.isActiveInSession) MonitorPalette.SurfaceElevated else MonitorPalette.SurfaceInset
-                                )
-                                .border(
-                                    1.dp,
-                                    if (part.isActiveInSession) MonitorPalette.Cyan.copy(alpha = 0.55f) else MonitorPalette.Border,
-                                    RoundedCornerShape(10.dp)
-                                )
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onTogglePart(partExpandKey) }
-                                    .padding(horizontal = 9.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f).padding(end = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = if (isPartExpanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
-                                        contentDescription = null,
-                                        tint = MonitorPalette.TextSecondary,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                        ) {
-                                            Text(
-                                                part.partFileName.ifBlank { "Part ${part.partNumber}/${part.totalParts}" },
-                                                color = MonitorPalette.TextPrimary,
-                                                fontSize = 11.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = FontFamily.Monospace,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (part.isActiveInSession) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(6.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MonitorPalette.Emerald)
-                                                )
-                                            }
-                                            if (part.status.equals("queued", ignoreCase = true)) {
-                                                MetaTag("QUEUED", MonitorPalette.TextMuted)
-                                            }
-                                            if (part.skippedFilesCount > 0) {
-                                                MetaTag("${part.skippedFilesCount} SKIP", MonitorPalette.Amber)
-                                            }
-                                        }
-                                        Text(
-                                            buildString {
-                                                append("Pt ${part.partNumber}/${part.totalParts}")
-                                                append(" · ${part.filesCount}f")
-                                                if (part.targetTotalLines > 0) append(" · ${fmtNum(part.targetTotalLines)}L")
-                                                append(" · ${fmtNum(part.frameCount)} cap")
-                                            },
-                                            color = MonitorPalette.TextSecondary,
-                                            fontSize = 9.5.sp,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                    }
-                                }
-
-                                // Direct 1-tap jump to this part's CoverFlow captures
-                                if (part.projectId.isNotBlank()) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(7.dp))
-                                            .background(
-                                                if (part.frameCount > 0) MonitorPalette.Cyan.copy(alpha = 0.16f)
-                                                else MonitorPalette.Surface
-                                            )
-                                            .border(
-                                                1.dp,
-                                                if (part.frameCount > 0) MonitorPalette.Cyan.copy(alpha = 0.55f) else MonitorPalette.Border,
-                                                RoundedCornerShape(7.dp)
-                                            )
-                                            .clickable {
-                                                onBrowsePartCaptures(
-                                                    part.projectId,
-                                                    bundle.bundleId,
-                                                    part.partFileName.ifBlank { "Part ${part.partNumber}" },
-                                                    null
-                                                )
-                                            }
-                                            .padding(horizontal = 7.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        Icon(
-                                            Icons.Default.PhotoLibrary,
-                                            contentDescription = "Browse part captures",
-                                            tint = if (part.frameCount > 0) MonitorPalette.Cyan else MonitorPalette.TextMuted,
-                                            modifier = Modifier.size(12.dp)
-                                        )
-                                        Text(
-                                            "${part.frameCount}",
-                                            color = if (part.frameCount > 0) MonitorPalette.Cyan else MonitorPalette.TextMuted,
-                                            fontSize = 9.5.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontFamily = FontFamily.Monospace
-                                        )
-                                    }
-                                }
-                            }
-
-                            // Nested Files inside this Markdown Part
-                            if (isPartExpanded) {
-                                HorizontalDivider(color = MonitorPalette.Border)
-                                if (part.files.isEmpty()) {
-                                    Text(
-                                        "No indexed files in this part yet.",
-                                        color = MonitorPalette.TextMuted,
-                                        fontSize = 10.sp,
-                                        fontFamily = FontFamily.Monospace,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    )
-                                } else {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        for (file in part.files) {
-                                            val typeColor = if (file.skipped) MonitorPalette.Amber else fileCategoryColor(file.category)
-                                            val rowKey = "${part.projectId}|${part.partNumber}|${file.filePath.lowercase()}|${file.fileNumber}"
-                                            val rowBusy = isSkippingFileKey == rowKey
-                                            val rowBg = when {
-                                                file.skipped -> Color(0xFF241B0D)
-                                                file.isActive -> MonitorPalette.EmeraldSoft.copy(alpha = 0.45f)
-                                                else -> MonitorPalette.Surface
-                                            }
-                                            val rowBorder = when {
-                                                file.skipped -> MonitorPalette.Amber.copy(alpha = 0.72f)
-                                                file.isActive -> MonitorPalette.Emerald
-                                                else -> MonitorPalette.Border
-                                            }
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(rowBg)
-                                                    .border(1.dp, rowBorder, RoundedCornerShape(8.dp))
-                                                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .padding(end = 6.dp)
-                                                        .clickable(enabled = part.projectId.isNotBlank()) {
-                                                            // Jump read-only CoverFlow directly to this file's capture line!
-                                                            onBrowsePartCaptures(
-                                                                part.projectId,
-                                                                bundle.bundleId,
-                                                                "${part.partFileName.ifBlank { "Pt ${part.partNumber}" }} · ${file.fileName}",
-                                                                file.startLine.takeIf { it > 0 }
-                                                            )
-                                                        },
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                                ) {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                    ) {
-                                                        Text(
-                                                            "#${file.index}",
-                                                            color = MonitorPalette.TextMuted,
-                                                            fontSize = 9.5.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontFamily = FontFamily.Monospace
-                                                        )
-                                                        Text(
-                                                            file.fileName,
-                                                            color = if (file.skipped) Color(0xFFFDE68A) else MonitorPalette.TextPrimary,
-                                                            fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontFamily = FontFamily.Monospace,
-                                                            textDecoration = if (file.skipped) TextDecoration.LineThrough else TextDecoration.None,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f, fill = false)
-                                                        )
-                                                    }
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                    ) {
-                                                        if (file.skipped) {
-                                                            MetaTag("SKIPPED", MonitorPalette.Amber)
-                                                        } else if (file.isActive) {
-                                                            MetaTag(
-                                                                if (activeLine > 0) "CAPTURING L${fmtNum(activeLine)}" else "CAPTURING",
-                                                                MonitorPalette.Emerald
-                                                            )
-                                                        }
-                                                        MetaTag(file.extension.ifBlank { file.fileType }, typeColor)
-                                                        val span = buildString {
-                                                            if (file.startLine > 0 && file.endLine >= file.startLine) {
-                                                                append("L${fmtNum(file.startLine)}–${fmtNum(file.endLine)}")
-                                                            }
-                                                            if (file.declaredBytes > 0) {
-                                                                if (isNotEmpty()) append(" · ")
-                                                                append(formatBytesCompact(file.declaredBytes))
-                                                            }
-                                                        }
-                                                        if (span.isNotBlank()) {
-                                                            Text(
-                                                                span,
-                                                                color = MonitorPalette.TextSecondary,
-                                                                fontSize = 9.sp,
-                                                                fontFamily = FontFamily.Monospace,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
-                                                    }
-                                                }
-
-                                                // Compact Skip / Unskip toggle button synced to Web UI & G3 capture loop
-                                                val btnCol = if (file.skipped) MonitorPalette.Emerald else MonitorPalette.Amber
-                                                Row(
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(7.dp))
-                                                        .background(btnCol.copy(alpha = 0.16f))
-                                                        .border(1.dp, btnCol.copy(alpha = 0.72f), RoundedCornerShape(7.dp))
-                                                        .clickable(enabled = isSkippingFileKey == null) {
-                                                            onToggleSkipFile(
-                                                                file.filePath.ifBlank { file.fileName },
-                                                                file.fileName,
-                                                                file.fileNumber.takeIf { it > 0 } ?: file.index,
-                                                                !file.skipped,
-                                                                part.projectId,
-                                                                part.bundleId.ifBlank { bundle.bundleId },
-                                                                part.partNumber
-                                                            )
-                                                        }
-                                                        .padding(horizontal = 7.dp, vertical = 5.dp),
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                                ) {
-                                                    if (rowBusy) {
-                                                        CircularProgressIndicator(
-                                                            modifier = Modifier.size(11.dp),
-                                                            strokeWidth = 1.8.dp,
-                                                            color = btnCol
-                                                        )
-                                                    } else {
-                                                        Icon(
-                                                            imageVector = if (file.skipped) Icons.Default.Replay else Icons.Default.SkipNext,
-                                                            contentDescription = if (file.skipped) "Unskip ${file.fileName}" else "Skip ${file.fileName}",
-                                                            tint = btnCol,
-                                                            modifier = Modifier.size(13.dp)
-                                                        )
-                                                    }
-                                                    Text(
-                                                        if (file.skipped) "Unskip" else "Skip",
-                                                        color = btnCol,
-                                                        fontSize = 9.5.sp,
-                                                        fontWeight = FontWeight.ExtraBold,
-                                                        fontFamily = FontFamily.Monospace
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 

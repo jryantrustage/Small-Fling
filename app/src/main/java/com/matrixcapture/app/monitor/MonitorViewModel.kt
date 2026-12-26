@@ -30,6 +30,8 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     private var wsCapturesDebounceJob: Job? = null
     private var capturesPollJob: Job? = null
     private var lastFallbackPreviewMs: Long = 0L
+    private var lastTreeAutoSyncMs: Long = 0L
+    private var lastTreeSessionId: String = ""
     private var isAppInForeground: Boolean = true
     private var lastBackendNotifications: List<NotificationRecord> = emptyList()
 
@@ -94,24 +96,107 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     fun selectTab(tab: MonitorTab) {
         _uiState.update { it.copy(activeTab = tab) }
         reconcileCapturesPolling()
-        if (tab == MonitorTab.MAP_FILES || (tab == MonitorTab.CAPTURES && _uiState.value.projectsTree.bundles.isEmpty())) {
-            refreshProjectsTree(silent = _uiState.value.projectsTree.bundles.isNotEmpty())
+        val cur = _uiState.value
+        val curSid = cur.requestedSessionId ?: cur.selectedSessionId
+        val treeStale = cur.projectsTree.bundles.isEmpty() || cur.projectsTree.sessionId != curSid
+        if (tab == MonitorTab.MAP_FILES || tab == MonitorTab.LIVE || (tab == MonitorTab.CAPTURES && treeStale)) {
+            refreshProjectsTree(silent = !treeStale)
         }
     }
 
-    fun refreshProjectsTree(silent: Boolean = false) {
+    /**
+     * Reconciles cascading selection whenever a session's Projects Tree updates:
+     *   Selected Session -> Unique Project (Bundle) -> Unique Part -> Unique Files
+     */
+    private fun reconcileCascadeSelection(
+        tree: ProjectsTreeSnapshot,
+        currentBundleId: String,
+        currentPartKey: String
+    ): Pair<String, String> {
+        val bundles = tree.bundles
+        if (bundles.isEmpty()) return "" to ""
+        val chosenBundle = bundles.firstOrNull { it.bundleId == currentBundleId }
+            ?: bundles.firstOrNull { tree.activeBundleId.isNotBlank() && it.bundleId == tree.activeBundleId }
+            ?: bundles.firstOrNull { it.isActiveInSession }
+            ?: bundles.first()
+        val parts = chosenBundle.parts
+        val chosenPart = parts.firstOrNull { it.stableKey == currentPartKey }
+            ?: parts.firstOrNull { tree.activeProjectId.isNotBlank() && it.projectId == tree.activeProjectId }
+            ?: parts.firstOrNull { it.isActiveInSession }
+            ?: parts.firstOrNull()
+        return chosenBundle.bundleId to (chosenPart?.stableKey.orEmpty())
+    }
+
+    /** Cascades UI selection from a chosen unique Project (Bundle) to its unique Parts & Files. */
+    fun selectCascadeProject(bundleId: String) {
+        val cleaned = bundleId.trim()
+        if (cleaned.isBlank()) return
+        _uiState.update { cur ->
+            val bundle = cur.projectsTree.bundles.firstOrNull { it.bundleId == cleaned }
+            val nextPart = bundle?.parts?.firstOrNull { it.isActiveInSession }
+                ?: bundle?.parts?.firstOrNull()
+            cur.copy(
+                selectedBundleId = cleaned,
+                selectedPartKey = nextPart?.stableKey.orEmpty(),
+                expandedFileKey = ""
+            )
+        }
+    }
+
+    /** Cascades UI selection from a chosen unique Part to its unique Files. */
+    fun selectCascadePart(partKey: String) {
+        val cleaned = partKey.trim()
+        if (cleaned.isBlank()) return
+        _uiState.update { cur ->
+            cur.copy(
+                selectedPartKey = cleaned,
+                expandedFileKey = ""
+            )
+        }
+    }
+
+    /** Expands or collapses fine-grained attribute & progress breakdown for a unique File. */
+    fun toggleCascadeFileExpanded(fileKey: String) {
+        _uiState.update { cur ->
+            cur.copy(expandedFileKey = if (cur.expandedFileKey == fileKey) "" else fileKey)
+        }
+    }
+
+    fun selectFileStatusFilter(filter: String) {
+        _uiState.update { it.copy(fileStatusFilter = filter) }
+    }
+
+    fun refreshProjectsTree(silent: Boolean = false, overrideSessionId: String? = null) {
         viewModelScope.launch {
+            val targetSid = overrideSessionId?.trim()?.takeIf { it.isNotBlank() }
+                ?: _uiState.value.requestedSessionId
+                ?: _uiState.value.selectedSessionId
             if (!silent) {
                 _uiState.update { it.copy(isLoadingProjectsTree = true, projectsTreeError = null) }
             }
-            val targetSid = _uiState.value.requestedSessionId ?: _uiState.value.selectedSessionId
             val res = api.fetchProjectsTree(targetSid)
             res.onSuccess { fetched ->
-                _uiState.update {
-                    it.copy(
+                lastTreeAutoSyncMs = System.currentTimeMillis()
+                lastTreeSessionId = targetSid
+                _uiState.update { cur ->
+                    // Guard against stale async responses after rapid session switching
+                    val expectedSid = cur.requestedSessionId ?: cur.selectedSessionId
+                    if (expectedSid.isNotBlank() && expectedSid != targetSid && fetched.snapshot.sessionId != expectedSid) {
+                        return@update cur.copy(isLoadingProjectsTree = false)
+                    }
+                    val sameSess = cur.projectsTree.sessionId == fetched.snapshot.sessionId
+                    val (nextBid, nextPartKey) = reconcileCascadeSelection(
+                        tree = fetched.snapshot,
+                        currentBundleId = if (sameSess) cur.selectedBundleId else "",
+                        currentPartKey = if (sameSess) cur.selectedPartKey else ""
+                    )
+                    cur.copy(
                         isLoadingProjectsTree = false,
                         projectsTreeError = null,
-                        projectsTree = fetched.snapshot
+                        projectsTree = fetched.snapshot,
+                        selectedBundleId = nextBid,
+                        selectedPartKey = nextPartKey,
+                        expandedFileKey = if (sameSess && cur.selectedPartKey == nextPartKey) cur.expandedFileKey else ""
                     )
                 }
             }.onFailure { err ->
@@ -434,13 +519,22 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
     fun selectSession(sessionId: String) {
         val cleaned = sessionId.trim()
         if (cleaned.isBlank()) return
+        // Immediately cascade session switch across Projects -> Parts -> Files, Captures, and Alerts!
         _uiState.update {
             it.copy(
                 requestedSessionId = cleaned,
+                selectedSessionId = cleaned,
                 isSwitchingSession = true,
                 alertScopeAllSessions = false,
                 lastClearedAlert = null,
                 lastAlertActionBanner = "",
+                selectedBundleId = "",
+                selectedPartKey = "",
+                expandedFileKey = "",
+                fileStatusFilter = "all",
+                isLoadingProjectsTree = true,
+                projectsTreeError = null,
+                projectsTree = ProjectsTreeSnapshot(sessionId = cleaned),
                 captureTarget = CaptureBrowseTarget(source = "auto"),
                 recentCaptures = RecentCapturesSnapshot(sessionId = cleaned)
             )
@@ -448,10 +542,9 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         reconcileCapturesPolling()
         viewModelScope.launch {
             refreshNow(silent = false)
+            refreshProjectsTree(silent = false, overrideSessionId = cleaned)
             if (_uiState.value.activeTab == MonitorTab.CAPTURES) {
                 fetchCapturesOnce(showSpinner = true, bumpFocus = true)
-            } else if (_uiState.value.activeTab == MonitorTab.MAP_FILES) {
-                refreshProjectsTree(silent = false)
             }
             _uiState.update { it.copy(isSwitchingSession = false) }
         }
@@ -516,6 +609,18 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
                 }
                 ensureWebSocketConnected(res.baseUrl, snap.selectedSessionId)
                 reconcileCapturesPolling()
+
+                // Keep the selected session's cascading Projects -> Parts -> Files hierarchy continuously synced!
+                val nowSyncMs = System.currentTimeMillis()
+                val sessChangedForTree = lastTreeSessionId != snap.selectedSessionId ||
+                    _uiState.value.projectsTree.sessionId != snap.selectedSessionId
+                val treeRefreshIntervalMs = if (_uiState.value.activeTab == MonitorTab.MAP_FILES) 2_500L else 5_500L
+                if (sessChangedForTree || (nowSyncMs - lastTreeAutoSyncMs >= treeRefreshIntervalMs)) {
+                    refreshProjectsTree(
+                        silent = !sessChangedForTree || _uiState.value.projectsTree.bundles.isNotEmpty(),
+                        overrideSessionId = snap.selectedSessionId
+                    )
+                }
 
                 // Compatibility fallback when backend has not yet restarted to emit `latest_capture`:
                 // fetch just the newest 1 frame so Live tab still displays `_map.md`/part captures immediately!
@@ -865,6 +970,11 @@ class MonitorViewModel(application: Application) : AndroidViewModel(application)
         val isLoadingProjectsTree: Boolean = false,
         val projectsTreeError: String? = null,
         val projectsTree: ProjectsTreeSnapshot = ProjectsTreeSnapshot(),
+        // Cascading hierarchy selection: Session -> Unique Project -> Unique Part -> Unique File
+        val selectedBundleId: String = "",
+        val selectedPartKey: String = "",
+        val expandedFileKey: String = "",
+        val fileStatusFilter: String = "all",
         val skippingFileKey: String? = null,
         val skipActionBanner: String = "",
         val skipActionIsError: Boolean = false

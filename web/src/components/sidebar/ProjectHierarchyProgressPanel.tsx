@@ -207,6 +207,17 @@ export const ProjectHierarchyProgressPanel: React.FC<ProjectHierarchyProgressPan
         </div>
       </div>
 
+      {/* Dynamic Session Description summarizing unique projects & live phase progress */}
+      {data.session_description && (
+        <div
+          className="hierarchy-session-description"
+          data-testid="hierarchy-session-description"
+          title={data.session_description}
+        >
+          {data.session_description}
+        </div>
+      )}
+
       {/* Level 1: Overall Project Reproduction across all 3 phases */}
       <div className="hierarchy-section-block" data-testid="hierarchy-overall-section">
         <div className="hierarchy-section-caption">

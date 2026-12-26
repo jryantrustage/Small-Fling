@@ -60,6 +60,10 @@ class MainActivity : ComponentActivity() {
                         FloatingOverlayService.selectedHudSessionId.value = sid
                         viewModel.selectSession(sid)
                     },
+                    onSelectCascadeProject = viewModel::selectCascadeProject,
+                    onSelectCascadePart = viewModel::selectCascadePart,
+                    onToggleCascadeFileExpanded = viewModel::toggleCascadeFileExpanded,
+                    onSelectFileStatusFilter = viewModel::selectFileStatusFilter,
                     onSelectAlertFilter = viewModel::selectAlertFilter,
                     onSelectAlertPriorityFilter = viewModel::selectAlertPriorityFilter,
                     onCycleAlertSortOrder = viewModel::cycleAlertSortOrder,

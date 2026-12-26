@@ -637,22 +637,45 @@ class SessionContext:
         except Exception:
             pass
         projects_summary: List[Dict[str, Any]] = []
+        unique_bundles: List[Dict[str, Any]] = []
         projects_count = 0
+        bundles_count = 0
+        total_parts = 0
+        total_files = 0
         overall_completion_pct = 0.0
+        capture_pct = 0.0
+        ocr_pct = 0.0
+        sandbox_pct = 0.0
+        session_description = "Standby · No projects in session yet — ready for capture"
+        session_short_description = "Standby · 0 projects"
+        is_any_running = bool(running or self.is_full_pipeline_active())
         try:
             from services.progress_hierarchy_service import compute_session_projects_summary
             ps_info = compute_session_projects_summary(
                 self.session_id,
                 active_project_id=proj_id,
+                running_group_codes=running_codes,
+                is_running=is_any_running,
             )
             projects_summary = ps_info.get("projects") or []
+            unique_bundles = ps_info.get("unique_bundles") or []
             projects_count = int(ps_info.get("projects_count") or len(projects_summary))
+            bundles_count = int(ps_info.get("bundles_count") or len(unique_bundles))
+            total_parts = int(ps_info.get("total_parts") or projects_count)
+            total_files = int(ps_info.get("total_files") or 0)
             overall_completion_pct = float(ps_info.get("overall_completion_pct") or 0.0)
+            capture_pct = float(ps_info.get("capture_pct") or 0.0)
+            ocr_pct = float(ps_info.get("ocr_pct") or 0.0)
+            sandbox_pct = float(ps_info.get("sandbox_pct") or 0.0)
+            session_description = str(ps_info.get("description") or session_description)
+            session_short_description = str(ps_info.get("short_description") or session_short_description)
         except Exception:
             pass
         return {
             "session_id": self.session_id,
             "name": self.name,
+            "description": session_description,
+            "short_description": session_short_description,
             "is_default": self.session_id == DEFAULT_SESSION_ID,
             "is_current": (self.session_id == current_session_id) if current_session_id else False,
             "db_backend": db_backend,
@@ -662,14 +685,21 @@ class SessionContext:
             "active_project_id": proj_id,
             "active_project_name": proj_name,
             "projects_count": projects_count,
+            "bundles_count": bundles_count,
+            "total_parts": total_parts,
+            "total_files": total_files,
             "overall_completion_pct": overall_completion_pct,
+            "capture_pct": capture_pct,
+            "ocr_pct": ocr_pct,
+            "sandbox_pct": sandbox_pct,
+            "unique_bundles": unique_bundles,
             "projects_summary": projects_summary,
             "device_model": self.device_model,
             "device_serial": self.device_serial,
             "ws_connections": len(self.ws_connections),
             "running_groups": running,
             "running_group_codes": running_codes,
-            "is_any_dag_running": bool(running or self.is_full_pipeline_active()),
+            "is_any_dag_running": is_any_running,
             "capture_loop_running": bool(self.capture_loop_running),
             "p0_running": "bundle_map_acquisition" in running,
             "auto_pipeline_running": self.is_full_pipeline_active(),

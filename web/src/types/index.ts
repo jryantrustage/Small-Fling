@@ -1014,6 +1014,8 @@ export interface BundleHierarchyProgress {
 export interface ProjectHierarchyProgressResponse {
   status?: string;
   session_id: string;
+  session_description?: string;
+  session_short_description?: string;
   projects_count: number;
   bundles_count: number;
   overall_reproduction: {

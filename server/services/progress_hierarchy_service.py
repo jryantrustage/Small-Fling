@@ -190,10 +190,22 @@ def _compute_file_phase_progress(
     end_ln = int(f_entry.get("end_line") or f_entry.get("endLine") or 0)
     exp_lines = int(f_entry.get("expected_lines") or f_entry.get("lines") or 0)
     exp_bytes = int(f_entry.get("expected_bytes") or f_entry.get("size") or f_entry.get("bytes") or 0)
+    exp_chars = int(f_entry.get("expected_chars") or f_entry.get("chars") or exp_bytes)
     span_lines = max(1, end_ln - start_ln + 1) if (start_ln > 0 and end_ln >= start_ln) else max(1, exp_lines)
 
     swarm_stats = f_entry.get("swarm_stats") if isinstance(f_entry.get("swarm_stats"), dict) else {}
     swarm_status = str(f_entry.get("swarm_status") or f_entry.get("verification_status") or "pending").lower()
+    is_skipped = bool(f_entry.get("skipped")) or swarm_status == "skipped"
+    skip_reason = str(f_entry.get("skip_reason") or "").strip()
+    mismatch_reasons = f_entry.get("mismatch_reasons") if isinstance(f_entry.get("mismatch_reasons"), list) else []
+    ext_low = ("." + name.rsplit(".", 1)[-1].lower()) if "." in name else name.lower()
+    tuning_profile = str(f_entry.get("tuning_profile") or swarm_stats.get("tuning_profile") or "")
+    if not tuning_profile:
+        try:
+            from services.file_type_ocr_tuner import get_ocr_tuning_for_file
+            tuning_profile = get_ocr_tuning_for_file(full_path or name, file_type=ext_low).profile_id
+        except Exception:
+            tuning_profile = ""
 
     # 1. Image Capture phase for this file
     cov_lines = 0
@@ -208,6 +220,8 @@ def _compute_file_phase_progress(
 
     # 2. OCR Inspect phase for this file
     ocr_lines_val = int(f_entry.get("ocr_lines") or 0)
+    ocr_bytes_val = int(f_entry.get("ocr_bytes") or 0)
+    ocr_chars_val = int(f_entry.get("ocr_chars") or 0)
     markers_paired = bool(f_entry.get("markers_paired"))
     if ocr_lines_val <= 0 and start_ln > 0 and end_ln >= start_ln and ocr_line_numbers:
         ocr_in_span = sum(1 for ln in range(start_ln, end_ln + 1) if ln in ocr_line_numbers)
@@ -243,7 +257,12 @@ def _compute_file_phase_progress(
         or swarm_stats.get("map_accurate")
         or (vfs_hit and str(vfs_hit.get("tag_status") or "").lower() == "verified")
     )
-    acc_pct = float(f_entry.get("accuracy_pct") or swarm_stats.get("accuracy_pct") or 0.0)
+    sbx_lines_val = int(f_entry.get("sandbox_lines") or (vfs_hit.get("actual_lines") if vfs_hit else 0) or 0)
+    sbx_bytes_val = int(f_entry.get("sandbox_bytes") or (vfs_hit.get("content_len") if vfs_hit else 0) or 0)
+    acc_pct = float(f_entry.get("accuracy_pct") or swarm_stats.get("accuracy_pct") or (100.0 if sbx_matched else 0.0))
+    syntax_valid_raw = f_entry.get("syntax_valid")
+    if syntax_valid_raw is None and isinstance(swarm_stats, dict):
+        syntax_valid_raw = swarm_stats.get("syntax_valid")
     if sbx_exists and sbx_matched:
         sbx_pct = 100.0
     elif sbx_exists:
@@ -258,11 +277,25 @@ def _compute_file_phase_progress(
         "dir_path": dir_path,
         "path": full_path or norm_path,
         "normalized_path": norm_path,
+        "extension": ext_low,
+        "tuning_profile": tuning_profile,
         "start_line": start_ln,
         "end_line": end_ln,
         "expected_lines": exp_lines,
         "expected_bytes": exp_bytes,
-        "swarm_status": swarm_status,
+        "expected_chars": exp_chars,
+        "ocr_lines": ocr_lines_val or ocr_done_units,
+        "ocr_bytes": ocr_bytes_val,
+        "ocr_chars": ocr_chars_val,
+        "sandbox_lines": sbx_lines_val,
+        "sandbox_bytes": sbx_bytes_val,
+        "markers_paired": markers_paired,
+        "syntax_valid": syntax_valid_raw,
+        "accuracy_pct": round(acc_pct, 1),
+        "skipped": is_skipped,
+        "skip_reason": skip_reason,
+        "mismatch_reasons": [str(m) for m in mismatch_reasons[:6]],
+        "swarm_status": "skipped" if is_skipped else swarm_status,
         "overall_pct": overall_pct,
         "phases": {
             "image_capture": {
@@ -447,6 +480,24 @@ def _compute_part_progress(
     files_cap_done = sum(1 for f in files_progress if f["phases"]["image_capture"]["pct"] >= 99.5)
     files_ocr_done = sum(1 for f in files_progress if f["phases"]["ocr_inspect"]["pct"] >= 99.5)
     files_sbx_done = sum(1 for f in files_progress if f["phases"]["sandbox_ide"]["pct"] >= 99.5)
+    files_skipped = sum(1 for f in files_progress if f.get("skipped"))
+    files_matched = sum(
+        1 for f in files_progress
+        if not f.get("skipped") and (f["phases"]["sandbox_ide"]["matched"] or f.get("swarm_status") in ("verified", "matched"))
+    )
+    files_mismatch = sum(
+        1 for f in files_progress
+        if not f.get("skipped") and (f.get("swarm_status") == "mismatch" or bool(f.get("mismatch_reasons")))
+    )
+    dirs_count = len({str(f.get("dir_path") or "") for f in files_progress})
+    part_declared_bytes = int(
+        proj.get("declared_part_bytes")
+        or sum(int(f.get("expected_bytes") or 0) for f in files_progress)
+    )
+    part_declared_chars = int(
+        proj.get("declared_part_chars")
+        or sum(int(f.get("expected_chars") or f.get("expected_bytes") or 0) for f in files_progress)
+    )
 
     overall_pct = _clamp_pct((part_cap_pct + part_ocr_pct + part_sbx_pct) / 3.0)
 
@@ -460,6 +511,15 @@ def _compute_part_progress(
         "file_name": file_name,
         "status": str(proj.get("status") or "active"),
         "is_active": bool(int(proj.get("is_active") or 0) == 1),
+        "target_total_lines": target_lines,
+        "verified_lines_count": ocr_line_count,
+        "declared_bytes": part_declared_bytes,
+        "declared_chars": part_declared_chars,
+        "frame_count": frame_count,
+        "matched_files_count": files_matched,
+        "mismatch_files_count": files_mismatch,
+        "skipped_files_count": files_skipped,
+        "directories_count": dirs_count,
         "overall_pct": overall_pct,
         "phases": {
             "image_capture": {
@@ -513,15 +573,103 @@ def _compute_part_progress(
     return out
 
 
+def build_dynamic_session_description(
+    *,
+    unique_bundles: List[Dict[str, Any]],
+    overall_pct: float = 0.0,
+    capture_pct: float = 0.0,
+    ocr_pct: float = 0.0,
+    sandbox_pct: float = 0.0,
+    total_parts: int = 0,
+    total_files: int = 0,
+    running_group_codes: Optional[List[str]] = None,
+    is_running: bool = False,
+    is_halted: bool = False,
+    is_stalled: bool = False,
+    halted_node_label: str = "",
+    active_project_name: str = "",
+) -> Dict[str, str]:
+    """
+    Dynamically generates both a rich human-readable session `description` and a compact
+    `short_description` describing the unique projects/bundles in the session and their
+    live capture / OCR / sandbox reproduction progress.
+    Used across BOTH the Small-Fling Web UI and the Android Small Fling Monitor.
+    """
+    groups = [str(g).strip() for g in (running_group_codes or []) if str(g).strip()]
+    ov_i = int(round(max(0.0, min(100.0, float(overall_pct or 0.0)))))
+    cap_i = int(round(max(0.0, min(100.0, float(capture_pct or 0.0)))))
+    ocr_i = int(round(max(0.0, min(100.0, float(ocr_pct or 0.0)))))
+    sbx_i = int(round(max(0.0, min(100.0, float(sandbox_pct or 0.0)))))
+
+    state_prefix = ""
+    if is_halted:
+        node_s = f" on {halted_node_label}" if halted_node_label else ""
+        state_prefix = f"HALTED{node_s}"
+    elif is_stalled:
+        state_prefix = "STALLED"
+    elif groups:
+        state_prefix = f"Running {'/'.join(groups)}"
+    elif is_running:
+        state_prefix = "Running"
+
+    n_bundles = len(unique_bundles)
+    if n_bundles == 0:
+        if active_project_name and active_project_name != "No Project":
+            desc = f"{state_prefix + ' · ' if state_prefix else ''}{active_project_name} · Initializing metadata"
+            short = f"{active_project_name} · Init"
+        elif state_prefix:
+            desc = f"{state_prefix} · Discovering projects & _map.md"
+            short = f"{state_prefix} · Scanning"
+        else:
+            desc = "Standby · No projects in session yet — ready for capture"
+            short = "Standby · 0 projects"
+        return {"description": desc, "short_description": short}
+
+    if n_bundles == 1:
+        b = unique_bundles[0]
+        bname = str(b.get("name") or b.get("bundle_name") or "Project").strip()
+        b_parts = max(int(b.get("parts_count") or 0), int(b.get("total_parts") or 0), total_parts, 1)
+        b_done_parts = int(b.get("completed_parts") or 0)
+        b_files = max(int(b.get("files_count") or 0), total_files)
+        pt_tag = f"{b_done_parts}/{b_parts} pts" if b_parts > 1 else "1 pt"
+        fl_tag = f" · {b_files}f" if b_files > 0 else ""
+        phase_str = f"Cap {cap_i}% · OCR {ocr_i}% · SBX {sbx_i}%"
+        head = f"{state_prefix} · " if state_prefix else ""
+        desc = f"{head}{bname} ({pt_tag}{fl_tag}) — {ov_i}% overall ({phase_str})"
+        short = f"{bname} · {ov_i}% ({' '.join(groups) if groups else f'{b_files}f' if b_files else pt_tag})"
+        return {"description": desc, "short_description": short}
+
+    # Multiple unique projects in this session: highlight top 2-3 by active/progress
+    shown = []
+    for b in unique_bundles[:3]:
+        bn = str(b.get("name") or b.get("bundle_name") or "Project").strip()
+        bp = int(round(float(b.get("completion_pct") or b.get("overall_pct") or 0.0)))
+        shown.append(f"{bn} {bp}%")
+    extra = f" +{n_bundles - 3} more" if n_bundles > 3 else ""
+    proj_list_str = ", ".join(shown) + extra
+    totals_str = f"{total_parts}p/{total_files}f" if total_files > 0 else f"{total_parts}p"
+    phase_str = f"Cap {cap_i}% · OCR {ocr_i}% · SBX {sbx_i}%"
+    head = f"{state_prefix} · " if state_prefix else ""
+    desc = f"{head}{n_bundles} projects ({proj_list_str}) · {ov_i}% overall ({phase_str}) · {totals_str}"
+    short = f"{n_bundles} projects · {ov_i}% avg · {totals_str}"
+    return {"description": desc, "short_description": short}
+
+
 def compute_session_projects_summary(
     session_id: Optional[str] = None,
     *,
     active_project_id: Optional[str] = None,
+    running_group_codes: Optional[List[str]] = None,
+    is_running: bool = False,
+    is_halted: bool = False,
+    is_stalled: bool = False,
+    halted_node_label: str = "",
 ) -> Dict[str, Any]:
     """
-    Computes lightweight project names & completion percentages for the Session Pull-Down.
-    Includes all projects owned by `session_id` (plus `active_project_id` if pointing to a
-    project created elsewhere so the user always sees what the session is working on).
+    Computes project names, deduplicated unique bundle summaries, phase rollups,
+    completion percentages, and a dynamic session description for BOTH the Web UI
+    Session Manager and the Android Small Fling Monitor.
+    Strictly scoped to projects owned by `session_id` (plus `active_project_id` if set).
     """
     sid = sanitize_session_id(session_id or get_current_session_id())
     owned = db.get_projects_by_session(sid)
@@ -551,6 +699,12 @@ def compute_session_projects_summary(
     sql_map = _collect_sqlite_metrics_for_projects(pids)
 
     items: List[Dict[str, Any]] = []
+    by_bundle: Dict[str, List[Dict[str, Any]]] = {}
+    total_lines_all = 0
+    total_bytes_all = 0
+    total_frames_all = 0
+    total_files_all = 0
+
     for p in projs:
         pid = str(p["id"])
         part_prog = _compute_part_progress(
@@ -559,7 +713,14 @@ def compute_session_projects_summary(
             session_id=sid,
             include_files=False,
         )
-        items.append({
+        is_act = bool(active_project_id == pid) if active_project_id else part_prog["is_active"]
+        f_cnt = int(part_prog["files_reproduction"]["total_files"] or 0)
+        total_files_all += f_cnt
+        total_lines_all += int(part_prog.get("target_total_lines") or 0)
+        total_bytes_all += int(part_prog.get("declared_bytes") or 0)
+        total_frames_all += int(part_prog.get("frame_count") or 0)
+
+        entry = {
             "project_id": pid,
             "name": part_prog["name"],
             "file_name": part_prog["file_name"],
@@ -568,19 +729,91 @@ def compute_session_projects_summary(
             "part_number": part_prog["part_number"],
             "total_parts": part_prog["total_parts"],
             "status": part_prog["status"],
-            "is_active": bool(active_project_id == pid) if active_project_id else part_prog["is_active"],
+            "is_active": is_act,
+            "files_count": f_cnt,
+            "frame_count": int(part_prog.get("frame_count") or 0),
+            "target_total_lines": int(part_prog.get("target_total_lines") or 0),
+            "declared_bytes": int(part_prog.get("declared_bytes") or 0),
             "completion_pct": part_prog["overall_pct"],
             "capture_pct": part_prog["phases"]["image_capture"]["pct"],
             "ocr_pct": part_prog["phases"]["ocr_inspect"]["pct"],
             "sandbox_pct": part_prog["phases"]["sandbox_ide"]["pct"],
-        })
+        }
+        items.append(entry)
+        bkey = part_prog["bundle_id"].strip() or f"standalone_{pid}"
+        by_bundle.setdefault(bkey, []).append(entry)
 
     items.sort(key=lambda x: (0 if x["is_active"] else 1, x["bundle_name"] or x["name"], x["part_number"]))
+
+    # Roll up unique projects/bundles inside this session
+    unique_bundles: List[Dict[str, Any]] = []
+    for bkey, bparts in by_bundle.items():
+        bparts.sort(key=lambda x: x["part_number"])
+        rep = bparts[0]
+        bname = rep["bundle_name"] or rep["name"]
+        exp_parts = max(len(bparts), max((int(bp["total_parts"] or 1) for bp in bparts), default=1))
+        denom = max(1, exp_parts)
+        b_cap = _clamp_pct(sum(bp["capture_pct"] for bp in bparts) / denom)
+        b_ocr = _clamp_pct(sum(bp["ocr_pct"] for bp in bparts) / denom)
+        b_sbx = _clamp_pct(sum(bp["sandbox_pct"] for bp in bparts) / denom)
+        b_ov = _clamp_pct((b_cap + b_ocr + b_sbx) / 3.0)
+        unique_bundles.append({
+            "bundle_id": bkey,
+            "name": bname,
+            "is_active": any(bp["is_active"] for bp in bparts),
+            "parts_count": len(bparts),
+            "total_parts": exp_parts,
+            "completed_parts": sum(1 for bp in bparts if bp["completion_pct"] >= 99.5),
+            "files_count": sum(int(bp["files_count"] or 0) for bp in bparts),
+            "frame_count": sum(int(bp["frame_count"] or 0) for bp in bparts),
+            "total_lines": sum(int(bp["target_total_lines"] or 0) for bp in bparts),
+            "total_bytes": sum(int(bp["declared_bytes"] or 0) for bp in bparts),
+            "completion_pct": b_ov,
+            "capture_pct": b_cap,
+            "ocr_pct": b_ocr,
+            "sandbox_pct": b_sbx,
+        })
+    unique_bundles.sort(key=lambda b: (0 if b["is_active"] else 1, -b["completion_pct"], b["name"].lower()))
+
     overall_avg = _clamp_pct(sum(x["completion_pct"] for x in items) / len(items)) if items else 0.0
+    cap_avg = _clamp_pct(sum(x["capture_pct"] for x in items) / len(items)) if items else 0.0
+    ocr_avg = _clamp_pct(sum(x["ocr_pct"] for x in items) / len(items)) if items else 0.0
+    sbx_avg = _clamp_pct(sum(x["sandbox_pct"] for x in items) / len(items)) if items else 0.0
+    total_parts_declared = sum(int(b["total_parts"] or 1) for b in unique_bundles)
+
+    act_name = next((x["bundle_name"] or x["name"] for x in items if x["is_active"]), "")
+    desc_pair = build_dynamic_session_description(
+        unique_bundles=unique_bundles,
+        overall_pct=overall_avg,
+        capture_pct=cap_avg,
+        ocr_pct=ocr_avg,
+        sandbox_pct=sbx_avg,
+        total_parts=total_parts_declared or len(items),
+        total_files=total_files_all,
+        running_group_codes=running_group_codes,
+        is_running=is_running,
+        is_halted=is_halted,
+        is_stalled=is_stalled,
+        halted_node_label=halted_node_label,
+        active_project_name=act_name,
+    )
+
     return {
         "session_id": sid,
         "projects_count": len(items),
+        "bundles_count": len(unique_bundles),
+        "total_parts": total_parts_declared or len(items),
+        "total_files": total_files_all,
+        "total_lines": total_lines_all,
+        "total_bytes": total_bytes_all,
+        "total_frames": total_frames_all,
         "overall_completion_pct": overall_avg,
+        "capture_pct": cap_avg,
+        "ocr_pct": ocr_avg,
+        "sandbox_pct": sbx_avg,
+        "description": desc_pair["description"],
+        "short_description": desc_pair["short_description"],
+        "unique_bundles": unique_bundles,
         "projects": items,
     }
 
@@ -782,8 +1015,31 @@ def compute_project_hierarchy_progress(
     tot_parts_all = sum(b["parts_reproduction"]["total_parts"] for b in bundle_entries)
     tot_files_all = sum(b["files_reproduction"]["total_files"] for b in bundle_entries)
 
+    desc_pair = build_dynamic_session_description(
+        unique_bundles=[
+            {
+                "bundle_id": b["bundle_id"],
+                "name": b["name"],
+                "parts_count": b["parts_reproduction"]["created_parts"],
+                "total_parts": b["parts_reproduction"]["total_parts"],
+                "completed_parts": b["parts_reproduction"]["completed_parts"],
+                "files_count": b["files_reproduction"]["total_files"],
+                "overall_pct": b["overall_pct"],
+            }
+            for b in bundle_entries
+        ],
+        overall_pct=g_overall_pct,
+        capture_pct=g_cap_pct,
+        ocr_pct=g_ocr_pct,
+        sandbox_pct=g_sbx_pct,
+        total_parts=tot_parts_all,
+        total_files=tot_files_all,
+    )
+
     return {
         "session_id": sid,
+        "session_description": desc_pair["description"],
+        "session_short_description": desc_pair["short_description"],
         "projects_count": len(projects_list),
         "bundles_count": n_b,
         "overall_reproduction": {
