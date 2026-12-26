@@ -1,0 +1,1402 @@
+"""
+Data-Driven Per-File-Type OCR Tuning Engine, Closed-Loop Sandbox/VFS Diagnostic Tuner,
+and Strict Nested `_map.md` Hierarchy Validator (`server/services/file_type_ocr_tuner.py`).
+
+Architecture:
+  1. **Declarative Per-File-Type OCR Tuning Registry (`FILE_TYPE_OCR_TUNING_PROFILES`)**:
+     Maps every file extension / dotfile to explicit in-OCR pixel-verification flags,
+     post-OCR deterministic repair rules, and syntax validators. Driven directly by
+     `_map.md` JSON (`startLine..endLine`, `file_type`, `path`, `lines`, `bytes`, `chars`).
+  2. **Closed-Loop Sandbox / VFS / Reproduced-MD Diagnostic & Targeted Re-OCR Tuner**:
+     When a file's OCR/Sandbox/VFS metrics or syntax fail to match `_map.md`, diagnoses the
+     exact error class (`INDENT_SHIFT`, `WRAP_MISSING_SPACE`, `UNBALANCED_DELIMITERS`,
+     `JSON_NUMERIC_O_AS_0`, `COMMENT_I_SLASH`, `CHAR_WIDTH_MISMATCH`, etc.), pinpoints the
+     exact suspect lines using monospace pixel width + confidence + syntax errors, and runs
+     targeted multi-contrast re-OCR on ONLY those lines from the source PNG.
+  3. **Full Nested `_map.md` Hierarchy Sanity Checker (`validate_nested_map_hierarchy`)**:
+     Sanity-checks ALL 4 nested levels (`Project/Bundle -> Part -> Directory -> File`) plus
+     per-file-type accuracy rollups, and raises **`MapAttributeMismatchError`** whenever
+     `_map.md` attributes do not match OCR / Sandbox / VFS / Reproduced-MD results in strict mode.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import re
+from collections import defaultdict
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from services.file_value_triage_service import resolve_file_type_swarm_profile
+
+
+# =============================================================================
+# 1. STRICT MISMATCH EXCEPTION
+# =============================================================================
+
+class MapAttributeMismatchError(ValueError):
+    """
+    Raised whenever `_map.md` JSON attributes (at File, Directory, Part, or Project/Bundle
+    level) fail to match OCR, Sandbox, VFS, or Reproduced Markdown verification results.
+
+    Carries the full structured `hierarchy_report`, `mismatches`, `by_file_type`, and
+    `tuning_recommendations` so callers, APIs, and automated tuning loops know the exact
+    offending file types, lines, and OCR tuning rules required.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        scope: str = "project",
+        project_id: str = "",
+        bundle_id: str = "",
+        part_index: int = 0,
+        mismatches: Optional[List[Dict[str, Any]]] = None,
+        hierarchy_report: Optional[Dict[str, Any]] = None,
+        by_file_type: Optional[Dict[str, Dict[str, Any]]] = None,
+        tuning_recommendations: Optional[List[Dict[str, Any]]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.scope = scope
+        self.project_id = project_id
+        self.bundle_id = bundle_id
+        self.part_index = part_index
+        self.mismatches = list(mismatches or [])
+        self.hierarchy_report = dict(hierarchy_report or {})
+        self.by_file_type = dict(by_file_type or {})
+        self.tuning_recommendations = list(tuning_recommendations or [])
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "error_type": "MapAttributeMismatchError",
+            "message": str(self),
+            "scope": self.scope,
+            "project_id": self.project_id,
+            "bundle_id": self.bundle_id,
+            "part_index": self.part_index,
+            "mismatch_count": len(self.mismatches),
+            "mismatches": self.mismatches[:100],
+            "by_file_type": self.by_file_type,
+            "tuning_recommendations": self.tuning_recommendations[:50],
+            "hierarchy_report": self.hierarchy_report,
+        }
+
+
+# =============================================================================
+# 2. DATA-DRIVEN PER-FILE-TYPE OCR TUNING PROFILES
+# =============================================================================
+
+@dataclass(frozen=True)
+class FileTypeOcrTuningConfig:
+    """Declarative OCR & post-processing tuning knobs driven by `_map.md` file type."""
+    profile_id: str
+    label: str
+    # In-OCR dark-mode monospace pixel verifiers (`part_fast_ocr_engine.py`)
+    verify_delimiters_cc: bool = True         # Connected-component `{`/`}` vs `(`/`)` vs `[`/`]`
+    verify_brace_from_f_t: bool = False       # Restore trailing/block-open `f`/`t` -> `{` via pixel check
+    verify_exclamation_vs_I: bool = True      # Vertical-topology `!` vs `I`/`l`/`|`
+    verify_letter_case: bool = True           # Cap-height PascalCase / camelCase pixel verifier
+    verify_underscores: bool = True           # Baseline `_` restoration
+    verify_backticks_vs_quotes: bool = True   # Slanted `` ` `` vs vertical `'`
+    verify_trailing_comma_vs_period: bool = True
+    verify_semicolon_vs_colon: bool = False   # Trailing `;` vs `:` in TS/JS/CSS/SQL
+    preserve_word_wrap_spaces: bool = True    # Keep space at soft word-wrap boundaries
+    # Post-OCR file-type specialist rules
+    repair_slash_comments: bool = False       # `I/ ` / `l/ ` -> `// `
+    repair_json_values: bool = False          # `"code": o.` -> `"code": 0,`, UUID `O`->`0`, semver `11`->`||`
+    allow_jsonc_comments: bool = False        # Allow `//` & `/* */` comments in `.json` (tsconfig, .vscode)
+    repair_ts_js_syntax: bool = False         # JSDoc, template literals, `||=`, `===`, `import {`, arrow `{`
+    repair_yaml_pipelines: bool = False       # 2-space grid, `. name:`->`- name:`, `${{ }}`, `Task@0`
+    repair_powershell: bool = False           # `param(...)` close paren, declared `$var`, cmdlet casing
+    repair_ignore_negation: bool = False      # `Isrc/` -> `!src/`
+    repair_css_rules: bool = False            # Property colons, trailing semicolons, hex colors
+    repair_sql_keywords: bool = False         # SQL delimiter/operator hygiene
+    skip_baseline_stitch: bool = False        # Keep verbatim dotfiles/markdown untouched
+    enforce_indent_grid: int = 0              # 2 for YAML, 0 = exact measured monospace columns
+    syntax_validator: str = "none"            # "json" | "ts_js_delimiters" | "python_ast" | "yaml" | "ps1" | "css" | "none"
+    # Closed-loop targeted re-OCR escalation budget when `_map.md` bytes/syntax mismatch
+    max_targeted_reocr_lines: int = 12
+    contrast_modes: Tuple[str, ...] = ("sharp", "raw", "clahe")
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+FILE_TYPE_OCR_TUNING_PROFILES: Dict[str, FileTypeOcrTuningConfig] = {
+    "structured_json": FileTypeOcrTuningConfig(
+        profile_id="structured_json",
+        label="JSON / JSONC Strict Parser & Pixel Delimiter Tuner",
+        verify_delimiters_cc=True,
+        verify_brace_from_f_t=True,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=False,
+        verify_trailing_comma_vs_period=True,
+        verify_semicolon_vs_colon=False,
+        preserve_word_wrap_spaces=True,
+        repair_slash_comments=True,
+        repair_json_values=True,
+        allow_jsonc_comments=True,
+        syntax_validator="json",
+        max_targeted_reocr_lines=16,
+    ),
+    "typescript_js": FileTypeOcrTuningConfig(
+        profile_id="typescript_js",
+        label="TypeScript / JavaScript AST-Delimiter & Pixel Case Tuner",
+        verify_delimiters_cc=True,
+        verify_brace_from_f_t=True,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=True,
+        verify_trailing_comma_vs_period=True,
+        verify_semicolon_vs_colon=True,
+        preserve_word_wrap_spaces=True,
+        repair_slash_comments=True,
+        repair_ts_js_syntax=True,
+        syntax_validator="ts_js_delimiters",
+        max_targeted_reocr_lines=16,
+    ),
+    "indent_sensitive_config": FileTypeOcrTuningConfig(
+        profile_id="indent_sensitive_config",
+        label="YAML / Python Indent-Grid & Pipeline Expression Tuner",
+        verify_delimiters_cc=True,
+        verify_brace_from_f_t=True,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=True,
+        verify_trailing_comma_vs_period=False,
+        verify_semicolon_vs_colon=False,
+        preserve_word_wrap_spaces=True,
+        repair_yaml_pipelines=True,
+        enforce_indent_grid=2,
+        syntax_validator="yaml",
+        max_targeted_reocr_lines=16,
+    ),
+    "shell_devops": FileTypeOcrTuningConfig(
+        profile_id="shell_devops",
+        label="PowerShell / Shell / DevOps Variable & Delimiter Tuner",
+        verify_delimiters_cc=True,
+        verify_brace_from_f_t=False,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=True,
+        verify_trailing_comma_vs_period=False,
+        verify_semicolon_vs_colon=False,
+        preserve_word_wrap_spaces=True,
+        repair_powershell=True,
+        syntax_validator="ps1",
+        max_targeted_reocr_lines=12,
+    ),
+    "stylesheet": FileTypeOcrTuningConfig(
+        profile_id="stylesheet",
+        label="CSS / SCSS / Less Selector & Property Tuner",
+        verify_delimiters_cc=True,
+        verify_brace_from_f_t=True,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=False,
+        verify_trailing_comma_vs_period=False,
+        verify_semicolon_vs_colon=True,
+        preserve_word_wrap_spaces=True,
+        repair_slash_comments=True,
+        repair_css_rules=True,
+        syntax_validator="css",
+        max_targeted_reocr_lines=12,
+    ),
+    "sql_schema": FileTypeOcrTuningConfig(
+        profile_id="sql_schema",
+        label="SQL DDL/DML Keyword & Quote Tuner",
+        verify_delimiters_cc=True,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=True,
+        verify_trailing_comma_vs_period=True,
+        verify_semicolon_vs_colon=True,
+        preserve_word_wrap_spaces=True,
+        repair_sql_keywords=True,
+        syntax_validator="none",
+        max_targeted_reocr_lines=10,
+    ),
+    "markup_vector": FileTypeOcrTuningConfig(
+        profile_id="markup_vector",
+        label="HTML / XML / SVG Markup Tag Tuner",
+        verify_delimiters_cc=True,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=False,
+        verify_trailing_comma_vs_period=False,
+        preserve_word_wrap_spaces=True,
+        syntax_validator="none",
+        max_targeted_reocr_lines=8,
+    ),
+    "markdown_docs": FileTypeOcrTuningConfig(
+        profile_id="markdown_docs",
+        label="Markdown Verbatim Prose & Fence Tuner",
+        verify_delimiters_cc=True,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=True,
+        verify_trailing_comma_vs_period=False,
+        preserve_word_wrap_spaces=True,
+        skip_baseline_stitch=True,
+        syntax_validator="none",
+        max_targeted_reocr_lines=8,
+    ),
+    "dotfile_env_plain": FileTypeOcrTuningConfig(
+        profile_id="dotfile_env_plain",
+        label="Dotfile / Ignore / Env Verbatim Tuner",
+        verify_delimiters_cc=False,
+        verify_exclamation_vs_I=True,
+        verify_letter_case=True,
+        verify_underscores=True,
+        verify_backticks_vs_quotes=False,
+        verify_trailing_comma_vs_period=False,
+        preserve_word_wrap_spaces=True,
+        repair_ignore_negation=True,
+        skip_baseline_stitch=True,
+        syntax_validator="none",
+        max_targeted_reocr_lines=8,
+    ),
+    "binary_or_non_text": FileTypeOcrTuningConfig(
+        profile_id="binary_or_non_text",
+        label="Binary / Non-Text Skip Alert Profile",
+        verify_delimiters_cc=False,
+        verify_exclamation_vs_I=False,
+        verify_letter_case=False,
+        verify_underscores=False,
+        verify_backticks_vs_quotes=False,
+        verify_trailing_comma_vs_period=False,
+        skip_baseline_stitch=True,
+        syntax_validator="none",
+        max_targeted_reocr_lines=0,
+    ),
+}
+
+
+def get_ocr_tuning_for_file(file_path: str = "", file_type: str = "") -> FileTypeOcrTuningConfig:
+    """Resolves the exact declarative `FileTypeOcrTuningConfig` for a `_map.md` file."""
+    prof = resolve_file_type_swarm_profile(file_path, file_type)
+    pid = str(prof.get("profile_id") or "dotfile_env_plain")
+    cfg = FILE_TYPE_OCR_TUNING_PROFILES.get(pid) or FILE_TYPE_OCR_TUNING_PROFILES["dotfile_env_plain"]
+    # Python inside indent_sensitive_config uses python_ast instead of yaml
+    ext = str(file_type or Path(str(file_path or "")).suffix).lower()
+    if pid == "indent_sensitive_config" and ext in (".py", ".pyi"):
+        return FileTypeOcrTuningConfig(
+            **{**cfg.to_dict(), "repair_yaml_pipelines": False, "enforce_indent_grid": 0, "syntax_validator": "python_ast"}
+        )
+    return cfg
+
+
+# =============================================================================
+# 3. FILE-TYPE SPECIALIST DETERMINISTIC REPAIRS & SYNTAX VALIDATION
+# =============================================================================
+
+_HEX_UUID_RE = re.compile(r'"([0-9a-fA-FoO]{8}-[0-9a-fA-FoO]{4}-[0-9a-fA-FoO]{4}-[0-9a-fA-FoO]{4}-[0-9a-fA-FoO]{12})"')
+_PS1_KNOWN_CMDLETS: Dict[str, str] = {
+    "write-host": "Write-Host",
+    "write-output": "Write-Output",
+    "write-warning": "Write-Warning",
+    "write-error": "Write-Error",
+    "get-childitem": "Get-ChildItem",
+    "get-item": "Get-Item",
+    "copy-item": "Copy-Item",
+    "move-item": "Move-Item",
+    "remove-item": "Remove-Item",
+    "new-item": "New-Item",
+    "test-path": "Test-Path",
+    "set-location": "Set-Location",
+    "get-content": "Get-Content",
+    "set-content": "Set-Content",
+}
+
+
+def _strip_ts_js_strings_and_comments(text: str) -> str:
+    """Strips block comments, line comments, and string/template literals for accurate delimiter counting."""
+    return re.sub(
+        r"""(?:/\*.*?\*/|//[^\n]*|'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`)""",
+        "",
+        text,
+        flags=re.DOTALL,
+    )
+
+
+def validate_file_syntax_for_tuning(
+    code_body: str,
+    cfg: FileTypeOcrTuningConfig,
+    *,
+    ext: str = "",
+) -> Tuple[Optional[bool], str, Optional[int]]:
+    """
+    Runs the profile's syntax validator and returns `(syntax_valid, error_msg, error_line_1based)`.
+    `error_line_1based` is relative to `code_body` (1-indexed) so the closed-loop tuner can
+    immediately pinpoint and re-OCR the exact offending line!
+    """
+    sv = cfg.syntax_validator
+    if sv == "json":
+        try:
+            json.loads(code_body)
+            return True, "", None
+        except json.JSONDecodeError as je:
+            if cfg.allow_jsonc_comments:
+                try:
+                    no_c = re.sub(r"//[^\n]*", "", code_body)
+                    no_c = re.sub(r"/\*.*?\*/", "", no_c, flags=re.DOTALL)
+                    no_c = re.sub(r",\s*([}\]])", r"\1", no_c)
+                    json.loads(no_c)
+                    return True, "", None
+                except json.JSONDecodeError as je2:
+                    return False, str(je2)[:160], int(getattr(je2, "lineno", 0) or 0) or None
+            return False, str(je)[:160], int(getattr(je, "lineno", 0) or 0) or None
+
+    if sv == "python_ast":
+        try:
+            ast.parse(code_body)
+            return True, "", None
+        except SyntaxError as se:
+            return False, f"L{se.lineno}: {se.msg}", int(se.lineno or 0) or None
+
+    if sv in ("ts_js_delimiters", "css"):
+        no_str = _strip_ts_js_strings_and_comments(code_body)
+        b_open, b_close = no_str.count("{"), no_str.count("}")
+        k_open, k_close = no_str.count("["), no_str.count("]")
+        p_open, p_close = no_str.count("("), no_str.count(")")
+        ok = (b_open == b_close) and (k_open == k_close) and (p_open == p_close)
+        if ok:
+            return True, "", None
+        err = f"unbalanced delimiters ({{={b_open}/{b_close}, [={k_open}/{k_close}, (={p_open}/{p_close})"
+        # Pinpoint first line where stack mismatch occurs
+        err_ln = _find_first_unbalanced_delimiter_line(code_body)
+        return False, err, err_ln
+
+    if sv == "ps1":
+        no_str = re.sub(r"""(?:#[^\n]*|'(?:''|[^'\n])*'|"(?:`.|[^"\n])*")""", "", code_body)
+        b_open, b_close = no_str.count("{"), no_str.count("}")
+        p_open, p_close = no_str.count("("), no_str.count(")")
+        k_open, k_close = no_str.count("["), no_str.count("]")
+        ok = (b_open == b_close) and (p_open == p_close) and (k_open == k_close)
+        if ok:
+            return True, "", None
+        return False, f"unbalanced PS1 delimiters ({{={b_open}/{b_close}, [={k_open}/{k_close}, (={p_open}/{p_close})", _find_first_unbalanced_delimiter_line(code_body)
+
+    if sv == "yaml":
+        # Lightweight structural sanity check for YAML: balanced quotes & Azure `${{ }}` expressions
+        for i, raw_ln in enumerate(code_body.split("\n"), start=1):
+            s = raw_ln.strip()
+            if not s or s.startswith("#"):
+                continue
+            if re.search(r"\$\{\{[^}]*$", s) or re.search(r"\$(?:\{[tfI1l]|↑↑)\s+", s):
+                return False, f"L{i}: malformed YAML expression", i
+            # Odd unescaped single quote on a `key: '...'` scalar
+            if re.match(r"^[A-Za-z0-9_.-]+\s*:\s*'", s) and s.count("'") % 2 == 1:
+                return False, f"L{i}: unclosed single-quoted YAML scalar", i
+        return True, "", None
+
+    return None, "", None
+
+
+def _find_first_unbalanced_delimiter_line(code_body: str) -> Optional[int]:
+    """Scans code lines tracking a delimiter stack to find the 1-based line of the first mismatch."""
+    stack: List[Tuple[str, int]] = []
+    match_open = {"}": "{", "]": "[", ")": "("}
+    in_block_comment = False
+    for idx, raw_ln in enumerate(code_body.split("\n"), start=1):
+        i = 0
+        n = len(raw_ln)
+        in_sq = False
+        in_dq = False
+        in_bt = False
+        while i < n:
+            ch = raw_ln[i]
+            nxt = raw_ln[i + 1] if i + 1 < n else ""
+            if in_block_comment:
+                if ch == "*" and nxt == "/":
+                    in_block_comment = False
+                    i += 2
+                    continue
+                i += 1
+                continue
+            if not (in_sq or in_dq or in_bt):
+                if ch == "/" and nxt == "/":
+                    break
+                if ch == "/" and nxt == "*":
+                    in_block_comment = True
+                    i += 2
+                    continue
+                if ch == "'":
+                    in_sq = True
+                elif ch == '"':
+                    in_dq = True
+                elif ch == "`":
+                    in_bt = True
+                elif ch in "{[(":
+                    stack.append((ch, idx))
+                elif ch in "}])":
+                    if not stack or stack[-1][0] != match_open[ch]:
+                        return idx
+                    stack.pop()
+            else:
+                if ch == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if in_sq and ch == "'":
+                    in_sq = False
+                elif in_dq and ch == '"':
+                    in_dq = False
+                elif in_bt and ch == "`":
+                    in_bt = False
+            i += 1
+    if stack:
+        return stack[-1][1]
+    return None
+
+
+def apply_filetype_tuning_rules(
+    lines_in: List[str],
+    line_nums: List[int],
+    cfg: FileTypeOcrTuningConfig,
+    *,
+    full_path: str = "",
+    ext: str = "",
+) -> Tuple[List[str], List[Dict[str, Any]]]:
+    """
+    Applies the declarative per-file-type deterministic OCR repair rules from `cfg`.
+    Returns `(repaired_lines, fixes_log)`.
+    """
+    lines_work = list(lines_in)
+    fixes: List[Dict[str, Any]] = []
+
+    def _set(idx: int, new_txt: str, rule_id: str) -> None:
+        if new_txt != lines_work[idx]:
+            fixes.append({
+                "line_number": line_nums[idx] if idx < len(line_nums) else idx + 1,
+                "rule_id": rule_id,
+                "before": lines_work[idx][:120],
+                "after": new_txt[:120],
+            })
+            lines_work[idx] = new_txt
+
+    # 1. `//` comment start OCR-corrupted as `I/` / `l/` / `1/` (TS, JS, JSONC, CSS/SCSS)
+    if cfg.repair_slash_comments:
+        for idx, txt in enumerate(lines_work):
+            m_cm = re.match(r"^(\s*)[Il1]/(\s+.*|)$", txt)
+            if m_cm:
+                _set(idx, f"{m_cm.group(1)}//{m_cm.group(2)}", "SLASH_COMMENT_I_FIX")
+
+    # 2. Structured JSON / JSONC repairs
+    if cfg.repair_json_values:
+        spaced_colons = sum(1 for s in lines_work if '": ' in s)
+        tight_colons = sum(1 for s in lines_work if re.search(r'":\S', s))
+        prefer_spaced = spaced_colons >= tight_colons
+
+        for idx, txt in enumerate(lines_work):
+            cur = txt
+            s_strip = cur.strip()
+            # Skip JSONC comment lines from JSON property rewrites
+            if s_strip.startswith("//"):
+                # Fix backtick apostrophe in JSONC comments (e.g. `isn`t` -> `isn't`)
+                cur_c = re.sub(r"\b([A-Za-z]+)`([A-Za-z]+)\b", r"\1'\2", cur)
+                if cur_c != cur:
+                    _set(idx, cur_c, "JSONC_COMMENT_APOSTROPHE")
+                continue
+
+            # Repair `"devDependencies": f` / `"key": (` / `"key": t` -> `"key": {` when next line starts `"key":`
+            nxt = next((lines_work[k].strip() for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
+            if re.search(r'"\s*:\s*[ft(]\s*$', cur) and (nxt.startswith('"') or nxt.startswith("}")):
+                cur2 = re.sub(r'("\s*:\s*)[ft(](\s*)$', r'\1{\2', cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_OPEN_BRACE_FROM_FT_PAREN")
+                    cur = cur2
+
+            # Fix VS Code / template variable `$ (word"` / `$(word)` -> `${word}` inside JSON strings
+            cur2 = re.sub(r'\$\s*\(([A-Za-z_][A-Za-z0-9_.-]*)(?:\)|(?=["/]))', r'${\1}', cur)
+            if cur2 != cur:
+                _set(idx, cur2, "JSON_TEMPLATE_BRACE")
+                cur = cur2
+
+            # Fix `"code": o.` / `"code": o,` / `"code": "o,",` / `"code": O,` -> `"code": 0,`
+            cur2 = re.sub(r'(:\s*)(?:[oO]\.|[oO](?=,|\s*$)|"[oO],")', lambda m: f"{m.group(1)}0," if (m.group(0).endswith((".", ',"')) or nxt.startswith('"')) else f"{m.group(1)}0", cur)
+            if cur2 != cur:
+                _set(idx, cur2, "JSON_ZERO_FROM_O")
+                cur = cur2
+
+            # Fix lowercase hex UUID containing capital `O` instead of `0` (e.g. `efcObf7b-...` -> `efc0bf7b-...`)
+            def _fix_uuid_o(m: re.Match) -> str:
+                raw_u = m.group(1)
+                if "O" in raw_u or "o" in raw_u:
+                    return f'"{raw_u.replace("O", "0").replace("o", "0")}"'
+                return m.group(0)
+            cur2 = _HEX_UUID_RE.sub(_fix_uuid_o, cur)
+            if cur2 != cur:
+                _set(idx, cur2, "JSON_UUID_ZERO")
+                cur = cur2
+
+            # Fix semver OR `11` -> `||` inside `"node": "^22.18.0 11 ^24.0.0 11 >=26.0.0"`
+            if any(op in cur for op in ("^", ">=", "<=", "~")) and " 11 " in cur:
+                cur2 = re.sub(r"(?<=\d)\s+11\s+(?=[\^~><=\d])", " || ", cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_SEMVER_OR_PIPES")
+                    cur = cur2
+
+            # Fix leading digit `1` before lowercase letters in JSON identifier keys (`"1ib":` -> `"lib":`, `"jet-1ogger":` -> `"jet-logger":`)
+            cur2 = re.sub(r'("(?:\w+-)?)(1)([a-z]{2,}")(\s*:)', r'\1l\3\4', cur)
+            if cur2 != cur:
+                _set(idx, cur2, "JSON_KEY_L_FROM_1")
+                cur = cur2
+
+            # Fix `\\` OCR-corrupted as `l1.` / `11.` / `\1.` inside regex strings (e.g. `.prettierrc.json` `importOrder`)
+            if '"^' in cur and (r"\1." in cur or "l1." in cur or "11." in cur):
+                cur2 = cur.replace("^l1.", "^\\\\.").replace("\\1.css$", "\\\\.css$").replace("+11.csss", "+\\\\.css$")
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_REGEX_ESCAPE")
+                    cur = cur2
+
+            # Fix state/code string ending with `\\"` where `V`+`"` was misread (e.g. `"stateAbbr": "W\\",` -> `"stateAbbr": "WV",` only when invalid escape)
+            if re.search(r'"[A-Z]\\[",]', cur) and "\\\\" not in cur:
+                # Single backslash right before closing quote or comma is ALWAYS invalid JSON!
+                pass  # Handled by closed-loop targeted re-OCR on source PNG!
+
+            if prefer_spaced:
+                cur2 = re.sub(r'("[^"\\]+"):(?=\S)', r'\1: ', cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_COLON_SPACE")
+                    cur = cur2
+
+            s_cur = cur.rstrip()
+            # Repair trailing `.` -> `,` on JSON value lines (`true.`, `120.`, `".`, `].`, `}.`) before next `"key"`
+            if nxt.startswith('"') and s_cur.endswith(".") and re.search(r'(?:[\]"}0-9]|true|false|null)\.$', s_cur):
+                _set(idx, s_cur[:-1] + ",", "JSON_PERIOD_TO_COMMA")
+                cur = lines_work[idx]
+                s_cur = cur.rstrip()
+            # Missing comma between sibling JSON properties when next non-empty line starts a new key `"`
+            if nxt.startswith('"') and s_cur.endswith('"') and not s_cur.endswith('",') and ":" in s_cur:
+                _set(idx, s_cur + ",", "JSON_MISSING_TRAILING_COMMA")
+
+    # 3. TypeScript / JavaScript specialist repairs
+    if cfg.repair_ts_js_syntax:
+        for idx, txt in enumerate(lines_work):
+            cur = txt
+            nxt = next((lines_work[k].strip() for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
+
+            # JSDoc `@param ↑type}` / `@param (type)` -> `@param {type}`
+            cur2 = re.sub(r"@(param|returns?|type|typedef)\s+[↑←(]([A-Za-z0-9_<>\[\]|.? ]+)[})]", r"@\1 {\2}", cur)
+            if cur2 != cur:
+                _set(idx, cur2, "TS_JSDOC_BRACE")
+                cur = cur2
+
+            # JSDoc mixed inline backtick `'ident\`` or `` `ident' `` -> `` `ident` ``
+            if cur.lstrip().startswith(("*", "/**")):
+                cur2 = re.sub(r"'([A-Za-z_][A-Za-z0-9_.-]*)`", r"`\1`", cur)
+                cur2 = re.sub(r"`([A-Za-z_][A-Za-z0-9_.-]*)'", r"`\1`", cur2)
+                if cur2 != cur:
+                    _set(idx, cur2, "TS_JSDOC_BACKTICK")
+                    cur = cur2
+                continue  # Don't apply code-statement delimiter rewrites inside JSDoc prose!
+
+            # `import ( ... } from` / `export type ( ... } from` -> `{ ... }`
+            cur2 = re.sub(r"^(\s*(?:import|export)(?:\s+type)?\s+)\(([^)]*\}\s*from\b)", r"\1{\2", cur)
+            if cur2 != cur:
+                _set(idx, cur2, "TS_IMPORT_EXPORT_BRACE")
+                cur = cur2
+
+            # Multi-line `import type t` / `import express, f` / `import t` / `export const X = (` -> `{`
+            if re.match(r"^\s*(?:import|export)\b.*(?:\s+[tf(]|,\s*[tf(])\s*$", cur) and (
+                nxt.startswith("type ") or re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*\s*,?$", nxt) or nxt.startswith("}")
+            ):
+                cur2 = re.sub(r"[tf(](\s*)$", r"{\1", cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "TS_MULTILINE_IMPORT_OPEN_BRACE")
+                    cur = cur2
+
+            # Generic object type param `<( key: Type }>` -> `<{ key: Type }>`
+            cur2 = re.sub(r"<\(\s*([^)]*?:[^)]*?)\s*\}>", r"<{ \1 }>", cur)
+            if cur2 != cur:
+                _set(idx, cur2, "TS_GENERIC_OBJ_BRACE")
+                cur = cur2
+
+            # Arrow function `async (req, res} => (` -> `async (req, res) => {`
+            cur2 = re.sub(r"\(([^()\{\}]+)\}\s*=>", r"(\1) =>", cur)
+            cur2 = re.sub(r"=>\s*\(\s*$", "=> {", cur2) if not nxt.startswith("(") and (nxt.startswith(("const ", "let ", "var ", "return ", "if ", "try ", "await ", "res.", "throw ")) or re.match(r"^[A-Za-z_$][A-Za-z0-9_$.]*\(", nxt)) else cur2
+            if cur2 != cur:
+                _set(idx, cur2, "TS_ARROW_DELIMS")
+                cur = cur2
+
+            # Method call parens closed by `}`: `status(HttpStatusCodes.OK}.json(x};` -> `status(HttpStatusCodes.OK).json(x);`
+            cur2 = re.sub(r"(\.[A-Za-z_$][A-Za-z0-9_$]*\([^(){}\n]+)\}(?=\.|;|:|\s*$)", r"\1)", cur)
+            # Also `Number(process.env.PORT},` -> `Number(process.env.PORT),`
+            cur2 = re.sub(r"(\b[A-Za-z_$][A-Za-z0-9_$]*\([^(){}\n]+)\}(?=[,.;:\s)])", r"\1)", cur2)
+            # Trailing `():` -> `();` on statement lines (e.g. `res.status(200).json(x):` / `app.use(express.json()):`)
+            if re.search(r"\)\s*:\s*$", cur2) and not re.match(r"^\s*(?:case\b|default\b|[A-Za-z_$][A-Za-z0-9_$]*\s*\([^)]*\)\s*:\s*$)", cur2):
+                if re.match(r"^\s*(?:await\s+)?[A-Za-z_$][A-Za-z0-9_$.]+\(", cur2):
+                    cur2 = re.sub(r":(\s*)$", r";\1", cur2)
+            if cur2 != cur:
+                _set(idx, cur2, "TS_CALL_CLOSE_PAREN_SEMI")
+                cur = cur2
+
+            # Object property `  key: 'val'.` -> `  key: 'val',` when next line is another property or `}`
+            if re.match(r"^\s*[A-Za-z_$][A-Za-z0-9_$]*\s*:\s*['\"][^'\"]+['\"]\.\s*$", cur) and (re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*\s*:", nxt) or nxt.startswith("}")):
+                cur2 = re.sub(r"\.(\s*)$", r",\1", cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "TS_PROP_PERIOD_TO_COMMA")
+                    cur = cur2
+
+            # Garbled opening single quote `°/v1';` -> `'/v1';`
+            cur2 = re.sub(r"(=\s*)°([^'\n]+')", r"\1'\2", cur)
+            if cur2 != cur:
+                _set(idx, cur2, "TS_DEGREE_TO_SQUOTE")
+                cur = cur2
+
+            # Template literal string `'...${...}...'` -> `` `...${...}...` ``
+            if "${" in cur and "'" in cur and "`" not in cur:
+                cur2 = re.sub(r"'([^']*\$\{[^']*)'", r"`\1`", cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "TS_TEMPLATE_BACKTICK")
+                    cur = cur2
+
+            # Inside backtick template strings, repair `$(expr}` -> `${expr}`
+            if "`" in cur and "$(" in cur:
+                cur2 = re.sub(r"\$\(([^`)\n]+)\}", r"${\1}", cur)
+                if cur2 != cur:
+                    _set(idx, cur2, "TS_TEMPLATE_EXPR_BRACE")
+                    cur = cur2
+
+            # Logical OR assignment `Il=` -> `||=` and triple equals `==-` -> `===`
+            cur2 = re.sub(r"\s+[Il]{2}=\s+", " ||= ", cur)
+            cur2 = re.sub(r"\s+==-\s+", " === ", cur2)
+            if cur2 != cur:
+                _set(idx, cur2, "TS_OPERATOR_OCR")
+                cur = cur2
+
+            # `return (` followed by `KEY: val` object property -> `return {`
+            if re.match(r"^(\s*)return\s*\(\s*$", cur) and re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*\s*:", nxt):
+                _set(idx, re.sub(r"\(\s*$", "{", cur), "TS_RETURN_OBJ_BRACE")
+                cur = lines_work[idx]
+
+            # Function/control block ending `) (` -> `) {`
+            if re.search(r"\b(?:function|if|for|while|switch|catch)\b.*\)\s*\(\s*$", cur):
+                _set(idx, re.sub(r"\(\s*$", "{", cur), "TS_BLOCK_OPEN_BRACE")
+                cur = lines_work[idx]
+
+            # Union type `string I number` -> `string | number`
+            cur2 = re.sub(
+                r"\b(string|number|boolean|null|undefined|unknown|any|never|void)\s+[Il]\s+(string|number|boolean|null|undefined|unknown|any|never|void)\b",
+                r"\1 | \2",
+                cur,
+            )
+            if cur2 != cur:
+                _set(idx, cur2, "TS_UNION_PIPE")
+                cur = cur2
+
+    # 4. YAML / Azure Pipelines specialist repairs
+    if cfg.repair_yaml_pipelines and ext in (".yml", ".yaml"):
+        even_indents = sum(1 for s in lines_work if s.strip() and (len(s) - len(s.lstrip(" "))) % 2 == 0)
+        if even_indents >= max(2, len(lines_work) // 2):
+            for idx, txt in enumerate(lines_work):
+                lead = len(txt) - len(txt.lstrip(" "))
+                if lead > 0 and lead % 2 == 1 and txt.lstrip().startswith("- "):
+                    _set(idx, (" " * (lead - 1)) + txt.lstrip(" "), "YAML_INDENT_GRID_SNAP")
+        for idx, txt in enumerate(lines_work):
+            cur = txt
+            cur2 = re.sub(r"^(\s*)\.\s+([A-Za-z_][A-Za-z0-9_-]*\s*:)", r"\1- \2", cur)
+            cur2 = re.sub(r"(\btask:\s*[A-Za-z0-9_.-]+@)O\b", r"\g<1>0", cur2)
+            cur2 = re.sub(
+                r"\$(?:\{[tfI1l]|↑↑|\[\[)\s+([A-Za-z0-9_.\s-]+?)\s+(?:[J\]}1l]{2}|[J\]}]\))",
+                lambda m: "${{ " + m.group(1).strip().replace(" ", "_") + " }}",
+                cur2,
+            )
+            cur2 = re.sub(r"(:\s*)'([^'\n]+)\*\s*$", r"\1'\2'", cur2)
+            if cur2 != cur:
+                _set(idx, cur2, "YAML_PIPELINE_SYNTAX")
+
+    # 5. PowerShell specialist repairs
+    if cfg.repair_powershell and ext in (".ps1", ".pwsh", ".psm1"):
+        joined_ps = "\n".join(lines_work)
+        if "param(" in joined_ps.lower() and joined_ps.count("(") == joined_ps.count(")") + 1:
+            in_param = False
+            for idx, txt in enumerate(lines_work):
+                s = txt.strip()
+                if s.lower().startswith("param("):
+                    in_param = True
+                    continue
+                if in_param and s in ("}", "]"):
+                    _set(idx, txt.replace(s, ")", 1), "PS1_PARAM_CLOSE_PAREN")
+                    break
+        declared_vars = sorted(
+            {m.group(1) for s in lines_work for m in re.finditer(r"\$([A-Za-z_][A-Za-z0-9_]{2,})\b", s)},
+            key=len,
+            reverse=True,
+        )
+        for idx, txt in enumerate(lines_work):
+            cur = txt
+            for vname in declared_vars:
+                cur = re.sub(rf'(?<=["\'\s=(])s({re.escape(vname)})(?=[/"\'\s),;]|$)', r"$\1", cur)
+            # Standard PowerShell cmdlet capitalization (e.g. `write-Host` -> `Write-Host`)
+            for low_cmd, canon_cmd in _PS1_KNOWN_CMDLETS.items():
+                cur = re.sub(rf"\b{re.escape(low_cmd)}\b", canon_cmd, cur, flags=re.IGNORECASE)
+            if cur != txt:
+                _set(idx, cur, "PS1_VAR_AND_CMDLET")
+
+    # 6. Ignore-dotfile specialist repairs
+    if cfg.repair_ignore_negation:
+        low_base = Path(full_path).name.lower()
+        if low_base in (".prettierignore", ".gitignore", ".dockerignore", ".eslintignore", ".npmignore"):
+            for idx, txt in enumerate(lines_work):
+                if re.match(r"^I[a-z0-9._*/-]+$", txt.strip()):
+                    _set(idx, "!" + txt.strip()[1:], "IGNORE_NEGATION_BANG")
+
+    return lines_work, fixes
+
+
+# =============================================================================
+# 4. SANDBOX / VFS / REPRODUCED-MD DIAGNOSTIC & CLOSED-LOOP TARGETED RE-OCR
+# =============================================================================
+
+def exact_lf_crlf_match(
+    expected: int,
+    actual_lf: int,
+    actual_crlf: int,
+    *,
+    allow_eof_newline: bool = True,
+) -> Tuple[bool, int, int, str]:
+    """
+    Matches `_map.md` byte/char counts across LF and CRLF line-ending conventions
+    (and optional trailing EOF newline `+1` for LF / `+2` for CRLF).
+    Returns `(matched, chosen_actual, signed_delta, eol_mode)`.
+    """
+    if expected <= 0:
+        return True, actual_lf, 0, "lf"
+    cands: List[Tuple[str, int]] = [("lf", actual_lf), ("crlf", actual_crlf)]
+    if allow_eof_newline:
+        cands.extend([("lf_eof", actual_lf + 1), ("crlf_eof", actual_crlf + 2)])
+    for mode, val in cands:
+        if val == expected:
+            return True, val, 0, mode
+    best_mode, best_val = min(cands, key=lambda kv: abs(kv[1] - expected))
+    return False, best_val, best_val - expected, best_mode
+
+
+def diagnose_file_mismatch_from_sandbox(
+    map_file: Dict[str, Any],
+    code_body: str,
+    body_pairs: List[Tuple[int, str]],
+    *,
+    line_diagnostics: Optional[Dict[int, Dict[str, Any]]] = None,
+    syntax_valid: Optional[bool] = None,
+    syntax_error: str = "",
+    syntax_error_line: Optional[int] = None,
+) -> Dict[str, Any]:
+    """
+    Uses recreated Sandbox / VFS / Reproduced-MD content + `_map.md` ground-truth attributes
+    + per-line monospace pixel width telemetry to quickly pinpoint WHICH lines & WHICH OCR
+    tuning classes caused a mismatch.
+    """
+    full_path = str(map_file.get("full_path") or map_file.get("normalized_path") or map_file.get("name") or "")
+    ext = str(map_file.get("file_type") or Path(full_path).suffix.lower() or "").lower()
+    cfg = get_ocr_tuning_for_file(full_path, ext)
+
+    exp_lines = int(map_file.get("expected_lines") or 0)
+    exp_bytes = int(map_file.get("expected_bytes") or 0)
+    got_lines = len(body_pairs)
+    got_lf = len(code_body.encode("utf-8"))
+    got_crlf = len(code_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+    b_ok, chosen_b, b_delta, eol_mode = exact_lf_crlf_match(exp_bytes, got_lf, got_crlf)
+
+    causes: List[str] = []
+    suspect_lines: List[Dict[str, Any]] = []
+    line_diag_map = line_diagnostics or {}
+
+    if exp_lines > 0 and got_lines != exp_lines:
+        causes.append(f"LINE_COUNT_DELTA({got_lines - exp_lines:+d})")
+    if not b_ok:
+        causes.append(f"BYTE_DELTA({b_delta:+d} vs {eol_mode})")
+    if syntax_valid is False:
+        causes.append(f"SYNTAX_INVALID({syntax_error[:80]})")
+
+    # Pinpoint suspect lines via: (a) syntax error line, (b) monospace char-width delta,
+    # (c) low OCR confidence, (d) known OCR corruption signatures.
+    for rel_idx, (ln, txt) in enumerate(body_pairs, start=1):
+        reasons: List[str] = []
+        ld = line_diag_map.get(ln) or {}
+        est_chars = ld.get("est_monospace_chars")
+        conf = float(ld.get("confidence", 1.0) or 1.0)
+        if syntax_error_line is not None and rel_idx == syntax_error_line:
+            reasons.append(f"syntax_error_line({syntax_error[:60]})")
+        if est_chars is not None and txt.strip():
+            delta_c = abs(float(est_chars) - len(txt.strip()))
+            if delta_c >= 0.75:
+                reasons.append(f"monospace_width_delta(est={est_chars:.1f},got={len(txt.strip())})")
+        if conf < 0.92 and txt.strip():
+            reasons.append(f"low_ocr_conf({conf:.2f})")
+        if re.search(r"[↑←→°]", txt) or (ext == ".json" and re.search(r':\s*[oOf]\b', txt)):
+            reasons.append("ocr_glyph_artifact")
+        if reasons:
+            suspect_lines.append({
+                "line_number": ln,
+                "rel_line": rel_idx,
+                "text": txt[:140],
+                "reasons": reasons,
+                "frame_id": ld.get("frame_id", ""),
+                "y_top": ld.get("y_top", 0),
+                "y_bottom": ld.get("y_bottom", 0),
+            })
+
+    suspect_lines.sort(key=lambda s: (-len(s["reasons"]), s["line_number"]))
+    return {
+        "file_number": int(map_file.get("file_number") or 0),
+        "path": full_path,
+        "file_type": ext,
+        "tuning_profile": cfg.profile_id,
+        "lines_matched": (exp_lines <= 0 or got_lines == exp_lines),
+        "bytes_matched": b_ok,
+        "chosen_bytes": chosen_b,
+        "signed_byte_delta": b_delta,
+        "eol_mode": eol_mode,
+        "syntax_valid": syntax_valid,
+        "syntax_error": syntax_error,
+        "causes": causes,
+        "suspect_lines": suspect_lines[: cfg.max_targeted_reocr_lines or 12],
+    }
+
+
+def run_closed_loop_targeted_reocr(
+    map_file: Dict[str, Any],
+    body_pairs: List[Tuple[int, str]],
+    line_diagnostics: Dict[int, Dict[str, Any]],
+    *,
+    frames_by_id: Optional[Dict[str, str]] = None,
+) -> Tuple[List[Tuple[int, str]], List[Dict[str, Any]]]:
+    """
+    Closed-loop `_map.md`-guided targeted re-OCR:
+    When a file still has a byte mismatch or syntax error after initial OCR + specialist pass,
+    re-scans ONLY the pinpointed suspect lines directly from their source PNGs across multiple
+    contrast modes (`sharp`, `raw`, `clahe`) and accepts a candidate ONLY when it strictly
+    improves syntax validity, monospace pixel-width alignment, or `_map.md` byte accuracy!
+    """
+    full_path = str(map_file.get("full_path") or map_file.get("normalized_path") or map_file.get("name") or "")
+    ext = str(map_file.get("file_type") or Path(full_path).suffix.lower() or "").lower()
+    cfg = get_ocr_tuning_for_file(full_path, ext)
+    if cfg.max_targeted_reocr_lines <= 0 or not body_pairs or not frames_by_id:
+        return body_pairs, []
+
+    code_body = "\n".join(t for _, t in body_pairs)
+    syn_ok, syn_err, syn_ln = validate_file_syntax_for_tuning(code_body, cfg, ext=ext)
+    exp_bytes = int(map_file.get("expected_bytes") or 0)
+    b_ok, _, cur_db, _ = exact_lf_crlf_match(
+        exp_bytes,
+        len(code_body.encode("utf-8")),
+        len(code_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+    )
+    if b_ok and syn_ok is not False:
+        return body_pairs, []
+
+    diag = diagnose_file_mismatch_from_sandbox(
+        map_file,
+        code_body,
+        body_pairs,
+        line_diagnostics=line_diagnostics,
+        syntax_valid=syn_ok,
+        syntax_error=syn_err,
+        syntax_error_line=syn_ln,
+    )
+    suspects = diag.get("suspect_lines") or []
+    if not suspects:
+        return body_pairs, []
+
+    try:
+        import cv2
+        import numpy as np
+        from ocr_engine import detect_editor_gutter_geometry, compute_editor_code_x_end, get_rapid_ocr
+        from services.part_fast_ocr_engine import (
+            _CODE_SMART_TO_ASCII,
+            _estimate_monospace_char_count,
+            _preprocess_dark_row_for_rec,
+            _restore_monospace_underscores,
+            _verify_backtick_vs_single_quote,
+            _verify_brace_vs_paren_in_segment,
+            _verify_exclamation_vs_I,
+            verify_code_segment_letter_case,
+        )
+    except Exception:
+        return body_pairs, []
+
+    ocr = get_rapid_ocr()
+    rec_fn = getattr(ocr, "text_recognizer", None) if ocr is not None else None
+    if rec_fn is None:
+        return body_pairs, []
+
+    # Cache decoded PNGs & geometry across suspect lines in this file
+    img_cache: Dict[str, Tuple[Any, Any, int, float, float]] = {}
+    pairs_work = list(body_pairs)
+    ln_to_idx = {ln: i for i, (ln, _) in enumerate(pairs_work)}
+    reocr_fixes: List[Dict[str, Any]] = []
+
+    for sus in suspects[: cfg.max_targeted_reocr_lines]:
+        ln = int(sus["line_number"])
+        fid = str(sus.get("frame_id") or "")
+        y1 = int(sus.get("y_top") or 0)
+        y2 = int(sus.get("y_bottom") or 0)
+        img_path_str = frames_by_id.get(fid, "")
+        if not img_path_str or y2 <= y1 + 6 or ln not in ln_to_idx:
+            continue
+
+        if img_path_str not in img_cache:
+            p_obj = Path(img_path_str)
+            if not p_obj.exists():
+                continue
+            img_bgr = cv2.imdecode(np.frombuffer(p_obj.read_bytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
+            if img_bgr is None or img_bgr.size == 0:
+                continue
+            h_i, w_i = img_bgr.shape[:2]
+            sc = (h_i / 1080.0) if h_i < 720 else 1.0
+            geom = detect_editor_gutter_geometry(img_bgr, sc, sc)
+            x_cs = int(geom["x_code_start"])
+            x_ce = compute_editor_code_x_end(w_i, x_cs, sc)
+            by1, by2 = max(0, int(round(294 * sc))), min(h_i, h_i - int(round(94 * sc)))
+            bg_bgr = np.median(img_bgr[by1:by2, x_cs:x_ce].reshape(-1, 3), axis=0)
+            img_cache[img_path_str] = (img_bgr, bg_bgr, x_cs, float(x_ce), 11.51 * sc)
+
+        if img_path_str not in img_cache:
+            continue
+        img_bgr, bg_bgr, x_cs, x_ce_f, cpitch = img_cache[img_path_str]
+        x_ce = int(x_ce_f)
+        idx_pos = ln_to_idx[ln]
+        cur_txt = pairs_work[idx_pos][1]
+        lead_ws = cur_txt[: len(cur_txt) - len(cur_txt.lstrip(" "))]
+
+        row_bgr = img_bgr[max(0, y1 - 1) : min(img_bgr.shape[0], y2 + 1), x_cs:x_ce]
+        if row_bgr.size == 0:
+            continue
+        row_diff = np.max(np.abs(row_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
+        xs = np.where((row_diff > 22).any(axis=0))[0]
+        if len(xs) < 4:
+            continue
+        rx1 = max(0, int(xs.min()) - 4)
+        rx2 = min(row_bgr.shape[1], int(xs.max()) + 6)
+        sub_bgr = row_bgr[:, rx1:rx2]
+        sub_diff = row_diff[:, rx1:rx2]
+        est_c = _estimate_monospace_char_count(sub_diff, cur_txt.strip(), char_pitch_x=cpitch)
+
+        # Build multi-contrast candidate crops
+        cand_crops = [
+            _preprocess_dark_row_for_rec(sub_bgr, bg_bgr, contrast_mode="sharp"),
+            _preprocess_dark_row_for_rec(sub_bgr, bg_bgr, contrast_mode="raw"),
+        ]
+        # CLAHE-boosted dark-mode crop (recovers faint low-contrast punctuation / quotes!)
+        gray_ch = np.max(np.abs(sub_bgr.astype(np.int16) - bg_bgr.reshape(1, 1, 3).astype(np.int16)), axis=2)
+        gray_u8 = np.clip(gray_ch.astype(np.float32) * 1.4, 0, 255).astype(np.uint8)
+        clahe_inv = 255 - cv2.createCLAHE(clipLimit=2.2, tileGridSize=(4, 4)).apply(gray_u8)
+        ch_h, ch_w = clahe_inv.shape[:2]
+        sc_48 = 48.0 / max(1, ch_h)
+        clahe_48 = cv2.resize(clahe_inv, (max(16, int(round(ch_w * sc_48))), 48), interpolation=cv2.INTER_CUBIC)
+        clahe_pad = cv2.copyMakeBorder(clahe_48, 0, 0, 12, 12, cv2.BORDER_CONSTANT, value=255)
+        cand_crops.append(cv2.cvtColor(clahe_pad, cv2.COLOR_GRAY2BGR))
+
+        raw_recs, _ = rec_fn(cand_crops)
+        if not raw_recs:
+            continue
+
+        # Score each candidate against current line: syntax improvement > byte delta improvement > width fit
+        cur_score = (
+            (100 if syn_ok is True else 0)
+            - abs(cur_db) * 2.0
+            - (abs(est_c - len(cur_txt.strip())) * 3.0 if est_c is not None else 0.0)
+        )
+        best_line = cur_txt
+        best_score = cur_score
+        best_syn_ok = syn_ok
+        best_db = cur_db
+
+        for r_item in raw_recs:
+            cand_s = str(r_item[0] or "").strip().translate(_CODE_SMART_TO_ASCII)
+            if not cand_s:
+                continue
+            cand_s = _restore_monospace_underscores(cand_s, sub_diff, char_pitch_x=cpitch)
+            if cfg.verify_letter_case:
+                cand_s = verify_code_segment_letter_case(cand_s, sub_diff, char_pitch_x=cpitch)
+            if cfg.verify_exclamation_vs_I:
+                cand_s = _verify_exclamation_vs_I(cand_s, sub_diff, char_pitch_x=cpitch)
+            if cfg.verify_backticks_vs_quotes:
+                cand_s = _verify_backtick_vs_single_quote(cand_s, sub_diff, char_pitch_x=cpitch)
+            if cfg.verify_delimiters_cc:
+                cand_s = _verify_brace_vs_paren_in_segment(cand_s, sub_diff, char_pitch_x=cpitch)
+            cand_full = lead_ws + cand_s
+            if cand_full == cur_txt:
+                continue
+
+            # Test with specialist rules applied on this file
+            test_lines = [t for _, t in pairs_work]
+            test_lines[idx_pos] = cand_full
+            test_lns_nums = [ln_k for ln_k, _ in pairs_work]
+            test_repaired, _ = apply_filetype_tuning_rules(test_lines, test_lns_nums, cfg, full_path=full_path, ext=ext)
+            test_body = "\n".join(test_repaired)
+            t_syn_ok, _, _ = validate_file_syntax_for_tuning(test_body, cfg, ext=ext)
+            _, _, t_db, _ = exact_lf_crlf_match(
+                exp_bytes,
+                len(test_body.encode("utf-8")),
+                len(test_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+            )
+            w_pen = abs(est_c - len(cand_s)) * 3.0 if est_c is not None else 0.0
+            c_score = (100 if t_syn_ok is True else 0) - abs(t_db) * 2.0 - w_pen
+            if c_score > best_score + 0.5:
+                best_score = c_score
+                best_line = test_repaired[idx_pos]
+                best_syn_ok = t_syn_ok
+                best_db = t_db
+
+        if best_line != cur_txt:
+            reocr_fixes.append({
+                "line_number": ln,
+                "rule_id": "CLOSED_LOOP_TARGETED_REOCR",
+                "before": cur_txt[:120],
+                "after": best_line[:120],
+                "byte_delta_before": cur_db,
+                "byte_delta_after": best_db,
+            })
+            pairs_work[idx_pos] = (ln, best_line)
+            syn_ok = best_syn_ok
+            cur_db = best_db
+            if cur_db == 0 and syn_ok is not False:
+                break
+
+    return pairs_work, reocr_fixes
+
+
+# =============================================================================
+# 5. FULL NESTED `_map.md` HIERARCHY SANITY CHECKER
+# =============================================================================
+
+def validate_nested_map_hierarchy(
+    *,
+    bundle_record: Dict[str, Any],
+    part_record: Dict[str, Any],
+    map_files: Sequence[Dict[str, Any]],
+    reproduced_markdown: str = "",
+    project_id: str = "",
+    raise_on_mismatch: bool = False,
+) -> Dict[str, Any]:
+    """
+    Sanity-checks EVERY attribute across the full nested `_map.md` JSON hierarchy:
+      1. **Project / Bundle level** (`totalParts`, `totalProjectFiles`, `totalSizeBytes`,
+         `totalPartFileBytes`, `totalLines`, `totalChars`)
+      2. **Part level** (`filesInPart`, `partSizeBytes`, `partFileBytes`, `partTotalLines`,
+         `partTotalChars`)
+      3. **Directory level** (`directoryStructure[].path` — file counts, lines, bytes, sandbox)
+      4. **File level** (`#`, `name`, `path`, `startLine`, `endLine`, `lines`, `bytes`, `chars`,
+         `markers_paired`, `sandbox_exists`, `syntax_valid`)
+      5. **Per-File-Type Accuracy Rollup** (`by_file_type`) + automated OCR tuning directives.
+
+    When `raise_on_mismatch=True` and ANY active (non-skipped) level has discrepancies,
+    throws `MapAttributeMismatchError` with full nested hierarchy & tuning diagnostics!
+    """
+    bid = str(bundle_record.get("bundle_id") or part_record.get("bundle_id") or "")
+    pno = int(part_record.get("part_index") or 1)
+
+    active_files = [
+        f for f in map_files
+        if str(f.get("swarm_status") or "").lower() != "skipped"
+    ]
+    skipped_files = [
+        f for f in map_files
+        if str(f.get("swarm_status") or "").lower() == "skipped"
+    ]
+
+    all_mismatches: List[Dict[str, Any]] = []
+    file_checks: List[Dict[str, Any]] = []
+    dir_agg: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {
+            "dir_path": "",
+            "expected_files": 0,
+            "verified_files": 0,
+            "accurate_files": 0,
+            "expected_lines": 0,
+            "actual_lines": 0,
+            "expected_bytes": 0,
+            "actual_bytes": 0,
+            "sandbox_exists": 0,
+            "mismatched_files": [],
+        }
+    )
+    by_ext: Dict[str, Dict[str, Any]] = defaultdict(
+        lambda: {
+            "file_type": "",
+            "tuning_profile": "",
+            "total": 0,
+            "accurate": 0,
+            "line_exact": 0,
+            "byte_exact": 0,
+            "syntax_valid": 0,
+            "syntax_invalid": 0,
+            "mismatched_paths": [],
+        }
+    )
+
+    sum_exp_lines = 0
+    sum_act_lines = 0
+    sum_exp_bytes = 0
+    sum_act_bytes = 0
+    sum_act_chars = 0
+
+    for mf in active_files:
+        fnum = int(mf.get("file_number") or 0)
+        fpath = str(mf.get("full_path") or mf.get("normalized_path") or mf.get("name") or "")
+        dpath = str(mf.get("dir_path") or (fpath.rsplit("/", 1)[0] if "/" in fpath else "")).strip()
+        ext = str(mf.get("file_type") or Path(fpath).suffix.lower() or Path(fpath).name.lower()).lower()
+        cfg = get_ocr_tuning_for_file(fpath, ext)
+
+        exp_sl = int(mf.get("start_line") or 0)
+        exp_el = int(mf.get("end_line") or 0)
+        exp_l = int(mf.get("expected_lines") or 0)
+        exp_b = int(mf.get("expected_bytes") or 0)
+        exp_c = int(mf.get("expected_chars") or 0)
+
+        act_sl = int(mf.get("ocr_start_line") or 0)
+        act_el = int(mf.get("ocr_end_line") or 0)
+        act_l = int(mf.get("ocr_lines") or 0)
+        act_b = int(mf.get("ocr_bytes") or 0)
+        act_c = int(mf.get("ocr_chars") or 0)
+        sbx_ok = bool(mf.get("sandbox_exists"))
+        sbx_l = int(mf.get("sandbox_lines") or 0)
+        sbx_b = int(mf.get("sandbox_bytes") or 0)
+        is_acc = bool(int(mf.get("map_accurate") or 0) == 1)
+        reasons = list(mf.get("mismatch_reasons") or [])
+        if isinstance(mf.get("mismatch_reasons_json"), str) and not reasons:
+            try:
+                reasons = json.loads(mf["mismatch_reasons_json"]) or []
+            except Exception:
+                reasons = []
+        attr_cmp = mf.get("attribute_comparison") or {}
+        if isinstance(mf.get("attribute_comparison_json"), str) and not attr_cmp:
+            try:
+                attr_cmp = json.loads(mf["attribute_comparison_json"]) or {}
+            except Exception:
+                attr_cmp = {}
+        syn_val = attr_cmp.get("syntax_valid", {}).get("actual") if isinstance(attr_cmp.get("syntax_valid"), dict) else None
+
+        sum_exp_lines += exp_l
+        sum_act_lines += act_l
+        sum_exp_bytes += exp_b
+        sum_act_bytes += act_b
+        sum_act_chars += act_c
+
+        line_exact = (exp_l <= 0) or (act_l == exp_l)
+        byte_exact = (exp_b <= 0) or (act_b == exp_b) or (sbx_b == exp_b)
+        file_ok = bool(is_acc and line_exact and byte_exact and syn_val is not False)
+
+        # File-level check entry
+        f_entry = {
+            "file_number": fnum,
+            "path": fpath,
+            "dir_path": dpath,
+            "file_type": ext,
+            "tuning_profile": cfg.profile_id,
+            "matched": file_ok,
+            "expected": {"startLine": exp_sl, "endLine": exp_el, "lines": exp_l, "bytes": exp_b, "chars": exp_c},
+            "actual": {"startLine": act_sl, "endLine": act_el, "lines": act_l, "bytes": act_b, "chars": act_c, "sandbox_exists": sbx_ok, "sandbox_lines": sbx_l, "sandbox_bytes": sbx_b},
+            "syntax_valid": syn_val,
+            "mismatch_reasons": reasons,
+        }
+        file_checks.append(f_entry)
+
+        # Directory rollup
+        da = dir_agg[dpath or "(root)"]
+        da["dir_path"] = dpath or "(root)"
+        da["expected_files"] += 1
+        if str(mf.get("swarm_status") or "") in ("verified", "matched", "mismatch", "partial"):
+            da["verified_files"] += 1
+        if file_ok:
+            da["accurate_files"] += 1
+        else:
+            da["mismatched_files"].append(fpath)
+        da["expected_lines"] += exp_l
+        da["actual_lines"] += act_l
+        da["expected_bytes"] += exp_b
+        da["actual_bytes"] += act_b
+        if sbx_ok:
+            da["sandbox_exists"] += 1
+
+        # Per-file-type rollup
+        et = by_ext[ext or "(none)"]
+        et["file_type"] = ext or "(none)"
+        et["tuning_profile"] = cfg.profile_id
+        et["total"] += 1
+        if file_ok:
+            et["accurate"] += 1
+        else:
+            et["mismatched_paths"].append(fpath)
+        if line_exact:
+            et["line_exact"] += 1
+        if byte_exact:
+            et["byte_exact"] += 1
+        if syn_val is True:
+            et["syntax_valid"] += 1
+        elif syn_val is False:
+            et["syntax_invalid"] += 1
+
+        if not file_ok:
+            all_mismatches.append({
+                "level": "file",
+                "file_number": fnum,
+                "path": fpath,
+                "file_type": ext,
+                "tuning_profile": cfg.profile_id,
+                "expected_lines": exp_l,
+                "actual_lines": act_l,
+                "expected_bytes": exp_b,
+                "actual_bytes": act_b,
+                "delta_bytes": act_b - exp_b,
+                "reasons": reasons or [f"lines={act_l}/{exp_l}, bytes={act_b}/{exp_b}, syntax_valid={syn_val}"],
+            })
+
+    # Directory-level checks
+    directory_checks: List[Dict[str, Any]] = []
+    for dpath, da in sorted(dir_agg.items()):
+        dir_ok = (
+            da["accurate_files"] == da["expected_files"]
+            and da["actual_lines"] == da["expected_lines"]
+            and da["actual_bytes"] == da["expected_bytes"]
+        )
+        da["matched"] = dir_ok
+        directory_checks.append(da)
+        if not dir_ok:
+            all_mismatches.append({
+                "level": "directory",
+                "dir_path": dpath,
+                "expected_files": da["expected_files"],
+                "accurate_files": da["accurate_files"],
+                "expected_lines": da["expected_lines"],
+                "actual_lines": da["actual_lines"],
+                "expected_bytes": da["expected_bytes"],
+                "actual_bytes": da["actual_bytes"],
+                "reasons": [f"dir '{dpath}': {da['accurate_files']}/{da['expected_files']} accurate, lines={da['actual_lines']}/{da['expected_lines']}, bytes={da['actual_bytes']}/{da['expected_bytes']}"],
+            })
+
+    # Part-level checks (adjusting for intentionally skipped files if any)
+    skipped_lines = sum(int(f.get("expected_lines") or 0) for f in skipped_files)
+    skipped_bytes = sum(int(f.get("expected_bytes") or 0) for f in skipped_files)
+    decl_part_files = int(part_record.get("files_in_part") or len(map_files) or 0)
+    decl_part_lines = max(0, int(part_record.get("part_total_lines") or sum_exp_lines) - skipped_lines)
+    decl_part_bytes = max(0, int(part_record.get("part_size_bytes") or sum_exp_bytes) - skipped_bytes)
+    decl_part_chars = max(0, int(part_record.get("part_total_chars") or 0) - skipped_bytes)
+    decl_part_file_bytes = int(part_record.get("part_file_bytes") or 0)
+
+    part_checks: Dict[str, Dict[str, Any]] = {}
+    def _chk(bucket: Dict[str, Dict[str, Any]], level: str, key: str, exp_v: int, act_v: int, tol: int = 0) -> None:
+        if exp_v <= 0:
+            return
+        delta = act_v - exp_v
+        ok = abs(delta) <= tol
+        bucket[key] = {"expected": exp_v, "actual": act_v, "delta": delta, "matched": ok}
+        if not ok:
+            all_mismatches.append({
+                "level": level,
+                "attribute": key,
+                "expected": exp_v,
+                "actual": act_v,
+                "delta": delta,
+                "reasons": [f"{level}.{key}: _map.md={exp_v:,} vs actual={act_v:,} (delta={delta:+,})"],
+            })
+
+    _chk(part_checks, "part", "filesInPart", max(0, decl_part_files - len(skipped_files)), len(active_files))
+    _chk(part_checks, "part", "partTotalLines", decl_part_lines, sum_act_lines)
+    _chk(part_checks, "part", "partSizeBytes", decl_part_bytes, sum_act_bytes)
+    if decl_part_chars > 0 and sum_act_chars > 0:
+        # Allow tiny multi-byte UTF-8 delta (e.g. `totalSizeBytes - totalChars` in `_map.md` itself)
+        utf8_gap = abs(int(part_record.get("part_size_bytes") or decl_part_chars) - int(part_record.get("part_total_chars") or decl_part_chars))
+        _chk(part_checks, "part", "partTotalChars", decl_part_chars, sum_act_chars, tol=utf8_gap)
+    if decl_part_file_bytes > 0 and reproduced_markdown:
+        md_lf = len(reproduced_markdown.encode("utf-8"))
+        md_crlf = len(reproduced_markdown.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+        md_ok, chosen_md_b, md_d, _ = exact_lf_crlf_match(decl_part_file_bytes, md_lf, md_crlf)
+        part_checks["partFileBytes"] = {"expected": decl_part_file_bytes, "actual": chosen_md_b, "delta": md_d, "matched": md_ok}
+        if not md_ok:
+            all_mismatches.append({
+                "level": "part",
+                "attribute": "partFileBytes",
+                "expected": decl_part_file_bytes,
+                "actual": chosen_md_b,
+                "delta": md_d,
+                "reasons": [f"part.partFileBytes: _map.md={decl_part_file_bytes:,} vs reproduced_md={chosen_md_b:,} (delta={md_d:+,})"],
+            })
+
+    # Project / Bundle-level checks (for single-part or aggregated bundle)
+    project_checks: Dict[str, Dict[str, Any]] = {}
+    decl_b_parts = int(bundle_record.get("total_parts") or 1)
+    if decl_b_parts <= 1:
+        _chk(project_checks, "project", "totalProjectFiles", max(0, int(bundle_record.get("total_project_files") or len(map_files)) - len(skipped_files)), len(active_files))
+        _chk(project_checks, "project", "totalLines", max(0, int(bundle_record.get("total_lines") or sum_exp_lines) - skipped_lines), sum_act_lines)
+        _chk(project_checks, "project", "totalSizeBytes", max(0, int(bundle_record.get("total_size_bytes") or sum_exp_bytes) - skipped_bytes), sum_act_bytes)
+        if int(bundle_record.get("total_chars") or 0) > 0 and sum_act_chars > 0:
+            utf8_b_gap = abs(int(bundle_record.get("total_size_bytes") or 0) - int(bundle_record.get("total_chars") or 0))
+            _chk(project_checks, "project", "totalChars", max(0, int(bundle_record.get("total_chars") or 0) - skipped_bytes), sum_act_chars, tol=utf8_b_gap)
+
+    # Synthesize per-file-type OCR tuning recommendations from any failures
+    tuning_recs: List[Dict[str, Any]] = []
+    by_ext_final: Dict[str, Dict[str, Any]] = {}
+    for ext_k, et in sorted(by_ext.items()):
+        pct = round(100.0 * et["accurate"] / max(1, et["total"]), 1)
+        et["accuracy_pct"] = pct
+        by_ext_final[ext_k] = et
+        if et["accurate"] < et["total"]:
+            tuning_recs.append({
+                "file_type": ext_k,
+                "tuning_profile": et["tuning_profile"],
+                "accuracy_pct": pct,
+                "mismatched_count": et["total"] - et["accurate"],
+                "syntax_invalid_count": et["syntax_invalid"],
+                "sample_paths": et["mismatched_paths"][:5],
+                "action": f"Tune '{et['tuning_profile']}' pixel/specialist rules for {ext_k} and re-run closed-loop targeted OCR.",
+            })
+
+    passed = len(all_mismatches) == 0 and len(active_files) > 0
+    files_acc_cnt = sum(1 for fc in file_checks if fc["matched"])
+    report: Dict[str, Any] = {
+        "passed": passed,
+        "bundle_id": bid,
+        "part_index": pno,
+        "project_id": project_id,
+        "active_files_count": len(active_files),
+        "skipped_files_count": len(skipped_files),
+        "files_accurate_count": files_acc_cnt,
+        "accuracy_pct": round(100.0 * files_acc_cnt / max(1, len(active_files)), 1) if active_files else 0.0,
+        "project_checks": project_checks,
+        "part_checks": part_checks,
+        "directory_checks": directory_checks,
+        "file_checks": file_checks,
+        "by_file_type": by_ext_final,
+        "mismatch_count": len(all_mismatches),
+        "mismatches": all_mismatches,
+        "tuning_recommendations": tuning_recs,
+    }
+
+    if raise_on_mismatch and not passed:
+        top_reasons = "; ".join(
+            (m.get("reasons") or [""])[0]
+            for m in all_mismatches[:6]
+        )
+        msg = (
+            f"_map.md nested hierarchy sanity check FAILED for bundle='{bid}' part={pno} "
+            f"({files_acc_cnt}/{len(active_files)} files accurate, {len(all_mismatches)} mismatch(es)): {top_reasons}"
+        )
+        raise MapAttributeMismatchError(
+            msg,
+            scope="project" if project_checks else "part",
+            project_id=project_id,
+            bundle_id=bid,
+            part_index=pno,
+            mismatches=all_mismatches,
+            hierarchy_report=report,
+            by_file_type=by_ext_final,
+            tuning_recommendations=tuning_recs,
+        )
+
+    return report

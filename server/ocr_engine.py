@@ -1000,7 +1000,13 @@ def detect_editor_gutter_geometry(
         if found_gr > 0:
             nz_ach = [x for x in range(left_margin, found_gr + 1) if col_achrom[x] >= 2]
             gutter_left = nz_ach[0] if nz_ach else max(left_margin, int(round(30 * scale_x)))
-            code_left_x = sep_end if sep_end > found_gr + 5 else (found_gr + int(round(14 * scale_x)))
+            # True column-0 is ALWAYS ~14px to the right of the right-aligned gutter column (`found_gr`).
+            # When ALL visible lines on a page are indented (e.g. inside nested JSON/TS/YAML blocks),
+            # `sep_end` marches past column 0 into leading spaces (e.g. x=123 or x=147 instead of x=98),
+            # which would strip 2–4 spaces from every line on the frame! Clamp `code_left_x` to true col 0.
+            canonical_col0_x = found_gr + int(round(14 * scale_x))
+            raw_code_left_x = sep_end if sep_end > found_gr + 5 else canonical_col0_x
+            code_left_x = canonical_col0_x if raw_code_left_x > (found_gr + int(round(18 * scale_x))) else raw_code_left_x
             x_code_start = min(code_left_x - int(round(4 * scale_x)), found_gr + int(round(6 * scale_x)))
             x_code_start = max(found_gr + int(round(4 * scale_x)), x_code_start)
             gx_ink_x1 = max(left_margin, gutter_left - int(round(4 * scale_x)))
@@ -1012,6 +1018,7 @@ def detect_editor_gutter_geometry(
                 "gutter_left": int(gutter_left),
                 "gutter_right": int(found_gr),
                 "code_left_x": int(code_left_x),
+                "raw_first_code_x": int(raw_code_left_x),
                 "x_code_start": int(x_code_start),
                 "x_code_end": int(compute_editor_code_x_end(w, int(x_code_start), scale_x)),
                 "gx_ink_x1": int(gx_ink_x1),

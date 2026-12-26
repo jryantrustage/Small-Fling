@@ -27,17 +27,9 @@ from services.session_manager import get_current_session_id
 
 
 def _exact_lf_crlf_match(expected: int, actual_lf: int, actual_crlf: int) -> Tuple[bool, int, int]:
-    if expected <= 0:
-        return True, actual_lf, 0
-    if actual_lf == expected:
-        return True, actual_lf, 0
-    if actual_crlf == expected:
-        return True, actual_crlf, 0
-    d_lf = actual_lf - expected
-    d_crlf = actual_crlf - expected
-    if abs(d_crlf) < abs(d_lf):
-        return False, actual_crlf, d_crlf
-    return False, actual_lf, d_lf
+    from services.file_type_ocr_tuner import exact_lf_crlf_match
+    ok, chosen, delta, _ = exact_lf_crlf_match(expected, actual_lf, actual_crlf)
+    return ok, chosen, delta
 
 
 def persist_bundle_map_to_session_db(
@@ -233,6 +225,7 @@ def evaluate_map_json_accuracy_vs_ocr(
     reproduced_markdown: Optional[str] = None,
     project: Optional[Dict[str, Any]] = None,
     session_id: Optional[str] = None,
+    raise_on_mismatch: bool = False,
 ) -> Dict[str, Any]:
     """
     Computes the authoritative Part-level and Bundle-level accuracy comparison determining
@@ -439,6 +432,17 @@ def evaluate_map_json_accuracy_vs_ocr(
             session_id=sid,
         )
 
+    # Full 4-level nested `_map.md` hierarchy sanity check (Project -> Part -> Directory -> File -> FileType)
+    from services.file_type_ocr_tuner import validate_nested_map_hierarchy
+    hierarchy_report = validate_nested_map_hierarchy(
+        bundle_record=bundle_rec,
+        part_record=part_row,
+        map_files=map_files,
+        reproduced_markdown=md_text,
+        project_id=project_id,
+        raise_on_mismatch=raise_on_mismatch,
+    )
+
     return {
         "status": "success",
         "session_id": sid,
@@ -446,5 +450,8 @@ def evaluate_map_json_accuracy_vs_ocr(
         "part_index": pno,
         "part_accuracy": part_summary,
         "bundle_accuracy": bundle_summary,
+        "hierarchy_validation": hierarchy_report,
+        "by_file_type": hierarchy_report.get("by_file_type"),
+        "tuning_recommendations": hierarchy_report.get("tuning_recommendations"),
         "files": map_files,
     }

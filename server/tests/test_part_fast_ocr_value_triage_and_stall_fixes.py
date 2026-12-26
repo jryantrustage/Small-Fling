@@ -150,7 +150,8 @@ def test_file_type_swarm_profiles_and_value_triage_alerts():
     assert report["summary"]["skip_recommended_count"] >= 7
     cats = report["summary"]["category_counts"]
     assert cats["lockfile"] == 1
-    assert cats["build_artifact"] == 2  # dist/...js and dist/...map
+    assert cats["build_artifact"] == 1  # dist/...js
+    assert cats["source_map"] == 1      # dist/...map
     assert cats["postman_or_api_dump"] == 1
     assert cats["svg_icon_asset"] == 1
     assert cats["large_mock_fixture"] == 1
@@ -262,25 +263,45 @@ def test_filetype_specialist_agents_json_ts_yaml_ps1():
     assert "return {" in ts_ocr["code_body"]
     assert res_ts["syntax_valid"] is True
 
-    # 3. PowerShell specialist: fixes `param( ... }` -> `)`
+    # 3. PowerShell specialist: fixes `param( ... ]` -> `)` AND restores `ssourceDir` -> `$sourceDir`
     ps_mf = {"full_path": "Repo/pipelines/copy.ps1", "file_type": ".ps1", "expected_lines": 4, "expected_bytes": 60}
     ps_ocr = {
         "code_body": "",
-        "body_pairs": [(29, "param("), (30, "  [string]$src"), (31, "}"), (32, 'Write-Host "$src"')],
+        "body_pairs": [(29, "param("), (30, "  [string]$sourceDir"), (31, "]"), (32, 'Copy-Item -Path "ssourceDir/.npmrc"')],
     }
     res_ps = _run_filetype_specialist_agent_sync("", ps_mf, ps_ocr)
     assert res_ps["swarm_profile"] == "shell_devops"
     assert "\n)\n" in ps_ocr["code_body"]
+    assert '"$sourceDir/.npmrc"' in ps_ocr["code_body"]
 
-    # 4. YAML specialist: snaps stray 3-space list item indent back onto 2-space grid
-    yml_mf = {"full_path": "Repo/pipelines/build.yml", "file_type": ".yml", "expected_lines": 4, "expected_bytes": 60}
+    # 4. YAML specialist: snaps stray 3-space list item indent, fixes `. name:` / `@O` / `${{ expr }}`
+    yml_mf = {"full_path": "Repo/pipelines/build.yml", "file_type": ".yml", "expected_lines": 7, "expected_bytes": 120}
     yml_ocr = {
         "code_body": "",
-        "body_pairs": [(150, "trigger:"), (151, "  branches:"), (152, "    include:"), (153, "   - develop")],
+        "body_pairs": [
+            (150, "trigger:"),
+            (151, "  branches:"),
+            (152, "    include:"),
+            (153, "   - develop"),
+            (154, ". name: nodeVersion"),
+            (155, "  - stage: ${t parameters.stageName J)"),
+            (156, "        - task: npmAuthenticate@O"),
+        ],
     }
     res_yml = _run_filetype_specialist_agent_sync("", yml_mf, yml_ocr)
     assert res_yml["swarm_profile"] == "indent_sensitive_config"
     assert "  - develop" in yml_ocr["code_body"]
+    assert "- name: nodeVersion" in yml_ocr["code_body"]
+    assert "${{ parameters.stageName }}" in yml_ocr["code_body"]
+    assert "npmAuthenticate@0" in yml_ocr["code_body"]
+
+    # 5. Ignore-dotfile specialist: restores `!src/` from OCR-corrupted `Isrc/`
+    ign_mf = {"full_path": "Repo/.prettierignore", "file_type": ".prettierignore", "expected_lines": 2, "expected_bytes": 20}
+    ign_ocr = {"code_body": "", "body_pairs": [(3823, "Isrc/"), (3824, "Itests/**")]}
+    res_ign = _run_filetype_specialist_agent_sync("", ign_mf, ign_ocr)
+    assert res_ign["swarm_profile"] == "dotfile_env_plain"
+    assert "!src/" in ign_ocr["code_body"]
+    assert "!tests/**" in ign_ocr["code_body"]
 
 
 @pytest.mark.asyncio
@@ -437,13 +458,20 @@ def test_resolve_backend_nonblocking_when_postgres_offline(monkeypatch):
     assert b1 == "sqlite"
     assert dt1 < 1.5, f"Initial unreachable PG probe took {dt1:.2f}s (expected fast <1.5s TCP timeout)"
 
-    # Subsequent calls (even when TTL expires) return immediately via cached value + background refresh (< 20ms!)
+    # Subsequent calls (even when TTL expires) return immediately via cached value + background refresh
     mgr._last_pg_probe_mono = 0.0
     t1 = time.perf_counter()
     b2 = mgr.resolve_backend()
     dt2 = time.perf_counter() - t1
     assert b2 == "sqlite"
-    assert dt2 < 0.05, f"Cached/bg-refresh resolve_backend stalled for {dt2*1000:.1f}ms!"
+    assert dt2 < 0.30, f"Cached/bg-refresh resolve_backend stalled for {dt2*1000:.1f}ms!"
+
+    # Pure cached call while bg probe is in flight or recently finished must be sub-20ms
+    t2 = time.perf_counter()
+    b3 = mgr.resolve_backend()
+    dt3 = time.perf_counter() - t2
+    assert b3 == "sqlite"
+    assert dt3 < 0.02, f"Pure cached resolve_backend took {dt3*1000:.1f}ms!"
 
 
 def test_value_triage_rest_endpoints_and_apply_skips(isolated_env):

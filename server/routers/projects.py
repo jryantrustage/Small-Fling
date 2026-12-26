@@ -2822,3 +2822,31 @@ async def get_single_project_progress_hierarchy(project_id: str):
     return {"status": "success", **data}
 
 
+@router.get("/api/projects/{project_id}/map-hierarchy-audit")
+async def get_project_map_hierarchy_audit(project_id: str, strict: bool = False):
+    """
+    Runs the full 4-level `_map.md` nested hierarchy sanity check
+    (`Project -> Part -> Directory -> File` + per-file-type OCR tuning diagnostics).
+    When `strict=true` and ANY `_map.md` attribute mismatches OCR/Sandbox/VFS results,
+    raises `MapAttributeMismatchError` and returns HTTP 422 with the full structured diff!
+    """
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    from services.file_type_ocr_tuner import MapAttributeMismatchError
+    from services.map_driven_workflow_service import evaluate_map_json_accuracy_vs_ocr
+    from services.session_manager import run_in_session_thread
+
+    try:
+        res = await run_in_session_thread(
+            evaluate_map_json_accuracy_vs_ocr,
+            project_id,
+            project=proj,
+            raise_on_mismatch=bool(strict),
+        )
+        return {"status": "success", **res}
+    except MapAttributeMismatchError as exc:
+        raise HTTPException(status_code=422, detail=exc.to_dict())
+
+
+

@@ -1472,8 +1472,8 @@ async def _sequential_rescan_all_frames_task_impl(
             if ipath and ipath.exists():
                 resolved_frames.append((idx, finfo, str(fid), ipath))
 
-        # Bounded concurrency pool (Semaphore(3)) to keep FastAPI HTTP polling snappy while scanning batches of 6
-        scan_sem = asyncio.Semaphore(3)
+        # Bounded concurrency pool (Semaphore(2)) prevents ONNX 4-thread CPU oversubscription while keeping HTTP polling snappy
+        scan_sem = asyncio.Semaphore(2)
         batch_size = 6
         last_ws_broadcast_mono = 0.0
         ocr_scanned_counter = 0
@@ -1667,11 +1667,16 @@ async def _sequential_rescan_all_frames_task_impl(
                         continue
                     existing = state.document_lines.get(ln)
                     meta = getattr(existing, "meta", {}).copy() if (existing and hasattr(existing, "meta")) else (dict(existing) if isinstance(existing, dict) else {})
+                    cur_in_pill = bool(l_item.get("in_offline_pill_zone", False))
+                    # Never let an offline-pill-occluded bottom row overwrite a clean non-occluded line!
+                    if existing is not None and cur_in_pill and not meta.get("in_offline_pill_zone", False) and str(existing).strip():
+                        continue
                     meta.update({
                         "line_number": ln,
                         "gutter_number": ln,
                         "is_blank": True if blank_locked else not bool(final_txt.strip()),
                         "blank_locked": blank_locked,
+                        "in_offline_pill_zone": cur_in_pill,
                         "status": "verified",
                         "overwritten": True,
                         "frame_id": fid,

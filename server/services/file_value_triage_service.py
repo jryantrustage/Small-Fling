@@ -328,8 +328,8 @@ def assess_file_reproduction_value(
         recommended_action = "skip_recommended"
         reasons.append(f"Compiled/build artifact under '{hit_dir}/' ({exp_bytes:,}B, {exp_lines:,}L) — derived from source.")
 
-    # 5. Minified / hashed bundles (`*.min.js`, `index-Cu6Gfhzl.js`, or extreme single-line wall)
-    elif _MINIFIED_NAME_RE.search(name_low) or _HASHED_BUNDLE_NAME_RE.match(name_low) or (avg_cpl >= 240.0 and exp_bytes >= 3000):
+    # 5. Minified / hashed bundles (`*.min.js`, `index-Cu6Gfhzl.js`, or extreme single-line wall; SVGs handled in #9)
+    elif _MINIFIED_NAME_RE.search(name_low) or _HASHED_BUNDLE_NAME_RE.match(name_low) or (ext != ".svg" and avg_cpl >= 240.0 and exp_bytes >= 3000):
         value_tier = "low_value"
         alert_category = "minified_bundle"
         severity = "high"
