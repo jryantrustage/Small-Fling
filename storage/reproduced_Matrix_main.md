@@ -1,1016 +1,2956 @@
-contracts/compilability-token-slicer.md'
 
-<!-- CODESCAN_FILE_START path="prompts/copilot sandbox dixui insuranceapp trace and compilableapi contracts/compilability-token-slicer.md" type=".md" size="15616" lines="130" chars="15608" startLine="3" endLine="136" -->
-、、markdown
-# Enable File Table & AsT Validation DAG Selected Dependencies in Compilable Context Tokenslicer with Automatic Stitched API Contracts
-
-Implement end-to-end selection handoff and automatic API contract stitching between the **FileTable ('ScanTable')**, the **Pre-Export AST Validation & Cleanup DAG('AstValidationDagPipeline')**, and the **Compilable Context Token slicer('ContextTokenslicerModal' / ‘CrossStackContractCanvas')** in this codebase.
-
----
-
-## Problem Statement & Current Gaps
-
-1. **Missing Selection Handoff on Quick Launch ('src/components/AstValidationDagPipeline.tsx')**:
-- Clicking '[data-testid="dag-open-slicer-btn"j' ('title="open Compilable Context Tokenslicer (Ts/Node)"') currently only calls 'store.setIsContextslicerModalopen(true)'.
-- It does *not* pass the File Table's checked files ('store.selectedFileIds'), pinned seeds('store.pinnedFileIds'), or the AsT Validation DAG's auto-selected dependencies('store.autoSelectedDependencyIds' /‘store.astValidationResult.autoSelectedFileIds'/'finalFileIds').
-
-2. ***"clear Orange Flags (Keep Checked)"* State Edge Case ('src/components/ScanTable.tsx' &'src/store/useAppstore.tsx')**:
-- In 'ScanTable.tsx', clicking **clear Orange Flags (Keep Checked)** invokes'store.clearDependencyFlags(false)', which clears 'store.autoSelectedDependencyIds' to an empty'Set' while keeping all user-checked seeds and DAG-selected dependencies checked in'store.selectedFileIds' (e.g., '77 / 436 checked') and retaining ‘store.astValidationResult'('originalFileIds','finalFileIds‘,‘autoSelectedFileIds').
-- Opening the Compilable Context Token slicer must check/seed the selected dependencies**both** while orange flags are active **and** after orange flags have been cleared with **KeepChecked**.
-
-3. **Non-Relative Intra-Project Module Resolution Gap in Pre-Export AsT DAG('server/verifier.ts')**:
-- ‘cleanAndValidateAstSelection' and 'verifyCompilationIntegrity' in ‘server/verifier.ts'currently only resolve relative imports ('dep.specifier.startswith('.')').
-- Projects using 'tsconfig.json' 'baseurl'/'paths' aliases or 'src/'-rooted imports (such as'api/InsuranceAppService' or ‘contexts/InsuranceAppContext' in ‘DIxuI', which'buildworkspaceModuleResolver' in 'server/slicer/adapters/tsNodeAdapter.ts' already resolves)fail to auto-select those service/API client dependency files during the AsT Validation DAG run,omitting outbound API call symbols from the DAG dependency set.
-
-4. **Unchecked Symbols & Undetermined Stitched API Contracts on Slicer Open('src/components/ContextTokenslicerModal.tsx')**:
-- On open,'ContextTokenslicerModal' indexes all ‘'store.files' with ‘selectedSeedIds = []j'(nothing checked in 'CrossstackContractCanvas') and leaves ‘result = null'.
-- Neither intra-workspace API contracts nor cross-project sibling bundles/scans (e.g..consumer ‘scans/DevCode/DIxuI_impact.xml' paired with producer'markdowns/DevCode/InsuranceApp_impact_map.md' or ‘scans/DevCode/InsuranceApp_impact.xml') areautomatically correlated and sliced to determine 'stitchedContracts' ('result.plan.stitchedContracts','stitchedContractFlows', Bézier contract splines, and'BackendPathway'hops).
-
----
-
-## Implementation Requirements
-
-### Phase 1: Align Intra-Project Module Resolution in 'server/verifier.ts'
-
-1. Update ‘cleanAndValidateAstSelection' and ‘verifyCompilationIntegrity' in'server/verifier.ts' so module resolution supports:
-- Relative specifiers ('./*','../*'), including TypeScript EsM '.js'/'.jsx'/'.mjs'/'.cjs' to'.ts'/'.tsx'/'.d.ts' remapping.
-- Project-scoped 'tsconfig.json' / 'tsconfig.*.json''compileroptions.baseurl' and'compileroptions.paths' wildcard rules (matching the containing file's project root, strippingJSON comments safely).
-- Same-project 'src/'-rooted non-relative specifiers (e.g., 'api/InsuranceAppService' ->'<project>/src/api/InsuranceAppService.ts') when the specifier does not match an external'node_modules' package in ‘package.json'‘dependencies' /‘devDependencies' /‘peerDependencies'and resolves to an existing file in 'allFiles'.
-2. Ensure any resolved intra-project module (including API facade/service files, hooks,contexts, and DTo types) is added to 'autoSelectedFiles' ('autoSelectedFileIds') and traversedtransitively when 'autoSelectNecessary' is enabled.
-
----
-
-### Phase 2: Store Launch Context & Selection Provenance ('src/types/index.ts' &'src/store/useAppstore.tsx')
-
-1. Add a typed 'slicerSelectionlaunchContext' interface in 'src/types/index.ts':
-      ts
-   export interface slicerSelectionLaunchContext {
-     launchId: number;
-     source: 'dag_quick_launch' | 'table_selection' | 'menu' 」 'tour';
-     checkedFileIds: string[l;
-     explicitSeedFileIds: string[l;
-     autoDependencyFileIds: string[l;
-     checkedNormalizedPaths: string[l;
-     explicitSeedNormalizedPaths: string[l;
-     autoDependencyNormalizedPaths: string[l;
-     autoDetermineContracts: boolean;
-     scopeFilesToSelection?: boolean;
-   }
-   ```
-2. In 'src/store/useAppstore.tsx':
-- Add ‘slicerLaunchContext: SlicerSelectionLaunchContext | null' to ‘AppState' (default'null') and expose 'openContextslicerwithSelection(options?: { source?: SlicerSelectionLaunchContext['source'J; autoDetermineContracts?: boolean; scopeFilesToSelection?: boolean })' plus ‘clearslicerLaunchContext()'.
-   - Build 'openContextslicerwithSelection' from current store state:
-- 'checkedIds': 'store.selectedFileIds' (if non-empty and '< store.files.length', or if'store.autoSelectedDependencyIds.size > o' or 'store.astValidationResult !== null' or'store.pinnedFileIds.size > o').
-       Recover ‘autoDepIds':
-- Primary: 'Array.from(store.autoSelectedDependencyIds).filter(id => store.selectedFileIds.has(id))'.
-- Fallback when **Clear Orange Flags (Keep Checked)** was clicked('autoSelectedDependencyIds.size === o' while'astValidationResult?.autoSelectedFileIds?.length'):'store.astValidationResult.autoSelectedFileIds.filter(id => store.selectedFileIds.has(id))'.
-     - Recover 'explicitSeedIds':
-- Checked file IDs not in 'autoDepIds' (if empty because all checked files were flagged,fall back to ‘'store.pinnedFileIds' intersected with 'checkedIds', or'astValidationResult?.originalFileIds' intersected with ‘checkedIds', or ‘checkedIds').
-- Normalize file paths via ‘cleanPath' / ‘normalizePath'('f.fullName ll f.name') so symbolmatching works seamlessly across prefixed scan paths like 'DevCode/DIxuI/src/index.tsx' and'src/index.tsx'.
-- Open the modal ('isContextslicerModalopen: true') with ‘slicerLaunchContext' populatedand 'autoDetermineContracts: true'.
-3. Update:
-- 'src/components/AstValidationDagPipeline.tsx': Change '[data-testid="dag-open-slicer-btn"j''onclick' to call 'store.openContextslicerwithSelection({ source: 'dag_quick_launch', autoDetermineContracts: true )'. Update button tooltip/badge when 'store.selectedFileIds.size >
-- 'src/App.tsx' (Quality / Tools menu -> 'Context Token slicer'): when'store.selectedFileIds.size > 0 && store.selectedFileIds.size < store.files.length' (or'store.autoSelectedDependencyIds.size > o'), invoke 'store.openContextslicerwithSelection({source: 'menu', autoDetermineContracts: true )' so table/DAG selections are respected from anyentry point.
-
----
-
-### Phase 3: Pre-Check Selected Dependencies & Determine Stitched API Contracts('server/index.ts','src/utils/engine.ts',‘src/components/ContextTokenslicerModal.tsx','src/components/slicer/CrossStackContractCanvas.tsx')
-
-1. **support Sibling '.xml' Scans in Cross-Project Auto-Correlation ('server/index.ts' &'src/utils/engine.ts')**:
-- Extend 'PosT /api/slicer/correlate' in 'server/index.ts' to accept 'targetScanPaths?:string[j'(or ‘.xml' paths inside 'targetMarkdownPaths') in addition to '.md'/_map.md' bundles:
-- Safely resolve .xml' paths within ‘ctx.scansDir'('iswithinDir(resolved, ctx.scansDir)'), parse '<File Name="..." FullName="...">' entries (skipping binary/font/imageextensions just like markdown unpacking), tag 'sourceProject' with the inferred project name,and merge with 'primaryFiles' before calling 'indexWorkspaceForslicer(mergedFiles, options)'.ctx.scansDir)'), parse '<File Name="..." FullName="...">' entries (skipping binary/font/imageextensions just like markdown unpacking), tag 'sourceProject' with the inferred project name,and merge with 'primaryFiles' before calling 'indexworkspaceForslicer(mergedFiles, options)'.
-- In 'ContextTokenslicerModal.tsx', include sibling '.xml' scans from 'store.availableScans'(excluding the currently loaded primary scan) alongside ‘store.availableMarkdowns' in'correlatableTargets' so backend repos scanned as XML (e.g..'scans/DevCode/InsuranceApp_impact.xml') or exported as Markdown('markdowns/DevCode/InsuranceApp_impact_map.md') are both available for correlation.
-
-2. **Map Checked Files & DAG Selected Dependencies to 'selectedSeedIds' ('src/components/ContextTokenslicerModal.tsx')**:
-- Add a path-matching helper that matches a 'slicerSymbolNode''s normalized 'filePath'against 'slicerLaunchContext.checkedNormalizedPaths' (handling exact normalized match as well asstripped container prefix match such as 'DevCode/DIxuI/src/index.tsx' <-> 'DIxUI/src/index.tsx'<-> 'src/index.tsx', while never cross-matching files from a correlated target producer project).
-- Add an input-scope toggle pill in 'ContextTokenslicerModal' when 'slicerLaunchContext' haschecked files:
-- **Seed from Checked + DAG Deps ('N' files)** (default: indexes visible workspace + correlated producer targets so cross-layer routes/contracts resolve, and checks all sliceablesymbols in the 'N' checked/dependency files).
-- **strict Checked Files Only ('N' files)** (restricts 'primaryInputFiles' strictly to the'N' checked + DAG-selected files).
-      - **Full Workspace ('M' files)**.
-- when 'handleIndexWorkspace' (or auto-correlation) completes and an active'slicerLaunchContext' is present:
-- Identify all visible symbols ('visibleSyms') residing in 'checkedNormalizedPaths' (covering **both** user-checked seed files and DAG 'autoDependencyNormalizedPaths').
-- Select/check those symbol IDs into 'selectedSeedIds' (prioritizing non-pure-type runtime/callable/component/entrypoint/hook/api_client/route_handler symbols, plus exportedinterfaces/types in selected dependency files when no runtime symbols exist in a file).
-- Maintain two lookup sets ('tableSeedSymbolIdSet' and ‘dagAutoDepSymbolIdSet') passed into'CrossStackContractCanvas'.
-
-3. **Automatic Stitched API Contract Determination**:
-     when ‘slicerLaunchContext?.autoDetermineContracts' is 'true':
-1. **step A - Index Primary Files & Check Dependency Seeds**: Run 'indexSlicerWorkspaceApi'and pre-check 'selectedSeedIds' from the table + DAG dependencies.
-     2. **step B - Auto-Discover & Correlate Missing Producer Contracts (Cross-Project)**:
-- Inspect whether the checked seed/dependency files contain outbound HTTP/ws consumer calls or service-facade calls (e.g., **Service.*', '*Apiclient.*', 'fetch', 'axios', 'REACT_APP_*_API_*','VITE_*_API_*') that lack a matched ‘producerSymbolId' in the single-project index.
-- If unmatched consumer calls exist (or 'stitchedContracts' would be empty for a frontend-only scan) and ‘correlatableTargets' contains candidate sibling projects:
-            Rank 'correlatableTargets' deterministically using:
-1. Same parent folder in 'scans/<Folder>/' or ‘markdowns/<Folder>/' (e.g., 'DevCode/DIxUI_impact.xml' ->‘DevCode/InsuranceApp_impact_map.md' or'DevCode/InsuranceApp_impact.xml'), preferring '_map.md' first, then '.md', then '.xml'.
-2. Identifier token overlap with consumer facade service names / env keys (e.g..'InsuranceAppService' -> ‘InsuranceApp').
-- Automatically invoke 'correlateslicerProjectsApi' against the top matching sibling target(s) (with cancellation protection via 'indexReqSeqRef'), merge the index, and re-apply'selectedSeedIds' from the checked table + DAG dependency files.
-     3. **step C - Auto-Execute slicer Plan & Compile Gate to Populate Stitched Contracts**:
-- Immediately invoke ‘handleRunslicer(mode, resolvedSeedIds)' (with'stitchCrossLayerContracts: true') so 'result.plan.stitchedContracts', 'stitchedContractFlows','result.backendPathways','CrossStackContractCanvas' active Bézier splines, and compileverification badges are computed and displayed automatically upon modal open.
-4. Update 'notice' banner with a clear summary: e.g., ^"Checked K symbol(s) across 77 Table+ AsT DAG selected files (1 seed + 76 auto-deps) and determined M stitched API contract(s)."*
-- Also support programmatic command dispatch via 'analyzer:slicer-command' ('action: 'apply-dag-selection'') for Guided Tours and E2E tests.
-
-4. **visual Provenance & Filtering in ‘src/components/slicer/CrossStackContractCanvas.tsx'**:
-- Accept optional 'tableSeedSymbolIds?: Set<string>' and 'dagAutoDepSymbolIds?: Set<string>'props.
-     Render compact provenance pills on file group headers and symbol rows in the Left Pane:
-- Cyan pill 'Seed' for explicit user-checked/pinned files.
-- Orange pill 'DAG Dep' (matching ScanTable's orange auto-dependency visual language) forAsT DAG auto-selected dependency files.
-- Extend the Left-Pane filter bar ('All I Mapped  Unmapped') with a 'DAG Checked (count)'filter chip (or toggle) so users can focus exclusively on the checked table + DAG dependencysymbols and their stitched contracts on the Right Pane.
-- Auto-expand right-pane contract groups that are actively linked ('isActive') to the checkedDAG symbols so stitched contracts and their 'BackendPathway' hops ('Route -> Middleware ->Controller -> Orchestrator -> Repository') are immediately visible.
-
----
-
-### Phase 4: Respect Presentation Mode, Tour Manifest & Verification
-
-1. **Presentation / Low-Flicker Mode**:
-- Honor 'store.presentationMode' ('lowFlicker') on any new loading indicators, badges, andtransitions (avoid layout jumps or continuous pulse animations when 'presentationMode' isactive).
-2. **Tour / Test Instrumentation**:
-- Preserve existing 'data-testid' attributes ('dag-open-slicer-btn', 'context-token-slicer-modal','slicer-correlation-bar','slicer-run-btn', etc.) and add deterministic 'data-testid'hooks for new controls (e.g., 'slicer-dag-selection-banner','slicer-scope-toggle', 'slicer-filter-dag-checked','slicer-symbol-dag-dep-badge').
-- Run 'npm run tour:ast-sync' if new interactive controls require 'data-tour-id' manifestsynchronization.
-3. **Automated Tests & Build Verification**:
-- Add focused regression tests in 'run-tests.mjs' (and/or 'e2e/copilot-workflows.spec.ts')covering:
-1.‘cleanAndValidateAstSelection' resolving ‘tsconfig.json'‘baseUrl'/'paths' and ‘src/'-rooted imports (e.g.,‘api/InsuranceAppService') into ‘autoSelectedFileIds'.
-2. Building 'slicerSelectionLaunchContext' both **before** and **after** files and DAG dependency provenance are preserved.
-3. Mapping checked file paths (including container-prefixed scan paths like'DevCode/DIxuI/src/...') to 'selectedSeedIds' without false-positive matches in correlatedtarget projects.
-4. End-to-end stitched contract determination ('DIxuI' consumer service calls auto-correlated with sibling 'InsuranceApp' routes/openAPI specs -> non-empty'result.plan.stitchedContracts').
-     Run 'npm test' and 'npm run build' ('tsc && vite build') and verify 'o' errors.
-
-```
-<!-- CODESCAN_FILE_END -->
-
----
-
-### 2. 'prompts/copilot sandbox dixui insuranceapp trace and compilable api contracts/copilotsandbox dixui insuranceapp trace and compilable api contracts.md'
-
-<!-- CODESCAN_FILE_TART path="prompts/copilot sandbox dixui insuranceapp trace and compilableapi contracts/copilot sandbox dixui insuranceapp trace and compilable api contracts.md"type=".md" size="21656" lines="696" chars="21642" startLine="142" endline="841" -->
-、markdown
-I'll start by reading the tagged prompt file and checking the current workspace and recent
-
-Read
-Completed with input: {
-"path": "c:\\Users\\jrz3108\\0neDrive - TruStagel\Markdownsl\Internal open sourcellAnalyzerllprompts for exceptions root cause and buildability api contracts.md"
-
-
-Read
-Completed with input: {
-  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer"
-
-
-session_store_sql
-Completed with input: {
-  "description": "Check recent Analyzer sessions",
-"query": "SELECT id, cwd, summary, created_at, updated_at FROM sessions WHERE created_at >=now() - INTERVAL '7 days' ORDER BY updated_at DESC LIMIT 1O"
-
-
-session_store_sql
-Completed with input: {
-"description": "Check local recent sessions"
-"query": "SELECT id, cwd, summary, created_at, updated_at FROM sessions ORDER BY updated_atDESC LIMIT 10",
-  "source": "local"
-
-
-Read
-Completed with input: {
-  "path": "c:\lUsers\ljrz3108\lOneDrive - TruStagel\MarkdownsllInternal open sourcel\Analyzer"
-
-
-Read
-Completed with input: {
-   "path": "C:\\DevAnalysis\\internal-open-sourcellAnalyzer\\src"
-
-
-Read
-Completed with input: {
-   "path": "C:\\DevAnalysis\\internal-open-sourcellAnalyzer\lserver"
-
-
-Read
-Completed with input: {
-  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\markdowns"
-
-
-I found the prompt instructions and a matching screenshot ('Screenshot 2026-12-23 103705.png')in the folder. Next, I'll inspect the screenshot and search the codebase for the compilabilitytoken slicer, file table DAG, stitched API contracts, and scan/build verification flows.
-
-Read
-Completed with input: {
-"path": "c:\\Users\\jrz3108\\0neDrive - TruStagel\Markdownsl\Internal open sourcel\Analyzerl1Screenshot 2026-12-23 103705.png"
-
-
-Search for '(?i)(compilability|token slicer|selected dependencies|stitched)'
-
-Search for ‘(?i)(compilability|slicer|stitched|sandbox|exclusion/verif)'
-
-Read
-Completed with input: {
-   "path": "C:\\DevAnalysis\linternal-open-sourcellAnalyzer\lworkers"
-
-
-Read
-Completed with input: {
-  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\markdowns\\DevCode"
-
-
-I've analyzed the screenshot showing the 4-stage AsT Validation DAG, the purple Token Slicerquick-launch button, the '77 / 436 checked' count, and the 'Auto-Selected Dependency (AsT / Ts /package.json) 76 files' banner. Next, I'll inspect the component, store, slicer, and scan/verifier implementations to trace both workflows in detail.
-
-Read
-Completed with input: {
-'path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\lsrcllcomponents"
-
-
-Read
-Completed with input: {
-  "path": "C:l\DevAnalysis\linternal-open-sourcel\Analyzer\\srcl\store"
-
-
-Read
-Completed with input: {
-  "path": "C:\\DevAnalysis\l\linternal-open-sourcel\Analyzer\lserver\\slicer"
-
-
-Read
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\l.gitignore"
-
-
-Read
-Completed with input: {
-   "path": "c:llUserslljrz31o8\\0neDrive - Trustagel\Markdownsl\Internal open source"
-
-
-Read , lines 1 to 250
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzerllsrcllcomponentsl\AstValidationDagPipeline.tsx",
-  "view_range":[
-    ;,
-    250
-  ]
-
-
-Read , lines 1 to 250
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzerllsrcllcomponentsl\MicroDagPipeline.tsx",
-  "view_range":[
-    ;,
-
-  ]
-
-
-Read , lines 1 to 250
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllsrcllstorel\scanstore.tsx",
-  "view_range":[
-    ;,
-    250
-  ]
-
-
-Read , lines 1 to 200
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\\slicer\\tourBridge.ts",
-  "view_range":[
-    ;,
-    200
-  ]
-
-
-Read
-Completed with input: {
-   "path": "C:\\DevAnalysis\\internal-open-source\\Analyzer\lsrcllcomponents\\slicer"
-
-
-Read , lines 251 to 600
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzerllsrcllcomponentsl\AstValidationDagPipeline.tsx",
-  "view_range":[
-    251,
-    600
-  ]
-
-
-Read , lines 1 to 260
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcelAnalyzerllsrcllcomponents\lContextTokenslicerModal.tsx",
-  "view_range":[
-    ;,
-    260
-  ]
-
-
-Read , lines 261 to 520
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
-  "view_range":[
-    261,
-    520
-  ]
-
-
-Read , lines 1 to 260
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzer\lsrcllstorelluseAppstore.tsx",
-  "view_range":[
-    ;,
-    260
-  ]
-
-
-Read , lines 1 to 2o0
-Completed with input: {
-   "path": "C:\\DevAnalysis\linternal-open-sourcellAnalyzer\lsrcllcomponentsllScanTable.tsx",
-  "view_range":[
-
-200
-  ]
-}
-
-I've traced how ‘AstValidationDagPipeline' launches 'ContextTokenslicerModal' ('dag-open-slicer-btn' currently only toggles ‘isContextslicerModalopen' without passing ‘selectedFileIds' or'autoSelectedDependencyIds'). Next, I'll read the remainder of 'ContextTokenslicerModal.tsx','CrossstackContractCanvas.tsx','CopilotstudioDrawer.tsx', and 'server/slicer/orchestrator.ts'to see how seeds and stitched API contracts are resolved.
-
-Read , lines 521 to 820
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
-  "view_range":[
-    521,
-    820
-  ]
-
-
-Read , lines 821 to 1150
-Completed with input: {
-"path": "C:\\DevAnalysisllinternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
-  "view_range":[
-    821,
-    1150
-  ]
-
-
-Read , lines 1 to 160
-Completed with input: {
-"path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrc\\featuresllcopilot-guidellCopilotStudioDrawer.tsx",
-  "view_range":[
-    ;,
-    160
-  ]
-
-
-Read , lines 1 to 260
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\serverllslicerllorchestrator.ts",
-  "view_range":[
-    ;,
-    260
-  ]
-
-
-Read , lines 261 to 520
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzerllserverllslicer\lorchestrator.ts",
-"view_range":
-    261,
-    520
-  ]
-
-
-Read , lines 1151 to 1650
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllsrcllcomponentsllContextTokenslicerModal.tsx",
-  "view_range":[
-    1151.
-    1650
-  ]
-
-
-Read , lines 1 to 260
-Completed with input: {
-"path": "C:\\DevAnalysisllinternal-open-sourcelAnalyzerllsrcllcomponentsllslicerliCrossstackContractCanvas.tsx",
-  "view_range":[
-    ;,
-260
-  ]
-}
-
-Read , lines 1 to 240
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\\slicer\\pathwayResolver.ts",
-  "view_range":[
-    ;,
-    240
-  ]
-
-
-Read , lines 1 to 240
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllserverllslicerllcorrelatorllcrossProjectCorrelator.ts",
-  "view_range":[
-    ;,
-    240
-  ]
-
-
-Read , lines 500 to 660
-Completed with input: {
-  "path": "C:\\DevAnalysisl\internal-open-sourcellAnalyzer\\srcllcomponents\lScanTable.tsx",
-  "view_range":[
-500,
-    660
-
-
-
-I've examined 'ContextTokenslicerModal.tsx', 'CrossStackContractCanvas.tsx', 'pathwayResolver.ts', and 'crossProjectCorrelator.ts'. Next, I'll inspect how 'ScanTable','ScansAndFilterSidebar', and 'useAppStore' manage AsT-selected dependencies, and then examinethe scan exclusion, sandbox build, and compilation verification pipeline ('verifier.ts','utils.ts','db.ts','pipelineEngine.ts').
-
-Read , lines 661 to 860
-Completed with input: {
-  "path": "C:\\DevAnalysis\\internal-open-sourcellAnalyzer\lsrcllcomponentsllScanTable.tsx",
-  "view_range":[
-    661,
-    860
-  ]
-
-
-Search for 'autoSelectedDependencyIds|clearDependencyFlags|isContextslicerModalopen|runVa...'
-
-Read , lines 1 to 220
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllsrcllcomponentsllScansAndFilterSidebar.tsx",
-  "view_range":[
-    ;,
-    220
-  ]
-
-
-Read , lines 1 to 260
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllverifier.ts",
-  "view_range":[
-    ;,
-    260
-  ]
-
-
-Read , lines 1 to 260
-Completed with input: {
-   "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\srcllutilsl\pipelineEngine.ts",
-  "view_range":[
-    ;,
-    260
-  ]
-}
-
-Read , lines 861 to 980
-Completed with input: {
-   "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lsrcllcomponentsllScanTable.tsx",
-  "view_range":[
-    861.
-    980
-  ]
-
-
-Read , lines 261 to 650
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllserverllverifier.ts",
-  "view_range":[
-    261,
-    650
-  ]
-
-
-Read , lines 1 to 260
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\serverllutils.ts",
-  "view_range":[
-    ;,
-    260
-  ]
-}
-
-Read , lines 1 to 220
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lserverlldb.ts",
-  "view_range":[
-    ;,
-    220
-  ]
-
-
-Read , lines 261 to 520
-Completed with input: {
-  "path": "C:\\DevAnalysisl\linternal-open-sourcel\Analyzer\lsrcllutils\\pipelineEngine.ts",
-"view_range":[
-    261,
-    520
-  ]
-
-
-I've reviewed 'ScanTable', 'verifier.ts', 'db.ts', and Steps 1-3 of 'pipelineEngine.ts'. Next,I'll read the rest of 'pipelineEngine.ts', 'verifier.ts', 'server/utils.ts', 'server/index.ts',and 'TreeView.tsx' to see how scan exclusions, original 'projectPath' metadata, skipped logs,and sandbox builds work end-to-end.
-
-Read , lines 521 to 700
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\src\\utils\l\pipelineEngine.ts",
-  "view_range":[
-    521,
-    700
-  ]
-
-
-Read , lines 261 to 600
-Completed with input: {
-"path": "C:\\DevAnalysisl\internal-open-sourcellAnalyzer\\server\lutils.ts"
-"view_range":[
-    261,
-    600
-  ]
-
-
-Read , lines 651 to 1000
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllverifier.ts",
-  "view_range":[
-    651,
-    1000
-  ]
-
-
-Read , lines 1 to 260
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzer\lserver\lindex.ts",
-  "view_range":[
-    ;,
-    260
-  ]
-}
-
-Search for ‘AstValidationDagPipeline|MicroDagPipeline'
-
-Read , lines 200 to 450
-Completed with input: {
-  "path": "C:\\DevAnalysisl\internal-open-sourcel\Analyzer\lsrcllcomponents\lTreeView.tsx",
-  "view_range":[
-200,
-    450
-  ]
-
-
-Read , lines 601 to 960
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllserverllutils.ts",
-  "view_range":[
-    601,
-960
-  ]
-
-
-Read , lines 550 to 920
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lserverllindex.ts",
-  "view_range":[
-    550,
-    920
-  ]
-
-
-Read , lines 250 to 380
-Completed with input: {
-"path": "C:\\DevAnalysis\l\internal-open-sourcel\Analyzer\lsrcllfeaturesl\copilot-guidellCopilotstudioDrawer.tsx",
-  "view_range":[
-    250,
-380
-  ]
-
-
-Read
-Completed with input: {
-  "path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzer\\scans"
-
-
-I've traced ‘CopilotstudioDrawer'('analyzer:slicer-command'),‘iterateScan'/'buildScanRootHeader'(which embeds ‘ProjectPath',‘RepoRoot',and ‘GitDir' in '<Root>'), and'cleanAndValidateAstSelection'. Next, I'll check 'TreeView.tsx', the route handlers in'server/index.ts', 'slotProcessManager' in 'server/utils.ts', and 'scans/DevCode' to completethe architectural picture.
-
-Read , lines 550 to 760
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\src\\components\lTreeView.tsx",
-  "view_range":[
-    550,
-    760
-  ]
-
-
-Search for ^'(GETIPOSTIDELETE|PUT) /api/
-
-Read , lines 961 to 1320
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\lutils.ts",
-  "view_range":[
-    961,
-    1320
-  ]
-}
-
-Read
-Completed with input: {
-  "path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzer\\scans\\DevCode"
-
-
-Search for 'parseScanXmljProjectPathlprojectPath|ensureFilteredEntrypointShims|runLoopbac...'
-
-Read , lines 1 to 90
-Completed with input: :
-"path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzerllscansl\DevCodel\DIxUI_impact_skipped.log",
-"view_range": [
-
-    90
-
-
-
-Read , lines 1 to 25
-Completed with input: {
-  "path": "C:\\DevAnalysis\\internal-open-sourcel\Analyzer\\scans\\DevCode\\DIxUI_impact.xml",
-  "view_range":[
-    ;,
-25
-  ]
-}
-
-Read , lines 1 to 80
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-source\\Analyzer\\markdowns\\DevCode\\DIxUI_impact_map.md",
-  "view_range":[
-    ;,
-    80
-  ]
-
-
-Read , lines 1340 to 1620
-Completed with input: {
-   "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\serverllindex.ts",
-  "view_range":[
-    1340.
-    1620
-  ]
-
-
-Read , lines 1621 to 1920
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllindex.ts",
-  "view_range":[
-    1621.
-    1920
-  ]
-}
-
-I discovered companion *_skipped.log' artifacts alongside the scans in 'scans/DevCode/' (forexample,'DIxuI_impact_skipped.log' shows rules excluding 'src/vite-env.d.ts','public/','.npmrc', 'package-lock.json', etc. from 'C:\DevCode\DIxuI'). Next, I'll inspect the rest of'DIxuI_impact_skipped.log','server/techstack.ts', and the /api/scan/generate','/api/vfs/*',and ‘/api/slicer/*' handlers in 'server/index.ts'.
-
-Read , lines 91 to 260
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzerllscansl\DevCodel\DIxUI_impact_skipped.log",
-  "view_range":[
-    91.
-    260
-  ]
-
-
-Read , lines 1 to 180
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzerllserverlltechstack.ts",
-  "view_range":[
-    ;,
-    180
-  ]
-
-
-Read , lines 1921 to 2220
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lserverllindex.ts",
-  "view_range":[
-    1921.
-    2220
-  ]
-
-
-Read , lines 2221 to 2520
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllindex.ts",
-  "view_range":[
-    2221,
-    2520
-  ]
-
-
-Read , lines 2750 to 3050
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllindex.ts",
-  "view_range":[
-    2750,
-    3050
-  ]
-
-
-Read , lines 3200 to 3600
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lserverllindex.ts",
-  "view_range":[
-    3200,
-    3600
-  ]
-
-
-Read , lines 1350 to 1620
-Completed with input: {
-  "path": "C:\\DevAnalysisllinternal-open-sourcellAnalyzerllserverllplatform.ts",
-"view_range":
-1350,
-    1620
-
-
-
-Read , lines 350 to 560
-Completed with input: {
-   "path": "C:\\DevAnalysisllinternal-open-sourcel\Analyzer\lsrc\\types\\lindex.ts",
-  "view_range":[
-350,
-    560
-  ]
-}
-
-I've reviewed 'techstack.ts', 'DIxuI_impact_skipped.log', 'TreeView.tsx', and the scan/VFsroutes. Next, I'll check the '/api/slicer/*' endpoints at the bottom of 'server/index.ts' andsymbol ID formatting in 'tsNodeAdapter.ts' before synthesizing both prompt documents.
-
-Read , lines 4000 to 4450
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\server\lindex.ts",
-  "view_range":[
-    4000.
-    4450
-  ]
-
-
-Read , lines 1 to 180
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllserverllslicerlladapterslltsNodeAdapter.ts",
-  "view_range":[
-    ;,
-    180
-  ]
-
-
-Read , lines 1 to 100
-Completed with input: {
-  "path": "C:\l\DevAnalysis\linternal-open-sourcellAnalyzer\\run-tests.mjs",
-  "view_range":[
-    ;,
-    100
-  ]
-
-
-Read , lines 1 to 100
-Completed with input: {
-  "path": "C:l\DevAnalysisllinternal-open-sourcel\Analyzer\\package.json",
-  "view_range":[
-    ;,
-    100
-  ]
-
-
-Read
-Completed with input: {
-   "path": "C:\\DevAnalysis\linternal-open-sourcel\Analyzer\\e2e"
-
-
-Ran terminal command: Test-Path 'C:\prompts'; Test-Path 'C:\DevAnalysis\internal-open-source\Analyzer\prompts'; Test-Path 'c:\Usersljrz3108\oneDrive - Trustage\Markdowns\prompts'
-
-Read , lines 241 to 500
-Completed with input: {
-"path": "C:\\DevAnalysisllinternal-open-sourcel\AnalyzerllserverllslicerllcorrelatorllcrossProjectCorrelator.ts",
-  "view_range":[
-    241,
-    500
-  ]
-}
-
-Read , lines 501 to 760
-Completed with input: {
-"path": "C:\\DevAnalysis\linternal-open-sourcel\AnalyzerllserverllslicerllcorrelatorllcrossProjectCorrelator.ts",
-  "view_range":[
-    501,
-    760
-  ]
-
-
-I have completed the codebase analysis across the AsT Validation DAG, Context Token Slicer,Cross-Project Correlator, Scan Exclusion Pipeline, and vFs Sandbox Build/Live Pipeline. Next,I'll create the 'prompts/' directory and export both detailed implementation prompts to'/prompts/compilability-token-slicer.md' and '/prompts/trace-build-failure-original-root-cause-exclusions.md'.
-
-Ran terminal command: New-Item -ItemType Directory -Force -Path 'C:\DevAnalysis\internal-open-source\Analyzer\prompts' I Out-Null; Test-Path 'C:\DevAnalysis\internal-open-source\Analyzer\prompts'
-
-Create
-
-Create
-
-Ran terminal command: git --no-pager status --short 'C:\DevAnalysislinternal-open-source\Analyzer\prompts'
-
-Added 2 artifacts or references
-Completed with input: {
-"items":[
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/.vscode/launch.json" type=".json" size="340" lines="15" chars="340" startLine="3" endLine="21" -->
+size="340" lines="15" chars="340" startline="3" endLine="21" -->
+```json
+{
+  "version": "0.2.0",
+  "configurations":[
     {
-      "isArtifact": true,
-      "label": "compilability-token-slicer.md",
-      "type": "file",
-"uri": "file:///C:/DevAnalysis/internal-open-source/Analyzer/prompts/compilability-token-slicer.md"
-
-    {
-      "isArtifact": true,
-      "label": "trace-build-failure-original-root-cause-exclusions.md",
-"type": "file"
-"uri": "file:///C:/DevAnalysis/internal-open-source/Analyzer/prompts/trace-build-failure-original-root-cause-exclusions.md"
-
+      "name": "Debug",
+      "type": "node",
+      "request": "launch",
+      "program": "${workspaceFolder}/src/main.ts",
+      "cwd":"${workspaceFolder}",
+      "runtimeArgs": ["--env-file=config/.env.development"].
+      "skipFiles":["<node_internals>/**"]
+    }
   ]
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 2. ‘MockInsuranceProviderAdapter/pipelines/scripts/npmrcCopy.ps1'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/pipelines/scripts/npmrcCopy.ps1" type=".ps1" size="576" lines="22" chars="576" startLine="27" endLine="52" -->
+```powershell
+param(
+    [Parameter(Mandatory = $true)]
+    [string]$sourceDir,
+    [Parameter(Mandatory = $true)]
+    [string]$tempDir
+
 }
 
-82o I have analyzed the codebase and exported the two implementation prompts to:
+Write-Host "Build.SourcesDirectory=$sourceDir"
+Write-Host "Agent.TempDirectory=$tempDir"
 
-1. 'compilability-token-slicer.md'
-2. 'trace-build-failure-original-root-cause-exclusions.md'
+Write-Host "Listing source directory..."
+Get-ChildItem -Force $sourceDir
 
----
+# Write-Host "Checking npmrc..."
+# Get-Item "$sourceDir/.npmrc"
 
-### Summary of Key Codebase Findings Captured in Each Prompt
+Write-Host "Copying file..."
+Copy-Item -Path "$sourceDir/.npmrc" -Destination "stempDir/authenticated.npmrc" -Force -Verbose
 
-#### 1. Compilability Token Slicer Selection & Stitched API Contracts ('compilability-token-slicer.md')slicer.md')
-- **Quick-Launch Selection Handoff**: Clicking 'dag-open-slicer-btn' in'AstValidationDagPipeline' currently only toggles ‘isContextslicerModalopen' in'useAppstore.tsx' without passing 'selectedFileIds','pinnedFileIds', or'autoSelectedDependencyIds'.
-- **'Clear Orange Flags (Keep Checked)' Preservation**: In 'ScanTable', 'clearDependencyFlags(false)' empties ‘autoSelectedDependencyIds' while keeping all fileschecked in ‘selectedFileIds' and retaining 'astValidationResult.autoSelectedFileIds' - theprompt specifies recovering both seed and DAG-dependency provenance across both states.
-- **Intra-Project Alias Resolution**: Aligns ‘cleanAndValidateAstSelection' in 'verifier.ts'with 'tsconfig.json' 'baseUrl'/'paths' and ‘src/'-rooted module resolution (matching'tsNodeAdapter.ts') so service/API-client modules (e.g., ‘api/InsuranceAppService') are includedin DAG-selected dependencies.
-- **Automatic Seed Checking & Stitched Contract Determination**: Pre-checks UsG-IR symbolsbelonging to the checked table + DAG dependency files in 'ContextTokenslicerModal' and'CrossstackContractCanvas', extends '/api/slicer/correlate' in 'index.ts' to support sibling'.xml' scans in 'scans/' alongside '_map.md' bundles in 'markdowns/', auto-correlates unmatchedconsumer facade/HTTp calls via 'correlateCrossProjectworkspace', and automatically executesslice planning so 'stitchedContracts' render immediately.
-
-#### 2. Post-Scan Trace Build Issues Root-Cause DAG ('trace-build-failure-original-root-cause-exclusions.md')exclusions.md')
-- **Provenance & Skip-Log Correlation**: Leverages '<Root ProjectPath RepoRoot Branch Commit>'written by 'utils.ts', companion '*_skipped.log' files (such as 'DIxuI_impact_skipped.log'),'createExclusionChecker', and 'TECH_STACK_PROFILES' in 'techStack.ts'.
-- **6-Stage Observable Root-Cause DAG ('Origin' → 'Sandbox' → 'Baseline' → 'Diff' → 'RootCause' → 'Fix')**:
-- Reproduces the build failure in '.vfs_sandbox/' and runs a strictly non-destructive baselinebuild against the original codebase ('ProjectPath') to isolate regressions where the originalbuilds cleanly and the sandbox fails.
-- Classifies both **exclusion root causes** ('EXCLUDED_FILE_RULE' like 'vite-env.d.ts' /'.npmrc'/‘package-lock.json',‘EXCLUDED_FOLDER_RULE' like ‘public/'/‘generated/', 'EXCLUDED_EXTENSION_OR_BINARY' like statically imported ‘.svg' /‘.woff2' fonts, 'EXCLUDED_SIZE_LIMIT') and **non-exclusion root causes** ('UNCHECKED_IN_SCAN_TABLE', 'OUTSIDE_SCAN_ROOT_MONOREPO',‘SANDBOX_CONFIG_PATCH_REGRESSION＇ frOm'executeScanToLivePipeline',‘DEPENDENCY_LOCKFILE_OR_REGISTRY_DRIFT',‘GIT_WORKING_TREE_DRIFT',and 'PRE_EXISTING_SOURCE_ERROR'), with 1-click remediation and build re-verification integratedinto 'TreeView.tsx',AstValidationDagPipeline.tsx','MicroDagPipeline.tsx', and'DualConsole.tsx'.
+# Write-Host "Verifying copy..."
+5o # Get-Item "$tempDir/authenticated.npmrc"
 ```
 <!-- CODESCAN_FILE_END -->
 
 ---
 
-### 3. 'prompts/copilot sandbox dixui insuranceapp trace and compilable api contracts/promptsfor exceptions root cause and buildability api contracts.md'
+### 3. ‘MockInsuranceProviderAdapter/pipelines/templates/stages/stageBuild.yml'
 
-<!-- CODESCAN_FILE_START path="prompts/copilot sandbox dixui insuranceapp trace and compilableapi contracts/prompts for exceptions root cause and buildability api contracts.md" type=".md" size="768" lines="6" chars="768" startLine="847" endLine="856" -->
-、、‘markdown
-Analyze this codebase to determine the necessary prompts to enable the selection of the#attachment:Pasted Image file table dag "selected dependencies" to be checked when clicking on"open compilability token slicer" and stitched api contracts determined.
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/pipelines/templates/stages/stageBuild.yml" type=".yml" size="2464" lines="69" chars="2464" startLine="58" endLine="130" -->
+```yaml
+parameters:
+  name: stageName
+  type: string
+  default: 'Build'
+  name: nodeVersion
+  type: string
+  default: '22.x'
+  name: useLinting
+  type: boolean
+  default: true
 
-Also determine the prompts necessary to add a trace issues dag flow to trace root cause of buildissues after a scan. Use the original codebase to detemine if an exclusion or other reason isthe root cause for the scan not building in cases when the original code builds successfully andthe scanned sandboxed code is failing.
+stages:
+    stage: ${{ parameters.stageName }}
+    pool:
+      vmImage: ubuntu-latest
+    variables:
+        group: Cherwell
+        template: ../variables/Release.yaml
+    jobs:
+        job: QualityAndTest
+        displayName: Quality and Test
+        steps:
+          task: AzurePowerShell@5
+          displayName: 'Copy .npmrc to temp directory in agent'
+          inputs:
+            azureSubscription: '${ variables.AZURE_SUBSCRIPTION }}'
+            ScriptPath: $(System.DefaultworkingDirectory)/pipelines/scripts/npmrcCopy.ps1
+            ScriptArguments: "$(Build.SourcesDirectory)" "$(Agent.TempDirectory)"-
+            azurePowerShellVersion: LatestVersion
+          task: npmAuthenticate@0
+          displayName: 'npm Authenticate .npmrc'
+          inputs:
+            workingFile: '$(Agent.TempDirectory)/authenticated.npmrc'
+          script:
+echo "##vso[task.setvariable Variable=NPM_CONFIG_USERCONFIGJ$(Agent.TempDirectory)/authenticated.npmrc"
 
-Export the 2 prompts requested above to the following file locations:
-/prompts/compilability-token-slicer.md and /prompts/trace-build-failure-original-root-cause-exclusions.md
+            echo "NPM_CONFIG_USERCONFIG=$NPM_CONFIG_USERCONFIG"
+
+            1s -l $NPM_CONFIG_USERCONFIG
+          displayName: 'Set NPM_CONFIG_USERCONFIG'
+          task: UseNode@1
+          displayName: 'Use Node ${ parameters.nodeVersion }'
+          inputs:
+            version: $r{ parameters.nodeVersion }}
+task: Npm@1
+          displayName: 'npm install'
+          inputs:
+            command: custom
+            verbose: false
+            customCommand: 'install --ignore-scripts'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+          task: Npm@1
+          displayName: 'npm run lint:vso'
+inputs:
+            command: custom
+            verbose: false
+            customCommand: 'run lint:vso'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
+          condition: and(succeeded(), eq(${{ parameters.useLinting }}, 'true'))
+          task: Npm@1
+          displayName: 'npm build'
+          inputs:
+command: custom
+            verbose: false
+            customCommand: 'run build'
+            customRegistry: useFeed
+            customFeed: '03747957-0f28-4438-850b-6e1bd6b8c05c'
 ```
 <!-- CODESCAN_FILE_END -->
 
 
 
-### 4. 'prompts/copilot sandbox dixui insuranceapp trace and compilable api contracts/trace-build-failure-original-root-cause-exclusions.md'
+### 4. ‘MockInsuranceProviderAdapter/pipelines/templates/variables/Release.yaml'
 
-<!-- CODESCAN_FILE_START path="prompts/copilot sandbox dixui insuranceapp trace and compilableapi contracts/trace-build-failure-original-root-cause-exclusions.md" type=".md" size="20804" lines="149" chars="20771" startLine="862" endLine="1014" -->
-、"markdown
-# Add Post-Scan Trace Build Issues Root-Cause DAG Flow (Original Codebase vs. Scanned Sandbox &Exclusions)
-
-Design and implement an observable **Trace Build Issues Root-Cause DAG Flow** in this codebasethat diagnoses why a **scanned sandboxed project fails to build** after a scan, using the**original codebase on disk** ('ProjectPath' / 'RepoRoot'), the companion **scan skip/exclusionlog** ('*_skipped.log'), **Tech Stack / '.env' exclusion profiles**, and **File Table selectionstate** to prove whether a **scan exclusion rule** or **another divergence reason** is the rootcause-specifically handling cases where the **original codebase builds cleanly ('o' errors)**while the **scanned sandboxed code fails**.
-
----
-
-87o ## Architectural Context & Real Failure Modes in This Codebase
-
-1. **Existing Scan & Provenance Artifacts**:
-- ‘server/utils.ts'('buildScanRootHeader',‘executeScanGenerator',‘streamScanToFile') embeds‘ProjectPath',‘RepoRoot',‘GitDir',‘Branch',‘Commit','CommitDate',and'CommitMessage' on '<Root ...>' in every generated '.xml' scan (parsed into 'store.meta' via'parseScanXml' in ‘src/utils/engine.ts').
-- 'PosT /api/scan/generate'('server/index.ts') and ‘PosT /api/platform/scan' ('server/platform.ts') write a companion '<scanName>_skipped.log' alongside every'<scanName>.xml'(plus ‘scans/scan_skipped.log' and ./scan_skipped.log') via'writeSkipLogToFile' / 'formatSkipLogText', recording every skipped item's ‘itemType' ('DIRECTORY＇」‘FILE'),‘categOry＇('FOLDER_RULE'」‘FILENAME_RULE'」‘EXTENSION_RULE'」'SIZE_LIMIT'」‘UNREADABLE'」‘ERROR'),‘Path',‘Rule',and ‘ReaSOon'.
-- ‘server/techStack.ts' defines ‘BASE_STACK_EXCLUSIONs'('universal') and'TECH_STACK_PRoFILEs'('typescript_frontend','javascript_frontend',‘node_backend','python',etc.), persisted/overridden via '.env' ('readEnvStackExclusions' /‘writeEnvExclusions').
-
-2. **Concrete Root Causes Observed when Original Code Builds & Sandbox Fails**:
-   - **Scan Exclusion Rules ('*_skipped.log' / 'techstack.ts')**:
-- *Excluded Ambient Type / Build Config Files ('FILENAME_RULE')*: 'TECH_STACK_PROFILES.typescript_frontend.files' excludes 'vite-env.d.ts', 'next-env.d.ts','env.d.ts' (breaking 'import.meta.env', css module imports, and SvG/asset module declarationswith ^Ts2339' / ^Ts2307'),^.npmrc'/ ＇.yarnrc.yml＇(causing private registry ‘E401'/'E404'during sandbox ‘npm install'),‘package-lock.json' /‘yarn.lock'/'pnpm-lock.yaml'((causingtransitive version drift or ‘EREsoLvE'), and '.env' / '.env.template' / 'manifest.json'.
-- *Excluded Required Directories ('FOLDER_RULE')*: 'public'(excluded in'typescript_frontend.folders', breaking Vite/webpack/CRA/Storybook ‘staticDirs' or ‘/public/*'imports),‘generated'(excluded in 'node_backend.folders', omitting Prisma/OpenAPI/GraphQLgenerated code).
-- *Excluded Imported Extensions or Binary/Size Skips ('EXTENSION_RULE', 'UNREADABLE', 'SIZE_LIMIT')*:‘BASE_STACK_EXCLUSIONS.extensions' excludes '.vg','.png','.webp','.Woff','.woff2','.ttf','.eot','.md','.csv', causing Rollup/Vite/webpack/'tsc' resolution failureswhen '.tsx' or '.css'/'.scss' files statically 'import' or 'url(...)' them (e.g., 'src/static/fonts/*.woff2' in 'DIxuI_impact_skipped.log').
-- **Non-Exclusion ("other Reason") Divergences**:
-- *Unchecked File in Table Selection ('UNCHECKED_IN_SCAN_TABLE')*: File was **not** excluded during scan (it exists in 'store.files'), but is unchecked in 'store.selectedFileIds'or omitted from partial sandbox extraction ('extractvFsToDisk').
-- *Monorepo / Parent-Root Escape ('OUTSIDE_SCAN_RooT_MONOREPo')*: ‘ProjectPath' points to asubfolder while 'tsconfig.json' 'extends: "../../tsconfig.base.json"* or workspace packages livehigher up in 'RepoRoot'.
-- *Sandbox Config Patch / Shim Side-Effect ('SANDBOX_CONFIG_PATCH_REGRESSION')*: 'patchViteConfigContent',‘ensureSandboxViteConfigPatched',‘ensureFilteredEntrypointShims', or'ensureSandboxIframeBridge' mutated 'vite.config.** or ‘index.html' in '.vfs_sandbox' in a waythat broke compilation.
-- *Dependency / Package-Manager / Prebuild Drift ('DEPENDENCY_OR_TOOLCHAIN_DRIFT')*: Original repo uses pre-existing 'node_modules',‘yarn'/'pnpm', or a 'prebuild'/'postinstall'codegen step, whereas '.vfs_sandbox' ran 'npm install' with 'cI=true' or skipped 'prebuild'.
-- *Git Working-Tree / Commit Drift ('GIT_DRIFT_SINCE_SCAN')*: Original repo on disk switched branches, pulled new commits, or has uncommitted edits compared to '<Root Commit="..."Branch="...">'.
-- *Pre-Existing Upstream Build Error ('PRE_EXISTING_SOURCE_ERROR')*: Original codebase alsofails with the identical diagnostic.
-
----
-
-## Implementation Requirements
-
-### Phase 1: Backend Root-Cause Diagnostic & Skip-Log Correlation Engine('server/buildRootCauseTracer.ts' & ‘server/index.ts')
-
-Create 'server/buildRootCauseTracer.ts' and register routes in 'server/index.ts':
-
-1. **Skip-Log & Stack-Profile Resolver**:
-- Implement 'resolveAndParseskipLog(params: { scanPath?: string; projectPath?: string; ctx:ServerContext })':
-- Locate the exact companion '<scanstem>_skipped.log' in 'ctx.scansDir' (including nestedplatform folders like ‘scans/DevCode/DIxuI_impact_skipped.log'), falling back to'scans/scan_skipped.log' or root 'scan_skipped.log' **only** when its 'Project Root:' headermatches‘projectPath'('areFsPathsEqual').
-- If no skip log file exists on disk (e.g., loaded from a standalone '.md' bundle) and'projectPath' exists on disk, synthesize an equivalent exclusion map on-the-fly by evaluating'detectTechstacks(projectPath, { envRootDir: ctx.rootDir )' + 'createExclusionChecker(...)'against the original directory tree!
-- Map every matched 'rule' back to its owning source ('universal' in'BASE_STACK_EXCLUSIONS', specific stack IDs in 'TECH_STACK_PROFILES' like 'typescript_frontend','.env' custom override via 'readEnvStackExclusions', or built-in safeguard).
-
-2. **6-Stage Server/Engine Diagnostic Pipeline ('traceBuildFailureRootCause')**:
-Implement deterministic execution returning per-stage telemetry, timings, logs, and structured findings:
-
-    **stage 1 - 'locate_origin' ('origin ＆ Provenance')**:
-- Resolve 'originalProjectPath' from request 'projectPath' -> XML '<Root ProjectPath RepoRoot>' -> sibling '.xml' scan matching a loaded '_map.md' / '.md' project name ->'platform_schedules' in 'scanDb' -> explicit error prompting user path selection if unavailableon disk.
-- Inspect Git state of ‘originalProjectPath'('readFastGitMetaFromFs' /'getProjectGitStatusAsync') and compare current ‘branch' + ‘headCommit' + ‘isDirty' against scanmetadata('meta.branch',‘meta.commit').
-- Load & index the skip log / active exclusion rules by normalized relative path, folderprefix, filename, and extension.
-
-**stage 2 - ‘sandbox_build' ('Sandbox Build Gate')**:
-- Ensure the target sandbox directory in '.vfs_sandbox/<project>_<tag>' reflects the current scanned/checked vFs payload (or materialize an isolated diagnostic sandbox'.vfs_sandbox/<project>_diag' if no sandbox exists yet so active running preview slots aren'tdisrupted).
-- Detect project build stack & scripts ('package.json' 'scripts.build' / 'typecheck', 'tsconfig.json','.csproj','pyproject.toml','build.gradle.kts'):
-Capture dependency installation issues ('node_modules' presence, missing packages referenced in 'package.json','.npmrc' registry errors).
-- Run actual sandbox compile/build checks ('tsc --noEmit' + bundler build dry-run such as'npx vite build' or 'npm run build' in '.vfs_sandbox', plus 'verifyCompilationIntegrity'AsT/module diagnostics).
-- Parse compiler, bundler (Vite/Rollup/esbuild/Webpack), Css ('url(...)' / ‘@import'), andnpm diagnostics into normalized ‘NormalizedBuildFailure[j' records ('file','line',‘column','code','tool','message','referencedSpecifier','resolvedCandidatePaths').
-
-   - **stage 3 - ‘baseline_build' ('original Codebase Baseline')**:
-- Execute an equivalent **strictly non-destructive, read-only** build/compile check against'originalProjectPath' (never mutating source files,'node_modules', git state, or overwritingproduction build outputs - e.g., 'tsc --noEmit' and/or 'vite build --outDir <osTmpDir>' orexisting build tool dry-check with bounded timeout and process-tree cleanup via'killProcessTree').
-- Record 'originalBuildSucceeded: boolean',‘originalExitCode',‘originalDiagnostics', andpartition ‘sandboxDiagnostics' into:
-- 'regressionDiagnostics': errors occurring **only** in the scanned sandbox when originalbuilds cleanly (or errors absent from original diagnostics).
-        'preExistingDiagnostics': errors occurring in **both** original and sandbox builds.
-
-   - **stage 4 - ‘diff_inventory' ('3-Way Differential & Dependency Graph Audit')**:
-- Compare file presence, byte size, hash/content diff, and path structure across threesnapshots:
-       1. **Original Disk ('originalProjectPath'/ ‘repoRoot')**
-       2. **Full Scan Archive ('allScanFiles')**
-       3. **Active Sandbox / Checked Selection ('sandboxFiles' / 'selectedFileIds')**
-- Trace all unresolved specifiers, ambient global types ('ImportMeta','ImportMetaEnv',**.svg','*.module.css',*.woff2','NodeJs'),'tsconfig.json'(extends','files','include','paths','types'),'vite.config.*'('resolve.alias','publicDir'),'.storybook/main.*'('staticDirs'),'index.html' asset refs, css 'url(...)' paths, and 'package.json' / lockfile /'.npmrc' manifests back to candidate paths on Original Disk.
-
-    **stage 5 - ‘root_cause_classify' ('Root-Cause Attribution')**:
-- Attribute each 'regressionDiagnostic' (and build-level failure) to one or more typed'RootCauseFinding' entries with 'id','category',‘confidence'('o..1'),‘severity',‘summary','causalChain',‘affectedDiagnostics','originalFilePath','relativePath',‘skipLogEntry','owningStackId',‘exclusionRule', and ‘recommendedFixes':
-- 'EXCLUDED_FILE_RULE' (matched 'FILENAME_RULE' in skip log, e.g., 'src/vite-enV.d.ts','.npmrc',‘package-lock.json','.env*')
-- ‘EXCLUDED_FOLDER_RULE' (matched 'FOLDER_RULE' in skip log, e.g.,'public/', 'generated/)
-- ‘EXCLUDED_EXTENSION_OR_BINARY'(matched‘EXTENSION_RULE' or 'binary_file_detected', e.g.,'.svg','.woff2','.ttf',.png' imported by source/css)
-         “EXCLUDED_SIZE LIMIT" (matched ‘SIZE_LIMIT' rule)
-- 'UNCHECKED_IN_SCAN_TABLE'(present in ‘allScanFiles', absent from‘selectedFileIds'/'.vfs_sandbox')
-- 'OUTSIDE_SCAN_ROoT_MONOREPO' (present in '‘repoRoot' outside 'projectPath', e.g., parent'tsconfig.base.json' or sibling workspace package)
-- 'SANDBOX_CONFIG_PATCH_REGRESSION' (file exists in both original and sandbox, but sandbox content differs due to Vite/HTML/shim patching)
-- ‘DEPENDENCY_LOCKFILE_OR_REGISTRY_DRIFT'('npm install' / module resolution failure caused by missing lockfile, private '.npmrc', 'yarn'/'pnpm' workspace protocol, or unexecuted'prebuild' codegen script)
-- 'GIT_WORKING_TREE_DRIFT' (original repo commit/dirty state diverged from scan '<RootCommit>')
-         'ENCODING_OR_SANITIZATION_DIFF' (content modified by XML/Markdown sanitization)
-'PRE_EXISTING_SOURCE_ERROR' (reproduced in original codebase build)
-
-     **stage 6 - 'remediation_plan' ('Actionable Remediation & Verification Plan')**:
-- Synthesize ranked, concrete remediation actions ('RemediationActionj') grouped by rootcause:
-- 'hydrate_excluded_files': Copy/ingest only the specific causal excluded file(s)/folder(s) from ‘originalProjectPath' into ‘.vfs_sandbox' and return ‘FileNode' payloadsso the client can append them into the active scan & table selection.
-- 'update_exclusion_profile': Remove or whitelist the offending rule (e.g., 'vite-env.d.ts','public','.svg') in 'StackExclusionsEditor' /'.env' via ‘writeEnvExclusions' sofuture scans include it.
-- 'synthesize_ambient_or_asset_shim': when binary fonts/images/svGs caused bundler errorsand the user wants to keep text scans lean without binary bloat, generate lightweight valid'.d.ts' ambient declarations ('vite-env.d.ts') or minimal placeholder asset shims in'.vfs_sandbox'.
-- ‘check_missing_scan_files': Auto-check 'UNCHECKED_IN_SCAN_TABLE' file IDs in'store.selectedFileIds'.
-- 'restore_unpatched_config': Restore original 'vite.config.*' or adjust port flags viaCLI '--port' instead of config mutation if config patching caused syntax/plugin failure.
-
-3. **Backend API Endpoints ('server/index.ts' & 'src/utils/engine.ts')**:
-- 'posT /api/diagnostics/trace-build-root-cause': Executes the 6-stage root-cause trace(supporting abort signal cancellation and server trace logging via 'serverTrace').
-- 'PosT /api/diagnostics/remediate-build-root-cause': Applies selected 'RemediationAction'IDs safely (strictly inside '.vfs_sandbox' / Analyzer '.env' / scan payload - **never* mutating'originalProjectPath'!), and optionally re-runs Stage 2 ('sandbox_build') to confirm ‘o' builderrors.
-     'GET /api/diagnostics/skip-log': Returns parsed skip log entries & summary for a scan path.
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/pipelines/templates/variables/Release.yaml" type=".yaml" size="94" lines="3" chars="94" startLine="136" endLine="142" -->
+```yaml
+variables:
+      name: AZURE_SUBSCRIPTION #service connection
+      Value: FICUS-NonProd LAH
+```
+<!-- CODESCAN_FILE_END -->
 
 
 
-### Phase 2: Store State & Trace Build Issues DAG UI ('src/types/index.ts' 'src/store/useAppstore.tsx', 'src/components/TraceBuildIssuesDagPipeline.tsx', 'src/components/TraceBuildIssuesModal.tsx')
+### 5. ‘MockInsuranceProviderAdapter/pipelines/buildonPR.yml'
 
-1. **Types & Store Integration ('src/types/index.ts' & 'src/store/useAppstore.tsx')**:
-- Define 'TraceBuildstepId = 'locate_origin' | 'sandbox_build' | 'baseline_build' |'diff_inventory'|'root_cause_classify' |'remediation_plan'','TraceBuildstep', 'RootCauseCategory','RootCauseFinding','RemediationAction', and ‘BuildRootCauseTraceResult'.
-- Add consolidated state in 'useAppstore.tsx' (following the exact pattern of'astValidationsteps' / ‘useAstValidationstore'):
-     - 'traceBuildsteps: TraceBuildStep[]'
-        'traceBuildRunning: boolean'
-       'traceBuildResult: BuildRootCauseTraceResult I null'
-       ‘isTraceBuildModalopen: boolean'
-       ‘traceBuildoverrideOriginalPath: string'
-- Actions: 'runBuildRootCauseTrace(options?)', ‘applyBuildRemediation(actionIds, reverify?)',‘resetBuildRootCauseTrace(),‘setIsTraceBuildModalOpen(open)'.
-- Reset or scope trace state cleanly when switching 'selectedItemPath' so stale results fromone scan never bleed into another scan.
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/pipelines/buildOnPR.yml" type=".yml" size="129" lines="8" chars="129" startLine="148" endLine="159" -->
+```yaml
+trigger:
+  branches:
+    include:
+      - develop
+- release/*
 
-2. **Compact Inline DAG Bar ('src/components/TraceBuildIssuesDagPipeline.tsx')**:
-- Match the compact visual design, directed svG edges, inline step tooltip inspector, and'lowFlicker'('store.presentationMode') behavior of ‘AstValidationDagPipeline.tsx' and'MicroDagPipeline.tsx':
-- Trigger button: 'Trace Root Cause'('idle') -> 'Tracing Build...'('running') -> 'ParityVerified'(emerald, when sandbox builds cleanly) / 'N Exclusion Cause(s)'(amber/orange, whenoriginal builds & exclusion caused sandbox failure) / 'N Build Cause(s)' (rose, when otherdivergence or upstream error detected).
-- 6 connected compact DAG node pills: 'Origin' → 'Sandbox' → ‘Baseline' → 'Diff' → 'RootCause' → ‘Fix'.
-- Clicking any warning/error node pill or the Findings summary badge opens'TraceBuildIssuesModal'.
-
-3. **Detailed Root-Cause Inspector & Remediation Modal('src/components/TraceBuildIssuesModal.tsx')**:
-- **Comparison Banner**: Side-by-side status cards for **original Codebase Build**('ProjectPath', branch/commit badge,‘PAss'/ 'FAIL', duration) vs **Scanned Sandbox Build**('.vfs_sandbox/<project>', checked/total file count, 'PAss' / 'FAIL', error count), explicitlyhighlighting **"original Builds Cleanly : Sandbox Failure Induced by Scan/Sandbox Divergence"*when ‘originalBuildSucceeded && !sandboxBuildSucceeded'.
-- **original Path Override Bar**: Pre-filled from 'meta.projectPath' with a Browse ('PosT/api/scan/browse-folder') + Re-Trace control when scanning imported bundles whose original disklocation moved.
-- **Visual Causal Chain Cards** (grouped by 'Exclusions' vs 'Selection / Sandbox /Dependencies' vs ‘Pre-existing'):
-- Displays the full causal trace: '[Compiler/Bundler Diagnostic] → [Missing/Divergent File] → [Skip Log #N: Rule 'vite-env.d.ts' in 'typescript_frontend'j'.
-- Expandable raw stdout/stderr compiler diff viewer (Sandbox vs Original) and searchableSkip Log correlation table.
-    **1-Click Remediation & Re-Verify Footer**:
-- Checkboxes on recommended remediations ('Include causal excluded files into scan & sandbox', 'Synthesize ambient/asset shims', 'Check missing in-scan files','Update .env stackexclusion rule').
-- **Apply Selected Fixes & Re-Verify Build** button that applies fixes, updates'store.files' / 'store.selectedFileIds' if files were hydrated or checked, re-runs sandbox buildverification, and turns the DAG green upon success.
-     - **Copy Markdown Root-Cause Report** button for one-click sharing or AI prompt export.
-
-4. **Contextual Entry Points Across Post-Scan Views**:
-- **'src/components/TreeView.tsx' ('InlineScanFilter')**: Render'<TraceBuildIssuesDagPipeline compact className="w-full" />' right below'<AstValidationDagPipeline compact className="w-full" />' in the active scan sidebar card.
-- **'src/components/AstValidationDagPipeline.tsx' ('AstValidationIssuesModal')**: Add a**Trace vs. Original Codebase** button in the modal footer whenever unresolved dependencies orTypeScript diagnostics are detected, launching 'runBuildRootCauseTrace' and opening'TraceBuildIssuesModal'.
-- **'src/components/MicroDagPipeline.tsx' & 'src/components/DualConsole.tsx'**: Surface acontextual **Trace Build Failure Root Cause** action chip whenever Auto-Pilot ('deps' / 'launch'/ 'health_check') or a console 'npm run build' command exits non-zero.
-
-
-
-### Phase 3: Safeguards, Presentation Mode, Tour Manifest & Verification
-
-. **strict Non-Destructive Original Codebase Guarantee**:
-- Never write, modify, stash, clean, or delete any file inside 'originalProjectPath' or'repoRoot' during baseline verification or remediation. All writes must be strictly confined to'.vfs_sandbox/',‘scans/',‘markdowns/', or '.env' (only when the user explicitly opts intoupdating exclusion rules).
-2. **Presentation Mode & Tour Sync**:
-- Respect ‘store.presentationMode’('lowFlicker') across ‘TraceBuildIssuesDagPipeline' and'TraceBuildIssuesModal' (static high-contrast edges, no pulse/zoom flicker).
-- Add deterministic 'data-testid' attributes ('trace-build-dag', 'trace-build-trigger-btn','trace-build-step-<id>','trace-build-modal','trace-build-finding-card','trace-build-apply-fix-btn','trace-build-copy-report-btn') and run 'npm run tour:ast-sync' if 'data-tour-id' attributes are added.
-1o05 3. **Automated Unit, Integration & Regression Tests**:
-- Add comprehensive tests in 'run-tests.mjs' (using temporary fixture directories in os tempspace cleaned up after test completion) verifying:
-1. **Exclusion Root Cause ('EXCLUDED_FILE_RULE' ＆ ‘EXCLUDED_EXTENSION_OR_BINARY')**: Fixture TypeScript/Vite project that builds cleanly in 'originalDir' ('src/vite-env.d.ts' +'src/logo.svg' + 'public/'), scanned with default 'typescript_frontend' +'BASE_STACK_EXCLUSIONs' rules producing '*_skipped.log' -> sandbox fails 'tsc' ->'traceBuildFailureRootCause' confirms ‘originalBuildSucceeded === true',‘sandboxBuildSucceeded=== false', and pinpoints ‘vite-env.d.ts'('FILENAME_RULE' in 'typescript_frontend') and'logo.svg' ('EXTENSION_RULE' in 'universal') with exact skip-log entry links.'src/logo.svg' + 'public/'), scanned with default 'typescript_frontend' +'BASE_sTACK_EXCLUSIONs' rules producing '*_skipped.log' -> sandbox fails 'tsc' ->'traceBuildFailureRootCause' confirms ‘originalBuildSucceeded === true',‘sandboxBuildSucceeded=== false', and pinpoints ‘vite-env.d.ts'('FILENAME_RULE' in 'typescript_frontend') and'logo.svg' ('EXTENSION_RULE' in 'universal') with exact skip-log entry links.
-2. **Non-Exclusion Root Cause ('UNCHECKED_IN_SCAN_TABLE' ＆ ‘OUTSIDE_SCAN_ROOT_MONOREPO')**:Fixture where all files exist in scan XML (zero causal exclusions in '*_skipped.log'), but arequired helper module is unchecked in 'selectedFileIds' or 'tsconfig.base.json' sits in parent'repoRoot' -> ‘traceBuildFailureRootCause'’ classifies ‘UNCHECKED_IN_SCAN_TABLE'/'OUTSIDE_SCAN_ROoT_MONOREPo' rather than misattributing to scan exclusions.
-3. **Pre-Existing Upstream Failure ('PRE_EXISTING_SOURCE_ERROR')**: Fixture where'originalDir' itself has a syntax/type error -> Stage 3 detects 'originalBuildSucceeded ===false' and classifies the shared error as 'PRE_EXISTING_SOURCE_ERROR'.
-4. **Remediation & Re-Verify Loop**: Applying 'hydrate_excluded_files' /'synthesize_ambient_or_asset_shim' / 'check_missing_scan_files' makes the sandbox build pass('o' errors) without mutating ‘originalDir'.
-- Run 'npm test' and 'npm run build' ('tsc && vite build') and confirm all checks pass with'o' errors.
-
-
+S stages:
+  - template: templates/stages/stageBuild.yml
+```
 <!-- CODESCAN_FILE_END -->
 
 ---
+
+### 6. ‘MockInsuranceProviderAdapter/scripts/eslint-vso-formatter.js'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/scripts/eslint-vso-formatter.js" type=".js" size="1557" lines="58" chars="1557" startLine="165" endLine="226" -->
+```js
+/** @param {string} value */
+function escapeData(value) {
+  return value
+    .replaceAll('%','%AZP25')
+    .replaceAll('\r', '%oD')
+    .replaceAll(\n', '%oA');
+
+
+/** @param {string | number} value *
+function escapeProperty(value) {
+  return escapeData(String(value))
+    .replaceAll(';', '%3B')
+    .replaceAll('j', '%5D');
+
+
+[>>
+   @param {import('eslint').ESLint.LintResult[]} results
+* @returns {string}
+>[
+export default function format(results) {
+const lines = [];
+let haswarnings = false;
+let hasErrors = false;
+
+for (const result of results)
+  for (const message of result.messages) {
+    haswarnings I|= message.severity === 1;
+    hasErrors I|= message.severity === 2;
+    const properties = [
+      'type=${message.severity === 2 ? 'error' : 'warning'}',
+       'sourcepath=${escapeProperty(result.filePath)}',
+    ];
+
+    if (message.line > 0) {
+      properties.push('linenumber=${escapeProperty(message.line)}');
+    }
+    if (message.column > 0) {
+      properties.push('columnnumber=$escapeProperty(message.column)}');
+    }
+if (message.ruleId != null) {
+      properties.push('code=${escapeProperty(message.ruleId)}');
+    }
+
+      lines.push(
+         '##vso[task.logissue $(properties.join(';')};]${escapeData(message.message)}',
+
+    }
+
+
+  if (haswarnings && !hasErrors)
+    lines.push(
+'##vso[task.complete result=SucceededwithIssues;jLint completed with warnings.
+
+  }
+
+  return lines.join('\n');
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+23o ### 7. ‘MockInsuranceProviderAdapter/src/common/classes/route-errors.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/classes/route-errors.ts" type=".ts" size="933" lines="34" chars="933" startLine="232" endLine="269" -->
+```ts
+import HttpstatusCodes from '#src/common/constants/HttpstatusCodes.ts';
+
+//  / /
+                                    CLASSES
+//  / /
+
+[>>
+* Error with status code and message. 'errors' (optional) is sent to the
+client alongside the message.
+>[
+export class RouteError extends Error {
+  public status: HttpstatusCodes;
+  public errors?: unknown[];
+
+  public constructor(
+    status: HttpstatusCodes,
+    message: string.
+    errors?: unknown[],
+  } {
+    super(message);
+this.status = status;
+    this.errors = errors;
+  }
+
+
+[>>
+* Don't have to manually pass 'HttpStatusCodes.NoT_FoUND' each time.
+>[
+export class NotFoundError extends RouteError {
+  public constructor(message: string) {
+    super(HttpStatusCodes.NOT_FOUND, message);
+  }
+}
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 8. ‘MockInsuranceProviderAdapter/src/common/constants/Paths/helpers.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/constants/Paths/helpers.ts" type=".ts" size="959" lines="30" chars="959" startLine="275" endLine="308" -->
+```ts
+//  / /
+                                      TYPES
+[[ ========================================================================= [[
+
+type HttpVerb = 'GET' | 'POST'  'PUT' | 'PATCH' | 'DELETE';
+
+//  / /
+FUNCTIONS
+//  / /
+
+**
+    'ep' stands for "Endpoint"
+>[
+export function ep<v extends HttpVerb>(base: string, path: string, verb: V) {
+  const template = '${base}${path}';
+  return {
+    PATH: path,
+    FULL_PATH: template,
+    VERB: verb,
+DISPLAY:'<${verb}>${template}'
+    as const;
+}
+
+[>>
+       stands for path params
+>[
+export function pp(param: string I number | boolean): string {
+  return encodeURIComponent(param):
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 9. ‘MockInsuranceProviderAdapter/src/common/constants/Paths/index.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/constants/Paths/index.ts" type=".ts" size="49" lines="2" chars="49" startLine="314" endLine="319" -->
+```ts
+export { default as default } from './Paths.ts';
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 1o. 'MockInsuranceProviderAdapter/src/common/constants/Paths/Paths.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/constants/Paths/Paths.ts" type=".ts" size="3851" lines="107" chars="3851" startLine="325" endLine="435" -->
+```ts
+import { ep, pp } from './helpers.ts';
+
+
+                                    CONSTANTS/
+//  / /
+
+const BASE = '/v1';
+const LIFE_BASE = '/life';
+const LIFE = BASE + LIFE_BASE;
+const PARTNER_BASE = '/partner';
+const PARTNER = BASE + PARTNER_BASE;
+const ORGANIZATION_BASE = '/organization';
+const VOICE_SIGNATURE_BASE = '/voice-signature';
+COnst VOICE_SIGNATURE = BASE + VOICE_SIGNATURE_BASE;
+const DOCUMENTS_BASE = '/applications';
+COnst DOCUMENTS = BASE + DOCUMENTS_BASE;
+
+const Paths = {
+  PATH: BASE,
+  Health: {
+      PATh: I',
+      Info: ep(BASE, '/info', 'GET'),
+      Health: ep(BASE, '/health','GET'),
+      Live: ep(BASE, '/live', 'GET'),
+  },
+  Organization: {
+      PATH: ORGANIZATION_BASE,
+Get: {
+          ..ep(ORGANIZATION_BASE,‘/:contractNumber', 'GET'),
+format: (contractNumber: string) =>'${ORGANIZATION_BASE}/organization/${pp(contractNumber)}
+      },
+  },
+  Life: {
+    PATH: LIFE_BASE,
+    PostGenerateQuote: ep(LIFE,'/generate-quote', 'PosT'),
+    PostCreateApplication: ep(LIFE,'/applications','PosT'),
+    GetApplication: {
+        .ep(LIFE,‘/applications/:appId', 'GET'),
+      format: (appId: string) => '${LIFE}/applications/${pp(appId)}',
+    },
+    UpdateApplication: {
+       ..ep(LIFE,‘/applications/:appId', 'PUT'),
+      format: (appId: string) => '${LIFE}/applications/${pp(appId)}',
+    },
+    PostStartEApp: ep(LIFE, '/start-eapp', 'POST'),
+    GetHealthQuestionsRaw: {
+       ..ep(LIFE,'/health-questions-raw', 'GET'),
+format: (productCode: string, state: string, additionalCoverage?: boolean) =>'${LIFE}/health-questions-raw?productCode=$(pp(productCode)}&state=$(pp(state)}${additionalCoverage ?'&additionalCoverage=${pp(additionalCoverage)}:-'}
+  },
+  PostSubmitApplication: {
+    ...ep(LIFE,'/submit-application/:appId', 'PosT'),
+    format: (appId: string) => ‘${LIFE}/submit-application/${pp(appId)}'
+  },
+},
+Documents: {
+  PATH: DOCUMENTS_BASE,
+  Content: {
+     ...ep(DOCUMENTS,'/:appId/documents/:documentId/content','GET'),
+    format: (appId: string, documentId: string) =>
+       '${DocUMENTS}/${pp(appId)}/documents/${pp(documentId)}/content',
+  },
+},
+Agents: {
+    PATH: I',
+    LicenseInfoGet: {
+         ...ep(BASE,'/agent-license-info/:agentId', 'GET'),
+        format: (agentId: string) => '${BAsE}/agent-license-info/${pp(agentId)}',
+
+    LicenseStatesGet: {
+         ..ep(BASE, '/public/agent-license-states/:agentId', 'GET'),
+        format: (agentId: string) =>
+           '${BAsE}/public/agent-license-states/${pp(agentId)}',
+    },
+},
+Partner: {
+  PATH: PARTNER_BASE,
+  FinancialInstitutions: {
+     ...ep(PARTNER, '/financial-institutions/:routingNumber', 'GET'),
+    format: (routingNumber: string) =>
+       '${PARTNER}/financial-institutions/${pp(routingNumber)}',
+  },
+  Metadata: {
+     ..ep(PARTNER, '/metadata/:partnercode','GET'),
+    format: (partnercode: string) =>
+       '${PARTNER}/metadata/${pp(partnercode)}',
+  },
+Carriers: {
+    ...ep(PARTNER, '/carriers', 'GET'),
+
+
+Voicesignatures: {
+  PATH: '',
+Start: ep(BASE, VOICE_SIGNATURE_BASE, 'POST'),
+    Session: {
+       .:.ep(BASE,'${VOICE_SIGNATURE_BASE}/:SessionId', 'GET'),
+      format: (sessionId: string | number) =>
+         '${VOICE_SIGNATURE}/${pp(sessionId)}',
+    },
+Status: ep(BASE, '/voice-status/', 'GET')
+  },
+  as const;
+
+
+                                    EXPORT
+//  / /
+
+export default Paths;
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 11. 'MockInsuranceProviderAdapter/src/common/constants/env.constants.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/constants/env.constants.ts" type=".ts" size="1308" lines="44" chars="1308" startLine="441" endLine="488" -->
+```ts
+/* eslint-disable no-process-env */
+import logger from 'jet-logger';
+import { z } from 'zod';
+
+[[ ========================================================================= [[
+                                    CONSTANTS//
+//  / /
+
+// NoTE: These need to match the names of your ".env" files
+export const NodeEnvs = {
+  DEVELOPMENT: 'development',
+TEST: 'test'
+  PRODUCTION: 'production',
+  LOCAL: 'local',
+} as const;
+export type NodeEnvs = z.infer<typeof NodeEnvsEnum>;
+
+export const Env = {
+  NODE_ENV: process.envV.NODE_ENV?.toLowerCase(),
+  PORT: Number(process.env.PORT),
+  as const;
+
+//  / /
+                                     EXEC
+
+
+const NodeEnvsEnum = Z.enum(NodeEnvs, 'Not a valid node environment');
+
+const EnvSchema = z.object({
+  NODE_ENV: NodeEnvsEnum,
+  PoRT: z.uint32('Express port must be a positive integer'),
+
+
+                         Validate Environment Variables ==================== //
+
+{
+  try {
+    EnvSchema.parse(Env);
+   }catch(err){
+    logger.err(err);
+    throw err;
+  }
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 12. 'MockInsuranceProviderAdapter/src/common/constants/HttpStatusCodes.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/constants/HttpstatusCodes.ts" type=".ts" size="15103" lines="394" chars="15103" startLine="494" endLine="891" -->
+```ts
+import type { Valueof } from '../utils/validators.ts';
+
+
+CONSTANTS
+//  / /
+
+/**
+   Hypertext Transfer Protocol (HTTP) response status codes.
+
+* This file was copied from here:
+* https://gist.github.com/scokmen/f813c904ef79022e84ab2409574d1b45
+>[
+const HttpstatusCodes = {
+  [>>
+* The server has received the request headers and the client should proceed to send therequest body
+   * (in the case of a request for which a body needs to be sent; for example, a PosT request).
+* Sending a large request body to a server after a request has been rejected for inappropriate headers would be inefficient.
+* To have a server check the request's headers, a client must send Expect: 1oo-continue as aheader in its initial request
+* and receive a 1oo Continue status code in response before sending the body. The response417 Expectation Failed indicates the request should not be continued.
+
+CONTINUE: 1O0,
+
+  [>>
+* The requester has asked the server to switch protocols and the server has agreed to do so.
+
+  SWITCHING_PROTOCOLS: 101,
+
+  [>>
+* A webDAv request may contain many sub-requests involving file operations, requiring a longtime to complete the request.
+* This code indicates that the server has received and is processing the request, but noresponse is available yet.
+   * This prevents the client from timing out and assuming the request was lost.
+
+  PROCESSING: 102,
+
+  [>>
+   * Standard response for successful HTTp requests.
+   * The actual response will depend on the request method used.
+In a GET request, the response will contain an entity corresponding to the requested resource.
+* In a PosT request, the response will contain an entity describing or containing the resultof the action.
+
+  OK: 200,
+
+  [>>
+   * The request has been fulfilled, resulting in the creation of a new resource.
+
+  CREATED: 201,
+
+  [>>
+* The request has been accepted for processing, but the processing has not been completed.
+The request might or might not be eventually acted upon, and may be disallowed when processing occurs.
+   */
+  ACCEPTED: 202,
+
+  [>>
+   * SINCE HTTP/1.1
+   * The server is a transforming proxy that received a 2oo Ok from its origin,
+   * but is returning a modified version of the origin's response.
+
+NON_AUTHORITATIVE_INFORMATION: 203,
+
+  [>>
+   * The server successfully processed the request and is not returning any content.
+
+  NO_CONTENT: 204,
+
+  [>>
+   * The server successfully processed the request, but is not returning any content.
+   * Unlike a 2o4 response, this response requires that the requester reset the document view.
+
+  RESET_CONTENT: 205,
+
+  [>>
+* The server is delivering only part of the resource (byte serving) due to a range headersent by the client.
+   * The range header is used by HTTP clients to enable resuming of interrupted downloads,
+   * or split a download into multiple simultaneous streams.
+
+PARTIAL_CONTENT: 2O6,
+
+  [>>
+* The message body that follows is an XML message and can contain a number of separateresponse codes,
+   * depending on how many sub-requests were made.
+
+  MULTI_STATUS: 207,
+
+  [>>
+* The members of a DAv binding have already been enumerated in a preceding part of the(multistatus) response,
+   * and are not being included again.
+
+ALREADY_REPORTED: 208,
+
+  [>>
+   * The server has fulfilled a request for the resource,
+* and the response is a representation of the result of one or more instance-manipulationsapplied to the current instance.
+
+  IM_USED: 226,
+
+  [>>
+* Indicates multiple options for the resource from which the client may choose (via agent-driven content negotiation).
+   * For example, this code could be used to present multiple video format options,
+   * to list files with different filename extensions, or to suggest word-sense disambiguation.
+
+  MULTIPLE_CHOICES: 300,
+
+  [>>
+   * This and all future requests should be directed to the given URI.
+
+  MOVED_PERMANENTLY: 301,
+
+  [>>
+   * This is an example of industry practice contradicting the standard.
+   * The HTTP/1.0 specification (RFc 1945) required the client to perform a temporary redirect
+* (the original describing phrase was "Moved Temporarily"), but popular browsers implemented302
+* with the functionality of a 303 See Other. Therefore, HTTP/1.1 added status codes 303 and307
+   * to distinguish between the two behaviours. However, some Web applications and frameworks
+* use the 302 status code as if it were the 303.
+
+  FOUND: 302,
+
+  [>>
+   * SINCE HTTP/1.1
+* The response to the request can be found under another URI using a GET method.
+   * when received in response to a POsT (or PUT/DELETE), the client should presume that
+* the server has received the data and should issue a redirect with a separate GET message.
+
+  SEE_OTHER: 303,
+
+  [>>
+* Indicates that the resource has not been modified since the version specified by therequest headers If-Modified-Since or If-None-Match.
+* In such case, there is no need to retransmit the resource since the client still has apreviously-downloaded copy.
+
+  NOT_MODIFIED: 304,
+
+  [>>
+   * SINCE HTTP/1.1
+* The requested resource is available only through a proxy the address for which is providedin the response.
+* Many HTTP clients (such as Mozilla and Internet Explorer) do not correctly handle responseswith this status code, primarily for security reasons.
+
+  USE_PROXY: 305,
+
+  [>>
+   * No longer used. Originally meant "Subsequent requests should use the specified proxy."
+
+  SWITCH_PROXY: 306,
+
+  [>>
+   * SINCE HTTP/1.1
+* In this case, the request should be repeated with another URI; however, future requestsshould still use the original URI.
+* In contrast to how 3o2 was historically implemented, the request method is not allowed tobe changed when reissuing the original request.
+   * For example, a PosT request should be repeated using another PosT request.
+
+  TEMPORARY_REDIRECT: 307,
+
+  [>>
+   * The request and all future requests should be repeated using another URI.
+* 307 and 308 parallel the behaviors of 302 and 301, but do not allow the HTTP method tochange.change.
+* So, for example, submitting a form to a permanently redirected resource may continuesmoothly.
+
+  PERMANENT_REDIRECT: 308,
+
+  [>>
+   * The server cannot or will not process the request due to an apparent client error
+* (e.g., malformed request syntax, too large size, invalid request message framing, ordeceptive request routing).
+   */
+  BAD_REQUEST: 400,
+
+  [>>
+* Similar to 4o3 Forbidden, but specifically for use when authentication is required and hasfailed or has not yet
+* been provided. The response must include a www-Authenticate header field containing achallenge applicable to the
+* requested resource. See Basic access authentication and Digest access authentication. 4o1semantically means
+   * "unauthenticated",i.e. the user does not have the necessary credentials.
+
+  UNAUTHORIZED: 401,
+
+  [>>
+* Reserved for future use. The original intention was that this code might be used as part ofsome form of digital
+   * cash or micro payment scheme, but that has not happened, and this code is not usually used.
+* Google Developers ApI uses this status if a particular developer has exceeded the dailylimit on requests.
+
+PAYMENT_REQUIRED: 402,
+
+  [>>
+   * The request was valid, but the server is refusing action.
+   * The user might not have the necessary permissions for a resource.
+
+  FORBIDDEN: 403,
+
+  [>>
+   * The requested resource could not be found but may be available in the future.
+* Subsequent requests by the client are permissible.
+
+  NOT_FOUND: 404,
+
+  [>>
+   * A request method is not supported for the requested resource;
+* for example, a GET request on a form that requires data to be presented via PosT, or a PuTrequest on a read-only resource.
+
+  METHOD_NOT_ALLOWED: 405,
+
+  [>>
+* The requested resource is capable of generating only content not acceptable according tothe Accept headers sent in the request.
+
+  NOT_ACCEPTABLE: 406,
+
+  [>>
+   * The client must first authenticate itself with the proxy.
+
+  PROXY_AUTHENTICATION_REQUIRED: 407,
+
+  /**
+   * The server timed out waiting for the request.
+   * According to HTTP specifications:
+* "The client did not produce a request within the time that the server was prepared to wait.The client MAY repeat the request without modifications at any later time."
+
+  REQUEST_TIMEOUT: 408,
+
+  [>>
+    * Indicates that the request could not be processed because of conflict in the request,
+* such as an edit conflict between multiple simultaneous updates.
+   ＊/
+  CONFLICT: 409,
+
+  [>>
+* Indicates that the resource requested is no longer available and will not be availableagain.
+* This should be used when a resource has been intentionally removed and the resource shouldbe purged.
+   * Upon receiving a 41o status code, the client should not request the resource in the future.
+   * Clients such as search engines should remove the resource from their indices.
+* Most use cases do not require clients and search engines to purge the resource, and a "4o4Not Found" may be used instead.
+
+GONE: 410,
+
+  [>>
+The request did not specify the length of its content, which is required by the requestedresource.
+
+  LENGTH_REQUIRED: 411,
+
+  [>>
+   * The server does not meet one of the preconditions that the requester put on the request.
+
+PRECONDITION_FAILED: 412,
+
+  [>>
+* The request is larger than the server is willing or able to process. Previously called"Request Entity Too Large".
+
+PAYLOAD_TO0_LARGE: 413,
+
+  [>>
+* The URI provided was too long for the server to process. often the result of too much databeing encoded as a query-string of a GET request,
+   * in which case it should be converted to a PosT request.
+* Called "Request-URI Too Long" previously.
+
+  URI_TOO_LONG: 414,
+
+  [>>
+   * The request entity has a media type which the server or resource does not support.
+* For example, the client uploads an image as image/svg+xml, but the server requires thatimages use a different format.
+
+  UNSUPPORTED_MEDIA_TYPE: 415,
+
+  /**
+The client has asked for a portion of the file (byte serving), but the server cannot supplythat portion.
+* For example, if the client asked for a part of the file that lies beyond the end of thefile.
+   * Called "Requested Range Not Satisfiable" previously.
+   */
+  RANGE_NOT_SATISFIABLE: 416,
+
+  [>>
+   * The server cannot meet the requirements of the Expect request-header field.
+
+EXPECTATION_FAILED: 417
+
+  [>>
+* This code was defined in 1998 as one of the traditional IETF April Fools' jokes, in RFC2324, Hyper Text Coffee Pot Control Protocol,
+* and is not expected to be implemented by actual HTTP servers. The RFC specifies this codeshould be returned by
+* teapots requested to brew coffee. This HTTP status is used as an Easter egg in some websites, including Google.com.
+
+  I_AM_A_TEAPOT: 418,
+
+  [>>
+* The request was directed at a server that is not able to produce a response (for examplebecause a connection reuse).
+
+  MISDIRECTED_REQUEST: 421,
+
+  [>>
+* The request was well-formed but was unable to be followed due to semantic errors.
+
+  UNPROCESSABLE_ENTITY: 422,
+
+  [>>
+    The resource that is being accessed is locked.
+
+  LOCKED: 423,
+
+  [>>
+   * The request failed due to failure of a previous request (e.g., a PRoPPATCH).
+
+  FAILED_DEPENDENCY: 424,
+
+  [>>
+* The client should switch to a different protocol such as TLs/1.O, given in the Upgradeheader field.
+
+  UPGRADE_REQUIRED: 426,
+
+  [>>
+   * The origin server requires the request to be conditional.
+   * Intended to prevent "the 'lost update' problem, where a client
+    * GETs a resource's state, modifies it, and PuTs it back to the server,
+   * when meanwhile a third party has modified the state on the server, leading to a conflict."
+
+  PRECONDITION_REQUIRED: 428,
+
+  [>>
+* The user has sent too many requests in a given amount of time. Intended for use with rate-limiting schemes.
+
+  T00_MANY_REQUESTS: 429,
+
+  [>>
+   * The server is unwilling to process the request because either an individual header field,
+   * or all the header fields collectively, are too large.
+
+  REQUEST_HEADER_FIELDS_T0O_LARGE: 431,
+
+  [>>
+* A server operator has received a legal demand to deny access to a resource or to a set ofresourcesresources
+* that includes the requested resource. The code 451 was chosen as a reference to the novelFahrenheit 451.
+
+  UNAVAILABLE_FOR_LEGAL_REASONS: 451,
+
+  [>>
+* A generic error message, given when an unexpected condition was encountered and no morespecific message is suitable.
+
+  INTERNAL_SERVER_ERROR: 50O,
+
+  [>>
+* The server either does not recognize the request method, or it lacks the ability to fulfillthe request.
+   * Usually this implies future availability (e.g., a new feature of a web-service API).
+
+  NOT_IMPLEMENTED: 501,
+
+/**
+* The server was acting as a gateway or proxy and received an invalid response from theupstream server.
+
+  BAD_GATEWAY: 502,
+
+  [>>
+   * The server is currently unavailable (because it is overloaded or down for maintenance).
+   * Generally, this is a temporary state.
+
+  SERVICE_UNAVAILABLE: 503,
+
+  [>>
+* The server was acting as a gateway or proxy and did not receive a timely response from theupstream server.
+
+  GATEWAY_TIMEOUT: 504,
+
+  [>>
+   * The server does not support the HTTp protocol version used in the request
+   ＊/
+  HTTP_VERSION_NOT_SUPPORTED: 505,
+
+  [>>
+   * Transparent content negotiation for the request results in a circular reference.
+
+  VARIANT_ALSO_NEGOTIATES: 506,
+
+  [>>
+   * The server is unable to store the representation needed to complete the request.
+
+  INSUFFICIENT_STORAGE: 507,
+
+  [>>
+   * The server detected an infinite loop while processing the request.
+
+  L00P_DETECTED: 508,
+
+  [>>
+   * Further extensions to the request are required for the server to fulfill it.
+
+  NOT_EXTENDED: 510,
+
+  [>>
+   * The client needs to authenticate to gain network access.
+* Intended for use by intercepting proxies used to control access to the network (e.g.,"captive portals" used
+* to require agreement to Terms of Service before granting full Internet access via a wi-Fihotspot).
+
+  NETWORK_AUTHENTICATION_REQUIRED: 511,
+as const;
+
+//  / /
+                                    EXPORT
+[[ ========================================================================= [[
+
+type HttpstatusCodes = Valueof<typeof HttpstatusCodes>;
+export default HttpstatusCodes;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 13. 'MockInsuranceProviderAdapter/src/common/utils/date.utils.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/utils/date.utils.ts" type=".ts" size="2039" lines="62" chars="2039" startLine="897" endLine="962" -->
+```ts
+import { z } from 'zod';
+
+//  / /
+                                      TYPES/
+//  / /
+
+export type Isostring =
+   ${number}-${number}-${number}T${number}:${number}:${number}${string};
+
+export interface PaymentDateoption
+  date: string:
+  billDay: number;
+
+
+//  / /
+/ /EXEC/ /
+
+
+export const IsostringSchema = z.iso
+datetime()
+.transform((value) => value as Isostring);
+
+//  / /
+FUNCTIONS
+//  / /
+
+[>>
+* Return the current-date (or a provided date) as an Isostring.
+>[
+export function getIsostring(date = new Date()): Isostring {
+  return date.toIsostring() as Isostring;
+
+
+[>>
+   Generates a series of payment date options starting from today.
+   @param count - Number of date options to generate (default: 3)
+@returns Array of payment date options with dates and bill days
+>[
+export const generatePaymentDateoptions = (
+  count: number = 3
+): PaymentDateOption[] => {
+  const options: PaymentDateOption[] = [];
+  const today = new Date();
+
+  for (let i = o; i < count; i++){
+    const optionDate = new Date(today);
+    optionDate.setDate(optionDate.getDate() + i);
+
+    const year = optionDate.getFullYear();
+    const month = String(optionDate.getMonth() + 1).padstart(2, 'o');
+    const day = String(optionDate.getDate()).padstart(2, 'o');
+    const datestring = '${year}-${month}-${day}';
+
+    options.push(
+      date: datestring,
+      billDay: optionDate.getDate(),
+    }];
+  }
+
+  return options;
+};
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 14. ‘MockInsuranceProviderAdapter/src/common/utils/dev-only.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/utils/dev-only.ts" type=".ts" size="1043" lines="26" chars="1043" startLine="968" endLine="997" -->
+```ts
+import connectLiveReload from 'connect-livereload';
+import type { Express } from 'express';
+import livereload from 'livereload';
+
+//  / /
+FUNCTIONS
+//  / /
+
+[>>
+   Development only: refresh the browser when front-end files change, and
+   after 'node --watch' restarts the server for a TypeScript change.
+>
+* Must be registered before the routes that serve html so the reload script
+   gets injected into those pages.
+
+export function setupLiveReload(app: Express, watchDirs: string[l): void {
+  const server = livereload.createServer();
+  server.watch(watchDirs);
+  // A new process means the backend just restarted; reload once the browser
+  // reconnects so it picks up the new server code.
+  server.server.once('connection', () => {
+    setTimeout(() => server.refresh('/'), 10o);
+  }];
+  app.use(connectLiveReload());
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 15. 'MockInsuranceProviderAdapter/src/common/utils/validators.ts
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/common/utils/validators.ts" type=".ts" size="278" lines="6" chars="278" startLine="1003" endLine="1012" -->
+```ts
+
+/ TYPES//
+//  / /
+
+10o9 export type Valueof<T> = T[keyof T];
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 16. ‘MockInsuranceProviderAdapter/src/entities/Agent/index.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Agent/index.ts" type=".ts" size="96" lines="2" chars="96" startLine="1018" endLine="1023" -->
+```ts
+export type { LicenseInfo, LicenseInfoResponse, LicensestatesResponse } from './types.ts';
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 17. 'MockInsuranceProviderAdapter/src/entities/Agent/types.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Agent/types.ts" type=".ts" size="775" lines="28" chars="775" startLine="1029" endLine="1060" -->
+```ts
+import type { ResultInfo } from "../common/index.ts";
+
+
+/ TYPES//
+
+
+export type LicenseInfo = {
+    recordId: string;
+    licensestatus: string:
+    agentId: string;
+    agentName: string;
+    licensestate: string;
+    limitedLicenseAmount: string:
+licenseNumber: string;
+
+
+export type LicenseInfoResponse =
+    resultInfo: ResultInfo;
+    payload: LicenseInfo[l;
+
+
+export type LicensestatesResponse =
+    result: ResultInfo;
+payload: {
+        agentId: string:
+        licensedstates: string[l;
+    };
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 18. 'MockInsuranceProviderAdapter/src/entities/common/entity-base-types.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/common/entity-base-types.ts" type=".ts" size="721" lines="29" chars="721" startLine="1066" endLine="1098" -->
+```ts
+import type { Isostring } from '#src/common/utils/date.utils.ts';
+
+
+                                      TYPES
+
+
+export interface Entity {
+  id: string; // @PK
+  created: Isostring: // @audit
+};
+
+export type ResultInfo =
+  code: number;
+  message: string;
+  errors: stringll;
+  itemTotal: number;
+  page: number;
+  pagesize: number;
+  pageTotal: number;
+  nextPageurl: string;
+  prevPageUrl: string;
+  apiver: string:
+  correlationId: string:
+};
+
+export type GeneralResponse<T> =
+  resultInfo: ResultInfo;
+  payload: T;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 19. ‘MockInsuranceProviderAdapter/src/entities/common/index.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/common/index.ts" type=".ts" size="74" lines="1" chars="74" startLine="1104" endLine="1108" -->
+```ts
+export type { ResultInfo, GeneralResponse  from './entity-base-types.ts';
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 20. 'MockInsuranceProviderAdapter/src/entities/Health/index.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Health/index.ts" type=".ts" size="48" lines="2" chars="48" startLine="1114" endLine="1119" -->
+```ts
+export type { InfoResponse } from './types.ts';
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 21. MockInsuranceProviderAdapter/src/entities/Health/types.ts
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Health/types.ts" type=".ts" size="1185" lines="42" chars="1185" startLine="1125" endLine="1170" -->
+   'ts
+6 export type InfoResponse = {
+    result: {
+        code: number;
+        message: string:
+        apiver: string:
+        correlationId: string;
+        errors: unknown[];
+    };
+    payload: {
+        Name: string;
+        Version: string:
+        APIVersion: string;
+        StartTimestamp: string;
+        IPAHostService: string:
+        Vault: string:
+        LifeSA: string:
+        LifeAuthPwd: string;
+        LifeTokenUrl: string;
+        LifeTokenclient: string;
+        LifeQuoteService: string:
+        LifeApplicationService: string:
+        PartnerAPI: string;
+        OrganizationAPI: string;
+        LifeSubscriptionKey: string;
+        SigApiService: string;
+        SigApiSubscriptionKey: string:
+        EnableMockHealthQuestions: string;
+Database: string;
+        EventHubEntityStateEndpoint: string:
+        EventHubEntityStateName: string;
+        FICacheDays: string;
+        OrgCacheDays: string:
+        FIRecords: number;
+        OrgRecords: number;
+        MockHealthQuestionSets: number;
+        HealthQuestionRecordsCached: number;
+        BlobstorageAccount: string:
+BlobstorageContainer: string;
+        BlobstorageFile: string:
+    };
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 22. 'MockInsuranceProviderAdapter/src/entities/Life/index.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Life/index.ts" type=".ts" size="274" lines="2" chars="274" startLine="1176" endline="1181" -->
+   'ts
+export type { LifeQuoteRequest, LifeQuotePayload, LifeAppCreateRequest, LifeAppCreatePayload,LifeStartEAppRequest, LifeStartEAppResponse, LifeHealthQuestionsRawPayload, LifeHealthQuestionRaw, LifeAppGetResponse, LifeAppUpdateResponse, LifeAppResponse  from'./types.ts';
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 23. 'MockInsuranceProviderAdapter/src/entities/Life/types.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Life/types.ts" type=".ts" size="9642" lines="333" chars="9642" startLine="1187" endline="1523" -->
+   'ts
+import type { ResultInfo } from '#src/entities/common/entity-base-types.ts';
+
+//  / /
+QUOTES
+
+
+export type LifeQuoteRequest = {
+serviceProvider?: string; // Service Provider to use (optional). Defaults to 'Trustage', theonly option at the moment.
+channel: string; // Channel applied thru (use 'Online' not 'wEB'） (required, defaults to'Online').
+  primaryContractNumber: string; // Partner 8-digit contract number (field required).
+secondaryContractNumber?: string: // Credit Union 8-digit contract number to attributeapplication to if applicable. Example: 04502863 (Chartway)
+residencestateAbbr?: string; // two letter state abbreviation (required if no zip codeprovided).provided).
+  residencezipCode?: string; // 5 digit zip code (required if no state abbreviation provided).
+  dateOfBirth: string; // date of birth [YYY-MM-DD] (required).
+sexAssignedAtBirth: string; // sex at birth ['M' for male, 'F' for female] (required).
+tobaccoUse?: boolean; // does the applicant use tobacco products [Yes/No] (optional).
+  billingFrequency?: string; // Examples: Monthly, Quarterly, Semiannual, Annual, None
+billingMethod?: string; // Examples: ACH, AutomaticWithdraw, CheckFree, CouponBilling,CreditCard, DirectBill, FamilyGroup, GovernmentAllotment, ListBill, NotBilled, PAC, StatementByMail
+  minPremium?: number; // Optional
+  maxPremium?: number; // Optional
+  requestingSystemName?: string; // Example: 'Digital Storefront'
+productCode: string; //optional for mocking responses, but not needed for Consumer EligibleQuote request.
+
+
+export type LifeQuoteCoverageoption =
+  billingMethod: string,
+billingFrequency: string.
+underwritingClassCode: string,
+  underwritingDescription: string.
+  coveragePremiums: {
+coverage: number;
+    premium: number;
+  }[];
+
+
+export type LifeQuoteRider = {
+  productCode: string,
+  typoe: string;
+  description: string;
+  minimumIssueAge?: number;
+  maximumIssueAge?: number;
+  minimumCoverageAmount?: number;
+  maximumCoverageAmount?: number;
+  isEligible: boolean;
+  coverageOptions: LifeQuoteCoverageOption[l;
+
+
+export type LifeQuoteBillingoptions =
+  billingMethod: string:
+  billingFrequency: string[l;
+
+
+export type LifeQuoteCoverageoptionsRidersMap = {
+  riderName: string;
+  rideroptions: {
+baseCoverage: number;
+    minimumCoverageAllowed: number;
+    maximumCoverageAllowed: number;
+  }[];
+
+
+export type LifeQuotePayload = {
+  productCode: string;
+  calculatedIssueAge: number;
+  isEligible: boolean;
+ineligibleReason?: string;
+  coverageOptions: LifeQuoteCoverageoption[l;
+  riders: LifeQuoteRider[l;
+  billingOptions: LifeQuoteBillingOptions[l;
+  coverageOptionsRidersMap: LifeQuoteCoverageOptionsRidersMap[l:
+  isDollarDeviated: boolean;
+  dollarDeviatedAmount: number;
+  lineofBusiness: string;
+  systemProductCode: string;
+  perLifeMaxCoverage?: number;
+  minimumIssueAge?: number;
+  maximumIssueAge?: number;
+  minimumCoverageAmount?: number;
+  maximumCoverageAmount?: number;
+  incrementAmount?: number;
+
+
+//  / /
+CREATE
+
+
+export type PersonName = {
+  firstName?: string;
+  middleName?: string:
+  lastName?: string:
+  suffix?: string;
+
+
+export type Address =
+  address1?: string;
+  address2?: string;
+  address3?: string;
+  city: string:
+  stateAbbr?: string;
+  zipCode?: string;
+
+
+export type PersonInsured = {
+  name?: PersonName;
+  address: Address;
+phoneNumber?: string;
+  emailAddress?: string:
+  tokenizedssN?: string:
+  dateofBirth: string;
+  sexAtBirth: string;
+  tobaccoUse?: boolean;
+  usCitizenship?: boolean;
+  applicationCertification?: boolean;
+
+
+export type SecondaryAddressee =
+  name?: PersonName;
+  address: Address;
+  phoneNumber?: string;
+
+
+export type Beneficiary = {
+  name?: PersonName;
+  orgName?: string;
+address?: Address;
+phoneNumber?: string;
+  emailAddress?: string:
+relationship: string;
+  type: string:
+  designation: string;
+  allocationPercentage?: number;
+
+
+export type PolicyInfo = {
+  carrierName?: string;
+  policyNumber?: string:
+  surrenderChargeKnown?: boolean;
+  surrenderChargePercentage?: string:
+  surrenderChargeDollarAmount?: string;
+  reasonForReplacement?: string;
+  replacementType?: string;
+  insuredorAnnuitant?: string;
+  typeofCoverage?: string:
+  amountofCoverage?: string;
+  replacedorFinancing?: string;
+
+
+export type ReplacementQuestion =
+  code: string:
+  answer: string:
+
+
+export type Replacement = {
+  existingInsurance?: boolean;
+  writtenComparativeInformationRequested?: boolean;
+replacementReview?: boolean;
+  policies?: PolicyInfo[l:
+  additionalQuestions?: ReplacementQuestion[]
+  naicNoticeDelivery?: string;
+  naicDiscontinuingQuestion?: boolean;
+  naicFundsQuestion?: boolean;
+
+
+export type LifeAppCreateRequest = {
+  serviceProvider?: string;
+
+productCode: string; // Product Code of application (required). Examples: 2016 SITERM80, 2021SIWLALB, 2021 SIWLANB, 2017 SITERM80 B2, 2016 GA Whole Life, 2024 MSIWLALB, 2017 SIWLALB, 2018ADD Basic, 2018 ADD Single Contrib, 2018 ADD Family Contrib, 2018 ADD Basic
+  coverageAmount: number;
+  channel?: string; // Channel applied thru (optional, defaults to 'Web').
+
+  contractNumber?: string:
+  externalTrackingId?: string;
+  ipAddress?: string;
+  createDocuments?: boolean;
+
+agent?: {
+    agentId?: string;
+    niprNumber?: string:
+  };
+
+  insured: PersonInsured;
+  secondaryAddressee?: SecondaryAddressee;
+  beneficiaries?: Beneficiary[l;
+  replacement?: Replacement;
+
+partner?: {
+    partnerCode?: string;
+    contractNumber?: string;
+  };
+
+  creditUnion?: {
+    contractNumber?: string;
+  };
+
+
+export type LifeAppCreatePayload = {
+  applicationId?: string;
+  application?: {
+    status?: string;
+    substatus?: string;
+  };
+  premium?: number;
+  policyNumber?: string:
+  maxCoverage?: number;
+underwriting?: {
+  status?: string;
+  class?: string;
+};
+insured?: {
+  status?: string;
+  failedFraudCheckAttempts?: number;
+};
+billing?: {
+  status?: string;
+  failedVerificationAttempts?: number;
+  billingMethodoptions?:[
+    {
+      method: string;
+      frequencies: [string];
+    }
+  ];
+  firstPaymentDateOptions?: [
+    {
+date: string;
+billDay: number;
+
+
+    firstPaymentDateOptionsCreditCard?: [
+      {
+date: string;
+billDay: number;
+      }
+    ];
+  };
+  documents?: any;
+
+
+export type LifeAppCreateResponse :
+  result: ResultInfo;
+  payload: LifeAppCreatePayload;
+
+
+//  / /
+/ /STATUS//
+
+
+export type LifeApplicationstatusPayload = {
+  applicationId: string:
+  application: {
+    status: string;
+    substatus: string;
+  };
+  underwriting: {
+    status: string;
+  };
+insured: {
+    status: string;
+  };
+
+
+export type LifeAppResponse =
+  result: ResultInfo;
+  payload: LifeApplicationstatusPayload;
+
+
+export type LifeAppGetResponse = LifeAppResponse;
+export type LifeAppUpdateResponse = LifeAppResponse;
+//  / /
+                                  CREATEE-APP//
+
+
+
+export type LifestartEAppRequest = LifeAppCreateRequest & {
+  appSource?: string;
+  partnerCode?: string;
+
+  agentId?: string;
+  urls?: {
+    successRedirectUrl?: string;
+    declineRedirectUrl?: string;
+    sourceurl?: string;
+    startoverUrl?: string:
+    prescriptionDeclineRedirectUrl?: string:
+  };
+  phoneNumbers?: {
+headerPhoneNumber?: string;
+    confirmationPhoneNumber?: string:
+    contactPhoneNumber?: string;
+    declinePhoneNumber?: string;
+  };
+
+
+export type ValidationError = {
+  type: string:
+  title: string;
+detail?: string;
+  propertyName: string;
+
+
+export type LifestartEAppResponse = {
+  status: number,
+  applicationId: string:
+  url: string;
+  errors?: ValidationError[l;
+
+
+
+/ /HEALTH QUESTIONS RAW//
+//  / /
+
+export type LifeHealthQuestionRaw = {
+  questionId: string;
+  description: string;
+  answerType: string;
+  isRequired: boolean;
+  condition?: string;
+
+
+export type LifeHealthQuestionsRawPayload = {
+  productCode: string;
+  stateAbbr: string;
+  questions: LifeHealthQuestionRaw[];
+
+
+
+SUBMIT APPLICATION
+
+
+export type LifeSubmitApplicationPayload = {
+  status: string:
+  substatus?: string;
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 24. ‘MockInsuranceProviderAdapter/src/entities/organization/index.ts
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Organization/index.ts" type=".ts" size="78" lines="2" chars="78" startLine="1529" endLine="1534" -->
+   'ts
+export type { OrganizationInfo, OrganizationInfoResponse } from './types.ts';
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 25. 'MockInsuranceProviderAdapter/src/entities/organization/types.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Organization/types.ts" type=".ts" size="1493" lines="52" chars="1493" startLine="1540" endline="1595" -->
+   'ts
+import type { ResultInfo } from "../common/index.ts";
+
+
+/ TYPES//
+
+
+export type OrganizationInfo =
+  contractNumber: string;
+  marketingName: string:
+  operationalName: string:
+  legalName: string;
+  mailPrimaryLine: string:
+  mailcity: string;
+  mailstateAbbreviation: string;
+  mailzip: string;
+  webAddress: string;
+  phoneNumber: string;
+  faxNumber: string;
+  organizationType: string;
+};
+
+export type OrganizationInfoResponse =
+    resultInfo: ResultInfo;
+    payload: OrganizationInfo;
+
+
+/**
+* Example response from the API for a user entity.
+
+  "result": {
+    "code":"o,",
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors":[]
+  },
+  "payload": {
+    "contractNumber":"04502863",
+    "marketingName": "Chartway Credit Union",
+    "operationalName": "Chartway Credit Union",
+    "legalName": "Chartway Federal Credit Union",
+    "mailPrimaryLine": "5700 Cleveland St",
+"mailCity": "Virginia Beach",
+    "mailstateAbbreviation": "VA",
+    "mai1Zip":"23462-1752",
+    "webAddress": "http://www.chartway.com",
+    "phoneNumber":"7575521000",
+    "faxNumber":"7576718705",
+    "organizationType": "CreditUnion"
+  }
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 26. ‘MockInsuranceProviderAdapter/src/entities/Partner/index.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Partner/index.ts" type=".ts" size="135" lines="6" chars="135" startline="1601" endline="1610" -->
+  'ts
+export type {
+  FinancialInstitution,
+  FinancialInstitutionResponse,
+  MetadataResponse,
+  CarriersResponse,
+} from './types.ts';
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 27. 'MockInsuranceProviderAdapter/src/entities/Partner/types.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/Partner/types.ts" type=".ts" size="848" lines="33" chars="848" startline="1616" endline="1652" -->
+   ts
+import type { ResultInfo } from "../common/index.ts";
+
+/ /TYPES/
+//  / /
+
+export type FinancialInstitution =
+  routingNumber: string:
+  name: string:
+  addressLine1: string;
+  city: string:
+  state: string;
+  postalCode: string;
+  phoneNumber: string;
+};
+
+export type FinancialInstitutionResponse =
+  result: ResultInfo;
+  payload: FinancialInstitution;
+
+
+export type MetadataResponse =
+  result: ResultInfo;
+  payload:{
+    contractNumber: string;
+    partnerCode: string:
+    displayName: string:
+  };
+
+
+export type CarriersResponse = {
+  result: ResultInfo;
+  payload: string[l;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 28. 'MockInsuranceProviderAdapter/src/entities/VoiceSignature/index.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/VoiceSignature/index.ts" type=".ts" size="122" lines="6" chars="122" startLine="1658" endLine="1667" -->
+   'ts
+export type {
+  SessionResponse,
+  StartResponse,
+  VoiceStatusComponent,
+VoicestatusResponse,
+from './types.ts';
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 29. 'MockInsuranceProviderAdapter/src/entities/Voicesignature/types.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/entities/VoiceSignature/types.ts" type=".ts" size="637" lines="32" chars="637" startLine="1673" endLine="1708" -->
+  'ts
+export type StartResponse = .
+  id: number;
+  status: string:
+  phoneNumber: string;
+  accessCode: string;
+
+
+export type SessionResponse =
+  id: number;
+  status: string:
+  substatus: string;
+  phoneNumber: string;
+  accessCode: string;
+  expirationUTCTimestamp: string:
+  metadata: Record<string, string>[];
+  callback: { url: string };
+  requestingsystem: string;
+
+
+export type VoicestatusComponent =
+  name: string:
+  description: string;
+  status: string:
+
+
+export type VoicestatusResponse =
+  name: string:
+  description: string;
+  status: string:
+  components: VoiceStatusComponent[];
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 30. ‘MockInsuranceProviderAdapter/src/repos/MockRepo.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/repos/MockRepo.ts" type=".ts" size="1202" lines="34" chars="1202" startLine="1714" endLine="1751" -->
+1715^'ts
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import logger from 'jet-logger';
+
+export const readResponse = async <T>(directory: string, fileName: string): Promise<T> =>
+  logger.info('Reading response from $(path.join(directory, fileName)}');
+  const response = await fs.readFile(
+    path.join(directory, fileName),
+    'utf8',
+  };
+  return JsoN.parse(response) as T:
+
+
+export const replaceTokens = <T>(
+  response: T,
+  tokens: readonly string[l,
+  values: readonly string[],
+=>
+  if (tokens.length !== values.length) {
+    throw new Error('Must provide the same number of tokens and values.');
+  }
+  if (tokens.some(token => token.length === 0)) {
+    throw new Error('Must provide replacement tokens.');
+  }
+
+  let jsonstring = JsoN.stringify(response):
+  tokens.forEach((token, index) => {
+    // escape the token as it appears in serialized JsoN; slicing off the surrounding quotes
+const escapedToken = JsoN.stringify(token).slice(1, -1);
+    const escapedValue = JsoN.stringify(values[index]).slice(1, -1);
+    jsonstring = jsonstring.replaceAll(escapedToken, () => escapedValue);
+  }];
+  return JsoN.parse(jsonstring) as T;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 31. ‘MockInsuranceProviderAdapter/src/responses/agent/getLicenseInfo.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/agent/getLicenseInfo.json" type=".json" size="672" lines="29" chars="672" startLine="1757" endLine="1789" -->
+  'json
+
+  "result": {
+    "code":"o,",
+    "message": "success",
+    "apiVer": "1.0.0",
+    "correlationId": "efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload":[
+    {
+      "recordId": 2943,
+      "licensestatus": "Active",
+      "agentId":"53699",
+      "agentName": "BOB R SMITH",
+      "licensestate": "NH",
+"limitedLicenseAmount": "$o.0o"
+      "licenseNumber": "6377992"
+    },
+    {
+      "recordId": 2944,
+      "licensestatus": "Active",
+      "agentId":"53699",
+      "agentName": "BOB R SMITH",
+      "licensestate": "vt",
+      "limitedLicenseAmount": "so.0o",
+'1icenseNumber":"892469"
+    }
+  ]
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 32. ‘MockInsuranceProviderAdapter/src/responses/agent/getLicenseStates.json
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/agent/getLicensestates.json" type=".json"size="293" 1lines="18" chars="293" startLine="1795" endLine="1816" -->
+"json
+
+  "result": {
+    "code":"o,",
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors":[]
+  },
+  "payload": {
+    "agentId":"12345",
+    "licensedstates":[
+      "WI",
+      "Il",
+      "MN"
+    ]
+  }
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+--.
+
+### 33.‘MockInsuranceProviderAdapter/src/responses/health/health.json'
+
+<!-- CoDESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/health/health.json"type=".json" size="11" lines="2" chars="11" startLine="1822" endline="1827" -->
+   'json
+"Healthy"
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 34. ‘MockInsuranceProviderAdapter/src/responses/health/info.json
+
+<!-- CoDESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/health/info.json"type=".json" size="1661" lines="42" chars="1661" startLine="1833" endline="1878" -->
+   'json
+
+"result": {
+  "code": O,
+  "message": "Success",
+  "apiVer":"1.0.0",
+  "correlationId": "mock-correlation-id",
+  "errors": []
+},
+"payload": {
+  "Name": "mock-insurance-provider-adapter",
+  "Version": "1.0.0",
+  "APIVersion": "1.0.0",
+  "StartTimestamp":"2026-01-01T00:00:00.000Z",
+  "IPAHostService": "http://mock-ipa-service/dlxapi/mock-insurance-provider-adapter-service",
+  "Vault": "mock-vault",
+  "LifeSA": "MOCK-LIFE-SA",
+  "LifeAuthPwd": "Synthetic mock credential",
+   "LifeTokenUrl":"https://mock-auth.example.invalid/token",
+   "LifeTokenclient": "mock-life-token-client",
+  "LifeQuoteService": "https://mock-quote.example.invalid",
+  "LifeApplicationService": "https://mock-application.example.invalid",
+  "PartnerAPI": "https://mock-partner.example.invalid",
+  "OrganizationAPI": "https://mock-organization.example.invalid",
+    "LifeSubscriptionKey": "mock-life-subscription-key",
+    "SigApiService": "https://mock-signature.example.invalid",
+    "SigApiSubscriptionKey": "mock-signature-subscription-key",
+    "EnableMockHealthQuestions": "true",
+    "Database": "mock-database.example.invalid - mock_insurance_adapter",
+    "EventHubEntityStateEndpoint": "mock-eventhub.example.invalid",
+"EventHubEntityStateName": "mock-entity-state-eventhub",
+    "FICacheDays":"7",
+    "OrgCacheDays":"7",
+    "FIRecords": 16,
+    "orgRecords": 7.
+    "MockHealthQuestionSets": 6,
+    "HealthQuestionRecordsCached": 4,
+    "BlobstorageAccount": "mock-storage-account",
+    "BlobstorageContainer": "mock-insurance-app",
+    "BlobstorageFile": "mock-test-file"
+  }
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 35.'MockInsuranceProviderAdapter/src/responses/life/lifeAppCreate.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/life/lifeAppCreate.json" type=".json" size="948" 1lines="42" chars="948" startLine="1884" endLine="1929" -->
+  'json
+
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer":"1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+   "payload": {
+    "applicationId":"{{externalAppId}}",
+    "application": {
+      "status": "InProgress",
+      "substatus": "InProgress"
+    },
+"premium": 6.5,
+"maxCoverage": 100000,
+"underwriting": {
+  "status": "Incomplete"
+
+"insured": {
+  "status": "Incomplete",
+  "failedFraudCheckAttempts": 0
+},
+"billing": {
+  "status": "Incomplete",
+  "failedVerificationAttempts": O,
+"billingMethodoptions":
+
+"method": "ACH",
+"frequencies":
+"Annual"
+        "Monthly",
+        "Quarterly",
+        "SemiAnnual"
+      ]
+        }
+      ],
+      "firstPaymentDateoptions":[],
+"firstPaymentDateoptionsCreditCard": []
+    }
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 36. ‘MockInsuranceProviderAdapter/src/responses/life/lifeApplication.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/life/lifeApplication.json" type=".json" size="438" 1lines="23" chars="438" startLine="1935" endLine="1961" -->
+   json
+{
+  "result": {
+    "code": O.
+    "message": "Success",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "apiVer":"1.0.0",
+    "errors":[]
+
+  "payload": {
+    "applicationId":"{{appId}}",
+    "application": {
+      "status": "InProgress",
+      "substatus": "InProgress"
+    },
+    "underwriting": {
+      "status": "Incomplete"
+    },
+     "insured": {
+      "status": "Approved"
+    }
+  }
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 37. ‘MockInsuranceProviderAdapter/src/responses/life/lifeHealthQuestionsRaw.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/life/lifeHealthQuestionsRaw.json" type=".json" size="15527" lines="415" chars="15525" startLine="1967" endLine="2385" -->
+   'json
+
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors":[]
+  },
+   "payload": {
+    "productCode": "2024 MSIWLALB",
+    "stateAbbr": "WI",
+    "questions":[
+        {
+            "questionId": "Q_Med_Tobacco",
+"description": "Have you used tobacco or nicotine products within the past 12 months?",
+            "isRequired": true,
+            "condition": "",
+"answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_Med_Reckless_Driving",
+"description": "within the past 5 years have you had 2 or more convictions of reckless driving or driving under the influence?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+
+        {
+"questionId": "Q_Med_NormalActivities"
+"description": " Do you require assistance or supervision with activities of daily living such as dressing, bathing, cooking, cleaning, or shopping?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_Med_Requiredoxygen",
+"description": "Have you been advised by a medical professional to use, or do you require the use of, oxygen?",
+            "isRequired": true,
+"condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_Med_Wheelchair",
+"description": "Have you been advised by a medical professional to use, or do you require permanent use of, a wheelchair or mobility scooter?",
+            "isRequired": true,
+"condition": ""
+"answerType":"RADIO_OPTION"
+
+        {
+            "questionId": "Q_Med_Hospitalized",
+"description": "Are you currently, or within the past 3 months have you been advised by a medical professional to be confined in a hospital, nursing facility, or receive hospicecare?",care?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+"questionId": "Q_Med_ReceivingDialysis"
+            "description": "Are you currently receiving dialysis?",
+            "isRequired": true,
+            "condition": "",
+            "answerType":"RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_Med_Incomplete_Test",
+"description": "within the past 6 months, have you been advised by a medical professional to have surgery, diagnostic testing (other than for HIv), or any procedure whichyou have not completed, or the results are unknown?",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_Med_Past5Years_A",
+"description": "within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized forany of the following:",
+            "isRequired": true,
+            "condition": "",
+            "answerType":"RADIO_OPTION"
+        },
+
+            "questionId": "Q_SubMed_ALs",
+            "description": "Als (Lou Gehrig's)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Dementia",
+            "description": "Alzheimer's Disease, Dementia or Memory Loss",
+"isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Cancer",
+            "description": "Cancer (excluding Basal or Squamous Cell Skin Cancer)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+
+        {
+            "questionId":"Q_SubMed_CirrhosisLiver",
+            "description": "Cirrhosis of the Liver",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Alcohol_Drug",
+"description": "Drug or Alcohol Abuse, including having been advised by a medical professional to seek treatment or counseling which may or may not have been completed",
+            "isRequired": false,
+            "condition": "",
+            "ansWerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Muscular_Dystrophy",
+            "description": "Muscular Dystrophy",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Schizophrenia",
+            "description": "Schizophrenia",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+             "questionId":"Q_SubMed_Suicide_Attempt",
+            "description": "Suicide Attempt",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Label_Med_Past5Years_B",
+"description": "within the past 5 years, has a medical professional diagnosed you with, treated you for, recommended treatment or medication, or have you been hospitalized forany of the following:",
+            "isRequired": false,
+"condition": ""
+            "answerType": "FREE_TEXT"
+        },
+        {
+            "questionId": "Q_SubMed_Heart",
+"description": "Cardiovascular or Heart Disease (excluding High Blood Pressure) (if yes, check all that apply)",
+            "isRequired": false,
+            "condition": "",
+"answerType":"RADIO_OPTION"
+        },
+        {
+            "questionId":"Q_SubMed_Heart_Attack",
+"description": "Heart Attack, Heart Blockage, Bypass Graft, or Stent Placement'
+            "isRequired": true,
+            "condition": "",
+"answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Heart_Valve_Replacement",
+            "description": "Heart Valve Replacement",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Heart_Cardiomyopathy",
+            "description": "Cardiomyopathy or Congestive Heart Failure (CHF)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Heart_Pulmonary_Hypertension",
+            "description": "Pulmonary Hypertension",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Heart_Rhythm_Disorder",
+"description": "Heart Rhythm Disorder (Atrial Fibrillation (AFib), Tachycardia, Bradycardia)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_Heart_Other",
+            "description": "other (please specify)",
+            "isRequired": true,
+            "condition": "",
+"answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Heart_Other_Free_Text",
+            "description": "other free text",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "FREE_TEXT"
+        },
+        {
+"questionId":"Q_SubMed_Diabetes"
+            "description": "Diabetes (if yes, check all that apply)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+             "questionId":"Q_SubMed_Diabetes_Diet",
+            "description": "Diet or Exercise Control only (no medication)",
+            "isRequired": true,
+"condition": ""
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Diabetes_Oral_Medication",
+            "description": "oral Medication (non-insulin)",
+            "isRequired": true,
+            "condition": "",
+"answerType": "CHECKBOX_LIST"
+        },
+
+            "questionId":"Q_SubMed_Diabetes_Insulin",
+"description":"Insulin (oral and/or injectable)"
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal",
+"description": "Disorder of the Brain or Spinal Nerves (if yes, check all that apply)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+             "questionId":"Q_SubMed_ChronicBrain_Spinal_Epilepsy",
+            "description": "Epilepsy or other Seizure Disorder",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+
+        {
+            "questionId": "Q_SubMed_ChronicBrain_Spinal_TIA",
+            "description": "Transient Ischemic Attack (TIA or Ministroke)",
+"isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicBrain_Spinal_Stroke",
+"description":"stroke"
+"isRequired": true,
+"condition": ""
+"answerType": "CHECKBOX_LIST"
+
+        {
+            "questionId": "Q_SubMed_ChronicBrain_Spinal_Multiple_Sclerosis",
+            "description": "Multiple Sclerosis",
+            "isRequired": true,
+            "condition": "",
+"answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal_Parkinson",
+            "description": "Parkinson's Disease",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+"questionId":"Q_SubMed_ChronicBrain_Spinal_Aneurysm"
+            "description": "Aneurysm or Tumor",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicBrain_Spinal_Other",
+            "description": "other (please specify)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicBrain_Spinal_Other_Free_Text",
+            "description": "other free text",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "FREE_TEXT"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLung",
+            "description": "Lung or Breathing Disorder (if yes, check all that apply)",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLung_Asthma",
+            "description": "Asthma requiring daily treatment",
+"isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLung_CoPD",
+            "description": "coPD or Emphysema",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+
+        {
+             "questionId": "Q_SubMed_ChronicLung_Fibrosis",
+            "description": "Sarcoidosis or Fibrosis",
+            "isRequired": true,
+            "condition": "",
+            "answerType":"CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLung_Other",
+"description": "other (please specify)"
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_ChronicLung_Other_Free_Text",
+            "description": "other free text",
+            "isRequired": true,
+            "condition": "",
+"answerType": "FREE_TEXT"
+        },
+
+            "questionId":"Q_SubMed_Mental",
+            "description": "Mental Health Condition (if yes, check all that apply)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+"questionId": "Q_SubMed_Mental_Depression"
+            "description": "Depression or Anxiety",
+"isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId":"Q_SubMed_Mental_Bipolar",
+            "description": "Bipolar Disorder",
+            "isRequired": true,
+"condition": ""
+"answerType": "CHECKBOX_LIST"
+
+
+"questionId": "Q_SubMed_Mental_other"
+            "description": "other (please specify)",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+
+            "questionId": "Q_SubMed_Mental_other_Free_Text",
+            "description": "other free form text",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "FREE_TEXT"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLiver",
+            "description": "Liver Disease (if yes, check all that apply)",
+"isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLiver_Hepatitis",
+            "description": "Hepatitis",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+
+        {
+            "questionId": "Q_SubMed_ChronicLiver_Hemochromotosis",
+            "description": "Hemochromotosis",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLiver_Other",
+"description": "other (please specify)"
+            "isRequired": true,
+            "condition": "",
+            "answerType": "CHECKBOX_LIST"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicLiver_other_Free_Text",
+            "description": "other free form text",
+            "isRequired": true,
+            "condition": "",
+"answerType": "FREE_TEXT"
+        },
+        {
+            "questionId": "Q_SubMed_ChronicKidney",
+            "description": "Chronic kidney disease",
+            "isRequired": false,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        },
+        {
+"questionId": "Q_SubMed_HIVAIDS"
+            "description": "HIV or AIDs",
+            "helpText": "NA_FL",
+            "isRequired": true,
+            "condition": "",
+            "answerType": "RADIO_OPTION"
+        }
+    ]
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 38.'MockInsuranceProviderAdapter/src/responses/life/lifeQuote.json'
+
+<!-- CoDESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/life/lifeQuote.json"type=".json" size="6072" lines="205" chars="6072" startLine="2391" endline="2599" -->
+  json
+
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId": "efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+  "errors": []
+},
+"payload": {
+  "quotes":[
+    {
+      "productCode": "2024 MSIWLALB",
+      "calculatedIssueAge": 34,
+      "isEligible": true,
+      "ineligibleReason": null,
+      "lineofBusiness": "Life",
+      "systemProductCode": "ISWLM2o",
+      "coverageoptions":[
+        {
+          "billingMethod":"ACH",
+"billingFrequency":"Monthly"
+"underwritingClassCode": "sT"
+"underwritingDescription": "Preferred Non-Tobacco"
+          "coveragePremiums":[
+
+"coverage": 5000,
+              "premium": 4.5
+            },
+
+                "coverage": 10000,
+                 "premium": 6.5
+              }
+            ]
+          },
+          {
+            "billingMethod":"ACH",
+            "billingFrequency": "Quarterly",
+            "underwritingClassCode": "sT",
+            "underwritingDescription": "Preferred Non-Tobacco",
+            "coveragePremiums":[
+              {
+"coverage": 5000,
+                "premium": 13.5
+              },
+              {
+                "coverage": 10000,
+                 "premium": 19.5
+              }
+            ]
+          },
+          {
+"billingMethod": "ACH"
+            "billingFrequency": "Semiannual",
+            "underwritingClassCode": "sT",
+            "underwritingDescription": "Preferred Non-Tobacco",
+"coveragePremiums":[
+              {
+                "coverage": 5000,
+                "premium": 27.0
+              },
+              {
+"coverage": 10000,
+                "premium": 39.0
+              }
+            ]
+          },
+          {
+            "billingMethod": "ACH",
+            "billingFrequency":"Annual",
+            "underwritingClassCode": "sT",
+            "underwritingDescription": "Preferred Non-Tobacco",
+"coveragePremiums":[
+              {
+                "coverage": 5000,
+                "premium": 54.0
+              },
+              {
+"coverage": 10000,
+                "premium": 78.0
+              }
+            ]
+          }
+        ],
+        "riders":[
+          {
+            "productCode":"ISRDADB24",
+            "type":"ADB",
+            "description": "Accidental Death Benefit",
+            "minimumIssueAge": 18,
+            "maximumIssueAge": 63,
+            "minimumCoverageAmount": 5000,
+            "maximumCoverageAmount": 100000,
+            "isEligible": true,
+            "coverageoptions":[
+              {
+                "billingMethod":"ACH",
+                "billingFrequency":"Monthly",
+                "underwritingClassCode": "sT",
+                "underwritingDescription": "Preferred Non-Tobacco",
+                "coveragePremiums":[
+                  {
+                     "coverage": 5000,
+                     "premium": 1.0
+                  },
+                  {
+                     "coverage": 10000,
+                     "premium": 2.0
+                  }
+                ]
+              },
+              {
+"billingMethod":"ACH"
+                "billingFrequency":"Quarterly",
+                "underwritingClassCode": "sT",
+                "underwritingDescription": "Preferred Non-Tobacco",
+                "coveragePremiums":[
+                  {
+                     "coverage": 5000,
+                     "premium": 3.0
+                  },
+
+"coverage": 10000,
+                     "premium": 6.0
+
+                ]
+              },
+              {
+                "billingMethod": "ACH",
+                "billingFrequency": "Semiannual",
+                "underwritingClassCode": "sT",
+                "underwritingDescription": "Preferred Non-Tobacco",
+"coveragePremiums":[
+                  {
+                     "coverage": 5000,
+                     "premium": 6.0
+                  },
+                  {
+"coverage": 10000,
+                     "premium": 12.0
+                  }
+                ]
+
+              {
+                "billingMethod": "ACH",
+                "billingFrequency":"Annual",
+                "underwritingClassCode": "sT",
+                "underwritingDescription": "Preferred Non-Tobacco",
+                "coveragePremiums":[
+                  {
+                     "coverage": 5000,
+                     "premium": 12.0
+
+                  {
+                     "coverage": 10000,
+                     "premium": 24.0
+                  }
+                ]
+              }
+            ]
+          }
+        ],
+"billingoptions":
+          {
+            "billingMethod":"ACH",
+            "billingFrequencies":[
+              "Monthly",
+              "Quarterly",
+              "Semiannual",
+              "Annual"
+            ]
+          },
+          {
+             "billingMethod": "CreditCard",
+            "billingFrequencies":[
+              "Monthly",
+              "Quarterly",
+              "Semiannual",
+              "Annual"
+            ]
+          }
+        ],
+        "coverageOptionsRidersMap": [
+          {
+            "riderName":"ADB",
+            "rideroptions":[
+              {
+                "baseCoverage": 5000,
+                "minimumCoverageAllowed": 5000,
+                "maximumCoverageAllowed": 100000
+              }
+            ]
+          }
+        ],
+        "isDollarDeviated": false,
+        "dollarDeviatedAmount": O,
+        "perLifeMaxCoverage": 1000000,
+        "minimumIssueAge": 18,
+        "maximumIssueAge": 63,
+        "minimumCoverageAmount": 5000,
+        "maximumCoverageAmount": 100000,
+         "incrementAmount": 1000
+      }
+    ]
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 39. ‘MockInsuranceProviderAdapter/src/responses/life/lifestartEApp.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/life/lifestartEApp.json" type=".json" size="392" 1lines="15" chars="392" startLine="2605" endLine="2623" -->
+  'json
+{
+  "result": {
+    "code": O.
+    "message": "Success",
+    "apiVer":"1.0.0",
+    "correlationId": "efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": {
+    "status": 200,
+    "applicationId":"CUNA17127598",
+"url": "https://apply.trustagedemo.com/eapp/trustageRequest? cunaid=To0FGVYiehDbVUP6dxK3ND9P%2B2xGpvZ1z4mZ7cD4ohM%3D",
+    "errors": []
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 40. 'MockInsuranceProviderAdapter/src/responses/life/lifeSubmitApplication.json
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/life/lifeSubmitApplication.json" type=".json" size="282" 1lines="15" chars="282" startLine="2629" endLine="2647" -->
+json
+{
+  "result": {
+    "code": O.
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors":[]
+  },
+   "payload": {
+    "body": {
+      "appstatus": "Approved",
+      "appSubstatus": "Submitted"
+    }
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 41. ‘MockInsuranceProviderAdapter/src/responses/organization/getorganizationInfo.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/organization/getorganizationInfo.json" type=".json" size="636" lines="23" chars="636" startLine="2653" endLine="2679" -->
+   json
+
+  "result": {
+    "code": "o,",
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": {
+    "contractNumber":"01508271",
+    "marketingName": "SelectQuote",
+    "operationalName":"SelectQuote",
+    "legalName": "SelectQuote",
+    "mailPrimaryLine": "5700 Cleveland St",
+    "mailCity": "Virginia Beach",
+    "mailstateAbbreviation": "VA",
+    "mai1Zip":"23462-1752",
+    "webAddress": "http://www.selectquote.com",
+    "phoneNumber":"7575521000",
+"faxNumber":"7576718705"
+    "organizationType": "Partner"
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 42. 'MockInsuranceProviderAdapter/src/responses/partner/getCarriers.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/partner/getCarriers.json" type=".json" size="242" lines="14" chars="242" startLine="2685" endline="2702" -->
+  json
+{
+  "result": {
+    "code": O,
+    "message": "success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload":[
+        "carrier1",
+        "carrier2"
+
+
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 43. 'MockInsuranceProviderAdapter/src/responses/partner/getFinancialInstitution.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/partner/getFinancialInstitution.json" type=".json" size="415" lines="18" chars="415" startLine="2708" endline="2729" -->
+   'json
+
+  "result": {
+    "code": O.
+    "message": "Success",
+"apiVer": "1.0.0"
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+   "payload": {
+    "routingNumber": "123456789",
+    "name": "MOCK FEDERAL CREDIT UNION",
+    "addressLine1": "123 TEST STREET",
+    "city": "MADISON",
+    "state": "WI",
+    "postalCode": "53703",
+    "phoneNumber":"6085550100"
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 44. ‘MockInsuranceProviderAdapter/src/responses/partner/getMetadata.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/partner/getMetadata.json" type=".json" size="291" 1lines="14" chars="291" startLine="2735" endLine="2752" -->
+  'json
+
+  "result": {
+    "code": O.
+    "message": "Success",
+    "apiVer":"1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+   "payload": {
+    "contractNumber":"12345678",
+    "partnerCode": "TRUSTAGE",
+    "displayName": "Trustage"
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 45. 'MockInsuranceProviderAdapter/src/responses/voice-signature/session_successful.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/voice-signature/session_successful.json" type=".json" size="714" lines="29" chars="714" startLine="2758" endLine="2790" -->
+  'json
+
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer":"1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": {
+    "id": 57642,
+    "status": "Completed",
+    "substatus": "AllPartiesRecorded",
+    "phoneNumber":"5551234567",
+    "accessCode":"123456",
+"expirationUTCTimestamp": "2027-05-22T09:14:17-05:00"
+    "metadata":[
+      {
+        "policyNumber": "12345678",
+        "applicationId":"54275464352",
+        "productCode": "2024 MSIWLALB",
+        "issuestate":"IL"
+      }
+    ],
+    "callback":{
+      "url": "https://api.example.com/voice/callback"
+    },
+    "requestingSystem": "FICUS eApp"
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 46. 'MockInsuranceProviderAdapter/src/responses/voice-signature/status_successful.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/voice-signature/status_successful.json" type=".json" size="719" lines="33" chars="719" startline="2796" endLine="2832" -->
+   'json
+
+  "result": {
+    "code": O,
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors":[]
+  },
+   "payload":[
+    {
+      "name": "PROGRAMMABLE VOICE US1",
+      "description": "",
+      "status": "operational",
+      "components":[
+
+"name": "Recording US1"
+"description":"Recording"
+"status": "operational"
+
+
+          "name": "TwiML US1",
+          "description": "",
+          "status": "operational"
+        },
+        {
+          "name": "Voice REST API US1",
+"description": ""
+          "status": "operational"
+        }
+      ]
+    }
+  ]
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 47. 'MockInsuranceProviderAdapter/src/responses/voice-signature/successful.json'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/responses/voice-signature/successful.json" type=".json" size="299" lines="15" chars="299" startline="2838"endLine="2856" -->
+   'json
+{
+  "result": {
+    "code": O.
+    "message": "Success",
+    "apiVer": "1.0.0",
+    "correlationId":"efc0bf7b-05f5-43d3-99b6-df207d7d46dd",
+    "errors": []
+  },
+  "payload": {
+    "id": 57642,
+    "status":"Pending",
+    "phoneNumber":"5551234567",
+    "accessCode": "123456"
+  }
+
+```
+<!-- CODESCAN_FILE_END -->
+
+
+
+### 48. 'MockInsuranceProviderAdapter/src/routers/agent.router.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/routers/agent.router.ts" type=".ts" size="1699" lines="41" chars="1699" startline="2862" endline="2906" -->
+   'ts
+import  Router  from 'express';
+
+import HttpstatusCodes from '#src/common/constants/HttpstatusCodes.ts';
+import Paths from '#src/common/constants/Paths/index.ts';
+import AgentService from '#src/services/AgentService.ts';
+
+
+CONSTANTS
+
+
+// Shorthand for the path strings
+const P = {
+  LICENSE_GET: Paths.Agents.LicenseInfoGet.PATH,
+  LICENSE_STATES_GET: Paths.Agents.LicenseStatesGet.PATH,
+} as const;
+
+
+                                     EXEC
+[[ ========================================================================= [[
+
+const router = Router();
+
+// Get license info by agent id
+router.get<{ agentId: string }>(P.LICENSE_GET, async (req, res) => {
+  const { agentId } = req.params;
+  const licenseInfo = await AgentService.getLicenseInfo(agentId);
+  res.status(HttpstatusCodes.Ok).json(licenseInfo);
+}];
+
+router.get< agentId: string }>(P.LICENSE_STATES_GET, async (req, res) =>
+  const { agentId } = req.params;
+  const licensestates = await AgentService.getLicensestates(agentId);
+  res.status(HttpstatusCodes.Ok).json(licensestates):
+
+
+
+                                    EXPORT
+//  / /
+
+export default router;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 49. 'MockInsuranceProviderAdapter/src/routers/api.router.ts'
+
+<!-- CODESCAN_FILE_START path="MockInsuranceProviderAdapter/src/routers/api.router.ts" type=".ts" size="1421" lines="34" chars="1421" startLine="2912" endline="2949" -->
+   ts
+import { Router } from 'express';
+
+import Paths from '#src/common/constants/Paths/index.ts';
+
+
+import healthRouter from './health.router.ts';
+import agentRouter from './agent.router.ts';
+import partnerRouter from './partner.router.ts';
+import organizationRouter from './organization.router.ts';
+import lifeRouter from './life.router.ts';
+import voicesignatureRouter from './voice-signature.router.ts';
+import documentsRouter from './documents.router.ts';
+
+
+EXEC
+
+
+const apiRouter = Router();
+
+// Add more routers as your app grows (e.g. 'postsRouter')
+apiRouter.use(Paths.Health.PATH, healthRouter);
+apiRouter.use(Paths.Agents.PATH, agentRouter);
+apiRouter.use(Paths.Partner.PATH, partnerRouter);
+apiRouter.use(Paths.Organization.PATH, organizationRouter)
+apiRouter.use(Paths.Life.PATH, lifeRouter);
+apiRouter.use(Paths.VoiceSignatures.PATH, voiceSignatureRouter);
+apiRouter.use(Paths.Documents.PATH, documentsRouter);
+
+
+EXPORT
+//  / /
+
+export default apiRouter;
+
+```
+<!-- CODESCAN_FILE_END -->
+
+---
+
+### 5o. 'MockInsuranceProviderAdapter/src/routers/documents.router.ts'
+
+<!-- CoDESCAN_FILE_START path="MockInsuranceProviderAdapter/src/routers/documents.router.ts"type=".ts" size="1467" lines="35" chars="1467" startLine="2955" endLine="2993" -->
+"ts

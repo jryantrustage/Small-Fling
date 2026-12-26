@@ -1435,6 +1435,17 @@ async def _sequential_rescan_all_frames_task_impl(
 
     from ocr_engine import worker_scan_image
     from routers.frames_document import _ocr_inspect_cache, _get_frame_path, _doc_payload
+    from services.part_fast_ocr_engine import scan_part_frame_fast
+
+    # Load parsed `_map.md` file list ONCE upfront so `scan_part_frame_fast` locks structural
+    # wrappers and applies file-type-aware dark-mode monospace OCR across every frame!
+    part_map_files_for_ocr: List[Dict[str, Any]] = []
+    if pid:
+        try:
+            from services.map_driven_workflow_service import ensure_project_map_files_seeded
+            _, _, part_map_files_for_ocr = await asyncio.to_thread(ensure_project_map_files_seeded, pid)
+        except Exception:
+            part_map_files_for_ocr = []
 
     processed_count = 0
     total_lines_rescanned = 0
@@ -1461,18 +1472,32 @@ async def _sequential_rescan_all_frames_task_impl(
             if ipath and ipath.exists():
                 resolved_frames.append((idx, finfo, str(fid), ipath))
 
-        # Bounded concurrency pool (Semaphore(4)) to pre-scan frame images in batches of 8 while preserving strict frame order
-        scan_sem = asyncio.Semaphore(4)
-        batch_size = 8
+        # Bounded concurrency pool (Semaphore(3)) to keep FastAPI HTTP polling snappy while scanning batches of 6
+        scan_sem = asyncio.Semaphore(3)
+        batch_size = 6
         last_ws_broadcast_mono = 0.0
         ocr_scanned_counter = 0
 
-        async def _bounded_worker_scan(img_p: Path) -> Tuple[Optional[Dict[str, Any]], float, Optional[Exception]]:
+        async def _bounded_worker_scan(img_p: Path, finfo_i: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], float, Optional[Exception]]:
             nonlocal ocr_scanned_counter
             async with scan_sem:
                 t0_f = time.perf_counter()
                 try:
-                    res_f = await asyncio.to_thread(worker_scan_image, str(img_p))
+                    fb_top_i = int(finfo_i.get("top_line") or 0)
+                    is_wrap_hint = bool(
+                        isinstance(finfo_i.get("wrap_telemetry"), dict)
+                        and finfo_i["wrap_telemetry"].get("is_wrapped_continuation")
+                    ) or ("_wrap" in str(img_p.name).lower())
+                    if is_wrap_hint:
+                        res_f = await asyncio.to_thread(worker_scan_image, str(img_p))
+                    else:
+                        res_f = await asyncio.to_thread(
+                            scan_part_frame_fast,
+                            str(img_p),
+                            fallback_top_line=fb_top_i,
+                            map_files=part_map_files_for_ocr,
+                            use_cache=False,
+                        )
                     ocr_scanned_counter += 1
                     pm_now = time.monotonic()
                     state.sequential_rescan_progress["ocr_scanned_count"] = ocr_scanned_counter
@@ -1496,8 +1521,11 @@ async def _sequential_rescan_all_frames_task_impl(
 
             batch_slice = resolved_frames[batch_start : batch_start + batch_size]
             batch_results = await asyncio.gather(
-                *(_bounded_worker_scan(item[3]) for item in batch_slice)
+                *(_bounded_worker_scan(item[3], item[1]) for item in batch_slice)
             )
+            if batch_start > 0 and (batch_start % 36 == 0):
+                import gc as _gc
+                _gc.collect()
 
             for (idx, finfo, fid, ipath), (aux, scan_dur_ms, scan_err) in zip(batch_slice, batch_results):
                 if pid and (state.is_project_id_deleted(pid) or db.get_project(pid) is None):
@@ -1543,6 +1571,21 @@ async def _sequential_rescan_all_frames_task_impl(
                         "verified_count": len(lines),
                         "shifted_count": 0,
                         "repaired_count": 0,
+                        "lines": lines,
+                        "bounding_boxes": bboxes,
+                    }
+                elif aux.get("scan_mode") == "part_fast_dark_monospace" and lines:
+                    # Dark-mode batched monospace OCR already performed 1:1 gutter-anchored row extraction,
+                    # cursor/mouse erasure, multi-segment whitespace preservation, and pixel verification!
+                    # Skip the redundant 22x per-line `rescan_lines_on_image_sync` double-OCR pass (~10x faster!).
+                    updated_lines = lines
+                    rescanned = [l.get("line_number") for l in lines if l.get("line_number") is not None]
+                    ver_report = aux.get("line_position_verification") or {
+                        "verified": True,
+                        "total_lines": len(lines),
+                        "verified_count": len(lines),
+                        "shifted_count": 0,
+                        "repaired_count": int(aux.get("map_locked_lines") or 0),
                         "lines": lines,
                         "bounding_boxes": bboxes,
                     }

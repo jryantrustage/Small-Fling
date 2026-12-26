@@ -20,6 +20,7 @@ from services.session_manager import (
     DEFAULT_SESSION_ID,
     get_current_session_id,
     reset_current_session_id,
+    run_in_session_thread,
     sanitize_session_id,
     session_manager,
     set_current_session_id,
@@ -44,7 +45,7 @@ class SessionUpdateRequest(BaseModel):
 
 async def _broadcast_sessions_updated() -> None:
     try:
-        sessions = session_manager.list_sessions()
+        sessions = await run_in_session_thread(session_manager.list_sessions)
         await state.ws_manager.broadcast_all({
             "type": "sessions_updated",
             "sessions": sessions,
@@ -56,8 +57,10 @@ async def _broadcast_sessions_updated() -> None:
 @router.get("/api/sessions")
 async def list_sessions_endpoint():
     cur_sid = get_current_session_id()
-    session_manager.get_or_create_session(cur_sid, touch=True)
-    sessions = session_manager.list_sessions(current_session_id=cur_sid)
+    def _load() -> Any:
+        session_manager.get_or_create_session(cur_sid, touch=True)
+        return session_manager.list_sessions(current_session_id=cur_sid)
+    sessions = await run_in_session_thread(_load)
     return {
         "status": "success",
         "current_session_id": cur_sid,
@@ -68,13 +71,15 @@ async def list_sessions_endpoint():
 @router.get("/api/sessions/database/status")
 async def get_sessions_database_status():
     from services.session_db_manager import session_db_manager
-    backend = session_db_manager.resolve_backend()
-    return {
-        "status": "success",
-        "db_backend": backend,
-        "control_db": config.POSTGRES_CONTROL_DB if backend == "postgres" else str(session_db_manager._control_sqlite_path()),
-        "registered_sessions": session_db_manager.list_registered_sessions(),
-    }
+    def _load() -> Dict[str, Any]:
+        backend = session_db_manager.resolve_backend()
+        return {
+            "status": "success",
+            "db_backend": backend,
+            "control_db": config.POSTGRES_CONTROL_DB if backend == "postgres" else str(session_db_manager._control_sqlite_path()),
+            "registered_sessions": session_db_manager.list_registered_sessions(),
+        }
+    return await run_in_session_thread(_load)
 
 
 @router.get("/api/sessions/{session_id}/database")
@@ -84,28 +89,35 @@ async def get_session_database_overview_endpoint(session_id: str):
     ctx = session_manager.get_session(sid)
     if ctx is None or ctx.terminated:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    overview = await run_in_session_thread(session_db_manager.get_session_database_overview, sid)
     return {
         "status": "success",
-        "database": session_db_manager.get_session_database_overview(sid),
+        "database": overview,
     }
 
 
 @router.post("/api/sessions")
 async def create_session_endpoint(req: Optional[SessionCreateRequest] = None):
     req = req or SessionCreateRequest()
-    if req.active_project_id and not db.get_project(req.active_project_id):
+    if req.active_project_id and not (await run_in_session_thread(db.get_project, req.active_project_id)):
         raise HTTPException(status_code=404, detail="Target active_project_id not found")
-    ctx = session_manager.create_new_session(
-        name=req.name,
-        active_project_id=req.active_project_id,
-        device_model=req.device_model,
-        device_serial=req.device_serial,
-    )
+    def _create():
+        ctx = session_manager.create_new_session(
+            name=req.name,
+            active_project_id=req.active_project_id,
+            device_model=req.device_model,
+            device_serial=req.device_serial,
+        )
+        return (
+            ctx.to_summary_dict(current_session_id=ctx.session_id),
+            session_manager.list_sessions(current_session_id=get_current_session_id()),
+        )
+    summary, all_sessions = await run_in_session_thread(_create)
     await _broadcast_sessions_updated()
     return {
         "status": "success",
-        "session": ctx.to_summary_dict(current_session_id=ctx.session_id),
-        "sessions": session_manager.list_sessions(current_session_id=get_current_session_id()),
+        "session": summary,
+        "sessions": all_sessions,
     }
 
 
@@ -115,9 +127,10 @@ async def get_session_endpoint(session_id: str):
     ctx = session_manager.get_session(sid)
     if ctx is None or ctx.terminated:
         raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+    summary = await run_in_session_thread(ctx.to_summary_dict, current_session_id=get_current_session_id())
     return {
         "status": "success",
-        "session": ctx.to_summary_dict(current_session_id=get_current_session_id()),
+        "session": summary,
     }
 
 

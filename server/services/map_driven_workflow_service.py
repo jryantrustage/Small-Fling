@@ -48,17 +48,36 @@ def persist_bundle_map_to_session_db(
     part_project_ids: Optional[Dict[int, str]] = None,
     session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Persists full `_map.md` JSON into the active session's dynamic DB."""
+    """Persists full `_map.md` JSON into the active session's dynamic DB and runs pre-capture file value triage."""
     if not isinstance(raw_schema, dict) or not raw_schema:
         return {"stored": False, "reason": "empty_schema"}
+    eff_sid = session_id or get_current_session_id()
     res = session_db_manager.upsert_bundle_map_schema(
         bundle_id=bundle_id,
         raw_schema=raw_schema,
         map_file_name=map_file_name,
         part_project_ids=part_project_ids,
-        session_id=session_id or get_current_session_id(),
+        session_id=eff_sid,
     )
     res["stored"] = True
+
+    # Run `_map.md` pre-capture File Value Triage immediately so the user is alerted to any
+    # low-value or non-reproducible file types (`.map`, lockfiles, `dist/`, binary assets,
+    # massive mock fixtures, heavy icon `.svg`s) BEFORE spending capture/OCR cycles on them!
+    try:
+        from services import state
+        from services.file_value_triage_service import evaluate_files_value_triage
+        all_mfs = session_db_manager.get_map_files_for_part(
+            bundle_id=bundle_id,
+            session_id=eff_sid,
+        )
+        triage = evaluate_files_value_triage(all_mfs, bundle_id=bundle_id)
+        res["value_triage"] = triage
+        state.latest_telemetry["value_triage_summary"] = triage.get("summary")
+        state.latest_telemetry["value_triage_headline"] = triage.get("headline")
+        state.latest_telemetry["value_triage_alerts"] = list(triage.get("alerts") or [])[:100]
+    except Exception:
+        pass
     return res
 
 

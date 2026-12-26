@@ -3748,6 +3748,19 @@ async def run_decoupled_part_ocr_reproduction_group(
         except Exception as exp_e:
             print(f"[G4 Stitch/Reproduce] export note: {exp_e}")
 
+    # Synchronize dynamic session DB (`map_files`, `bundle_maps`, Sandbox files & sidebar chips)
+    # via the File-Type Agent Verification Swarm using the final G4 verified OCR lines!
+    if pid and state.document_lines:
+        try:
+            from services.file_verification_swarm import file_verification_swarm
+            await file_verification_swarm.verify_project_files(
+                pid,
+                run_rapidocr_on_missing=False,
+                broadcast=True,
+            )
+        except Exception as sw_sync_e:
+            print(f"[G4 File Swarm Sync] Non-fatal note: {sw_sync_e}")
+
     dur_ms = max(1, int((time.perf_counter() - t_start) * 1000))
     ft_types_list = list(file_type_stitch_report.get("detected_file_types") or [])
     ft_fixes_cnt = int(file_type_stitch_report.get("total_fixes_applied") or 0)

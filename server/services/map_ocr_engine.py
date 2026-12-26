@@ -210,7 +210,7 @@ _RE_VALID_MAP_SCHEMA_LINE = re.compile(
 # Bounded memoization cache for fast map frame scans keyed by (filename, sha256)
 _MAP_FRAME_CACHE_LOCK = threading.Lock()
 _MAP_FRAME_CACHE: Dict[Tuple[str, str], Dict[str, Any]] = {}
-_MAP_FRAME_CACHE_MAX = 512
+_MAP_FRAME_CACHE_MAX = 96
 
 
 def _preprocess_dark_row_for_rec(

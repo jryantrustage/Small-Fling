@@ -39,10 +39,12 @@ import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import threading
 import time
 from contextlib import contextmanager
+from urllib.parse import urlparse
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
@@ -526,6 +528,8 @@ class SessionDBManager:
         self._lock = threading.RLock()
         self._resolved_backend: Optional[str] = None
         self._last_pg_probe_mono: float = 0.0
+        self._pg_probe_backoff_s: float = 60.0
+        self._pg_probe_in_flight: bool = False
         self._pg_available: Optional[bool] = None
         self._pg_control_pool: Any = None
         self._pg_session_pools: Dict[str, Any] = {}
@@ -563,40 +567,35 @@ class SessionDBManager:
         except Exception:
             return False
 
-    def resolve_backend(self, force_probe: bool = False) -> str:
-        """Returns `'postgres'` or `'sqlite'` based on config and live Postgres reachability."""
-        pref = (os.environ.get("SMALL_FLING_DB_BACKEND") or config.DATABASE_BACKEND or "auto").strip().lower()
-        if pref == "sqlite":
-            return "sqlite"
-        # In isolated pytest runs that override db.DB_PATH unless explicitly forced to postgres,
-        # keep tests 100% isolated inside tmp_path without touching a live Postgres instance.
-        if pref == "auto" and self._is_test_db_override():
-            return "sqlite"
-        if not HAS_PSYCOPG:
-            if pref == "postgres":
-                raise RuntimeError("SMALL_FLING_DB_BACKEND=postgres requested but psycopg is not installed")
-            return "sqlite"
-
-        now = time.monotonic()
-        if not force_probe and self._pg_available is not None and (now - self._last_pg_probe_mono) < 30.0:
-            if self._pg_available:
-                return "postgres"
-            if pref == "postgres":
-                raise RuntimeError(f"PostgreSQL unreachable at {config.POSTGRES_ADMIN_URL}")
-            return "sqlite"
-
-        self._last_pg_probe_mono = now
+    def _tcp_fast_check_pg(self, timeout_s: float = 0.20) -> bool:
+        """Sub-200ms TCP socket reachability check so offline Postgres never stalls callers for 4s."""
         try:
-            with psycopg.connect(config.POSTGRES_ADMIN_URL, connect_timeout=2) as conn:
+            parsed = urlparse(config.POSTGRES_ADMIN_URL)
+            host = parsed.hostname or config.POSTGRES_HOST or "127.0.0.1"
+            port = int(parsed.port or config.POSTGRES_PORT or 5432)
+            with socket.create_connection((host, port), timeout=timeout_s):
+                return True
+        except OSError:
+            return False
+
+    def _probe_postgres_sync(self, *, strict: bool = False) -> bool:
+        now = time.monotonic()
+        self._last_pg_probe_mono = now
+        if not strict and not self._tcp_fast_check_pg(timeout_s=0.20):
+            self._pg_available = False
+            self._pg_probe_backoff_s = min(300.0, max(60.0, self._pg_probe_backoff_s * 2.0))
+            return False
+        try:
+            with psycopg.connect(config.POSTGRES_ADMIN_URL, connect_timeout=1) as conn:
                 with conn.cursor() as cur:
                     cur.execute("SELECT 1;")
             self._pg_available = True
-            return "postgres"
+            self._pg_probe_backoff_s = 60.0
+            return True
         except Exception:
-            # Try connecting to default `postgres` maintenance database in case control DB isn't created yet
             try:
                 maint_dsn = _replace_dsn_database(config.POSTGRES_ADMIN_URL, "postgres")
-                with psycopg.connect(maint_dsn, connect_timeout=2, autocommit=True) as conn:
+                with psycopg.connect(maint_dsn, connect_timeout=1, autocommit=True) as conn:
                     with conn.cursor() as cur:
                         cur.execute(
                             "SELECT 1 FROM pg_database WHERE datname = %s;",
@@ -609,12 +608,59 @@ class SessionDBManager:
                                 )
                             )
                 self._pg_available = True
-                return "postgres"
+                self._pg_probe_backoff_s = 60.0
+                return True
             except Exception as exc:
                 self._pg_available = False
-                if pref == "postgres":
+                self._pg_probe_backoff_s = min(300.0, max(60.0, self._pg_probe_backoff_s * 2.0))
+                if strict:
                     raise RuntimeError(f"PostgreSQL unreachable at {config.POSTGRES_ADMIN_URL}: {exc}") from exc
-                return "sqlite"
+                return False
+
+    def _schedule_bg_pg_probe(self) -> None:
+        with self._lock:
+            if self._pg_probe_in_flight:
+                return
+            self._pg_probe_in_flight = True
+
+        def _bg() -> None:
+            try:
+                self._probe_postgres_sync(strict=False)
+            except Exception:
+                pass
+            finally:
+                with self._lock:
+                    self._pg_probe_in_flight = False
+
+        threading.Thread(target=_bg, name="pg-reachability-probe", daemon=True).start()
+
+    def resolve_backend(self, force_probe: bool = False) -> str:
+        """Returns `'postgres'` or `'sqlite'` without blocking the asyncio event loop."""
+        pref = (os.environ.get("SMALL_FLING_DB_BACKEND") or config.DATABASE_BACKEND or "auto").strip().lower()
+        if pref == "sqlite":
+            return "sqlite"
+        if pref == "auto" and self._is_test_db_override():
+            return "sqlite"
+        if not HAS_PSYCOPG:
+            if pref == "postgres":
+                raise RuntimeError("SMALL_FLING_DB_BACKEND=postgres requested but psycopg is not installed")
+            return "sqlite"
+
+        now = time.monotonic()
+        ttl = 30.0 if self._pg_available else self._pg_probe_backoff_s
+        if not force_probe and self._pg_available is not None:
+            if (now - self._last_pg_probe_mono) >= ttl:
+                # Refresh reachability asynchronously in a background daemon thread (0ms stall!)
+                self._schedule_bg_pg_probe()
+            if self._pg_available:
+                return "postgres"
+            if pref == "postgres":
+                raise RuntimeError(f"PostgreSQL unreachable at {config.POSTGRES_ADMIN_URL}")
+            return "sqlite"
+
+        # Initial probe (or explicit force_probe): fast sub-200ms TCP pre-check in auto mode
+        ok = self._probe_postgres_sync(strict=(pref == "postgres"))
+        return "postgres" if ok else "sqlite"
 
     def _sqlite_connect(self, db_path: Path) -> sqlite3.Connection:
         db_path.parent.mkdir(parents=True, exist_ok=True)

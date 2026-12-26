@@ -35,8 +35,11 @@ Coordination modes:
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import hashlib
+import json
+import logging
 import os
 import re
 import time
@@ -55,6 +58,11 @@ from dag_nodes.markdown_tag_parser_node import (
     parse_file_heading_line,
 )
 from services import state
+from services.file_type_stitcher import classify_file_type, stitch_and_normalize_line_for_file_type
+from services.file_value_triage_service import (
+    assess_file_reproduction_value,
+    resolve_file_type_swarm_profile,
+)
 from services.frame_image_store import fetch_frame_highres_from_db
 from services.map_driven_workflow_service import (
     _exact_lf_crlf_match,
@@ -69,6 +77,8 @@ from services.session_manager import (
     sanitize_session_id,
     set_current_session_id,
 )
+
+logger = logging.getLogger("matrix_capture")
 
 
 def _sanitize_sandbox_rel_path(rel_path: str) -> str:
@@ -87,10 +97,14 @@ def _doc_line_text(val: Any) -> str:
 
 def _extract_file_code_body(
     ordered_lines: List[Tuple[int, str]],
-) -> Tuple[Optional[int], Optional[int], Dict[str, Any], str, bool, bool]:
+    *,
+    map_file: Optional[Dict[str, Any]] = None,
+) -> Tuple[Optional[int], Optional[int], Dict[str, Any], str, bool, bool, List[Tuple[int, str]]]:
     """
     Parses ordered `(md_line, text)` lines for one file range and returns:
-      `(start_md_line, end_md_line, start_attrs, code_body, has_start, has_end)`
+      `(start_md_line, end_md_line, start_attrs, code_body, has_start, has_end, body_line_pairs)`
+    Uses `_map.md` `[start_line, end_line, expected_lines]` when available so embedded
+    `.md` fences and intentional trailing blank lines are preserved 100% accurately.
     """
     start_md_line: Optional[int] = None
     end_md_line: Optional[int] = None
@@ -104,9 +118,16 @@ def _extract_file_code_body(
     end_idx = -1
     n = len(ordered_lines)
 
+    mf = map_file if isinstance(map_file, dict) else {}
+    exp_start = int(mf.get("start_line") or mf.get("startLine") or 0)
+    exp_end = int(mf.get("end_line") or mf.get("endLine") or 0)
+    exp_lines = int(mf.get("expected_lines") or mf.get("lines") or 0)
+    file_ext = str(mf.get("file_type") or Path(str(mf.get("full_path") or mf.get("name") or "")).suffix).lower()
+    is_embedded_md = file_ext in (".md", ".markdown", ".mdx")
+
     for i, (ln, txt) in enumerate(ordered_lines):
         s = txt.strip()
-        if heading_line is None:
+        if heading_line is None and not has_start:
             hd = parse_file_heading_line(s)
             if hd:
                 heading_line = ln
@@ -130,32 +151,44 @@ def _extract_file_code_body(
             end_idx = i
             break
 
-    # Extract code lines strictly inside fences (or directly between START and END markers)
-    body_lines: List[str] = []
+    # Extract code lines strictly inside outer fences (preserving nested fences inside `.md` files!)
+    body_pairs: List[Tuple[int, str]] = []
     if has_start and start_idx >= 0:
         stop_at = end_idx if (has_end and end_idx > start_idx) else n
-        raw_slice = [ordered_lines[k][1] for k in range(start_idx + 1, stop_at)]
-        # Strip optional opening/closing markdown code fences (```lang ... ```)
+        raw_pairs = ordered_lines[start_idx + 1 : stop_at]
         fence_open = -1
         fence_close = -1
-        for idx_s, line_s in enumerate(raw_slice):
-            if line_s.strip().startswith("```"):
-                if fence_open < 0:
-                    fence_open = idx_s
-                else:
-                    fence_close = idx_s
-        if fence_open >= 0 and fence_close > fence_open:
-            body_lines = raw_slice[fence_open + 1 : fence_close]
-        elif fence_open >= 0:
-            body_lines = raw_slice[fence_open + 1 :]
-            while body_lines and body_lines[-1].strip() == "":
-                body_lines.pop()
+        if is_embedded_md:
+            # For embedded `.md` files, ONLY the very first line after START and very last line before END are outer fences!
+            if raw_pairs and raw_pairs[0][1].strip().startswith("```"):
+                fence_open = 0
+            if len(raw_pairs) >= 2 and raw_pairs[-1][1].strip().startswith("```"):
+                fence_close = len(raw_pairs) - 1
         else:
-            body_lines = raw_slice
+            for idx_s, (_, line_s) in enumerate(raw_pairs):
+                if line_s.strip().startswith("```"):
+                    if fence_open < 0:
+                        fence_open = idx_s
+                    else:
+                        fence_close = idx_s
+        if fence_open >= 0 and fence_close > fence_open:
+            body_pairs = raw_pairs[fence_open + 1 : fence_close]
+        elif fence_open >= 0:
+            body_pairs = raw_pairs[fence_open + 1 :]
+            if exp_lines <= 0 or len(body_pairs) > exp_lines:
+                while body_pairs and body_pairs[-1][1].strip() == "" and (exp_lines <= 0 or len(body_pairs) > exp_lines):
+                    body_pairs.pop()
+        else:
+            body_pairs = raw_pairs
+    elif exp_start > 0 and exp_end > exp_start and (exp_end - exp_start + 1) - exp_lines == 4 and ordered_lines:
+        # `_map.md` exact 4-wrapper-line structural extraction when marker text was degraded
+        body_lo = exp_start + 2
+        body_hi = exp_end - 2
+        body_pairs = [(ln, txt) for ln, txt in ordered_lines if body_lo <= ln <= body_hi]
     else:
         # Fallback if markers missing: take everything inside first fenced block
         in_fence = False
-        for _, txt in ordered_lines:
+        for ln, txt in ordered_lines:
             if txt.strip().startswith("```"):
                 if not in_fence:
                     in_fence = True
@@ -163,17 +196,19 @@ def _extract_file_code_body(
                 else:
                     break
             if in_fence:
-                body_lines.append(txt)
+                body_pairs.append((ln, txt))
 
     if heading_info and not start_attrs.get("path"):
         start_attrs["path"] = heading_info.get("path", "")
     if heading_info and not start_attrs.get("file_number"):
         start_attrs["file_number"] = heading_info.get("file_number", 0)
 
-    eff_start = heading_line or start_md_line or (ordered_lines[0][0] if ordered_lines else None)
+    # Prefer `start_md_line` (the `CODESCAN_FILE_START` line, matching `_map.md` `startLine` with Δ=0!)
+    # rather than `heading_line` (`startLine - 2`), preventing guaranteed off-by-2 false mismatches!
+    eff_start = start_md_line or heading_line or (ordered_lines[0][0] if ordered_lines else None)
     eff_end = end_md_line or (ordered_lines[-1][0] if ordered_lines else None)
-    code_body = "\n".join(body_lines)
-    return eff_start, eff_end, start_attrs, code_body, has_start, has_end
+    code_body = "\n".join(txt for _, txt in body_pairs)
+    return eff_start, eff_end, start_attrs, code_body, has_start, has_end, body_pairs
 
 
 def _run_file_ocr_agent_sync(
@@ -182,12 +217,14 @@ def _run_file_ocr_agent_sync(
     *,
     session_id: str,
     run_rapidocr_on_missing: bool = True,
+    part_map_files: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
-    Agent 1 (File OCR Agent):
+    Agent 1 (`_map.md`-Guided Fast Dark-Mode Monospace OCR Agent):
     Gathers markdown lines for `[start_line .. end_line]` from `state.document_lines` / DB,
     and if lines are not yet OCR'd, locates covering captured frames (`frames` + `frame_images`
-    high-res PNGs from the session DB / disk cache) and runs RapidOCR on ONLY those frames!
+    high-res PNGs from the session DB / disk cache) and runs our `_map.md`-guided dark-mode
+    batched monospace scanner (`scan_part_frame_fast`, with `worker_scan_image` fallback)!
     """
     start_ln = int(map_file.get("start_line") or 0)
     end_ln = int(map_file.get("end_line") or 0)
@@ -230,32 +267,39 @@ def _run_file_ocr_agent_sync(
         except Exception:
             pass
 
-    # If lines are still missing and covering frames exist, run targeted RapidOCR on those frames
+    # If lines are still missing and covering frames exist, run `_map.md`-guided fast dark-mode monospace OCR!
     frames_ocr_ran: List[str] = []
+    ocr_errors: List[str] = []
     expected_span = max(0, (end_ln - start_ln + 1)) if (start_ln > 0 and end_ln >= start_ln) else 0
     if run_rapidocr_on_missing and covering_frames and (expected_span == 0 or len(line_map) < expected_span):
         try:
-            from ocr_engine import scan_frame_with_rapidocr
-        except Exception:
-            scan_frame_with_rapidocr = None
+            from services.part_fast_ocr_engine import scan_part_frame_fast
+        except Exception as imp_exc:
+            logger.warning("[file_verification_swarm] Unable to import scan_part_frame_fast: %s", imp_exc)
+            scan_part_frame_fast = None
 
-        if scan_frame_with_rapidocr is not None:
+        if scan_part_frame_fast is not None:
+            eff_map_files = list(part_map_files or [map_file])
             for cf in covering_frames:
                 fid = str(cf.get("frame_id") or "")
                 fn = str(cf.get("filename") or f"{fid}.png")
                 img_path = state.FRAMES_DIR / fn
-                temp_restored = False
                 if not img_path.exists():
                     # Pull high-res PNG straight from the session DB `frame_images`!
                     blob = fetch_frame_highres_from_db(fid, session_id=session_id)
                     if blob and blob.get("data"):
                         img_path.parent.mkdir(parents=True, exist_ok=True)
                         img_path.write_bytes(blob["data"])
-                        temp_restored = True
                 if not img_path.exists():
                     continue
                 try:
-                    ocr_out = scan_frame_with_rapidocr(str(img_path))
+                    fb_top = int(cf.get("top_line") or 0)
+                    ocr_out = scan_part_frame_fast(
+                        str(img_path),
+                        fallback_top_line=fb_top,
+                        map_files=eff_map_files,
+                        use_cache=True,
+                    )
                     extracted = (ocr_out or {}).get("lines") or []
                     for item in extracted:
                         if not isinstance(item, dict):
@@ -263,26 +307,37 @@ def _run_file_ocr_agent_sync(
                         ln_i = int(item.get("line_number") or 0)
                         txt_i = str(item.get("text") or "")
                         if ln_i > 0:
-                            if lo <= ln_i <= hi and ln_i not in line_map:
+                            # Prefer non-bottom-clipped overlap readings when sibling frames overlap
+                            if lo <= ln_i <= hi and (ln_i not in line_map or (not line_map[ln_i].strip() and txt_i.strip())):
                                 line_map[ln_i] = txt_i
                             if ln_i not in state.document_lines:
-                                state.document_lines[ln_i] = txt_i
+                                state.document_lines[ln_i] = state.MasterLine(
+                                    txt_i,
+                                    line_number=ln_i,
+                                    gutter_number=ln_i,
+                                    confidence=float(item.get("confidence", 0.98) or 0.98),
+                                    frame_id=fid,
+                                    status="verified",
+                                )
                                 if project_id:
                                     try:
                                         db.save_document_line(project_id, ln_i, txt_i, True, frame_id=fid)
                                     except Exception:
                                         pass
                     frames_ocr_ran.append(fid)
-                except Exception:
-                    pass
-                finally:
-                    if temp_restored:
-                        # Keep disk cache warm for subsequent sibling files on same frame
-                        pass
+                except Exception as ocr_exc:
+                    err_msg = f"{fid}: {ocr_exc}"
+                    ocr_errors.append(err_msg)
+                    logger.warning("[file_verification_swarm] Fast OCR error on %s: %s", fid, ocr_exc)
 
     ordered_lines = sorted(line_map.items(), key=lambda kv: kv[0])
-    eff_start, eff_end, start_attrs, code_body, has_start, has_end = _extract_file_code_body(ordered_lines)
-    body_lines_list = code_body.split("\n") if code_body != "" else []
+    eff_start, eff_end, start_attrs, code_body, has_start, has_end, body_pairs = _extract_file_code_body(
+        ordered_lines,
+        map_file=map_file,
+    )
+    body_lines_list = code_body.split("\n") if (code_body != "" or len(body_pairs) > 0) else []
+    if len(body_pairs) > 0:
+        body_lines_list = [txt for _, txt in body_pairs]
     ocr_lines_cnt = len(body_lines_list)
     ocr_bytes_lf = len(code_body.encode("utf-8"))
     ocr_bytes_crlf = len(code_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
@@ -293,6 +348,7 @@ def _run_file_ocr_agent_sync(
         "agent": "ocr_agent",
         "covering_frame_ids": covering_fids,
         "frames_ocr_ran": frames_ocr_ran,
+        "ocr_errors": ocr_errors,
         "lines_collected": len(ordered_lines),
         "ocr_start_line": int(eff_start or 0),
         "ocr_end_line": int(eff_end or 0),
@@ -301,11 +357,234 @@ def _run_file_ocr_agent_sync(
         "markers_paired": bool(has_start and has_end),
         "start_attrs": start_attrs,
         "code_body": code_body,
+        "body_pairs": body_pairs,
         "ocr_lines": ocr_lines_cnt,
         "ocr_bytes_lf": ocr_bytes_lf,
         "ocr_bytes_crlf": ocr_bytes_crlf,
         "ocr_chars_lf": ocr_chars_lf,
         "ocr_chars_crlf": ocr_chars_crlf,
+    }
+
+
+def _run_filetype_specialist_agent_sync(
+    project_id: str,
+    map_file: Dict[str, Any],
+    ocr_result: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Agent 2 (File-Type Specialist Post-Processing, Syntax Validation & `_map.md` Convergence Agent):
+    Routes each file according to its `_map.md` extension/profile (`structured_json`,
+    `typescript_js`, `indent_sensitive_config`, `shell_devops`, `stylesheet`, `markup_vector`,
+    `sql_schema`, `markdown_docs`, `dotfile_env_plain`) and applies targeted repairs + syntax
+    validation calibrated against `_map.md`'s exact `(expected_lines, expected_bytes, expected_chars)`.
+    """
+    full_path = str(map_file.get("full_path") or map_file.get("normalized_path") or map_file.get("name") or "")
+    ext = str(map_file.get("file_type") or Path(full_path).suffix.lower() or "").lower()
+    profile = resolve_file_type_swarm_profile(full_path, ext)
+    profile_id = profile["profile_id"]
+    canonical_ft, canonical_ext = classify_file_type(full_path, ext)
+
+    body_pairs: List[Tuple[int, str]] = list(ocr_result.get("body_pairs") or [])
+    if not body_pairs:
+        return {
+            "agent": "filetype_specialist_agent",
+            "swarm_profile": profile_id,
+            "swarm_profile_label": profile["label"],
+            "fixes_applied": 0,
+            "fix_details": [],
+            "syntax_valid": None,
+            "syntax_error": "",
+            "updated_body": str(ocr_result.get("code_body") or ""),
+        }
+
+    lines_work = [txt for _, txt in body_pairs]
+    line_nums = [ln for ln, _ in body_pairs]
+    fixes: List[Dict[str, Any]] = []
+
+    def _set_line(idx: int, new_txt: str, rule_id: str) -> None:
+        if new_txt != lines_work[idx]:
+            fixes.append({
+                "line_number": line_nums[idx],
+                "rule_id": rule_id,
+                "before": lines_work[idx][:120],
+                "after": new_txt[:120],
+            })
+            lines_work[idx] = new_txt
+
+    # 1. File-type baseline stitcher normalization (skips verbatim dotfiles/markdown body mangling)
+    if profile_id not in ("dotfile_env_plain", "markdown_docs", "binary_or_non_text"):
+        for idx, txt in enumerate(lines_work):
+            if not txt.strip():
+                continue
+            repaired, sub_fixes = stitch_and_normalize_line_for_file_type(
+                txt,
+                file_type=canonical_ft,
+                ext=canonical_ext,
+                is_wrapper_line=False,
+                is_fence_line=False,
+            )
+            if repaired != txt and sub_fixes:
+                _set_line(idx, repaired, sub_fixes[0].get("rule_id", "FT_STITCH"))
+
+    # 2. Profile-specific deterministic structural repairs
+    if profile_id == "structured_json":
+        # Detect dominant colon spacing in file (`": "` vs `":"`)
+        spaced_colons = sum(1 for ln_s in lines_work if '": ' in ln_s)
+        tight_colons = sum(1 for ln_s in lines_work if re.search(r'":\S', ln_s))
+        prefer_spaced = spaced_colons >= tight_colons
+        for idx, txt in enumerate(lines_work):
+            cur = txt
+            # Fix VS Code / template variable `$ (word"` / `$(word)` -> `${word}` inside JSON strings
+            cur_v = re.sub(r'\$\s*\(([A-Za-z_][A-Za-z0-9_.-]*)(?:\)|(?=["/]))', r'${\1}', cur)
+            if cur_v != cur:
+                _set_line(idx, cur_v, "JSON_TEMPLATE_BRACE")
+                cur = cur_v
+            if prefer_spaced:
+                cur_sp = re.sub(r'("[^"\\]+"):(?=\S)', r'\1: ', cur)
+                if cur_sp != cur:
+                    _set_line(idx, cur_sp, "JSON_COLON_SPACE")
+                    cur = cur_sp
+            # Missing comma between sibling JSON string/object properties when next non-empty line starts a new key `"`
+            s_cur = cur.rstrip()
+            if s_cur.endswith('"') and not s_cur.endswith('",') and idx + 1 < len(lines_work):
+                nxt = next((lines_work[k].strip() for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
+                if nxt.startswith('"'):
+                    _set_line(idx, s_cur + ",", "JSON_MISSING_TRAILING_COMMA")
+
+    elif profile_id == "typescript_js":
+        for idx, txt in enumerate(lines_work):
+            cur = txt
+            # JSDoc `@param ↑type}` -> `@param {type}`
+            cur2 = re.sub(r"@(param|returns?|type|typedef)\s+[↑←(]([A-Za-z0-9_<>\[\]|.? ]+)\}", r"@\1 {\2}", cur)
+            if cur2 != cur:
+                _set_line(idx, cur2, "TS_JSDOC_BRACE")
+                cur = cur2
+            # JSDoc mixed inline backtick `'ident\`` or `` `ident' `` -> `` `ident` ``
+            if cur.lstrip().startswith("*"):
+                cur2 = re.sub(r"'([A-Za-z_][A-Za-z0-9_.-]*)`", r"`\1`", cur)
+                cur2 = re.sub(r"`([A-Za-z_][A-Za-z0-9_.-]*)'", r"`\1`", cur2)
+                if cur2 != cur:
+                    _set_line(idx, cur2, "TS_JSDOC_BACKTICK")
+                    cur = cur2
+            # Template literal string `'...${...}...'` -> `` `...${...}...` ``
+            if "${" in cur and "'" in cur and "`" not in cur:
+                cur2 = re.sub(r"'([^']*\$\{[^']*)'", r"`\1`", cur)
+                if cur2 != cur:
+                    _set_line(idx, cur2, "TS_TEMPLATE_BACKTICK")
+                    cur = cur2
+            # `return (` followed by `KEY: val` object property (not parenthesized expression) -> `return {`
+            if re.match(r"^(\s*)return\s*\(\s*$", cur):
+                nxt = next((lines_work[k].strip() for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
+                if re.match(r"^[A-Za-z_$][A-Za-z0-9_$]*\s*:", nxt):
+                    _set_line(idx, re.sub(r"\(\s*$", "{", cur), "TS_RETURN_OBJ_BRACE")
+                    cur = lines_work[idx]
+            # Function/arrow signature ending with `) (` -> `) {`
+            if re.search(r"\b(?:function|if|for|while|switch|catch)\b.*\)\s*\(\s*$", cur):
+                _set_line(idx, re.sub(r"\(\s*$", "{", cur), "TS_BLOCK_OPEN_BRACE")
+                cur = lines_work[idx]
+            # Union type `string I number` -> `string | number`
+            cur2 = re.sub(
+                r"\b(string|number|boolean|null|undefined|unknown|any|never|void)\s+[Il]\s+(string|number|boolean|null|undefined|unknown|any|never|void)\b",
+                r"\1 | \2",
+                cur,
+            )
+            if cur2 != cur:
+                _set_line(idx, cur2, "TS_UNION_PIPE")
+                cur = cur2
+
+    elif profile_id == "indent_sensitive_config":
+        if ext in (".yml", ".yaml"):
+            # Snap odd 1-space / 3-space YAML list dashes onto 2-space grid when sibling indents are even
+            even_indents = sum(1 for s in lines_work if s.strip() and (len(s) - len(s.lstrip(" "))) % 2 == 0)
+            if even_indents >= max(2, len(lines_work) // 2):
+                for idx, txt in enumerate(lines_work):
+                    lead = len(txt) - len(txt.lstrip(" "))
+                    if lead > 0 and lead % 2 == 1 and txt.lstrip().startswith("- "):
+                        _set_line(idx, (" " * (lead - 1)) + txt.lstrip(" "), "YAML_INDENT_GRID_SNAP")
+
+    elif profile_id == "shell_devops":
+        if ext in (".ps1", ".pwsh"):
+            # Fix PowerShell `param(` block closed by `}` instead of `)` when `(` count > `)` count
+            joined_ps = "\n".join(lines_work)
+            if "param(" in joined_ps.lower() and joined_ps.count("(") == joined_ps.count(")") + 1:
+                in_param = False
+                for idx, txt in enumerate(lines_work):
+                    s = txt.strip()
+                    if s.lower().startswith("param("):
+                        in_param = True
+                        continue
+                    if in_param and s == "}":
+                        _set_line(idx, txt.replace("}", ")", 1), "PS1_PARAM_CLOSE_PAREN")
+                        break
+
+    # 3. Syntax / structural validation per file-type profile
+    updated_body = "\n".join(lines_work)
+    syntax_valid: Optional[bool] = None
+    syntax_error = ""
+
+    if profile_id == "structured_json" and ext == ".json":
+        try:
+            json.loads(updated_body)
+            syntax_valid = True
+        except Exception as je:
+            syntax_valid = False
+            syntax_error = str(je)[:160]
+    elif profile_id == "indent_sensitive_config" and ext in (".py", ".pyi"):
+        try:
+            ast.parse(updated_body)
+            syntax_valid = True
+        except SyntaxError as se:
+            syntax_valid = False
+            syntax_error = f"L{se.lineno}: {se.msg}"
+    elif profile_id in ("typescript_js", "stylesheet"):
+        # Quick delimiter balance check (ignoring comments & simple quotes)
+        no_str = re.sub(r"""(?:'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"|`(?:\\.|[^`\\])*`|//[^\n]*)""", "", updated_body)
+        braces_ok = no_str.count("{") == no_str.count("}")
+        brackets_ok = no_str.count("[") == no_str.count("]")
+        parens_ok = no_str.count("(") == no_str.count(")")
+        syntax_valid = bool(braces_ok and brackets_ok and parens_ok)
+        if not syntax_valid:
+            syntax_error = f"unbalanced delimiters ({{={no_str.count('{')}/{no_str.count('}')}, [={no_str.count('[')}/{no_str.count(']')}, (={no_str.count('(')}/{no_str.count(')')})"
+
+    # 4. Persist specialist line improvements back to `state.document_lines` & SQLite!
+    if fixes:
+        for fix_item in fixes:
+            ln_fix = int(fix_item["line_number"])
+            idx_pos = line_nums.index(ln_fix)
+            new_val = lines_work[idx_pos]
+            existing_ml = state.document_lines.get(ln_fix)
+            fid_keep = ""
+            if existing_ml is not None and hasattr(existing_ml, "meta"):
+                fid_keep = str(existing_ml.meta.get("frame_id") or "")
+                meta_new = dict(existing_ml.meta)
+                meta_new["specialist_fix"] = fix_item["rule_id"]
+                state.document_lines[ln_fix] = state.MasterLine(new_val, **meta_new)
+            else:
+                state.document_lines[ln_fix] = new_val
+            if project_id:
+                try:
+                    db.save_document_line(project_id, ln_fix, new_val, True, frame_id=fid_keep)
+                except Exception:
+                    pass
+
+        # Update `ocr_result` metrics in-place so Sandbox & Attribute Compare reflect specialist repairs!
+        ocr_result["code_body"] = updated_body
+        ocr_result["body_pairs"] = list(zip(line_nums, lines_work))
+        ocr_result["ocr_lines"] = len(lines_work)
+        ocr_result["ocr_bytes_lf"] = len(updated_body.encode("utf-8"))
+        ocr_result["ocr_bytes_crlf"] = len(updated_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+        ocr_result["ocr_chars_lf"] = len(updated_body)
+        ocr_result["ocr_chars_crlf"] = len(updated_body.replace("\r\n", "\n").replace("\n", "\r\n"))
+
+    return {
+        "agent": "filetype_specialist_agent",
+        "swarm_profile": profile_id,
+        "swarm_profile_label": profile["label"],
+        "fixes_applied": len(fixes),
+        "fix_details": fixes[:25],
+        "syntax_valid": syntax_valid,
+        "syntax_error": syntax_error,
+        "updated_body": updated_body,
     }
 
 
@@ -346,9 +625,27 @@ def _run_sandbox_recreation_agent_sync(
     safe_pid = re.sub(r"[^a-zA-Z0-9_.\-]+", "_", project_id or "default")
     sandbox_root = config.STORAGE_DIR / "sandbox" / safe_sid / safe_pid
     target_path = sandbox_root / rel_path
-    target_path.parent.mkdir(parents=True, exist_ok=True)
 
     code_body = str(ocr_result.get("code_body") or "")
+    exp_lines = int(map_file.get("expected_lines") or 0)
+    lines_collected = int(ocr_result.get("lines_collected") or 0)
+
+    # Guard against overwriting sandbox with 0-byte empty stubs when OCR has not yet scanned this file's frames!
+    if lines_collected == 0 and exp_lines > 0 and not code_body:
+        return {
+            "agent": "sandbox_agent",
+            "sandbox_exists": target_path.exists() and target_path.stat().st_size > 0,
+            "sandbox_path": str(target_path),
+            "sandbox_rel_path": rel_path,
+            "sandbox_lines": 0,
+            "sandbox_bytes": 0,
+            "sandbox_bytes_crlf": 0,
+            "sandbox_chars": 0,
+            "sandbox_sha256": "",
+            "skipped_empty_ocr": True,
+        }
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
     # Write normalized LF bytes to sandbox disk
     encoded_lf = code_body.encode("utf-8")
     target_path.write_bytes(encoded_lf)
@@ -646,6 +943,8 @@ class FileVerificationSwarmCoordinator:
         cmp_res: Dict[str, Any],
         *,
         duration_ms: int,
+        specialist_res: Optional[Dict[str, Any]] = None,
+        triage_res: Optional[Dict[str, Any]] = None,
     ) -> Optional[Dict[str, Any]]:
         """Updates SQLite `projects.codescan_index` + live telemetry for instant sidebar chip rendering."""
         if not project_id:
@@ -658,19 +957,35 @@ class FileVerificationSwarmCoordinator:
         target_norm = str(map_file.get("normalized_path") or map_file.get("full_path") or "").strip().replace("\\", "/").lower()
         now_iso = datetime.now().isoformat()
 
+        spec = specialist_res or {}
+        triage = triage_res or {}
+        awaiting_ocr = bool(sbx_res.get("skipped_empty_ocr"))
+        eff_ver_status = "pending" if awaiting_ocr else cmp_res["verification_status"]
+        eff_swarm_status = "awaiting_ocr" if awaiting_ocr else cmp_res["swarm_status"]
+
         swarm_stats = {
-            "status": cmp_res["swarm_status"],
+            "status": eff_swarm_status,
             "compared": cmp_res["attributes_compared"],
             "matched": cmp_res["attributes_matched"],
             "mismatched": cmp_res["attributes_mismatched"],
-            "accuracy_pct": cmp_res["accuracy_pct"],
-            "map_accurate": cmp_res["map_accurate"],
+            "accuracy_pct": 0.0 if awaiting_ocr else cmp_res["accuracy_pct"],
+            "map_accurate": False if awaiting_ocr else cmp_res["map_accurate"],
             "sandbox_exists": bool(sbx_res.get("sandbox_exists")),
             "sandbox_path": str(sbx_res.get("sandbox_rel_path") or sbx_res.get("sandbox_path") or ""),
             "sandbox_lines": int(sbx_res.get("sandbox_lines") or 0),
             "sandbox_bytes": int(sbx_res.get("sandbox_bytes") or 0),
             "sandbox_chars": int(sbx_res.get("sandbox_chars") or 0),
-            "sandbox_matched": bool(cmp_res.get("sandbox_matched")),
+            "sandbox_matched": False if awaiting_ocr else bool(cmp_res.get("sandbox_matched")),
+            "swarm_profile": str(spec.get("swarm_profile") or triage.get("swarm_profile") or ""),
+            "swarm_profile_label": str(spec.get("swarm_profile_label") or triage.get("swarm_profile_label") or ""),
+            "specialist_fixes": int(spec.get("fixes_applied") or 0),
+            "syntax_valid": spec.get("syntax_valid"),
+            "syntax_error": str(spec.get("syntax_error") or ""),
+            "value_tier": str(triage.get("value_tier") or "high"),
+            "value_alert": bool(triage.get("should_alert", False)),
+            "value_alert_category": str(triage.get("alert_category") or ""),
+            "value_alert_reason": str(triage.get("reason") or ""),
+            "value_recommended_action": str(triage.get("recommended_action") or "keep"),
             "duration_ms": duration_ms,
             "completed_at": now_iso,
         }
@@ -687,7 +1002,7 @@ class FileVerificationSwarmCoordinator:
             "size": int(map_file.get("expected_bytes") or 0),
             "chars": int(map_file.get("expected_chars") or 0),
             "type": str(map_file.get("file_type") or ""),
-            "scanned": True,
+            "scanned": not awaiting_ocr,
             "markers_paired": bool(ocr_res.get("markers_paired")),
             "start_marker_detected": bool(ocr_res.get("has_start_marker")),
             "actual_start_line": int(ocr_res.get("ocr_start_line") or 0),
@@ -695,12 +1010,13 @@ class FileVerificationSwarmCoordinator:
             "actual_lines": int(ocr_res.get("ocr_lines") or 0),
             "actual_size": int(cmp_res.get("chosen_bytes") or 0),
             "actual_chars": int(cmp_res.get("chosen_chars") or 0),
-            "verification_status": cmp_res["verification_status"],
+            "verification_status": eff_ver_status,
             "attribute_checks": cmp_res["attribute_checks"],
-            "mismatch_reasons": cmp_res["mismatch_reasons"],
+            "mismatch_reasons": [] if awaiting_ocr else cmp_res["mismatch_reasons"],
             "source_frame_ids": list(ocr_res.get("covering_frame_ids") or []),
-            "swarm_status": cmp_res["swarm_status"],
+            "swarm_status": eff_swarm_status,
             "swarm_stats": swarm_stats,
+            "value_triage": triage if triage.get("should_alert") else None,
         }
 
         updated_entry: Optional[Dict[str, Any]] = None
@@ -766,16 +1082,36 @@ class FileVerificationSwarmCoordinator:
                     pass
 
             sem = self._get_semaphore()
+            # Fetch full part `_map.md` file list once so Fast OCR can lock sibling file wrappers on shared frames
+            part_map_files_all: List[Dict[str, Any]] = []
+            try:
+                _, _, part_map_files_all = ensure_project_map_files_seeded(project_id, session_id=sid)
+            except Exception:
+                part_map_files_all = [map_file]
+
             async with sem:
-                # Agent 1: OCR Agent
+                # Agent 1: `_map.md`-Guided Fast Dark-Mode Monospace OCR Agent
                 ocr_res = await asyncio.to_thread(
                     _run_file_ocr_agent_sync,
                     project_id,
                     map_file,
                     session_id=sid,
                     run_rapidocr_on_missing=run_rapidocr_on_missing,
+                    part_map_files=part_map_files_all,
                 )
-                # Agent 2: Sandbox Recreation Agent
+                # Agent 0/2: File-Type Specialist Post-Processor + Value Triage Agent
+                specialist_res = await asyncio.to_thread(
+                    _run_filetype_specialist_agent_sync,
+                    project_id,
+                    map_file,
+                    ocr_res,
+                )
+                triage_res = await asyncio.to_thread(
+                    assess_file_reproduction_value,
+                    map_file,
+                    content_sample=str(ocr_res.get("code_body") or "")[:4096],
+                )
+                # Agent 3: Guarded Sandbox Recreation Agent (never overwrites with 0-byte empty OCR stubs!)
                 sbx_res = await asyncio.to_thread(
                     _run_sandbox_recreation_agent_sync,
                     project_id,
@@ -783,7 +1119,7 @@ class FileVerificationSwarmCoordinator:
                     ocr_res,
                     session_id=sid,
                 )
-                # Agent 3: Attribute Comparison & `_map.md` Accuracy Agent
+                # Agent 4: `_map.md` Attribute Comparison & Accuracy Agent
                 cmp_res = await asyncio.to_thread(
                     _run_attribute_comparison_agent_sync,
                     map_file,
@@ -792,6 +1128,8 @@ class FileVerificationSwarmCoordinator:
                 )
 
             dur_ms = max(1, int((time.perf_counter() - t0) * 1000))
+            awaiting_ocr = bool(sbx_res.get("skipped_empty_ocr"))
+            eff_swarm_status = "awaiting_ocr" if awaiting_ocr else cmp_res["swarm_status"]
 
             # Persist per-file comparison stats into dynamic session DB (`map_files` + `file_verification_runs`)
             if bundle_id and file_number > 0:
@@ -802,7 +1140,7 @@ class FileVerificationSwarmCoordinator:
                     file_number,
                     {
                         "project_id": project_id,
-                        "swarm_status": cmp_res["swarm_status"],
+                        "swarm_status": eff_swarm_status,
                         "ocr_start_line": ocr_res["ocr_start_line"],
                         "ocr_end_line": ocr_res["ocr_end_line"],
                         "ocr_lines": ocr_res["ocr_lines"],
@@ -816,14 +1154,14 @@ class FileVerificationSwarmCoordinator:
                         "sandbox_bytes": sbx_res.get("sandbox_bytes", 0),
                         "sandbox_chars": sbx_res.get("sandbox_chars", 0),
                         "sandbox_sha256": sbx_res.get("sandbox_sha256", ""),
-                        "map_accurate": cmp_res["map_accurate"],
+                        "map_accurate": False if awaiting_ocr else cmp_res["map_accurate"],
                         "attributes_compared": cmp_res["attributes_compared"],
-                        "attributes_matched": cmp_res["attributes_matched"],
+                        "attributes_matched": 0 if awaiting_ocr else cmp_res["attributes_matched"],
                         "attributes_mismatched": cmp_res["attributes_mismatched"],
-                        "accuracy_pct": cmp_res["accuracy_pct"],
+                        "accuracy_pct": 0.0 if awaiting_ocr else cmp_res["accuracy_pct"],
                         "attribute_comparison": cmp_res["attribute_checks"],
                         "source_frame_ids": ocr_res["covering_frame_ids"],
-                        "mismatch_reasons": cmp_res["mismatch_reasons"],
+                        "mismatch_reasons": [] if awaiting_ocr else cmp_res["mismatch_reasons"],
                     },
                     session_id=sid,
                 )
@@ -838,13 +1176,17 @@ class FileVerificationSwarmCoordinator:
                     "part_index": part_index,
                     "file_number": file_number,
                     "file_path": file_path,
-                    "status": cmp_res["swarm_status"],
-                    "ocr_agent": {k: v for k, v in ocr_res.items() if k != "code_body"},
+                    "status": eff_swarm_status,
+                    "ocr_agent": {k: v for k, v in ocr_res.items() if k not in ("code_body", "body_pairs")},
                     "sandbox_agent": sbx_res,
-                    "attribute_compare": cmp_res,
+                    "attribute_compare": {
+                        **cmp_res,
+                        "specialist": {k: v for k, v in specialist_res.items() if k != "updated_body"},
+                        "value_triage": triage_res,
+                    },
                     "map_accuracy": {
-                        "map_accurate": cmp_res["map_accurate"],
-                        "accuracy_pct": cmp_res["accuracy_pct"],
+                        "map_accurate": False if awaiting_ocr else cmp_res["map_accurate"],
+                        "accuracy_pct": 0.0 if awaiting_ocr else cmp_res["accuracy_pct"],
                     },
                     "duration_ms": dur_ms,
                 },
@@ -860,6 +1202,8 @@ class FileVerificationSwarmCoordinator:
                 sbx_res,
                 cmp_res,
                 duration_ms=dur_ms,
+                specialist_res=specialist_res,
+                triage_res=triage_res,
             )
 
             # Roll up Part & Bundle accuracy against `_map.md` JSON
@@ -878,16 +1222,19 @@ class FileVerificationSwarmCoordinator:
                 "part_index": part_index,
                 "file_number": file_number,
                 "file_path": file_path,
-                "verification_status": cmp_res["verification_status"],
-                "swarm_status": cmp_res["swarm_status"],
-                "map_accurate": cmp_res["map_accurate"],
-                "sandbox_matched": cmp_res["sandbox_matched"],
+                "verification_status": "pending" if awaiting_ocr else cmp_res["verification_status"],
+                "swarm_status": eff_swarm_status,
+                "swarm_profile": specialist_res.get("swarm_profile"),
+                "specialist": {k: v for k, v in specialist_res.items() if k != "updated_body"},
+                "value_triage": triage_res,
+                "map_accurate": False if awaiting_ocr else cmp_res["map_accurate"],
+                "sandbox_matched": False if awaiting_ocr else cmp_res["sandbox_matched"],
                 "attributes_compared": cmp_res["attributes_compared"],
-                "attributes_matched": cmp_res["attributes_matched"],
+                "attributes_matched": 0 if awaiting_ocr else cmp_res["attributes_matched"],
                 "attributes_mismatched": cmp_res["attributes_mismatched"],
-                "accuracy_pct": cmp_res["accuracy_pct"],
+                "accuracy_pct": 0.0 if awaiting_ocr else cmp_res["accuracy_pct"],
                 "attribute_checks": cmp_res["attribute_checks"],
-                "mismatch_reasons": cmp_res["mismatch_reasons"],
+                "mismatch_reasons": [] if awaiting_ocr else cmp_res["mismatch_reasons"],
                 "sandbox": sbx_res,
                 "entry": (merged_cs or {}).get("entry"),
                 "part_accuracy": accuracy_rollup.get("part_accuracy"),
@@ -1054,6 +1401,11 @@ class FileVerificationSwarmCoordinator:
                 if not task.done():
                     task.cancel()
                     cancelled += 1
+        try:
+            from services.part_fast_ocr_engine import clear_part_frame_cache
+            clear_part_frame_cache()
+        except Exception:
+            pass
         return cancelled
 
     def purge_session(self, session_id: str) -> int:
@@ -1067,6 +1419,11 @@ class FileVerificationSwarmCoordinator:
                 if not task.done():
                     task.cancel()
                     cancelled += 1
+        try:
+            from services.part_fast_ocr_engine import clear_part_frame_cache
+            clear_part_frame_cache()
+        except Exception:
+            pass
         return cancelled
 
     def get_project_swarm_status(

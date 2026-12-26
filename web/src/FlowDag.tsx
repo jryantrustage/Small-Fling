@@ -191,19 +191,26 @@ export const FlowDag: React.FC<FlowDagProps> = ({
 
   const dagFailSkipRef = useRef<number>(0);
   const isFetchingDagStatusRef = useRef<boolean>(false);
+  const lastDagFetchMsRef = useRef<number>(0);
+  const dagRunningRef = useRef<boolean>(false);
 
-  const fetchDagStatus = useCallback(async () => {
+  const fetchDagStatus = useCallback(async (force = false) => {
     if (isFetchingDagStatusRef.current) return;
+    if (!force && document.hidden) return;
+    const nowMs = Date.now();
+    if (!force && nowMs - lastDagFetchMsRef.current < 900) return;
     if (dagFailSkipRef.current > 0) {
       dagFailSkipRef.current -= 1;
       return;
     }
     isFetchingDagStatusRef.current = true;
+    lastDagFetchMsRef.current = nowMs;
     try {
       const res = await fetch(`${apiBase}/api/dag/status`);
       if (res.ok) {
         dagFailSkipRef.current = 0;
         const d: DagStatusData = await res.json();
+        dagRunningRef.current = Boolean(d?.is_any_dag_running || d?.capture_loop_running || d?.p0_running || d?.auto_pipeline_running);
         setDagStatus(d);
         onDagStatusChangeRef.current?.(d);
         const hm = Boolean(d?.dag?.headless_mode ?? d?.headless_mode);
@@ -219,8 +226,14 @@ export const FlowDag: React.FC<FlowDagProps> = ({
   }, [apiBase]);
 
   useEffect(() => {
-    fetchDagStatus();
-    const timer = window.setInterval(fetchDagStatus, 1400);
+    fetchDagStatus(true);
+    let tickCount = 0;
+    const timer = window.setInterval(() => {
+      tickCount += 1;
+      // Poll every 1.8s when active, every 3.6s when idle, and skip when tab is hidden
+      if (!dagRunningRef.current && tickCount % 2 !== 0) return;
+      fetchDagStatus(false);
+    }, 1800);
     return () => window.clearInterval(timer);
   }, [fetchDagStatus, activeProjectId]);
 

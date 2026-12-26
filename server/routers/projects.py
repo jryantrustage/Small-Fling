@@ -2694,6 +2694,90 @@ async def run_project_file_swarm(project_id: str, request: Request):
     return res
 
 
+@router.get("/api/projects/{project_id}/value-triage")
+async def get_project_value_triage(project_id: str):
+    """Returns `_map.md` file-type swarm profile assignments & low-value / non-reproducible file alerts."""
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    from services.file_value_triage_service import evaluate_files_value_triage
+    from services.map_driven_workflow_service import ensure_project_map_files_seeded
+    from services.session_manager import run_in_session_thread
+
+    def _compute() -> Dict[str, Any]:
+        bid, pno, mfs = ensure_project_map_files_seeded(project_id, project=proj)
+        # Merge skipped flags from SQLite codescan_index so `already_skipped` is always exact
+        skipped_by_num = {
+            int(e.get("file_number") or 0)
+            for e in (proj.get("codescan_index") or [])
+            if isinstance(e, dict) and (e.get("skipped") or str(e.get("verification_status") or "").lower() == "skipped")
+        }
+        enriched = []
+        for mf in mfs:
+            item = dict(mf)
+            if int(item.get("file_number") or 0) in skipped_by_num:
+                item["skipped"] = True
+            enriched.append(item)
+        return evaluate_files_value_triage(enriched, bundle_id=bid, project_id=project_id, part_index=pno)
+
+    report = await run_in_session_thread(_compute)
+    return {"status": "success", **report}
+
+
+@router.get("/api/bundles/{bundle_id}/value-triage")
+async def get_bundle_value_triage(bundle_id: str):
+    """Returns bundle-wide `_map.md` file-value triage alerts across all parts of a bundle."""
+    from services.file_value_triage_service import evaluate_files_value_triage
+    from services.session_db_manager import session_db_manager
+    from services.session_manager import get_current_session_id, run_in_session_thread
+
+    sid = get_current_session_id()
+    def _compute() -> Dict[str, Any]:
+        mfs = session_db_manager.get_map_files_for_part(bundle_id=bundle_id, session_id=sid)
+        return evaluate_files_value_triage(mfs, bundle_id=bundle_id)
+
+    report = await run_in_session_thread(_compute)
+    return {"status": "success", **report}
+
+
+@router.post("/api/projects/{project_id}/value-triage/apply-skips")
+async def apply_project_value_triage_skips(project_id: str, request: Request):
+    """Applies user-approved skip flags for flagged low-value / non-reproducible files."""
+    proj = db.get_project(project_id)
+    if not proj:
+        raise HTTPException(status_code=404, detail="Project not found")
+    body: Dict[str, Any] = {}
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    from services.file_value_triage_service import apply_recommended_value_triage_skips
+    from services.session_manager import run_in_session_thread
+
+    res = await run_in_session_thread(
+        apply_recommended_value_triage_skips,
+        project_id=project_id,
+        bundle_id=proj.get("bundle_id"),
+        part_number=int(proj.get("part_number") or 1),
+        file_numbers=body.get("file_numbers") if isinstance(body.get("file_numbers"), list) else None,
+        include_review=bool(body.get("include_review", False)),
+    )
+    fresh_proj = db.get_project(project_id) or proj
+    try:
+        await state.ws_manager.broadcast({
+            "type": "codescan_index_updated",
+            "source": "value_triage",
+            "project_id": project_id,
+            "bundle_id": fresh_proj.get("bundle_id"),
+            "part_number": int(fresh_proj.get("part_number") or 1),
+            "codescan_index": fresh_proj.get("codescan_index") or [],
+            "multipart_state": state.multipart_bundle_state,
+        }, all_sessions=True)
+    except Exception:
+        pass
+    return res
+
+
 @router.delete("/api/projects")
 async def delete_all_projects_for_current_session():
     """Convenience alias: deletes all projects & backend DB data belonging to the current session."""

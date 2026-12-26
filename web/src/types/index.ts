@@ -6,6 +6,19 @@ export interface CodescanAttributeCheck {
   matched: boolean;
 }
 
+export interface FileValueTriageInfo {
+  value_tier: 'high' | 'medium' | 'low_value' | 'non_reproducible';
+  should_alert: boolean;
+  alert_category?: string;
+  severity?: 'high' | 'medium' | 'info' | 'none';
+  recommended_action?: 'skip_recommended' | 'review' | 'keep';
+  reason?: string;
+  swarm_profile?: string;
+  swarm_profile_label?: string;
+  estimated_pages_saved?: number;
+  estimated_seconds_saved?: number;
+}
+
 export interface FileSwarmStats {
   status: string;
   compared: number;
@@ -19,6 +32,16 @@ export interface FileSwarmStats {
   sandbox_bytes: number;
   sandbox_chars?: number;
   sandbox_matched: boolean;
+  swarm_profile?: string;
+  swarm_profile_label?: string;
+  specialist_fixes?: number;
+  syntax_valid?: boolean | null;
+  syntax_error?: string;
+  value_tier?: string;
+  value_alert?: boolean;
+  value_alert_category?: string;
+  value_alert_reason?: string;
+  value_recommended_action?: string;
   duration_ms?: number;
   completed_at?: string;
 }
@@ -116,6 +139,7 @@ export interface CodescanIndexEntry {
   source?: string;
   swarm_status?: string;
   swarm_stats?: FileSwarmStats;
+  value_triage?: FileValueTriageInfo | null;
 }
 
 export interface CodescanIndexSummary {

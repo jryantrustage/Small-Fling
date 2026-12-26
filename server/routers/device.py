@@ -1178,9 +1178,10 @@ async def jump_editor_to_wrap_position(req: Request):
 @router.get("/api/monitor/status")
 async def get_pipeline_monitor_status(refresh_devices: bool = Query(False)):
     from services import device_monitor_service as dms
+    from services.session_manager import run_in_session_thread
     if refresh_devices or not dms.monitor_runtime.get("primary_serial"):
         await dms.resolve_primary_and_secondary_devices()
-    return dms.get_monitor_status_snapshot()
+    return await run_in_session_thread(dms.get_monitor_status_snapshot)
 
 
 @router.get("/api/monitor/mobile-dashboard")
@@ -1189,9 +1190,13 @@ async def get_mobile_monitor_dashboard(
     refresh_devices: bool = Query(False),
 ):
     from services import device_monitor_service as dms
+    from services.session_manager import run_in_session_thread
     if refresh_devices or not dms.monitor_runtime.get("primary_serial"):
         await dms.resolve_primary_and_secondary_devices()
-    return dms.get_mobile_dashboard_snapshot(selected_session_id=target_session_id)
+    return await run_in_session_thread(
+        dms.get_mobile_dashboard_snapshot,
+        selected_session_id=target_session_id,
+    )
 
 
 @router.get("/api/monitor/projects-tree")

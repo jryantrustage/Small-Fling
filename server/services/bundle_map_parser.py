@@ -2363,19 +2363,60 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
     except Exception:
         pass
 
+    def _score_snapshot_candidate(fp_c: Path, sd: Dict[str, Any], target_bid: str) -> Tuple[int, int, int, str]:
+        """
+        Ranks matching `_map.json` snapshots so an audited `strict_json` snapshot (e.g.
+        `bundle_mockinsuranceprovideradapter_map.json`) ALWAYS beats an alphabetically-earlier
+        empty `captured_pending_ocr` pre-OCR snapshot (`bundle_mockinsuranceprovideradapter_develop_map.json`).
+        """
+        pm = str(sd.get("parse_mode") or "").strip().lower()
+        aud = sd.get("audit") if isinstance(sd.get("audit"), dict) else None
+        stitched = int(sd.get("stitched_lines_count") or 0)
+        tot_files = int(sd.get("total_project_files") or 0)
+        exact_bid = 1 if str(sd.get("bundle_id") or "").strip().lower() == target_bid.strip().lower() else 0
+        rank = 0
+        if aud and aud.get("passed"):
+            rank += 1000
+        elif aud:
+            rank += 400
+        if pm == "strict_json":
+            rank += 500
+        elif pm == "captured_pending_ocr":
+            rank -= 300
+        if stitched > 0:
+            rank += 250
+        if tot_files > 0:
+            rank += 100
+        if exact_bid:
+            rank += 75
+        return (rank, stitched, tot_files, str(sd.get("captured_at") or ""))
+
+    consumed_snapshot_paths: set[str] = set()
+    consumed_map_files_low: set[str] = set()
+
     for bid, bm in bundle_meta.items():
         bname = bm["bundle_name"]
-        matched_snap: Optional[Dict[str, Any]] = None
-        matched_fp: Optional[Path] = None
+        matched_candidates: List[Tuple[Path, Dict[str, Any]]] = []
         for fp, sdata in snapshots:
             if any(
                 _slugs_match(c, st)
                 for c in (bid, bname, bm["map_file_name"]) if c
                 for st in (sdata.get("bundle_id"), sdata.get("bundle_name"), sdata.get("map_file_name"), fp.stem) if st
             ):
-                matched_snap = sdata
-                matched_fp = fp
-                break
+                matched_candidates.append((fp, sdata))
+                consumed_snapshot_paths.add(str(fp))
+                smfn_c = str(sdata.get("map_file_name") or "").strip().lower()
+                if smfn_c:
+                    consumed_map_files_low.add(smfn_c)
+
+        matched_snap: Optional[Dict[str, Any]] = None
+        matched_fp: Optional[Path] = None
+        if matched_candidates:
+            matched_candidates.sort(
+                key=lambda pair: _score_snapshot_candidate(pair[0], pair[1], bid),
+                reverse=True,
+            )
+            matched_fp, matched_snap = matched_candidates[0]
 
         mfn = str(
             (matched_snap or {}).get("map_file_name")
@@ -2415,8 +2456,24 @@ def list_bundle_map_summaries() -> Dict[str, Dict[str, Any]]:
             "captured_at": str((matched_snap or {}).get("captured_at") or disk_first_ts),
         }
 
-    # Include standalone snapshots whose bundle_id isn't yet in SQLite
+    # Include standalone snapshots whose bundle_id isn't yet in SQLite (skip alias snapshots already consumed above!)
+    # Group standalone snapshots by map_file_name so aliases don't create duplicate sidebar cards.
+    standalone_best: Dict[str, Tuple[Path, Dict[str, Any]]] = {}
     for fp, sdata in snapshots:
+        if str(fp) in consumed_snapshot_paths:
+            continue
+        smfn_low = str(sdata.get("map_file_name") or "").strip().lower()
+        if smfn_low and smfn_low in consumed_map_files_low:
+            continue
+        sbid = str(sdata.get("bundle_id") or fp.stem.replace("_map", "")).strip()
+        if not sbid or sbid in summaries:
+            continue
+        dedup_k = smfn_low or sbid.lower()
+        prev = standalone_best.get(dedup_k)
+        if prev is None or _score_snapshot_candidate(fp, sdata, sbid) > _score_snapshot_candidate(prev[0], prev[1], str(prev[1].get("bundle_id") or "")):
+            standalone_best[dedup_k] = (fp, sdata)
+
+    for fp, sdata in standalone_best.values():
         sbid = str(sdata.get("bundle_id") or fp.stem.replace("_map", "")).strip()
         if sbid and sbid not in summaries:
             sbname = str(sdata.get("bundle_name") or sbid)

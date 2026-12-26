@@ -513,11 +513,14 @@ export function useBackendPolling(params: UseBackendPollingParams) {
     return () => clearInterval(interval);
   }, [fetchData]);
 
-  // Telemetry-directed polling while project initialization is running
+  // Telemetry-directed polling while project initialization is running (with strict in-flight guard to prevent request storms)
   const initActive = Boolean(params.projectInitProgress?.active && params.projectInitProgress.status === 'running');
+  const isPollingInitDagRef = useRef<boolean>(false);
   useEffect(() => {
     if (!initActive) return;
     const t = setInterval(async () => {
+      if (document.hidden || isPollingInitDagRef.current) return;
+      isPollingInitDagRef.current = true;
       try {
         const d = await apiJson<any>('/api/dag/status');
         const initStatus = d?.dag?.groups?.initialize?.status;
@@ -548,8 +551,10 @@ export function useBackendPolling(params: UseBackendPollingParams) {
           });
           if (p.status === 'completed' || p.percent === 100) fetchData();
         }
-      } catch {}
-    }, 800);
+      } catch {} finally {
+        isPollingInitDagRef.current = false;
+      }
+    }, 1800);
     return () => clearInterval(t);
   }, [initActive, fetchData, paramsRef]);
 
