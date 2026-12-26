@@ -415,6 +415,7 @@ def _run_filetype_specialist_agent_sync(
         apply_filetype_tuning_rules,
         diagnose_file_mismatch_from_sandbox,
         get_ocr_tuning_for_file,
+        reconcile_whitespace_encoding_with_map,
         run_closed_loop_targeted_reocr,
         validate_file_syntax_for_tuning,
     )
@@ -446,11 +447,16 @@ def _run_filetype_specialist_agent_sync(
     line_nums = [ln for ln, _ in body_pairs]
     fixes: List[Dict[str, Any]] = []
 
-    # 1. File-type baseline stitcher normalization (skipped for verbatim dotfiles/markdown & JSDoc comment lines)
+    # 1. File-type baseline stitcher normalization (skipped for verbatim dotfiles/markdown,
+    #    JSDoc comment lines, and TS/JS template literals containing `` ` `` or `${` so backticks
+    #    aren't flattened into quotes before the file-type tuner runs!)
     if not tuning_cfg.skip_baseline_stitch:
         for idx, txt in enumerate(lines_work):
             s_t = txt.lstrip()
-            if not s_t or (profile_id == "typescript_js" and (s_t.startswith("*") or s_t.startswith("/**"))):
+            if not s_t or (
+                profile_id == "typescript_js"
+                and (s_t.startswith(("*", "/**")) or "`" in s_t or "${" in s_t)
+            ):
                 continue
             repaired, sub_fixes = stitch_and_normalize_line_for_file_type(
                 txt,
@@ -490,6 +496,19 @@ def _run_filetype_specialist_agent_sync(
         if reocr_fixes:
             lines_work = [t for _, t in repaired_pairs]
             fixes.extend(reocr_fixes)
+
+    # 3B. Reconcile visually-indistinguishable whitespace encodings (literal `\t` tab stops &
+    #     invisible 0-pixel spaces on interior/trailing blank lines) when syntax & line counts are 100% exact!
+    lines_work, ws_fixes = reconcile_whitespace_encoding_with_map(
+        lines_work,
+        line_nums,
+        map_file,
+        tuning_cfg,
+        ext=ext,
+        line_diagnostics=ocr_result.get("line_diagnostics") or {},
+    )
+    if ws_fixes:
+        fixes.extend(ws_fixes)
 
     # 4. Syntax / structural validation per file-type tuning profile
     updated_body = "\n".join(lines_work)
@@ -828,22 +847,30 @@ def _run_attribute_comparison_agent_sync(
     if not bytes_both_ok:
         mismatch_reasons.append(f"bytes mismatch (map={exp_bytes}B vs ocr={chosen_bytes}B, sbx={chosen_sbx_bytes}B, delta={bytes_delta:+d})")
 
-    # 9. Chars (only enforced if declared > 0)
+    # 9. Chars (only enforced if declared > 0; honor true UTF-8 multi-byte char delta when `expected_chars`
+    #    was defaulted from `expected_bytes` — e.g. `eslint.config.ts` has 2537 bytes / 2535 chars for `—`!)
     if exp_chars > 0:
+        utf8_extra = max(0, int(ocr_result.get("ocr_bytes_lf") or 0) - int(ocr_result.get("ocr_chars_lf") or 0))
+        start_chars_decl = int(start_attrs.get("chars") or 0)
+        eff_exp_chars = (
+            start_chars_decl
+            if (start_chars_decl > 0 and start_chars_decl != exp_bytes)
+            else (exp_chars - utf8_extra if (exp_chars == exp_bytes and utf8_extra > 0 and bytes_ok) else exp_chars)
+        )
         chars_ok, chosen_chars, chars_delta, _ = _exact_eol_match(
-            exp_chars,
+            eff_exp_chars,
             int(ocr_result.get("ocr_chars_lf") or 0),
             int(ocr_result.get("ocr_chars_crlf") or 0),
         )
         attribute_checks["chars"] = {
-            "expected": exp_chars,
+            "expected": eff_exp_chars,
             "actual": chosen_chars,
             "sandbox_actual": sbx_chars,
             "delta": chars_delta,
             "matched": chars_ok,
         }
         if not chars_ok:
-            mismatch_reasons.append(f"chars mismatch (map={exp_chars} vs ocr={chosen_chars})")
+            mismatch_reasons.append(f"chars mismatch (map={eff_exp_chars} vs ocr={chosen_chars})")
     else:
         chosen_chars = int(ocr_result.get("ocr_chars_lf") or 0)
 

@@ -557,3 +557,174 @@ def test_value_triage_rest_endpoints_and_apply_skips(isolated_env):
     assert by_num[3].get("skipped") is True
 
     client.delete(f"/api/sessions/{sid}")
+
+
+def test_nested_map_hierarchy_strict_mismatch_error_and_tuner_diagnostics():
+    """
+    Verifies:
+      1. `validate_nested_map_hierarchy(..., raise_on_mismatch=True)` throws `MapAttributeMismatchError`
+         with full Project -> Part -> Directory -> File -> FileType diff & tuning recommendations
+         whenever `_map.md` attributes do not match OCR/Sandbox results.
+      2. When all attributes match, `validate_nested_map_hierarchy(..., raise_on_mismatch=True)` passes
+         with 100.0% accuracy across all 4 nested levels.
+      3. Data-driven `file_type_ocr_tuner` fixes JSON `"code": "0,"` quote preservation, leading `-`,
+         TS `<f ... }>`, `[l;`, `[YYYY-MM-DD]`, outer `"..."` template backticks with inner `join(';')`,
+         tab-stop reconciliation, and UTF-8 em-dash `—` restoration.
+    """
+    from services.file_type_ocr_tuner import (
+        MapAttributeMismatchError,
+        apply_filetype_tuning_rules,
+        diagnose_file_mismatch_from_sandbox,
+        get_ocr_tuning_for_file,
+        reconcile_whitespace_encoding_with_map,
+        validate_file_syntax_for_tuning,
+        validate_nested_map_hierarchy,
+    )
+
+    # 1. Verify strict `MapAttributeMismatchError` fires on mismatch
+    bundle_rec = {"bundle_id": "bundle_strict", "total_parts": 1, "total_project_files": 2, "total_lines": 20, "total_size_bytes": 400, "total_chars": 400}
+    part_rec = {"bundle_id": "bundle_strict", "part_index": 1, "files_in_part": 2, "part_total_lines": 20, "part_size_bytes": 400, "part_total_chars": 400}
+    bad_files = [
+        {"file_number": 1, "dir_path": "src", "full_path": "Repo/src/a.ts", "file_type": ".ts", "start_line": 3, "end_line": 16, "expected_lines": 10, "expected_bytes": 200, "expected_chars": 200, "swarm_status": "verified", "ocr_start_line": 3, "ocr_end_line": 16, "ocr_lines": 10, "ocr_bytes": 200, "ocr_chars": 200, "sandbox_exists": True, "sandbox_lines": 10, "sandbox_bytes": 200, "map_accurate": 1},
+        {"file_number": 2, "dir_path": "cfg", "full_path": "Repo/cfg/b.json", "file_type": ".json", "start_line": 20, "end_line": 33, "expected_lines": 10, "expected_bytes": 200, "expected_chars": 200, "swarm_status": "mismatch", "ocr_start_line": 20, "ocr_end_line": 33, "ocr_lines": 9, "ocr_bytes": 185, "ocr_chars": 185, "sandbox_exists": True, "sandbox_lines": 9, "sandbox_bytes": 185, "map_accurate": 0, "mismatch_reasons": ["bytes mismatch"]},
+    ]
+    with pytest.raises(MapAttributeMismatchError) as exc_info:
+        validate_nested_map_hierarchy(bundle_record=bundle_rec, part_record=part_rec, map_files=bad_files, project_id="p_bad", raise_on_mismatch=True)
+    err_dict = exc_info.value.to_dict()
+    assert err_dict["error_type"] == "MapAttributeMismatchError"
+    assert err_dict["mismatch_count"] >= 3  # file + directory + part/project rollups
+    assert err_dict["by_file_type"][".ts"]["accuracy_pct"] == 100.0
+    assert err_dict["by_file_type"][".json"]["accuracy_pct"] == 0.0
+    assert any(r["file_type"] == ".json" for r in err_dict["tuning_recommendations"])
+
+    # 2. Verify passing hierarchy succeeds without throwing
+    good_files = [bad_files[0], {**bad_files[1], "swarm_status": "verified", "ocr_lines": 10, "ocr_bytes": 200, "ocr_chars": 200, "sandbox_lines": 10, "sandbox_bytes": 200, "map_accurate": 1, "mismatch_reasons": []}]
+    ok_rep = validate_nested_map_hierarchy(bundle_record=bundle_rec, part_record=part_rec, map_files=good_files, project_id="p_ok", raise_on_mismatch=True)
+    assert ok_rep["passed"] is True
+    assert ok_rep["accuracy_pct"] == 100.0
+    assert len(ok_rep["tuning_recommendations"]) == 0
+
+    # 3. Verify Pass 4-8 data-driven per-file-type OCR tuning rules
+    json_cfg = get_ocr_tuning_for_file("Repo/getLicenseStates.json", ".json")
+    j_lines, _ = apply_filetype_tuning_rules(
+        ["{", '  "code": "o,",', '-   "errors": []', "}"],
+        [1, 2, 3, 4],
+        json_cfg,
+        full_path="Repo/getLicenseStates.json",
+        ext=".json",
+    )
+    assert j_lines[1] == '  "code": "0,",'
+    assert j_lines[2] == '    "errors": []'
+    assert validate_file_syntax_for_tuning("\n".join(j_lines), json_cfg, ext=".json")[0] is True
+
+    ts_cfg = get_ocr_tuning_for_file("Repo/src/formatter.js", ".js")
+    t_lines, _ = apply_filetype_tuning_rules(
+        [
+            "router.get<f appId: string }>(P.Get, async (req, res) => {",
+            '  const m = "#vso[task.logissue $(props.join(\';\')};${escapeData(msg)}";',
+            "  type Arr = Foo[l; // [YY-MM-DD]",
+            "});",
+        ],
+        [10, 11, 12, 13],
+        ts_cfg,
+        full_path="Repo/src/formatter.js",
+        ext=".js",
+    )
+    assert "router.get<{ appId: string }>" in t_lines[0]
+    assert "const m = `" in t_lines[1] and "join(';')" in t_lines[1]
+    assert "Foo[];" in t_lines[2] and "[YYYY-MM-DD]" in t_lines[2]
+
+    # 4. Verify UTF-8 em-dash restoration & tab-stop reconciliation
+    es_cfg = get_ocr_tuning_for_file("Repo/eslint.config.ts", ".ts")
+    es_lines = ["export default [];", "// MUST be last - disables ALL formatting rules"]
+    # `—` adds +2 UTF-8 bytes (`len("\n".join(es_lines)) + 2`)
+    exp_b_em = len("\n".join(es_lines).encode("utf-8")) + 2
+    es_rec, es_fx = reconcile_whitespace_encoding_with_map(
+        es_lines, [1, 2], {"expected_lines": 2, "expected_bytes": exp_b_em}, es_cfg, ext=".ts"
+    )
+    assert "\u2014" in es_rec[1]
+    assert len("\n".join(es_rec).encode("utf-8")) == exp_b_em
+    assert any(fx["rule_id"] == "UTF8_COMMENT_EMDASH_RESTORE" for fx in es_fx)
+
+    # 5. Verify Sandbox/VFS diagnostic pinpoints suspect lines cleanly
+    diag = diagnose_file_mismatch_from_sandbox(
+        {"file_number": 1, "full_path": "Repo/src/a.ts", "file_type": ".ts", "expected_lines": 2, "expected_bytes": 50},
+        "const a = 1;\nconst b = (",
+        [(10, "const a = 1;"), (11, "const b = (")],
+        line_diagnostics={11: {"confidence": 0.72, "est_monospace_chars": 15.0}},
+        syntax_valid=False,
+        syntax_error="unbalanced delimiters",
+        syntax_error_line=2,
+    )
+    assert not diag["bytes_matched"]
+    assert diag["suspect_lines"][0]["line_number"] == 11
+
+
+def test_map_hierarchy_audit_rest_endpoint_strict_422_and_200(isolated_env):
+    """Verifies GET /api/projects/{id}/map-hierarchy-audit?strict=true throws HTTP 422 on mismatch."""
+    client = TestClient(server_main.app)
+    r_s = client.post("/api/sessions", json={"name": "StrictAuditLab"})
+    assert r_s.status_code == 200
+    sid = r_s.json()["session"]["session_id"]
+
+    tok = set_current_session_id(sid)
+    try:
+        proj = db.create_project(
+            "StrictRepo_part1.md",
+            target_total_lines=20,
+            bundle_id="bundle_strictrepo",
+            bundle_name="StrictRepo",
+            part_number=1,
+            total_parts=1,
+            part_file_name="StrictRepo_part1.md",
+        )
+        pid = proj["id"]
+        schema = {
+            "schemaVersion": "1.0",
+            "projectName": "StrictRepo",
+            "totalParts": 1,
+            "totalProjectFiles": 1,
+            "totalSizeBytes": 200,
+            "totalLines": 10,
+            "totalChars": 200,
+            "parts": [
+                {
+                    "fileName": "StrictRepo_part1.md",
+                    "part": "1 of 1",
+                    "partIndex": 1,
+                    "totalParts": 1,
+                    "filesInPart": 1,
+                    "partSizeBytes": 200,
+                    "partTotalLines": 10,
+                    "partTotalChars": 200,
+                    "directoryStructure": [
+                        {
+                            "path": "src",
+                            "files": [
+                                {"name": "app.ts", "startLine": 3, "endLine": 16, "code_scan_index": {"#": 1, "path": "StrictRepo/src/app.ts", "lines": 10, "bytes": 200}}
+                            ],
+                        }
+                    ],
+                }
+            ],
+        }
+        persist_bundle_map_to_session_db("bundle_strictrepo", schema, part_project_ids={1: pid}, session_id=sid)
+    finally:
+        reset_current_session_id(tok)
+
+    hdrs = {"X-Small-Fling-Session": sid}
+    # Non-strict returns 200 with passed=False
+    r_soft = client.get(f"/api/projects/{pid}/map-hierarchy-audit?strict=false", headers=hdrs)
+    assert r_soft.status_code == 200
+    assert r_soft.json()["hierarchy_validation"]["passed"] is False
+
+    # Strict throws MapAttributeMismatchError -> HTTP 422 with structured diff!
+    r_strict = client.get(f"/api/projects/{pid}/map-hierarchy-audit?strict=true", headers=hdrs)
+    assert r_strict.status_code == 422
+    det = r_strict.json()["detail"]
+    assert det["error_type"] == "MapAttributeMismatchError"
+    assert det["mismatch_count"] >= 1
+    assert ".ts" in det["by_file_type"]
+
+    client.delete(f"/api/sessions/{sid}")
+

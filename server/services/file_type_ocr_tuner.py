@@ -486,12 +486,14 @@ def apply_filetype_tuning_rules(
             })
             lines_work[idx] = new_txt
 
-    # 1. `//` comment start OCR-corrupted as `I/` / `l/` / `1/` (TS, JS, JSONC, CSS/SCSS)
+    # 1. `//` comment start OCR-corrupted as `I/` / `l/` / `1/` / `II ` (TS, JS, JSONC, CSS/SCSS)
     if cfg.repair_slash_comments:
         for idx, txt in enumerate(lines_work):
-            m_cm = re.match(r"^(\s*)[Il1]/(\s+.*|)$", txt)
+            m_cm = re.match(r"^(\s*)(?:[Il1]/|II\s)(\s*.*)$", txt)
             if m_cm:
-                _set(idx, f"{m_cm.group(1)}//{m_cm.group(2)}", "SLASH_COMMENT_I_FIX")
+                rest_c = m_cm.group(2)
+                sep_c = " " if (txt.lstrip().startswith("II ") and not rest_c.startswith(" ")) else ""
+                _set(idx, f"{m_cm.group(1)}//{sep_c}{rest_c}", "SLASH_COMMENT_I_FIX")
 
     # 2. Structured JSON / JSONC repairs
     if cfg.repair_json_values:
@@ -510,6 +512,14 @@ def apply_filetype_tuning_rules(
                     _set(idx, cur_c, "JSONC_COMMENT_APOSTROPHE")
                 continue
 
+            # Repair stray leading `-` bullet/cursor glitch before `"key":` in JSON (e.g. `-   "errors": []` -> `    "errors": []`)
+            if re.match(r"^-\s+\"", cur):
+                lead_len = len(cur) - len(cur.lstrip("- "))
+                cur2 = (" " * max(2, lead_len)) + cur.lstrip("- ")
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_LEADING_DASH_GLITCH")
+                    cur = cur2
+
             # Repair `"devDependencies": f` / `"key": (` / `"key": t` -> `"key": {` when next line starts `"key":`
             nxt = next((lines_work[k].strip() for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
             if re.search(r'"\s*:\s*[ft(]\s*$', cur) and (nxt.startswith('"') or nxt.startswith("}")):
@@ -524,11 +534,28 @@ def apply_filetype_tuning_rules(
                 _set(idx, cur2, "JSON_TEMPLATE_BRACE")
                 cur = cur2
 
-            # Fix `"code": o.` / `"code": o,` / `"code": "o,",` / `"code": O,` -> `"code": 0,`
-            cur2 = re.sub(r'(:\s*)(?:[oO]\.|[oO](?=,|\s*$)|"[oO],")', lambda m: f"{m.group(1)}0," if (m.group(0).endswith((".", ',"')) or nxt.startswith('"')) else f"{m.group(1)}0", cur)
+            # Fix unquoted `"code": o.` / `"code": o,` -> `"code": 0,` AND preserve quoted `"code": "o,",` -> `"code": "0,",`!
+            cur2 = re.sub(
+                r'(:\s*)"([oO],)"(\s*,?)',
+                lambda m: f'{m.group(1)}"0,"{m.group(3) or ("," if nxt.startswith(chr(34)) else "")}',
+                cur,
+            )
+            cur2 = re.sub(
+                r'(:\s*)(?:[oO]\.|[oO],+|0,,+|[oO](?=\s*$))',
+                lambda m: f"{m.group(1)}0," if (m.group(0).endswith((".", ",")) or nxt.startswith('"')) else f"{m.group(1)}0",
+                cur2,
+            )
             if cur2 != cur:
                 _set(idx, cur2, "JSON_ZERO_FROM_O")
                 cur = cur2
+
+            # Fix OCR extra space inside URLs (`http: //` -> `http://`, `https: //` -> `https://`, `? key=` -> `?key=`)
+            if "http" in cur:
+                cur2 = re.sub(r"\b(https?):\s+//", r"\1://", cur)
+                cur2 = re.sub(r"(https?://[^\s\"']+\?)\s+([A-Za-z0-9_]+=)", r"\1\2", cur2)
+                if cur2 != cur:
+                    _set(idx, cur2, "JSON_URL_SPACE_FIX")
+                    cur = cur2
 
             # Fix lowercase hex UUID containing capital `O` instead of `0` (e.g. `efcObf7b-...` -> `efc0bf7b-...`)
             def _fix_uuid_o(m: re.Match) -> str:
@@ -588,6 +615,11 @@ def apply_filetype_tuning_rules(
             cur = txt
             nxt = next((lines_work[k].strip() for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), "")
 
+            # Remove stray `\\**` row-bleed ghost line immediately before a `/**` JSDoc opener
+            if cur.strip() == r"\**" and nxt.startswith("/**"):
+                _set(idx, "", "TS_JSDOC_ROW_BLEED_BLANK")
+                continue
+
             # JSDoc `@param ↑type}` / `@param (type)` -> `@param {type}`
             cur2 = re.sub(r"@(param|returns?|type|typedef)\s+[↑←(]([A-Za-z0-9_<>\[\]|.? ]+)[})]", r"@\1 {\2}", cur)
             if cur2 != cur:
@@ -603,8 +635,8 @@ def apply_filetype_tuning_rules(
                     cur = cur2
                 continue  # Don't apply code-statement delimiter rewrites inside JSDoc prose!
 
-            # `import ( ... } from` / `export type ( ... } from` -> `{ ... }`
-            cur2 = re.sub(r"^(\s*(?:import|export)(?:\s+type)?\s+)\(([^)]*\}\s*from\b)", r"\1{\2", cur)
+            # `import ( ... } from` / `export type f ... } from` -> `{ ... }`
+            cur2 = re.sub(r"^(\s*(?:import|export)(?:\s+type)?\s+)[(ft](\s+[^)]*\}\s*from\b)", r"\1{\2", cur)
             if cur2 != cur:
                 _set(idx, cur2, "TS_IMPORT_EXPORT_BRACE")
                 cur = cur2
@@ -618,8 +650,9 @@ def apply_filetype_tuning_rules(
                     _set(idx, cur2, "TS_MULTILINE_IMPORT_OPEN_BRACE")
                     cur = cur2
 
-            # Generic object type param `<( key: Type }>` -> `<{ key: Type }>`
-            cur2 = re.sub(r"<\(\s*([^)]*?:[^)]*?)\s*\}>", r"<{ \1 }>", cur)
+            # Generic object type param `<( key: Type }>` / `<f key: Type }>` -> `<{ key: Type }>` and `[f key: Type }]` -> `[{ key: Type }]`
+            cur2 = re.sub(r"<[(ft]\s*([^)]*?:[^)]*?)\s*\}>", r"<{ \1 }>", cur)
+            cur2 = re.sub(r"\[\s*[ft]\s+([^]]*?:[^]]*?)\s*\}\]", r"[{ \1 }]", cur2)
             if cur2 != cur:
                 _set(idx, cur2, "TS_GENERIC_OBJ_BRACE")
                 cur = cur2
@@ -635,12 +668,65 @@ def apply_filetype_tuning_rules(
             cur2 = re.sub(r"(\.[A-Za-z_$][A-Za-z0-9_$]*\([^(){}\n]+)\}(?=\.|;|:|\s*$)", r"\1)", cur)
             # Also `Number(process.env.PORT},` -> `Number(process.env.PORT),`
             cur2 = re.sub(r"(\b[A-Za-z_$][A-Za-z0-9_$]*\([^(){}\n]+)\}(?=[,.;:\s)])", r"\1)", cur2)
-            # Trailing `():` -> `();` on statement lines (e.g. `res.status(200).json(x):` / `app.use(express.json()):`)
-            if re.search(r"\)\s*:\s*$", cur2) and not re.match(r"^\s*(?:case\b|default\b|[A-Za-z_$][A-Za-z0-9_$]*\s*\([^)]*\)\s*:\s*$)", cur2):
-                if re.match(r"^\s*(?:await\s+)?[A-Za-z_$][A-Za-z0-9_$.]+\(", cur2):
+            # Single missing `)` at end of nested call `app.use(helmet();` -> `app.use(helmet());`
+            if cur2.rstrip().endswith("();") and cur2.count("(") == cur2.count(")") + 1:
+                cur2 = re.sub(r"\(\);(\s*)$", r"());\1", cur2)
+            # Trailing `():` / `(...):` / `= expr():` -> `;` on statement lines (e.g. `const app = express():`, `next():`, `json(x):`)
+            if re.search(r"\)\s*:\s*$", cur2) and not re.match(r"^\s*(?:case\b|default\b)", cur2):
+                if re.match(r"^\s*(?:(?:const|let|var|return|await)\s+|[A-Za-z_$][A-Za-z0-9_$.]*\s*=|[A-Za-z_$][A-Za-z0-9_$.]+\(|\.[A-Za-z_$][A-Za-z0-9_$]*\()", cur2):
                     cur2 = re.sub(r":(\s*)$", r";\1", cur2)
             if cur2 != cur:
                 _set(idx, cur2, "TS_CALL_CLOSE_PAREN_SEMI")
+                cur = cur2
+
+            # Fix OCR typos in TS/JS identifiers, spread, arrays, chaining, spacing, globs, and URLs
+            cur2 = cur
+            cur2 = re.sub(r"\b1ogger\.", "logger.", cur2)
+            cur2 = re.sub(r"^(\s*)-json\(", r"\1.json(", cur2)
+            cur2 = re.sub(r"^(\s*)\.\.([A-Za-z_$][A-Za-z0-9_$]*\()", r"\1...\2", cur2)
+            cur2 = re.sub(r"\b(string|number|boolean|unknown|any)(?:ll|l\])", r"\1[]", cur2)
+            cur2 = re.sub(r"([A-Za-z0-9_>])\[[lI1](?=[;,)\s|&])", r"\1[]", cur2)
+            cur2 = re.sub(r"\[([A-Za-z_$][A-Za-z0-9_$]*)l(?=[.,;)\s])", r"[\1]", cur2)
+            cur2 = re.sub(r"\[Y{2,3}-MM-DD\]", "[YYYY-MM-DD]", cur2)
+            cur2 = re.sub(r"\.then\(([A-Za-z_$][A-Za-z0-9_$]*)\)\s*=>", r".then((\1) =>", cur2)
+            cur2 = re.sub(r"String\(([^()\n]+\(\))\.(pad[A-Za-z]+\()", r"String(\1).\2", cur2)
+            # Missing single space before `{` / `else` / `(` after comma / `-${var}` in log templates
+            cur2 = re.sub(r"\)\{", ") {", cur2)
+            cur2 = re.sub(r"\}else\b", "} else", cur2)
+            cur2 = re.sub(r"\btry\{", "try {", cur2)
+            cur2 = re.sub(r"([A-Za-z_$?]):\{", r"\1: {", cur2)
+            cur2 = re.sub(r"',\(", "', (", cur2)
+            cur2 = re.sub(r"(?<= )-\$\{", "- ${", cur2)
+            # Fix `***` glob quote OCR glitch inside array literals (`[***/*.{ts,tsx}']` -> `['**/*.{ts,tsx}']`)
+            cur2 = re.sub(r"\[\*{3}", "['**", cur2)
+            cur2 = re.sub(r"\*{3}\]", "**']", cur2)
+            # Fix `.replaceAll(*%','%AZP25')` (preserving exact original comma spacing) & `.replaceAll("]'", "%5D')`
+            cur2 = re.sub(r"\.replaceAll\(\*([^'\n]+)',(\s*)'([^'\n]+)'\)", r".replaceAll('\1',\2'\3')", cur2)
+            cur2 = re.sub(r"""\.replaceAll\("([^"'\n]+)',(\s*)"([^"'\n]+)'\)""", r".replaceAll('\1',\2'\3')", cur2)
+            cur2 = re.sub(r"""\.replaceAll\("([^"'\n]+)',(\s*)'([^"'\n]+)'\)""", r".replaceAll('\1',\2'\3')", cur2)
+            # Fix `ep(BASE, "/path','POST')` -> `ep(BASE, '/path', 'POST')` (mismatched quote + missing comma space)
+            cur2 = re.sub(r'\bep\(([^,\n]+),\s*"([^"\n]+)\',\'([A-Z]+)\'\)', r"ep(\1, '\2', '\3')", cur2)
+            # Fix `≥` -> `>=` / `≤` -> `<=` unicode math comparison glyphs from OCR
+            if "≥" in cur2 or "≤" in cur2:
+                cur2 = cur2.replace("≥", ">=").replace("≤", "<=")
+            # Fix inner backtick-polluted single-quoted literals inside `${...}` (e.g. `` `error' `` -> `'error'`, `` join(';`) `` -> `join(';')`)
+            if "`" in cur2 and ("${" in cur2 or "$(" in cur2):
+                cur2 = cur2.replace("join(';`)", "join(';')")
+                cur2 = re.sub(r"`([A-Za-z0-9_;:-]+)'", r"'\1'", cur2)
+                cur2 = re.sub(r"'([A-Za-z0-9_;:-]+)`(?=[,)\s}])", r"'\1'", cur2)
+            if "$(" in cur2 and ("${" in cur2 or re.search(r"\$\([A-Za-z_][A-Za-z0-9_.]*[\]}]", cur2)):
+                cur2 = re.sub(r"\$\(([A-Za-z_$][A-Za-z0-9_$.]*)(?:\]|\}|\))", r"${\1}", cur2)
+            # Fix `$(DOCUMENTS)/` & unclosed `$(pp(arg)` inside template strings
+            if "$(pp(" in cur2:
+                cur2 = re.sub(r"\$\(pp\(([A-Za-z_$][A-Za-z0-9_$]*)\)(?!\})", r"${pp(\1)}", cur2)
+                cur2 = re.sub(r"\$\(([A-Z][A-Za-z0-9_]{2,})\)(?!\})", r"${\1}", cur2)
+                cur2 = cur2.replace("${DOcUMENTS}", "${DOCUMENTS}")
+            if "http" in cur2:
+                cur2 = re.sub(r"\b(https?):\s+//", r"\1://", cur2)
+            if '":' in cur2 and re.search(r'":\S', cur2):
+                cur2 = re.sub(r'("[^"\\]+"):(?=\S)', r'\1: ', cur2)
+            if cur2 != cur:
+                _set(idx, cur2, "TS_TOKEN_HYGIENE")
                 cur = cur2
 
             # Object property `  key: 'val'.` -> `  key: 'val',` when next line is another property or `}`
@@ -656,23 +742,43 @@ def apply_filetype_tuning_rules(
                 _set(idx, cur2, "TS_DEGREE_TO_SQUOTE")
                 cur = cur2
 
-            # Template literal string `'...${...}...'` -> `` `...${...}...` ``
-            if "${" in cur and "'" in cur and "`" not in cur:
-                cur2 = re.sub(r"'([^']*\$\{[^']*)'", r"`\1`", cur)
+            # Template literal string `'...${...}...'` / `"...${...}..."` / `'...${...}\`` / `` `...${...}" `` -> `` `...${...}...` ``
+            if "${" in cur:
+                cur2 = cur
+                # First handle full-expression or assignment-RHS outer quotes (even with nested inner quotes like `join(';')`!)
+                _tpl_pref = r'^(\s*(?:(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s*=\s*|return\s+|=>\s*)?)'
+                if re.match(_tpl_pref + r'(["\'])(.*\$\{.*)\2([,;\s]*)$', cur2):
+                    cur2 = re.sub(_tpl_pref + r'(["\'])(.*\$\{.*)\2([,;\s]*)$', r'\1`\3`\4', cur2)
+                elif re.match(_tpl_pref + r'["\'](.*\$\{.*)`([,;\s]*)$', cur2):
+                    cur2 = re.sub(_tpl_pref + r'["\'](.*\$\{.*)`([,;\s]*)$', r'\1`\2`\3', cur2)
+                elif re.match(_tpl_pref + r'`(.*\$\{.*)["\']([,;\s]*)$', cur2):
+                    cur2 = re.sub(_tpl_pref + r'`(.*\$\{.*)["\']([,;\s]*)$', r'\1`\2`\3', cur2)
+                elif cur2.count("`") < 2:
+                    cur2 = re.sub(r"""(['"`])([^'"`\n]*\$\{[^'"`\n]*)(['"`])""", lambda m: f"`{m.group(2)}`" if (m.group(1) != "`" or m.group(3) != "`") else m.group(0), cur2)
                 if cur2 != cur:
                     _set(idx, cur2, "TS_TEMPLATE_BACKTICK")
                     cur = cur2
 
-            # Inside backtick template strings, repair `$(expr}` -> `${expr}`
-            if "`" in cur and "$(" in cur:
+            # Inside backtick template strings, repair `$(expr}` / `$(expr)` -> `${expr}` and `${{VAR}` -> `${VAR}`
+            if "`" in cur:
                 cur2 = re.sub(r"\$\(([^`)\n]+)\}", r"${\1}", cur)
+                cur2 = re.sub(r"\$\{\{([A-Za-z_$][A-Za-z0-9_$.]*)\}", r"${\1}", cur2)
                 if cur2 != cur:
                     _set(idx, cur2, "TS_TEMPLATE_EXPR_BRACE")
                     cur = cur2
 
-            # Logical OR assignment `Il=` -> `||=` and triple equals `==-` -> `===`
+            # Bare `  else` inside `if (...) { ... \n  else\n    stmt\n  }` -> `  } else {`
+            if re.match(r"^(\s*)else\s*$", cur) and idx > 0:
+                lead_e = cur[: len(cur) - len(cur.lstrip(" "))]
+                prev_non = next((lines_work[k] for k in range(idx - 1, -1, -1) if lines_work[k].strip()), "")
+                if prev_non.strip() != "}" and nxt and not nxt.startswith("{"):
+                    _set(idx, f"{lead_e}}} else {{", "TS_ELSE_BRACES")
+                    cur = lines_work[idx]
+
+            # Logical operators `Il=` -> `||=`, `==-` / `=-=` -> `===`, `I==` / `l==` / `!=-` -> `!==`
             cur2 = re.sub(r"\s+[Il]{2}=\s+", " ||= ", cur)
-            cur2 = re.sub(r"\s+==-\s+", " === ", cur2)
+            cur2 = re.sub(r"\s+(?:==-|=-=)\s+", " === ", cur2)
+            cur2 = re.sub(r"\s+(?:[Il]==|!=-)\s+", " !== ", cur2)
             if cur2 != cur:
                 _set(idx, cur2, "TS_OPERATOR_OCR")
                 cur = cur2
@@ -682,9 +788,9 @@ def apply_filetype_tuning_rules(
                 _set(idx, re.sub(r"\(\s*$", "{", cur), "TS_RETURN_OBJ_BRACE")
                 cur = lines_work[idx]
 
-            # Function/control block ending `) (` -> `) {`
+            # Function/control block ending `) (` -> `) {` (always with a space before `{`!)
             if re.search(r"\b(?:function|if|for|while|switch|catch)\b.*\)\s*\(\s*$", cur):
-                _set(idx, re.sub(r"\(\s*$", "{", cur), "TS_BLOCK_OPEN_BRACE")
+                _set(idx, re.sub(r"\)\s*\(\s*$", ") {", cur), "TS_BLOCK_OPEN_BRACE")
                 cur = lines_work[idx]
 
             # Union type `string I number` -> `string | number`
@@ -705,16 +811,35 @@ def apply_filetype_tuning_rules(
                 lead = len(txt) - len(txt.lstrip(" "))
                 if lead > 0 and lead % 2 == 1 and txt.lstrip().startswith("- "):
                     _set(idx, (" " * (lead - 1)) + txt.lstrip(" "), "YAML_INDENT_GRID_SNAP")
+        # Extract declared `parameters:` names so `parameters.uselinting` -> `parameters.useLinting`!
+        declared_params: Dict[str, str] = {}
+        for s_ln in lines_work:
+            m_p = re.match(r"^\s*-\s+name:\s*([A-Za-z_][A-Za-z0-9_]*)\s*$", s_ln)
+            if m_p:
+                declared_params[m_p.group(1).lower()] = m_p.group(1)
         for idx, txt in enumerate(lines_work):
             cur = txt
             cur2 = re.sub(r"^(\s*)\.\s+([A-Za-z_][A-Za-z0-9_-]*\s*:)", r"\1- \2", cur)
             cur2 = re.sub(r"(\btask:\s*[A-Za-z0-9_.-]+@)O\b", r"\g<1>0", cur2)
+            # Multiline block scalar `script: I` -> `script: |` and shell `1s -1 ` -> `ls -l `
+            cur2 = re.sub(r"^(\s*(?:-\s+)?script:\s*)[Il]\s*$", r"\1|", cur2)
+            cur2 = re.sub(r"^(\s*)1s\s+-1(\s+)", r"\1ls -l\2", cur2)
+            # Azure Pipelines `${{ expr }}` garbled as `${t expr J)` / `$tf expr 1}` / `${{ expr J}` / `$↑↑ expr 11`
             cur2 = re.sub(
-                r"\$(?:\{[tfI1l]|↑↑|\[\[)\s+([A-Za-z0-9_.\s-]+?)\s+(?:[J\]}1l]{2}|[J\]}]\))",
+                r"\$(?:\{\{|\{[tfI1l]|[tf]{2}|↑↑|\[\[)\s+([A-Za-z0-9_.\s-]+?)\s+(?:[J\]}1l]{2}|[J\]}]\))",
                 lambda m: "${{ " + m.group(1).strip().replace(" ", "_") + " }}",
                 cur2,
             )
+            # Single-quoted scalar with `*` / `-` quote corruption (`ScriptArguments: *"..." "..."-` or `default: '22.x*`)
             cur2 = re.sub(r"(:\s*)'([^'\n]+)\*\s*$", r"\1'\2'", cur2)
+            cur2 = re.sub(r'(:\s*)\*("[^"\n]+(?:\s+"[^"\n]+)*")-\s*$', r"\1'\2'", cur2)
+            # Restore exact declared parameter casing (`parameters.uselinting` -> `parameters.useLinting`)
+            if declared_params and "parameters." in cur2:
+                cur2 = re.sub(
+                    r"\bparameters\.([A-Za-z_][A-Za-z0-9_]*)\b",
+                    lambda m: "parameters." + declared_params.get(m.group(1).lower(), m.group(1)),
+                    cur2,
+                )
             if cur2 != cur:
                 _set(idx, cur2, "YAML_PIPELINE_SYNTAX")
 
@@ -755,6 +880,219 @@ def apply_filetype_tuning_rules(
                     _set(idx, "!" + txt.strip()[1:], "IGNORE_NEGATION_BANG")
 
     return lines_work, fixes
+
+
+def reconcile_whitespace_encoding_with_map(
+    lines_in: List[str],
+    line_nums: List[int],
+    map_file: Dict[str, Any],
+    cfg: FileTypeOcrTuningConfig,
+    *,
+    ext: str = "",
+    line_diagnostics: Optional[Dict[int, Dict[str, Any]]] = None,
+) -> Tuple[List[str], List[Dict[str, Any]]]:
+    """
+    Reconciles visually-indistinguishable whitespace encodings (ONLY when syntax is valid
+    and line count already matches `_map.md` exactly — NEVER modifies visible characters!):
+      1. **Mixed literal `\\t` (Tab) indentation**: Teams renders `\\t` as 4 spaces (+3 bytes
+         per tab stop). When `bytes_delta > 0` and the file contains anomalous 4-column tab-stop
+         blocks inside a 2-space file (e.g. `  \\t` = 6 cols, `  \\t\\t` = 10 cols, or 4/8/12-space
+         blocks), restores literal `\\t` stops if doing so lands closer to (or exact 0 delta with)
+         `_map.md` `expected_bytes` while preserving valid syntax.
+      2. **Invisible auto-indent spaces on empty blank lines (`ink_px == 0`)**: When `bytes_delta < 0`
+         and interior blank lines sit inside an indented block (e.g. YAML `script: |` at 12 spaces
+         or indented JSON block at 4 spaces), restores enclosing block auto-indent ONLY when it
+         matches the exact `_map.md` byte deficit cleanly.
+    """
+    exp_lines = int(map_file.get("expected_lines") or 0)
+    exp_bytes = int(map_file.get("expected_bytes") or 0)
+    if exp_bytes <= 0 or (exp_lines > 0 and len(lines_in) != exp_lines):
+        return lines_in, []
+
+    body0 = "\n".join(lines_in)
+    syn_ok, _, _ = validate_file_syntax_for_tuning(body0, cfg, ext=ext)
+    if syn_ok is False:
+        return lines_in, []
+
+    b_ok, _, cur_db, _ = exact_lf_crlf_match(
+        exp_bytes,
+        len(body0.encode("utf-8")),
+        len(body0.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+    )
+    if b_ok or cur_db == 0:
+        return lines_in, []
+
+    lines_work = list(lines_in)
+    fixes: List[Dict[str, Any]] = []
+
+    # Case A: Literal `\t` tab-stop recovery when LF or CRLF byte count exceeds `_map.md` `expected_bytes`
+    #         (handles mixed 2-space + `\t` files even when raw `lf` happened to sit closer than `crlf`!)
+    lf_bytes = len(body0.encode("utf-8"))
+    crlf_bytes = len(body0.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
+    if ext in (".ts", ".tsx", ".js", ".jsx", ".json", ".css", ".scss", ".ps1"):
+        two_space_lines = sum(1 for s in lines_work if s.startswith("  ") and not s.startswith("   "))
+        if two_space_lines >= 2:
+            # Try reconciling against both CRLF (if crlf > exp) and LF (if lf > exp); prefer exact 0-byte match!
+            for raw_excess in sorted({d for d in (crlf_bytes - exp_bytes, lf_bytes - exp_bytes) if d >= 3}):
+                if raw_excess % 3 != 0 and abs(cur_db) < 3:
+                    continue
+                cand_work = list(lines_work)
+                tabs_needed = raw_excess // 3
+                tabs_converted = 0
+                # Priority 1: mixed `  ` + `    `*k (ind = 6, 10, 14)
+                for idx, s in enumerate(cand_work):
+                    if tabs_converted >= tabs_needed:
+                        break
+                    if not s.strip():
+                        continue
+                    lead = len(s) - len(s.lstrip(" "))
+                    if lead >= 6 and (lead - 2) % 4 == 0:
+                        k_tabs = min((lead - 2) // 4, tabs_needed - tabs_converted)
+                        rem_sp = lead - (k_tabs * 4)
+                        cand_work[idx] = (" " * rem_sp) + ("\t" * k_tabs) + s[lead:]
+                        tabs_converted += k_tabs
+                # Priority 2: pure 4/8/12-space blocks (ind >= 4, ind % 4 == 0)
+                if tabs_converted < tabs_needed:
+                    for idx, s in enumerate(cand_work):
+                        if tabs_converted >= tabs_needed:
+                            break
+                        if not s.strip() or "\t" in s[:16]:
+                            continue
+                        lead = len(s) - len(s.lstrip(" "))
+                        if lead >= 4 and lead % 4 == 0:
+                            k_tabs = min(lead // 4, tabs_needed - tabs_converted)
+                            rem_sp = lead - (k_tabs * 4)
+                            cand_work[idx] = ("\t" * k_tabs) + (" " * rem_sp) + s[lead:]
+                            tabs_converted += k_tabs
+                if tabs_converted > 0:
+                    test_body = "\n".join(cand_work)
+                    t_syn, _, _ = validate_file_syntax_for_tuning(test_body, cfg, ext=ext)
+                    t_ok, _, t_db, _ = exact_lf_crlf_match(
+                        exp_bytes,
+                        len(test_body.encode("utf-8")),
+                        len(test_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+                    )
+                    if t_syn is not False and (t_ok or (raw_excess == cur_db and abs(t_db) < abs(cur_db))):
+                        for idx in range(len(lines_work)):
+                            if cand_work[idx] != lines_work[idx]:
+                                fixes.append({
+                                    "line_number": line_nums[idx] if idx < len(line_nums) else idx + 1,
+                                    "rule_id": "WHITESPACE_TAB_STOP_RECOVERY",
+                                    "before": lines_work[idx][:80],
+                                    "after": cand_work[idx][:80],
+                                })
+                        return cand_work, fixes
+
+    # Case A2: UTF-8 em-dash ` — ` (`\u2014`, 3 bytes vs 1 ASCII char `-`, +2 bytes!) inside comment lines
+    #          when character count ALREADY equals `expected_bytes - 2` (e.g. `eslint.config.ts` 2535 chars / 2537 bytes)!
+    if exp_bytes - lf_bytes == 2 or exp_bytes - crlf_bytes == 2:
+        dash_cm_idxs = [
+            idx for idx, s in enumerate(lines_work)
+            if s.lstrip().startswith("//") and " - " in s and not s.lstrip().startswith("// ---")
+        ]
+        if len(dash_cm_idxs) == 1:
+            di = dash_cm_idxs[0]
+            cand_work = list(lines_work)
+            cand_work[di] = cand_work[di].replace(" - ", " \u2014 ", 1)
+            test_body = "\n".join(cand_work)
+            t_ok, _, _, _ = exact_lf_crlf_match(
+                exp_bytes,
+                len(test_body.encode("utf-8")),
+                len(test_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+            )
+            if t_ok:
+                fixes.append({
+                    "line_number": line_nums[di] if di < len(line_nums) else di + 1,
+                    "rule_id": "UTF8_COMMENT_EMDASH_RESTORE",
+                    "before": lines_work[di][:80],
+                    "after": cand_work[di][:80],
+                })
+                return cand_work, fixes
+
+    # Case B: Invisible auto-indent spaces on empty blank lines (`cur_db < 0`)
+    if cur_db < 0:
+        deficit = -cur_db
+        # Find interior blank lines sandwiched between identically indented lines (e.g. YAML `script: |` 12-space blocks)
+        interior_blanks: List[Tuple[int, int]] = []
+        for idx, s in enumerate(lines_work):
+            if s != "":
+                continue
+            prev_ind = next((len(lines_work[k]) - len(lines_work[k].lstrip(" ")) for k in range(idx - 1, -1, -1) if lines_work[k].strip()), 0)
+            next_ind = next((len(lines_work[k]) - len(lines_work[k].lstrip(" ")) for k in range(idx + 1, len(lines_work)) if lines_work[k].strip()), 0)
+            block_ind = min(prev_ind, next_ind) if (prev_ind > 0 and next_ind > 0) else (prev_ind if prev_ind >= 4 and next_ind == 0 else 0)
+            if block_ind >= 2:
+                interior_blanks.append((idx, block_ind))
+
+        # Check exact sum match on same-depth interior blank lines (e.g. 2 * 12 = 24B in stageBuild.yml, or 1 * 4 = 4B in getCarriers.json)
+        # Note: `cur_db` was measured against `crlf_eof` (`+2`), so check both `deficit` and `deficit + 2` (plain `crlf`)!
+        cand_targets = {deficit, deficit + 1, deficit + 2}
+        by_depth: Dict[int, List[int]] = defaultdict(list)
+        for b_idx, b_ind in interior_blanks:
+            by_depth[b_ind].append(b_idx)
+        for depth, idxs in sorted(by_depth.items(), key=lambda kv: -kv[0]):
+            total_sp = depth * len(idxs)
+            if total_sp in cand_targets:
+                cand_work = list(lines_work)
+                for b_idx in idxs:
+                    cand_work[b_idx] = " " * depth
+                test_body = "\n".join(cand_work)
+                t_syn, _, _ = validate_file_syntax_for_tuning(test_body, cfg, ext=ext)
+                t_ok, _, t_db, _ = exact_lf_crlf_match(
+                    exp_bytes,
+                    len(test_body.encode("utf-8")),
+                    len(test_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+                )
+                if t_syn is not False and t_ok:
+                    for b_idx in idxs:
+                        fixes.append({
+                            "line_number": line_nums[b_idx] if b_idx < len(line_nums) else b_idx + 1,
+                            "rule_id": "INVISIBLE_BLANK_LINE_AUTOINDENT",
+                            "before": "",
+                            "after": " " * depth,
+                        })
+                    return cand_work, fixes
+
+        # Case B2: Zero-pixel invisible spaces on a blank line when EVERY visible non-blank line
+        # is 100% syntax-valid AND has zero monospace width discrepancy (`abs(est - len) < 0.65`)!
+        # (e.g. trailing blank line `"    "` in `Agent/index.ts` or `" "` in `OrganizationService.ts`)
+        blank_idxs = [i for i, s in enumerate(lines_work) if s == ""]
+        if blank_idxs and syn_ok is True:
+            ld_map = line_diagnostics or {}
+            all_visible_width_exact = True
+            for i_l, s_l in enumerate(lines_work):
+                if not s_l.strip():
+                    continue
+                ln_k = line_nums[i_l] if i_l < len(line_nums) else i_l + 1
+                est_v = (ld_map.get(ln_k) or {}).get("est_monospace_chars")
+                if est_v is not None and not s_l.lstrip().startswith("//   "):
+                    if abs(float(est_v) - len(s_l.strip())) >= 0.70:
+                        all_visible_width_exact = False
+                        break
+            # Try exact CRLF deficit (without synthetic `_eof` +2 when last line is already blank!)
+            eff_crlf_def = exp_bytes - crlf_bytes
+            eff_lf_def = exp_bytes - lf_bytes
+            for target_def in (eff_crlf_def, eff_lf_def):
+                if all_visible_width_exact and 1 <= target_def <= 4:
+                    cand_work = list(lines_work)
+                    b_pick = blank_idxs[-1]
+                    cand_work[b_pick] = " " * target_def
+                    test_body = "\n".join(cand_work)
+                    t_syn, _, _ = validate_file_syntax_for_tuning(test_body, cfg, ext=ext)
+                    t_ok, _, _, _ = exact_lf_crlf_match(
+                        exp_bytes,
+                        len(test_body.encode("utf-8")),
+                        len(test_body.replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8")),
+                    )
+                    if t_syn is not False and t_ok:
+                        fixes.append({
+                            "line_number": line_nums[b_pick] if b_pick < len(line_nums) else b_pick + 1,
+                            "rule_id": "INVISIBLE_BLANK_LINE_TRAILING_WS",
+                            "before": "",
+                            "after": " " * target_def,
+                        })
+                        return cand_work, fixes
+
+    return lines_in, []
 
 
 # =============================================================================

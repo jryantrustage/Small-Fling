@@ -174,6 +174,7 @@ def test_vfs_verification_pending_matched_and_mismatch():
         "matched": 0,
         "mismatch": 0,
         "pending": 2,
+        "skipped": 0,
         "has_index": True,
     }
 

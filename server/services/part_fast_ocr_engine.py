@@ -151,7 +151,7 @@ def _detect_repeated_banner_segment(seg_fg: np.ndarray, char_pitch_x: float) -> 
         est_cnt = max(3, int(round((span_w + 3.0 * scale) / char_pitch_x)))
         if two_bar_cols >= int(0.65 * n_inked) and 4 <= v_span <= 11:
             return "=" * est_cnt
-        if one_bar_cols >= int(0.80 * n_inked) and v_span <= 4:
+        if one_bar_cols >= int(0.70 * n_inked) and v_span <= 5:
             if y_min >= int(sh * 0.68):
                 return "_" * est_cnt
             if int(sh * 0.25) <= y_min <= int(sh * 0.66):
@@ -278,6 +278,12 @@ def _decode_single_punct_glyph(sub: np.ndarray, sh: int, scale: float = 1.0) -> 
                 if tl_ink == 0 and br_ink == 0:
                     return "/"
 
+        # Prefer our verified connected-component delimiter classifier for `{`, `}`, `[`, `]`, `(`, `)`
+        # so standalone `);` / `]);` / `},` / `};` NEVER misclassify curved `)` as square `]`!
+        cc_tok = _classify_delimiter_glyph_cc(sub, scale=scale)
+        if cc_tok:
+            return cc_tok
+
         # Brackets & braces & parentheses: inspect horizontal x-profile across 5 bands (top, q1, mid, q3, bot)
         q1 = crop[max(1, int(ch * 0.18)) : max(2, int(ch * 0.34)), :]
         mid = crop[int(ch * 0.40) : max(int(ch * 0.40) + 1, int(ch * 0.60)), :]
@@ -338,6 +344,50 @@ def _decode_single_punct_glyph(sub: np.ndarray, sh: int, scale: float = 1.0) -> 
         return ">"
 
     return ""
+
+
+def _split_mixed_banner_spans(
+    seg_fg: np.ndarray,
+    base_sx1: int,
+    char_pitch_x: float = 11.51,
+) -> Optional[List[Tuple[int, int]]]:
+    """
+    Splits a mixed text-in-banner row (e.g. `// --------- Middleware --------- //`)
+    into separate horizontal sub-spans so the pure `---`/`===` runs and `//` delimiters
+    are decoded deterministically at exact monospace width while ONLY the centered label
+    text goes to RapidOCR.
+    """
+    if seg_fg is None or seg_fg.size == 0:
+        return None
+    sh, sw = seg_fg.shape
+    scale = char_pitch_x / 11.51
+    if sw < int(round(20 * char_pitch_x)):
+        return None
+    xs = np.where(seg_fg.any(axis=0))[0]
+    if len(xs) < 40:
+        return None
+    sp_gap = max(6, int(round(0.62 * char_pitch_x)))
+    spans: List[Tuple[int, int]] = []
+    s0 = int(xs[0])
+    prev_x = s0
+    for xv in xs[1:]:
+        xi = int(xv)
+        if xi - prev_x > sp_gap:
+            spans.append((s0, prev_x))
+            s0 = xi
+        prev_x = xi
+    spans.append((s0, prev_x))
+    if not (3 <= len(spans) <= 7):
+        return None
+    banner_runs = 0
+    for a, b in spans:
+        if (b - a + 1) >= int(round(5.0 * char_pitch_x)):
+            b_dec = _detect_repeated_banner_segment(seg_fg[:, a : b + 1], char_pitch_x=char_pitch_x)
+            if b_dec and len(b_dec) >= 5 and set(b_dec) <= {"-", "=", "_"}:
+                banner_runs += 1
+    if banner_runs >= 1:
+        return [(base_sx1 + a, base_sx1 + b) for a, b in spans]
+    return None
 
 
 def decode_extended_code_glyphs(
@@ -1349,9 +1399,23 @@ def scan_part_frame_fast(
                     prev_x = xi
                 seg_spans.append((s0, prev_x))
 
+                # Expand any mixed text-in-banner segment (`// ---- Middleware ---- //`) into
+                # separate banner-run + text sub-spans so dash counts are 100% exact!
+                expanded_spans: List[Tuple[int, int]] = []
                 for sx1, sx2 in seg_spans:
                     sx1_c = max(col_off, sx1)
                     sx2_c = min(c_bgr.shape[1] - 1, sx2)
+                    if sx2_c < sx1_c:
+                        continue
+                    sub_fg_chk = c_fg[:, sx1_c : sx2_c + 1]
+                    if not decode_extended_code_glyphs(sub_fg_chk, char_pitch_x=char_pitch_x):
+                        banner_split = _split_mixed_banner_spans(sub_fg_chk, sx1_c, char_pitch_x=char_pitch_x)
+                        if banner_split:
+                            expanded_spans.extend(banner_split)
+                            continue
+                    expanded_spans.append((sx1_c, sx2_c))
+
+                for sx1_c, sx2_c in expanded_spans:
                     if sx2_c < sx1_c:
                         continue
                     abs_x1 = x_code_start + sx1_c
@@ -1703,8 +1767,17 @@ def scan_part_frame_fast(
                 and _row_has_trailing_comma_ink(s_diff)
             ):
                 t_cur = t_cur[:-1] + ","
+            est_m_chars = _estimate_monospace_char_count(s_diff, t_cur, char_pitch_x=char_pitch_x)
+            # Monospace width-verified single-space recovery (`if (x){` -> `if (x) {`, `}else` -> `} else`, `:{` -> `: {`, `try{` -> `try {`)
+            if est_m_chars is not None and (est_m_chars - len(t_cur)) >= 0.70:
+                t_sp = t_cur
+                for pat_old, pat_new in (("){", ") {"), ("}else", "} else"), ("',(", "', ("), ("try{", "try {"), (":{", ": {")):
+                    if pat_old in t_sp and (est_m_chars - len(t_sp)) >= 0.70:
+                        t_sp = t_sp.replace(pat_old, pat_new, 1)
+                if t_sp != t_cur:
+                    t_cur = t_sp
             so["text"] = t_cur
-            so["est_monospace_chars"] = _estimate_monospace_char_count(s_diff, t_cur, char_pitch_x=char_pitch_x)
+            so["est_monospace_chars"] = est_m_chars
         # Release pixel arrays immediately to keep peak RAM tiny
         so["seg_diff"] = None
         so["seg_bgr"] = None
@@ -1767,14 +1840,19 @@ def scan_part_frame_fast(
                 cur_s = row_txt.strip()
                 prev_right_x = int(prev_row.get("last_visual_right_x") or 0)
                 # Word-wrap physics: in Teams' word-wrapping editor, when visual row 1 ends
-                # >= 1.8 chars before `x_code_end`, it broke on a SPACE between words (NOT mid-token!).
-                # Conversely, tokens ending with `/`, `-`, `_`, `.`, `(`, `[`, `{`, `\` or reaching
-                # the very right edge join directly without a space!
-                no_space_tail = prev_s.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`"))
+                # before `x_code_end`, it broke on a SPACE between words (NOT mid-token!).
+                # Prose / comment / JSON-string lines (`* `, `"`, `'`) almost always break on space
+                # unless row 1 ends on a path/URL delimiter or right at the final pixel column (`< 0.90 char`).
+                no_space_tail = prev_s.endswith(("/", "-", ".", "_", "(", "[", "{", "\\", "`", "?", "&", "="))
                 no_space_head = cur_s.startswith((".", ",", ";", ":", ")", "]", "}"))
+                is_prose_or_str = bool(
+                    prev_s.lstrip().startswith(("*", "//", '"', "'"))
+                    or ('"' in prev_s and prev_s.count('"') % 2 == 1)
+                )
+                margin_chars = 0.90 if is_prose_or_str else 1.85
                 broke_early_on_space = bool(
                     prev_right_x > 0
-                    and prev_right_x < (x_code_end - 1.85 * char_pitch_x)
+                    and prev_right_x < (x_code_end - margin_chars * char_pitch_x)
                 )
                 if _CODESCAN_START_PREFIX_RE.search(prev_s):
                     sep = " "
