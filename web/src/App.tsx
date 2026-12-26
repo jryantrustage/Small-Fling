@@ -733,6 +733,14 @@ function AppContent() {
         onAbortScan={() => { void lifecycle.handleAbortScan({ detachProject: true }); }}
         runningGroupCodes={lifecycle.runningDagGroupCodes}
         onSessionSwitched={handleSessionSwitched}
+        onSessionDataCleared={(opts) => {
+          if (opts?.deletedAllSessions) {
+            setProjects([]);
+            setActiveProject(null);
+            setBundleMapSummaries({});
+          }
+          handleSessionSwitched();
+        }}
         framesCount={frames.length}
         liveAnalyzerScores={liveAnalyzerScores}
         headlessMode={headlessMode}
@@ -823,6 +831,7 @@ function AppContent() {
             isScanningFolderBundle={lifecycle.isScanningFolderBundle || lifecycle.isDagP0Active}
             isAutoCreatingProject={lifecycle.isAutoCreatingProject}
             deletingProjectId={lifecycle.deletingProjectId}
+            isDeletingAllProjects={lifecycle.isDeletingAllProjects}
             verifyingCodescanProjectId={lifecycle.verifyingCodescanProjectId}
             loadingValidationProjectId={lifecycle.loadingValidationProjectId}
             isCaptureLoopRunning={isCaptureLoopRunning}
@@ -842,6 +851,7 @@ function AppContent() {
             onExportBundle={lifecycle.handleExportBundle}
             onDeleteProject={lifecycle.handleDeleteProject}
             onDeleteBundle={lifecycle.handleDeleteBundle}
+            onDeleteAllSessionProjects={lifecycle.handleDeleteAllSessionProjects}
             onVerifyPartCodescanIndex={lifecycle.handleVerifyPartCodescanIndex}
             onToggleSkipFile={lifecycle.handleToggleSkipFile}
             onSelectFile={(entry, partProjectId) => {

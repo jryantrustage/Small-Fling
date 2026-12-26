@@ -19,6 +19,7 @@ import type { ClearActiveWorkspaceOptions } from './useStudioWebSocket';
 import type { SequentialRescanStatus } from '../components/workspace/CaptureWorkspacePanes';
 import type { WorkspaceMode } from '../components/workspace/StudioNavbar';
 import { api, apiJson, getActiveApiBase } from '../utils/apiClient';
+import { getCurrentSessionId } from '../utils/sessionClient';
 import { triggerFileDownload } from '../utils/formatters';
 import { useLatestRef } from './useLatestRef';
 
@@ -83,6 +84,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
   const [isExportingProject, setIsExportingProject] = useState(false);
   const [isImportingProject, setIsImportingProject] = useState(false);
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
+  const [isDeletingAllProjects, setIsDeletingAllProjects] = useState(false);
   const [isPreparingScreen, setIsPreparingScreen] = useState(false);
   const [isTransitioningNextPart, setIsTransitioningNextPart] = useState(false);
   const [isScanningFolderBundle, setIsScanningFolderBundle] = useState(false);
@@ -632,6 +634,59 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     } catch {
       partIds.forEach((pid) => cur.deletedProjectIdsRef.current.delete(pid));
       await cur.fetchData();
+    }
+  }, [clearActiveWorkspaceState, pRef, resetTransientPipelineUiState]);
+
+  const handleDeleteAllSessionProjects = useCallback(async () => {
+    const cur = pRef.current;
+    const sid = getCurrentSessionId();
+    const ok = await cur.confirm({
+      title: 'Delete All Session Projects',
+      message: `Permanently delete ALL projects, captured frames, OCR lines, _map.md artifacts, dynamic backend tables, and persisted workflow telemetry for this session (${sid})?`,
+      variant: 'danger',
+      confirmText: 'Delete All Projects',
+    });
+    if (!ok) return;
+
+    setIsDeletingAllProjects(true);
+    try {
+      const res = await api(`/api/sessions/${encodeURIComponent(sid)}/projects`, { method: 'DELETE' });
+      if (res.ok) {
+        const data = await res.json().catch(() => null);
+        const delIds: string[] = Array.isArray(data?.deleted_projects?.deleted_project_ids)
+          ? data.deleted_projects.deleted_project_ids
+          : [];
+        delIds.forEach((pid) => cur.deletedProjectIdsRef.current.add(pid));
+        setSelectedBundleMap(null);
+        cur.setBundleMapSummaries({});
+        const remaining = Array.isArray(data?.projects)
+          ? data.projects.filter((pr: any) => pr && !cur.deletedProjectIdsRef.current.has(pr.id))
+          : [];
+        cur.setProjects(remaining);
+        cur.setActiveProject(null);
+        resetTransientPipelineUiState();
+        clearActiveWorkspaceState({
+          clearAlignment: true,
+          clearMultipart: true,
+          clearTelemetry: true,
+        });
+        cur.addTelemetryEvent('SYSTEM', `Cleared all projects (${delIds.length}) for session ${sid}`);
+      } else {
+        const err = await res.json().catch(() => ({ detail: 'Failed to delete session projects' }));
+        await cur.showAlert({
+          title: 'Clear Failed',
+          message: err.detail || 'Failed to delete all projects for this session.',
+          variant: 'danger',
+        });
+      }
+    } catch (e: any) {
+      await cur.showAlert({
+        title: 'Clear Error',
+        message: e?.message || 'Network error clearing session projects.',
+        variant: 'danger',
+      });
+    } finally {
+      setIsDeletingAllProjects(false);
     }
   }, [clearActiveWorkspaceState, pRef, resetTransientPipelineUiState]);
 
@@ -1301,6 +1356,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     isExportingProject,
     isImportingProject,
     deletingProjectId,
+    isDeletingAllProjects,
     isPreparingScreen,
     isTransitioningNextPart,
     isScanningFolderBundle,
@@ -1329,6 +1385,7 @@ export function useProjectLifecycle(p: UseProjectLifecycleParams) {
     handleAutoCreateProjectAndRunFullDag,
     handleDeleteProject,
     handleDeleteBundle,
+    handleDeleteAllSessionProjects,
     handleImportProject,
     handleToggleHeadlessMode,
     handlePrepareMarkdownEditor,

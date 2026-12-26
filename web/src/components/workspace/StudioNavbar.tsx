@@ -42,6 +42,7 @@ export interface StudioNavbarProps {
   onAbortScan?: () => void;
   runningGroupCodes?: string[];
   onSessionSwitched?: (sessionId: string) => void;
+  onSessionDataCleared?: (opts?: { deletedAllSessions?: boolean; sessionId?: string }) => void;
   framesCount: number;
   liveAnalyzerScores: OcrAndCorrectionScores | null;
   headlessMode: boolean;
@@ -77,6 +78,7 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
   onAbortScan,
   runningGroupCodes = [],
   onSessionSwitched,
+  onSessionDataCleared,
   framesCount,
   liveAnalyzerScores,
   headlessMode,
@@ -135,7 +137,11 @@ export const StudioNavbar: React.FC<StudioNavbarProps> = ({
           )}
           <Lock size={11} color={lockDeviceInput || disableDeviceFallback ? 'var(--color-warning)' : 'var(--text-muted)'} />
         </button>
-        <SessionManagerPopover apiBase={apiBase} onSessionSwitched={onSessionSwitched} />
+        <SessionManagerPopover
+          apiBase={apiBase}
+          onSessionSwitched={onSessionSwitched}
+          onSessionDataCleared={onSessionDataCleared}
+        />
       </div>
     </div>
 

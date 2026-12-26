@@ -636,6 +636,20 @@ class SessionContext:
             db_name = make_session_db_name(self.session_id)
         except Exception:
             pass
+        projects_summary: List[Dict[str, Any]] = []
+        projects_count = 0
+        overall_completion_pct = 0.0
+        try:
+            from services.progress_hierarchy_service import compute_session_projects_summary
+            ps_info = compute_session_projects_summary(
+                self.session_id,
+                active_project_id=proj_id,
+            )
+            projects_summary = ps_info.get("projects") or []
+            projects_count = int(ps_info.get("projects_count") or len(projects_summary))
+            overall_completion_pct = float(ps_info.get("overall_completion_pct") or 0.0)
+        except Exception:
+            pass
         return {
             "session_id": self.session_id,
             "name": self.name,
@@ -647,6 +661,9 @@ class SessionContext:
             "last_active_at": self.last_active_at,
             "active_project_id": proj_id,
             "active_project_name": proj_name,
+            "projects_count": projects_count,
+            "overall_completion_pct": overall_completion_pct,
+            "projects_summary": projects_summary,
             "device_model": self.device_model,
             "device_serial": self.device_serial,
             "ws_connections": len(self.ws_connections),
@@ -881,6 +898,516 @@ class SessionManager:
             self._hydrate_session_from_db(ctx)
         return ctx
 
+    def _reset_session_runtime_containers(self, ctx: SessionContext) -> None:
+        """Resets all mutable workflow, DAG, telemetry, multipart, frame & line containers on a session."""
+        ctx.active_project_id = None
+        ctx.detached = True
+        ctx.capture_loop_running = False
+        ctx.bundle_detect_running = False
+        ctx.is_sequential_rescan_running = False
+        if hasattr(ctx.captured_frames, "clear"):
+            ctx.captured_frames.clear()
+        if hasattr(ctx.document_lines, "clear"):
+            ctx.document_lines.clear()
+        if isinstance(ctx.recapture_queue, list):
+            ctx.recapture_queue.clear()
+        if isinstance(ctx.analyzer_workspaces, dict):
+            ctx.analyzer_workspaces.clear()
+        if isinstance(ctx.token_stats, dict):
+            ctx.token_stats.update({
+                "total_prompt_tokens": 0,
+                "total_candidates_tokens": 0,
+                "total_tokens": 0,
+                "total_api_calls": 0,
+                "estimated_cost_usd": 0.0,
+            })
+        if isinstance(ctx.latest_telemetry, dict):
+            ctx.latest_telemetry.update({
+                "target_total_lines": 0,
+                "current_top_line": 0,
+                "current_bottom_line": 0,
+                "current_page": 0,
+                "is_pacing": False,
+                "phase": "IDLE",
+                "status_message": "Matrix Capture Studio ready",
+                "codescan_index": [],
+                "codescan_index_summary": None,
+                "active_codescan_file": None,
+            })
+        if isinstance(ctx.orchestration_state, dict):
+            ctx.orchestration_state.update({
+                "eof_reached": False,
+                "manual_attention_required": False,
+                "halt_reason": None,
+                "status": "IDLE",
+                "active_step": "START_READY",
+            })
+        if isinstance(ctx.headless_telemetry_session, dict):
+            ctx.headless_telemetry_session.update({
+                "is_active": False,
+                "status": "IDLE",
+            })
+        if isinstance(ctx.dag_state, dict):
+            for node_data in (ctx.dag_state.get("nodes") or {}).values():
+                if isinstance(node_data, dict):
+                    node_data.update({
+                        "status": "idle",
+                        "is_active": False,
+                        "error": None,
+                        "telemetry_insight": None,
+                        "total_lines": 0,
+                    })
+            for grp_data in (ctx.dag_state.get("groups") or {}).values():
+                if isinstance(grp_data, dict):
+                    grp_data.update({
+                        "status": "idle",
+                        "progress": None,
+                    })
+            ctx.dag_state["current_active_node"] = None
+            ctx.dag_state["current_active_group"] = None
+        if isinstance(ctx.multipart_bundle_state, dict):
+            ctx.multipart_bundle_state.update({
+                "is_multipart": False,
+                "bundle_id": None,
+                "folder_name": "",
+                "base_folder_name": "",
+                "category_folder": "",
+                "base_prefix": "",
+                "map_file_name": "",
+                "map_file": None,
+                "map_files": [],
+                "bundle_map_schema": None,
+                "bundle_map_summary": None,
+                "predetermined_parts": [],
+                "available_parts": [],
+                "exported_parts": [],
+                "bundle_totals": {},
+                "active_file_name": "",
+                "last_opened_file": "",
+                "transition_status": "idle",
+                "bundle_completed": False,
+            })
+        if isinstance(ctx.project_diagnostics_trace, dict):
+            ctx.project_diagnostics_trace.update({
+                "project_id": None,
+                "project_name": "",
+                "target_total_lines": 0,
+                "highest_line_acquired": 0,
+                "is_completed": False,
+                "current_status": "IDLE",
+                "bundle_metadata_driver": {},
+                "part_metadata_driver": {},
+                "codescan_start_traces": [],
+                "active_codescan_file": None,
+                "loop_runs": [],
+                "lifecycle_events": [],
+            })
+
+    def _clear_persisted_workflow_telemetry(
+        self,
+        *,
+        project_ids: set[str],
+        wipe_all: bool = False,
+    ) -> Dict[str, int]:
+        """Clears persisted workflow/telemetry state on disk and in SQLite."""
+        import json as _json
+        from pathlib import Path as _Path
+
+        cleared = {
+            "trace_files_reset": 0,
+            "recapture_queue_pruned": 0,
+            "project_telemetry_deleted": 0,
+            "timelines_deleted": 0,
+        }
+        try:
+            import db as _db
+            with _db.get_connection() as conn:
+                c = conn.cursor()
+                if wipe_all:
+                    cur_t = c.execute("DELETE FROM project_telemetry;")
+                    cleared["project_telemetry_deleted"] += max(0, int(cur_t.rowcount or 0))
+                    c.execute("DELETE FROM project_reference_lines;")
+                elif project_ids:
+                    ph = ",".join("?" for _ in project_ids)
+                    cur_t = c.execute(f"DELETE FROM project_telemetry WHERE project_id IN ({ph});", tuple(project_ids))
+                    cleared["project_telemetry_deleted"] += max(0, int(cur_t.rowcount or 0))
+                    c.execute(f"DELETE FROM project_reference_lines WHERE project_id IN ({ph});", tuple(project_ids))
+                conn.commit()
+        except Exception:
+            pass
+
+        try:
+            from services import state as _state
+            clean_trace = {
+                "project_id": None,
+                "project_name": "",
+                "target_total_lines": 0,
+                "highest_line_acquired": 0,
+                "is_completed": False,
+                "current_status": "IDLE",
+                "metadata_driver_active": False,
+                "bundle_metadata_driver": {},
+                "part_metadata_driver": {},
+                "codescan_start_traces": [],
+                "active_codescan_file": None,
+                "process_accuracy": {},
+                "stop_and_restart_log": [],
+                "loop_runs": [],
+                "lifecycle_events": [],
+            }
+            for tp in (
+                getattr(_state, "DIAGNOSTICS_TRACE_FILE", None),
+                getattr(_state, "_WORKSPACE_MIRROR_TRACE_FILE", None),
+            ):
+                if not tp or not _Path(tp).exists():
+                    continue
+                should_reset = wipe_all
+                if not should_reset and project_ids:
+                    try:
+                        td = _json.loads(_Path(tp).read_text(encoding="utf-8"))
+                        if isinstance(td, dict) and str(td.get("project_id") or "") in project_ids:
+                            should_reset = True
+                    except Exception:
+                        pass
+                if should_reset:
+                    try:
+                        _Path(tp).write_text(_json.dumps(clean_trace, indent=2), encoding="utf-8")
+                        cleared["trace_files_reset"] += 1
+                    except Exception:
+                        pass
+
+            rq_file = getattr(_state, "RECAPTURE_QUEUE_FILE", None)
+            if rq_file and _Path(rq_file).exists():
+                try:
+                    if wipe_all:
+                        _Path(rq_file).write_text("[]", encoding="utf-8")
+                        cleared["recapture_queue_pruned"] += 1
+                    elif project_ids:
+                        rq_data = _json.loads(_Path(rq_file).read_text(encoding="utf-8"))
+                        if isinstance(rq_data, list):
+                            kept = [it for it in rq_data if not (isinstance(it, dict) and str(it.get("project_id") or "") in project_ids)]
+                            if len(kept) != len(rq_data):
+                                _Path(rq_file).write_text(_json.dumps(kept, indent=2), encoding="utf-8")
+                                cleared["recapture_queue_pruned"] += len(rq_data) - len(kept)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+        if wipe_all:
+            try:
+                import config as _cfg
+                tl_dir = _cfg.STORAGE_DIR / "bundle_scan_timelines"
+                if tl_dir.exists():
+                    for f in list(tl_dir.glob("*.json")):
+                        try:
+                            f.unlink(missing_ok=True)
+                            cleared["timelines_deleted"] += 1
+                        except OSError:
+                            pass
+            except Exception:
+                pass
+        return cleared
+
+    def delete_all_projects_for_session(self, session_id: str) -> Dict[str, Any]:
+        """
+        Deletes ALL projects and project-related backend database content belonging to `session_id`
+        while keeping the session itself alive and clean.
+        """
+        sid = sanitize_session_id(session_id)
+        with self._lock:
+            ctx = self._sessions.get(sid)
+            if ctx is None:
+                return {"found": False, "session_id": sid}
+
+        swarm_cancelled = 0
+        try:
+            from services.file_verification_swarm import file_verification_swarm
+            swarm_cancelled = file_verification_swarm.purge_session(sid)
+        except Exception:
+            pass
+
+        desc: Dict[str, Any] = {
+            "project_ids": [],
+            "projects": [],
+            "bundle_ids": [],
+            "bundle_maps": [],
+            "dynamic_tables": [],
+            "frame_filenames": [],
+        }
+        try:
+            from services.session_db_manager import session_db_manager
+            desc = session_db_manager.collect_session_descendants(sid)
+        except Exception:
+            pass
+
+        target_pids: set[str] = set(desc.get("project_ids") or [])
+        target_bids: set[str] = set(desc.get("bundle_ids") or [])
+        project_rows_pre: List[Dict[str, Any]] = []
+        seen_pids: set[str] = set()
+
+        try:
+            import db as _db
+            for p_row in _db.get_projects_by_session(sid):
+                pid = str(p_row.get("id") or "")
+                if pid:
+                    target_pids.add(pid)
+                    if pid not in seen_pids:
+                        seen_pids.add(pid)
+                        project_rows_pre.append(p_row)
+                if p_row.get("bundle_id"):
+                    target_bids.add(str(p_row["bundle_id"]))
+            for pid in list(target_pids):
+                if pid not in seen_pids:
+                    p_row = _db.get_project(pid)
+                    if p_row:
+                        seen_pids.add(pid)
+                        project_rows_pre.append(p_row)
+                        if p_row.get("bundle_id"):
+                            target_bids.add(str(p_row["bundle_id"]))
+        except Exception:
+            pass
+
+        dropped_tables_set: set[str] = set(desc.get("dynamic_tables") or [])
+        deleted_project_ids: List[str] = []
+        deleted_bundle_ids: List[str] = []
+        artifacts_cleaned_total: Dict[str, int] = {}
+
+        try:
+            import db as _db
+            for pid in sorted(target_pids):
+                try:
+                    from services.session_db_manager import session_db_manager
+                    dropped_tables_set.update(
+                        session_db_manager.list_project_dynamic_tables(pid, session_id=sid)
+                    )
+                except Exception:
+                    pass
+                existed = _db.delete_project(pid)
+                if existed or pid in seen_pids or pid in (desc.get("project_ids") or []):
+                    deleted_project_ids.append(pid)
+            frame_fns = list(desc.get("frame_filenames") or [])
+            if frame_fns:
+                _db._remove_frame_files(frame_fns, None)
+        except Exception as exc:
+            print(f"[SessionManager] delete_all_projects_for_session note ({sid}): {exc}")
+
+        try:
+            import db as _db
+            from routers.projects import _cleanup_deleted_bundle_artifacts, _collect_deleted_project_refs
+            from routers.frames_document import clear_ocr_inspect_cache
+
+            clear_ocr_inspect_cache()
+            bundle_map_by_id = {
+                str(bm.get("bundle_id") or ""): bm
+                for bm in (desc.get("bundle_maps") or [])
+                if bm.get("bundle_id")
+            }
+            for bid in sorted(target_bids):
+                if _db.get_bundle_projects(bid):
+                    continue
+                deleted_bundle_ids.append(bid)
+                b_parts = [p for p in project_rows_pre if str(p.get("bundle_id") or "") == bid]
+                b_refs, b_folders = _collect_deleted_project_refs(b_parts, bundle_id=bid)
+                bm_meta = bundle_map_by_id.get(bid) or {}
+                for extra_ref in (bm_meta.get("project_name"), bm_meta.get("map_file_name")):
+                    if extra_ref and str(extra_ref).strip():
+                        b_refs.add(str(extra_ref).strip())
+                cleaned = _cleanup_deleted_bundle_artifacts(
+                    project_ids={str(p.get("id")) for p in b_parts if p.get("id")} | target_pids,
+                    bundle_id=bid,
+                    bundle_refs=b_refs,
+                    specific_folders=b_folders,
+                    clean_bundle_level_files=True,
+                    clean_temp_dag_pngs=False,
+                )
+                for k, v in cleaned.items():
+                    artifacts_cleaned_total[k] = artifacts_cleaned_total.get(k, 0) + int(v or 0)
+        except Exception as exc:
+            print(f"[SessionManager] delete_all_projects artifact cleanup note ({sid}): {exc}")
+
+        db_clear_res: Dict[str, Any] = {}
+        try:
+            from services.session_db_manager import session_db_manager
+            db_clear_res = session_db_manager.clear_all_projects_in_session_database(sid)
+            dropped_tables_set.update(db_clear_res.get("dropped_tables") or [])
+        except Exception:
+            pass
+
+        telemetry_cleared = self._clear_persisted_workflow_telemetry(
+            project_ids=target_pids,
+            wipe_all=False,
+        )
+
+        with self._lock:
+            self._reset_session_runtime_containers(ctx)
+            ctx.touch()
+
+        try:
+            import db as _db
+            _db.upsert_session_row(
+                session_id=ctx.session_id,
+                name=ctx.name,
+                active_project_id="",
+                device_model=ctx.device_model,
+                device_serial=ctx.device_serial,
+                created_at=ctx.created_at,
+                last_active_at=ctx.last_active_at,
+            )
+            _db.purge_orphaned_sqlite_records()
+        except Exception:
+            pass
+        try:
+            from services.session_db_manager import session_db_manager
+            session_db_manager.persist_session_state(
+                ctx.session_id,
+                name=ctx.name,
+                active_project_id="",
+                device_model=ctx.device_model,
+                device_serial=ctx.device_serial,
+                dag_state={},
+                telemetry={},
+                multipart_state={},
+            )
+        except Exception:
+            pass
+
+        for d_pid in deleted_project_ids:
+            try:
+                self.clear_deleted_project_from_sessions(d_pid)
+            except Exception:
+                pass
+
+        return {
+            "found": True,
+            "session_id": sid,
+            "deleted_project_ids": deleted_project_ids,
+            "deleted_bundle_ids": deleted_bundle_ids,
+            "dropped_tables": sorted(dropped_tables_set),
+            "sandbox_dirs_removed": db_clear_res.get("sandbox_dirs_removed", []),
+            "swarm_tasks_cancelled": swarm_cancelled,
+            "telemetry_cleared": telemetry_cleared,
+            "artifacts_cleaned": artifacts_cleaned_total,
+        }
+
+    def delete_all_sessions(self) -> Dict[str, Any]:
+        """
+        Deletes EVERY non-default session and resets the Primary (`default`) session,
+        clearing ALL projects, maps, files, frames, dynamic per-project tables, dynamic
+        session databases, Control DB session telemetry, and persisted workflow telemetry data.
+        """
+        with self._lock:
+            all_sids = list(self._sessions.keys())
+        # Also discover any persisted sessions from Control DB / SQLite that aren't in memory
+        try:
+            from services.session_db_manager import session_db_manager
+            for row in session_db_manager.list_registered_sessions():
+                rsid = sanitize_session_id(row.get("session_id") or "")
+                if rsid and rsid not in all_sids:
+                    all_sids.append(rsid)
+        except Exception:
+            pass
+        try:
+            import db as _db
+            for srow in _db.list_session_rows():
+                rsid = sanitize_session_id(srow.get("id") or "")
+                if rsid and rsid not in all_sids:
+                    all_sids.append(rsid)
+        except Exception:
+            pass
+
+        non_default_sids = [s for s in all_sids if s != DEFAULT_SESSION_ID]
+        deleted_session_ids: List[str] = []
+        deleted_project_ids: List[str] = []
+        deleted_bundle_ids: List[str] = []
+        dropped_tables: set[str] = set()
+        dropped_databases: List[str] = []
+
+        for sid in non_default_sids:
+            if self.get_session(sid) is not None:
+                res = self.remove_session_with_cleanup(sid)
+                deleted_session_ids.append(sid)
+                deleted_project_ids.extend(res.get("deleted_project_ids") or [])
+                deleted_bundle_ids.extend(res.get("deleted_bundle_ids") or [])
+                dropped_tables.update(res.get("dropped_tables") or [])
+                if res.get("dropped_database"):
+                    dropped_databases.append(str(res["dropped_database"]))
+            else:
+                try:
+                    from services.session_db_manager import session_db_manager
+                    dres = session_db_manager.drop_session_database(sid)
+                    deleted_session_ids.append(sid)
+                    dropped_tables.update(dres.get("dropped_tables") or [])
+                    if dres.get("dropped_database"):
+                        dropped_databases.append(str(dres["dropped_database"]))
+                except Exception:
+                    pass
+                try:
+                    import db as _db
+                    _db.delete_session_row(sid)
+                except Exception:
+                    pass
+
+        # Reset default session & its descendants
+        def_res = self.remove_session_with_cleanup(DEFAULT_SESSION_ID)
+        deleted_project_ids.extend(def_res.get("deleted_project_ids") or [])
+        deleted_bundle_ids.extend(def_res.get("deleted_bundle_ids") or [])
+        dropped_tables.update(def_res.get("dropped_tables") or [])
+
+        # Final global sweep: delete any remaining projects / frames / telemetry / maps in SQLite & disk
+        try:
+            import db as _db
+            for leftover in list(_db.get_projects()):
+                lpid = str(leftover.get("id") or "")
+                if lpid:
+                    if _db.delete_project(lpid) and lpid not in deleted_project_ids:
+                        deleted_project_ids.append(lpid)
+            with _db.get_connection() as conn:
+                c = conn.cursor()
+                for tbl in ("frames", "document_lines", "vfs_files", "project_telemetry", "project_reference_lines", "projects"):
+                    try:
+                        c.execute(f"DELETE FROM {tbl};")
+                    except Exception:
+                        pass
+                try:
+                    c.execute("DELETE FROM sessions WHERE id != ?;", (DEFAULT_SESSION_ID,))
+                    c.execute("UPDATE sessions SET active_project_id = '' WHERE id = ?;", (DEFAULT_SESSION_ID,))
+                except Exception:
+                    pass
+                conn.commit()
+            _db.purge_orphaned_sqlite_records()
+        except Exception as exc:
+            print(f"[SessionManager] Global sweep note: {exc}")
+
+        # Sweep all bundle_maps/*.json snapshots in isolated storage
+        try:
+            from services.bundle_map_parser import get_bundle_maps_dir, invalidate_bundle_map_summaries_cache
+            bmaps_dir = get_bundle_maps_dir()
+            if bmaps_dir.exists():
+                for mf in list(bmaps_dir.glob("*_map.json")):
+                    try:
+                        mf.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            invalidate_bundle_map_summaries_cache()
+        except Exception:
+            pass
+
+        telemetry_cleared = self._clear_persisted_workflow_telemetry(
+            project_ids=set(deleted_project_ids),
+            wipe_all=True,
+        )
+
+        return {
+            "deleted_session_ids": deleted_session_ids,
+            "reset_default": True,
+            "deleted_project_ids": sorted(set(deleted_project_ids)),
+            "deleted_bundle_ids": sorted(set(deleted_bundle_ids)),
+            "dropped_tables": sorted(dropped_tables),
+            "dropped_databases": dropped_databases,
+            "telemetry_cleared": telemetry_cleared,
+        }
+
     def remove_session_with_cleanup(self, session_id: str) -> Dict[str, Any]:
         """
         Deletes a session and cascades cleanup across ALL descendant objects belonging to it:
@@ -1045,51 +1572,44 @@ class SessionManager:
         except Exception as exc:
             print(f"[SessionManager] drop_session_database note ({sid}): {exc}")
 
-        # 6. Remove session registration or reset default session runtime containers
+        # 6. Remove session registration or reset default session runtime containers + clear persisted workflow telemetry
+        telemetry_cleared = self._clear_persisted_workflow_telemetry(
+            project_ids=descendant_pids,
+            wipe_all=False,
+        )
         with self._lock:
             if sid != DEFAULT_SESSION_ID:
                 self._sessions.pop(sid, None)
             else:
                 ctx.terminated = False
                 ctx.clear_all_cancel()
-                ctx.active_project_id = None
-                if hasattr(ctx.captured_frames, "clear"):
-                    ctx.captured_frames.clear()
-                if hasattr(ctx.document_lines, "clear"):
-                    ctx.document_lines.clear()
-                if isinstance(ctx.recapture_queue, list):
-                    ctx.recapture_queue.clear()
-                if isinstance(ctx.analyzer_workspaces, dict):
-                    ctx.analyzer_workspaces.clear()
-                if isinstance(ctx.multipart_bundle_state, dict):
-                    ctx.multipart_bundle_state.update({
-                        "is_multipart": False,
-                        "bundle_id": None,
-                        "folder_name": "",
-                        "base_folder_name": "",
-                        "category_folder": "",
-                        "base_prefix": "",
-                        "map_file_name": "",
-                        "map_file": None,
-                        "map_files": [],
-                        "bundle_map_schema": None,
-                        "bundle_map_summary": None,
-                        "predetermined_parts": [],
-                        "available_parts": [],
-                        "exported_parts": [],
-                        "bundle_totals": {},
-                        "active_file_name": "",
-                        "last_opened_file": "",
-                        "transition_status": "idle",
-                        "bundle_completed": False,
-                    })
+                self._reset_session_runtime_containers(ctx)
 
         try:
             import db as _db
             if sid != DEFAULT_SESSION_ID:
                 _db.delete_session_row(sid)
             else:
-                self._persist_session_metadata(ctx)
+                _db.upsert_session_row(
+                    session_id=ctx.session_id,
+                    name=ctx.name,
+                    active_project_id="",
+                    device_model=ctx.device_model,
+                    device_serial=ctx.device_serial,
+                    created_at=ctx.created_at,
+                    last_active_at=ctx.last_active_at,
+                )
+                from services.session_db_manager import session_db_manager
+                session_db_manager.persist_session_state(
+                    ctx.session_id,
+                    name=ctx.name,
+                    active_project_id="",
+                    device_model=ctx.device_model,
+                    device_serial=ctx.device_serial,
+                    dag_state={},
+                    telemetry={},
+                    multipart_state={},
+                )
             _db.purge_orphaned_sqlite_records()
         except Exception:
             pass
@@ -1111,6 +1631,7 @@ class SessionManager:
             "dropped_database": db_drop_res.get("dropped_database", ""),
             "sandbox_dirs_removed": db_drop_res.get("sandbox_dirs_removed", []),
             "swarm_tasks_cancelled": swarm_cancelled,
+            "telemetry_cleared": telemetry_cleared,
             "artifacts_cleaned": artifacts_cleaned_total,
         }
 

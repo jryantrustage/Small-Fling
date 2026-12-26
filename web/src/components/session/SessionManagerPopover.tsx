@@ -2,6 +2,8 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Check,
   ExternalLink,
+  FolderKanban,
+  FolderX,
   Layers,
   Plus,
   Square,
@@ -13,23 +15,28 @@ import {
   openSessionInNewWindow,
   SESSION_CHANGED_EVENT,
   setCurrentSessionId,
+  type SessionProjectSummary,
   type SessionSummary,
 } from '../../utils/sessionClient';
 
 export interface SessionManagerPopoverProps {
   apiBase: string;
   onSessionSwitched?: (sessionId: string) => void;
+  onSessionDataCleared?: (opts?: { deletedAllSessions?: boolean; sessionId?: string }) => void;
 }
 
 export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
   apiBase,
   onSessionSwitched,
+  onSessionDataCleared,
 }) => {
   const [open, setOpen] = useState(false);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [currentSessionId, setCurrentSessionIdState] = useState<string>(() => getCurrentSessionId());
   const [busySessionId, setBusySessionId] = useState<string | null>(null);
   const [isCreating, setIsCreating] = useState(false);
+  const [confirmDeleteAll, setConfirmDeleteAll] = useState(false);
+  const [isDeletingAll, setIsDeletingAll] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
   const fetchSessions = useCallback(async () => {
@@ -78,15 +85,22 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
   }, [fetchSessions]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setConfirmDeleteAll(false);
+      return;
+    }
     void fetchSessions();
     const onDocClick = (e: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
+        setConfirmDeleteAll(false);
       }
     };
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        setOpen(false);
+        setConfirmDeleteAll(false);
+      }
     };
     document.addEventListener('mousedown', onDocClick);
     document.addEventListener('keydown', onEsc);
@@ -151,6 +165,68 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
     }
   };
 
+  const handleClearSessionProjects = async (sid: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setBusySessionId(sid);
+    try {
+      const res = await fetch(`${apiBase}/api/sessions/${encodeURIComponent(sid)}/projects`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.sessions)) setSessions(data.sessions);
+        onSessionDataCleared?.({ deletedAllSessions: false, sessionId: sid });
+        if (sid === currentSessionId) {
+          onSessionSwitched?.(sid);
+        }
+      }
+    } finally {
+      setBusySessionId(null);
+    }
+  };
+
+  const handleDeleteAllSessions = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!confirmDeleteAll) {
+      setConfirmDeleteAll(true);
+      return;
+    }
+    setIsDeletingAll(true);
+    try {
+      const res = await fetch(`${apiBase}/api/sessions`, {
+        method: 'DELETE',
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const remaining: SessionSummary[] = Array.isArray(data?.sessions) ? data.sessions : [];
+        setSessions(remaining);
+        setConfirmDeleteAll(false);
+        const nextSid = remaining[0]?.session_id || 'default';
+        setCurrentSessionId(nextSid);
+        setCurrentSessionIdState(nextSid);
+        onSessionDataCleared?.({ deletedAllSessions: true, sessionId: nextSid });
+        onSessionSwitched?.(nextSid);
+      }
+    } finally {
+      setIsDeletingAll(false);
+    }
+  };
+
+  const handleSelectSessionProject = async (sid: string, proj: SessionProjectSummary, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (sid !== currentSessionId) {
+      setCurrentSessionId(sid);
+      setCurrentSessionIdState(sid);
+    }
+    try {
+      await fetch(`${apiBase}/api/projects/${encodeURIComponent(proj.project_id)}/activate`, {
+        method: 'POST',
+      });
+    } catch {}
+    setOpen(false);
+    onSessionSwitched?.(sid);
+  };
+
   const handleTerminateSession = async (sid: string, e: React.MouseEvent) => {
     e.stopPropagation();
     setBusySessionId(sid);
@@ -162,6 +238,7 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
         const data = await res.json();
         const remaining: SessionSummary[] = Array.isArray(data?.sessions) ? data.sessions : [];
         setSessions(remaining);
+        onSessionDataCleared?.({ deletedAllSessions: false, sessionId: sid });
         if (sid === currentSessionId) {
           const fallback = remaining.find((s) => s.session_id !== sid) || remaining[0];
           if (fallback?.session_id && fallback.session_id !== sid) {
@@ -255,6 +332,28 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
               </button>
               <button
                 type="button"
+                className={`session-action-btn danger ${confirmDeleteAll ? 'armed' : ''}`}
+                data-testid="delete-all-sessions-btn"
+                disabled={isDeletingAll}
+                onClick={(e) => void handleDeleteAllSessions(e)}
+                title="Delete all sessions and clear all backend projects, maps, dynamic DBs, and persisted workflow telemetry"
+              >
+                <Trash2 size={10} />
+                <span>{isDeletingAll ? 'Clearing...' : confirmDeleteAll ? 'Confirm All?' : 'Delete All'}</span>
+              </button>
+              {confirmDeleteAll && (
+                <button
+                  type="button"
+                  className="session-action-btn"
+                  data-testid="cancel-delete-all-sessions-btn"
+                  onClick={(e) => { e.stopPropagation(); setConfirmDeleteAll(false); }}
+                  title="Cancel deleting all sessions"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
                 className="session-icon-close-btn"
                 onClick={() => setOpen(false)}
                 aria-label="Close session manager"
@@ -321,13 +420,26 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                           <span>Stop</span>
                         </button>
                       )}
+                      {((s.projects_summary?.length ?? 0) > 0 || (s.projects_count ?? 0) > 0) && (
+                        <button
+                          type="button"
+                          className="session-mini-btn warn"
+                          data-testid={`clear-session-projects-btn-${s.session_id}`}
+                          disabled={isBusy}
+                          onClick={(e) => void handleClearSessionProjects(s.session_id, e)}
+                          title="Delete all projects and project database content for this session"
+                        >
+                          <FolderX size={10} />
+                          <span>Clear Projects</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="session-mini-btn danger"
                         data-testid={`terminate-session-btn-${s.session_id}`}
                         disabled={isBusy}
                         onClick={(e) => void handleTerminateSession(s.session_id, e)}
-                        title={s.is_default ? 'Stop all tasks and reset Primary session' : 'Terminate session and stop all its processes'}
+                        title={s.is_default ? 'Stop all tasks, clear all projects & workflow telemetry, and reset Primary session' : 'Terminate session and delete all its projects, maps, files, dynamic DB, and telemetry'}
                       >
                         <Trash2 size={10} />
                       </button>
@@ -362,6 +474,58 @@ export const SessionManagerPopover: React.FC<SessionManagerPopoverProps> = ({
                           <span key={code} className="session-dag-badge">{code}</span>
                         ))}
                       </span>
+                    )}
+                  </div>
+
+                  {/* Per-session Projects & Completion Percentage Summary */}
+                  <div
+                    className="session-projects-summary-box"
+                    data-testid={`session-projects-summary-${s.session_id}`}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {Array.isArray(s.projects_summary) && s.projects_summary.length > 0 ? (
+                      <>
+                        <div className="session-projects-summary-hdr">
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                            <FolderKanban size={10} color="#a78bfa" />
+                            <span>
+                              {s.projects_summary.length} project{s.projects_summary.length === 1 ? '' : 's'}
+                            </span>
+                          </span>
+                          <span className="session-projects-avg-pill" data-testid={`session-overall-pct-${s.session_id}`}>
+                            {Math.round(Number(s.overall_completion_pct ?? 0))}% avg
+                          </span>
+                        </div>
+                        <div className="session-projects-summary-list">
+                          {s.projects_summary.map((proj) => {
+                            const pct = Math.max(0, Math.min(100, Math.round(Number(proj.completion_pct ?? 0))));
+                            const tone = pct >= 99 ? 'done' : pct > 0 ? 'progress' : 'idle';
+                            return (
+                              <button
+                                key={proj.project_id}
+                                type="button"
+                                className={`session-project-pct-row ${proj.is_active ? 'active' : ''}`}
+                                data-testid={`session-project-item-${proj.project_id}`}
+                                onClick={(e) => void handleSelectSessionProject(s.session_id, proj, e)}
+                                title={`${proj.name} • Overall: ${pct}% (Capture: ${Math.round(Number(proj.capture_pct ?? 0))}% · OCR: ${Math.round(Number(proj.ocr_pct ?? 0))}% · Sandbox: ${Math.round(Number(proj.sandbox_pct ?? 0))}%)`}
+                              >
+                                <span className="session-project-pct-name">{proj.name}</span>
+                                <span className="session-project-pct-bar-wrap">
+                                  <span className={`session-project-pct-bar ${tone}`} style={{ width: `${pct}%` }} />
+                                </span>
+                                <span
+                                  className={`session-project-pct-val ${tone}`}
+                                  data-testid={`session-project-pct-${proj.project_id}`}
+                                >
+                                  {pct}%
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </>
+                    ) : (
+                      <div className="session-projects-empty">No projects in this session</div>
                     )}
                   </div>
                 </div>

@@ -1232,9 +1232,14 @@ class SessionDBManager:
         out["frame_filenames"] = sorted(fn_set)
         return out
 
-    def reset_default_session_database(self) -> Dict[str, Any]:
-        """Drops all dynamic project tables and clears all session objects inside the default session DB."""
-        sid = DEFAULT_SESSION_ID
+    def clear_all_projects_in_session_database(self, session_id: str) -> Dict[str, Any]:
+        """
+        Drops ALL dynamically generated per-project backend tables (`prj_*`), removes all
+        project/map/file/frame/verification/markdown rows inside `session_id`'s dynamic database,
+        deletes its sandbox directory, and clears persisted workflow/telemetry JSON in the Control DB
+        while keeping the session database alive and ready.
+        """
+        sid = sanitize_session_id(session_id)
         dropped_tables: List[str] = []
         if self._session_db_exists(sid):
             with self.session_connection(sid) as h:
@@ -1261,12 +1266,35 @@ class SessionDBManager:
                 k for k in self._initialized_project_tables if k[0] != sid
             }
         sbx_removed = self._remove_session_sandbox_dirs(sid)
+        try:
+            with self.control_connection() as ctrl:
+                ctrl.execute(
+                    """
+                    UPDATE session_registry
+                    SET active_project_id = '',
+                        dag_state_json = '{}',
+                        telemetry_json = '{}',
+                        multipart_state_json = '{}',
+                        last_active_at = ?
+                    WHERE session_id = ?;
+                    """,
+                    (datetime.now().isoformat(), sid),
+                )
+                ctrl.commit()
+        except Exception:
+            pass
         return {
             "session_id": sid,
             "dropped_tables": dropped_tables,
             "sandbox_dirs_removed": sbx_removed,
-            "reset": True,
+            "cleared": True,
         }
+
+    def reset_default_session_database(self) -> Dict[str, Any]:
+        """Drops all dynamic project tables and clears all session objects + workflow telemetry inside the default session DB."""
+        res = self.clear_all_projects_in_session_database(DEFAULT_SESSION_ID)
+        res["reset"] = True
+        return res
 
     def drop_session_database(self, session_id: str) -> Dict[str, Any]:
         """

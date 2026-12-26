@@ -725,6 +725,9 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
             if (msg.source === 'mobile_monitor' && msg.message) {
               p.addTelemetryEvent('SYSTEM', String(msg.message));
             }
+            try {
+              window.dispatchEvent(new CustomEvent('small-fling:hierarchy-progress-refresh'));
+            } catch {}
           } else if (msg.type === 'config_updated') {
             if (typeof msg.auto_enter_pin === 'boolean') p.setAutoEnterPin(msg.auto_enter_pin);
             const srvPin = String(msg.teams_pin || msg.device_pin || '').trim();
@@ -745,6 +748,30 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
           } else if (msg.type === 'sessions_updated') {
             try {
               window.dispatchEvent(new CustomEvent('small-fling:sessions-updated', { detail: { sessions: msg.sessions } }));
+            } catch {}
+          } else if (msg.type === 'session_projects_cleared' || msg.type === 'all_sessions_deleted') {
+            if (Array.isArray(msg.deleted_project_ids)) {
+              for (const dpid of msg.deleted_project_ids) {
+                if (dpid) p.deletedProjectIdsRef.current.add(String(dpid));
+              }
+            }
+            const nextProjects = Array.isArray(msg.projects)
+              ? msg.projects.filter((item: any) => item && !p.deletedProjectIdsRef.current.has(item.id))
+              : [];
+            p.setProjects(nextProjects);
+            if (msg.type === 'all_sessions_deleted' || nextProjects.length === 0 || (p.activeProjectRef.current?.id && p.deletedProjectIdsRef.current.has(p.activeProjectRef.current.id))) {
+              p.setActiveProject(nextProjects[0] || null);
+              p.clearActiveWorkspaceState({
+                clearMultipart: true,
+                clearTelemetry: true,
+                clearAlignment: true,
+              });
+            }
+            try {
+              window.dispatchEvent(new CustomEvent('small-fling:hierarchy-progress-refresh'));
+              if (Array.isArray(msg.sessions)) {
+                window.dispatchEvent(new CustomEvent('small-fling:sessions-updated', { detail: { sessions: msg.sessions } }));
+              }
             } catch {}
           } else if (msg.type === 'projects_updated') {
             if (Array.isArray(msg.deleted_project_ids)) {
@@ -769,6 +796,9 @@ export function useStudioWebSocket(params: UseStudioWebSocketParams) {
                 }
               }
             }
+            try {
+              window.dispatchEvent(new CustomEvent('small-fling:hierarchy-progress-refresh'));
+            } catch {}
           } else if (msg.type === 'scan_aborted') {
             p.resetTransientPipelineUiState(msg.dag);
             if (msg.detached) {

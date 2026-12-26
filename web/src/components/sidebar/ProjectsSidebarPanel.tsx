@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  Activity,
   Camera,
   ChevronDown,
   ChevronRight,
@@ -25,6 +26,7 @@ import type {
   ProjectData,
 } from '../../types';
 import { PartCodescanFilesList } from './PartCodescanFilesList';
+import { ProjectHierarchyProgressPanel } from './ProjectHierarchyProgressPanel';
 import { formatBytesCompact, formatSizeKb } from '../../utils/formatters';
 
 export interface SelectedBundleMapTarget {
@@ -50,6 +52,7 @@ interface ProjectsSidebarPanelProps {
   isScanningFolderBundle: boolean;
   isAutoCreatingProject?: boolean;
   deletingProjectId: string | null;
+  isDeletingAllProjects?: boolean;
   verifyingCodescanProjectId: string | null;
   loadingValidationProjectId?: string | null;
   isCaptureLoopRunning?: boolean;
@@ -75,6 +78,7 @@ interface ProjectsSidebarPanelProps {
   onExportBundle: (bundleId: string, bundleName: string) => void;
   onDeleteProject: (id: string, name: string) => void;
   onDeleteBundle: (bundleId: string, bundleName: string, partIds: string[]) => void;
+  onDeleteAllSessionProjects?: () => void;
   onVerifyPartCodescanIndex: (projectId: string, e?: React.MouseEvent) => void;
   onToggleSkipFile?: (opts: {
     projectId?: string;
@@ -359,15 +363,18 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
   projectGroups, activeProject, multipartState, alignmentData, telemetry,
   bundleMapSummaries, dagP0PartsByNum, expandedBundleIds, expandedPartKeys, selectedBundleMap,
   isImportingProject, isExportingMarkdown, isExportingProject, isScanningFolderBundle,
-  isAutoCreatingProject = false, deletingProjectId, verifyingCodescanProjectId, loadingValidationProjectId = null,
+  isAutoCreatingProject = false, deletingProjectId, isDeletingAllProjects = false, verifyingCodescanProjectId, loadingValidationProjectId = null,
   isCaptureLoopRunning = false,
   onCollapseSidebar, onOpenNewProject, onTriggerImport, onBundleDetect, onToggleAutoChain,
   onToggleBundleExpanded, onTogglePartExpanded, onSelectBundleMap, onActivateBundlePart,
   onSwitchProject, onExportMarkdown, onExportBundleMarkdown, onExportProject, onExportBundle,
-  onDeleteProject, onDeleteBundle, onVerifyPartCodescanIndex, onToggleSkipFile, onSelectFile, onOpenFileInAnalyzer,
+  onDeleteProject, onDeleteBundle, onDeleteAllSessionProjects, onVerifyPartCodescanIndex, onToggleSkipFile, onSelectFile, onOpenFileInAnalyzer,
   doesMultipartMatchBundleUI, normalizeBundleStemUI, bundleStemsMatchUI, stripTechStackSuffixUI,
 }) => {
   const [selectedFileKey, setSelectedFileKey] = useState<string | null>(null);
+  const [showHierarchyProgress, setShowHierarchyProgress] = useState<boolean>(false);
+
+  const hierarchyRefreshSignal = `${projectGroups.length}:${activeProject?.id || ''}:${activeProject?.frame_count || 0}:${activeProject?.line_count || 0}:${(telemetry as any)?.current_page || 0}:${(telemetry as any)?.current_bottom_line || 0}`;
 
   const liveCaptureLine = Number(
     (telemetry as any)?.wrap_telemetry?.parent_line ||
@@ -435,6 +442,18 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
             >
               <Upload size={11} /><span>{isImportingProject ? '...' : 'Import'}</span>
             </button>
+            {projectGroups.length > 0 && onDeleteAllSessionProjects && (
+              <button
+                type="button"
+                className="sidebar-pill-btn accent-danger"
+                data-testid="delete-all-session-projects-btn"
+                onClick={onDeleteAllSessionProjects}
+                disabled={isDeletingAllProjects}
+                title="Delete ALL projects and backend project database content for the active session"
+              >
+                <Trash2 size={11} /><span>{isDeletingAllProjects ? '...' : 'Clear All'}</span>
+              </button>
+            )}
             <button type="button" className="sidebar-icon-btn" data-testid="toggle-projects-sidebar-btn" onClick={onCollapseSidebar} title="Collapse Projects Left Sidebar">
               <PanelLeftClose size={13} />
             </button>
@@ -454,6 +473,15 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
           </button>
           <button
             type="button"
+            className={`sidebar-pill-btn ${showHierarchyProgress ? 'accent-cyan' : ''}`}
+            data-testid="toggle-hierarchy-progress-btn"
+            onClick={() => setShowHierarchyProgress((v) => !v)}
+            title="View progress summary across Overall Project, Parts, and Files by Image Capture, OCR Inspect, and Sandbox IDE"
+          >
+            <Activity size={11} /><span>Progress</span>
+          </button>
+          <button
+            type="button"
             className={`sidebar-pill-btn ${multipartState.auto_chain_enabled ? 'accent-emerald' : ''}`}
             onClick={() => onToggleAutoChain(!multipartState.auto_chain_enabled)}
             title="Auto-chain to the next split markdown part upon 100% EOF"
@@ -464,6 +492,13 @@ export const ProjectsSidebarPanel: React.FC<ProjectsSidebarPanelProps> = ({
       </div>
 
       <div className="projects-sidebar-scroll" data-testid="projects-sidebar-list">
+        {showHierarchyProgress && (
+          <ProjectHierarchyProgressPanel
+            refreshSignal={hierarchyRefreshSignal}
+            projectsCount={projectGroups.length}
+            onSelectProject={onSwitchProject}
+          />
+        )}
         {projectGroups.length === 0 ? (
           <div className="sidebar-empty-projects">
             No projects yet. Click <strong>Bundle &amp; Map Detect</strong> or <strong>New</strong> to start.

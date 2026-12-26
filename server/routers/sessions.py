@@ -203,3 +203,112 @@ async def terminate_session_endpoint(session_id: str):
         "stop_result": stop_res,
         "sessions": session_manager.list_sessions(current_session_id=get_current_session_id()),
     }
+
+
+@router.delete("/api/sessions/{session_id}/projects")
+async def delete_all_session_projects_endpoint(session_id: str):
+    """Deletes all projects and project-related backend database content belonging to `session_id`."""
+    sid = sanitize_session_id(session_id)
+    ctx = session_manager.get_session(sid)
+    if ctx is None or ctx.terminated:
+        raise HTTPException(status_code=404, detail=f"Session '{session_id}' not found")
+
+    from routers.dag_helpers import stop_all_dag_groups
+
+    tok = set_current_session_id(sid)
+    try:
+        stop_res = await stop_all_dag_groups(reason=f"All projects cleared for session '{ctx.name}'")
+    finally:
+        reset_current_session_id(tok)
+
+    cleanup_res = session_manager.delete_all_projects_for_session(sid)
+    await _broadcast_sessions_updated()
+    remaining_projects = db.get_projects()
+    try:
+        await state.ws_manager.broadcast_all({
+            "type": "session_projects_cleared",
+            "session_id": sid,
+            "deleted_project_ids": cleanup_res.get("deleted_project_ids", []),
+            "deleted_bundle_ids": cleanup_res.get("deleted_bundle_ids", []),
+            "projects": remaining_projects,
+        })
+        await state.ws_manager.broadcast_all({
+            "type": "projects_updated",
+            "projects": remaining_projects,
+            "deleted_project_ids": cleanup_res.get("deleted_project_ids", []),
+            "deleted_bundle_ids": cleanup_res.get("deleted_bundle_ids", []),
+            "session_id": sid,
+        })
+        await state.ws_manager.broadcast({
+            "type": "frames_purged",
+            "frames": [],
+        }, session_id=sid)
+    except Exception:
+        pass
+
+    return {
+        "status": "success",
+        "session_id": sid,
+        "deleted_projects": cleanup_res,
+        "projects": remaining_projects,
+        "stop_result": stop_res,
+        "sessions": session_manager.list_sessions(current_session_id=get_current_session_id()),
+    }
+
+
+@router.delete("/api/sessions")
+async def delete_all_sessions_endpoint():
+    """
+    Deletes ALL sessions and clears all related backend database content:
+    projects, maps, files, frames, dynamic per-project tables, dynamic session databases,
+    and persisted workflow/telemetry data. Leaves a fresh, clean Primary Session (`default`).
+    """
+    from routers.dag_helpers import stop_all_dag_groups
+
+    all_cur = session_manager.list_sessions()
+    stop_results: Dict[str, Any] = {}
+    for s in all_cur:
+        sid = s["session_id"]
+        tok = set_current_session_id(sid)
+        try:
+            stop_results[sid] = await stop_all_dag_groups(reason="All sessions deleted by user")
+        except Exception:
+            pass
+        finally:
+            reset_current_session_id(tok)
+        if sid != DEFAULT_SESSION_ID:
+            try:
+                await state.ws_manager.close_session(sid, reason="All sessions deleted by user")
+            except Exception:
+                pass
+
+    cleanup_res = session_manager.delete_all_sessions()
+    await _broadcast_sessions_updated()
+    try:
+        await state.ws_manager.broadcast_all({
+            "type": "all_sessions_deleted",
+            "deleted_session_ids": cleanup_res.get("deleted_session_ids", []),
+            "deleted_project_ids": cleanup_res.get("deleted_project_ids", []),
+            "projects": [],
+            "sessions": session_manager.list_sessions(current_session_id=DEFAULT_SESSION_ID),
+        })
+        await state.ws_manager.broadcast_all({
+            "type": "projects_updated",
+            "projects": [],
+            "deleted_project_ids": cleanup_res.get("deleted_project_ids", []),
+            "deleted_bundle_ids": cleanup_res.get("deleted_bundle_ids", []),
+        })
+        await state.ws_manager.broadcast_all({
+            "type": "frames_purged",
+            "frames": [],
+        })
+    except Exception:
+        pass
+
+    return {
+        "status": "success",
+        "cleanup": cleanup_res,
+        "stop_results": stop_results,
+        "projects": [],
+        "sessions": session_manager.list_sessions(current_session_id=DEFAULT_SESSION_ID),
+    }

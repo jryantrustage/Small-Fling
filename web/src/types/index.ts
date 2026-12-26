@@ -911,3 +911,93 @@ export interface DesktopVerificationInfo {
     explanation?: string;
   };
 }
+
+export interface PhaseProgressMetric {
+  pct: number;
+  completed: number;
+  total: number;
+  status: 'pending' | 'in_progress' | 'completed' | string;
+  frames_count?: number;
+  recreated?: number;
+  matched?: boolean;
+  markers_paired?: boolean;
+  accuracy_pct?: number;
+}
+
+export interface HierarchyPhases {
+  image_capture: PhaseProgressMetric;
+  ocr_inspect: PhaseProgressMetric;
+  sandbox_ide: PhaseProgressMetric;
+}
+
+export interface FileHierarchyProgress {
+  file_number: number;
+  name: string;
+  dir_path: string;
+  path: string;
+  normalized_path: string;
+  start_line: number;
+  end_line: number;
+  expected_lines: number;
+  expected_bytes: number;
+  swarm_status: string;
+  overall_pct: number;
+  phases: HierarchyPhases;
+}
+
+export interface PartHierarchyProgress {
+  project_id: string;
+  bundle_id: string;
+  bundle_name: string;
+  part_number: number;
+  total_parts: number;
+  name: string;
+  file_name: string;
+  status: string;
+  is_active: boolean;
+  overall_pct: number;
+  phases: HierarchyPhases;
+  files_reproduction: {
+    total_files: number;
+    overall_pct: number;
+    phases: HierarchyPhases;
+  };
+  files?: FileHierarchyProgress[];
+}
+
+export interface BundleHierarchyProgress {
+  bundle_id: string;
+  name: string;
+  is_bundle: boolean;
+  is_active: boolean;
+  overall_pct: number;
+  phases: HierarchyPhases;
+  parts_reproduction: {
+    completed_parts: number;
+    created_parts: number;
+    total_parts: number;
+    overall_pct: number;
+    phases: HierarchyPhases;
+  };
+  files_reproduction: {
+    total_files: number;
+    overall_pct: number;
+    phases: HierarchyPhases;
+  };
+  parts: PartHierarchyProgress[];
+}
+
+export interface ProjectHierarchyProgressResponse {
+  status?: string;
+  session_id: string;
+  projects_count: number;
+  bundles_count: number;
+  overall_reproduction: {
+    overall_pct: number;
+    total_projects: number;
+    total_parts: number;
+    total_files: number;
+    phases: HierarchyPhases;
+  };
+  bundles: BundleHierarchyProgress[];
+}

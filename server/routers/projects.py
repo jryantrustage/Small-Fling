@@ -2694,3 +2694,47 @@ async def run_project_file_swarm(project_id: str, request: Request):
     return res
 
 
+@router.delete("/api/projects")
+async def delete_all_projects_for_current_session():
+    """Convenience alias: deletes all projects & backend DB data belonging to the current session."""
+    from services.session_manager import get_current_session_id
+    from routers.sessions import delete_all_session_projects_endpoint
+    return await delete_all_session_projects_endpoint(get_current_session_id())
+
+
+@router.get("/api/projects/progress-hierarchy")
+async def get_projects_progress_hierarchy(
+    scope: str = "all",
+    bundle_id: Optional[str] = None,
+    project_id: Optional[str] = None,
+):
+    """
+    Returns the 3-level reproduction progress hierarchy across phases
+    (`image_capture`, `ocr_inspect`, `sandbox_ide`):
+      Overall Project Reproduction -> Project Parts Reproduction -> Files of Part Reproduction.
+    """
+    from services.progress_hierarchy_service import compute_project_hierarchy_progress
+    from services.session_manager import run_in_session_thread
+    data = await run_in_session_thread(
+        compute_project_hierarchy_progress,
+        project_id=project_id,
+        bundle_id=bundle_id,
+        scope=scope,
+    )
+    return {"status": "success", **data}
+
+
+@router.get("/api/projects/{project_id}/progress-hierarchy")
+async def get_single_project_progress_hierarchy(project_id: str):
+    """Returns the 3-level phase progress hierarchy scoped to a single project / its bundle."""
+    if not db.get_project(project_id):
+        raise HTTPException(status_code=404, detail="Project not found")
+    from services.progress_hierarchy_service import compute_project_hierarchy_progress
+    from services.session_manager import run_in_session_thread
+    data = await run_in_session_thread(
+        compute_project_hierarchy_progress,
+        project_id=project_id,
+    )
+    return {"status": "success", **data}
+
+

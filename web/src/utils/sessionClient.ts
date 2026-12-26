@@ -1,3 +1,19 @@
+export interface SessionProjectSummary {
+  project_id: string;
+  name: string;
+  file_name?: string;
+  bundle_id?: string;
+  bundle_name?: string;
+  part_number?: number;
+  total_parts?: number;
+  status?: string;
+  is_active?: boolean;
+  completion_pct: number;
+  capture_pct?: number;
+  ocr_pct?: number;
+  sandbox_pct?: number;
+}
+
 export interface SessionSummary {
   session_id: string;
   name: string;
@@ -9,6 +25,9 @@ export interface SessionSummary {
   last_active_at: string;
   active_project_id: string | null;
   active_project_name: string;
+  projects_count?: number;
+  overall_completion_pct?: number;
+  projects_summary?: SessionProjectSummary[];
   device_model: string;
   device_serial: string;
   ws_connections: number;
